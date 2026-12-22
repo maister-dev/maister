@@ -10,18 +10,13 @@
 // (`--steering`), which only the W6 case uses: no other case sends while busy.
 
 import type { Db } from "@/lib/execution-host/db";
-import type { ProjectionWorker } from "@/lib/execution-host/events/projection-worker";
 import type { RealSupervisor } from "@/test-support/real-supervisor";
 import type { ScratchLaunchInput } from "@/lib/scratch-runs/types";
 import type { SupervisorFaultProxy } from "@/test-support/supervisor-fault-proxy";
-import type { SupervisorSessionRecord } from "@/lib/supervisor-client";
+import type { AdapterPromptInvocation } from "@/test-support/adapter-invocations";
 
 import { randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 
 import { and, asc, eq } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
@@ -29,33 +24,31 @@ import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import * as schema from "@/lib/db/schema";
-import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
-import { canonicalProjectors } from "@/lib/execution-host/events/projection-runtime";
+import {
+  bindScratchSupervisor,
+  scratchRepository,
+  launchOwnedScratch,
+  seedScratchOperator,
+} from "@/test-support/scratch-operator";
+import { ownedTempDirectory } from "@/test-support/worktree-test-root";
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import { defaultTransport } from "@/lib/execution-host/default-transport";
 import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
 import { appendScratchMessage } from "@/lib/scratch-runs/messages";
-import { startProjectionWorker } from "@/lib/execution-host/events/projection-worker";
-import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
-import { resetRegistrarStateForTests } from "@/lib/execution-host/registrar";
-import { resetResolverForTests } from "@/lib/execution-host/resolver";
 import { startAgentContinuationWorker } from "@/lib/agents/continuation-worker";
 import { runReconcileSweep } from "@/lib/reconcile";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { startRealSupervisor } from "@/test-support/real-supervisor";
 import {
-  startRealSupervisor,
-  useRealSupervisorUrl,
-} from "@/test-support/real-supervisor";
-import { startSupervisorFaultProxy } from "@/test-support/supervisor-fault-proxy";
-import {
-  findProcessIdentity,
-  invocationFromEnvironment,
-} from "@/test-support/process-invocation";
+  readAdapterInvocations,
+  readAdapterPrompts,
+} from "@/test-support/adapter-invocations";
+import { signalBoundScratchPrompt } from "@/test-support/scratch-dispatch";
 
-const execFileAsync = promisify(execFile);
+const resources = new AsyncDisposableStack();
 const USER_ID = "scratch-redrive-user";
 
 vi.mock("@/lib/db/client", () => ({
@@ -88,14 +81,8 @@ vi.mock("@/lib/scratch-runs/service", async (importOriginal) => {
     },
   };
 });
-vi.mock("@/lib/authz", () => ({
-  requireActiveSession: vi.fn(async () => ({
-    id: USER_ID,
-    email: "scratch@test",
-    role: "admin",
-  })),
-  requireProjectAction: vi.fn(async () => undefined),
-  requireProjectActionForUser: vi.fn(async () => undefined),
+vi.mock("@/auth", () => ({
+  auth: async () => ({ user: { id: USER_ID } }),
 }));
 
 type Service = typeof import("@/lib/scratch-runs/service");
@@ -106,19 +93,17 @@ let testDatabase: StartedPostgresTestDb;
 let db: NodePgDatabase<typeof schema>;
 let supervisor: RealSupervisor;
 let proxy: SupervisorFaultProxy;
-let worker: ProjectionWorker;
-let restoreUrl: () => void = () => {};
 let projectId: string;
 let logDir: string;
 let adapterLog: string;
-const savedEnv: Record<string, string | undefined> = {};
 
 beforeAll(async () => {
   testDatabase = await startMainPostgresTestDb({
     databaseName: "scratch_redrive",
   });
+  resources.defer(() => testDatabase.stop());
   db = testDatabase.db;
-  logDir = await mkdtemp(join(tmpdir(), "scratch-redrive-"));
+  logDir = await ownedTempDirectory(resources, "scratch-redrive-");
   adapterLog = join(logDir, "adapter-invocations.ndjson");
   supervisor = await startRealSupervisor({
     fixtureArgs: [
@@ -132,90 +117,25 @@ beforeAll(async () => {
       adapterLog,
     ],
   });
-  proxy = await startSupervisorFaultProxy(supervisor.url);
-  restoreUrl = useRealSupervisorUrl(proxy.url);
-  resetRegistrarStateForTests();
-  resetResolverForTests();
-  worker = startProjectionWorker({
-    db: db as unknown as Db,
-    projectors: canonicalProjectors,
-  });
+  resources.defer(() => supervisor.kill());
+  proxy = await bindScratchSupervisor(resources, testDatabase, supervisor);
   service = await import("@/lib/scratch-runs/service");
   ({ POST: recoverRoute } =
     await import("@/app/api/scratch-runs/[runId]/recover/route"));
-  for (const key of [
-    "DB_URL",
-    "MAISTER_RUNTIME_ROOT",
-    "MAISTER_WORKTREES_ROOT",
-    "MAISTER_MAX_CONCURRENT_RUNS",
-    "MAISTER_RECONCILE_GRACE_SECONDS",
-  ])
-    savedEnv[key] = process.env[key];
-  process.env.DB_URL = testDatabase.container.getConnectionUri();
-  // Every test leaves a dialog open (a live run): the file outgrows the
-  // default cap of 6.
-  process.env.MAISTER_MAX_CONCURRENT_RUNS = "64";
-  process.env.MAISTER_RUNTIME_ROOT = join(supervisor.runtimeRoot, "runtime");
-  process.env.MAISTER_WORKTREES_ROOT = join(
-    supervisor.runtimeRoot,
-    "worktrees",
-  );
+  // Each case leaves a live dialog while the worker moves on.
+  vi.stubEnv("MAISTER_MAX_CONCURRENT_RUNS", "64");
+  const repo = await scratchRepository(supervisor);
 
-  const repo = await mkdtemp(join(supervisor.runtimeRoot, "repo-"));
-  const runnerId = randomUUID();
-
-  await execFileAsync("git", ["init", "-q", "-b", "main", repo]);
-  for (const args of [
-    ["config", "user.email", "t@t.local"],
-    ["config", "user.name", "T"],
-    ["config", "commit.gpgsign", "false"],
-  ])
-    await execFileAsync("git", ["-C", repo, ...args]);
-  await writeFile(join(repo, "base.txt"), "base\n");
-  await execFileAsync("git", ["-C", repo, "add", "-A"]);
-  await execFileAsync("git", ["-C", repo, "commit", "-q", "-m", "base"]);
-
-  projectId = randomUUID();
-  await db.insert(schema.users).values({
-    id: USER_ID,
-    email: `${USER_ID}@maister.local`,
-    role: "member",
-    accountStatus: "active",
-  });
-  await db
-    .insert(schema.platformAcpRunners)
-    .values(
-      testPlatformRunnerRow(
-        runnerId,
-        "claude",
-      ) as typeof schema.platformAcpRunners.$inferInsert,
-    );
-  await db.insert(schema.platformRuntimeSettings).values({
-    id: "singleton",
-    defaultRunnerId: runnerId,
-  });
-  await db.insert(schema.projects).values({
-    id: projectId,
-    slug: `redrive-${projectId.slice(0, 8)}`,
-    name: "Scratch redrive",
+  projectId = await seedScratchOperator(db, {
+    userId: USER_ID,
     repoPath: repo,
+    slugPrefix: "redrive",
+    name: "Scratch redrive",
     taskKey: "SRD",
   });
 }, 240_000);
 
-afterAll(async () => {
-  for (const [key, value] of Object.entries(savedEnv)) {
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
-  await stopRuntimeEventConsumers();
-  restoreUrl();
-  await proxy?.close();
-  await worker?.stop();
-  await supervisor?.kill();
-  await testDatabase?.stop();
-  await rm(logDir, { recursive: true, force: true });
-});
+afterAll(() => resources.disposeAsync());
 
 function launchBody(prompt: string): ScratchLaunchInput {
   return {
@@ -227,65 +147,13 @@ function launchBody(prompt: string): ScratchLaunchInput {
   };
 }
 
-const launched = new Set<string>();
-
-// The launch awaits its own first turn, which the adapter holds: run it in
-// the background and hand back the run id as soon as the run exists.
-async function launchHeld(prompt: string): Promise<{
-  runId: string;
-  done: Promise<unknown>;
-}> {
-  const staged = service.launchScratchRunStaged({
-    body: launchBody(prompt),
-    userId: USER_ID,
-  });
-  let runId: string | null = null;
-  const done = (async () => {
-    for (;;) {
-      const step = await staged.next();
-
-      if (step.done) return step.value;
-    }
-  })();
-
-  await expect
-    .poll(
-      async () => {
-        const rows = await db
-          .select({ id: schema.runs.id })
-          .from(schema.runs)
-          .where(
-            and(
-              eq(schema.runs.projectId, projectId),
-              eq(schema.runs.runKind, "scratch"),
-            ),
-          );
-
-        runId =
-          rows.map((run) => run.id).find((id) => !launched.has(id)) ?? null;
-
-        return runId;
-      },
-      { timeout: 30_000, interval: 25 },
-    )
-    .not.toBeNull();
-  launched.add(runId as unknown as string);
-
-  return { runId: runId as unknown as string, done };
-}
-
-type Invocation = { pid: number; sessionId: string; method: string };
-
-async function invocations(): Promise<Invocation[]> {
-  try {
-    return (await readFile(adapterLog, "utf8"))
-      .trim()
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as Invocation);
-  } catch {
-    return [];
-  }
+function launchHeld(prompt: string) {
+  return launchOwnedScratch(
+    service.launchScratchRun,
+    launchBody(prompt),
+    USER_ID,
+    30_000,
+  );
 }
 
 async function session(runId: string) {
@@ -301,7 +169,7 @@ async function session(runId: string) {
 // conversation under a new handle keeps counting the earlier prompts.
 const knownAcpSessions = new Map<string, Set<string>>();
 
-async function promptCalls(runId: string): Promise<Invocation[]> {
+async function promptCalls(runId: string): Promise<AdapterPromptInvocation[]> {
   const sessions = await db
     .select({ acpSessionId: schema.runSessions.acpSessionId })
     .from(schema.runSessions)
@@ -311,14 +179,14 @@ async function promptCalls(runId: string): Promise<Invocation[]> {
   for (const row of sessions) if (row.acpSessionId) ids.add(row.acpSessionId);
   knownAcpSessions.set(runId, ids);
 
-  return (await invocations()).filter(
-    (row) => row.method === "session/prompt" && ids.has(row.sessionId),
+  return (await readAdapterPrompts(adapterLog)).filter((row) =>
+    ids.has(row.sessionId),
   );
 }
 
 // SIGUSR1 to the adapter holding the run's `n`-th prompt ends that turn.
 async function releasePrompt(runId: string, n: number): Promise<void> {
-  let prompts: Invocation[] = [];
+  let prompts: AdapterPromptInvocation[] = [];
 
   await expect
     .poll(
@@ -330,7 +198,11 @@ async function releasePrompt(runId: string, n: number): Promise<void> {
       { timeout: 45_000, interval: 25 },
     )
     .toBeGreaterThanOrEqual(n);
-  process.kill(prompts[n - 1].pid, "SIGUSR1");
+  await signalBoundScratchPrompt(
+    { database: testDatabase, supervisor },
+    prompts[n - 1],
+    "SIGUSR1",
+  );
 }
 
 async function dialogStatus(runId: string): Promise<string> {
@@ -589,7 +461,7 @@ describe("scratch re-drive — the agent continuation worker's scratch arm (ADR-
 
     expect(await promptCalls(runId)).toHaveLength(2);
     expect(
-      (await invocations()).filter(
+      (await readAdapterInvocations(adapterLog)).filter(
         (call) =>
           call.method === "_session/steering" &&
           call.sessionId === acpSessionId,
@@ -600,49 +472,17 @@ describe("scratch re-drive — the agent continuation worker's scratch arm (ADR-
   it("T1.3 (c): with no admissible incarnation nothing is dispatched; the sweep crashes past grace and Recover sends the row first", async () => {
     const runId = await idleDialog("message one");
     const { hostSessionId } = await session(runId);
-    const [record] = (
-      await (await fetch(`${supervisor.url}/sessions`)).json()
-    ).filter(
-      (row: { sessionId: string }) => row.sessionId === hostSessionId,
-    ) as SupervisorSessionRecord[];
-    const [run] = await db
-      .select()
-      .from(schema.runs)
-      .where(eq(schema.runs.id, runId));
-    const [assignment] = await db
-      .select()
-      .from(schema.executionAssignments)
-      .where(eq(schema.executionAssignments.id, run.executionAssignmentId!));
+    const prompts = await promptCalls(runId);
 
-    expect(record).toMatchObject({
-      runId,
-      assignmentId: assignment.id,
-      assignmentEpoch: assignment.epoch,
-    });
-    if (!record.adapterPid || !record.processGroup)
-      throw new Error(
-        "Current scratch adapter has no native process-group identity",
-      );
-    const invocation = invocationFromEnvironment();
-
-    if (!invocation)
-      throw new Error("Scratch crash control has no owning test invocation");
-    expect(
-      await findProcessIdentity(invocation, record.adapterPid),
-    ).toMatchObject({
-      pid: record.adapterPid,
-      pgid: record.processGroup,
-      owned: true,
-      inspected: true,
-    });
-    expect(await supervisor.captureOwnedSessionGroups()).toContain(
-      record.processGroup,
-    );
-
+    expect(prompts).toHaveLength(1);
     // The adapter dies while the dialog is idle: no scratch consumer is
     // listening between turns, so the dialog still reads WaitingForUser — only
     // the canonical projection sees the incarnation end.
-    process.kill(record.adapterPid, "SIGKILL");
+    await signalBoundScratchPrompt(
+      { database: testDatabase, supervisor },
+      prompts[0],
+      "SIGKILL",
+    );
     await expect
       .poll(
         async () => {
@@ -679,6 +519,8 @@ describe("scratch re-drive — the agent continuation worker's scratch arm (ADR-
       await continuation.stop();
     }
     // The sweep owns the dead session: past grace it crashes the run.
+    const previousGrace = process.env.MAISTER_RECONCILE_GRACE_SECONDS;
+
     process.env.MAISTER_RECONCILE_GRACE_SECONDS = "1";
     try {
       await expect
@@ -692,10 +534,9 @@ describe("scratch re-drive — the agent continuation worker's scratch arm (ADR-
         )
         .toBe("Crashed");
     } finally {
-      process.env.MAISTER_RECONCILE_GRACE_SECONDS =
-        savedEnv.MAISTER_RECONCILE_GRACE_SECONDS;
-      if (savedEnv.MAISTER_RECONCILE_GRACE_SECONDS === undefined)
+      if (previousGrace === undefined)
         delete process.env.MAISTER_RECONCILE_GRACE_SECONDS;
+      else process.env.MAISTER_RECONCILE_GRACE_SECONDS = previousGrace;
     }
     expect(await dialogStatus(runId)).toBe("Crashed");
     const response = await recoverRoute(
@@ -827,7 +668,7 @@ describe("scratch re-drive — the agent continuation worker's scratch arm (ADR-
       expect(await runStatus(pending.runId)).toBe("Running");
       expect(await dialogStatus(pending.runId)).toBe("Starting");
     } finally {
-      barrier.release();
+      if (barrier.observations.length) barrier.release();
     }
     await releasePrompt(pending.runId, 1);
     await pending.done;

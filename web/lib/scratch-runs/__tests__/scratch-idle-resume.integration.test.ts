@@ -5,17 +5,13 @@
 // cancelled), the production projection worker.
 
 import type { Db } from "@/lib/execution-host/db";
-import type { ProjectionWorker } from "@/lib/execution-host/events/projection-worker";
 import type { RealSupervisor } from "@/test-support/real-supervisor";
 import type { ScratchLaunchInput } from "@/lib/scratch-runs/types";
 import type { SupervisorFaultProxy } from "@/test-support/supervisor-fault-proxy";
 
 import { randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { promisify } from "node:util";
 
 import { and, asc, eq } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
@@ -23,46 +19,40 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { atomicWriteJson } from "@/lib/atomic";
 import * as schema from "@/lib/db/schema";
-import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
-import { canonicalProjectors } from "@/lib/execution-host/events/projection-runtime";
+import {
+  bindScratchSupervisor,
+  scratchRepository,
+  launchOwnedScratch,
+  seedScratchOperator,
+} from "@/test-support/scratch-operator";
+import { ownedTempDirectory } from "@/test-support/worktree-test-root";
 import { createExecutionHosts } from "@/lib/execution-host/client";
-import { startProjectionWorker } from "@/lib/execution-host/events/projection-worker";
-import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
 import {
   ensureLocalExecutionHost,
   resetRegistrarStateForTests,
 } from "@/lib/execution-host/registrar";
-import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
+import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
 import { runSweepTick } from "@/lib/runs/keepalive-sweeper";
-import { countLiveRuns, promoteNextPending } from "@/lib/scheduler";
+import { occupySchedulerPool } from "@/test-support/scheduler-capacity";
+import { promoteNextPending } from "@/lib/scheduler";
 import { respondToHitl, type HitlActor } from "@/lib/services/hitl";
 import { applyScratchPromptCompletion } from "@/lib/scratch-runs/turn-completion";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
-import {
-  startRealSupervisor,
-  useRealSupervisorUrl,
-} from "@/test-support/real-supervisor";
-import { startSupervisorFaultProxy } from "@/test-support/supervisor-fault-proxy";
+import { startRealSupervisor } from "@/test-support/real-supervisor";
 
-const execFileAsync = promisify(execFile);
+const resources = new AsyncDisposableStack();
 const USER_ID = "scratch-idle-user";
 
 vi.mock("@/lib/db/client", () => ({
   getDb: () => db,
   closeDb: async () => {},
 }));
-vi.mock("@/lib/authz", () => ({
-  requireActiveSession: vi.fn(async () => ({
-    id: USER_ID,
-    email: "scratch@test",
-    role: "admin",
-  })),
-  requireProjectAction: vi.fn(async () => undefined),
-  requireProjectActionForUser: vi.fn(async () => undefined),
+vi.mock("@/auth", () => ({
+  auth: async () => ({ user: { id: USER_ID } }),
 }));
 
 type Service = typeof import("@/lib/scratch-runs/service");
@@ -73,18 +63,16 @@ let db: NodePgDatabase<typeof schema>;
 let supervisor: RealSupervisor;
 // Every host call goes through it, so a case can hold one answer on the wire.
 let proxy: SupervisorFaultProxy;
-let worker: ProjectionWorker;
-let restoreUrl: () => void = () => {};
 let projectId: string;
 let journalDir: string;
-const savedEnv: Record<string, string | undefined> = {};
 
 beforeAll(async () => {
   testDatabase = await startMainPostgresTestDb({
     databaseName: "scratch_idle_resume",
   });
+  resources.defer(() => testDatabase.stop());
   db = testDatabase.db;
-  journalDir = await mkdtemp(join(tmpdir(), "scratch-idle-journal-"));
+  journalDir = await ownedTempDirectory(resources, "scratch-idle-journal-");
   supervisor = await startRealSupervisor({
     fixture: "mock-acp-adapter-resumable.mjs",
     env: {
@@ -96,85 +84,22 @@ beforeAll(async () => {
       MAISTER_PERMISSION_MAX_HOURS: "0.00222",
     },
   });
-  proxy = await startSupervisorFaultProxy(supervisor.url);
-  restoreUrl = useRealSupervisorUrl(proxy.url);
-  resetRegistrarStateForTests();
-  resetResolverForTests();
-  worker = startProjectionWorker({
-    db: db as unknown as Db,
-    projectors: canonicalProjectors,
-  });
+  resources.defer(() => supervisor.kill());
+  proxy = await bindScratchSupervisor(resources, testDatabase, supervisor);
   service = await import("@/lib/scratch-runs/service");
-  for (const key of [
-    "DB_URL",
-    "MAISTER_RUNTIME_ROOT",
-    "MAISTER_WORKTREES_ROOT",
-    "MAISTER_MAX_CONCURRENT_RUNS",
-  ])
-    savedEnv[key] = process.env[key];
-  process.env.DB_URL = testDatabase.container.getConnectionUri();
-  process.env.MAISTER_MAX_CONCURRENT_RUNS = "64";
-  process.env.MAISTER_RUNTIME_ROOT = join(supervisor.runtimeRoot, "runtime");
-  process.env.MAISTER_WORKTREES_ROOT = join(
-    supervisor.runtimeRoot,
-    "worktrees",
-  );
+  vi.stubEnv("MAISTER_MAX_CONCURRENT_RUNS", "64");
+  const repo = await scratchRepository(supervisor);
 
-  const repo = await mkdtemp(join(supervisor.runtimeRoot, "repo-"));
-  const runnerId = randomUUID();
-
-  await execFileAsync("git", ["init", "-q", "-b", "main", repo]);
-  for (const args of [
-    ["config", "user.email", "t@t.local"],
-    ["config", "user.name", "T"],
-    ["config", "commit.gpgsign", "false"],
-  ])
-    await execFileAsync("git", ["-C", repo, ...args]);
-  await writeFile(join(repo, "base.txt"), "base\n");
-  await execFileAsync("git", ["-C", repo, "add", "-A"]);
-  await execFileAsync("git", ["-C", repo, "commit", "-q", "-m", "base"]);
-
-  projectId = randomUUID();
-  await db.insert(schema.users).values({
-    id: USER_ID,
-    email: `${USER_ID}@maister.local`,
-    role: "member",
-    accountStatus: "active",
-  });
-  await db
-    .insert(schema.platformAcpRunners)
-    .values(
-      testPlatformRunnerRow(
-        runnerId,
-        "claude",
-      ) as typeof schema.platformAcpRunners.$inferInsert,
-    );
-  await db.insert(schema.platformRuntimeSettings).values({
-    id: "singleton",
-    defaultRunnerId: runnerId,
-  });
-  await db.insert(schema.projects).values({
-    id: projectId,
-    slug: `idle-${projectId.slice(0, 8)}`,
-    name: "Scratch idle resume",
+  projectId = await seedScratchOperator(db, {
+    userId: USER_ID,
     repoPath: repo,
+    slugPrefix: "idle",
+    name: "Scratch idle resume",
     taskKey: "SIR",
   });
 }, 240_000);
 
-afterAll(async () => {
-  for (const [key, value] of Object.entries(savedEnv)) {
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
-  await stopRuntimeEventConsumers();
-  restoreUrl();
-  await worker?.stop();
-  await proxy?.close();
-  await supervisor?.kill();
-  await testDatabase?.stop();
-  await rm(journalDir, { recursive: true, force: true });
-});
+afterAll(() => resources.disposeAsync());
 
 function launchBody(prompt: string): ScratchLaunchInput {
   return {
@@ -245,29 +170,12 @@ async function hitlOf(runId: string) {
 // host's absolute cap park it: the run is `NeedsInputIdle`, the dialog still
 // `NeedsInput`, the permission request open.
 async function parkedDialog(): Promise<{ runId: string; hitlId: string }> {
-  const staged = service.launchScratchRunStaged({
-    body: launchBody("needs a permission"),
-    userId: USER_ID,
-  });
-  let runId: string | null = null;
-  let driverSettled = false;
-
-  void (async () => {
-    for (;;) {
-      const step = await staged.next();
-
-      if (step.done) return;
-      const value = step.value as { runId?: string };
-
-      if (value.runId) runId = value.runId;
-    }
-    // The launch's own turn is superseded by the park: its driver yields.
-  })()
-    .catch(() => undefined)
-    .finally(() => {
-      driverSettled = true;
-    });
-  const id = await waitFor(async () => runId, "the scratch run row");
+  const { runId: id, done } = await launchOwnedScratch(
+    service.launchScratchRun,
+    launchBody("needs a permission"),
+    USER_ID,
+    60_000,
+  );
 
   await waitFor(
     async () =>
@@ -282,7 +190,10 @@ async function parkedDialog(): Promise<{ runId: string; hitlId: string }> {
   // The stale launch driver's owner application locks the run row, and the
   // freed-slot gate reads its candidates SKIP LOCKED: a case that drives the
   // gate while it is still settling would race its own fixture.
-  await waitFor(async () => driverSettled, "the launch driver settles");
+  await expect(done).rejects.toMatchObject({
+    code: "CONFLICT",
+    details: { reason: "prompt_owner_superseded" },
+  });
   const [hitl] = await hitlOf(id);
 
   expect(hitl).toMatchObject({ kind: "permission", respondedAt: null });
@@ -296,32 +207,6 @@ function answer(runId: string, hitlRequestId: string) {
     actor,
     { db: db as never, executionHosts: hosts() },
   );
-}
-
-// Fills the flow pool exactly: a filler `Running` run holds a slot, and the cap
-// is set to the live count. Returns the release — the filler finishes and the
-// cap is restored — so the next freed-slot pass has room.
-async function atCapacity(): Promise<() => Promise<void>> {
-  const previous = process.env.MAISTER_MAX_CONCURRENT_RUNS;
-  const fillerId = randomUUID();
-
-  await db.insert(schema.runs).values({
-    id: fillerId,
-    projectId,
-    flowVersion: "v1.0.0",
-    status: "Running",
-  });
-  process.env.MAISTER_MAX_CONCURRENT_RUNS = String(
-    await countLiveRuns(db as never, "flow"),
-  );
-
-  return async () => {
-    await db
-      .update(schema.runs)
-      .set({ status: "Done", endedAt: new Date() })
-      .where(eq(schema.runs.id, fillerId));
-    process.env.MAISTER_MAX_CONCURRENT_RUNS = previous;
-  };
 }
 
 async function resumedAndDelivered(runId: string) {
@@ -391,7 +276,7 @@ describe("scratch idle resume after a host park (D-A8)", () => {
 
   it("T1.5 (b): at capacity the answer is queued with a coalesced key, and the freed-slot gate's scratch arm admits it", async () => {
     const { runId, hitlId } = await parkedDialog();
-    const release = await atCapacity();
+    const release = await occupySchedulerPool(testDatabase, "flow");
 
     try {
       const first = await answer(runId, hitlId);
@@ -565,7 +450,7 @@ describe("scratch idle resume after a host park (D-A8)", () => {
 
   it("C4: a freed-slot respawn that fails puts the answered run back in the queue at its place", async () => {
     const { runId, hitlId } = await parkedDialog();
-    const release = await atCapacity();
+    const release = await occupySchedulerPool(testDatabase, "flow");
     let queuedAt: Date | null = null;
 
     try {

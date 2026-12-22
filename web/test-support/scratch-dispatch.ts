@@ -128,6 +128,15 @@ export async function signalScratchAdapter(
   signal: "SIGUSR1" | "SIGKILL",
 ): Promise<void> {
   const row = await scratchAdapterPrompt(fixture, index);
+
+  await signalBoundScratchPrompt(fixture, row, signal);
+}
+
+export async function signalBoundScratchPrompt(
+  fixture: Pick<ProductionFaultFixture, "database" | "supervisor">,
+  row: AdapterPromptInvocation,
+  signal: "SIGUSR1" | "SIGKILL",
+): Promise<void> {
   const { rows } = await fixture.database.pool.query<{
     run_id: string;
     assignment_id: string;

@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C2 and C3 diagnostics and C5 handoff controls. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C3 paired transport pilot and C5 remaining controls. Hosted CI is not authorized.
 
 ## Settings
 
@@ -283,6 +283,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Pass the private source to the Brain proposal writer at admission and keep the tied timestamp explicit. Compare authorized pagination, the denied detail, External routes and the installed personal MCP client.
   - [x] Use an active persisted admin and the real authorization module for the Workbench stop owner. Confirm the finished Scratch conflict at its original boundary.
   - [x] Send real JSON registration requests at project and package admission. Prove each denied configuration reaches its intended validation branch and still redacts input.
+  - [x] Seed a real Scratch member, project and runner in one transaction. Preserve permission, pressure and redrive controls with production launch and scoped Supervisor resources.
   - [ ] Complete remaining domain rows and their vertical readbacks.
 - [ ] **T16 M** Move remaining repeated current-state SQL in audited cohorts to the proven helpers. Prove same scenario in two namespaces, order reversal, denied/mixed scope and stale fence refusals. Simulate one mandatory-field change in a disposable type/fixture control, identify affected definitions and callers without modifying production schema. Require explicit review of new raw exceptions.
   - [x] Simulate a mandatory GraphRun field in memory and typecheck the builder and 78 consumer files before and after changing one definition.
@@ -324,6 +325,7 @@ pnpm validate:spaces-coverage
   - [x] Reproduce Node 24 stream disconnect loss after GC. Retain the Fetch Request for the combined signal lifetime. Verify disconnect and abort precedence on both Node lines.
   - [x] Confirm the complete Attention SSE owner including the previously open stream on Node 24.22.3.
   - [x] Verify budget enforcement against the persisted token meter, warning and stop. Exercise the stale-read interleaving at the real meter boundary.
+  - [x] Correlate Scratch launch with its committed spawning receipt. Assert the superseded driver on permission park and the checkpointed outbox-pressure error independently of dialog state.
   - [ ] Complete typed stream, persisted outcome and physical exit predicates for other incident families.
 - [ ] **T19 M** Execute both External experiments and the gallery experiment from the ledger. For IT-EXSG-01 replace the first-item assumption in the diagnostic by finding the exact seeded agent across pages. Attribute both U and S Run IDs, reconcile their distinct duplicate outcomes and capture membership changes in the guarded impact sets. Freeze both admissions through update, then force settlement across preview/update to prove the intended 409. Require successful stable update and denied reader without advancing a stale operation. Never loop until a 200. Check stale conflict vs valid uninterrupted flow, authorization before and after preview, and committed visible browser selection. Separately force stale epochs in `live-remote-operational.spec.ts:256–288`. Require host and strictly advanced epoch in one observation before accepting recovery. Use actual authorized live execution only for live claims.
   - [x] Select the seeded project and agent, verify the entire External lane and pair the browser epoch with the expected owner.
@@ -909,6 +911,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T06. A live owned process with a rejected application status and missing log initially returned only ENOENT. Now status and archive errors remain in causal order. The three selected status, retirement and inspector-drain controls passed on each Node line, including clean SIGTERM.
 
 - T14/T16. Three projection owners duplicated five inserts each, random task numbers and obsolete Run fields via untyped schema views. Reuse the row writer without host, session or filesystem provisioning. Run status now expects preparationStage null for Running while preserving exact shape and single-query guard. Real database checks passed 38/38 across the three projections, context mounts and wait resolver. Typecheck tracked independently.
+
+- T15/T18. Incomplete authorization doubles caused launch failures, hidden behind row polling, unreached barriers and five unhandled rejections. Real membership exposed prompt_owner_superseded on the old driver after permission park. The pressure arm reports ACP_PROTOCOL with session_checkpointed and outbox_pressure. Preserve dialog, answer, FIFO and EN/RU checks. Exclude the interrupted Mac sleep attempt from stability evidence. Subsequent 16/16 idle, 5/5 redrive, then 6/6 pressure and redrive on Node 24.22.3. One transient projector failure in the final redrive log merits repeated qualification.
 
 ## Commit Plan
 
