@@ -14,7 +14,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 1 — Inventory, failure classification and baseline | T04a | T01, T02, T03, T04 | — | — |
 | 2 — Observability and resource lifecycle | T05, T08a | T06, T07, T08 | — | — |
 | 3 — PostgreSQL lifecycle and pilot | T10 | T09, T11 | T12 | — |
-| 4 — Typed domain fixtures | — | T13, T14, T15 | — | T16 |
+| 4 — Typed domain fixtures | — | T13, T14, T15, T16 | — | — |
 | 5 — Systemic instability and incident closure | — | T17, T18, T19, T20, T21 | — | — |
 | 6 — Large integration suites and support | — | T22, T23, T24, T25 | — | — |
 | 7 — E2E fixture architecture | T26a | T26, T27, T28, T29 | T30 | — |
@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: Scratch snapshot conflict control and reference qualification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: Scratch conflict and stream lifecycle controls. Hosted CI is not authorized.
 
 ## Settings
 
@@ -257,6 +257,8 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Migrate 14 graph seed consumers and repair the invalid ADR-082 manifest. Recheck the affected suite 11/11.
   - [ ] Complete the other domain rows and their vertical readbacks.
 - [ ] **T16 M** Move remaining repeated current-state SQL in audited cohorts to the proven helpers. Prove same scenario in two namespaces, order reversal, denied/mixed scope and stale fence refusals. Simulate one mandatory-field change in a disposable type/fixture control, identify affected definitions and callers without modifying production schema. Require explicit review of new raw exceptions.
+  - [x] Simulate a mandatory GraphRun field in memory and typecheck the builder and 78 consumer files before and after changing one definition.
+  - [ ] Complete current-state migrations, two-namespace and denial controls and review raw exceptions.
 
 | Existing seam | Explicit composition and witnesses |
 |---|---|
@@ -656,6 +658,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T03 on clean master 177e92cda, Darwin arm64 Node 24.24.0, one worker, pg-template first clone test. Prime 3.84 s. Alternating warm on/off pairs measured 3.47/3.50, 3.44/3.42 and 3.52/3.71 s. No detectable slowdown outside noise in this small experiment. Four process samples and two private disk samples per observed run. The old unlabelled DB was initially recorded as 0. Repeating the exact control now yields null. SIGTERM where the child exits 0 changed observer exit 0 to 143 with child code retained. Six controls passed per Node line.
 
 - T19. Packaged stdio and Streamable HTTP passed 26/26. Verified two distinct U and S Runs, original duplicate IDs, denied reader and authorized update with work=2. The controlled user terminal changed work to 1 with the service Run still Running. The old digest returned 409 agent_binding_changed with no mutation on both transports. This proves the conflict mechanism, not the original hosted cause. Both Scratch releases also verify Run, session, adapter PID and process ownership. Web types, docs, contracts, 23 groups and 62 runner checks passed.
+
+- T16. A disposable TypeScript compiler host added `r1MandatoryProbe: string` to the fixture’s `GraphRun` insert type in memory. RED produced TS2322 only at `graph-run-seed.ts:49`. GREEN supplied the field in `graphRun` and passed semantic diagnostics for the same 79 sources. No caller, schema, SQL or production migration changed. This checks typed propagation only.
 
 ## Commit Plan
 
