@@ -12,6 +12,7 @@ import {
 import { git, initRepoWithWorktree } from "../test-support/git-fixture";
 import { generateToken } from "../lib/tokens/secret";
 
+import { browserStatePath } from "./_seed/state";
 import { withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
 
@@ -131,9 +132,8 @@ for (const [locale, recovery] of [["en", "browser"], ["ru", "direct"], ["en", "p
           [runId],
         );
 
-        blockedDelivery = join(
-          "e2e",
-          ".runtime",
+        blockedDelivery = browserStatePath(
+          "runtime",
           ".maister",
           rows[0].slug,
           "runs",

@@ -37,6 +37,8 @@ import { test, expect } from "@playwright/test";
 import { drizzle } from "drizzle-orm/node-postgres";
 
 import { seedScratchRun } from "../test-support/execution-host-seed";
+
+import { browserStatePath } from "./_seed/state";
 import { withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
 
@@ -51,7 +53,7 @@ type M15Fixture = {
 
 function loadM15Fixture(): M15Fixture {
   const all = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
   ) as { byKey: { m15: M15Fixture } };
 
   return all.byKey.m15;

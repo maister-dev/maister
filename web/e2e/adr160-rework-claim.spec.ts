@@ -21,10 +21,11 @@ import type { Page } from "@playwright/test";
 
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
-import path from "node:path";
 import { promisify } from "node:util";
 
 import { test, expect } from "@playwright/test";
+
+import { browserStatePath } from "./_seed/state";
 
 const execFileAsync = promisify(execFile);
 
@@ -42,7 +43,7 @@ type FixtureRecord = {
 
 function loadFixture(): FixtureRecord {
   const all = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
   ) as { byKey: { adr160: FixtureRecord } };
 
   return all.byKey.adr160;

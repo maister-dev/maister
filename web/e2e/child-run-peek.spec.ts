@@ -3,10 +3,10 @@ import type { Locator, Page } from "@playwright/test";
 
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import path from "node:path";
 
 import { test, expect } from "@playwright/test";
 
+import { browserStatePath } from "./_seed/state";
 import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
 import { retireFixtureRuns, withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
@@ -25,7 +25,7 @@ let fixture: PeekFixture;
 
 test.beforeEach(async () => {
   const all = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
   ) as { byKey: { m22: { runId: string } } };
 
   fixture = {
@@ -814,7 +814,7 @@ test("E2E-PKN-04 E2E-PKN-10: an unsent parent HITL draft survives child navigati
   page,
 }) => {
   const all = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
   ) as { runId: string };
   const child = randomUUID();
 
@@ -1499,7 +1499,7 @@ test("E2E-PKN-02 E2E-PKN-06: viewer keeps metadata and public-result state with 
   browser,
 }) => {
   const all = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
   ) as { byKey: { m22: { viewerEmail: string; viewerPassword: string } } };
   const context = await browser.newContext({
     storageState: { cookies: [], origins: [] },

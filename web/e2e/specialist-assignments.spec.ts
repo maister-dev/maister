@@ -5,6 +5,7 @@ import path from "node:path";
 
 import { expect, test } from "@playwright/test";
 
+import { browserStatePath } from "./_seed/state";
 import { chooseSelectOption } from "./_seed/select-field";
 import { loadFixtures } from "./_seed/fixtures";
 
@@ -24,9 +25,9 @@ const projectObjective = `Review project work ${marker}`;
 
 test.beforeAll(() => {
   const { adminEmail } = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
   ) as { adminEmail: string };
-  const home = path.resolve(`e2e/.runtime/specialist-home-${marker}`);
+  const home = browserStatePath(`runtime/specialist-home-${marker}`);
   const fixtures = loadFixtures();
 
   mkdirSync(home, { recursive: true });

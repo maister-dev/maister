@@ -30,10 +30,10 @@
 // unset) case is covered by app/api/cron/gc/__tests__/route.integration.test.ts;
 // it cannot be exercised against the running webServer, which HAS the token set.
 import { readFileSync } from "node:fs";
-import path from "node:path";
 
 import { test, expect } from "@playwright/test";
 
+import { browserStatePath } from "./_seed/state";
 import { withE2EDb } from "./_seed/db";
 
 type M19Fixture = {
@@ -52,7 +52,7 @@ type M19Fixture = {
 
 function loadM19(): M19Fixture {
   const all = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
   ) as { byKey: { m19: M19Fixture } };
 
   return all.byKey.m19;

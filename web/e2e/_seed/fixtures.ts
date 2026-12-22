@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
-import path from "node:path";
+
+import { browserStatePath } from "./state";
 
 export const E2E_PREWORK_FAILURE_RUNNER = "e2e-prework-unavailable";
 
@@ -371,7 +372,7 @@ export type SpacesFixtures = Pick<
 
 export function loadSpacesFixtures(): SpacesFixtures {
   const fixtures: SpacesFixtures = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
   );
 
   if (
@@ -386,6 +387,6 @@ export function loadSpacesFixtures(): SpacesFixtures {
 
 export function loadFixtures(): E2EFixtures {
   return JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
   ) as E2EFixtures;
 }

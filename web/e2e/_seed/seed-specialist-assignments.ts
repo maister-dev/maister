@@ -12,6 +12,7 @@ import { join, resolve } from "node:path";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { sql } from "drizzle-orm";
 
+import { browserStatePath } from "./state";
 import { createE2EDbPool } from "./db";
 
 import { resolvePostgresDbUrl } from "@/lib/db/postgres-url";
@@ -45,8 +46,8 @@ async function seedInstallationBinding(
   adminId: string,
   marker: string,
 ): Promise<string> {
-  const source = resolve(
-    `e2e/.runtime/specialist-home-${marker}/installation-source`,
+  const source = browserStatePath(
+    `runtime/specialist-home-${marker}/installation-source`,
   );
 
   await cp(resolve("test-fixtures/rah-native"), source, { recursive: true });

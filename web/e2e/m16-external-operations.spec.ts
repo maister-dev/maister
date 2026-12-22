@@ -47,10 +47,10 @@
 // needs no worktree or agent.
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import path from "node:path";
 
 import { test, expect } from "@playwright/test";
 
+import { browserStatePath } from "./_seed/state";
 import { withE2EDb } from "./_seed/db";
 
 import { qualificationFixture } from "@/test-support/task-qualification";
@@ -74,7 +74,7 @@ type TokenCreateBody = {
 
 function loadM16Fixture(): M16Fixture {
   const all = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
   ) as { byKey: { m16: M16Fixture } };
 
   return all.byKey.m16;

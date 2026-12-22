@@ -33,6 +33,7 @@ import { fileURLToPath } from "node:url";
 
 import { Pool } from "pg";
 
+import { browserStatePath } from "./state";
 import { insertUser } from "./users";
 import { seedSpacesFixture } from "./spaces";
 import { createE2EDbPool } from "./db";
@@ -2137,8 +2138,7 @@ async function seedWorkbenchGitFixture(
   const remotePath = `${RUNTIME_ROOT}/${ids.project}.origin.git`;
   // Under MAISTER_WORKTREES_ROOT, like m27's (the lifecycle containment guard).
   const worktreeRoot = path.join(
-    process.env.MAISTER_WORKTREES_ROOT ??
-      path.resolve("e2e/.runtime/worktrees"),
+    resolveTestWorktreesRoot("e2e", process.env),
     ids.project,
   );
   const worktreePath = path.join(worktreeRoot, "run");
@@ -5972,8 +5972,7 @@ async function seedM27Fixture(
   // `.runtime/worktrees` use in the tree; every other seed already reads the
   // variable.
   const worktreeRoot = path.join(
-    process.env.MAISTER_WORKTREES_ROOT ??
-      path.resolve("e2e/.runtime/worktrees"),
+    resolveTestWorktreesRoot("e2e", process.env),
     ids.project,
   );
   const flowWorktreePath = path.join(worktreeRoot, "flow");
@@ -8783,7 +8782,7 @@ function seedAdmin(pool: Pool): Promise<UserFixture> {
 }
 
 async function writeSeedFixtures(pool: Pool, fixtures: object): Promise<void> {
-  const outDir = path.resolve("e2e/.auth");
+  const outDir = browserStatePath("auth");
 
   // ADR-078 D1: raw-SQL task fixtures above do not advance the per-project
   // allocation counter — reconcile every project so runtime createTask
@@ -9371,7 +9370,7 @@ export async function seedNativeCompanyBrain(): Promise<void> {
       repoPath: path.join(RUNTIME_ROOT, "repos", SCRATCH_SLUG),
       defaultRunnerId: CODEX_RUNNER_ID,
     });
-    const outDir = path.resolve("e2e/.auth");
+    const outDir = browserStatePath("auth");
 
     mkdirSync(outDir, { recursive: true });
     writeFileSync(

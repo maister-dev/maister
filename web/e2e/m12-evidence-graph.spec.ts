@@ -32,6 +32,7 @@ import path from "node:path";
 import { Pool } from "pg";
 import { test, expect } from "@playwright/test";
 
+import { browserStatePath } from "./_seed/state";
 import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
 import { createE2EDbPool } from "./_seed/db";
 
@@ -52,7 +53,7 @@ type M12Fixture = {
 
 function loadM12Fixture(): M12Fixture {
   const all = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
   ) as { byKey: { m12: M12Fixture } };
 
   return all.byKey.m12;
@@ -116,8 +117,8 @@ test("E2 renders typed evidence and keeps unknown payloads generic", async ({
   const oversized =
     "# Evidence notes\n\n" + "Z".repeat(64 * 1024) + "outside preview";
   const filename = `${markdownId}.md`;
-  const directory = path.resolve(
-    "e2e/.runtime/.maister",
+  const directory = browserStatePath(
+    "runtime/.maister",
     projectSlug,
     "runs",
     runId,

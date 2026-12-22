@@ -9,9 +9,10 @@
 // lib/services/__tests__/gate-chat.integration.test.ts and the supervisor
 // readonly-turn suite.
 import { readFileSync } from "node:fs";
-import path from "node:path";
 
 import { test, expect } from "@playwright/test";
+
+import { browserStatePath } from "./_seed/state";
 
 type Fixtures = {
   byKey: {
@@ -21,7 +22,7 @@ type Fixtures = {
 
 function loadFixtures(): Fixtures {
   return JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
   ) as Fixtures;
 }
 

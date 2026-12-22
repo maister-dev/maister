@@ -7,6 +7,7 @@ import path, { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import sharp from "sharp";
 
+import { browserStatePath } from "./_seed/state";
 import { withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
 import { expectSelectedOption } from "./_seed/select-field";
@@ -583,7 +584,7 @@ test("E2E-CLIP-12 Specialist Assignments paste PNG into form and verify detail I
   const assertNoErrors = watchRuntimeErrors(page);
   const marker = randomUUID().slice(0, 8);
   const fixtures = loadFixtures();
-  const home = path.resolve(`e2e/.runtime/clip-specialist-home-${marker}`);
+  const home = browserStatePath(`runtime/clip-specialist-home-${marker}`);
 
   try {
     mkdirSync(home, { recursive: true });

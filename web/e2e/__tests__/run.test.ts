@@ -25,6 +25,9 @@ const mocks = vi.hoisted(() => ({
     MAISTER_TEST_PROCESS_OWNER: '{"pid":1}',
     MAISTER_TEST_PROCESS_PARENT: '{"pid":1}',
   })),
+  plannedSelection: vi.fn(async () => ({
+    owners: ["authed/flow-editor.spec.ts"],
+  })),
   prepareE2eDatabase: vi.fn(),
   prepareNativeCompanyBrainDatabase: vi.fn(),
   registerProcess: vi.fn(async () => undefined),
@@ -90,6 +93,16 @@ vi.mock("@/test-support/process-invocation", () => ({
 vi.mock("@/test-support/worktree-test-root", () => ({
   cleanupTestWorktrees: mocks.cleanupTestWorktrees,
   createTestWorktreesRoot: mocks.createTestWorktreesRoot,
+}));
+
+vi.mock("../browser-selection", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../browser-selection")>()),
+  plannedSelection: mocks.plannedSelection,
+  verifySelection: async () => undefined,
+}));
+
+vi.mock("../owned-state", () => ({
+  createBrowserState: async () => "/tmp/owned-browser-state",
 }));
 
 vi.mock("../_seed/prepare-db", () => ({
@@ -303,6 +316,7 @@ describe("E2E wrapper environment", () => {
       child,
     );
     expect(mocks.spawn.mock.calls[0]?.[2]?.env).toMatchObject({
+      MAISTER_E2E_STATE_ROOT: "/tmp/owned-browser-state",
       MAISTER_TEST_WORKTREE_INVOCATION_ID: "minted-invocation",
       MAISTER_TEST_PROCESS_LEDGER:
         "/tmp/maister-e2e/processes/minted-invocation",
@@ -456,6 +470,21 @@ describe("E2E wrapper environment", () => {
     expect(mocks.createTestWorktreesRoot).toHaveBeenCalledWith("e2e-live");
   });
 
+  it("rejects mixed native selection before provisioning", async () => {
+    mocks.plannedSelection.mockResolvedValueOnce({
+      owners: [
+        "setup/auth.setup.ts",
+        "live-supervisor/live-company-brain-specialists.spec.ts",
+        "live-supervisor/live-stand-specialists.spec.ts",
+      ],
+    });
+    await expect(
+      runE2eInvocation(["--config", "playwright.live.config.ts"]),
+    ).rejects.toThrow("separately");
+    expect(mocks.startBarePostgresTestDb).not.toHaveBeenCalled();
+    expect(mocks.spawnBuild).not.toHaveBeenCalled();
+  });
+
   it.each([
     "live-company-brain-specialists.spec.ts",
     "live-stand-specialists.spec.ts",
@@ -463,6 +492,9 @@ describe("E2E wrapper environment", () => {
     configureTestDatabase();
     const child = createChildProcess();
 
+    mocks.plannedSelection.mockResolvedValueOnce({
+      owners: ["setup/auth.setup.ts", "live-supervisor/" + spec],
+    });
     mocks.prepareNativeCompanyBrainDatabase.mockImplementationOnce(
       async (run: (args: string[], label: string) => Promise<void>) =>
         run(["e2e/_seed/seed-native-company-brain.ts"], "native seed"),
@@ -584,6 +616,9 @@ describe("E2E wrapper environment", () => {
 
     const invocation = runE2eInvocation([], process.env, controller.signal);
 
+    await vi.waitFor(() =>
+      expect(mocks.startBarePostgresTestDb).toHaveBeenCalledOnce(),
+    );
     controller.abort("SIGTERM");
     resolveDatabase?.({ databaseUrl: "postgres://test", stop });
 

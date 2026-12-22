@@ -3,9 +3,10 @@
 // full rework (fresh-attempt) session lock, and Run UI output-repair visibility
 // without leaking private snapshots or raw acpSessionId values.
 import { readFileSync } from "node:fs";
-import path from "node:path";
 
 import { expect, test } from "@playwright/test";
+
+import { browserStatePath } from "./_seed/state";
 
 type OutputRepairReworkFixture = {
   runId: string;
@@ -17,7 +18,7 @@ type OutputRepairReworkFixture = {
 
 function loadFixture(): OutputRepairReworkFixture {
   const all = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
   ) as { byKey: { outputRepairRework: OutputRepairReworkFixture } };
 
   return all.byKey.outputRepairRework;

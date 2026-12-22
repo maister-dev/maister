@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 
 import { drizzle } from "drizzle-orm/node-postgres";
 
+import { browserStatePath } from "./_seed/state";
 import { createE2EDbPool } from "./_seed/db";
 import {
   LIBRARIAN_SUPERVISOR_CONTROL_PORT,
@@ -30,7 +31,7 @@ function qualificationAdapter(
 export default async function globalSetup(): Promise<() => Promise<void>> {
   const pool = createE2EDbPool(resolvePostgresDbUrl());
   const worktreesRoot = process.env.MAISTER_WORKTREES_ROOT;
-  const runtimeRoot = path.resolve("e2e/.runtime-librarian-web");
+  const runtimeRoot = browserStatePath("runtime-librarian-web");
   const liveAdapter = qualificationAdapter(
     process.env.MAISTER_LIBRARIAN_QUALIFY_ADAPTER,
   );

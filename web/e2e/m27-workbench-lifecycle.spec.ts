@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
-import path from "node:path";
 
 import { test, expect, type Locator } from "@playwright/test";
+
+import { browserStatePath } from "./_seed/state";
 
 type M27Fixture = {
   projectSlug: string;
@@ -11,7 +12,7 @@ type M27Fixture = {
 
 function loadM27Fixture(): M27Fixture {
   const all = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
   ) as { byKey: { m27: M27Fixture } };
 
   return all.byKey.m27;

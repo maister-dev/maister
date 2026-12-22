@@ -4,6 +4,7 @@ import { defineConfig, devices } from "@playwright/test";
 
 import { testMaxWorkers } from "../scripts/validation-resources.mjs";
 
+import { browserStatePath } from "./e2e/_seed/state";
 import { resolvePostgresDbUrl } from "./lib/db/postgres-url";
 import { resolveTestWorktreesRoot } from "./test-support/worktree-test-root";
 
@@ -49,7 +50,7 @@ export default defineConfig({
       testMatch: /live-.*\.spec\.ts$/,
       use: {
         ...devices["Desktop Chrome"],
-        storageState: "e2e/.auth/admin.json",
+        storageState: browserStatePath("auth/admin.json"),
       },
     },
   ],

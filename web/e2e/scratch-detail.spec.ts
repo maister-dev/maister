@@ -11,6 +11,7 @@ import path from "node:path";
 
 import { test, expect } from "@playwright/test";
 
+import { browserStatePath } from "./_seed/state";
 import { singleValue, withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
 import { stopScratchFixture } from "./_seed/scratch";
@@ -28,7 +29,7 @@ type ScratchDetailFixture = {
 
 function loadScratchDetailFixture(): ScratchDetailFixture {
   const all = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
   ) as { byKey: { scratchDetail: ScratchDetailFixture } };
 
   return all.byKey.scratchDetail;

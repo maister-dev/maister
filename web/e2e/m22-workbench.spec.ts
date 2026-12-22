@@ -40,10 +40,10 @@
 //      (member+) listing tracked repo files.
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import path from "node:path";
 
 import { test, expect, type Page } from "@playwright/test";
 
+import { browserStatePath } from "./_seed/state";
 import { withE2EDb } from "./_seed/db";
 
 type M22Fixture = {
@@ -61,7 +61,7 @@ type M22Fixture = {
 
 function loadM22Fixture(): M22Fixture {
   const all = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
   ) as { byKey: { m22: M22Fixture } };
 
   return all.byKey.m22;

@@ -18,10 +18,10 @@
 import type { NodeEnforcementRefusal } from "@/lib/flows/enforcement-refusal";
 
 import { readFileSync } from "node:fs";
-import path from "node:path";
 
 import { test, expect } from "@playwright/test";
 
+import { browserStatePath } from "./_seed/state";
 import { singleValue } from "./_seed/db";
 
 type VisibleFixture = {
@@ -44,7 +44,7 @@ function loadFixtures(): {
   m11cRefuse: RefuseFixture;
 } {
   const all = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
   ) as { byKey: { m11cVisible: VisibleFixture; m11cRefuse: RefuseFixture } };
 
   return all.byKey;

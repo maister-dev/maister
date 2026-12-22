@@ -5,7 +5,7 @@ Created: 2026-12-21
 Planning branch base: `b0620f5e332acc14872a910993cf18a6d4de6be3` (PR #80 merged)
 Reviewed master: [bac7508790df3c523cfa6633aa66470a0673c980](https://github.com/maister-dev/maister/commit/bac7508790df3c523cfa6633aa66470a0673c980)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
-Status: Local implementation in progress. Current work: C7 selection and C9 evidence. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C9 receipts and C7 browser journeys. Hosted CI is not authorized.
 
 ## Settings
 
@@ -476,6 +476,8 @@ Use workflow job IDs below. Unless specified otherwise, ubuntu-latest, Node 24.2
 - T03 partial. Missing executable RED exposed its arguments and lost the receipt. GREEN uses only the error code, atomic private partial snapshots, process group and start identity, capped maps and explicit missed intervals. Real Supervisor integration 244 process samples, no missed ticks, simultaneous sampled peak 4,105,728 KiB. Heavy checks and stage controls 53/53.
 
 - C5 additional defect IT-RPW-04. macOS normal TMPDIR caused EINVAL at restarted.listen in full (562/563) and standalone. Short private prefix and socket names with immediate test-bound cleanup passed ten consecutive focused observations including three file runs with two shuffled seeds. Full Supervisor integration on Node 24.24.0 passed 563/563 in 69 files. Supervisor typecheck and scoped lint passed.
+
+- T26a/T28 partial. 45 config and browser files now derive auth and runtime state from a registered temporary owner. Nine actual lists returned the prior counts and root removal receipts. Discovery dispatches by collected project and file, comparing test IDs and repeat indexes at execution. Real mixed native grep rejected before PostgreSQL and removed the private root. 28 E2E unit checks passed including interruption during allocation after a causal barrier. Web typecheck passed. Real selection parity and parallel journeys remain to qualify.
 
 ## Commit Plan
 

@@ -31,9 +31,10 @@
 // ONE test, sequenced: the scenarios mutate one shared fixture run (counts,
 // gate state), and `fullyParallel` would race them across workers otherwise.
 import { readFileSync } from "node:fs";
-import path from "node:path";
 
 import { test, expect, type Page } from "@playwright/test";
+
+import { browserStatePath } from "./_seed/state";
 
 type ReviewCommentsFixture = {
   runId: string;
@@ -51,7 +52,7 @@ type ReviewCommentsFixture = {
 
 function loadFixture(): ReviewCommentsFixture {
   const all = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
   ) as { byKey: { reviewComments: ReviewCommentsFixture } };
 
   return all.byKey.reviewComments;

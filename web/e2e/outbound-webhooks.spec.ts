@@ -41,7 +41,6 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { type AddressInfo } from "node:net";
 import { readFileSync } from "node:fs";
-import path from "node:path";
 
 import {
   test,
@@ -50,6 +49,7 @@ import {
   type Page,
 } from "@playwright/test";
 
+import { browserStatePath } from "./_seed/state";
 import { withE2EDb } from "./_seed/db";
 
 // The deliveries drawer is a fixed right-edge panel with no role/test-id of its
@@ -77,7 +77,7 @@ type BoardFixture = { projectId: string; runId: string };
 
 function loadBoard(): BoardFixture {
   const all = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
   ) as { byKey: { board: BoardFixture } };
 
   return all.byKey.board;

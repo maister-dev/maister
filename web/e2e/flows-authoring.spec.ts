@@ -16,9 +16,10 @@
 //      reload the editor shows the saved manifest and the validation panel
 //      reports a status.
 import { readFileSync } from "node:fs";
-import path from "node:path";
 
 import { test, expect, type Page } from "@playwright/test";
+
+import { browserStatePath } from "./_seed/state";
 
 // Every test in this file drives the SAME authored capability —
 // `/flows/{projectSlug}/{capId}` from one seeded fixture — and it is mutable
@@ -43,7 +44,7 @@ type FlowsAuthoringFixture = {
 
 function loadFixture(): FlowsAuthoringFixture {
   const all = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
   ) as { byKey: { flowsAuthoring: FlowsAuthoringFixture } };
 
   return all.byKey.flowsAuthoring;

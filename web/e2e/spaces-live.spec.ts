@@ -13,6 +13,7 @@ import { promisify } from "node:util";
 
 import { expect, test } from "@playwright/test";
 
+import { browserStatePath } from "./_seed/state";
 import { chooseSelectOption } from "./_seed/select-field";
 import { withE2EDb } from "./_seed/db";
 
@@ -155,7 +156,7 @@ test("QL-SPACES-01: real ACP grounds and refines a cross-repository Space outcom
 }) => {
   test.setTimeout(480_000);
   const root = await mkdtemp(
-    path.resolve("e2e/.runtime-librarian-web/spaces-"),
+    browserStatePath("runtime-librarian-web/spaces-"),
   );
 
   try {

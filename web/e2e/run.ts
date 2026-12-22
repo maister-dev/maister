@@ -1,5 +1,4 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { readFile, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,6 +10,13 @@ import {
   prepareNativeCompanyBrainDatabase,
   prepareSpacesDatabase,
 } from "./_seed/prepare-db";
+import {
+  plannedSelection,
+  selectBrowserSeed,
+  selectionArguments,
+  verifySelection,
+} from "./browser-selection";
+import { createBrowserState } from "./owned-state";
 
 import {
   cleanupTestWorktrees,
@@ -249,7 +255,13 @@ async function mintE2eInvocation(
     "e2e invocation minted",
   );
 
-  return { invocation, environment: invocationEnvironment };
+  return {
+    invocation,
+    environment: {
+      ...invocationEnvironment,
+      MAISTER_E2E_STATE_ROOT: await createBrowserState(invocation),
+    },
+  };
 }
 
 function runE2eChild(
@@ -333,67 +345,6 @@ function runE2eChild(
   });
 }
 
-// Only the reviewed setup + authed Spaces combination has a narrow seed.
-// A file argument is a regex in Playwright, so confirm what actually matched.
-async function collectSpacesSelection(
-  args: readonly string[],
-  environment: NodeJS.ProcessEnv,
-  invocation: Invocation,
-  signal: AbortSignal | undefined,
-): Promise<void> {
-  const file = path.join(invocation.directory, "spaces-selection.json");
-  const code = await runE2eChild(
-    {
-      program: "pnpm",
-      args: [
-        "exec",
-        "playwright",
-        "test",
-        ...args,
-        "--list",
-        "--reporter=json",
-      ],
-      label: "Spaces collection",
-    },
-    { ...environment, PLAYWRIGHT_JSON_OUTPUT_FILE: file },
-    signal,
-    (child) =>
-      registerSpawnedProcess(
-        invocation,
-        e2eProcessRecord(invocation, "e2e", "playwright"),
-        child,
-      ),
-  );
-
-  if (code !== 0) throw new Error(`Spaces collection exited with code ${code}`);
-  const report: {
-    suites: Array<{
-      file: string;
-      specs: Array<{ tests: Array<{ projectName: string }> }>;
-      suites?: unknown[];
-    }>;
-  } = JSON.parse(await readFile(file, "utf8"));
-
-  await unlink(file);
-  const owners = new Set<string>();
-
-  for (const suite of report.suites) {
-    if (suite.suites?.length) throw new Error("Unmapped nested Spaces suite");
-    for (const spec of suite.specs) {
-      for (const test of spec.tests)
-        owners.add(`${test.projectName}/${suite.file}`);
-    }
-  }
-  if (
-    owners.size !== 2 ||
-    !owners.has("setup/auth.setup.ts") ||
-    !owners.has("authed/spaces-delivery.spec.ts")
-  )
-    throw new Error(
-      "Unexpected Playwright selection for the Spaces fixture set",
-    );
-}
-
 export async function runE2eInvocation(
   arguments_: readonly string[],
   environment: NodeJS.ProcessEnv = process.env,
@@ -401,17 +352,12 @@ export async function runE2eInvocation(
 ): Promise<number> {
   const lane = worktreeLaneForE2eArguments(arguments_);
   const worktreesRoot = createTestWorktreesRoot(lane);
-  const nativeCompanyBrain = arguments_.some((argument) =>
-    [
-      "live-company-brain-specialists.spec.ts",
-      "live-stand-specialists.spec.ts",
-    ].includes(path.basename(argument)),
-  );
   let invocationError: unknown;
   let e2eInvocation: E2eInvocation | undefined;
   let testDatabase: StartedPostgresTestDb | undefined;
 
   try {
+    throwIfE2eInvocationInterrupted(signal);
     e2eInvocation = await mintE2eInvocation(environment, lane);
     const { invocation } = e2eInvocation;
     const discovery = arguments_.some((argument) =>
@@ -421,38 +367,59 @@ export async function runE2eInvocation(
     // a developer database or start a server for a metadata-only command.
     let databaseUrl = "postgresql://collection.invalid/metadata";
 
-    if (!discovery) {
-      const spacesOnly =
-        arguments_[0] === "e2e/spaces-delivery.spec.ts" &&
-        (arguments_.length === 1 ||
-          (arguments_.length === 3 && arguments_[1] === "--grep"));
+    const stateRoot = e2eInvocation.environment.MAISTER_E2E_STATE_ROOT;
+    const args = selectionArguments(discovery ? [] : arguments_);
+    let planned: Awaited<ReturnType<typeof plannedSelection>> | undefined;
 
-      if (spacesOnly) {
-        await collectSpacesSelection(
-          arguments_,
-          buildE2ePlaywrightEnvironment(
-            { ...environment, ...e2eInvocation.environment },
-            databaseUrl,
-            worktreesRoot,
-          ),
-          invocation,
+    if (!discovery) {
+      const collectionEnvironment = buildE2ePlaywrightEnvironment(
+        {
+          ...environment,
+          ...e2eInvocation.environment,
+          MAISTER_E2E_SELECTION_PHASE: "discovery",
+        },
+        databaseUrl,
+        worktreesRoot,
+      );
+
+      planned = await plannedSelection(stateRoot, () =>
+        runE2eChild(
+          {
+            program: "pnpm",
+            args: ["exec", "playwright", "test", ...args.discovery],
+            label: "Playwright collection",
+          },
+          collectionEnvironment,
           signal,
-        );
-        throwIfE2eInvocationInterrupted(signal);
-      }
+          (child) =>
+            registerSpawnedProcess(
+              invocation,
+              e2eProcessRecord(invocation, lane, "playwright"),
+              child,
+            ),
+        ),
+      );
+      throwIfE2eInvocationInterrupted(signal);
+      const seed = selectBrowserSeed(planned.owners);
+
+      logger.info(
+        { invocationId: invocation.id, seed, ...planned },
+        "browser selection",
+      );
       testDatabase = await startBarePostgresTestDb({
         databaseName: "maister_e2e",
         lane: "e2e",
         // Real recursive sessions can retain more output than the normal tmpfs.
-        ...(nativeCompanyBrain ? { storage: "volume" } : {}),
+        ...(seed === "native" ? { storage: "volume" } : {}),
       });
       throwIfE2eInvocationInterrupted(signal);
 
-      const prepareDatabase = nativeCompanyBrain
-        ? prepareNativeCompanyBrainDatabase
-        : spacesOnly
-          ? prepareSpacesDatabase
-          : prepareE2eDatabase;
+      const prepareDatabase =
+        seed === "native"
+          ? prepareNativeCompanyBrainDatabase
+          : seed === "spaces"
+            ? prepareSpacesDatabase
+            : prepareE2eDatabase;
 
       const migrationEnvironment = buildE2eMigrationEnvironment(
         { ...environment, ...e2eInvocation.environment },
@@ -487,6 +454,7 @@ export async function runE2eInvocation(
     const childEnvironment = {
       ...buildE2ePlaywrightEnvironment(environment, databaseUrl, worktreesRoot),
       ...e2eInvocation.environment,
+      MAISTER_E2E_SELECTION_PHASE: "execution",
     };
 
     // Keep compilation outside Playwright's server readiness deadline.
@@ -520,7 +488,12 @@ export async function runE2eInvocation(
     const playwrightExit = await runE2eChild(
       {
         program: "pnpm",
-        args: ["exec", "playwright", "test", ...arguments_],
+        args: [
+          "exec",
+          "playwright",
+          "test",
+          ...(discovery ? arguments_ : args.execution),
+        ],
         label: "Playwright",
       },
       childEnvironment,
@@ -537,6 +510,9 @@ export async function runE2eInvocation(
       invocationError = new Error(
         `Playwright exited with code ${playwrightExit}`,
       );
+
+    if (playwrightExit === 0 && planned)
+      await verifySelection(stateRoot, planned);
 
     return playwrightExit;
   } catch (error) {

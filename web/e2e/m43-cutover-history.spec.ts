@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs";
-import path from "node:path";
 
 import { expect, test } from "@playwright/test";
 
+import { browserStatePath } from "./_seed/state";
+
 function loadFixture(): { runId: string } {
   const fixtures = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
   ) as { byKey: { m43Cutover: { runId: string } } };
 
   return fixtures.byKey.m43Cutover;

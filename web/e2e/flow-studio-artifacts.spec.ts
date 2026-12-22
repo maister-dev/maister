@@ -24,10 +24,10 @@
 // yaml→graph LAST (it reseeds/remounts the canvas, so it runs after the edge
 // journey it would otherwise disturb).
 import { readFileSync } from "node:fs";
-import path from "node:path";
 
 import { test, expect, type Page } from "@playwright/test";
 
+import { browserStatePath } from "./_seed/state";
 import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
 
 type FlowStudioArtifactsFixture = {
@@ -41,7 +41,7 @@ function loadFixture(
   key: "flowStudioArtifacts" | "flowStudioWait" = "flowStudioArtifacts",
 ): FlowStudioArtifactsFixture {
   const all = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
   ) as {
     byKey: Record<typeof key, FlowStudioArtifactsFixture>;
   };

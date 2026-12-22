@@ -1,13 +1,14 @@
 import { readFileSync } from "node:fs";
-import path from "node:path";
 
 import { test, expect, type Page } from "@playwright/test";
+
+import { browserStatePath } from "./_seed/state";
 
 type M27Fixture = { projectId: string; projectSlug: string; capId: string };
 
 function loadM27(): M27Fixture {
   const all = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
   ) as { byKey: { m27Editor: M27Fixture } };
 
   return all.byKey.m27Editor;

@@ -31,6 +31,8 @@ import { promisify } from "node:util";
 
 import { test, expect } from "@playwright/test";
 
+import { browserStatePath } from "./_seed/state";
+
 const execFileAsync = promisify(execFile);
 
 // The whole loop takes ~22 s on a quiet host, so the 30 s default left ~8 s of
@@ -49,7 +51,7 @@ type FixtureRecord = {
 
 function loadM11bFixture(): FixtureRecord {
   const all = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
   ) as { byKey: { m11b: FixtureRecord } };
 
   return all.byKey.m11b;

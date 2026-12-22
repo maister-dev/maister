@@ -52,12 +52,19 @@ Use `pnpm validate:requirements` for all registered groups, including groups
 outside the two umbrella validation scripts.
 
 Browser discovery with `--list` runs without PostgreSQL, seeding or a Next
-build. The focused `e2e/spaces-delivery.spec.ts` command, optionally with
-`--grep <pattern>`, verifies its setup and authenticated project selection
-with Playwright before provisioning admin, platform and Spaces records.
-Other standard selections still receive the full seed. Keep distinct
-`E2E_PORT` and `E2E_SUPERVISOR_PORT` on busy hosts. Serialize runs sharing
-a checkout because the build, runtime and auth files are still shared.
+build. The wrapper uses Playwright to collect projects, spec files and case
+IDs before provisioning and compares the selection digest at execution.
+Auth setup plus only the authenticated Spaces delivery spec gets admin,
+platform and Spaces records. Other standard selections receive the full seed.
+Run each native specialist spec separately with its setup dependency and an
+empty Run ledger. A mixed native selection fails before database startup.
+
+The wrapper registers a private temporary root for auth, fixture records,
+fake GitHub state, stub sessions and browser runtimes. Use `browserStatePath`
+in readers and writers. Git worktrees use their own cleanup owner.
+Keep distinct `E2E_PORT` and `E2E_SUPERVISOR_PORT` on busy hosts. Serialize
+production builds and serving in the same checkout because Next shares
+one output directory.
 
 ## Domain entities
 

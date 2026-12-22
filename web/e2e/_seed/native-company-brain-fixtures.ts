@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
-import path from "node:path";
 
 import { z } from "zod";
+
+import { browserStatePath } from "./state";
 
 const nativeFixturesSchema = z.object({
   adminEmail: z.string().email(),
@@ -29,6 +30,6 @@ export function loadNativeCompanyBrainFixtures(): z.infer<
   typeof nativeFixturesSchema
 > {
   return nativeFixturesSchema.parse(
-    JSON.parse(readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8")),
+    JSON.parse(readFileSync(browserStatePath("auth/fixtures.json"), "utf8")),
   );
 }

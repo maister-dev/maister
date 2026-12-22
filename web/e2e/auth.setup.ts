@@ -2,17 +2,18 @@
 // ready (it's a test, not globalSetup), signs the seeded e2e admin in through
 // the real credentials form, and persists the session cookies as storageState.
 import { readFileSync } from "node:fs";
-import path from "node:path";
 
 import { test as setup, expect } from "@playwright/test";
 
-const AUTH_FILE = "e2e/.auth/admin.json";
+import { browserStatePath } from "./_seed/state";
+
+const AUTH_FILE = browserStatePath("auth/admin.json");
 
 type Fixtures = { adminEmail: string; adminPassword: string };
 
 function loadFixtures(): Fixtures {
   return JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
   ) as Fixtures;
 }
 

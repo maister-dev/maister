@@ -4,6 +4,7 @@ import { defineConfig, devices } from "@playwright/test";
 
 import { testMaxWorkers } from "../scripts/validation-resources.mjs";
 
+import { browserStatePath } from "./e2e/_seed/state";
 import { resolvePostgresDbUrl } from "./lib/db/postgres-url";
 import { FAKE_GH_BIN_DIR, FAKE_GH_STATE } from "./e2e/_seed/fake-gh";
 import { STUB_SUPERVISOR_URL } from "./e2e/_seed/stub-supervisor";
@@ -42,7 +43,7 @@ const MAISTER_VAPID_PUBLIC_KEY =
 const MAISTER_VAPID_PRIVATE_KEY =
   process.env.MAISTER_VAPID_PRIVATE_KEY ??
   "notARealVapidPrivateKey-e2ePlaceholder00000";
-const AUTH_FILE = "e2e/.auth/admin.json";
+const AUTH_FILE = browserStatePath("auth/admin.json");
 const databaseUrl = resolvePostgresDbUrl();
 const worktreesRoot = resolveTestWorktreesRoot("e2e", process.env);
 
@@ -113,7 +114,7 @@ export default defineConfig({
       PORT: String(PORT),
       DB_URL: databaseUrl,
       AUTH_SECRET,
-      MAISTER_RUNTIME_ROOT: path.resolve("e2e/.runtime"),
+      MAISTER_RUNTIME_ROOT: browserStatePath("runtime"),
       MAISTER_WORKTREES_ROOT: worktreesRoot,
       // Points at the e2e stub supervisor (global-setup), which answers ONLY
       // `GET /health` ready and implements NOTHING else. It is NOT a real

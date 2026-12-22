@@ -5,6 +5,7 @@ import path from "node:path";
 
 import { test, expect, type Page } from "@playwright/test";
 
+import { browserStatePath } from "./_seed/state";
 import { countRows, withE2EDb } from "./_seed/db";
 
 // Register a new-empty (greenfield) project and land on its board. Returns the
@@ -52,7 +53,7 @@ test("registers a new empty project without writing maister.yaml", async ({
   page,
 }) => {
   // Absolute path under the e2e runtime root → mkdir stays out of ~/.maister.
-  const location = path.resolve(`e2e/.runtime/greenfield-${Date.now()}`);
+  const location = browserStatePath(`runtime/greenfield-${Date.now()}`);
   const expectedSlug = path.basename(location);
 
   await page.goto("/projects/new");
@@ -121,7 +122,7 @@ test("adds a Git remote, cancels removal, and removes it after confirmation", as
 }) => {
   const slug = await registerNewEmpty(
     page,
-    path.resolve(`e2e/.runtime/remotes-${Date.now()}`),
+    browserStatePath(`runtime/remotes-${Date.now()}`),
   );
 
   await page.goto(`/projects/${slug}?tab=settings`);
@@ -201,7 +202,7 @@ test("E2E-CPC-02: review precedes first commit, cancellation is inert and the Se
   page,
 }) => {
   test.slow();
-  const location = path.resolve(`e2e/.runtime/config-save-${Date.now()}`);
+  const location = browserStatePath(`runtime/config-save-${Date.now()}`);
   const created = await page.request.post("/api/projects", {
     data: {
       mode: "new",
@@ -296,7 +297,7 @@ test("E2E-CPC-03: RU stale review, lost receipt reload, explicit push failure an
   context,
 }) => {
   test.slow();
-  const location = path.resolve(`e2e/.runtime/config-recovery-${Date.now()}`);
+  const location = browserStatePath(`runtime/config-recovery-${Date.now()}`);
   const created = await page.request.post("/api/projects", {
     data: {
       mode: "new",
@@ -546,7 +547,7 @@ test("E2E-CPC-04: board save retains its receipt and push review across status r
   page,
 }) => {
   test.slow();
-  const location = path.resolve(`e2e/.runtime/config-banner-${Date.now()}`);
+  const location = browserStatePath(`runtime/config-banner-${Date.now()}`);
   const created = await page.request.post("/api/projects", {
     data: {
       mode: "new",

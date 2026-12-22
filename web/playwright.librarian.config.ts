@@ -1,7 +1,6 @@
-import path from "node:path";
-
 import { defineConfig, devices } from "@playwright/test";
 
+import { browserStatePath } from "./e2e/_seed/state";
 import { resolvePostgresDbUrl } from "./lib/db/postgres-url";
 import {
   LIBRARIAN_SUPERVISOR_URL,
@@ -38,7 +37,7 @@ export default defineConfig({
       testMatch: liveAdapter ? liveMatch : /librarian-acceptance\.spec\.ts$/,
       use: {
         ...devices["Desktop Chrome"],
-        storageState: "e2e/.auth/admin.json",
+        storageState: browserStatePath("auth/admin.json"),
       },
     },
   ],
@@ -53,7 +52,7 @@ export default defineConfig({
       DB_URL: resolvePostgresDbUrl(),
       AUTH_SECRET:
         process.env.AUTH_SECRET ?? "e2e-insecure-test-secret-change-me",
-      MAISTER_RUNTIME_ROOT: path.resolve("e2e/.runtime-librarian-web"),
+      MAISTER_RUNTIME_ROOT: browserStatePath("runtime-librarian-web"),
       MAISTER_WORKTREES_ROOT: worktreesRoot,
       MAISTER_SUPERVISOR_URL: LIBRARIAN_SUPERVISOR_URL,
       MAISTER_API_BASE_URL: baseURL,

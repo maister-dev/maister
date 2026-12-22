@@ -15,10 +15,10 @@
 //   → in the editor, Save the draft → assert it persists across a reload.
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import path from "node:path";
 
 import { test, expect, type Page } from "@playwright/test";
 
+import { browserStatePath } from "./_seed/state";
 import { withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
 
@@ -33,7 +33,7 @@ type FlowViewerFixture = {
 
 function loadFixture(): FlowViewerFixture {
   const all = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
   ) as { byKey: { flowViewer: FlowViewerFixture } };
 
   return all.byKey.flowViewer;

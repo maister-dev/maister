@@ -1,7 +1,6 @@
-import path from "node:path";
-
 import { defineConfig, devices } from "@playwright/test";
 
+import { browserStatePath } from "./e2e/_seed/state";
 import { resolvePostgresDbUrl } from "./lib/db/postgres-url";
 import {
   EXECUTION_AB_SUPERVISOR_URL,
@@ -44,7 +43,7 @@ export default defineConfig({
       testMatch: /execution-ab-.*\.spec\.ts$/,
       use: {
         ...devices["Desktop Chrome"],
-        storageState: "e2e/.auth/admin.json",
+        storageState: browserStatePath("auth/admin.json"),
       },
     },
   ],
@@ -61,7 +60,7 @@ export default defineConfig({
       AUTH_SECRET,
       // Disjoint from the supervisor's runtime root (a fresh temp dir owned by
       // the real-supervisor harness): the web never reads host runtime data.
-      MAISTER_RUNTIME_ROOT: path.resolve("e2e/.runtime-execution-ab-web"),
+      MAISTER_RUNTIME_ROOT: browserStatePath("runtime-execution-ab-web"),
       MAISTER_WORKTREES_ROOT: worktreesRoot,
       MAISTER_SUPERVISOR_URL: EXECUTION_AB_SUPERVISOR_URL,
       MAISTER_API_BASE_URL: BASE_URL,

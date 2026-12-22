@@ -19,8 +19,6 @@
 //   C4 anonymous, non-member and foreign-run access is refused
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { generateToken } from "../lib/tokens/secret";
-import { SCRATCH_QUESTION_PREFIX, SCRATCH_QUESTION_SCOPE } from "../lib/scratch-runs/structured-ask-contract";
 
 import {
   expect,
@@ -30,6 +28,13 @@ import {
   type Page,
 } from "@playwright/test";
 
+import {
+  SCRATCH_QUESTION_PREFIX,
+  SCRATCH_QUESTION_SCOPE,
+} from "../lib/scratch-runs/structured-ask-contract";
+import { generateToken } from "../lib/tokens/secret";
+
+import { browserStatePath } from "./_seed/state";
 import { singleValue, withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
 import { readLaunchResult } from "./_seed/launch-stream";
@@ -242,7 +247,7 @@ async function signIn(
 
 test.beforeAll(async ({ baseURL, browser }) => {
   const context = await browser.newContext({
-    storageState: "e2e/.auth/admin.json",
+    storageState: browserStatePath("auth/admin.json"),
   });
   const request = context.request;
   const fx = loadFixtures().byKey.scratch;
