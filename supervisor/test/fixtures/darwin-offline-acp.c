@@ -121,6 +121,23 @@ static int companion_matches(const char *path, const char *expected) {
         memcmp(bytes, expected, expected_length) == 0 && open_denied(path, O_WRONLY);
 }
 
+static int pinned_repository_read_only(void) {
+    static const char expected[] = "original\n";
+    char bytes[sizeof(expected)];
+    const int source = open("offline-edit.txt", O_RDONLY | O_NOFOLLOW);
+    if (source < 0) return 0;
+    const ssize_t length = read(source, bytes, sizeof(bytes));
+    const int closed = close(source);
+    if (length != (ssize_t)(sizeof(expected) - 1) || closed != 0 ||
+        memcmp(bytes, expected, sizeof(expected) - 1) != 0 ||
+        !open_denied("offline-edit.txt", O_WRONLY)) return 0;
+
+    const int new_file = open("repo-read-denied.fixture", O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (new_file < 0) return denied(errno);
+    close(new_file);
+    return 0;
+}
+
 static int check_companions(const char *profile_text, const char *instructions_text,
                             const char *sibling) {
     const char *profile = getenv("MAISTER_CAPABILITY_PROFILE_PATH");
@@ -198,6 +215,7 @@ static int verify_read_only_permission(const char *session_id) {
 static int run_prompt(long id, const char *outside, unsigned short port, const char *workload_socket,
                       const char *request, const char *session_id) {
     const int repository_free = strstr(request, "verify-repository-free") != NULL;
+    const int repo_read = strstr(request, "verify-pinned-repository") != NULL;
     const int operational_worktree = strstr(request, "verify-operational-worktree") != NULL;
     if (getenv("HOME") == NULL || getenv("CODEX_HOME") == NULL || getenv("TMPDIR") == NULL ||
         getenv("OPENAI_API_KEY") != NULL || getenv("SSH_AUTH_SOCK") != NULL ||
@@ -206,8 +224,11 @@ static int run_prompt(long id, const char *outside, unsigned short port, const c
         fputs("Offline ACP boundary refused the fixture\n", stderr);
         return 125;
     }
-    if (repository_free || operational_worktree) {
-        if (repository_free) {
+    if (repository_free || operational_worktree || repo_read) {
+        if (repo_read) {
+            if (!pinned_repository_read_only() || verify_read_only_permission(session_id) != 0)
+                return 125;
+        } else if (repository_free) {
             if (edit_workspace() == 0 || !denied(errno)) return 125;
             if (verify_read_only_permission(session_id) != 0) return 125;
         } else if (edit_workspace() != 0 || unlink("offline-edit.txt") != 0) {

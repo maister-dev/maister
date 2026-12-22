@@ -42,6 +42,7 @@ import { executeWorkloadControl } from "../../src/connector/read-dispatch";
 import { openHostState } from "../../src/host-state";
 import { ProtectedSessionCreateResultSchema } from "../../src/runtime-events";
 import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root";
+import { executeWorkspaceGit, repositoryGitPolicy } from "../../src/workspace-source";
 import {
   createDarwinOfflineAcpFixture,
   createDarwinOfflineWorktree,
@@ -881,7 +882,10 @@ for (const scenario of [
   );
 
 
-test("ordinary protected HTTP create uses a prepared repository-free workspace", { timeout: 15_000 }, async () => {
+for (const workspaceMode of ["none", "repo_read"] as const)
+test(`protected operational HTTP create uses a prepared ${workspaceMode} workspace with L1`, { timeout: 30_000 }, async () => {
+  const repoRead = workspaceMode === "repo_read";
+  const originalRepositories = process.env.MAISTER_WORKSPACE_REPOSITORIES;
   const root = await realpath(await mkdtemp("/tmp/ms-no-repo."));
   const homeRoot = join(root, "homes");
   const state = openHostState({ stateDir: join(root, "db") });
@@ -894,9 +898,14 @@ test("ordinary protected HTTP create uses a prepared repository-free workspace",
       fixtureSupervisorRelease(root),
       assertCanonicalDirectoryNoFollow(homeRoot),
     ]);
+    const source = repoRead ? await createDarwinOfflineWorktree(root) : undefined;
+    const commit = source ? await executeWorkspaceGit([
+      ...repositoryGitPolicy(), "-C", source.repo, "rev-parse", "--verify", "HEAD^{commit}",
+    ]) : null;
+    if (source) process.env.MAISTER_WORKSPACE_REPOSITORIES = JSON.stringify({ fixture: source.repo });
     const capability = {
       ...fixtureIsolationCapability(state),
-      profiles: [{ workloadClass: "acp_session", workspace: "none", network: "none", hardLimits: [] }] as const,
+      profiles: [{ workloadClass: "acp_session", workspace: workspaceMode, network: "none", hardLimits: [] }] as const,
     };
     let launches = 0;
     host = await bootHost({
@@ -929,7 +938,9 @@ test("ordinary protected HTTP create uses a prepared repository-free workspace",
         workspaceProtocol: 1,
         command: { id: prepareId, kind: "workspace.prepare", issuedAt: new Date().toISOString() },
         owner,
-        payload: { mode: "emptyDirectory", inputDigest: "a".repeat(64) },
+        payload: commit
+          ? { mode: "readOnlyCheckout", repositoryId: "fixture", commit, inputDigest: "a".repeat(64) }
+          : { mode: "emptyDirectory", inputDigest: "a".repeat(64) },
       },
     });
     assert.equal(accepted.statusCode, 202, accepted.body);
@@ -939,8 +950,14 @@ test("ordinary protected HTTP create uses a prepared repository-free workspace",
     const { handle, generation } = (prepared.body as { result: { workspace: { handle: string; generation: number } } }).result.workspace;
     const workspace = state.getWorkspace(handle);
     assert.ok(workspace);
-    assert.equal(workspace.repoPath, null);
-    assert.deepEqual(await readdir(workspace.realPath), []);
+    if (repoRead) {
+      assert.ok(workspace.repoPath);
+      assert.equal(state.workspacePreparationBaseline(handle, generation), commit);
+      assert.equal(await readFile(join(workspace.realPath, offlineEditPath), "utf8"), "original\n");
+    } else {
+      assert.equal(workspace.repoPath, null);
+      assert.deepEqual(await readdir(workspace.realPath), []);
+    }
     const limitsBase = {
       maxSizeMiB: 128,
       maxDurationSeconds: 60,
@@ -972,7 +989,7 @@ test("ordinary protected HTTP create uses a prepared repository-free workspace",
       assert.equal(result.verdict, "clean", JSON.stringify(result));
       return result;
     }
-    const baseline = await integrity("capture", { expectedHead: null, ownedBranchRef: null });
+    const baseline = await integrity("capture", { expectedHead: commit, ownedBranchRef: null });
     assert.equal(baseline.generation, 0);
     const { manifestDigest } = await materializeEmptyInputs(host, owner, handle);
     const advanced = await integrity("advance", {
@@ -985,7 +1002,7 @@ test("ordinary protected HTTP create uses a prepared repository-free workspace",
     const verification = {
       expectedBaselineGeneration: 1,
       expectedBaselineDigest: advanced.baselineDigest,
-      expectedHead: null,
+      expectedHead: commit,
       ownedBranchRef: null,
       materializationDigest: manifestDigest,
       contextVectorDigest: advanced.contextVectorDigest,
@@ -994,10 +1011,10 @@ test("ordinary protected HTTP create uses a prepared repository-free workspace",
     await integrity("verify", { ...verification, verifyPhase: "pre_create" });
 
     const resolved = resolveIsolationPolicy({
-      platform: { required: true, workspace: "none", network: "none" },
+      platform: { required: true, workspace: workspaceMode, network: "none" },
       restrictions: [],
       assignedGrants: {},
-      demand: { required: true, workspace: "none", network: "none" },
+      demand: { required: true, workspace: workspaceMode, network: "none" },
     });
     assert.ok(resolved.allowed);
     const commandId = randomUUID();
@@ -1012,7 +1029,7 @@ test("ordinary protected HTTP create uses a prepared repository-free workspace",
       authorityDigest: "b".repeat(64),
       expiresAt: new Date(Date.now() + 10_000).toISOString(),
     });
-    const created = await postJson(host.url + "/sessions", envelope("session.create", fence, {
+    const request = {
       executionWorkspaceId: handle,
       readOnlySession: true,
       agentKind: "operational",
@@ -1022,7 +1039,20 @@ test("ordinary protected HTTP create uses a prepared repository-free workspace",
       runner: { version: 1, runnerId: "codex-default", adapter: "codex", capabilityAgent: "codex",
         model: "fixture", provider: { kind: "openai" }, permissionPolicy: "default" },
       isolationIntent: intent,
-    }, commandId));
+    } as const;
+    if (repoRead) {
+      const refusedId = randomUUID();
+      const refused = await postJson(host.url + "/sessions", envelope("session.create", fence, {
+        ...request,
+        readOnlySession: false,
+        isolationIntent: { ...intent, owner: { ...intent.owner, commandId: refusedId } },
+      }, refusedId));
+      assert.equal(refused.status, 409, JSON.stringify(refused.body));
+      assert.match(JSON.stringify(refused.body), /isolation_unavailable/u);
+      assert.equal(state.getReceipt(refusedId), null);
+      assert.equal(launches, 0);
+    }
+    const created = await postJson(host.url + "/sessions", envelope("session.create", fence, request, commandId));
     assert.equal(created.status, 201, JSON.stringify(created.body));
     assert.equal(launches, 1);
     const result = ProtectedSessionCreateResultSchema.parse(created.body);
@@ -1030,17 +1060,22 @@ test("ordinary protected HTTP create uses a prepared repository-free workspace",
     await integrity("verify", { ...verification, verifyPhase: "pre_prompt" });
     const reply = await completePrompt(host, result.sessionId, envelope("session.prompt", fence, {
       stepId: "fixture",
-      prompt: "verify-repository-free",
+      prompt: repoRead ? "verify-pinned-repository" : "verify-repository-free",
       isolationBinding: { version: 1, createCommandId: commandId,
         executionId: result.isolationApplied.executionId, policyDigest: intent.policyDigest },
     }));
     assert.equal(reply.status, 200, JSON.stringify(reply.body));
-    assert.deepEqual(await readdir(workspace.realPath), []);
+    if (repoRead)
+      assert.equal(await readFile(join(workspace.realPath, offlineEditPath), "utf8"), "original\n");
+    else
+      assert.deepEqual(await readdir(workspace.realPath), []);
     const stopped = await postJson(`${host.url}/sessions/${result.sessionId}`, envelope("session.delete", fence), "DELETE");
     assert.equal(stopped.status, 204, JSON.stringify(stopped.body));
     assert.equal(state.isolation.get(result.isolationApplied.executionId)?.retirement_kind, "scope_empty");
     await integrity("verify", { ...verification, verifyPhase: "terminal" });
   } finally {
+    if (originalRepositories === undefined) delete process.env.MAISTER_WORKSPACE_REPOSITORIES;
+    else process.env.MAISTER_WORKSPACE_REPOSITORIES = originalRepositories;
     await host?.stop();
     state.close();
     await rm(root, { recursive: true, force: true });

@@ -35,6 +35,8 @@ import {
 } from "./protected-session-mcp";
 import { SupervisorError } from "./types";
 import { verifyWorkspaceSessionInputs } from "./workspace-input-materialization";
+import { verifyWorkspaceFileRoot } from "./workspace-file-root";
+import { executeWorkspaceGit, repositoryGitPolicy } from "./workspace-source";
 
 /** Host composition only. Never select a driver, executable or home from an HTTP field. */
 export type OfflineIsolationDriver = Readonly<{
@@ -71,20 +73,23 @@ export function assertOfflineReady(
   intent: IsolationIntent,
   connectorOrigin?: unknown,
 ): void {
+  const { workspace } = intent.policy;
+  const readOnlyOperational = request.agentKind === "operational" &&
+    (workspace === "none" || workspace === "repo_read");
   if (
     process.platform !== "darwin" ||
     !request.runner ||
     request.runner.model !== request.executor.model ||
     Object.keys(request.runner.provider).length !== 1 ||
     (request.sessionName ?? "default") !== "default" ||
-    (intent.policy.workspace !== "worktree" && intent.policy.workspace !== "none") ||
+    (workspace !== "worktree" && workspace !== "none" && workspace !== "repo_read") ||
+    (workspace === "repo_read" && !readOnlyOperational) ||
     intent.policy.serviceIds.length ||
     intent.policy.destinationIds.length ||
     request.enforcementProfile ||
     request.hooksConfig ||
     request.autoApprovePermissions ||
-    (request.readOnlySession === true) !==
-      (intent.policy.workspace === "none" && request.agentKind === "operational") ||
+    (request.readOnlySession === true) !== readOnlyOperational ||
     request.packageSkillView ||
     request.addressedPackageSkills?.length ||
     (request.capabilityInstructionsObjectId !== undefined) !==
@@ -96,6 +101,41 @@ export function assertOfflineReady(
   requireProtectedMcpSelection(driver.mcp, request, intent, connectorOrigin);
   const { mcpServers: _mcpServers, ...unprivileged } = request;
   driver.assertRunnerReady(provisionProtectedCodexRequest(unprivileged, {}), intent);
+}
+
+async function assertPinnedRepoRead(input: Readonly<{
+  state: HostState;
+  workspaceId: string;
+  generation: number;
+  root: WorkspaceFileRoot;
+  materializationDigest: string;
+}>): Promise<void> {
+  const { state, workspaceId, generation, root, materializationDigest } = input;
+  const pinnedCommit = state.workspacePreparationBaseline(workspaceId, generation);
+  if (!pinnedCommit) unavailable();
+
+  await verifyWorkspaceFileRoot(root);
+  const [baseline, head, branch] = await Promise.all([
+    state.operationalIntegrity.loadLatestSnapshot(workspaceId, generation, "primary", 0),
+    executeWorkspaceGit([
+      ...repositoryGitPolicy(), "-C", root.realPath, "rev-parse", "--verify", "HEAD^{commit}",
+    ]),
+    executeWorkspaceGit([
+      ...repositoryGitPolicy(), "-C", root.realPath, "rev-parse", "--abbrev-ref", "HEAD",
+    ]),
+  ]);
+  if (
+    !baseline.ok ||
+    baseline.snapshot.generation < 1 ||
+    baseline.snapshot.materializationDigest !== materializationDigest ||
+    baseline.baseline.version !== 3 ||
+    baseline.baseline.resourceKind !== "ephemeral_checkout" ||
+    baseline.baseline.branch !== "HEAD" ||
+    baseline.baseline.head !== pinnedCommit ||
+    head !== pinnedCommit ||
+    branch !== "HEAD"
+  )
+    unavailable();
 }
 
 export async function offlineSessionOptions(
@@ -148,6 +188,16 @@ export async function offlineSessionOptions(
   if (!retained?.inputDigest || !retained.materializationDigest)
     return unavailable();
   assertCurrent();
+  const repoRead = intent.policy.workspace === "repo_read"
+    ? {
+        state,
+        workspaceId: address.id,
+        generation: address.generation,
+        root,
+        materializationDigest: retained.materializationDigest,
+      }
+    : undefined;
+  if (repoRead) await assertPinnedRepoRead(repoRead);
   const facade = requireProtectedMcpSelection(driver.mcp, request, intent, input.connectorOrigin);
   const mcpDriver = driver.mcp;
   if (Boolean(facade) !== Boolean(admission.mcpFacade))
@@ -199,6 +249,10 @@ export async function offlineSessionOptions(
 
       if (!inputs || inputs.contextMounts?.length || inputs.claudeSubagent)
         unavailable();
+      if (repoRead) {
+        if (inputs.readOnlyCheckout !== true) unavailable();
+        await assertPinnedRepoRead(repoRead);
+      }
       if (companions)
         await recheckProtectedCapabilityCompanions(companionInput, companions);
     },

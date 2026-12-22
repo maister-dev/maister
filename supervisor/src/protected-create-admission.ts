@@ -29,6 +29,7 @@ import {
 } from "../../runtime/execution-isolation";
 import { IsolationPolicyError } from "../../runtime/isolation-access-policy";
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
+import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 
 import { commandRequestDigest } from "./command-receipts";
 import {
@@ -184,7 +185,7 @@ export async function executeQualifiedProtectedCreate(
   }
 
   function assertWorkspaceAndCapability(intent: IsolationIntent) {
-    const { target } = intent;
+    const { target, policy } = intent;
     const address = target.workspace;
     const currentFence = state.getFence(fence.runId);
     const workspace = address && state.getWorkspace(address.id);
@@ -204,6 +205,10 @@ export async function executeQualifiedProtectedCreate(
       workspace.releasedAt !== null ||
       execution?.generation !== address.generation ||
       execution.operationClaimId !== null ||
+      (policy.workspace === "repo_read" &&
+        (workspace.kind !== "git_worktree" || workspace.companyId != null ||
+          execution.preparationMode !== "readOnlyCheckout" ||
+          !GIT_OBJECT_ID.test(state.workspacePreparationBaseline(address.id, address.generation) ?? ""))) ||
       !isCapabilityCurrent(intent)
     )
       return unavailable(
@@ -235,6 +240,8 @@ export async function executeQualifiedProtectedCreate(
       (request.data.runner !== undefined &&
         request.data.runner.adapter !== "codex") ||
       Boolean(request.data.outputObjects?.length) ||
+      (policy.workspace === "repo_read" &&
+        (request.data.agentKind !== "operational" || request.data.readOnlySession !== true)) ||
       (qualification.scopedMcp
         ? request.data.mcpServers?.length !== 1 ||
           request.data.mcpServers[0]?.env?.MAISTER_MCP_TOOLSET !== "project-run" ||
