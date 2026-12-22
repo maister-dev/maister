@@ -300,6 +300,21 @@ async function removeFailedPostgresAllocation(
 
       if (inspected.Config.Labels[DATABASE_ALLOCATION_LABEL] !== allocationId)
         throw new InvocationOwnershipError("database allocation label changed");
+      const port = "5432/tcp";
+
+      logger.warn(
+        {
+          phase: "container-start-inspection",
+          allocationId,
+          containerId: id,
+          state: inspected.State?.Status,
+          health: inspected.State?.Health?.Status,
+          oomKilled: inspected.State?.OOMKilled,
+          requestedBindings: inspected.HostConfig?.PortBindings?.[port]?.length,
+          publishedBindings: inspected.NetworkSettings?.Ports?.[port]?.length,
+        },
+        "inspected failed PostgreSQL allocation before owned removal",
+      );
       const removal = {
         force: true,
         v: true,

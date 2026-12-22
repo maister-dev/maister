@@ -371,13 +371,18 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
   async function project() {
     const client = await personal("projects:read");
 
-    return z
+    const listed = z
       .object({
         projects: z
           .array(z.object({ slug: z.string(), id: z.string() }))
           .nonempty(),
       })
-      .parse(await call(client, "project_list")).projects[0];
+      .parse(await call(client, "project_list"));
+    const owned = listed.projects.filter(({ id }) => id === stack.projectId);
+
+    expect(owned).toHaveLength(1);
+
+    return owned[0];
   }
 
   it("IT-EXSG-03 requires fresh consent to change and delete the discovered destination", async () => {
@@ -767,9 +772,25 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
       (await credential("S", ["agents:read"])).secret,
       "project-integration",
     );
-    const agentId = z
-      .object({ items: z.array(z.object({ agentId: z.string() })).nonempty() })
-      .parse(await call(reader, "agent_list", { slug })).items[0].agentId;
+    const catalog = z.object({
+      items: z.array(z.object({ agentId: z.string() })).nonempty(),
+      nextCursor: z.string().optional(),
+    });
+    const seen = new Set<string>();
+    const { agentId } = seeded;
+    let cursor: string | undefined;
+
+    for (;;) {
+      const page = catalog.parse(
+        await call(reader, "agent_list", { slug, ...(cursor ? { cursor } : {}) }),
+      );
+
+      if (page.items.some((agent) => agent.agentId === agentId)) break;
+      if (!page.nextCursor || seen.has(page.nextCursor))
+        throw new Error("Seeded agent missing from the authorized catalog");
+      cursor = page.nextCursor;
+      seen.add(cursor);
+    }
     const variant = "legacy_project_webhook";
     const input = { agentId, variant, projectId };
 
