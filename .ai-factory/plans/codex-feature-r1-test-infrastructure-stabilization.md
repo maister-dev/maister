@@ -6,7 +6,7 @@ Planning branch base: `b0620f5e332acc14872a910993cf18a6d4de6be3` (PR #80 merged)
 Planning review master: [bac7508790df3c523cfa6633aa66470a0673c980](https://github.com/maister-dev/maister/commit/bac7508790df3c523cfa6633aa66470a0673c980)
 Implementation base: [177e92cda01b66ce0c01026589dc09595b0497ed](https://github.com/maister-dev/maister/commit/177e92cda01b66ce0c01026589dc09595b0497ed)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
-Status: Local implementation in progress. Current work: installed control diagnostics and termination controls. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: real browser teardown. Hosted CI is not authorized.
 
 ## Settings
 
@@ -540,6 +540,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C2 and C7. Shared E2E-RWS-06 passed Chromium then failed Firefox on a consumed review. Each selected execution now gets its own project, Git worktree, Run and request. The first isolated run hit a preview timeout and a Firefox navigation abort. Separate the attempt and review pages within the same signed-in context. Cold Node 24.24.0 Flow selection passed auth, Chromium and Firefox in 17.3 seconds of browser time. File, directory, regex, grep, project, nine config lists, rejected empty and mixed native selection and actual Spaces and Flow receipts checked. Build times varied sharply under load. No speed or stability claim. Numeric exit 7 was lost on cleanup failure, now preserved. Focused wrapper and PG controls 33/33.
 
 - C5 and C7. Master 51013149111 RU snapshot has the selected E2E workbench chip and an expanded active Related task combobox. Reuse the keyboard exit for both lookup kinds and verify blur and aria-expanded=false. The unchanged localized ordering and token assertions passed in a real cold run of pnpm --filter maister-web test:e2e --project=authed e2e/r1-structured-ask.spec.ts. Six passed including setup, both English variants, Russian, Space and retained answers. Browser time 29.4 seconds. Hosted repetition remains open.
+
+- C5 and C10. Added counters for eligible recovery requests and replies, lease and retry timestamps, and matching local receipt phases to the existing Stage D permission timeout path. Preserve the original wait error if evidence inspection also fails. No change to recovery or acceptance thresholds. Node 24 local Stage D evidence checks 13/13, documentation, contracts, all requirement groups and Web typecheck passed. The installed transport experiment and its timeout branch have not run on this candidate.
 
 ## Commit Plan
 
