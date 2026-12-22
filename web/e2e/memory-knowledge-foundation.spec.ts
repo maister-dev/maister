@@ -10,7 +10,7 @@ import ru from "../messages/ru.json" with { type: "json" };
 
 import { chooseSelectOption } from "./_seed/select-field";
 import { withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadBrowserBase, loadPlatformAgents } from "./_seed/fixtures";
 import "./helpers/memory-foundation-disclosure";
 
 const locales = { en, ru };
@@ -305,8 +305,8 @@ test("a company reviewer can atomically confirm an agent proposal only after rec
   context,
 }, testInfo) => {
   test.setTimeout(90_000);
-  const { adminEmail, adminPassword, byKey } = loadFixtures();
-  const { projectId, helperAgentId: agentId } = byKey.platformAgents;
+  const { adminEmail, adminPassword } = loadBrowserBase();
+  const { projectId, helperAgentId: agentId } = loadPlatformAgents();
   const reviewerId = randomUUID();
   const runId = randomUUID();
   const agentToken = generateToken();
@@ -717,7 +717,7 @@ test("E2E-KW-02 organizes existing lessons and exchanges the topic through the O
   const sourceId = randomUUID();
   const readerId = randomUUID();
   const readerEmail = `knowledge-reader-${readerId}@example.test`;
-  const { adminEmail, adminPassword } = loadFixtures();
+  const { adminEmail, adminPassword } = loadBrowserBase();
   const sourceTitles = [
     "Task status depends on the current result",
     "Explain whether a status is pending",

@@ -14,38 +14,19 @@
 //   → CLICK Fork → assert navigation to /flows/{projectSlug}/{capId} (editor)
 //   → in the editor, Save the draft → assert it persists across a reload.
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
 
 import { test, expect, type Page } from "@playwright/test";
 
-import { browserStatePath } from "./_seed/state";
 import { withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
-
-type FlowViewerFixture = {
-  projectSlug: string;
-  flowRefId: string;
-  revisionId: string;
-  implementNode: string;
-  reviewNode: string;
-  sampleFilePath: string;
-};
-
-function loadFixture(): FlowViewerFixture {
-  const all = JSON.parse(
-    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
-  ) as { byKey: { flowViewer: FlowViewerFixture } };
-
-  return all.byKey.flowViewer;
-}
+import { loadBrowserBase, loadFlowViewer } from "./_seed/fixtures";
 
 for (const denied of ["inactive", "password-reset"] as const) {
   test(`Studio package navigation denies an existing ${denied} session`, async ({
     browser,
     baseURL,
   }) => {
-    const { flowRefId } = loadFixture();
-    const template = loadFixtures().users.memberCandidate;
+    const { flowRefId } = loadFlowViewer();
+    const template = loadBrowserBase().users.admin;
     const userId = randomUUID();
     const email = `studio-package-${userId}@example.test`;
     const packagePath = `/studio/packages/${flowRefId}`;
@@ -135,7 +116,7 @@ for (const denied of ["inactive", "password-reset"] as const) {
 test("UX-01D Run and explicit viewer links retain the old Flow revision after enablement moves", async ({
   page,
 }) => {
-  const fx = loadFixture();
+  const fx = loadFlowViewer();
   const flow = randomUUID();
   const flowRef = `history-${flow}`;
   const oldRevision = randomUUID();
@@ -274,7 +255,7 @@ async function replaceEditorContent(page: Page, text: string): Promise<void> {
 test("nav-path: board → package viewer → open file → fork → editor → save", async ({
   page,
 }) => {
-  const fx = loadFixture();
+  const fx = loadFlowViewer();
 
   // Entry: the project board, Packages tab (the only page.goto; the rest is
   // clicking). The packages panel lists the seeded installed package.

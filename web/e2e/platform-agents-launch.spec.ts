@@ -11,7 +11,8 @@ import path from "node:path";
 import { test, expect } from "@playwright/test";
 
 import { withE2EDb, singleValue } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { accountForCase } from "./_seed/account";
+import { loadPlatformAgents } from "./_seed/fixtures";
 import {
   E2E_HOLD_TURN_MARKER,
   STUB_SESSIONS_DIR,
@@ -31,7 +32,7 @@ function releaseSession(sessionId: string): void {
 test("manual agent launch: run visible with the agent chip, then finalizes Done", async ({
   page,
 }) => {
-  const fx = loadFixtures().byKey.platformAgents;
+  const fx = loadPlatformAgents();
 
   await page.goto(`/projects/${fx.projectSlug}/tasks/${fx.manualTaskNumber}`);
   const session = await launchTaskAgent(page, fx.helperAgentId);
@@ -71,7 +72,7 @@ test("E2E-SR-01 create, edit, clear and execute independent scheduled requests (
   browser,
 }) => {
   test.setTimeout(180_000);
-  const { scheduled, helperAgentId } = loadFixtures().byKey.platformAgents;
+  const { scheduled, helperAgentId } = loadPlatformAgents();
   const fx = { ...scheduled, helperAgentId };
   const endpoint = `/api/projects/${fx.projectSlug}/agents/${fx.helperAgentId}`;
   const detailUrl = `/projects/${fx.projectSlug}/agents/${encodeURIComponent(fx.helperAgentId)}`;
@@ -247,7 +248,11 @@ test("E2E-SR-01 create, edit, clear and execute independent scheduled requests (
         { timeout: 30_000 },
       )
       .toBe("Done");
-    const viewer = loadFixtures().users.memberCandidate;
+    const viewer = await accountForCase(test.info(), {
+      role: "member",
+      accountStatus: "active",
+      mustChangePassword: false,
+    });
 
     await withE2EDb((pool) =>
       pool.query(

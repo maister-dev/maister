@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 check selected profiles for unauthenticated Chromium, administrative accounts, assignments and platform agents.. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C7 verify catalog readers and isolate project membership transitions.. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -343,6 +343,7 @@ pnpm validate:spaces-coverage
   - [x] Reproduce ROC-10 granting shared users assignments:read and specialists:read before AV-06. Isolate policy principals. Verify all four remote operational and six specialist journeys in order without suppressing the duplicate-grant refusal.
   - [x] Remove the shared MAISTER_TEST_CHILD_AGENT_ID write after reproducing caller environment corruption on failed global setup. Use the seeded worker registration for browser delegation and the case-owned ID in the Node loop.
   - [x] Match the original two-worker 35-case Agent, Flow, Librarian and Scheduler selection on 4bba8cdff. Confirm the two Done successors and the downstream Russian pagination case, with zero skipped or retried titles.
+  - [x] Verify the runner setup on all 19/19 original assignment, rework, active-workspace, runner-settings and task-launch gating cases with two workers, no retries.
   - [ ] Compare the combined delayed-create and projection deadline schedule with the original IT-CBA-05 interruption. Complete the stability streak.
   - [ ] Finish order, pagination, cache and teardown classification for the other owners.
 - [ ] **T18 M** Extend existing wait helpers with separate typed receipt, durable state, readiness, stream and physical-exit predicates. Subscribe before triggering or replay from a cursor. Use read-only bounded DB observations when no event exists. Fail immediately on terminal mismatch or owner death. On deadline retain last safe value, sequence, expected identity and pending owners. Cancel and await losers, remove listeners and drain timers. No test poll drives product progress.
@@ -491,6 +492,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Migrate 15 board consumers to selected writers and validated board, Workbench and Scratch readers. Record package-management's implicit M22 and Studio Local Edit's second project. Remove standard provisioning for seven Studio and onboarding selections.
   - [x] Compare the 50 collected Work, Push, task, webhook, board, ACP and automation outcomes against the independent full list. Pass every first attempt on two workers with only board, scratch and workTable beyond the base install.
   - [x] Pass all 29 package, Studio and onboarding titles on two workers using only board, m22 and scratch beyond the base. Move Inbox, Scratch, Clipboard and localization reads to named, validated sets including the real M11a review and the Scratch project skill.
+  - [x] Resolve hidden M22 ownership in Memory disclosure and direct default runner use in Studio catalog preparation. Give the browser owner map typed writers and validated records for platform agents, registration and Flow package viewer.
   - [ ] Complete remaining domain extractions and narrow readbacks.
 - [x] **T26a M** Resolve the selection/seed dependency before extracting sets. Today `playwright.config.ts` consumes DB configuration, `auth.setup.ts` reads a fixed fixture file and `run.ts` selects native initialization from explicit basenames. Check discovery imports for runtime reads. Compare actual selected project, setup dependencies and cases under exact file, directory, regex, grep, project-only, list, empty and mixed-native arguments. Use the installed Playwright collector as authority, independently verify actual execution matches the provisioned selection, and reject unsupported mixed profiles before DB writes. No second regex grammar. Keep the working seeded list path until a separate discovery-only path passes parity. Record selection and seed-set IDs, never session data.
 - [ ] **T27 M** Provision immutable references once per invocation. Use test-scoped Playwright fixtures built on `isolated-admin.ts` and `withE2EDb` for independent users, writable projects, membership, tasks, runs, uploads, branches, cursors and session state. Key by invocation/project/worker/case. Maintain ADR-135's one DB per invocation. For independent mutating cases use a distinct invocation and database, with a separately verified Web runtime, unless a reviewed isolated clone binding is introduced. A namespace alone cannot isolate global scans, roles, queues or singleton settings. Restrict shared provisioning to immutable input, keep one intentionally dependent journey atomic, and measure the extra cost before rollout. Keep sequential steps when history is the behavior. Test concurrent scenarios with identical display names and distinct owners.
@@ -1116,6 +1118,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 0b1be7a9e Studio and onboarding match 29/29 first attempts. Narrow selections pass Web types, wrapper 26/26 and requirements. Agent retry integration 18/18 including real drift refusal.
 
 - C7 shared accounts removed from aggregate setup. C5 E2E-UX-03 replay 35/35 on 4bba8cdff including the previously blocked E2E-UIB-15. This single successful group is diagnostic.
+
+- C7 first typecheck found Studio catalog depended on the platformAgents runner field. Use the same seeded platform default directly. Include M22 for disclosure in both browser engines. Account wrapper 26/26 and task-launch selection 19/19 passed at their respective checkpoints.
 
 ## Commit Plan
 

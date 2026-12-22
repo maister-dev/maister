@@ -38,7 +38,10 @@ const profiles = {
     seed: "selected",
     reads: ["scratch"],
   },
-  "authed/company-brain.spec.ts": standard("m11a", "platformAgents"),
+  "authed/company-brain.spec.ts": {
+    seed: "selected",
+    reads: ["m11a", "platformAgents"],
+  },
   "authed/consensus-resolution.spec.ts": { seed: "base", reads: [] },
   // Desk projects the admin's actual cross-project decisions and stage panels.
   "authed/desk.spec.ts": {
@@ -51,7 +54,10 @@ const profiles = {
     reads: ["executionHost"],
   },
   "authed/flow-editor.spec.ts": { seed: "base", reads: [] },
-  "authed/flow-package-viewer.spec.ts": standard("users", "flowViewer"),
+  "authed/flow-package-viewer.spec.ts": {
+    seed: "selected",
+    reads: ["flowViewer"],
+  },
   "authed/flow-studio-artifacts.spec.ts": { seed: "base", reads: [] },
   "authed/flow-target-delegation.spec.ts": {
     seed: "selected",
@@ -102,7 +108,10 @@ const profiles = {
   },
   "authed/mcp-hub.spec.ts": { seed: "selected", reads: ["board"] },
   "authed/mcps.spec.ts": { seed: "base", reads: [] },
-  "authed/memory-knowledge-foundation.spec.ts": standard("platformAgents"),
+  "authed/memory-knowledge-foundation.spec.ts": {
+    seed: "selected",
+    reads: ["m22", "platformAgents"],
+  },
   "authed/model-suggestions.spec.ts": { seed: "base", reads: [] },
   "authed/multi-run-cost-policy.spec.ts": {
     seed: "selected",
@@ -128,12 +137,21 @@ const profiles = {
     reads: ["board", "scratch"],
   },
   "authed/platform-agents-activity.spec.ts": { seed: "base", reads: [] },
-  "authed/platform-agents-binding.spec.ts": standard("platformAgents"),
-  "authed/platform-agents-launch.spec.ts": standard("users", "platformAgents"),
+  "authed/platform-agents-binding.spec.ts": {
+    seed: "selected",
+    reads: ["platformAgents"],
+  },
+  "authed/platform-agents-launch.spec.ts": {
+    seed: "selected",
+    reads: ["platformAgents"],
+  },
   "authed/platform-agents-memory.spec.ts": { seed: "base", reads: [] },
   "authed/platform-agents-operational.spec.ts": { seed: "base", reads: [] },
-  "authed/platform-agents-page.spec.ts": standard("users"),
-  "authed/platform-agents-quarantine.spec.ts": standard("platformAgents"),
+  "authed/platform-agents-page.spec.ts": { seed: "base", reads: [] },
+  "authed/platform-agents-quarantine.spec.ts": {
+    seed: "selected",
+    reads: ["platformAgents"],
+  },
   "authed/platform-agents-remote-operational.spec.ts": standard("users"),
   "authed/portfolio-board.spec.ts": { seed: "selected", reads: ["board"] },
   "authed/pr-reopen.spec.ts": { seed: "selected", reads: ["prReopen"] },
@@ -153,7 +171,10 @@ const profiles = {
   "authed/project-automations.spec.ts": { seed: "selected", reads: ["board"] },
   "authed/project-members.spec.ts": standard("users", "board"),
   "authed/project-onboarding.spec.ts": { seed: "base", reads: [] },
-  "authed/project-registration.spec.ts": standard("users", "registration"),
+  "authed/project-registration.spec.ts": {
+    seed: "selected",
+    reads: ["registration"],
+  },
   "authed/push-notifications.spec.ts": { seed: "base", reads: [] },
   "authed/r1-structured-ask.spec.ts": {
     seed: "selected",
@@ -213,13 +234,18 @@ const profiles = {
   "flow-firefox/m15-readiness.spec.ts": { seed: "selected", reads: ["m15"] },
   "flow-firefox/m22-workbench.spec.ts": { seed: "selected", reads: ["m22"] },
   "flow-firefox/output-repair-rework.spec.ts": { seed: "base", reads: [] },
-  "knowledge-firefox/company-brain.spec.ts": standard("m11a", "platformAgents"),
+  "knowledge-firefox/company-brain.spec.ts": {
+    seed: "selected",
+    reads: ["m11a", "platformAgents"],
+  },
   "knowledge-firefox/inbox.spec.ts": {
     seed: "selected",
     reads: ["humanAsk", "reviewDiffScopes"],
   },
-  "knowledge-firefox/memory-knowledge-foundation.spec.ts":
-    standard("platformAgents"),
+  "knowledge-firefox/memory-knowledge-foundation.spec.ts": {
+    seed: "selected",
+    reads: ["m22", "platformAgents"],
+  },
   "knowledge-firefox/platform-agents-memory.spec.ts": {
     seed: "base",
     reads: [],
@@ -243,7 +269,7 @@ const profiles = {
     seed: "selected",
     reads: ["scratch"],
   },
-  "live-supervisor/live-remote-operational.spec.ts": standard(),
+  "live-supervisor/live-remote-operational.spec.ts": { seed: "base", reads: [] },
   "live-supervisor/live-stand-specialists.spec.ts": {
     seed: "native",
     reads: ["scratch"],
@@ -269,8 +295,8 @@ const profiles = {
     seed: "spaces",
     reads: ["spaces"],
   },
-  "studio-delivery/flow-node-question.spec.ts": standard(),
-  "studio-delivery/studio-catalog-delivery.spec.ts": standard(),
+  "studio-delivery/flow-node-question.spec.ts": { seed: "base", reads: [] },
+  "studio-delivery/studio-catalog-delivery.spec.ts": { seed: "base", reads: [] },
 } as const;
 
 type Profile = (typeof profiles)[keyof typeof profiles];

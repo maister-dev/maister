@@ -7,6 +7,7 @@ import { readPlannedSets } from "../browser-selection";
 import { seedM43CutoverFixture } from "./cutover-history";
 import { createE2EDbPool } from "./db";
 import {
+  createRegistrationFixture,
   orchestratorWriters,
   reviewWriters,
   runWriters,
@@ -15,6 +16,8 @@ import {
   seedBrowserSpaces,
   seedExecutionHostFixture,
   seedHumanAskFixture,
+  seedInstalledPackageFixture,
+  seedPlatformAgentsFixture,
   seedM16Fixture,
   seedMember,
   seedReviewProject,
@@ -40,6 +43,9 @@ function selectedWriters(pool: Pool, admin: E2EUserFixture): Writers {
     (review ??= seedReviewProject(pool, adminId));
 
   return {
+    registration: createRegistrationFixture,
+    flowViewer: () => seedInstalledPackageFixture(pool, adminId),
+    platformAgents: () => seedPlatformAgentsFixture(pool, adminId),
     activityFeed: () => seedActivityFeedFixture(pool, adminId),
     humanAsk: () => seedHumanAskFixture(pool, adminId),
     workTable: () => seedWorkTableFixture(pool, adminId),

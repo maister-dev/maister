@@ -33,24 +33,43 @@ export type E2EProjectFixture = {
 
 // M34 platform-agents fixture (ADR-089): manual launch, flow binding,
 // repo_read quarantine.
-export type E2EPlatformAgentsFixture = E2EProjectFixture & {
-  scheduled: { projectId: string; projectSlug: string };
-  helperAgentId: string;
-  auditorAgentId: string;
-  manualTaskId: string;
-  manualTaskNumber: number;
-  boundTaskId: string;
-  boundTaskNumber: number;
-  agentBodyMarker: string;
-  agentsRoot: string;
-  quarantine: {
-    projectId: string;
-    projectSlug: string;
-    repoPath: string;
-    taskId: string;
-    taskNumber: number;
-  };
-};
+const platformAgents = z.object({
+  projectId: z.string().uuid(),
+  projectSlug: z.string().min(1),
+  scheduled: z.object({
+    projectId: z.string().uuid(),
+    projectSlug: z.string().min(1),
+  }),
+  helperAgentId: z.string().min(1),
+  auditorAgentId: z.string().min(1),
+  manualTaskId: z.string().uuid(),
+  manualTaskNumber: z.number().int().positive(),
+  boundTaskId: z.string().uuid(),
+  boundTaskNumber: z.number().int().positive(),
+  agentBodyMarker: z.string().min(1),
+  agentsRoot: z.string().min(1),
+  // Quarantine dirties its own repo while a bound Flow needs a clean parent.
+  quarantine: z.object({
+    projectId: z.string().uuid(),
+    projectSlug: z.string().min(1),
+    repoPath: z.string().min(1),
+    taskId: z.string().uuid(),
+    taskNumber: z.number().int().positive(),
+  }),
+});
+
+export type E2EPlatformAgentsFixture = z.infer<typeof platformAgents>;
+
+const flowViewer = z.object({
+  projectSlug: z.string().min(1),
+  flowRefId: z.string().min(1),
+  revisionId: z.string().uuid(),
+  implementNode: z.string().min(1),
+  reviewNode: z.string().min(1),
+  sampleFilePath: z.string().min(1),
+});
+
+export type FlowViewerFixtureRecord = z.infer<typeof flowViewer>;
 
 // M37 (ADR-098) orchestrator-loop fixture: a launchable orchestrator flow + its
 // delegate-target worker agent.
@@ -83,12 +102,14 @@ export type E2EExecutionHostFixture = E2EProjectFixture & {
   taskNumber: number;
 };
 
-export type E2ERegistrationFixture = {
-  repoPath: string;
-  duplicateRepoPath: string;
-  expectedSlug: string;
-  duplicateSlug: string;
-};
+const registration = z.object({
+  repoPath: z.string().min(1),
+  duplicateRepoPath: z.string().min(1),
+  expectedSlug: z.string().min(1),
+  duplicateSlug: z.string().min(1),
+});
+
+export type E2ERegistrationFixture = z.infer<typeof registration>;
 
 // M16 Phase 8: external-operations API fixture. ONE project carrying both:
 //   • a LAUNCHABLE Backlog task (full on-disk git repo + enabled flow revision)
@@ -216,6 +237,7 @@ export type E2EFixtures = {
       scratch: E2EProjectFixture;
       scratchDetail: { scratchRunId: string };
       registration: E2ERegistrationFixture;
+      flowViewer: FlowViewerFixtureRecord;
       m16: E2EM16Fixture;
       m22: E2EM22Fixture;
       m43Cutover: z.infer<typeof cutover>;
@@ -366,6 +388,18 @@ export function loadReviewBoard(): z.infer<typeof reviewBoard> {
 
 export function loadScratchProject(): z.infer<typeof scratchProject> {
   return scratchProject.parse(readBrowserFixtureRecord("scratch"));
+}
+
+export function loadPlatformAgents(): E2EPlatformAgentsFixture {
+  return platformAgents.parse(readBrowserFixtureRecord("platformAgents"));
+}
+
+export function loadFlowViewer(): FlowViewerFixtureRecord {
+  return flowViewer.parse(readBrowserFixtureRecord("flowViewer"));
+}
+
+export function loadRegistration(): E2ERegistrationFixture {
+  return registration.parse(readBrowserFixtureRecord("registration"));
 }
 
 export function loadHumanAsk(): E2EHumanAskFixture {

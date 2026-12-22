@@ -14,7 +14,7 @@ import {
   type LiveRemoteHostCandidate,
 } from "../lib/execution-host/live-remote-operational-guard";
 import { singleValue } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadBrowserBase } from "./_seed/fixtures";
 
 const LIVE_REMOTE_ENABLED = process.env.E2E_LIVE_REMOTE_OPERATIONAL === "1";
 
@@ -22,7 +22,7 @@ async function signInLiveOperator(page: Page, _baseURL: string): Promise<void> {
   let email = process.env.E2E_LIVE_USER_EMAIL?.trim();
   let password = process.env.E2E_LIVE_USER_PASSWORD;
   if (!email || !password) {
-    const fixtures = loadFixtures();
+    const fixtures = loadBrowserBase();
     email = email || fixtures.users.admin.email;
     password = password || fixtures.users.admin.password;
   }

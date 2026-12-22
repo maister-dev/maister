@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { stringify } from "yaml";
 
 import { withE2EDb } from "./db";
-import { loadFixtures } from "./fixtures";
+import { loadBrowserBase } from "./fixtures";
+import { PLATFORM_DEFAULT_RUNNER_ID } from "./run-session";
 
 import { closeDb } from "@/lib/db/client";
 import { attachAgent } from "@/lib/agents/project-links";
@@ -79,7 +80,7 @@ async function writeMember(root: string, flow: MemberFlow): Promise<void> {
 }
 
 export async function seedStudioCatalogProject(endpoint: string) {
-  const fixtures = loadFixtures();
+  const fixtures = loadBrowserBase();
   const root = await mkdtempReal("studio-delivery-");
   const suffix = randomUUID().slice(0, 8);
   const projectSlug = `e2e-studio-delivery-${suffix}`;
@@ -89,7 +90,7 @@ export async function seedStudioCatalogProject(endpoint: string) {
     repoPath: await initRepo(
       join(resolveTestWorktreesRoot("e2e-live", process.env), projectSlug),
     ),
-    runnerId: fixtures.byKey.platformAgents.runnerId,
+    runnerId: PLATFORM_DEFAULT_RUNNER_ID,
   };
 
   // Each browser scenario installs a shared package with the same skill ID.

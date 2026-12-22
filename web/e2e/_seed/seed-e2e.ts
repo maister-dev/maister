@@ -22,6 +22,9 @@ import type { BrowserFixtureKey } from "../browser-fixture-profiles";
 import type { AdapterId } from "@/lib/acp-runners/adapter-support";
 import type {
   BrowserBase,
+  FlowViewerFixtureRecord,
+  E2EPlatformAgentsFixture,
+  E2ERegistrationFixture,
   E2EM22Fixture,
   E2EUserFixture as UserFixture,
   SpacesFixtures,
@@ -444,13 +447,6 @@ type HumanAskFixture = {
   question: string;
 };
 
-type RegistrationFixture = {
-  repoPath: string;
-  duplicateRepoPath: string;
-  expectedSlug: string;
-  duplicateSlug: string;
-};
-
 const ACCEPTANCE_MANIFEST = {
   schemaVersion: 1,
   name: "Acceptance Flow",
@@ -830,16 +826,6 @@ const M11C_REFUSE_MANIFEST = {
 const FLOW_VIEWER_SLUG = "e2e-flow-viewer";
 const FLOW_VIEWER_REF = "aif-flow-viewer";
 const FLOW_VIEWER_VERSION = "v0.0.1";
-
-type FlowViewerFixtureRecord = {
-  projectSlug: string;
-  flowRefId: string;
-  revisionId: string;
-  implementNode: string;
-  reviewNode: string;
-  // A bundle file the spec opens from the viewer's file list (kind: skill).
-  sampleFilePath: string;
-};
 
 // --- M19 fixture: reconcile + GC UI ----------------------------------------
 // One project carrying a recoverable Crashed flow run plus two terminal
@@ -3237,7 +3223,7 @@ export async function seedHumanAskFixture(
   };
 }
 
-async function createRegistrationFixture(): Promise<RegistrationFixture> {
+export async function createRegistrationFixture(): Promise<E2ERegistrationFixture> {
   const repoPath = path.join(RUNTIME_ROOT, "repos", REGISTRATION_SLUG);
   const duplicateRepoPath = path.join(
     RUNTIME_ROOT,
@@ -6128,7 +6114,7 @@ async function seedM23Fixture(
 // each run (rm + recreate) so re-seeds are clean. `flows.source` ==
 // `flow_revisions.source` (the `getFlowPackageDetail` join keys on both), and
 // `package_status='Installed'` keeps the revision out of the `Removed` filter.
-async function seedInstalledPackageFixture(
+export async function seedInstalledPackageFixture(
   pool: Pool,
   userId: string,
 ): Promise<FlowViewerFixtureRecord> {
@@ -6277,32 +6263,10 @@ async function seedInstalledPackageFixture(
   };
 }
 
-type PlatformAgentsFixture = ProjectFixture & {
-  scheduled: { projectId: string; projectSlug: string };
-  helperAgentId: string;
-  auditorAgentId: string;
-  manualTaskId: string;
-  manualTaskNumber: number;
-  boundTaskId: string;
-  boundTaskNumber: number;
-  agentBodyMarker: string;
-  agentsRoot: string;
-  // The repo_read quarantine scenario gets its OWN project: the spec dirties
-  // this repo mid-run, which would flake the clean-parent-repo precondition
-  // of the flow-binding launch if they shared one.
-  quarantine: {
-    projectId: string;
-    projectSlug: string;
-    repoPath: string;
-    taskId: string;
-    taskNumber: number;
-  };
-};
-
-async function seedPlatformAgentsFixture(
+export async function seedPlatformAgentsFixture(
   pool: Pool,
   adminId: string,
-): Promise<PlatformAgentsFixture> {
+): Promise<E2EPlatformAgentsFixture> {
   const base = await seedLaunchableProjectFixture(pool, {
     slug: AGENTS_SLUG,
     projectName: "E2E Agents",

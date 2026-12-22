@@ -11,14 +11,14 @@ import path from "node:path";
 import { test, expect } from "@playwright/test";
 
 import { singleValue } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadPlatformAgents } from "./_seed/fixtures";
 import { STUB_SESSIONS_DIR } from "./_seed/stub-supervisor";
 import { launchTaskAgent } from "./_seed/task-agent-launch";
 
 test("repo_read dirt quarantines the agent, comments the task, and refuses relaunch", async ({
   page,
 }) => {
-  const fx = loadFixtures().byKey.platformAgents;
+  const fx = loadPlatformAgents();
   const q = fx.quarantine;
 
   await page.goto(`/projects/${q.projectSlug}/tasks/${q.taskNumber}`);

@@ -6,7 +6,7 @@ import { expect } from "@playwright/test";
 import { z } from "zod";
 
 import { withE2EDb } from "./db";
-import { loadFixtures } from "./fixtures";
+import { loadBrowserBase, loadWorkbench } from "./fixtures";
 
 type Fact = Readonly<{
   id: string;
@@ -68,7 +68,8 @@ function snapshotItem(fact: Fact) {
 }
 
 export async function seedDisclosureHistory(page: Page, testInfo: TestInfo) {
-  const { adminPassword, users, byKey } = loadFixtures();
+  const { adminPassword, users } = loadBrowserBase();
+  const workbench = loadWorkbench();
   const viewerId = randomUUID();
   const email = `disclosure-${viewerId}@example.test`;
   const visibleProjectId = randomUUID();
@@ -96,7 +97,7 @@ export async function seedDisclosureHistory(page: Page, testInfo: TestInfo) {
       rows: [run],
     } = await pool.query<{ project_id: string }>(
       "SELECT project_id FROM runs WHERE id=$1",
-      [byKey.m22.runId],
+      [workbench.runId],
     );
 
     if (!run) throw new Error("Missing E2E m22 source run");
@@ -215,7 +216,7 @@ export async function seedDisclosureHistory(page: Page, testInfo: TestInfo) {
       await client.query(
         `INSERT INTO runs(id,project_id,task_id,flow_id,run_kind,status,flow_version,flow_revision,current_step_id)
         SELECT $1,project_id,task_id,flow_id,'flow','Done',flow_version,flow_revision,'implement' FROM runs WHERE id=$2`,
-        [ids.flow, byKey.m22.runId],
+        [ids.flow, workbench.runId],
       );
       await client.query(
         `INSERT INTO node_attempts(id,run_id,node_id,node_type,attempt,status,started_at)
