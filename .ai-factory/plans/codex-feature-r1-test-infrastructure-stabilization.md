@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C6 prompt owners, C7 parallel Chromium and C10 unit comparison. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C6 full prompt verification, pending C1 and platform gates. Hosted CI is not authorized.
 
 ## Settings
 
@@ -138,6 +138,7 @@ Commands are run separately from the repository root after `pnpm install --froze
   - [x] Compare 2,396 actual MCP and Supervisor unit and integration cases with the clean reference, preserving generated parameters and hierarchy.
   - [x] Match all 24 runtime qualification titles in 15 files against the clean master with the reference checkout and load opt-ins present for discovery.
   - [x] Compare 875 Darwin integration files against the clean master using runtime titles and multiplicities. Retain three distinct invalid inputs with one common title.
+  - [x] Disposition the nine explicit skip/only syntax matches and the three Node platform conditions. Verify the latter executed on Darwin.
   - [ ] Reconcile the remaining cases, generated titles and skip dispositions on all platforms.
 - [ ] **T02 M** Populate the incident ledger above from run/attempt metadata and first logs. Compare recent completed and cancelled runs by exact SHA, workflow version, runner image and step, with rerun denominator. Reproduce current vs historical selections in separate fixed checkouts. Retain actual outcomes and differentiate incomplete reproduction from clearance.
   - [x] Compare both attempts on 2c128eb92 and the two newer master runs. Record the 20-run denominator and inspect six primary failures on 177e92cda.
@@ -432,6 +433,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
 - [ ] **T29 M** Verify selected-only, full, filtered, empty and list collection. Make list metadata-only if selection parity is proven. Compare real journeys across EN/RU, role/name and scoped stable locators, focus/history, denial, SSE replay, recovery, files, Git and actual host interactions. Wait for the precise response or visible result. Exercise one and multiple workers, failing global setup and browser exit. Keep trace-on-failure where allowed and zero retries.
   - [x] Verify metadata-only lists, rejected empty selection, Spaces, Flow in Chromium and Firefox, and six Structured Ask results including RU.
   - [x] Exercise the full Knowledge Firefox selection including authored drafts, Inbox badge isolation and real clipboard reads. Match all 40 outcomes to the independent list.
+  - [x] Repeat Knowledge Firefox from a fresh database and run K07, AV-04 and Scratch copy in Chromium with two workers. Match both reports including the authentication dependency.
   - [ ] Complete broad browser acceptance, failure and parallel execution checks.
 - [ ] **T30 C** If repeated builds dominate, pilot one parent-owned verified build for compatible sequential browser groups. Extend `real-web.ts` build handle and `e2e/build-web.ts` checks, matching source/dependency fingerprint, Node, platform, profile, build-time env, route set and BUILD_ID. Separate runtime roots and mutable caches. Reject dirty, replaced or stale artifacts and concurrent writers. Preserve cold build, install, image and signed checks. Never bypass the invocation stamp.
 
@@ -456,6 +458,7 @@ pnpm --filter maister-web test:e2e:librarian
   - [x] Classify repeated CI executions by Node, platform, installed transport and project. Preserve distinct replica witnesses.
   - [x] Review the sole repeated full title within one Darwin Web integration file. Retain all three pre-persistence validators.
   - [x] Review all 15 repeated Web unit title groups across eight files. Keep their 41 input and outcome witnesses.
+  - [x] Retain the five Supervisor executions sharing two titles. No repeated full titles within one owner in either MCP project, the Node report or any one of the eleven browser lists.
   - [ ] Complete the per-behavior comparison across unit, integration, browser and qualification cases.
 - [x] **T32 M** For every proposed deletion or move record original path/title/test and requirement IDs, guarantee, surviving or replacement path/title/IDs, owner, equivalence rationale, distinguishing fault and before/after collected result. Keep in the existing traceability matrix or checkpoint diff record for unnumbered tests. For obsolete behavior cite the retired requirement, removal revision and surviving current guard. If evidence is incomplete retain the original.
 - [ ] **T33 C** Parameterize equivalent data, move pure computations only after proving the original boundary has no additional failure mode, and replace incidental implementation assertions with user-visible or durable outcomes. Run old and replacement together against the same induced fault, require both to fail then pass. Preserve negative authorization, migration, concurrency, real transport, idempotency, process-death, recovery and platform witnesses. Keep historical artifacts immutable.
@@ -658,6 +661,10 @@ The runtime list has 10,710 rows and 10,684 distinct file/title pairs. These 15 
 | Flow verdict calibration | 6 | Two upper outliers, a negative, both infinities and NaN. |
 | Git error classifier | 9 | Separate host-key, HTTPS, missing repository and network message forms, including precedence over authentication failures. |
 
+Supervisor retains the prompt-too-long and wrong-model interpretations of Claude invalid_request, plus the duplicate, HTTP and missing-credential façade refusals of IT-UX-20. The registered tool name alone cannot identify those cases.
+
+Of nine explicit skip-like lines, five are strings in negative tests for the coverage validator. The three live-remote operational predicates require the authorized live host and, where applicable, the GitHub Intake or stand opt-in. R3 visual execution requires an enabled multimodal profile. These are conditional executions. A list-only report never establishes that a selected conditional case ran. The two launcher and one console Node platform conditions all executed on Darwin.
+
 ### Coverage disposition for changed schedules
 
 No test was deleted or moved between boundaries. The original test identifiers and titles remain. Two schedules changed.
@@ -822,6 +829,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C1/C5/C8/C10 · T01/T17/T31/T41. Node 24.22.3, Darwin arm64, one worker on detached 15c1abd5e. Cold 556.142 s, sampled RSS peak 1,861,824 KiB. Warm 516.230 s, 1,662,464 KiB. Both 10,710/10,710 from 1,107 files, matching the independent runtime list exactly. All 10,703 originals remain with seven new controls (five browser wrapper, one fake stream cancellation and one escaped fault log). No comparative speed claim with the failed reference and overlapping workloads. IT-CBA-05 normal on 3f9856200 passed the focused 32-answer path in 231.205 s. Observed last answer-to-activation intervals up to 22.979 s on the failed trace versus 11.407 and 11.207 s on two passing traces. Yields occurred in all three, the failed projection recovered to activation. Correlation alone does not resolve the missing prompt.
 
 - C7 · T27/T29. Node 24.22.3 Knowledge Firefox 37/40. K07 aborted the second navigation from an authored draft, AV-04 showed a second amber decision from the fixture’s failed Pending agent Run, and Scratch rejected the Chromium clipboard permission. Give each draft a page in the same authenticated context, model the active webhook session with seedDefaultRunSession and keep the single held task. Enable native asynchronous clipboard reads only in the Firefox test profile. The exact copied strings, amber count and original Markdown remain asserted. Independent list vs full execution 40/40 on the first corrected attempt. Both runs used one database with clean sweeps. Web typecheck, requirements and contracts passed, one unrelated formatting warning.
+
+- C7/C10 · T29/T41. On 0c04d2463 the repeat Knowledge Firefox selection passed 40/40, Chromium with two workers passed login plus all three affected journeys 4/4, all on Node 24.22.3. Actual case, project and attempt comparison passed. Each used one PG start and completed the terminal sweep cleanly. Detached 3f9856200 before the browser-only edits passed Web unit 10,710/10,710 twice, both matching runtime discovery, with 583.541 s and 1,890,224 KiB sampled tree peak cold and 544.070 s and 1,791,072 KiB warm. No missed process samples. Concurrent work and the failed reference preclude accepting performance gains.
 
 ## Commit Plan
 
