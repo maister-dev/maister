@@ -726,6 +726,7 @@ it("IT-EDGE-ISO-15 refreshes the original store between receipt waves", async ()
 
 const missingProofSchedule =
   "session.created without proof, then original receipt after assignment supersession";
+const retirementReplay = "IT-EDGE-ISO-22 retirement replay";
 
 it.each([
   "event",
@@ -736,7 +737,7 @@ it.each([
   "retired terminal receipt",
   "rejected event first",
   "rejected receipt first",
-  "retirement replay",
+  retirementReplay,
   "terminal retirement claims",
   "terminal retirement SQL locks",
   missingProofSchedule,
@@ -1346,7 +1347,7 @@ it.each([
       expect(await incarnation(sessionId)).toBeUndefined();
       return;
     }
-    if (first === "retirement replay") {
+    if (first === retirementReplay) {
       const requestSha256 = commandRequestDigest(envelope, null);
       const evidenceV2: CommandReceiptV2 = {
         receiptVersion: 2,
@@ -1664,7 +1665,7 @@ it.each([
         await firstWorker;
       }
     }
-    if (first === "retirement replay") {
+    if (first === retirementReplay) {
       const readBinding = async () =>
         (
           await db
@@ -1817,7 +1818,7 @@ it.each([
           retirementDigest: null, physicalRetiredAt: null, executionId: proof.executionId,
         });
 
-        // IT-EDGE-ISO-22: a held native scope and a missing disposal receipt are separate guards.
+        // A held native scope and a missing disposal receipt are separate guards.
         await expect(tryMarkWorkspaceRemoved()).rejects.toMatchObject({
           cause: { constraint: "isolation_binding_retirement_required" },
         });

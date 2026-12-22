@@ -48,7 +48,7 @@ process.exitCode = result.status ?? 1;
 `;
 
 test(
-  "protected project setup registers an independent native owner before one bounded install",
+  "IT-ISO-10 protected project setup retains one install and an ambiguous hold across reopen",
   { timeout: 20_000 },
   async () => {
     assert.ok(process.arch === "arm64" || process.arch === "x64");
