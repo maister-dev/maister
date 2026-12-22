@@ -6,10 +6,10 @@ import { readFileSync } from "node:fs";
 
 import { test, expect } from "@playwright/test";
 
-import { browserStatePath } from "./_seed/state";
+import { loadReview } from "./_seed/review-fixtures";
 import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
 import { retireFixtureRuns, withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadWorkbench } from "./_seed/fixtures";
 
 // These journeys share the seeded main Run and deliberately change its state.
 // Keep independent cases sequential; the two-window case owns connection concurrency.
@@ -24,12 +24,8 @@ type PeekFixture = {
 let fixture: PeekFixture;
 
 test.beforeEach(async () => {
-  const all = JSON.parse(
-    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
-  ) as { byKey: { m22: { runId: string } } };
-
   fixture = {
-    anchor: all.byKey.m22.runId,
+    anchor: loadWorkbench().runId,
     child: randomUUID(),
     sibling: randomUUID(),
     grandchild: randomUUID(),
@@ -55,11 +51,14 @@ test.afterEach(async ({ page }) => {
   if (!page.isClosed()) await page.close();
   await retireFixtureRuns(
     [fixture.grandchild, fixture.child, fixture.sibling],
-    (description) => test.info().annotations.push({ type: "fixture-cleanup-retry", description }),
+    (description) =>
+      test
+        .info()
+        .annotations.push({ type: "fixture-cleanup-retry", description }),
   );
 });
 async function openProjectReaderSession(page: Page): Promise<void> {
-  const { reader } = loadFixtures().byKey.m22;
+  const { reader } = loadWorkbench();
 
   await page.context().clearCookies();
   await page.goto("/login");
@@ -813,20 +812,18 @@ test("E2E-PKN-01 E2E-PKN-07 E2E-PKN-09: nested main anchors and parent fullscree
 test("E2E-PKN-04 E2E-PKN-10: an unsent parent HITL draft survives child navigation and missing-trigger closure", async ({
   page,
 }) => {
-  const all = JSON.parse(
-    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
-  ) as { runId: string };
+  const { runId } = loadReview("m11a");
   const child = randomUUID();
 
   await withE2EDb((pool) =>
     pool.query(
       "INSERT INTO runs(id,project_id,run_kind,status,flow_version,flow_revision,parent_run_id,root_run_id,agent_workspace) SELECT $1,project_id,'agent','Done','v1','peek',$2,$2,'none' FROM runs WHERE id=$2",
-      [child, all.runId],
+      [child, runId],
     ),
   );
   try {
     await page.setViewportSize({ width: 1600, height: 1000 });
-    await page.goto(`/runs/${all.runId}?inspector=open`);
+    await page.goto(`/runs/${runId}?inspector=open`);
     const draft = page.getByRole("textbox", {
       name: "Review comments",
       exact: true,
@@ -1498,9 +1495,7 @@ test("E2E-PKN-09 E2E-PKN-10: modal background is inert and handled inner Escape 
 test("E2E-PKN-02 E2E-PKN-06: viewer keeps metadata and public-result state with an explicitly forbidden conversation", async ({
   browser,
 }) => {
-  const all = JSON.parse(
-    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
-  ) as { byKey: { m22: { viewerEmail: string; viewerPassword: string } } };
+  const { viewerEmail, viewerPassword } = loadWorkbench();
   const context = await browser.newContext({
     storageState: { cookies: [], origins: [] },
   });
@@ -1508,10 +1503,8 @@ test("E2E-PKN-02 E2E-PKN-06: viewer keeps metadata and public-result state with 
 
   try {
     await page.goto("/login");
-    await page.locator('input[name="email"]').fill(all.byKey.m22.viewerEmail);
-    await page
-      .locator('input[name="password"]')
-      .fill(all.byKey.m22.viewerPassword);
+    await page.locator('input[name="email"]').fill(viewerEmail);
+    await page.locator('input[name="password"]').fill(viewerPassword);
     await page.locator('form button[type="submit"]').click();
     await page.waitForURL((url) => !url.pathname.startsWith("/login"));
     await page.goto(`/runs/${fixture.anchor}?peek=${fixture.child}`);

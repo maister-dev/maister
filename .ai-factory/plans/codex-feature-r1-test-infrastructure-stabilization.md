@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C5 runner ordering, C7 browser selection and C10 remainder. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C5 runner ordering, C7 real browser replay and C10 remainder. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -474,6 +474,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Replay all 37 Workbench, cutover, task context and transcript cases together and both cutover cases alone with exact collection, M22 and history only.
   - [x] Wire twelve review and worktree owners to their selected writers and validate record shapes by key. Exclude placeholder HITL IDs from Sync, Reopen and ADR-160.
   - [x] Replay the twelve selected review and Git owners 20/20. Compare both M11c cases across three consecutive repeats plus auth, including scope visibility and strict refusal with zero side effects.
+  - [x] Use the typed M22 and M11a records in Child Run Peek. Assert the Flow-only selector requires M22 without a mutable HITL review on both engines. Reuse the verified Scratch, Spaces and transcript readers for specialist projects.
   - [ ] Complete remaining domain extractions and narrow readbacks.
 - [x] **T26a M** Resolve the selection/seed dependency before extracting sets. Today `playwright.config.ts` consumes DB configuration, `auth.setup.ts` reads a fixed fixture file and `run.ts` selects native initialization from explicit basenames. Check discovery imports for runtime reads. Compare actual selected project, setup dependencies and cases under exact file, directory, regex, grep, project-only, list, empty and mixed-native arguments. Use the installed Playwright collector as authority, independently verify actual execution matches the provisioned selection, and reject unsupported mixed profiles before DB writes. No second regex grammar. Keep the working seeded list path until a separate discovery-only path passes parity. Record selection and seed-set IDs, never session data.
 - [ ] **T27 M** Provision immutable references once per invocation. Use test-scoped Playwright fixtures built on `isolated-admin.ts` and `withE2EDb` for independent users, writable projects, membership, tasks, runs, uploads, branches, cursors and session state. Key by invocation/project/worker/case. Maintain ADR-135's one DB per invocation. For independent mutating cases use a distinct invocation and database, with a separately verified Web runtime, unless a reviewed isolated clone binding is introduced. A namespace alone cannot isolate global scans, roles, queues or singleton settings. Restrict shared provisioning to immutable input, keep one intentionally dependent journey atomic, and measure the extra cost before rollout. Keep sequential steps when history is the behavior. Test concurrent scenarios with identical display names and distinct owners.
@@ -1050,6 +1051,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C4. Workbench persisted nextTaskNumber 1 instead of 13. createTask repaired the stale fixture in production. Verify 13 before creation and retain the publication witness. Passed 307 cases in 25 owners, 165 in 54 historical suites, 28 wrapper cases, Web types after correcting caller types, lint, documentation and requirements. PostgreSQL reclaimed a port binding timeout before SQL in the historical group.
 
 - C9. Node 26 compatibility keeps four runtime files and both execution-ab browser specs with auth. Verified 40/40 receipt and lane controls on Node 24 and 26, 72/72 stage and isolation checks on Node 24 and documentation. Actual Actions uploads remain outstanding.
+
+- C7. The 28 selection and lifecycle controls, Web types and scoped lint pass. The default Child Run Peek selection requests M11a for the pending draft and M22 for parent navigation. Flow grep excludes the draft. Real browser verification follows on the clean peer.
 
 ## Commit Plan
 

@@ -756,6 +756,23 @@ it("unions the verified browser sets without sharing mutable review data", () =>
     ]),
   ).toEqual(["gateChat", "reviewComments", "reviewDiffScopes", "rework"]);
 
+  expect(selectedBrowserSets([setup, "authed/child-run-peek.spec.ts"])).toEqual(
+    ["m11a", "m22"],
+  );
+  for (const project of ["flow-chromium", "flow-firefox"]) {
+    expect(
+      selectedBrowserSets([setup, `${project}/child-run-peek.spec.ts`]),
+    ).toEqual(["m22"]);
+    expect(
+      selectedBrowserSets([
+        setup,
+        `${project}/m22-workbench.spec.ts`,
+        `${project}/m15-readiness.spec.ts`,
+        review,
+      ]),
+    ).toEqual(["m15", "m22"]);
+  }
+
   const ask = "authed/r1-structured-ask.spec.ts";
   const scratch = "authed/scratch-detail.spec.ts";
   const schedules = "authed/run-schedules.spec.ts";
