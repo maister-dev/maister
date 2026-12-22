@@ -17,6 +17,7 @@ import {
   executionAssignments,
   executionCommands,
   executionHosts,
+  executionIsolationBindings,
   hitlRequests,
   operationalWorkspaceResources,
   retainedWorkspaceCaptures,
@@ -28,7 +29,9 @@ import {
   getLatestAssignment,
 } from "@/lib/execution-host/assignments";
 import { insertCommand } from "@/lib/execution-host/commands";
+import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { runRemoteOperationalVerify } from "@/lib/execution-host/operational-integrity";
+import { foldProtectedCreateReceipt } from "@/lib/execution-host/protected-create-receipt";
 import { TERMINAL_COMMAND_STATES } from "@/lib/execution-host/types";
 import {
   WorkspacePreservationSchema,
@@ -167,6 +170,48 @@ export async function findResumableOperationalPreserveClaim(
   };
 }
 
+/** The release guard needs retained physical evidence in addition to session exit. */
+async function reconcileOperationalIsolationHolds(
+  db: Db,
+  runId: string,
+  hosts: ExecutionHosts,
+  transport: ExecutionHostTransport,
+): Promise<void> {
+  const pending = and(
+    eq(executionIsolationBindings.runId, runId),
+    ne(executionIsolationBindings.state, "retired"),
+  );
+  const bindings = await db
+    .select({ command: executionCommands })
+    .from(executionIsolationBindings)
+    .leftJoin(
+      executionCommands,
+      eq(executionCommands.id, executionIsolationBindings.commandId),
+    )
+    .where(pending);
+
+  for (const { command } of bindings) {
+    if (!command?.createIntent?.isolationIntent || !command.executionAssignmentId)
+      continue;
+    const client = await hosts.forAssignment({ id: command.executionAssignmentId });
+    const receipt = await transportForExecutionHost(client.host, transport)
+      .getCommandReceipt(command.id);
+
+    if (receipt?.evidenceV2?.isolationRetirement)
+      await foldProtectedCreateReceipt(db, command, client.host, receipt, {
+        now: new Date(),
+        logger: log,
+      });
+  }
+
+  const [unsettled] = await db
+    .select({ id: executionIsolationBindings.id })
+    .from(executionIsolationBindings)
+    .where(pending)
+    .limit(1);
+  if (unsettled) throw cleanupError("operational_isolation_retirement_pending");
+}
+
 /**
  * Disposes a `host_owned` operational workspace strictly via supervisor-owned
  * `workspace.integrity.verify` (cleanup), `workspace.preserve` (`diagnostic_archive`
@@ -296,6 +341,10 @@ export async function executeRemoteOperationalDisposition(
   ) {
     throw cleanupError("operational_execution_not_quiescent");
   }
+
+  await withCleanupLease(() =>
+    reconcileOperationalIsolationHolds(db, run.id, hosts, transport ?? hosts.transport),
+  );
 
   // 3. Narrow handle-less branch (OD / Hole 6): failed stageCPrepare never
   // bound an execution_workspace_id on the supervisor.

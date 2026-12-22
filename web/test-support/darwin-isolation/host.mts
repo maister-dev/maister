@@ -31,6 +31,7 @@ function offlineCapability(state: ReturnType<typeof openHostState>): ReturnType<
     arch: process.arch,
     profiles: [
       ...base.profiles,
+      { workloadClass: "acp_session", workspace: "none", network: "none", hardLimits: [] },
       ...base.profiles.map((profile) => ({ ...profile, workloadClass: "workspace_command" as const })),
     ],
   };

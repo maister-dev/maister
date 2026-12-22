@@ -19,6 +19,7 @@ import { settlePendingOperationalFailureInTx } from "@/lib/agents/operational-re
 import {
   assertAgentSessionBindingsQuiescent,
   assertAgentExecutionQuiescent,
+  waitForAgentExecutionQuiescence,
 } from "@/lib/agents/execution-quiescence";
 import {
   companyFlowCanAbandon,
@@ -93,22 +94,25 @@ async function retireAddressedRunExecution(
   await settleAddressedWorkloadStops(db, claim);
   const hosts = createExecutionHosts({ db });
   const client = await hosts.forAssignment({ id: claim.assignmentId });
-  let supervisorStopped = claim.commands.length > 0;
+  let sessionDeleted = false;
 
   for (const session of await client.sessionsForRun()) {
     if (session.status !== "live") continue;
     await assertStopAuthorized();
     await client.deleteSession(session.sessionId);
-    supervisorStopped = true;
+    sessionDeleted = true;
   }
   const identity = {
     id: claim.runId,
     executionAssignmentId: claim.assignmentId,
   };
 
-  await assertAgentExecutionQuiescent(db, identity, undefined, hosts);
+  if (sessionDeleted)
+    await waitForAgentExecutionQuiescence(db, identity, undefined, hosts);
+  else
+    await assertAgentExecutionQuiescent(db, identity, undefined, hosts);
 
-  return supervisorStopped;
+  return sessionDeleted || claim.commands.length > 0;
 }
 
 async function retireAddressedChild(
