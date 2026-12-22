@@ -56,8 +56,10 @@ it("K11 K12 binds browser-compatible review results to global PAT scopes and the
     databaseName: "personal_review_routes",
   });
   vi.stubEnv("AUTH_SECRET", "personal-review-qualification");
-  const { userId, project, expectedIds } =
-    await seedProjectReviewQueue(fixture);
+  const { userId, project, expectedIds } = await seedProjectReviewQueue(
+    fixture.db,
+    new Date("2026-01-01T00:00:00Z"),
+  );
   const proposalId = expectedIds.at(-1)!;
   const params = { params: Promise.resolve({ kind: "brain", proposalId }) };
   const personal = await issueUserAccessToken(

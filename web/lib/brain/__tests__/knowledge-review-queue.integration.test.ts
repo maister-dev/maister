@@ -34,7 +34,10 @@ it("K02, K04 count and page the same authorized selection and permit an off-page
 
   try {
     const { project, userId, expectedIds, restrictedId } =
-      await seedProjectReviewQueue(fixture);
+      await seedProjectReviewQueue(
+        fixture.db,
+        new Date("2026-01-01T00:00:00Z"),
+      );
     const selection = { projectId: project.id, limit: "20" };
     const list = (cursor?: string) =>
       listProposalReviews(

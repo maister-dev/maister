@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C1 pinned Web unit reference, C4 Knowledge consumers and C6 prompt verification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C1 pinned Web unit, C2 partial setup and C6 prompt verification. Hosted CI is not authorized.
 
 ## Settings
 
@@ -262,7 +262,8 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
 - [ ] **T15 M** Migrate one complete vertical path per row below, then repeat by consumer group. Use production creation, review, grant and admission services for ordinary scenarios where feasible. For a costly precondition use a minimal typed writer with differential readback through the production consumer. Preserve authoritative pins and separate permission checks. Log creation counts/IDs and lineage, never secret material.
   - [x] Migrate 14 graph seed consumers and repair the invalid ADR-082 manifest. Recheck the affected suite 11/11.
   - [x] Reuse the typed event Run shape in all three suites, including the independent transaction. Verify consumer readback, stale epochs, duplicate refusal, receipts and recovery.
-  - [ ] Complete the other domain rows and their vertical readbacks.
+  - [x] Pass the private source to the Brain proposal writer at admission and keep the tied timestamp explicit. Compare authorized pagination, the denied detail, External routes and the installed personal MCP client.
+  - [ ] Complete remaining domain rows and their vertical readbacks.
 - [ ] **T16 M** Move remaining repeated current-state SQL in audited cohorts to the proven helpers. Prove same scenario in two namespaces, order reversal, denied/mixed scope and stale fence refusals. Simulate one mandatory-field change in a disposable type/fixture control, identify affected definitions and callers without modifying production schema. Require explicit review of new raw exceptions.
   - [x] Simulate a mandatory GraphRun field in memory and typecheck the builder and 78 consumer files before and after changing one definition.
   - [ ] Complete current-state migrations, two-namespace and denial controls and review raw exceptions.
@@ -776,6 +777,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 · T26. An unknown project/spec previously selected the standard database even in a mixed list. The same inputs now fail during planning. Eleven actual Playwright list reports still select 136 identical owner/profile pairs across 119 specs, including three base, one Spaces, two native, 129 standard and one installed TLS. The standard seed keys are compile checked, including m22 for cutover and the orchestrator package for recursive and delegated Flows. Web typecheck, focused lint and 26/26 wrapper checks passed on 24.22.3. Known reads do not justify removing standard data.
 
 - C1/C8 · T01/T34. All scripts/*.test.mjs, runtime/__tests__/*.test.ts and stand-connector/test/*.integration.test.ts ran serially under the native Node runner on Darwin arm64. Both 24.22.3 and 26.13.1 reported 275/275 (223, 43, 9) from 29 files and 257 top-level tests. Each TAP summary agrees with the same invocation’s case events, zero failures, skips, cancellations or todos. Cross-version title multiset matched 275/275. Node 24.22.3 runtime:check, validate:docs:all, validate:contracts, test:stage-ab-lane and test:external-collection also passed before the C7 map change.
+
+- C4 · T14/T15. K02/K04 and K10–12 retained the four original cases with the same titles, one build, four main plus Brain migration passes, four successful starts and clean final sweeps. Both consumers use the same proposal input builder, a supplied database and an explicit tie time. The 27th proposal starts with the inaccessible project restriction, eliminating the unauthorized intermediate state. The original control also recorded a healthy PG with one requested binding and zero published. The existing pre-SQL cleanup reclaimed it. No timing comparison. Pinned typecheck and both runs passed.
 
 ## Commit Plan
 
