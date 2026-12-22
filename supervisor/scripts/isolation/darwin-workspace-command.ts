@@ -9,6 +9,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare.ts";
+import { supportsQualifiedOfflineWorkload } from "../../src/workspace-workload-process.ts";
 import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root.ts";
 
 import {
@@ -19,7 +20,7 @@ import {
 const outputLimit = 4 * 1024 * 1024;
 
 /** Explicit developer qualification. The ordinary workspace HTTP routes never install this driver. */
-export function qualifyDarwinWorkspaceCheck(
+export function qualifyDarwinWorkspaceCommand(
   options: Readonly<{
     root: string;
     gate: DarwinExecutableIdentity;
@@ -55,10 +56,10 @@ export function qualifyDarwinWorkspaceCheck(
       request.owner.assignmentId !== owner.assignmentId ||
       request.owner.assignmentEpoch !== owner.epoch ||
       request.owner.hostKey !== state.hostKey ||
-      request.payload.workload !== "check"
+      !supportsQualifiedOfflineWorkload(request.payload.workload)
     )
       throw new Error(
-        "The Darwin check does not match its qualified owner and executable",
+        "The Darwin workspace command does not match its qualified owner and executable",
       );
 
     const { commandId, runId, assignmentId, epoch } = owner;

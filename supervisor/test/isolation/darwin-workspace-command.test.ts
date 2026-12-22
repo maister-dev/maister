@@ -27,10 +27,11 @@ import {
   WORKSPACE_WORKLOAD_FILE,
   WORKSPACE_RUN_OPERATION,
   workspaceCommandRequestDigest,
+  workspaceEvidenceDigest,
   workspaceArtifactKey,
 } from "../../../runtime/workspace-prepare";
 import { captureDarwinExecutableIdentity } from "../../src/darwin-executable-identity";
-import { qualifyDarwinWorkspaceCheck } from "../../scripts/isolation/darwin-workspace-command";
+import { qualifyDarwinWorkspaceCommand } from "../../scripts/isolation/darwin-workspace-command";
 import { waitFor } from "../../src/__tests__/_fixtures/boot-host";
 import { openHostState } from "../../src/host-state";
 import { workspaceIsolationKey } from "../../src/isolation-store";
@@ -53,9 +54,14 @@ for (const fixture of [
   "failed_check",
   "timeout",
   "cancelled",
+  "offline_cli",
+  "offline_gate",
+  "offline_requirement",
+  "unqualified_assets",
+  "stream_overrun",
 ] as const)
   test(
-    `protected workspace check preserves the native owner and complete output boundary: ${fixture}`,
+    `IT-ISO-09: protected workspace command preserves the native owner and complete output boundary: ${fixture}`,
     { timeout: 15_000 },
     async () => {
       const root = await realpath(await mkdtemp("/tmp/ms-command."));
@@ -100,28 +106,52 @@ for (const fixture of [
         const sibling = join(root, "sibling.txt");
         const started = join(workspace.checkout, "check-started");
         const slow = fixture === "timeout" || fixture === "cancelled";
+        const plain =
+          fixture === "offline_gate" || fixture === "offline_requirement";
+        const workload =
+          fixture === "offline_requirement"
+            ? "requirementProbe"
+            : fixture === "offline_cli" || fixture === "unqualified_assets"
+              ? "cli"
+              : "check";
+        const declarationId =
+          fixture === "offline_requirement"
+            ? "probe:0"
+            : fixture === "offline_gate"
+              ? `gate:${workspaceEvidenceDigest(["fixture", "offline"])}`
+              : `node:${workspaceEvidenceDigest("fixture")}`;
         const command = [
           `if { read -r value < ${JSON.stringify(sibling)}; }; then exit 91; fi`,
           'test "$( < offline-edit.txt )" = original || exit 92',
           ...(slow
             ? ["printf started > check-started", "while :; do :; done"]
             : []),
-          'printf \'{"ok":true}\\n\' > "$MAISTER_OUTPUT_FILE"',
-          ...(fixture === "missing_artifact"
-            ? []
-            : [
-                'printf "checks passed\\n" > "${MAISTER_OUTPUT_FILE%/*}/checks.txt"',
-              ]),
+          ...(plain
+            ? [
+                'test -n "$BASH_VERSION" || exit 93',
+                'if /usr/bin/true; then exit 94; fi',
+                "printf 'offline predicate passed\\n'",
+              ]
+            : ['printf \'{"ok":true}\\n\' > "$MAISTER_OUTPUT_FILE"']),
+          ...(!plain && fixture !== "missing_artifact"
+            ? ['printf "checks passed\\n" > "${MAISTER_OUTPUT_FILE%/*}/checks.txt"']
+            : []),
+          ...(fixture === "unqualified_assets"
+            ? ["printf started > check-started", 'test -d "$MAISTER_FLOW_DIR"']
+            : []),
+          ...(fixture === "stream_overrun"
+            ? ['printf "%4194304s" ""; printf overflow >&2; while :; do :; done']
+            : []),
           ...(fixture === "failed_check" ? ["exit 1"] : []),
         ].join("\n");
         const declarations = JSON.stringify([
           {
-            id: "fixture",
-            workload: "check",
+            id: declarationId,
+            workload,
             command,
             timeoutMs: fixture === "timeout" ? 2000 : 5000,
-            structuredOutput: "jsonFile",
-            artifacts: [artifact],
+            ...(!plain && { structuredOutput: "jsonFile", artifacts: [artifact] }),
+            ...(fixture === "unqualified_assets" && { flowAssets: true }),
           },
         ]);
         const manifest = JSON.stringify({
@@ -174,11 +204,11 @@ for (const fixture of [
           },
           payload: {
             generation: 1,
-            workload: "check",
-            declarationId: "fixture",
+            workload,
+            declarationId,
             inputGeneration: 1,
             inputDigest,
-            artifactKeys: [workspaceArtifactKey(artifact)],
+            artifactKeys: plain ? [] : [workspaceArtifactKey(artifact)],
           },
         };
         const requestDigest = workspaceCommandRequestDigest(request, {
@@ -316,7 +346,7 @@ for (const fixture of [
         });
         const running = runWorkspaceWorkload({
           ...params,
-          qualifiedCommand: qualifyDarwinWorkspaceCheck({
+          qualifiedCommand: qualifyDarwinWorkspaceCommand({
             root,
             state,
             reservation,
@@ -326,6 +356,16 @@ for (const fixture of [
           }),
         });
 
+        if (fixture === "unqualified_assets") {
+          await assert.rejects(running, {
+            details: { reason: "isolation_unavailable" },
+          });
+          assert.equal(state.isolation.getCommand(commandId)?.phase, "pending");
+          assert.equal(existsSync(started), false);
+
+          return;
+        }
+
         if (fixture === "cancelled") {
           await waitFor(() => existsSync(started), 3000);
           controller.abort();
@@ -334,7 +374,11 @@ for (const fixture of [
 
         assert.equal(
           result.exitCode,
-          slow ? null : fixture === "failed_check" ? 1 : 0,
+          slow || fixture === "stream_overrun"
+            ? null
+            : fixture === "failed_check"
+              ? 1
+              : 0,
         );
         assert.equal(result.quiescence, "proved");
         assert.equal(
@@ -368,23 +412,30 @@ for (const fixture of [
 
           return;
         }
-        if (fixture === "missing_artifact") {
-          assert.equal(result.outputState, "unavailable");
+        if (fixture === "missing_artifact" || fixture === "stream_overrun") {
+          assert.equal(
+            result.outputState,
+            fixture === "stream_overrun" ? "truncated" : "unavailable",
+          );
+          assert.equal(result.checkValidity, "unavailable");
           assert.deepEqual(result.objects, []);
 
           return;
         }
         assert.equal(result.outputState, "sealed");
-        assert.equal(result.checkValidity, "valid");
-        assert.equal(result.objects.length, 4);
-        const artifactRef = result.objects.at(-1);
+        assert.equal(result.checkValidity, plain ? "notRequested" : "valid");
+        assert.equal(result.objects.length, plain ? 2 : 4);
+        const outputRef = plain ? result.objects[0] : result.objects.at(-1);
 
-        assert.ok(artifactRef);
-        const { stream } = await objects.read(artifactRef.objectId);
+        assert.ok(outputRef);
+        const { stream } = await objects.read(outputRef.objectId);
         const chunks: Buffer[] = [];
 
         for await (const chunk of stream) chunks.push(Buffer.from(chunk));
-        assert.equal(Buffer.concat(chunks).toString("utf8"), "checks passed\n");
+        assert.equal(
+          Buffer.concat(chunks).toString("utf8"),
+          plain ? "offline predicate passed\n" : "checks passed\n",
+        );
       } finally {
         state.close();
         await rm(root, { recursive: true, force: true });

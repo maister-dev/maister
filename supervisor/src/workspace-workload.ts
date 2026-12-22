@@ -51,7 +51,11 @@ import {
   materializeWorkspaceFlowAssets,
   readRetainedWorkspaceInput,
 } from "./workspace-input-materialization";
-import { executeWorkspaceWorkloadProcess, type QualifiedWorkspaceCommand } from "./workspace-workload-process";
+import {
+  executeWorkspaceWorkloadProcess,
+  supportsQualifiedOfflineWorkload,
+  type QualifiedWorkspaceCommand,
+} from "./workspace-workload-process";
 import { protectWorkspaceProcess } from "./workspace-read-only-process";
 import { loadWorkspaceContextMounts, parseWorkspaceContextInputs } from "./workspace-context-inputs";
 import { sealWorkspaceOutput } from "./workspace-output-object";
@@ -388,7 +392,8 @@ export async function runWorkspaceWorkload(
     );
   if (
     qualifiedCommand &&
-    (declaration.workload !== "check" ||
+    (!supportsQualifiedOfflineWorkload(declaration.workload) ||
+      (declaration.workload === "requirementProbe" && declaration.structuredOutput) ||
       declaration.flowAssets ||
       declaration.answerAliases?.length ||
       payload.templateContext ||

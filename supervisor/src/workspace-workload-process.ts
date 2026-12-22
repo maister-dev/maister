@@ -1,4 +1,4 @@
-import type { WorkspaceWorkloadRequest } from "../../runtime/workspace-prepare";
+import type { WorkspaceWorkloadKind, WorkspaceWorkloadRequest } from "../../runtime/workspace-prepare";
 
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
@@ -25,6 +25,10 @@ export type WorkloadProcessResult = Readonly<{
   truncated: boolean;
   retired: boolean;
 }>;
+
+export function supportsQualifiedOfflineWorkload(workload: WorkspaceWorkloadKind): boolean {
+  return workload === "cli" || workload === "check" || workload === "requirementProbe";
+}
 
 export type QualifiedWorkspaceCommand = (
   input: Readonly<{
