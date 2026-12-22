@@ -5,11 +5,52 @@ import { randomUUID } from "node:crypto";
 
 import { eq } from "drizzle-orm";
 
+import { scratchEventRun } from "./event-ingest-seed";
+
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { runnerCatalogEntry } from "@/lib/acp-runners/catalog";
 import { snapshotRunner } from "@/lib/acp-runners/resolve";
 import * as schema from "@/lib/db/schema";
+import { scratchStepId } from "@/lib/scratch-runs/launch";
 import { computeScratchSetupDigest } from "@/lib/scratch-runs/launch-commit";
+
+/** Persisted pre-create boundary. The caller owns lease, deadline and placement. */
+export function pendingScratchRun(
+  input: Readonly<{
+    id: string;
+    projectId: string;
+    createdByUserId: string;
+    startedAt: Date;
+  }>,
+): typeof schema.runs.$inferInsert {
+  return {
+    ...scratchEventRun({
+      id: input.id,
+      projectId: input.projectId,
+      status: "Pending",
+      flowRevision: "manual",
+    }),
+    companyId: null,
+    taskLaunchIntentId: null,
+    currentStepId: scratchStepId(),
+    createdByUserId: input.createdByUserId,
+    startedAt: input.startedAt,
+  };
+}
+
+export function pendingScratchSession(
+  id: string,
+  runId: string,
+  runnerSnapshot: schema.RunnerSnapshot,
+): typeof schema.runSessions.$inferInsert {
+  return {
+    id,
+    runId,
+    sessionName: "default",
+    runnerId: runnerSnapshot.id,
+    runnerSnapshot,
+  };
+}
 
 type ScratchSetup = Parameters<typeof buildScratchPreCreateIntent>[0]["setup"];
 

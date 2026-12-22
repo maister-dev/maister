@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 parallel verification and C10 remainder. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C5 probe ordering and C7 parallel editor isolation. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -279,6 +279,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Trace local callers and named hook or test callbacks for 1,760 of 1,770 shared Web integration inserts. Review the ten remaining indirect sites separately.
   - [x] Recover enclosing suite IDs for hooks and join literal test and caller IDs to primary requirement entries. Verify identical counts on both Node lines and classify the ten indirect sites in the C4 evidence.
   - [x] Resolve 60 exported writers through named imports in 508 consuming test files. Check exact bindings, shadowing, aliases, local wrappers and named hooks on both Node lines. Keep unresolved dispatch outside automatic attribution.
+  - [x] Trace the ten Pending Scratch Run writes and eight default sessions in input delivery to the production Scratch step and runner snapshot. Preserve explicit private completion, rebind and local package exceptions.
   - [ ] Assign intent and requirements to each site and compare valid readback against admission.
 - [ ] **T14 M** Separate readonly scenario definitions, pure typed builders using schema insert types, transaction-bound persistence, real provisioning, owned disposal and outcome assertions. Pass explicit database/client, clock and namespace derived from invocation, worker, case and semantic label. Stable labels support replay, unique physical IDs prevent collision. Return narrow readonly handles. Separate functions for predecessor writers and invalid states, each naming the broken invariant. No arbitrary override bags or flag-driven universal builder.
   - [x] Separate typed graph task and Run definitions from persistence and isolate generated paths.
@@ -306,6 +307,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Replace eight random task number writes across six Run route owners. Verify five sibling numbers and cross-project reuse in 45 cases, retaining legacy attempt baselines.
   - [x] Retire untyped schema casts, invalid node kind, random task numbers and bulk deletion in the two Portfolio owners. Compare all 49 original titles and check distinct databases, pool closure and the real Inbox denial on both Node lines.
   - [x] Route numbered Workbench tasks through insertExistingTask. Read back the counter before production admission, create task 13 after task 12 and check the published branch for the original task.
+  - [x] Use one typed Pending Scratch builder across ten input delivery sites. Keep placement, claim epochs, explicit clocks and adverse pre-create states visible. Pass all 18 input delivery and 36 lifecycle cases.
   - [ ] Complete current-state migrations, two-namespace and denial controls and review raw exceptions.
 
 | Existing seam | Explicit composition and witnesses |
@@ -1068,6 +1070,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C3 T12. Classify 868 owners and 15 supporting allocators, no missing reasons and identical results on Node 24 and 26. 41/41 controls each. Keep the twelve suites with existing templates. No new lease layer. C7 Flow 11/11 and Peek 30/30 at cbef5df9f. C9 Docker-free real unit command at 1205aa1ff with local attempt metadata passed 10,712/10,712, 556 samples, no misses, no Docker calls. Concurrent diagnostics preclude speed comparisons.
 
 - C7 T26–T28. Selection and lifecycle controls passed 28/28, Web typecheck, engineering docs, requirement validation and three independent cancellation stages passed. Consensus now owns a project and child graph per test instead of adding a competing card to M17. Real parallel replay pending.
+
+- C4 T13 and T16. Web typecheck and requirements passed. Real PostgreSQL Scratch delivery and lifecycle passed 54/54 with caller-owned transactions and production step identifiers. Removed eight unchecked runner snapshot casts.
 
 ## Commit Plan
 
