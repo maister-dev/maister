@@ -1,3 +1,8 @@
+import type {
+  OperationalCleanup,
+  OperationalResultV1,
+  OperationalTerminal,
+} from "@/lib/run-results/operational-types";
 import type { Browser, Page } from "@playwright/test";
 import type { PoolClient } from "pg";
 
@@ -8,7 +13,11 @@ import path from "node:path";
 
 import { expect, test } from "@playwright/test";
 
-import { withE2EDb, seedDefaultRunSession } from "./_seed/db";
+import { withE2EDb, seedDefaultRunSession, singleValue } from "./_seed/db";
+import {
+  insertOperationalHistory,
+  insertOperationalResult,
+} from "./_seed/operational-history";
 import { activeMemberForCase } from "./_seed/account";
 import { loadBrowserBase, type E2EUserFixture } from "./_seed/fixtures";
 import { insertUser } from "./_seed/users";
@@ -122,9 +131,9 @@ test.describe("E2E-ROE-06 remote operational Slice S1 UX, localization, redactio
     const triagerHandle = `ws_${"4".repeat(32)}`;
 
     await withStageDHostFixtureTransaction(async (client) => {
-      await client.query(
+      const project = await client.query<{ instant: Date }>(
         `INSERT INTO projects (id, slug, name, repo_path, source_kind, repo_url, source_locator_digest, maister_yaml_path, task_key)
-         VALUES ($1, $2, 'Remote Op UI', NULL, 'remote', $3, $4, NULL, $5)`,
+         VALUES ($1, $2, 'Remote Op UI', NULL, 'remote', $3, $4, NULL, $5) RETURNING now() AS instant`,
         [
           projectId,
           slug,
@@ -133,6 +142,7 @@ test.describe("E2E-ROE-06 remote operational Slice S1 UX, localization, redactio
           `RO${projectId.replaceAll("-", "").slice(0, 7).toUpperCase()}`,
         ],
       );
+
       await client.query(
         `INSERT INTO project_members (id, project_id, user_id, role)
          VALUES ($1, $2, $3, 'owner'), ($4, $2, $5, 'viewer')
@@ -197,8 +207,10 @@ test.describe("E2E-ROE-06 remote operational Slice S1 UX, localization, redactio
         );
       }
 
+      const recordedAt = project.rows[0].instant.toISOString();
+
       // 1. Done run with exhausted cleanup and diagnostic_archive evidence
-      const doneValue = {
+      const doneValue: OperationalResultV1 = {
         schemaVersion: 1,
         outcome: "success",
         summary: "Remote repository-free operational run succeeded cleanly.",
@@ -214,7 +226,7 @@ test.describe("E2E-ROE-06 remote operational Slice S1 UX, localization, redactio
         references: [],
         diagnostics: [],
       };
-      const doneTerminal = {
+      const doneTerminal: OperationalTerminal = {
         version: 1,
         status: "Done",
         cause: "agent_exit",
@@ -227,13 +239,13 @@ test.describe("E2E-ROE-06 remote operational Slice S1 UX, localization, redactio
         reasonCodes: [],
         evidenceIds: [],
       };
-      const doneCleanup = {
+      const doneCleanup: OperationalCleanup = {
         version: 1,
         resourceKind: "plain_directory",
         workspace: "none",
         state: "exhausted",
         revision: 6,
-        armedAt: new Date().toISOString(),
+        armedAt: recordedAt,
         attempts: 5,
         dueAt: null,
         errorCode: "operational_preservation_failed",
@@ -243,30 +255,15 @@ test.describe("E2E-ROE-06 remote operational Slice S1 UX, localization, redactio
         lease: null,
         rearmReceipt: null,
       };
-      await client.query(
-        `INSERT INTO runs (id, project_id, run_kind, agent_id, agent_kind, agent_workspace, status, flow_version, result_contract, operational_terminal, operational_cleanup, ended_at)
-         VALUES ($1, $2, 'agent', $3, 'operational', 'none', 'Done', 'agent', $4::jsonb, $5::jsonb, $6::jsonb, now())`,
-        [
-          doneExhaustedRunId,
-          projectId,
-          agentId,
-          JSON.stringify(contract),
-          JSON.stringify(doneTerminal),
-          JSON.stringify(doneCleanup),
-        ],
-      );
-      await client.query(
-        `INSERT INTO run_results (id, run_id, revision, validity, schema_ref, schema_version, schema_sha256, value, value_bytes, producer_kind, producer_ref, engine_version)
-         VALUES ($1, $2, 1, 'valid', $3, 1, $4, $5::jsonb, $6, 'agent_session', 'session:default', '3.17.0')`,
-        [
-          randomUUID(),
-          doneExhaustedRunId,
-          contract.schemaRef,
-          contract.sha256,
-          JSON.stringify(doneValue),
-          Buffer.byteLength(JSON.stringify(doneValue)),
-        ],
-      );
+
+      await insertOperationalHistory(client, {
+        id: doneExhaustedRunId,
+        projectId,
+        agentId,
+        terminal: doneTerminal,
+        cleanup: doneCleanup,
+      });
+      await insertOperationalResult(client, doneExhaustedRunId, doneValue, "3.17.0");
       await client.query(
         `INSERT INTO execution_assignments (id, run_id, execution_host_id, epoch, state, placement_reason, execution_workspace_id, ended_at, released_reason)
          VALUES ($1, $2, $3, 1, 'released', 'launch', $4, now(), 'run_terminal')`,
@@ -327,7 +324,7 @@ test.describe("E2E-ROE-06 remote operational Slice S1 UX, localization, redactio
       );
 
       // 3. Failed run with indeterminate integrity on revoked/unowned host Z
-      const indTerminal = {
+      const indTerminal: OperationalTerminal = {
         version: 1,
         status: "Failed",
         cause: "integrity_indeterminate",
@@ -340,13 +337,13 @@ test.describe("E2E-ROE-06 remote operational Slice S1 UX, localization, redactio
         reasonCodes: ["operational_integrity_probe_failed"],
         evidenceIds: [],
       };
-      const indCleanup = {
+      const indCleanup: OperationalCleanup = {
         version: 1,
         resourceKind: "plain_directory",
         workspace: "none",
         state: "retained",
         revision: 1,
-        armedAt: new Date().toISOString(),
+        armedAt: recordedAt,
         attempts: 0,
         dueAt: null,
         errorCode: null,
@@ -356,18 +353,14 @@ test.describe("E2E-ROE-06 remote operational Slice S1 UX, localization, redactio
         lease: null,
         rearmReceipt: null,
       };
-      await client.query(
-        `INSERT INTO runs (id, project_id, run_kind, agent_id, agent_kind, agent_workspace, status, flow_version, result_contract, operational_terminal, operational_cleanup, ended_at)
-         VALUES ($1, $2, 'agent', $3, 'operational', 'none', 'Failed', 'agent', $4::jsonb, $5::jsonb, $6::jsonb, now())`,
-        [
-          revokedHostRunId,
-          projectId,
-          agentId,
-          JSON.stringify(contract),
-          JSON.stringify(indTerminal),
-          JSON.stringify(indCleanup),
-        ],
-      );
+
+      await insertOperationalHistory(client, {
+        id: revokedHostRunId,
+        projectId,
+        agentId,
+        terminal: indTerminal,
+        cleanup: indCleanup,
+      });
       await client.query(
         `INSERT INTO execution_assignments (id, run_id, execution_host_id, epoch, state, placement_reason, execution_workspace_id, ended_at, released_reason)
          VALUES ($1, $2, $3, 1, 'released', 'launch', $4, now(), 'run_terminal')`,
@@ -393,7 +386,7 @@ test.describe("E2E-ROE-06 remote operational Slice S1 UX, localization, redactio
       );
 
       // 4. Slice S2 pinned repo_read Triager run completed cleanly on authorized Host B
-      const triagerValue = {
+      const triagerValue: OperationalResultV1 = {
         schemaVersion: 1,
         outcome: "success",
         summary: "Remote pinned Triager qualified the task cleanly.",
@@ -409,59 +402,31 @@ test.describe("E2E-ROE-06 remote operational Slice S1 UX, localization, redactio
         references: [],
         diagnostics: [],
       };
-      const triagerTerminal = {
-        version: 1,
-        status: "Done",
-        cause: "agent_exit",
-        effectiveOutcome: "success",
-        successful: true,
-        validation: "valid",
-        integrity: "clean",
-        baselineGeneration: 1,
-        resultRevision: 1,
-        reasonCodes: [],
-        evidenceIds: [],
-      };
-      const triagerCleanup = {
+      const triagerCleanup: OperationalCleanup = {
         version: 1,
         resourceKind: "ephemeral_checkout",
         workspace: "repo_read",
         state: "released",
         revision: 2,
-        armedAt: new Date().toISOString(),
+        armedAt: recordedAt,
         attempts: 1,
         dueAt: null,
         errorCode: null,
         evidenceIds: [],
-        removedAt: new Date().toISOString(),
-        releasedAt: new Date().toISOString(),
+        removedAt: recordedAt,
+        releasedAt: recordedAt,
         lease: null,
         rearmReceipt: null,
       };
-      await client.query(
-        `INSERT INTO runs (id, project_id, run_kind, agent_id, agent_kind, agent_workspace, status, flow_version, result_contract, operational_terminal, operational_cleanup, ended_at)
-         VALUES ($1, $2, 'agent', $3, 'operational', 'repo_read', 'Done', 'agent', $4::jsonb, $5::jsonb, $6::jsonb, now())`,
-        [
-          triagerDoneRunId,
-          projectId,
-          triagerAgentId,
-          JSON.stringify(contract),
-          JSON.stringify(triagerTerminal),
-          JSON.stringify(triagerCleanup),
-        ],
-      );
-      await client.query(
-        `INSERT INTO run_results (id, run_id, revision, validity, schema_ref, schema_version, schema_sha256, value, value_bytes, producer_kind, producer_ref, engine_version)
-         VALUES ($1, $2, 1, 'valid', $3, 1, $4, $5::jsonb, $6, 'agent_session', 'session:default', '3.17.0')`,
-        [
-          randomUUID(),
-          triagerDoneRunId,
-          contract.schemaRef,
-          contract.sha256,
-          JSON.stringify(triagerValue),
-          Buffer.byteLength(JSON.stringify(triagerValue)),
-        ],
-      );
+
+      await insertOperationalHistory(client, {
+        id: triagerDoneRunId,
+        projectId,
+        agentId: triagerAgentId,
+        terminal: doneTerminal,
+        cleanup: triagerCleanup,
+      });
+      await insertOperationalResult(client, triagerDoneRunId, triagerValue, "3.17.0");
       await client.query(
         `INSERT INTO execution_assignments (id, run_id, execution_host_id, epoch, state, placement_reason, execution_workspace_id, ended_at, released_reason)
          VALUES ($1, $2, $3, 1, 'released', 'launch', $4, now(), 'run_terminal')`,
@@ -499,30 +464,38 @@ test.describe("E2E-ROE-06 remote operational Slice S1 UX, localization, redactio
   });
 
   test.afterAll(async () => {
-    await withStageDHostFixtureTransaction(async (client) => {
-      await client.query("DELETE FROM runs WHERE project_id = $1", [projectId]);
-      await client.query(
-        "DELETE FROM execution_host_project_grants WHERE project_id = $1",
-        [projectId],
-      );
-      await client.query("DELETE FROM projects WHERE id = $1", [projectId]);
-      await client.query("DELETE FROM agents WHERE id = ANY($1::text[])", [
-        [agentId, triagerAgentId],
-      ]);
-      await client.query("DELETE FROM package_installs WHERE id = $1", [
-        packageInstallId,
-      ]);
-      await client.query(
-        "DELETE FROM execution_host_enrollments WHERE host_id = ANY($1::text[])",
-        [[authorizedHostId, revokedHostId]],
-      );
-      await client.query(
-        "DELETE FROM execution_hosts WHERE id = ANY($1::text[])",
-        [[authorizedHostId, revokedHostId]],
-      );
-    });
-    if (packageRootDir) {
-      await rm(packageRootDir, { recursive: true, force: true });
+    try {
+      await withStageDHostFixtureTransaction(async (client) => {
+        // The rearmed disposition worker fences the workspace before updating
+        // its Run. Take the same locks before cascading through these fixtures.
+        await client.query(
+          "SELECT id FROM workspaces WHERE project_id = $1 ORDER BY id FOR UPDATE",
+          [projectId],
+        );
+        await client.query("DELETE FROM runs WHERE project_id = $1", [projectId]);
+        await client.query(
+          "DELETE FROM execution_host_project_grants WHERE project_id = $1",
+          [projectId],
+        );
+        await client.query("DELETE FROM projects WHERE id = $1", [projectId]);
+        await client.query("DELETE FROM agents WHERE id = ANY($1::text[])", [
+          [agentId, triagerAgentId],
+        ]);
+        await client.query("DELETE FROM package_installs WHERE id = $1", [
+          packageInstallId,
+        ]);
+        await client.query(
+          "DELETE FROM execution_host_enrollments WHERE host_id = ANY($1::text[])",
+          [[authorizedHostId, revokedHostId]],
+        );
+        await client.query(
+          "DELETE FROM execution_hosts WHERE id = ANY($1::text[])",
+          [[authorizedHostId, revokedHostId]],
+        );
+      });
+    } finally {
+      if (packageRootDir)
+        await rm(packageRootDir, { recursive: true, force: true });
     }
   });
 
@@ -691,6 +664,17 @@ test.describe("E2E-ROE-06 remote operational Slice S1 UX, localization, redactio
       .click();
     const retryResp = await retryRespPromise;
     expect(retryResp.status()).toBe(202);
+    expect(await retryResp.json()).toMatchObject({
+      state: "armed",
+      revision: 7,
+      attempts: 0,
+    });
+    const receipt = await singleValue<{ expectedRevision: number; revision: number }>(
+      "SELECT operational_cleanup->'rearmReceipt' AS value FROM runs WHERE id = $1",
+      [doneExhaustedRunId],
+    );
+
+    expect(receipt).toEqual({ expectedRevision: 6, revision: 7 });
     await page.reload();
     await expect(
       page.locator('[data-testid="operational-outcome"]:visible'),

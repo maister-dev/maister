@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T38, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: Scratch and browser validation. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: operational, specialist and shuffled owner repetitions. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -321,6 +321,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Replace 15 SQL writes in Work, consensus, plan decisions and the selected browser seed with one schema-checked unpinned Flow history writer. Compare all task and Run IDs, project, Flow, status, node, version and executor against the prior calls. Keep SQL now() within the original statement and transaction.
   - [x] Run the 16 affected browser files with two Chromium workers and compare all 50 collected project/title paths including setup. All pass on their first attempt with an empty final sweep.
   - [x] Prepare the graph task before the project insert and reserve its successor number in that same statement. Use the database default for project-only consumers. Both columns date from 0043. Typecheck, scoped lint and independent reversed PostgreSQL admission checks passed.
+  - [x] Share typed terminal, independent cleanup and contract result persistence in both operational browser owners. Keep the caller transaction, timestamp, workspace identity, engine version and revision explicit. Preserve the read-only, historical and stale profile witnesses.
   - [ ] Verify graph history, cutoff and denial cohorts before closing the writer migrations.
 
 | Existing seam | Explicit composition and witnesses |
@@ -558,6 +559,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Reproduce the missing Scratch dialog in a focused selection, then pass the same 21/21 on two workers at 0cc661b9c, exact original titles including setup, zero retries.
   - [x] Pass all 49/49 original setup, agent, memory, Company, registration, assignments, membership and administration cases across 12 authed specs on two workers at 0cc661b9c, without retry.
   - [x] Separate three Librarian conversation writers after B3 inherited the keyboard question. Keep the exact composer Y and check the localized send reason across all six layouts. Pass three two-worker repetitions with setup (7/7), then all 50 titles across the affected owners.
+  - [x] Reproduce stale impact after a held Run in E2E-CAP-05. Confirm Abandoned on the requested Run, refresh the review and require successful save before checking UI state in EN and RU. Pass 3 focused repetitions and the complete two-worker owner. Record the following independent teardown failure.
   - [ ] Move remaining mutable scenarios to independent provisioning and verify concurrent writers.
 - [ ] **T28 M** Move auth setup, storageState, all direct fixtures.json readers, .runtime, fake-gh, stub sessions, logs and Git roots together under owned paths. Coordinate E2E_PORT and E2E_SUPERVISOR_PORT, preserve explicit allocation semantics. Use cancellation-aware owned preparation children, with the invocation environment before migration and seed. Keep migrations before server guard and login. Preserve volume-backed `live-company-brain-specialists.spec.ts` and `live-stand-specialists.spec.ts` with native seed and empty Run ledger. Reject incompatible mixed requests. Include `web/e2e/auth.setup.ts`, config-level `storageState`, Librarian runtime directories and `web/e2e/output-repair-rework.spec.ts` direct readers. Avoid copying mutable storage state across users. Cover unauthorized access and mixed project visibility with parallel workers.
   - [x] Move auth and runtime paths in 45 browser/config files to private roots and reject mixed native selections before provisioning.
@@ -1242,6 +1244,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C5/C7 E2E-ASK-03. The recorded API context reset before receiving headers. The real page now owns the final POST. No transport retry or change to the race or receipt assertions. Typecheck and lint passed. Repetitions remain pending.
 
 - C5 T18. At 838a2894f the C3 prompt capture preceded asynchronous canonical event persistence. Two attempts to use a closed Pool failed the first shard despite all assertions passing. Retain both failed and accepted prompt states, require the exact resumed command and drain before teardown. Typecheck and focused tests passed. Streak, owner and shard requalification remain separate.
+
+- C7 T27. The trace showed the held digest on PATCH after Stop (409) and the original digest again on reload. Keep the production conflict check. One full pair passed 11/11. The next failed in E2E-ROE-06 afterAll with a PostgreSQL deadlock deleting Runs. Fence only the fixture workspaces before cascading, matching operational-disposition.ts, and require revision 6 to 7 in the rearm receipt. Retest both owners and cleanup.
 
 ## Commit Plan
 
