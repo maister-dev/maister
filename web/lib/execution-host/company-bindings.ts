@@ -27,6 +27,7 @@ import {
 } from "../../../runtime/execution-host-company-binding";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { runnerSmokeProfileDigest } from "../../../runtime/runner-smoke-profile";
+import { probeIsolationNotRequired, probeRequiresIsolation } from "@/lib/acp-runners/isolation-settings";
 import { runnerSupervisorInput } from "@/lib/acp-runners/spawn-intent";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { executionProfileDigest } from "./capability-evidence";
@@ -404,7 +405,8 @@ export async function pendingCompanyRunnerReadiness(
       AND readiness.company_id = ag.company_id
       AND readiness.grant_revision = ag.revision
       AND readiness.runner_id = runner.id
-    WHERE readiness.observed_at IS NULL
+    WHERE ${probeIsolationNotRequired(sql`runner.isolation_policy`)}
+      AND (readiness.observed_at IS NULL
       OR readiness.effective_profile_digest <> ${executionProfileDigest(lease)}
       OR runner.updated_at > readiness.observed_at
       OR (
@@ -414,7 +416,7 @@ export async function pendingCompanyRunnerReadiness(
       OR (
         readiness.ready = false
         AND readiness.observed_at <= statement_timestamp() - interval ${sql.raw(`'${COMPANY_RUNNER_FAILED_RETRY_INTERVAL}'`)}
-      )
+      ))
     ORDER BY readiness.observed_at NULLS FIRST, ag.company_id, runner.id
     LIMIT 4
   `);
@@ -433,6 +435,12 @@ export async function refreshCompanyRunnerReadiness(
     request: CompanyRunnerCheckControl["arguments"][0],
   ) => Promise<ExecutionHostReadResult>,
 ): Promise<void> {
+  const { hostId } = lease;
+  const binding = await readAppliedCompanyProbeBinding(db, hostId, candidate.companyId);
+  if (binding?.grantRevision !== candidate.grantRevision || binding.generation !== lease.generation ||
+      await probeRequiresIsolation({ projectId: null, runnerIds: [candidate.runnerId] }, db))
+    return;
+
   const [runnerRow] = await db
     .select()
     .from(platformAcpRunners)
@@ -679,6 +687,35 @@ export async function requireAppliedCompanyBinding(
   };
 }
 
+async function readAppliedCompanyProbeBinding(
+  db: Pick<Db, "select">,
+  hostId: string,
+  companyId: string,
+): Promise<AppliedCompanyBinding | null> {
+  try {
+    return await requireAppliedCompanyBinding(db, hostId, companyId);
+  } catch (error) {
+    if (isMaisterError(error) && [
+      "company_host_grant_required",
+      "company_binding_required",
+      "execution_host_unavailable",
+      "host_channel_unavailable",
+      "workspace_protocol_unsupported",
+    ].some((reason) => reason === error.details?.reason)) return null;
+    throw error;
+  }
+}
+
+async function assertCompanyProbeAllowed(
+  db: Pick<Db, "select">,
+  runnerIds: readonly string[],
+): Promise<void> {
+  if (await probeRequiresIsolation({ projectId: null, runnerIds }, db))
+    throw new MaisterError("PRECONDITION", "The company probe lacks a qualified isolation driver", {
+      details: { reason: "isolation_unavailable" },
+    });
+}
+
 export async function companyFacadeProbeControl(
   db: Pick<Db, "select">,
   hostId: string,
@@ -689,6 +726,7 @@ export async function companyFacadeProbeControl(
   if (applied.grantRevision !== payload.grantRevision) {
     companyBindingRequired("Company facade probe revision does not match applied binding");
   }
+  await assertCompanyProbeAllowed(db, []);
   return {
     operation: "probeCompanyFacade",
     arguments: [payload],
@@ -706,28 +744,25 @@ export async function companyRunnerCheckControl(
     companyBindingRequired("Company runner check revision does not match applied binding");
   }
 
-  if (payload.runner !== undefined) {
-    return {
-      operation: "checkCompanyRunner",
-      arguments: [payload],
-    };
-  }
-
+  await assertCompanyProbeAllowed(db, [payload.runnerId]);
   const [runnerRow] = await db
     .select()
     .from(platformAcpRunners)
     .where(eq(platformAcpRunners.id, payload.runnerId))
     .limit(1);
-  if (!runnerRow) {
-    return {
-      operation: "checkCompanyRunner",
-      arguments: [payload],
-    };
-  }
+  if (!runnerRow?.enabled)
+    throw new MaisterError("PRECONDITION", "The company probe runner is unavailable", {
+      details: { reason: "runner_configuration_unavailable" },
+    });
   const launch = runnerSupervisorInput({
     snapshot: { ...runnerRow, providerKind: runnerRow.provider.kind },
   });
   const profileDigest = runnerSmokeProfileDigest(launch);
+  if (payload.runner !== undefined && payload.profileDigest !== profileDigest)
+    throw new MaisterError("CONFLICT", "The company probe runner profile changed", {
+      details: { reason: "settings_revision_mismatch" },
+    });
+
   return {
     operation: "checkCompanyRunner",
     arguments: [
@@ -759,10 +794,15 @@ export async function recordCompanyRunnerReadiness(
     await declareStageDHostRegistryWriter(tx);
     const lease = await readActiveDeliveryLease(tx, input.hostId);
     if (!lease || lease.hostId !== input.lease.hostId || lease.sessionId !== input.lease.sessionId ||
+      lease.generation !== input.lease.generation ||
       lease.bootId !== input.lease.bootId || lease.storeId !== input.lease.storeId ||
       lease.observationId !== input.lease.observationId ||
       lease.credentialGeneration !== input.lease.credentialGeneration ||
       executionProfileDigest(lease) !== executionProfileDigest(input.lease)) return false;
+    const binding = await readAppliedCompanyProbeBinding(tx, input.hostId, input.companyId);
+    if (binding?.grantRevision !== input.grantRevision || binding.generation !== lease.generation ||
+        await probeRequiresIsolation({ projectId: null, runnerIds: [input.runnerId] }, tx))
+      return false;
     const [runner] = await tx.select().from(platformAcpRunners)
       .where(eq(platformAcpRunners.id, input.runnerId)).for("share");
     if (!runner || projectRunnerRevision(runner) !== input.runnerRevision) return false;
@@ -918,6 +958,7 @@ export async function probeAndValidateCompanyFacade(
     );
   }
   const applied = await requireAppliedCompanyBinding(db, hostId, companyId);
+  await assertCompanyProbeAllowed(db, []);
   const result = await transport.probeCompanyFacade({
     companyId,
     grantRevision: applied.grantRevision,

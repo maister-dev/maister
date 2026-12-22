@@ -27,6 +27,7 @@ import { getProjectBindingSettings, isProjectBindingETag } from "./project-bindi
 import { supportsRunnerCheck } from "./project-readiness-predicate";
 import { noteInteractiveRunnerDemand } from "./project-run-readiness";
 
+import { probeRequiresIsolation } from "@/lib/acp-runners/isolation-settings";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { runnerSupervisorInput } from "@/lib/acp-runners/spawn-intent";
 import {
@@ -59,6 +60,13 @@ function conflict() {
       details: { reason: "settings_revision_mismatch" },
     },
   );
+}
+
+async function assertProjectRunnerProbeAllowed(db: Db, projectId: string, runnerId: string): Promise<void> {
+  if (await probeRequiresIsolation({ projectId, runnerIds: [runnerId] }, db))
+    throw new MaisterError("PRECONDITION", "The project runner check lacks a qualified isolation driver", {
+      details: { reason: "isolation_unavailable" },
+    });
 }
 
 export function supportsProjectRunnerCheck(
@@ -138,6 +146,7 @@ export async function runnerCheckWorkloadControl(
     projectRunnerRevision(runner) !== reference.runnerRevision
   )
     throw conflict();
+  await assertProjectRunnerProbeAllowed(db, reference.projectId, reference.runnerId);
   const profile = runnerProfile(runner);
 
   if (runnerSmokeProfileDigest(profile) !== reference.profileDigest)
@@ -217,6 +226,7 @@ export async function checkProjectRunner(
       projectRunnerRevision(runner) !== request.runnerRevision
     )
       throw conflict();
+    await assertProjectRunnerProbeAllowed(tx, scope.projectId, runnerId);
     const now = await databaseNow(tx);
     const profileDigest = runnerSmokeProfileDigest(runnerProfile(runner));
     const reference: Reference = {

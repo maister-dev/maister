@@ -3,7 +3,7 @@ import "server-only";
 import type { Db } from "@/lib/execution-host/db";
 import type { IsolationPolicyRestriction } from "../../../runtime/isolation-access-policy";
 
-import { asc, eq, inArray, sql } from "drizzle-orm";
+import { asc, eq, inArray, sql, type SQL } from "drizzle-orm";
 
 import { getDb } from "@/lib/db/client";
 import {
@@ -112,6 +112,21 @@ export async function loadRunnerIsolationSettings(
       : await runnerQuery(db, input.runnerIds).for("share");
 
   return settingsView(input, platform, project, runners);
+}
+
+/** Executable probes without a qualified driver are refused whenever their owner requires isolation. */
+export async function probeRequiresIsolation(input: Selection, db: Reader): Promise<boolean> {
+  const { platform, project, runners } = await loadRunnerIsolationSettings(input, db);
+
+  return Boolean(platform.policy?.required || project?.policy?.required ||
+    [...runners.values()].some(({ policy }) => policy?.required));
+}
+
+/** Filter queue candidates before LIMIT. Dispatch still rechecks the current policy. */
+export function probeIsolationNotRequired(...policies: SQL[]): SQL {
+  const platformPolicy = sql`(SELECT isolation_policy FROM platform_runtime_settings WHERE id = 'singleton')`;
+  return sql.join([platformPolicy, ...policies].map((policy) =>
+    sql`(${policy}->'required') IS DISTINCT FROM 'true'::jsonb`), sql` AND `);
 }
 
 /** Preview callers can supply their existing repeatable-read, read-only transaction. */

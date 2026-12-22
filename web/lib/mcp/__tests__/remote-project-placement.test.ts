@@ -69,3 +69,25 @@ describe("remote project MCP placement guard", () => {
     expect(probeAndCacheSpy).not.toHaveBeenCalled();
   });
 });
+
+it.each([null, { hostId: "selected-direct-host", runnerId: null }])(
+  "refuses isolation-required project MCP probes before either direct dispatch (%j)",
+  async (placement) => {
+    const policy = await import("@/lib/acp-runners/isolation-settings");
+    const placements = await import("@/lib/execution-host/project-mcp-placement");
+    const selected = vi.spyOn(placements, "projectMcpPlacement").mockResolvedValue(placement);
+    const required = vi.spyOn(policy, "probeRequiresIsolation").mockResolvedValue(true);
+    probeAndCacheSpy.mockClear();
+
+    try {
+      const { probeProjectMcp } = await import("@/lib/mcp/project-probe");
+      await expect(probeProjectMcp(projectId, randomUUID(), { refId: "mcp-1" }))
+        .rejects.toMatchObject({ details: { reason: "isolation_unavailable" } });
+      expect(required).toHaveBeenCalledWith({ projectId, runnerIds: ["runner-1"] }, fakeDb);
+      expect(probeAndCacheSpy).not.toHaveBeenCalled();
+    } finally {
+      required.mockRestore();
+      selected.mockRestore();
+    }
+  },
+);

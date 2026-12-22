@@ -17,6 +17,7 @@ import {
   executionAssignments,
   executionCommands,
 } from "@/lib/db/schema";
+import { probeRequiresIsolation } from "@/lib/acp-runners/isolation-settings";
 import { MaisterError } from "@/lib/errors";
 import { readScopedSessionInventory } from "@/lib/supervisor-client";
 import {
@@ -78,7 +79,14 @@ export async function assertExecutionHostReadOwner(
     request.operation === "listWorkspaceSourceRefs" ||
     request.operation === "probeProjectFacade"
   ) {
-    await requireAppliedProjectBinding(db, hostId, request.arguments[0]);
+    const binding = await requireAppliedProjectBinding(db, hostId, request.arguments[0]);
+    if (
+      request.operation === "probeProjectFacade" &&
+      await probeRequiresIsolation({ projectId: binding.projectId, runnerIds: [] }, db)
+    )
+      throw new MaisterError("PRECONDITION", "Protected project façade probes are not available", {
+        details: { reason: "isolation_unavailable" },
+      });
     return;
   }
   if (request.operation === "listSessionsForRun") {

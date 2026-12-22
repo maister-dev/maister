@@ -1,15 +1,19 @@
+import { readFile } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { requiredProjectRunOperations } from "../../../../../../../../../runtime/execution-host-control";
+import type { ExecutionHostRead } from "../../../../../../../../../runtime/execution-host-reads";
 import { facadeHttpsProbeCapability } from "../../../../../../../../../runtime/execution-host-facade-probe";
 import * as lifecycle from "@/lib/server-lifecycle";
+import { parseAgentDefinition } from "@/lib/agents/definition";
+import { pinnedExecutionHostTransport } from "@/lib/execution-host/default-transport";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { projectRunnerSmokeDigest } from "@/lib/execution-host/project-readiness-predicate";
 import { readPersonalHostInventory } from "@/lib/execution-host/personal-inventory";
 import { enrolledLaunchRunnerPreview } from "@/lib/execution-host/project-placement";
-import { executionProfileDigest, noteInteractiveRunnerDemand, pendingProjectRunnerReadiness, refreshProjectRunnerReadiness } from "@/lib/execution-host/project-run-readiness";
+import { assertOperationalWorkloadReadiness, executionProfileDigest, noteInteractiveRunnerDemand, pendingProjectRunnerReadiness, refreshProjectRunnerReadiness } from "@/lib/execution-host/project-run-readiness";
 import { closeDb, getDb } from "@/lib/db/client";
 import {
   executionHostEnrollments,
@@ -19,6 +23,7 @@ import {
   executionHostProjectReadiness,
   executionHostRunnerCheckLocks,
   platformAcpRunners,
+  platformRuntimeSettings,
   executionHostProjectGrants,
   executionHosts,
   projectMembers,
@@ -30,6 +35,7 @@ import {
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { projectLookup } from "../../../../../../../../../runtime/execution-host-project-operation";
+import { assertExecutionHostReadOwner } from "@/lib/execution-host/transports/read-authority";
 import { reserveMcpProbe } from "@/lib/execution-host/project-mcp-authority";
 import { claimProjectOperation,projectWorkloadControl,recordProjectReply,applyStoredResult } from "@/lib/execution-host/project-operations";
 import { currentRunnerProbe,requireRunnerProbe,validateRunnerReply } from "@/lib/execution-host/project-runner-probes";
@@ -42,6 +48,7 @@ import {
   seedActiveUser,
 } from "@/test-support/librarian-seed";
 import {
+  declareCurrentTestDatabaseWriter,
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
@@ -62,6 +69,7 @@ beforeAll(async () => {
   database = await startMainPostgresTestDb({
     databaseName: "stage_d_project_binding",
   });
+  await declareCurrentTestDatabaseWriter(database);
   vi.stubEnv("DB_URL", database.databaseUrl);
   vi.stubEnv("AUTH_URL", "https://maister.test");
   vi.stubEnv("AUTH_SECRET", randomUUID());
@@ -333,6 +341,22 @@ it("IT-RPW-04 IT-EDGE-RPW-03 IT-ONB-10 IT-EDGE-ONB-08 IT-EDGE-HBA-08 authorizes 
     selectedRunnerReadiness: { runnerId, readiness: "probe_pending", checkCapable: true } }] });
   expect(await (await readSelected()).text()).not.toContain(providerSecret);
   const actor = { projectId: project.id, actorId: projectAdmin };
+  const rollbackProbePolicy = new Error("Revert test probe policy");
+  await expect(getDb().transaction(async (tx) => {
+    await tx.insert(platformRuntimeSettings).values({ id: "singleton" }).onConflictDoNothing();
+    await tx.update(platformRuntimeSettings).set({ isolationAdmissionState: "active" });
+    await tx.update(projects).set({
+      isolationPolicy: { required: true },
+      isolationRevision: sql`${projects.isolationRevision} + 1`,
+    }).where(eq(projects.id, project.id));
+    const refusedDispatch = vi.fn(async () => {
+      throw new Error("Protected probe reached transport");
+    });
+    await expect(checkProjectRunner(tx, actor, checkTag, input, refusedDispatch))
+      .rejects.toMatchObject({ details: { reason: "isolation_unavailable" } });
+    expect(refusedDispatch).not.toHaveBeenCalled();
+    throw rollbackProbePolicy;
+  })).rejects.toBe(rollbackProbePolicy);
   const started = Promise.withResolvers<void>();
   const finishCheck = Promise.withResolvers<void>();
   const dispatch = vi.fn<Parameters<typeof checkProjectRunner>[4]>(async (id, relay) => {
@@ -341,6 +365,17 @@ it("IT-RPW-04 IT-EDGE-RPW-03 IT-ONB-10 IT-EDGE-ONB-08 IT-EDGE-HBA-08 authorizes 
     expect(JSON.stringify(relay)).not.toContain(providerSecret);
     const lease = await readActiveDeliveryLease(database.db, id);
     if (!lease) throw new Error("Missing fixture delivery lease");
+    await expect(getDb().transaction(async (tx) => {
+      await tx.insert(platformRuntimeSettings).values({ id: "singleton" }).onConflictDoNothing();
+      await tx.update(platformRuntimeSettings).set({
+        isolationAdmissionState: "active",
+        isolationPolicy: { required: true },
+        isolationRevision: sql`${platformRuntimeSettings.isolationRevision} + 1`,
+      }).where(eq(platformRuntimeSettings.id, "singleton"));
+      await expect(runnerCheckWorkloadControl(tx, lease, relay))
+        .rejects.toMatchObject({ details: { reason: "isolation_unavailable" } });
+      throw rollbackProbePolicy;
+    })).rejects.toBe(rollbackProbePolicy);
     const control = await runnerCheckWorkloadControl(database.db, lease, relay);
     expect(JSON.stringify(control)).toContain(providerSecret);
     return { status: 200, body: { runnerId, readiness: "ready", checkedAt: new Date().toISOString(),
@@ -471,6 +506,93 @@ it("IT-RPW-04 IT-EDGE-RPW-03 IT-ONB-10 IT-EDGE-ONB-08 IT-EDGE-HBA-08 authorizes 
     const control=await projectWorkloadControl(tx,lease,claim);
     if(control.operation!=="probeProjectMcp")throw new Error("Missing probe command");
     expect(await projectWorkloadControl(tx,lease,{...claim,operation:"transferProjectWindow"})).toMatchObject({operation:"transferProjectWindow"});
+    const facade: Extract<ExecutionHostRead, { operation: "probeProjectFacade" }> = {
+      operation: "probeProjectFacade",
+      arguments: [project.id, { challenge: randomUUID(), revision: scope.grantRevision, digest: "a".repeat(64) }],
+    };
+    await expect(assertExecutionHostReadOwner(tx, hostId, facade)).resolves.toBeUndefined();
+    for (const layer of ["platform", "project", "runner"] as const) {
+      const rollback = new Error("Restore probe settings after " + layer);
+      await expect(tx.transaction(async (guarded) => {
+        await guarded.insert(platformRuntimeSettings).values({ id: "singleton" }).onConflictDoNothing();
+        await guarded.update(platformRuntimeSettings).set({ isolationAdmissionState: "active" })
+          .where(eq(platformRuntimeSettings.id, "singleton"));
+        if (layer === "platform") await guarded.update(platformRuntimeSettings).set({
+          isolationRevision: sql`${platformRuntimeSettings.isolationRevision} + 1`,
+          isolationPolicy: { required: true },
+        }).where(eq(platformRuntimeSettings.id, "singleton"));
+        if (layer === "project") await guarded.update(projects).set({
+          isolationRevision: sql`${projects.isolationRevision} + 1`,
+          isolationPolicy: { required: true },
+        }).where(eq(projects.id, project.id));
+        if (layer === "runner") await guarded.update(platformAcpRunners).set({
+          isolationRevision: sql`${platformAcpRunners.isolationRevision} + 1`,
+          isolationPolicy: { required: true },
+        }).where(eq(platformAcpRunners.id, runnerId));
+
+        const refused = { details: { reason: "isolation_unavailable" } };
+        await expect(reserveMcpProbe(guarded, project.id, projectAdmin, hostId, { refId: targetId }))
+          .rejects.toMatchObject(refused);
+        await expect(projectWorkloadControl(guarded, lease, claim)).rejects.toMatchObject(refused);
+        await expect(projectWorkloadControl(guarded, lease, { ...claim, operation: "transferProjectWindow" }))
+          .rejects.toMatchObject(refused);
+        if (layer !== "runner")
+          await expect(assertExecutionHostReadOwner(guarded, hostId, facade)).rejects.toMatchObject(refused);
+        const read = vi.fn(async () => ({ status: 503, body: null }));
+        await refreshProjectRunnerReadiness(guarded, lease, {
+          project_id: project.id, runner_id: runnerId,
+        }, read);
+        expect(read).not.toHaveBeenCalled();
+        throw rollback;
+      })).rejects.toBe(rollback);
+    }
+    const [recordedHost] = await tx.select().from(executionHosts).where(eq(executionHosts.id, hostId));
+    const directHost = { ...recordedHost, kind: "local_direct", transport: { kind: "local_direct" } } as const;
+    const definition = parseAgentDefinition("core:github-intake-mcp", (await readFile(
+      "test-support/fixtures/operational-core/maister-agents/github-intake-mcp.md", "utf8",
+    )).replace("    - github-intake", "    - " + targetId));
+    const directProbe = vi.fn(async () => ({ ok: true, latencyMs: 1 }));
+    const rollbackDrift = new Error("Restore settings after diagnostics");
+    await expect(tx.transaction(async (guarded) => {
+      const readDiagnostics = vi.fn(async () => {
+        await guarded.insert(platformRuntimeSettings).values({ id: "singleton" }).onConflictDoNothing();
+        await guarded.update(platformRuntimeSettings).set({ isolationAdmissionState: "active" })
+          .where(eq(platformRuntimeSettings.id, "singleton"));
+        await guarded.update(platformAcpRunners).set({
+          isolationRevision: sql`${platformAcpRunners.isolationRevision} + 1`,
+          isolationPolicy: { required: true },
+        }).where(eq(platformAcpRunners.id, runnerId));
+        return {
+          kind: "ready" as const,
+          diagnostics: {
+            status: "ready" as const,
+            version: "fixture",
+            checkedAt: new Date().toISOString(),
+            adapters: [],
+            envRefs: [],
+          },
+        };
+      });
+      await expect(assertOperationalWorkloadReadiness({
+        db: guarded,
+        host: directHost,
+        projectId: project.id,
+        runnerId,
+        adapter: "claude",
+        execTrust: "trusted",
+        definition,
+        resolvedConfig: null,
+        packageDigest: randomUUID(),
+        transport: {
+          ...pinnedExecutionHostTransport({ url: "http://127.0.0.1:1", hostKey: directHost.hostKey }),
+          probeMcp: directProbe,
+        },
+        readDiagnostics,
+      })).rejects.toMatchObject({ details: { reason: "isolation_unavailable" } });
+      expect(readDiagnostics).toHaveBeenCalledOnce();
+      expect(directProbe).not.toHaveBeenCalled();
+      throw rollbackDrift;
+    })).rejects.toBe(rollbackDrift);
     await tx.update(projectMcpBindings).set({configOverlay:{headerRemap:{"X-API":"env:OTHER"}}}).where(eq(projectMcpBindings.id,bindingId));
     await expect(projectWorkloadControl(tx,lease,claim)).rejects.toThrow();
     await tx.update(projectMcpBindings).set({configOverlay:{}}).where(eq(projectMcpBindings.id,bindingId));

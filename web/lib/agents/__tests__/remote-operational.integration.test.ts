@@ -709,6 +709,23 @@ describe("Phase 2 — Remote Operational Execution (workspace: none)", () => {
 
     // 3. pendingProjectRunnerReadiness discovers the operational agent's runner override!
     const pendingList: Array<{ project_id: string; runner_id: string }> = [];
+    const rollbackProbePolicy = new Error("Revert project probe policy");
+    await expect(db.transaction(async (tx) => {
+      await tx.update(platformRuntimeSettings).set({ isolationAdmissionState: "active" });
+      await tx.update(platformAcpRunners).set({
+        isolationPolicy: { required: true },
+        isolationRevision: sql`${platformAcpRunners.isolationRevision} + 1`,
+      }).where(eq(platformAcpRunners.id, defaultRunnerId));
+      await expect(pendingProjectRunnerReadiness(tx, hostB.lease)).resolves.toEqual({
+        project_id: project.id, runner_id: opRunnerId,
+      });
+      await tx.update(projects).set({
+        isolationPolicy: { required: true },
+        isolationRevision: sql`${projects.isolationRevision} + 1`,
+      }).where(eq(projects.id, project.id));
+      await expect(pendingProjectRunnerReadiness(tx, hostB.lease)).resolves.toBeUndefined();
+      throw rollbackProbePolicy;
+    })).rejects.toBe(rollbackProbePolicy);
     const firstPending = await pendingProjectRunnerReadiness(db, hostB.lease);
     expect(firstPending).toBeDefined();
     if (firstPending) pendingList.push(firstPending);

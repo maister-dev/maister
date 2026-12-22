@@ -9,6 +9,7 @@ import {
   readProjectMcpProbe,
 } from "../../../runtime/execution-host-project-operation";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
+import { probeRequiresIsolation } from "@/lib/acp-runners/isolation-settings";
 import { getAdapterSupportById } from "@/lib/acp-runners/adapter-support";
 import {
   connectorCapabilities,
@@ -40,6 +41,19 @@ function refused(): never {
     { details: { reason: "project_binding_required" } },
   );
 }
+export async function assertProjectMcpProbeSupported(
+  db: Db,
+  projectId: string,
+  runnerId: string | null,
+): Promise<void> {
+  if (await probeRequiresIsolation({ projectId, runnerIds: runnerId ? [runnerId] : [] }, db))
+    throw new MaisterError(
+      "PRECONDITION",
+      "Protected project MCP probes are not available",
+      { details: { reason: "isolation_unavailable" } },
+    );
+}
+
 type McpProbeOwner =
   | Readonly<{ kind: "user"; userId: string }>
   | Readonly<{ kind: "service"; serviceOwnerRef: string }>;
@@ -80,6 +94,7 @@ async function material(
       project.defaultExecutionHostId !== hostId)
   )
     refused();
+  await assertProjectMcpProbeSupported(db, projectId, runnerId);
   const { lease, runner, scope } = await currentRunnerProbe(
     db,
     hostId,

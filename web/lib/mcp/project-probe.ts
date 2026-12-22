@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { Db } from "@/lib/execution-host/db";
 import type { ProbeTargetInput } from "./probe-service";
 
 import { eq, sql } from "drizzle-orm";
@@ -10,13 +11,20 @@ import { MaisterError } from "@/lib/errors";
 import { transportForSelectedHostId } from "@/lib/execution-host/default-transport";
 import {
   reserveMcpProbe,
+  assertProjectMcpProbeSupported,
   activeMcpProbe,
 } from "@/lib/execution-host/project-mcp-authority";
-import { projectMcpPlacement } from "@/lib/execution-host/project-mcp-placement";
+import { projectMcpPlacement, projectProbeSettings } from "@/lib/execution-host/project-mcp-placement";
 import { reconcileProjectOperation } from "@/lib/execution-host/project-operation-recovery";
 import { probeAndCache, resolveProbeTarget } from "./probe-service";
+import { mcpAdminForProject } from "./readiness-host";
 
 const log = pino({ name: "project-mcp-probe" });
+
+async function assertDirectProbeSupported(db: Db, projectId: string): Promise<void> {
+  const { runnerId } = await projectProbeSettings(db, projectId);
+  await assertProjectMcpProbeSupported(db, projectId, runnerId);
+}
 
 export async function probeProjectMcp(
   projectId: string,
@@ -26,18 +34,23 @@ export async function probeProjectMcp(
   const db = getDb();
   const target = await db.transaction(async (tx) => {
     const selected = await projectMcpPlacement(tx, projectId);
-    if (!selected) return null;
-    const { hostId, runnerId } = selected;
-    if (!runnerId) return { hostId };
+    if (!selected?.runnerId) {
+      await assertDirectProbeSupported(tx, projectId);
+      return selected && { hostId: selected.hostId };
+    }
+    const { hostId } = selected;
     return {
       hostId,
       id: await reserveMcpProbe(tx, projectId, userId, hostId, input),
     };
   });
-  if (!target) return probeAndCache(projectId, input, db);
-  if (!target.id) {
-    const direct = await transportForSelectedHostId(db, target.hostId);
-    return probeAndCache(projectId, input, db, (req) => direct.probeMcp(req));
+  if (!target?.id) {
+    const selectedDirect = target && await transportForSelectedHostId(db, target.hostId);
+    return probeAndCache(projectId, input, db, async (req) => {
+      const direct = selectedDirect ?? await mcpAdminForProject(projectId);
+      await db.transaction((tx) => assertDirectProbeSupported(tx, projectId));
+      return direct.probeMcp(req);
+    });
   }
   const id = target.id;
   await reconcileProjectOperation(db, id);

@@ -3,7 +3,7 @@ import { access, mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { and, eq, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import {
   afterAll,
   beforeAll,
@@ -84,6 +84,10 @@ import {
 import {
   acknowledgeCompanyBinding,
   companyBindingControl,
+  companyFacadeProbeControl,
+  companyRunnerCheckControl,
+  pendingCompanyRunnerReadiness,
+  refreshCompanyRunnerReadiness,
   pendingCompanyBindings,
   pendingCompanyRunnerReadiness,
   refreshCompanyRunnerReadiness,
@@ -464,6 +468,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
     resources.use(pairs);
     resources.defer(stopRuntimeEventConsumers);
     database = current;
+    await declareCurrentTestDatabaseWriter(database);
     db = database.db as unknown as Db;
     mockedAuthState.db = db;
 
@@ -729,13 +734,80 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       await companyRunHostGrantStillApplies(db, { runId, companyId, tokenId }),
     ).toBe(true);
 
-    // Revoking the company grant immediately invalidates the stamped company run token!
-    await revokeCompanyHostGrant(db, {
-      hostId: sharedHost.hostId,
-      companyId,
-      actorId: adminWithGrantId,
-      expectedRevision: 1n,
+    const lease = await readActiveDeliveryLease(db, sharedHost.hostId);
+    if (!lease) throw new Error("Missing company probe lease");
+    const candidate = { companyId, grantRevision: grant.revision, runnerId: coPkg.runnerId };
+    const rollbackProbePolicy = new Error("Revert company probe policy");
+    await expect(db.transaction(async (tx) => {
+      await tx.insert(platformRuntimeSettings).values({ id: "singleton" }).onConflictDoNothing();
+      await tx.update(platformRuntimeSettings).set({ isolationAdmissionState: "active" });
+      await tx.update(platformAcpRunners).set({
+        isolationPolicy: { required: true },
+        isolationRevision: sql`${platformAcpRunners.isolationRevision} + 1`,
+      }).where(eq(platformAcpRunners.id, candidate.runnerId));
+      await expect(companyRunnerCheckControl(tx, lease.hostId, {
+        operation: "checkCompanyRunner",
+        arguments: [{ ...candidate, profileDigest: "a".repeat(64) }],
+      })).rejects.toMatchObject({ details: { reason: "isolation_unavailable" } });
+      const refusedDispatch = vi.fn(async () => {
+        throw new Error("Protected company probe reached transport");
+      });
+      await refreshCompanyRunnerReadiness(tx, lease, candidate, refusedDispatch);
+      expect(refusedDispatch).not.toHaveBeenCalled();
+
+      const ordinaryRunnerId = `zzz-company-probe-${runId}`;
+      const protectedRunnerIds = Array.from({ length: 5 }, (_, index) =>
+        `aaa-company-probe-${index}-${runId}`);
+      const probeRunnerIds = [...protectedRunnerIds, ordinaryRunnerId];
+      await tx.insert(platformAcpRunners).values(probeRunnerIds.map((id): typeof platformAcpRunners.$inferInsert => ({
+        id, adapter: "claude", capabilityAgent: "claude",
+        model: "company-readiness-queue-fixture", provider: { kind: "anthropic" },
+      })));
+      await tx.update(platformAcpRunners).set({
+        isolationPolicy: { required: true },
+        isolationRevision: sql`${platformAcpRunners.isolationRevision} + 1`,
+      }).where(inArray(platformAcpRunners.id, protectedRunnerIds));
+      await tx.update(runs).set({ status: "Pending" }).where(eq(runs.id, runId));
+      await tx.insert(runSessions).values(probeRunnerIds.map((runnerId) => ({
+        id: randomUUID(), runId, runnerId, sessionName: runnerId,
+      })));
+      expect(await pendingCompanyRunnerReadiness(tx, lease)).toEqual([
+        { ...candidate, runnerId: ordinaryRunnerId },
+      ]);
+
+      await tx.update(platformRuntimeSettings).set({
+        isolationPolicy: { required: true },
+        isolationRevision: sql`${platformRuntimeSettings.isolationRevision} + 1`,
+        isolationAdmissionState: "drain",
+      }).where(eq(platformRuntimeSettings.id, "singleton"));
+      expect(await pendingCompanyRunnerReadiness(tx, lease)).toEqual([]);
+      await expect(companyFacadeProbeControl(tx, lease.hostId, {
+        operation: "probeCompanyFacade",
+        arguments: [{ companyId, grantRevision: grant.revision, toolset: "company" }],
+      })).rejects.toMatchObject({ details: { reason: "isolation_unavailable" } });
+      throw rollbackProbePolicy;
+    })).rejects.toBe(rollbackProbePolicy);
+
+    const delayedRunnerId = randomUUID();
+    await db.insert(platformAcpRunners).values({
+      id: delayedRunnerId, adapter: "claude", capabilityAgent: "claude",
+      model: "company-delayed-probe-fixture", provider: { kind: "anthropic" },
     });
+    await refreshCompanyRunnerReadiness(db, lease, { ...candidate, runnerId: delayedRunnerId }, async (request) => {
+      // A genuine revocation commits while the original probe response is in flight.
+      await revokeCompanyHostGrant(db, {
+        hostId: sharedHost.hostId,
+        companyId,
+        actorId: adminWithGrantId,
+        expectedRevision: 1n,
+      });
+      return { status: 200, body: {
+        ready: true, runnerId: request.runnerId, effectiveProfileDigest: request.profileDigest,
+        reason: null, observedAt: new Date().toISOString(),
+      } };
+    });
+    expect(await db.select().from(executionHostCompanyReadiness)
+      .where(eq(executionHostCompanyReadiness.runnerId, delayedRunnerId))).toEqual([]);
     expect(
       await companyRunHostGrantStillApplies(db, { runId, companyId, tokenId }),
     ).toBe(false);
