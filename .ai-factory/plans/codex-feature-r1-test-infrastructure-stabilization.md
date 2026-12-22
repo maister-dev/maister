@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C3 PostgreSQL receipts and C5 focused repairs. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C3 exception receipts and C4 domain readbacks. Hosted CI is not authorized.
 
 ## Settings
 
@@ -268,6 +268,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
 - [ ] **T14 M** Separate readonly scenario definitions, pure typed builders using schema insert types, transaction-bound persistence, real provisioning, owned disposal and outcome assertions. Pass explicit database/client, clock and namespace derived from invocation, worker, case and semantic label. Stable labels support replay, unique physical IDs prevent collision. Return narrow readonly handles. Separate functions for predecessor writers and invalid states, each naming the broken invariant. No arbitrary override bags or flag-driven universal builder.
   - [x] Separate typed graph task and Run definitions from persistence and isolate generated paths.
   - [x] Separate graph runtime and worktree allocations from the production scan root and Supervisor redirects. Check both Node lines for ledger ownership and retirement without touching the foreign directory.
+  - [x] Keep sibling task numbers unique within one project and explicitly reuse across projects. Pass all nine wait-resolver cases and the real HITL host-pressure owner.
   - [ ] Confirm the affected graph consumers, named invalid states and explicit clock and namespace handling across domains.
 - [ ] **T15 M** Migrate one complete vertical path per row below, then repeat by consumer group. Use production creation, review, grant and admission services for ordinary scenarios where feasible. For a costly precondition use a minimal typed writer with differential readback through the production consumer. Preserve authoritative pins and separate permission checks. Log creation counts/IDs and lineage, never secret material.
   - [x] Migrate 14 graph seed consumers and repair the invalid ADR-082 manifest. Recheck the affected suite 11/11.
@@ -863,6 +864,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T03. Real shared-slot controls initially failed twice because the waiting receipt had no matching acquisition. Both budgets now report the elapsed queue interval after SIGKILL. All seven heavy-check controls passed on Node 24.22.3 and 26.13.1. No additional output for unqueued commands.
 
 - T34/T41. Darwin arm64 24.22.3, CI, one worker, 4096 MiB old space, invocation 745a2c92-50bd-4083-b5cc-954b9ed952e1. Wall 7458.161 s, peak reported by time -l 25220612096 bytes (not simultaneous tree RSS). 724/742 files green, 5946 passed, 52 failed, orchestrator setup prevented one case. Expanded title multiset matches exactly, including failures. First failures: Scratch authz mock (idle, redrive, pressure, five unhandled redrive rejections), workbench authz, ownership roots (permission, two pressure consumers and context mounts), project registration 422 in two suites, task number collision, two cutoff schema expectations, Run preparation stage, three cost reconciliation checks, Attention disconnect, two Scratch visibility assertions and browser state ownership in orchestrator. 780 bare receipts, 583 main, 93 cutoff and 79 dual lineage migrations. Eight startup cleanup observations, seven pre-query retries. Do not use receipt count differences alone as a leak verdict or count this failed execution as an acceptance pass.
+
+- T14. The remainder reached tasks_project_number_uq before the deleted sibling scenario. The typed project-local allocation now assigns 2 alongside the graph task at 1 and deliberately retains number 1 in the separate project. Wait resolver and HITL host pressure passed 10/10 on Node 24.22.3.
 
 ## Commit Plan
 

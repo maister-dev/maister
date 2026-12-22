@@ -6,6 +6,7 @@ import { rm } from "node:fs/promises";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, onTestFinished } from "vitest";
 
+import { tasks } from "@/lib/db/schema";
 import { dispatchDomainEvents } from "@/lib/domain-events/dispatch";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
 import { isRunTerminalEventKind } from "@/lib/domain-events/taxonomy";
@@ -38,28 +39,32 @@ it.each(["deleted", "cross-project"] as const)(
     const targetId = randomUUID();
     const relationId = randomUUID();
     const { runId, projectId, taskId, runtimeRoot, worktreePath } =
-      await seedGraphRun(database.db, {
-        schemaVersion: 1,
-        name: "Task relation wait",
-        compat: { engine_min: "3.14.0" },
-        nodes: [
-          {
-            type: "wait",
-            id: "related",
-            on: { kind: "run", run_id: targetId, relation_id: relationId },
-            timeout: 600,
-            transitions: {
-              done: "done",
-              failed: "done",
-              review: "done",
-              crashed: "done",
-              abandoned: "done",
-              timeout: "done",
-              cancelled: "done",
+      await seedGraphRun(
+        database.db,
+        {
+          schemaVersion: 1,
+          name: "Task relation wait",
+          compat: { engine_min: "3.14.0" },
+          nodes: [
+            {
+              type: "wait",
+              id: "related",
+              on: { kind: "run", run_id: targetId, relation_id: relationId },
+              timeout: 600,
+              transitions: {
+                done: "done",
+                failed: "done",
+                review: "done",
+                crashed: "done",
+                abandoned: "done",
+                timeout: "done",
+                cancelled: "done",
+              },
             },
-          },
-        ],
-      });
+          ],
+        },
+        { task: { number: 1 } },
+      );
 
     onTestFinished(async () => {
       await Promise.all(
@@ -74,10 +79,13 @@ it.each(["deleted", "cross-project"] as const)(
         : projectId;
     const targetTaskId = randomUUID();
 
-    await database.pool.query(
-      "INSERT INTO tasks (id,project_id,number,title,prompt) VALUES ($1,$2,1,'Related task','')",
-      [targetTaskId, targetProjectId],
-    );
+    await database.db.insert(tasks).values({
+      id: targetTaskId,
+      projectId: targetProjectId,
+      number: kind === "cross-project" ? 1 : 2,
+      title: "Related task",
+      prompt: "",
+    });
     await seedRun(database.db, { projectId: targetProjectId, id: targetId });
     await database.pool.query("UPDATE runs SET task_id=$2 WHERE id=$1", [
       targetId,
