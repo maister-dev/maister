@@ -20,9 +20,12 @@ Use each suite's `writes` and the shared `fixtureOwners` list to review Run
 and related table inserts in Web tests, support modules and browser seeds.
 These entries identify SQL literals and Drizzle calls by table and line.
 The scope distinguishes hooks, individual cases and shared helpers. IDs
-come from enclosing literal titles. Trace callers to establish ownership of
-shared and parameterized data. Dynamic SQL and indirect writes require
-manual review. Check the migration cutoff and the intended state before
+come from enclosing literal titles or the literal prefix of a template.
+For shared local functions, `callers` follows direct calls and named test
+or hook registrations to their source lines. An empty list gives no
+evidence of a local caller. Review callbacks passed through data, imports,
+dynamic dispatch and indirect SQL separately. A static path does not
+establish that a particular parameter row ran. Check the migration cutoff and the intended state before
 converting a writer. The inventory omits statement text and values.
 For direct PostgreSQL helpers, `databaseSites` records the migration
 lineage, journal cutoff, storage, pool cap and expected writer policy.

@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 full Chromium and C10 matrix. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C5 and C7 real Chromium failure classification, C2 active HTTP teardown. Hosted CI is not authorized.
 
 ## Settings
 
@@ -271,6 +271,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Classify the 13 current Scratch ledger inserts in the event ingestion, batch and walk suites. Keep the distinct Flow crash reconciliation witness, migration replay and assignment epochs local.
   - [x] Trace 18 Run and related tables to SQL and Drizzle sites, hooks, shared writers and enclosing case IDs. Verify both Node lines including casts and comments.
   - [x] Classify the six External delegation consumers as pre-existing caller and ancestry rows, including explicit non-child state. Keep child admission in the production route.
+  - [x] Trace local callers and named hook or test callbacks for 1,760 of 1,770 shared Web integration inserts. Review the ten remaining indirect sites separately.
   - [ ] Assign intent and requirements to each site and compare valid readback against admission.
 - [ ] **T14 M** Separate readonly scenario definitions, pure typed builders using schema insert types, transaction-bound persistence, real provisioning, owned disposal and outcome assertions. Pass explicit database/client, clock and namespace derived from invocation, worker, case and semantic label. Stable labels support replay, unique physical IDs prevent collision. Return narrow readonly handles. Separate functions for predecessor writers and invalid states, each naming the broken invariant. No arbitrary override bags or flag-driven universal builder.
   - [x] Separate typed graph task and Run definitions from persistence and isolate generated paths.
@@ -952,6 +953,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C4 T15. eabef4d08 on Darwin arm64, Node 24.22.3. Preflight 1/1 and isolation part 3/6 passed 14/14. The recovered deferred launch bound the original intent, attempted once and issued exactly one create and one prompt. The split-user script imports the same fixture through its registered shim. Installed and other native profiles remain unverified at this checkpoint.
 
 - C7 T26/T27/T29. The first wrapper built at eabef4d08 while the unrelated native verification note advanced HEAD to 7a75341dd. The build stamp rejected the mismatch before serving. The next stable invocation selected base [admin, platform]. Setup and all seven original rail titles twice, --workers=2 --fully-parallel --repeat-each=2. 15/15 Chromium in 16.993 s after provisioning, no retry or skip. E2E wrapper 26/26, Web types, lint and docs passed. Full standard seed composition remains a separate check.
+
+- C4 T13. Initially missed bound helpers and then named callbacks. Shadowed calls, recursion, direct registrations, template prefixes and duplicate call sites now pass. Stage controls 68/68 on both Node lines, docs passed. The same 2,281 files, 41 fixture writers and 15 DB owners on Node 24.22.3 and 26.13.1. Of 4,424 Web integration writes, 1,770 are shared, 1,760 have visible callers including 326/328 shared Runs. Manual exceptions: admission-gate.recordingLaunch simulates a gated launch, judge-throttle.makeSpawn owns running vs pending links, the migration-agent-event-claims task SQL targets old columns. Delegate-agent-compat builds depth sessions for CONFIG 422, delegate-refusals creates another project for 409. Five Flow question sites use explicit current and 0406 strategies for orphan recovery. This is lexical attribution, not proof of validity or parameter execution.
 
 ## Commit Plan
 

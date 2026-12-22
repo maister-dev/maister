@@ -53,6 +53,31 @@ test("fixture writes keep case and shared setup separate without logging SQL or 
   assert(!JSON.stringify(writes).includes("secret"));
 });
 
+test("shared fixture writes resolve only bound local callers through recursion and shadowing", () => {
+  const writes = fixtureWrites("case.ts", [
+    'function write() { return db.insert(schema.runs).values(secret); }',
+    'const prepare = () => write();',
+    'function again() { return ready ? prepare() : again(); }',
+    'it("IT-DB-02", () => again());',
+    'it("IT-DB-03", () => { const write = () => {}; write(); });',
+    'beforeEach(() => prepare());',
+    'it.each([1])("IT-DB-04", () => Promise.all([write(), write()]));',
+    'function unused() { return db.insert(schema.tasks).values(secret); }',
+    'it.each(cases)(`IT-DB-05 ${secret} should survive`, prepare);',
+    'afterEach(write);',
+  ].join("\n"), /IT-DB-\d+/g);
+
+  assert.deepEqual(writes[0].callers, [
+    { line: 4, scope: "case", ids: ["IT-DB-02"] },
+    { line: 6, scope: "beforeEach", ids: [] },
+    { line: 7, scope: "case", ids: ["IT-DB-04"] },
+    { line: 9, scope: "case", ids: ["IT-DB-05"] },
+    { line: 10, scope: "afterEach", ids: [] },
+  ]);
+  assert.deepEqual(writes[1].callers, []);
+  assert(!JSON.stringify(writes).includes("secret"));
+});
+
 test("fixture inventory distinguishes historical, template and dynamic ownership without copying database arguments", () => {
   const sites = databaseSites("suite.ts", [
     'import { startMainPostgresTestDbUpTo as old } from "../pg-container";',

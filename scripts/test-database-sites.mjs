@@ -60,23 +60,99 @@ function writeOwner(node, idPattern) {
       return { scope: callee, ids: [] };
     if (!["it", "test", "describe"].includes(callee)) continue;
     const title = parent.arguments[0];
-    if (!title || !ts.isStringLiteralLike(title)) continue;
+    if (!title) continue;
     if (callee !== "describe") scope = "case";
-    for (const id of title.text.match(idPattern) ?? []) ids.add(id);
+    // Only literal text is evidence. Never evaluate parameter expressions.
+    const text = ts.isStringLiteralLike(title) ? title.text :
+      ts.isTemplateExpression(title) ? title.head.text : "";
+    for (const id of text.match(idPattern) ?? []) ids.add(id);
   }
   return { scope, ids: [...ids].sort() };
+}
+
+// Follow only directly bound local functions. Cross-file, callback and
+// computed dispatch still need review. Keep shared writes distinct from
+// writes physically inside a test even when only one caller is visible.
+function enclosingWriter(node) {
+  for (let parent = node.parent; parent; parent = parent.parent) {
+    if (ts.isFunctionDeclaration(parent)) return parent;
+    if (ts.isArrowFunction(parent) || ts.isFunctionExpression(parent)) {
+      const binding = parent.parent;
+      if (ts.isVariableDeclaration(binding) && ts.isIdentifier(binding.name)) return binding;
+    }
+  }
+}
+
+function localCallIndex(tree, checker) {
+  const calls = new Map();
+  function add(identifier, site) {
+    const declaration = checker.getSymbolAtLocation(identifier)?.valueDeclaration;
+    if (!declaration) return;
+    if (!calls.has(declaration)) calls.set(declaration, []);
+    calls.get(declaration).push(site);
+  }
+  function visit(node) {
+    if (ts.isCallExpression(node)) {
+      if (ts.isIdentifier(node.expression)) add(node.expression, node);
+      // Named callbacks can be registered without a local call, e.g.
+      // it.each(cases)("title", verify) or beforeEach(seed).
+      const callee = node.expression;
+      const each = ts.isCallExpression(callee) && ts.isPropertyAccessExpression(callee.expression) &&
+        callee.expression.name.text === "each" ? callee.expression.expression : undefined;
+      const registration = each ?? callee;
+      if (ts.isIdentifier(registration)) {
+        const name = registration.text;
+        const callback = ["it", "test"].includes(name) ? node.arguments[1] :
+          ["beforeAll", "beforeEach", "afterEach", "afterAll"].includes(name) ? node.arguments[0] : undefined;
+        if (callback && ts.isIdentifier(callback)) add(callback, callback);
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(tree);
+  return calls;
+}
+
+function writerCallers(tree, writer, index, idPattern) {
+  const pending = new Set([writer]);
+  const rows = new Map();
+  for (const declaration of pending) {
+    for (const call of index.get(declaration) ?? []) {
+      const owner = writeOwner(call, idPattern);
+      if (owner.scope === "shared") {
+        const outer = enclosingWriter(call);
+        if (outer) pending.add(outer);
+        continue;
+      }
+      const line = tree.getLineAndCharacterOfPosition(call.getStart(tree)).line + 1;
+      const row = { line, ...owner };
+      rows.set(JSON.stringify(row), row);
+    }
+  }
+  return [...rows.values()].sort((a, b) => a.line - b.line);
 }
 
 export function fixtureWrites(file, source, idPattern) {
   if (!/\binsert\s*(?:\(|into\b)/i.test(source)) return [];
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
   const writes = [];
+  const callers = new Map();
   let checker;
+  let index;
 
   function record(node, table, syntax, offset = 0) {
     const position = node.getStart(tree) + offset;
     const line = tree.getLineAndCharacterOfPosition(position).line + 1;
-    writes.push({ table, syntax, line, ...writeOwner(node, idPattern) });
+    const owner = writeOwner(node, idPattern);
+    const writer = owner.scope === "shared" && enclosingWriter(node);
+    if (writer) {
+      if (!callers.has(writer)) {
+        index ??= localCallIndex(tree, checker ??= localChecker(tree));
+        callers.set(writer, writerCallers(tree, writer, index, idPattern));
+      }
+      owner.callers = callers.get(writer);
+    }
+    writes.push({ table, syntax, line, ...owner });
   }
   function visit(node) {
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
