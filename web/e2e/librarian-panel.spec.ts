@@ -13,6 +13,7 @@ import { randomUUID } from "node:crypto";
 import { test, expect } from "@playwright/test";
 
 import { withE2EDb } from "./_seed/db";
+import { signInIsolatedAdmin } from "./_seed/isolated-admin";
 
 function trigger(page: Page) {
   return page.getByTestId("librarian-trigger");
@@ -91,6 +92,7 @@ test("E2E-LUI-02: navigation, collapse and reload keep the conversation and the 
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
+  await signInIsolatedAdmin(page);
   await page.goto("/");
   const reply = `seeded reply ${randomUUID().slice(0, 8)}`;
 
@@ -218,8 +220,16 @@ test("B3 keeps history and attention scrollable without displacing the composer"
   context,
   baseURL,
 }) => {
+  // A parallel private question changes the send reason and the form height
+  // if both cases share the same conversation.
+  await signInIsolatedAdmin(page);
   const response = await page.request.get("/api/librarian/conversation");
-  const view = await response.json();
+
+  expect(response.ok()).toBe(true);
+  const view = (await response.json()) as {
+    conversation: { id: string };
+    segment: { id: string };
+  };
 
   await withE2EDb((pool) =>
     pool.query(
@@ -255,7 +265,16 @@ test("B3 keeps history and attention scrollable without displacing the composer"
     });
 
     await expect(opener).toBeVisible();
+    const reason = panel(page).getByTestId("librarian-send-reason");
+    const disabled =
+      locale === "ru"
+        ? "Отправка недоступна: администратор выключил библиотекаря."
+        : "Sending is off: an administrator disabled the librarian.";
+
+    await expect(reason).toHaveText(disabled);
     const before = await composer.boundingBox();
+
+    expect(before).not.toBeNull();
 
     await opener.focus();
     await page.keyboard.press("Enter");
@@ -274,6 +293,7 @@ test("B3 keeps history and attention scrollable without displacing the composer"
     expect((await history.boundingBox())?.height).toBeLessThanOrEqual(
       Math.min(height * 0.55, 440),
     );
+    await expect(reason).toHaveText(disabled);
     expect((await composer.boundingBox())?.y).toBe(before?.y);
 
     if (width === 1440 && locale === "en") {
@@ -330,6 +350,7 @@ test("B3 keeps history and attention scrollable without displacing the composer"
 test("E2E-ASK-02-KEYBOARD owner answers an opened private question from the transcript with the keyboard", async ({
   page,
 }) => {
+  await signInIsolatedAdmin(page);
   await page.goto("/inbox");
   const res = await page.request.get("/api/librarian/conversation");
 

@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T38, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C5 Scratch lifecycle and C7 parallel Librarian and Flow history verification. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C5 Scratch and Company streaks, C8 witness resolution and C7 full browser verification. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -317,7 +317,8 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Convert eight ordinary event Runs across seven owners to insertScratchEventRun. Keep explicit Pending, Running and NeedsInputIdle states. Retain generate_series and unnest for the projection-worker batch and horizon witnesses.
   - [x] Pass 40/40 cases in all seven event suites with the shared writer, including the real Supervisor, row locks, recovery of the killed projection process, batch limits and the original NUL payload.
   - [x] Replace 15 SQL writes in Work, consensus, plan decisions and the selected browser seed with one schema-checked unpinned Flow history writer. Compare all task and Run IDs, project, Flow, status, node, version and executor against the prior calls. Keep SQL now() within the original statement and transaction.
-  - [ ] Verify the affected browser journeys, then complete remaining cohort and denial checks.
+  - [x] Run the 16 affected browser files with two Chromium workers and compare all 50 collected project/title paths including setup. All pass on their first attempt with an empty final sweep.
+  - [ ] Complete remaining cohort and denial checks.
 
 | Existing seam | Explicit composition and witnesses |
 |---|---|
@@ -525,6 +526,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Verify the scoped authorization cohort against the original 20 collected cases on two Chromium workers, including OIDC, lifecycle and administration.
   - [x] Reproduce the missing Scratch dialog in a focused selection, then pass the same 21/21 on two workers at 0cc661b9c, exact original titles including setup, zero retries.
   - [x] Pass all 49/49 original setup, agent, memory, Company, registration, assignments, membership and administration cases across 12 authed specs on two workers at 0cc661b9c, without retry.
+  - [x] Separate three Librarian conversation writers after B3 inherited the keyboard question. Keep the exact composer Y and check the localized send reason across all six layouts. Pass three two-worker repetitions with setup (7/7), then all 50 titles across the affected owners.
   - [ ] Move remaining mutable scenarios to independent provisioning and verify concurrent writers.
 - [ ] **T28 M** Move auth setup, storageState, all direct fixtures.json readers, .runtime, fake-gh, stub sessions, logs and Git roots together under owned paths. Coordinate E2E_PORT and E2E_SUPERVISOR_PORT, preserve explicit allocation semantics. Use cancellation-aware owned preparation children, with the invocation environment before migration and seed. Keep migrations before server guard and login. Preserve volume-backed `live-company-brain-specialists.spec.ts` and `live-stand-specialists.spec.ts` with native seed and empty Run ledger. Reject incompatible mixed requests. Include `web/e2e/auth.setup.ts`, config-level `storageState`, Librarian runtime directories and `web/e2e/output-repair-rework.spec.ts` direct readers. Avoid copying mutable storage state across users. Cover unauthorized access and mixed project visibility with parallel workers.
   - [x] Move auth and runtime paths in 45 browser/config files to private roots and reject mixed native selections before provisioning.
@@ -1168,6 +1170,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 T30, C8 T34, C9 T38/T39. Absent timing vector failed the diagnostic control. Both Node lines passed 76/76, docs and scoped lint passed. Darwin arm64 Node 24.22.3, 37 successful development pairs, median build 63.045 s, 29 builds longer than Playwright. Full 421-browser pass at ee52c770a took 963 s of Playwright for a 63.105 s build. Studio crosses Supervisor modes. Ask and Artifact use separate invocation, DB and build roots. Do not adopt a previous stamp. Local 2e3bc981d offline frozen install from empty node_modules and populated store took 12.359 s, sampled tree 1,167,072 KiB and zero Docker probes. Browser 89e8a76dd verified 420/421, B3 remains RED.
 
 - C4 T13/T16. All 15 source tuples matched the previous SQL arguments, including the null step and explicit review node overrides. Tracked inventory on Node 24.22.3 and 26.13.1 agrees on 709 suite inserts, 42 support inserts (56 before) and 32/32/34 scheduled job variants. Typecheck, scoped lint and docs passed. Keep runtime browser acceptance separate. This writer is excluded from new admissions.
+
+- T27. In the 421-case run the mobile RU reason changed from awaiting an answer to disabled, moving the composer 16.09375px. The two concurrent scenarios shared the admin conversation. Test-scoped sign-in preserves the original geometry assertion. Typecheck, three concurrent pairs and the 16-file integration with Flow history passed.
 
 ## Commit Plan
 
