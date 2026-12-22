@@ -1,4 +1,4 @@
-import type { NativeHost, NativeHostObservation } from "#darwin-host";
+import type { NativeHost, NativeHostObservation, NativeProjectMcp } from "#darwin-host";
 import type { Db } from "@/lib/execution-host/db";
 import type { RegistrationResult } from "@/lib/execution-host/registrar";
 import type { ProjectionWorker } from "@/lib/execution-host/events/projection-worker";
@@ -154,6 +154,8 @@ export async function withNativeBoardHost<T extends NativeProject>(
   options: Readonly<{
     register?: RegisterBoardHost;
     observe?: NativeHostObservation;
+    projectMcp?: Omit<NativeProjectMcp, "projectId">;
+    repoRead?: true;
   }> = {},
 ): Promise<void> {
   if (process.platform !== "darwin") throw new Error("Darwin only");
@@ -174,11 +176,16 @@ export async function withNativeBoardHost<T extends NativeProject>(
 
     vi.stubEnv(
       "MAISTER_WORKSPACE_REPOSITORIES",
-      JSON.stringify({ [projectId]: repo }),
+      JSON.stringify({ [projectId]: options.projectMcp?.gitLocator ?? repo }),
     );
     vi.stubEnv("MAISTER_WORKTREES_ROOT", join(root, "worktrees"));
     vi.stubEnv("MAISTER_RUNTIME_ROOT", join(root, "runtime"));
-    const supervisor = await bootNativeHost(root, runnerId, options.observe);
+    if (options.projectMcp)
+      vi.stubEnv("MAISTER_API_BASE_URL", options.projectMcp.webOrigin);
+    const supervisor = await bootNativeHost(
+      root, runnerId, options.observe,
+      options.projectMcp && { ...options.projectMcp, projectId }, options.repoRead,
+    );
 
     host = supervisor;
     vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.capability.hostKey);

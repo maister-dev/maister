@@ -22,6 +22,11 @@ export type NativeHost = Readonly<{
   ) => Promise<void>;
   phase: (executionId: string) => string | undefined;
   retirementKind: (executionId: string) => string | null | undefined;
+  facadeScope: (parentExecutionId: string) => Readonly<{
+    executionId: string;
+    phase: string;
+    retirementKind: string | null;
+  }> | undefined;
   processPhases: (runId: string) => readonly string[];
   stop: () => Promise<void>;
 }>;
@@ -31,10 +36,19 @@ export type NativeHostObservation = Readonly<{
   workerStarted: (pid: number) => Promise<void>;
 }>;
 
+export type NativeProjectMcp = Readonly<{
+  projectId: string;
+  webOrigin: string;
+  certificate: string;
+  gitLocator: string;
+}>;
+
 export declare function bootNativeHost(
   root: string,
   runnerId?: string,
   observation?: NativeHostObservation,
+  projectMcp?: NativeProjectMcp,
+  repoRead?: true,
 ): Promise<NativeHost>;
 
 export type NativeReceiptHost = Pick<

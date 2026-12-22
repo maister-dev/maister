@@ -21,8 +21,13 @@ import {
   offlineEdit,
   offlineEditPath,
 } from "../../../supervisor/test/fixtures/darwin-offline-acp";
+import { prepareProjectMcpHost } from "./project-mcp-host.mts";
 
-function offlineCapability(state: ReturnType<typeof openHostState>): ReturnType<typeof fixtureIsolationCapability> {
+function offlineCapability(
+  state: ReturnType<typeof openHostState>,
+  projectRunMcp?: true,
+  repoRead?: true,
+): ReturnType<typeof fixtureIsolationCapability> {
   assert.ok(process.arch === "arm64" || process.arch === "x64");
   const base = fixtureIsolationCapability(state);
   return {
@@ -30,8 +35,11 @@ function offlineCapability(state: ReturnType<typeof openHostState>): ReturnType<
     osVersion: release(),
     arch: process.arch,
     profiles: [
-      ...base.profiles,
+      ...base.profiles.map((profile) => projectRunMcp ? { ...profile, projectRunMcp } : profile),
       { workloadClass: "acp_session", workspace: "none", network: "none", hardLimits: [] },
+      ...(repoRead ? [{
+        workloadClass: "acp_session", workspace: "repo_read", network: "none", hardLimits: [],
+      } as const] : []),
       ...base.profiles.map((profile) => ({ ...profile, workloadClass: "workspace_command" as const })),
     ],
   };
@@ -41,6 +49,8 @@ export const bootNativeHost: typeof NativeEntry = async (
   root,
   runnerId,
   observation,
+  projectMcp,
+  repoRead,
 ) => {
   assert.equal(process.platform, "darwin");
   const homeRoot = join(root, "homes");
@@ -54,7 +64,10 @@ export const bootNativeHost: typeof NativeEntry = async (
   const state = openHostState({ stateDir: join(root, "db") });
 
   try {
-    const capability = offlineCapability(state);
+    const capability = offlineCapability(state, projectMcp ? true : undefined, repoRead);
+    const mcp = projectMcp ? await prepareProjectMcpHost({
+      root, state, gate: acp.gateIdentity, config: projectMcp, offlineEdit,
+    }) : undefined;
     const shell = await captureDarwinExecutableIdentity("/bin/bash");
     const capabilityDigest = isolationCapabilityDigest(capability);
     let approvedRunner = runnerId;
@@ -71,6 +84,7 @@ export const bootNativeHost: typeof NativeEntry = async (
         },
       },
       offlineIsolation: {
+        ...mcp,
         homeParent,
         assertRunnerReady(request, intent) {
           assert.ok(approvedRunner);
@@ -82,6 +96,7 @@ export const bootNativeHost: typeof NativeEntry = async (
         async start(input) {
           launches++;
 
+          if (mcp) return mcp.start(input);
           if (!observation) return acp.start(input);
           const worker = await acp.start({
             ...input,
@@ -159,6 +174,16 @@ export const bootNativeHost: typeof NativeEntry = async (
       },
       phase: (id) => state.isolation.get(id)?.phase,
       retirementKind: (id) => state.isolation.get(id)?.retirement_kind,
+      facadeScope(parentExecutionId) {
+        const child = state.isolationMcpFacades.get(parentExecutionId);
+
+        if (!child) return undefined;
+        return {
+          executionId: child.execution_id,
+          phase: child.phase,
+          retirementKind: child.retirement_kind,
+        };
+      },
       processPhases: (runId) =>
         state.sessionProcessesForRun(runId).map(({ phase }) => phase),
       async stop() {
