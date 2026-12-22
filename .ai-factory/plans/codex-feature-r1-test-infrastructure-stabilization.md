@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: Company and prompt-owner runtime controls, browser qualification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: Company scheduler saturation and prompt-owner lifecycle. Hosted CI is not authorized.
 
 ## Settings
 
@@ -292,7 +292,8 @@ pnpm validate:spaces-coverage
   - [x] Select the seeded project and agent, verify the entire External lane and pair the browser epoch with the expected owner.
   - [x] Hold both user and service agent prompts, verify authorized and denied updates, then settle the user prompt between preview and mutation. Verify the work set shrinks, the stale write fails and its revision remains unchanged on both packaged transports.
   - [x] Hold a real writer across the first Scratch GET on both packaged transports and distinguish transaction conflicts from an invalid cursor at the route.
-  - [ ] Exercise gallery ordering and authorized live recovery.
+  - [x] Delay the baseline preview until the alternate decodes. Verify both selected IDs, responses, decoded images and the delivered region on Node 24 and 26.
+  - [ ] Verify live recovery on an authorized target and compare against the historical failures.
 - [ ] **T20 M** Verify master’s new real HTTP controls in `supervisor/src/__tests__/workload-company-runner-check.test.ts` under the unit project. Compare against parent code with the same witness supplied in an isolated reproduction. Distinguish completed POST, disconnect before reply and already-destroyed response. Exercise A/B and installed Stage D separately. A passing control needs no new product change. Force two eligible runners, one stale or refused, an unapplied grant, then revocation and regrant while a probe is in flight. Observe demand, dispatch, response and fenced write on direct, WSS and HTTPS polling where supported. Compare fresh suite vs singleton-contaminated order. Keep manual and user-request denial and actual installed-peer evidence.
   - [x] Pass the two real HTTP disconnect controls and P2-C1 with the binding revision predicate.
   - [ ] Complete stale-runner, revocation and installed transport experiments.
@@ -711,6 +712,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T25. RED left one abort listener after consuming session.exited. GREEN removed each wait on delivery, close and cancellation while preserving another session on the same signal. The focused stream test passed and host-parity (19 real vs fake cases) plus prompt-host-span-fake (21 cases) passed 40/40. One new support unit file, no additional host or DB setup.
 
 - T01/T34 and T25 review. Default static parsing found 188 records in the two Company and three prompt-owner files, including call expressions that were not tests. Runtime discovery found 300 on both clean master and the candidate with identical multiplicity. The new list comparison rejected incomplete, renamed, skipped and ambiguous rows. Actual packaged discovery matched 26/26 executed cases. The C6 table records the declaration intervals, setup ownership and the 45-file boundary review. Runtime lists do not establish execution success.
+
+- T19. The diagnostic initially raced unroute against the outstanding continuation. Its failure trace showed an aborted baseline and a successful alternate. A one-shot route now forwards the original request exactly once. E2E-MRV-04/05 and auth passed 2/2 in real Chromium on Node 24.24.0 and 26.13.1, both with clean sweeps. Enter, aria-pressed, both real preview IDs, HTTP status, raster decode, feedback delivery and the no-eager-preview assertion remain visible. This does not identify the historical CI cause.
 
 ## Commit Plan
 

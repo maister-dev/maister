@@ -504,6 +504,67 @@ async function publishGalleryFixture(fileName: string, name: string): Promise<st
   return attachmentId;
 }
 
+async function compareGalleryImages(
+  page: Page,
+  list: string,
+  baselineId: string,
+  actualId: string,
+): Promise<void> {
+  const baseline = page.getByRole("button", {
+    name: "Select Gallery layout.png as baseline",
+  });
+  const actual = page.getByRole("button", {
+    name: "Alternative layout.png",
+    exact: true,
+  });
+  const preview = (id: string): string => `${list}/${id}/representations/preview`;
+  const responses = new Map<string, number>();
+
+  page.on("response", (response) => {
+    const path = new URL(response.url()).pathname;
+
+    if (path === preview(baselineId) || path === preview(actualId))
+      responses.set(path, response.status());
+  });
+  async function expectPreview(id: string, name: string): Promise<void> {
+    const image = page.getByRole("img", { name, exact: true });
+
+    await expect.poll(() => responses.get(preview(id)), preview(id)).toBe(200);
+    await expect(image).toHaveAttribute("src", preview(id));
+    await expect(image).toBeVisible();
+    await image.evaluate((node: HTMLImageElement) => node.decode());
+  }
+
+  // Keep the real baseline request pending until the second image decodes.
+  const release = Promise.withResolvers<void>();
+  const match = (url: URL): boolean => url.pathname === preview(baselineId);
+  let held = false;
+
+  await page.route(
+    match,
+    async (route) => {
+      held = true;
+      await release.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    await baseline.press("Enter");
+    await expect(baseline).toHaveAttribute("aria-pressed", "true");
+    await expect.poll(() => held, "baseline preview requested").toBe(true);
+    await actual.press("Enter");
+    await expect(actual).toHaveAttribute("aria-pressed", "true");
+    await expectPreview(actualId, "Alternative layout.png");
+  } finally {
+    release.resolve();
+  }
+  await expectPreview(baselineId, "Gallery layout.png");
+  await expect(baseline).toHaveAttribute("aria-pressed", "true");
+  await expect(actual).toHaveAttribute("aria-pressed", "true");
+  await expectPreview(actualId, "Alternative layout.png");
+}
+
 test("E2E-MRV-04 E2E-MRV-05 compares sealed images and delivers a pinned region to Scratch", async ({ page, request }) => {
   test.setTimeout(60_000);
   await expect.poll(
@@ -537,10 +598,7 @@ test("E2E-MRV-04 E2E-MRV-05 compares sealed images and delivers a pinned region 
   await page.getByText("Files and media", { exact: true }).filter({ visible: true }).click();
   await expect(page.getByRole("button", { name: "Gallery layout.png", exact: true })).toBeVisible();
   expect(previews).toEqual([]);
-  await page.getByRole("button", { name: "Select Gallery layout.png as baseline" }).press("Enter");
-  await page.getByRole("button", { name: "Alternative layout.png", exact: true }).press("Enter");
-  await expect(page.getByRole("img", { name: "Gallery layout.png", exact: true })).toBeVisible();
-  await expect(page.getByRole("img", { name: "Alternative layout.png", exact: true })).toBeVisible();
+  await compareGalleryImages(page, list, attachmentId, alternate);
   const base = page.getByRole("region", { name: "Baseline", exact: true });
   await base.getByRole("button", { name: "Actual size" }).click();
   await expect(base.getByRole("slider", { name: "Zoom percentage" })).toHaveValue("100");
