@@ -341,6 +341,31 @@ test("project registration, Scratch and review keep their integration and authen
   }
 });
 
+test("qualification observations have unique groups and stay outside mandatory artifacts", () => {
+  const workflow = YAML.parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
+  const owners = new Map([
+    ["execution-isolation", ["preflight-1", "part-1"]],
+    ["execution-isolation-complete", ["combined"]],
+    ["execution-image", ["image-build", "image-mcp", "image-binary", "image-http", "image-users", "image-addressed", "image-assigned"]],
+    ["execution-stage-d-replicas", ["replica-host", "replica-web", "replicas"]],
+    ["execution-supervisor-native-install", ["native-linux-x64"]],
+    ["execution-stage-d-artifacts", ["enrollment", "evidence", "scratch", "proxy"]],
+  ]);
+  for (const [job, groups] of owners) {
+    const { steps } = workflow.jobs[job];
+    const commands = steps.flatMap(step => Array.from((step.run ?? "")
+      .replaceAll("${{ matrix.part }}", "1").replaceAll("${{ matrix.target }}", "linux-x64")
+      .matchAll(/node (?:\.\.\/)?scripts\/observe-tests\.mjs cold --qualification ([\w-]+) /gu), match => match[1]));
+    assert.deepEqual(commands, groups, job);
+    const uploads = steps.filter(step => step.with?.path === "${{ runner.temp }}/maister-qualification/*.json");
+    assert.equal(uploads.length, 1, job);
+    assert.equal(uploads[0].if, "always()");
+    const suffix = job === "execution-isolation" ? "-${{ matrix.part }}" :
+      job === "execution-supervisor-native-install" ? "-${{ matrix.target }}" : "";
+    assert.equal(uploads[0].with.name, "resources-" + job + suffix + "-attempt-${{ github.run_attempt }}");
+  }
+});
+
 test("Stage D runs Scratch inputs separately against the installed candidate after the Web build", () => {
   const workflow = YAML.parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
   const { steps } = workflow.jobs["execution-stage-d-artifacts"];

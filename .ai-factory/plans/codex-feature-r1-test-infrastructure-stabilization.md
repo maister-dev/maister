@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 editor replay and C9 qualification observations. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C7 browser interruption regression after selected seeding. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -591,6 +591,7 @@ node scripts/validate-requirement-coverage.mjs --group operational-preparation-r
   - [x] Join default Chromium, Librarian, Company, remote project and review, Studio and Structured Ask browser reports to their verified build before another group can replace it. Publish only exact named summary files and check the 107-owner digest against an actual 421-pass report.
   - [x] Separate Node 26 compatibility into runtime and transport observations. Reject partial runtime membership and mixed groups, verify both execution-ab owners and retain the original Vitest and Playwright artifacts.
   - [x] Add Docker-free Web unit summaries on both Node lines. Check the reporter start time, all tracked files, per-case success, title digests and run counts, retaining the original External validation.
+  - [x] Wire separate resource files for isolation, combined gate, image, replicas, native targets and installed Stage D. Verify 75/75 on Node 24 and 26 and recheck foreign SHA and repeat-write refusal on Node 24. Preserve raw owner directories and exit codes.
   - [ ] Verify actual uploads, cancellation and measurement cost for these jobs. Cover the remaining owners, keeping diagnostics outside the strict isolation and Stage D payloads.
 
 ```sh
@@ -1079,6 +1080,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C5 T20. Ten targeted passes plus three full 17/17 owner passes on Node 24 Darwin arm64. No unexplained skips in the full reports. This verifies the reproduced late-response defect locally. It does not attribute the original installed Stage D failure.
 
 - C7 T26 and T27. Remove four global draft records and the order dependency between legacy refusal and saving a valid graph. Use typed bodies and production file classification, scoped draft rows and transaction cleanup. Web typecheck, 28/28 selection controls, lint, docs and requirements passed. Real editor replay pending.
+
+- C9 T39. RED 1 instead of child exit 42. GREEN preserves 42, excludes arguments, keeps the strict root unmodified and refuses foreign source and duplicate publication. Both lane suites passed, with a focused 8/8 recheck of the final Node 24 observer. Seven-day diagnostic artifacts are separate from mandatory uploads. Native Windows records elapsed time only. Hosted upload verification pending.
 
 ## Commit Plan
 

@@ -171,6 +171,18 @@ includes both individual migration timings.
 
 ### CI attempt diagnostics
 
+Isolation, the combined gate, image, native install and Stage D keep their
+mandatory reports at their original paths. `observe-tests.mjs cold
+--qualification <group>` leaves the evidence directory with the child.
+Each measured command owns one aggregate JSON file under
+`$RUNNER_TEMP/maister-qualification`. The separate `resources-<job>`
+artifact names include the matrix part or target where applicable and
+the attempt number. Match the checkout revision, run, attempt, group
+and platform to the mandatory reports. A missing or incomplete sample
+cannot prove qualification. No raw process list or command arguments
+are in these uploads. Windows records elapsed time and exit only.
+Use original lane reports for selection, build identity and cleanup.
+
 Both Web unit jobs compare the Vitest JSON report with tracked unit files
 and retain a digest of the complete title multiset. The observer skips
 Docker sampling in the `webUnit` group. A null cleanup count means the

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { glob, mkdtemp, readFile, realpath, rename, writeFile } from "node:fs/promises";
+import { glob, mkdir, mkdtemp, readFile, realpath, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { promisify } from "node:util";
@@ -10,14 +10,31 @@ import { promisify } from "node:util";
 import { invocationRecords, invocationRootPresent } from "../web/test-support/process-invocation.ts";
 
 const run = promisify(execFile);
-const [profile, command, ...args] = process.argv.slice(2);
-assert(["cold", "warm"].includes(profile) && command, "Usage: node scripts/observe-tests.mjs cold|warm <command> [args...]");
-const directory = await mkdtemp(join(process.env.MAISTER_TEST_EVIDENCE_DIR ?? tmpdir(), "test-resources-"));
+const [profile, option, name] = process.argv.slice(2);
+const qualification = option === "--qualification";
+const [command, ...args] = process.argv.slice(qualification ? 5 : 3);
+assert(["cold", "warm"].includes(profile) && command, "Usage: node scripts/observe-tests.mjs cold|warm [--qualification <group>] <command> [args...]");
+// Strict owners write their own reports. Never relocate their ledger or add
+// measurement files to a directory consumed by a qualification gate.
+async function observationDirectory() {
+  if (!qualification) return mkdtemp(join(process.env.MAISTER_TEST_EVIDENCE_DIR ?? tmpdir(), "test-resources-"));
+
+  assert.match(name, /^[a-z][a-z0-9-]{0,47}$/u);
+  assert(process.env.RUNNER_TEMP && process.env.GITHUB_JOB);
+  assert.match(process.env.GITHUB_RUN_ID, /^[1-9]\d*$/u);
+  assert.match(process.env.GITHUB_RUN_ATTEMPT, /^[1-9]\d*$/u);
+  const root = join(process.env.RUNNER_TEMP, "maister-qualification");
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  await writeFile(join(root, name + ".json"), JSON.stringify({ complete: false }), { flag: "wx", mode: 0o600 });
+  return root;
+}
 const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+if (qualification) assert.equal(revision, process.env.GITHUB_SHA, "Qualification checkout differs from GITHUB_SHA");
+const directory = await observationDirectory();
 const identity = {
   schema: 4, observation: randomUUID(), startedAt: Date.now(), profile, revision, platform: process.platform, arch: process.arch,
   node: process.versions.node, run: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT,
-  job: process.env.GITHUB_JOB, group: process.env.MAISTER_TEST_GROUP, workers: process.env.MAISTER_TEST_MAX_WORKERS,
+  job: process.env.GITHUB_JOB, group: qualification ? name : process.env.MAISTER_TEST_GROUP, workers: process.env.MAISTER_TEST_MAX_WORKERS,
 };
 const started = performance.now();
 const observed = new Map();
@@ -255,6 +272,14 @@ function snapshot() {
 }
 
 async function persist(summary) {
+  if (qualification) {
+    // Keep only aggregate counters, even if a strict lane emits sensitive logs.
+    const staging = join(directory, name + ".tmp");
+    const { ledgers, ...metrics } = summary;
+    await writeFile(staging, JSON.stringify(metrics), { mode: 0o600 });
+    await rename(staging, join(directory, name + ".json"));
+    return;
+  }
   const staging = join(directory, "resources.tmp");
   await writeFile(staging, JSON.stringify({
     ...summary, containerPeaksBytes: [...containers.values()], processes: [...observed.values()],
@@ -266,7 +291,7 @@ await persist({ ...snapshot(), complete: false });
 console.error(JSON.stringify({ event: "test-observation-start", directory, ...identity }));
 const child = spawn(command, args, {
   stdio: "inherit",
-  env: { ...process.env, MAISTER_TEST_EVIDENCE_DIR: directory, MAISTER_TEST_RESOURCE_METRICS: "1", MAISTER_TEST_OBSERVATION_ID: identity.observation },
+  env: { ...process.env, ...(!qualification && { MAISTER_TEST_EVIDENCE_DIR: directory }), MAISTER_TEST_RESOURCE_METRICS: "1", MAISTER_TEST_OBSERVATION_ID: identity.observation },
 });
 const completed = once(child, "exit");
 function cancel(signal) {
@@ -280,7 +305,8 @@ process.on("SIGINT", interrupt);
 let pending;
 let dockerPending;
 // The Web unit lane must work without a daemon, including on hosts with no Docker CLI.
-const dockerInterval = identity.group === "webUnit" ? undefined : setInterval(() => {
+const dockerFree = identity.group === "webUnit" || (qualification && (name.startsWith("native-") || name === "combined"));
+const dockerInterval = dockerFree ? undefined : setInterval(() => {
   if (dockerPending) {
     missedDockerTicks++;
     return;
@@ -291,13 +317,14 @@ const dockerInterval = identity.group === "webUnit" ? undefined : setInterval(()
   }).finally(() => { dockerPending = undefined; });
 }, 3000);
 function tick() {
+  if (qualification && process.platform === "win32") return; // No POSIX ps or du. Report elapsed time only.
   if (pending || !child.pid) {
     missedTicks++;
     return;
   }
   pending = sample(child.pid).then(async () => {
     if (samples === 1 || samples % 10 === 0) {
-      await sampleEvidence();
+      if (!qualification) await sampleEvidence();
       await persist({ ...snapshot(), complete: false });
     }
   }).catch(error => {
@@ -323,8 +350,8 @@ try {
 const [code, signal] = status;
 const elapsedMs = Math.round(performance.now() - started);
 await Promise.all([pending, dockerPending]);
-await sampleEvidence();
-const ledgers = await registeredResources().catch(() => {
+if (!qualification) await sampleEvidence();
+const ledgers = qualification ? null : await registeredResources().catch(() => {
   console.error(JSON.stringify({ event: "test-ledger-sample-failed", observation: identity.observation }));
   return null;
 });

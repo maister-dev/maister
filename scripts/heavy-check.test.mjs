@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -133,6 +133,44 @@ test("resource observer records cancellation even if a draining child exits succ
   assert.equal(receipt.exitCode, 143);
   assert(receipt.peakEvidenceKiB >= 64);
   assert(receipt.storageSamples > 0);
+});
+
+test("qualification retains its own evidence path and exit while sampling outside strict reports", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "maister-qualification-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const strict = path.join(directory, "strict");
+  await mkdir(strict);
+  const observer = fileURLToPath(new URL("./observe-tests.mjs", import.meta.url));
+  const child = `
+    const fs = require("node:fs");
+    const out = process.env.MAISTER_TEST_EVIDENCE_DIR;
+    fs.writeFileSync(out + "/receipt.json", JSON.stringify(fs.readdirSync(out)));
+    process.exitCode = 42;
+  `;
+  const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  const observe = sha => spawnSync(process.execPath, [observer, "cold", "--qualification", "proxy", process.execPath, "-e", child, "private-argument"], {
+    env: { ...process.env, RUNNER_TEMP: directory, MAISTER_TEST_EVIDENCE_DIR: strict,
+      GITHUB_JOB: "execution-stage-d-artifacts", GITHUB_SHA: sha, GITHUB_RUN_ID: "924", GITHUB_RUN_ATTEMPT: "3" },
+    encoding: "utf8",
+  });
+
+  const foreign = observe("0".repeat(40));
+  assert.match(foreign.stderr, /checkout differs/);
+  const result = observe(revision);
+  assert.equal(result.status, 42, result.stderr);
+  assert.equal(await readFile(path.join(strict, "receipt.json"), "utf8"), "[]");
+  const raw = await readFile(path.join(directory, "maister-qualification", "proxy.json"), "utf8");
+  assert.doesNotMatch(raw, /private-argument|receipt\.json|processes":\[|ledgers|strict|pid"|directory"/u);
+  const data = JSON.parse(raw);
+  assert.equal(data.complete, true);
+  assert.equal(data.group, "proxy");
+  assert.equal(data.attempt, "3");
+  assert.equal(data.run, "924");
+  assert.equal(data.job, "execution-stage-d-artifacts");
+  assert.equal(data.exitCode, 42);
+  assert.equal(data.revision, revision);
+  assert.match(observe(revision).stderr, /EEXIST/);
+  assert.equal(await readFile(path.join(directory, "maister-qualification", "proxy.json"), "utf8"), raw);
 });
 
 test("short-lived registered resources remain countable without publishing paths or failure payloads", async (t) => {
