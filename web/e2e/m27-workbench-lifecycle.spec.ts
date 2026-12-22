@@ -1,22 +1,6 @@
-import { readFileSync } from "node:fs";
-
 import { test, expect, type Locator } from "@playwright/test";
 
-import { browserStatePath } from "./_seed/state";
-
-type M27Fixture = {
-  projectSlug: string;
-  flowRunId: string;
-  scratchRunId: string;
-};
-
-function loadM27Fixture(): M27Fixture {
-  const all = JSON.parse(
-    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
-  ) as { byKey: { m27: M27Fixture } };
-
-  return all.byKey.m27;
-}
+import { loadRunFixture } from "./_seed/run-fixtures";
 
 function lifecycleActions(scope: Locator): Locator {
   return scope
@@ -52,7 +36,7 @@ test.describe.configure({ mode: "serial", timeout: 120_000 });
 test("workbench lifecycle actions render across surfaces and execute handoff flow", async ({
   page,
 }, testInfo) => {
-  const fx = loadM27Fixture();
+  const fx = loadRunFixture("m27");
 
   // The project card this asserts on is the portfolio's, and the portfolio is
   // `/projects` since ADR-172 D2.

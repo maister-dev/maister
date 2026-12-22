@@ -1,11 +1,7 @@
 import { test, expect } from "@playwright/test";
 
 import { chooseSelectOption } from "./_seed/select-field";
-import { loadFixtures, type E2EM23Fixture } from "./_seed/fixtures";
-
-function loadM23(): E2EM23Fixture {
-  return loadFixtures().byKey.m23;
-}
+import { loadRunFixture } from "./_seed/run-fixtures";
 
 test.describe("M23 Observatory", () => {
   // ADR-178: the section opens on the overview table, and the flow ledger
@@ -45,7 +41,7 @@ test.describe("M23 Observatory", () => {
   test("an overview cell opens the ledger filtered to exactly that cell", async ({
     page,
   }) => {
-    const fx = loadM23();
+    const fx = loadRunFixture("m23");
 
     await page.goto("/observatory");
 
@@ -78,7 +74,7 @@ test.describe("M23 Observatory", () => {
   test("quality view renders metrics, signals, filters, and node detail", async ({
     page,
   }) => {
-    const fx = loadM23();
+    const fx = loadRunFixture("m23");
 
     await page.goto("/observatory?view=quality");
 
@@ -143,7 +139,7 @@ test.describe("M23 Observatory", () => {
   test("harness view renders firing stats, never-fired badge, and coverage", async ({
     page,
   }) => {
-    const fx = loadM23();
+    const fx = loadRunFixture("m23");
 
     await page.goto(`/projects/${fx.projectSlug}/observatory?view=harness`);
 
@@ -177,7 +173,7 @@ test.describe("M23 Observatory", () => {
   });
 
   test("the filter bar applies without an Apply button", async ({ page }) => {
-    const fx = loadM23();
+    const fx = loadRunFixture("m23");
 
     await page.goto(`/projects/${fx.projectSlug}/observatory`);
 
@@ -358,7 +354,7 @@ test.describe("M23 Observatory", () => {
   test("a project with no cache and no usable repository renders read-only insufficient evidence", async ({
     page,
   }) => {
-    const fx = loadM23();
+    const fx = loadRunFixture("m23");
 
     await page.goto(`/projects/${fx.noCacheProjectSlug}/observatory`);
 
@@ -374,7 +370,7 @@ test.describe("M23 Observatory", () => {
     page,
     context,
   }) => {
-    const fx = loadM23();
+    const fx = loadRunFixture("m23");
 
     await context.addCookies([
       {

@@ -360,6 +360,13 @@ cutover writer targets its default session explicitly. Task context
 allocates its case number from the project counter inside the Run creation
 transaction. Task context and transcript cases retire their own Runs after
 closing the page, including when assertions fail.
+Git publication, branch promotion, recovery, Observatory, guardrails and
+decision routing use `run-fixtures.ts`. Each selected writer returns the
+same validated record as the standard installation. M19 distinguishes
+the recoverable Run from the Run without a checkpoint. Consensus uses
+the base installation and its own project per locale. Both locales reuse
+the M17 manifest without adding a card to either M17 project.
+
 Review projects use the validated records in `review-fixtures.ts`. The
 rework decision owns a different Run from the pending review used by
 child navigation. Gate Chat, comment submission and diff scopes each
@@ -497,6 +504,7 @@ workbench journey as a separate positive control.
 ```sh
 node scripts/check-e2e-interruption.mjs allocation
 node scripts/check-e2e-interruption.mjs seed
+node scripts/check-e2e-interruption.mjs selected-seed
 pnpm --filter maister-web test:e2e --project=authed e2e/workbench-git.spec.ts
 node scripts/check-e2e-interruption.mjs browser
 ```

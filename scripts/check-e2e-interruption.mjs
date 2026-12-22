@@ -12,10 +12,12 @@ import { invocationRecords, readProcessSnapshot } from "../web/test-support/proc
 // Standalone control. Never signal a discovered PID or use Docker for cleanup.
 // Keep the ledger private so an interrupted run can be inspected independently.
 const stage = process.argv[2];
-assert(["allocation", "seed", "browser"].includes(stage), "Choose allocation, seed or browser");
+assert(["allocation", "seed", "selected-seed", "browser"].includes(stage), "Choose allocation, seed, selected-seed or browser");
+const seed = stage === "seed" ? "E2E seed" : "Selected browser sets";
 const directory = await mkdtemp(join(tmpdir(), "maister-interrupt-"));
 const child = spawn(process.execPath, [
   "--import", "tsx", "e2e/run.ts", "e2e/workbench-git.spec.ts",
+  ...(stage === "seed" ? ["e2e/i18n-client-messages.spec.ts"] : []),
 ], {
   cwd: fileURLToPath(new URL("../web/", import.meta.url)),
   env: { ...process.env, MAISTER_TEST_EVIDENCE_DIR: directory },
@@ -58,7 +60,7 @@ function observe(line) {
   if (row.name === "test-database" && row.phase === "stop") stopped.push(row.containerId);
   const interrupt = stage === "allocation"
     ? row.name === "test-database" && row.phase === "container-create-start"
-    : stage === "seed" && row.event === "browser-preparation" && row.label === "E2E seed";
+    : (stage === "seed" || stage === "selected-seed") && row.event === "browser-preparation" && row.label === seed;
   if (!sent && interrupt) sent = child.kill("SIGTERM");
 }
 
@@ -86,7 +88,7 @@ assert.match(started[0], /^[0-9a-f]{64}$/);
 assert.deepEqual(stopped, started, "Expected exactly one matching database stop");
 const remaining = execFileSync("docker", ["ps", "-aq", "--filter", "id=" + started[0]], { encoding: "utf8" });
 assert.equal(remaining.trim(), "", "Owned database container survived");
-assert.deepEqual(prepared, stage === "allocation" ? [] : ["lib/db/migrate.ts", "lib/db/migrate-brain.ts", "E2E seed"]);
+assert.deepEqual(prepared, stage === "allocation" ? [] : ["lib/db/migrate.ts", "lib/db/migrate-brain.ts", seed]);
 assert(sent && !unexpectedBuild, "Missed the requested interruption boundary");
 assert.equal(signal, null);
 assert.equal(code, 143);

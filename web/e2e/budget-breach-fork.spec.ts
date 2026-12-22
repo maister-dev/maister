@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 
-import { loadFixtures } from "./_seed/fixtures";
+import { loadRunFixture } from "./_seed/run-fixtures";
 
 test.describe.configure({ mode: "serial" });
 
@@ -8,7 +8,7 @@ test.describe("Budget breach fork HITL surface", () => {
   test("inbox card renders progress and the four server-provided options", async ({
     page,
   }) => {
-    const fx = loadFixtures().byKey.budgetFork;
+    const fx = loadRunFixture("budgetFork");
 
     await page.goto("/inbox");
 
@@ -35,7 +35,7 @@ test.describe("Budget breach fork HITL surface", () => {
     context,
     page,
   }) => {
-    const fx = loadFixtures().byKey.budgetFork;
+    const fx = loadRunFixture("budgetFork");
 
     await context.addCookies([
       {
@@ -63,7 +63,7 @@ test.describe("Budget breach fork HITL surface", () => {
   });
 
   test("raise submits the existing resume path", async ({ context, page }) => {
-    const fx = loadFixtures().byKey.budgetFork;
+    const fx = loadRunFixture("budgetFork");
 
     await context.addCookies([
       {

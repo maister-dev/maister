@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 typed Run fixtures, C5 probe repetitions and C10 remainder. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C7 parallel verification and C10 remainder. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -478,6 +478,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Replay the twelve selected review and Git owners 20/20. Compare both M11c cases across three consecutive repeats plus auth, including scope visibility and strict refusal with zero side effects.
   - [x] Use the typed M22 and M11a records in Child Run Peek. Assert the Flow-only selector requires M22 without a mutable HITL review on both engines. Reuse the verified Scratch, Spaces and transcript readers for specialist projects.
   - [x] Verify all 30 Child Run Peek results against the original default browser inventory. Execute five Flow controls per engine, including E2E-RWS-06, with only M15 and M22 on top of base.
+  - [x] Validate ten Run fixture records independently in selected and standard profiles. Preserve the explicit M19 non-recoverable identifiers and separate Consensus from M17.
   - [ ] Complete remaining domain extractions and narrow readbacks.
 - [x] **T26a M** Resolve the selection/seed dependency before extracting sets. Today `playwright.config.ts` consumes DB configuration, `auth.setup.ts` reads a fixed fixture file and `run.ts` selects native initialization from explicit basenames. Check discovery imports for runtime reads. Compare actual selected project, setup dependencies and cases under exact file, directory, regex, grep, project-only, list, empty and mixed-native arguments. Use the installed Playwright collector as authority, independently verify actual execution matches the provisioned selection, and reject unsupported mixed profiles before DB writes. No second regex grammar. Keep the working seeded list path until a separate discovery-only path passes parity. Record selection and seed-set IDs, never session data.
 - [ ] **T27 M** Provision immutable references once per invocation. Use test-scoped Playwright fixtures built on `isolated-admin.ts` and `withE2EDb` for independent users, writable projects, membership, tasks, runs, uploads, branches, cursors and session state. Key by invocation/project/worker/case. Maintain ADR-135's one DB per invocation. For independent mutating cases use a distinct invocation and database, with a separately verified Web runtime, unless a reviewed isolated clone binding is introduced. A namespace alone cannot isolate global scans, roles, queues or singleton settings. Restrict shared provisioning to immutable input, keep one intentionally dependent journey atomic, and measure the extra cost before rollout. Keep sequential steps when history is the behavior. Test concurrent scenarios with identical display names and distinct owners.
@@ -494,6 +495,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
 - [ ] **T28 M** Move auth setup, storageState, all direct fixtures.json readers, .runtime, fake-gh, stub sessions, logs and Git roots together under owned paths. Coordinate E2E_PORT and E2E_SUPERVISOR_PORT, preserve explicit allocation semantics. Use cancellation-aware owned preparation children, with the invocation environment before migration and seed. Keep migrations before server guard and login. Preserve volume-backed `live-company-brain-specialists.spec.ts` and `live-stand-specialists.spec.ts` with native seed and empty Run ledger. Reject incompatible mixed requests. Include `web/e2e/auth.setup.ts`, config-level `storageState`, Librarian runtime directories and `web/e2e/output-repair-rework.spec.ts` direct readers. Avoid copying mutable storage state across users. Cover unauthorized access and mixed project visibility with parallel workers.
   - [x] Move auth and runtime paths in 45 browser/config files to private roots and reject mixed native selections before provisioning.
   - [x] Give the Vitest orchestrator its own registered browser state root before loading the shared supervisor. Exercise the complete delegation, park and resume over HTTP and SSE.
+  - [x] Interrupt both standard and selected seeds and pre-migration allocation after moving Workbench Git to selected. Confirm exit 143, an empty owner sweep and no residual roots for all three.
   - [ ] Verify parallel visibility, port coordination and volume cleanup in the remaining profiles.
 - [x] **T29 M** Verify selected-only, full, filtered, empty and list collection. Make list metadata-only if selection parity is proven. Compare real journeys across EN/RU, role/name and scoped stable locators, focus/history, denial, SSE replay, recovery, files, Git and actual host interactions. Wait for the precise response or visible result. Exercise one and multiple workers, failing global setup and browser exit. Keep trace-on-failure where allowed and zero retries.
   - [x] Verify metadata-only lists, rejected empty selection, Spaces, Flow in Chromium and Firefox, and six Structured Ask results including RU.
@@ -1064,6 +1066,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C9. Stage and isolation controls passed 73/73 on Node 24 and lane checks 41/41 on Node 26. The cold and warm historical reports both join all 1,107 tracked owners, 10,710 cases with the same title digest after checkout path normalization. No new timing claims.
 
 - C3 T12. Classify 868 owners and 15 supporting allocators, no missing reasons and identical results on Node 24 and 26. 41/41 controls each. Keep the twelve suites with existing templates. No new lease layer. C7 Flow 11/11 and Peek 30/30 at cbef5df9f. C9 Docker-free real unit command at 1205aa1ff with local attempt metadata passed 10,712/10,712, 556 samples, no misses, no Docker calls. Concurrent diagnostics preclude speed comparisons.
+
+- C7 T26–T28. Selection and lifecycle controls passed 28/28, Web typecheck, engineering docs, requirement validation and three independent cancellation stages passed. Consensus now owns a project and child graph per test instead of adding a competing card to M17. Real parallel replay pending.
 
 ## Commit Plan
 

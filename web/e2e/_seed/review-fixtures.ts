@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { readBrowserFixtureData } from "./fixtures";
+import { readBrowserFixtureRecord } from "./fixtures";
 
 const id = z.string().uuid();
 const text = z.string().min(1);
@@ -54,14 +54,9 @@ const records = z.object({
 export type ReviewRecords = z.infer<typeof records>;
 const schemas: { [K in keyof ReviewRecords]: z.ZodType<ReviewRecords[K]> } =
   records.shape;
-const envelope = z.object({ byKey: z.record(z.string(), z.unknown()) });
 
 export function loadReview<K extends keyof ReviewRecords>(
   key: K,
 ): ReviewRecords[K] {
-  const record = envelope.parse(readBrowserFixtureData()).byKey[key];
-
-  if (!record) throw new Error(`Missing browser review fixture: ${key}`);
-
-  return schemas[key].parse(record);
+  return schemas[key].parse(readBrowserFixtureRecord(key));
 }

@@ -27,6 +27,7 @@ import type {
   SpacesFixtures,
 } from "./fixtures";
 import type { OrchestratorPackage } from "./agent-package";
+import type { RunRecords } from "./run-fixtures";
 import type { ReviewRecords } from "./review-fixtures";
 
 import { execFile } from "node:child_process";
@@ -1912,19 +1913,10 @@ async function seedReopenFixture(
 const WORKBENCH_GIT_SLUG = "e2e-workbench-git";
 const WORKBENCH_GIT_TASK_TITLE = "Fix the widget";
 
-type WorkbenchGitFixtureRecord = {
-  projectSlug: string;
-  runId: string;
-  taskKey: string;
-  publicBranch: string;
-  worktreePath: string;
-  remotePath: string;
-};
-
 async function seedWorkbenchGitFixture(
   pool: Pool,
   userId: string,
-): Promise<WorkbenchGitFixtureRecord> {
+): Promise<RunRecords["workbenchGit"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -3664,24 +3656,10 @@ async function seedM11cRefuseFixture(
   };
 }
 
-type M19FixtureRecord = {
-  projectId: string;
-  projectSlug: string;
-  repoPath: string;
-  crashedRunId: string;
-  crashedBranch: string;
-  notRecoverableRunId: string;
-  notRecoverableBranch: string;
-  warningRunId: string;
-  warningBranch: string;
-  dueRunId: string;
-  dueBranch: string;
-};
-
 async function seedM19Fixture(
   pool: Pool,
   userId: string,
-): Promise<M19FixtureRecord> {
+): Promise<RunRecords["m19"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -4265,27 +4243,6 @@ export async function seedM16Fixture(
 
 // --- M17 Fixture type and seeding function --------------------------------
 
-type M17FixtureRecord = {
-  project1Slug: string;
-  project1Id: string;
-  project1RunId: string;
-  project1HitlId: string;
-  project1Branch: string;
-  project2Slug: string;
-  project2Id: string;
-  project2RunId: string;
-  project2HitlId: string;
-  project2Branch: string;
-};
-
-type BudgetForkFixtureRecord = {
-  projectSlug: string;
-  projectId: string;
-  runId: string;
-  hitlRequestId: string;
-  taskTitle: string;
-};
-
 const BUDGET_FORK_SLUG = "e2e-budget-fork";
 const BUDGET_FORK_BRANCH = "maister/e2e-budget-fork";
 const BUDGET_FORK_TASK_TITLE = "Budget Fork Decision";
@@ -4301,7 +4258,7 @@ const BUDGET_FORK_SCHEMA = {
 async function seedM17Fixture(
   pool: Pool,
   _userId: string,
-): Promise<M17FixtureRecord> {
+): Promise<RunRecords["m17"]> {
   const ids = {
     project1: randomUUID(),
     executor1: randomUUID(),
@@ -4517,7 +4474,7 @@ async function seedM17Fixture(
 async function seedBudgetForkFixture(
   pool: Pool,
   _userId: string,
-): Promise<BudgetForkFixtureRecord> {
+): Promise<RunRecords["budgetFork"]> {
   const ids = {
     project: randomUUID(),
     flow: randomUUID(),
@@ -4685,17 +4642,6 @@ const M40_MANIFEST = {
   ],
 };
 
-type M40FixtureRecord = {
-  projectSlug: string;
-  projectId: string;
-  repetitionRunId: string;
-  repetitionHitlId: string;
-  repetitionTaskTitle: string;
-  noProgressRunId: string;
-  noProgressHitlId: string;
-  noProgressTaskTitle: string;
-};
-
 async function seedM40HookTripRun(
   pool: Pool,
   projectId: string,
@@ -4753,7 +4699,7 @@ async function seedM40HookTripRun(
 async function seedM40Fixture(
   pool: Pool,
   _userId: string,
-): Promise<M40FixtureRecord> {
+): Promise<RunRecords["m40"]> {
   const projectId = randomUUID();
   const flowId = randomUUID();
   const repoPath = `${RUNTIME_ROOT}/${projectId}`;
@@ -4879,19 +4825,10 @@ const CAP_ENFORCE_MANIFEST = {
   ],
 };
 
-type CapabilityEnforcementFixtureRecord = {
-  projectSlug: string;
-  projectId: string;
-  runId: string;
-  hitlId: string;
-  taskTitle: string;
-  nodeId: string;
-};
-
 async function seedCapabilityEnforcementFixture(
   pool: Pool,
   _userId: string,
-): Promise<CapabilityEnforcementFixtureRecord> {
+): Promise<RunRecords["capabilityEnforcement"]> {
   const projectId = randomUUID();
   const flowId = randomUUID();
   const repoPath = `${RUNTIME_ROOT}/${projectId}`;
@@ -4945,34 +4882,6 @@ async function seedCapabilityEnforcementFixture(
     nodeId: CAP_ENFORCE_NODE,
   };
 }
-
-// The M18 fixture carries the three Review run ids (one per promotion scenario)
-// plus the target branch + the pre-seeded PR display fields, so the e2e spec can
-// navigate each run-detail page and assert the promote / conflict / PR-display
-// surfaces deterministically.
-type M18FixtureRecord = {
-  projectSlug: string;
-  repoPath: string;
-  mergeRunId: string;
-  mergeBranch: string;
-  mergeTargetBranch: string;
-  conflictRunId: string;
-  conflictBranch: string;
-  conflictTargetBranch: string;
-  prRunId: string;
-  prBranch: string;
-  prUrl: string;
-  prNumber: number;
-};
-
-type M27FixtureRecord = {
-  projectSlug: string;
-  repoPath: string;
-  flowRunId: string;
-  scratchRunId: string;
-  flowBranch: string;
-  scratchBranch: string;
-};
 
 // Build one run-branch worktree per scenario, off that scenario's OWN target
 // branch, carrying a committed change. The base commit = the target HEAD the run
@@ -5141,7 +5050,7 @@ async function provisionM27Repo(args: {
 async function seedM18Fixture(
   pool: Pool,
   userId: string,
-): Promise<M18FixtureRecord> {
+): Promise<RunRecords["m18"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -5396,7 +5305,7 @@ async function seedM18Fixture(
 async function seedM27Fixture(
   pool: Pool,
   userId: string,
-): Promise<M27FixtureRecord> {
+): Promise<RunRecords["m27"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -5948,28 +5857,6 @@ export async function seedScratchDetailFixture(
   };
 }
 
-type M23FixtureRecord = {
-  projectId: string;
-  projectSlug: string;
-  flowId: string;
-  nodeId: string;
-  scratchRunId: string;
-  noCacheProjectSlug: string;
-  // ADR-178: one run per settled outcome bucket, and a project-less scratch
-  // run for the admin-only Platform row. No queued run: `Pending` is transient —
-  // the real scheduler promotes a Pending flow run the moment a slot frees (the
-  // cap is 64 here), and a task-less one fails its dispatch ("task not found")
-  // and strands as Running.
-  deliveredRunId: string;
-  prOpenRunId: string;
-  resultOnlyRunId: string;
-  failedRunId: string;
-  abandonedRunId: string;
-  crashedRunId: string;
-  platformScratchRunId: string;
-  thirdTaskId: string;
-};
-
 // --- M23 fixture: read-only Observatory metrics ----------------------------
 // ONE project with two flow runs carrying repeated check retries, failed
 // blocking gates, rework HITL rows, and log artifacts. No supervisor or
@@ -6020,7 +5907,7 @@ const M23_MANIFEST = {
 async function seedM23Fixture(
   pool: Pool,
   userId: string,
-): Promise<M23FixtureRecord> {
+): Promise<RunRecords["m23"]> {
   const ids = {
     project: randomUUID(),
     noCacheProject: randomUUID(),
@@ -7510,19 +7397,6 @@ export async function seedExecutionHostFixture(
   return { ...base, taskNumber };
 }
 
-type M38DecideCase = {
-  projectSlug: string;
-  taskTitle: string;
-  taskId: string;
-  repoPath: string;
-};
-
-type M38DecideFixtureRecord = {
-  route: M38DecideCase;
-  mismatch: M38DecideCase;
-  studio: { projectSlug: string; capId: string; nodeLabel: string };
-};
-
 // Seeds ONE launchable all-cli project per routing case. Reuses
 // seedLaunchableProjectFixture (real git repo + Enabled/trusted/Installed
 // `acceptance` flow + Backlog task), then overrides the flow manifest to the
@@ -7864,13 +7738,13 @@ async function seedActivityFeedFixture(
 async function seedM38DecideFixture(
   pool: Pool,
   adminId: string,
-): Promise<M38DecideFixtureRecord> {
+): Promise<RunRecords["m38"]> {
   async function seedCase(args: {
     slug: string;
     projectName: string;
     taskTitle: string;
     manifest: unknown;
-  }): Promise<M38DecideCase> {
+  }): Promise<RunRecords["m38"]["route"]> {
     const repoPath = path.join(RUNTIME_ROOT, "repos", args.slug);
     const base = await seedLaunchableProjectFixture(pool, {
       slug: args.slug,
@@ -8140,6 +8014,27 @@ export function seedBrowserSpaces(
   );
 }
 
+export function runWriters(
+  pool: Pool,
+  adminId: string,
+): {
+  [K in keyof RunRecords]: () => Promise<RunRecords[K]>;
+} {
+  return {
+    budgetFork: () => seedBudgetForkFixture(pool, adminId),
+    capabilityEnforcement: () =>
+      seedCapabilityEnforcementFixture(pool, adminId),
+    m17: () => seedM17Fixture(pool, adminId),
+    m18: () => seedM18Fixture(pool, adminId),
+    m19: () => seedM19Fixture(pool, adminId),
+    m23: () => seedM23Fixture(pool, adminId),
+    m27: () => seedM27Fixture(pool, adminId),
+    m38: () => seedM38DecideFixture(pool, adminId),
+    m40: () => seedM40Fixture(pool, adminId),
+    workbenchGit: () => seedWorkbenchGitFixture(pool, adminId),
+  };
+}
+
 export function reviewWriters(
   pool: Pool,
   admin: UserFixture,
@@ -8273,6 +8168,7 @@ async function main(): Promise<void> {
 
     await seedPlatformRuntime(pool);
 
+    const runs = runWriters(pool, admin.id);
     const reviews = reviewWriters(pool, admin);
     const m11a = await reviews.m11a();
     const rework = await reviews.rework();
@@ -8282,7 +8178,7 @@ async function main(): Promise<void> {
     const adr161 = await reviews.adr161();
     const runSync = await reviews.runSync();
     const prReopen = await reviews.prReopen();
-    const workbenchGit = await seedWorkbenchGitFixture(pool, admin.id);
+    const workbenchGit = await runs.workbenchGit();
     const m12 = await reviews.m12();
     const board = await seedBoard(pool, admin.id);
     const boardDeferralSlug = "e2e-product-board-deferral";
@@ -8348,17 +8244,17 @@ async function main(): Promise<void> {
     const registration = await createRegistrationFixture();
     const m11cVisible = await reviews.m11cVisible();
     const m11cRefuse = await reviews.m11cRefuse();
-    const m19 = await seedM19Fixture(pool, admin.id);
+    const m19 = await runs.m19();
     const m15 = await reviews.m15();
     const m16 = await seedM16Fixture(pool, admin.id);
-    const m17 = await seedM17Fixture(pool, admin.id);
-    const budgetFork = await seedBudgetForkFixture(pool, admin.id);
-    const m18 = await seedM18Fixture(pool, admin.id);
-    const m27 = await seedM27Fixture(pool, admin.id);
+    const m17 = await runs.m17();
+    const budgetFork = await runs.budgetFork();
+    const m18 = await runs.m18();
+    const m27 = await runs.m27();
     const m22 = await seedReviewProject(pool, admin.id);
     const m43Cutover = await seedM43CutoverFixture(pool, m22);
     const scratchDetail = await seedScratchDetailFixture(pool, admin.id);
-    const m23 = await seedM23Fixture(pool, admin.id);
+    const m23 = await runs.m23();
     const m27Editor = await seedM27FlowEditorFixture(pool, admin.id);
     const flowsAuthoring = await seedFlowsAuthoringFixture(pool, admin.id);
     const reviewComments = await reviews.reviewComments();
@@ -8471,16 +8367,13 @@ You answer when summoned by an @mention.
     const orchestratorFlow = await coordinators.orchestratorFlow();
     const rah = await coordinators.rah();
     const executionHost = await seedExecutionHostFixture(pool, admin.id);
-    const m38 = await seedM38DecideFixture(pool, admin.id);
+    const m38 = await runs.m38();
     const workTable = await seedWorkTableFixture(pool, admin.id);
     const activityFeed = await seedActivityFeedFixture(pool, admin.id);
     const desk = await seedDeskFixture(pool);
     const spaces = await seedBrowserSpaces(pool, admin.id);
-    const m40 = await seedM40Fixture(pool, admin.id);
-    const capabilityEnforcement = await seedCapabilityEnforcementFixture(
-      pool,
-      admin.id,
-    );
+    const m40 = await runs.m40();
+    const capabilityEnforcement = await runs.capabilityEnforcement();
 
     await pool.query(
       `INSERT INTO project_members (id, project_id, user_id, role)

@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 
-import { loadFixtures } from "./_seed/fixtures";
+import { loadRunFixture } from "./_seed/run-fixtures";
 
 test.describe("M17 HITL hybrid-surface: cross-project inbox + review handoff", () => {
   test("inbox groups pending human reviews from both projects", async ({
@@ -26,7 +26,7 @@ test.describe("M17 HITL hybrid-surface: cross-project inbox + review handoff", (
   test("inbox cards preserve branch and criticality context", async ({
     page,
   }) => {
-    const fx = loadFixtures().byKey.m17;
+    const fx = loadRunFixture("m17");
 
     await page.goto("/inbox");
 
@@ -48,7 +48,7 @@ test.describe("M17 HITL hybrid-surface: cross-project inbox + review handoff", (
   test("E2E-UIB-12 review cards hand off to the code workspace without inline decisions", async ({
     page,
   }) => {
-    const fx = loadFixtures().byKey.m17;
+    const fx = loadRunFixture("m17");
 
     await page.goto("/inbox");
 

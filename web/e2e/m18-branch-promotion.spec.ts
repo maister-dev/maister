@@ -19,40 +19,15 @@
 // run-detail page renders `components/runs/review-panel.tsx` for flow `Review`
 // runs, and (c) `playwright.config.ts` AUTHED_SPEC matches `m18-.*` (the
 // Implementor must add it — see the QA report).
-import { readFileSync } from "node:fs";
-
 import { test, expect } from "@playwright/test";
 
-import { browserStatePath } from "./_seed/state";
+import { loadRunFixture } from "./_seed/run-fixtures";
 import { withE2EDb } from "./_seed/db";
-
-type M18Fixture = {
-  projectSlug: string;
-  repoPath: string;
-  mergeRunId: string;
-  mergeBranch: string;
-  mergeTargetBranch: string;
-  conflictRunId: string;
-  conflictBranch: string;
-  conflictTargetBranch: string;
-  prRunId: string;
-  prBranch: string;
-  prUrl: string;
-  prNumber: number;
-};
-
-function loadFixture(): M18Fixture {
-  const all = JSON.parse(
-    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
-  ) as { byKey: { m18: M18Fixture } };
-
-  return all.byKey.m18;
-}
 
 test("merge scenario — ReviewPanel shows the diff and promotes (local_merge) to Done", async ({
   page,
 }) => {
-  const fx = loadFixture();
+  const fx = loadRunFixture("m18");
   const original = await withE2EDb(async (pool) => {
     const {
       rows: [row],
@@ -146,7 +121,7 @@ test("merge scenario — ReviewPanel shows the diff and promotes (local_merge) t
 test("conflict scenario — a failed local_merge surfaces the conflict/assignment card", async ({
   page,
 }) => {
-  const fx = loadFixture();
+  const fx = loadRunFixture("m18");
 
   await page.goto(`/runs/${fx.conflictRunId}`);
 
@@ -194,7 +169,7 @@ test("conflict scenario — a failed local_merge surfaces the conflict/assignmen
 test("pr scenario — pull_request promotion mode renders the pre-seeded PR link (display only)", async ({
   page,
 }) => {
-  const fx = loadFixture();
+  const fx = loadRunFixture("m18");
 
   await page.goto(`/runs/${fx.prRunId}`);
 

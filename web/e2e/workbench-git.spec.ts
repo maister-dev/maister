@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { test, expect, type Page, type Response } from "@playwright/test";
 
 import { readFakeGhState } from "./_seed/fake-gh";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadRunFixture } from "./_seed/run-fixtures";
 
 // ADR-181 T4.1 — the run git panel end to end against the seeded harness: a
 // Failed run stays a reachable workbench, and its work goes commit → publish
@@ -34,7 +34,7 @@ test.describe("run git panel (ADR-181)", () => {
   test("a Failed run: commit, publish under its public name, open a PR, finalize to Done", async ({
     page,
   }) => {
-    const fx = loadFixtures().byKey.workbenchGit;
+    const fx = loadRunFixture("workbenchGit");
     const runShell = page.locator('[data-testid="run-shell"]:visible');
 
     // (1) D14: a Failed run is a workbench — listed in the portfolio, and its
@@ -176,7 +176,8 @@ for (const [locale, label, expected] of [
     page,
     baseURL,
   }) => {
-    const { projectSlug } = loadFixtures().byKey.workbenchGit;
+    const { projectSlug } = loadRunFixture("workbenchGit");
+
     await page
       .context()
       .addCookies([{ name: "NEXT_LOCALE", value: locale, url: baseURL! }]);

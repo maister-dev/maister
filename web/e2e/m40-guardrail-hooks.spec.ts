@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 
-import { loadFixtures } from "./_seed/fixtures";
+import { loadRunFixture } from "./_seed/run-fixtures";
 
 // M40 / ADR-108 — the guardrail-hook `hook_trip` HITL surface (Phase 5/6).
 //
@@ -22,7 +22,7 @@ test.describe("M40 guardrail hooks: hook_trip HITL surface + resume/abort", () =
   test("repetition trip renders the guardrail card with the rule + offending tool call", async ({
     page,
   }) => {
-    const fx = loadFixtures().byKey.m40;
+    const fx = loadRunFixture("m40");
 
     await page.goto(`/runs/${fx.repetitionRunId}`);
 
@@ -47,7 +47,7 @@ test.describe("M40 guardrail hooks: hook_trip HITL surface + resume/abort", () =
   test("no_progress trip renders the card without an offending tool-call line", async ({
     page,
   }) => {
-    const fx = loadFixtures().byKey.m40;
+    const fx = loadRunFixture("m40");
 
     await page.goto(`/runs/${fx.noProgressRunId}`);
 
@@ -66,7 +66,7 @@ test.describe("M40 guardrail hooks: hook_trip HITL surface + resume/abort", () =
   test("resume routes a 2xx through the hook_trip respond endpoint", async ({
     page,
   }) => {
-    const fx = loadFixtures().byKey.m40;
+    const fx = loadRunFixture("m40");
 
     await page.goto(`/runs/${fx.noProgressRunId}`);
 
@@ -94,7 +94,7 @@ test.describe("M40 guardrail hooks: hook_trip HITL surface + resume/abort", () =
   test("abort terminates the run — the hook_trip card is consumed", async ({
     page,
   }) => {
-    const fx = loadFixtures().byKey.m40;
+    const fx = loadRunFixture("m40");
 
     await page.goto(`/runs/${fx.repetitionRunId}`);
 

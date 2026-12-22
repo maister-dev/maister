@@ -29,34 +29,10 @@
 // + the resume-driver integration tests). The cron 503 (env MAISTER_CRON_TOKEN
 // unset) case is covered by app/api/cron/gc/__tests__/route.integration.test.ts;
 // it cannot be exercised against the running webServer, which HAS the token set.
-import { readFileSync } from "node:fs";
-
 import { test, expect } from "@playwright/test";
 
-import { browserStatePath } from "./_seed/state";
+import { loadRunFixture } from "./_seed/run-fixtures";
 import { withE2EDb } from "./_seed/db";
-
-type M19Fixture = {
-  projectId: string;
-  projectSlug: string;
-  repoPath: string;
-  crashedRunId: string;
-  crashedBranch: string;
-  notRecoverableRunId: string;
-  notRecoverableBranch: string;
-  warningRunId: string;
-  warningBranch: string;
-  dueRunId: string;
-  dueBranch: string;
-};
-
-function loadM19(): M19Fixture {
-  const all = JSON.parse(
-    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
-  ) as { byKey: { m19: M19Fixture } };
-
-  return all.byKey.m19;
-}
 
 // Must match playwright.config.ts webServer env MAISTER_CRON_TOKEN.
 const CRON_TOKEN = process.env.MAISTER_CRON_TOKEN ?? "e2e-cron-token-change-me";
@@ -72,7 +48,7 @@ test.describe("M19 reconcile + GC UI", () => {
   test("(a) Crashed run-detail shows recover/discard + a re-run warning in the Recover confirm", async ({
     page,
   }) => {
-    const fx = loadM19();
+    const fx = loadRunFixture("m19");
 
     await page.goto(`/runs/${fx.crashedRunId}`);
 
@@ -126,7 +102,7 @@ test.describe("M19 reconcile + GC UI", () => {
   test("(a2) a Discard confirm dialog opens from the Crashed section", async ({
     page,
   }) => {
-    const fx = loadM19();
+    const fx = loadRunFixture("m19");
 
     await page.goto(`/runs/${fx.crashedRunId}`);
 
@@ -148,7 +124,7 @@ test.describe("M19 reconcile + GC UI", () => {
   test("(a3) a non-recoverable Crashed run-detail hides Recover but still shows Discard", async ({
     page,
   }) => {
-    const fx = loadM19();
+    const fx = loadRunFixture("m19");
 
     await page.goto(`/runs/${fx.notRecoverableRunId}`);
 
@@ -176,7 +152,7 @@ test.describe("M19 reconcile + GC UI", () => {
   test("(b) the board shows the Crashed run in the dedicated Crashed column", async ({
     page,
   }) => {
-    const fx = loadM19();
+    const fx = loadRunFixture("m19");
 
     await page.goto(`/projects/${fx.projectSlug}`);
 
@@ -197,7 +173,7 @@ test.describe("M19 reconcile + GC UI", () => {
   test("(c) the retained workspaces show warning and due removal states for the two Abandoned runs", async ({
     page,
   }) => {
-    const fx = loadM19();
+    const fx = loadRunFixture("m19");
 
     // The two TTL workspaces are consumables: ANY global `system_sweep` in the
     // parallel authed lane (another spec ticking the scheduler — e.g. the

@@ -9,6 +9,7 @@ import { createE2EDbPool } from "./db";
 import {
   orchestratorWriters,
   reviewWriters,
+  runWriters,
   seedBoard,
   seedBrowserBase,
   seedBrowserSpaces,
@@ -42,6 +43,7 @@ function selectedWriters(pool: Pool, admin: E2EUserFixture): Writers {
     scratchDetail: () => seedScratchDetailFixture(pool, adminId),
     spaces: () => seedBrowserSpaces(pool, adminId),
     ...reviewWriters(pool, admin),
+    ...runWriters(pool, adminId),
     ...orchestratorWriters(pool, adminId),
   };
 }

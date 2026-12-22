@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 
-import { loadFixtures } from "./_seed/fixtures";
+import { loadRunFixture } from "./_seed/run-fixtures";
 
 // ADR-130 — the capability enforcement flip's run-detail UI surface. The
 // `implement` ai_coding node declares `enforcement.tools: "strict"` with a
@@ -38,7 +38,7 @@ test.describe("ADR-130 capability enforcement: capability_guard hook_trip surfac
   test("capability_guard trip renders the hook_trip card with the localized rule + offending tool call", async ({
     page,
   }) => {
-    const fx = loadFixtures().byKey.capabilityEnforcement;
+    const fx = loadRunFixture("capabilityEnforcement");
 
     await page.goto(`/runs/${fx.runId}`);
 
@@ -61,7 +61,7 @@ test.describe("ADR-130 capability enforcement: capability_guard hook_trip surfac
   test("resume routes a 2xx through the hook_trip respond endpoint", async ({
     page,
   }) => {
-    const fx = loadFixtures().byKey.capabilityEnforcement;
+    const fx = loadRunFixture("capabilityEnforcement");
 
     await page.goto(`/runs/${fx.runId}`);
 

@@ -1,4 +1,4 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 
 import path from "node:path";
 
@@ -6,7 +6,7 @@ import { resolveTestWorktreesRoot } from "@/test-support/worktree-test-root";
 
 // For persisted read models. A scenario exercising Git must provision a real worktree.
 export async function insertProjectRecord(
-  pool: Pool,
+  pool: Pool | PoolClient,
   project: Readonly<{
     id: string;
     slug: string;

@@ -773,6 +773,19 @@ it("unions the verified browser sets without sharing mutable review data", () =>
     ).toEqual(["m15", "m22"]);
   }
 
+  expect(
+    selectedBrowserSets([
+      setup,
+      "authed/workbench-git.spec.ts",
+      "authed/m19-reconcile-gc.spec.ts",
+      "authed/m17-hitl-hybrid.spec.ts",
+      "authed/consensus-resolution.spec.ts",
+    ]),
+  ).toEqual(["m17", "m19", "workbenchGit"]);
+
+  expect(
+    selectBrowserSeed([setup, "authed/consensus-resolution.spec.ts"]),
+  ).toBe("base");
   const ask = "authed/r1-structured-ask.spec.ts";
   const scratch = "authed/scratch-detail.spec.ts";
   const schedules = "authed/run-schedules.spec.ts";
@@ -801,7 +814,7 @@ it("unions the verified browser sets without sharing mutable review data", () =>
   ).toEqual(["m22", "m43Cutover"]);
   expect(selectedBrowserSets([setup, schedules])).toEqual(["board"]);
   expect(() =>
-    selectedBrowserSets([setup, ask, "authed/workbench-git.spec.ts"]),
+    selectedBrowserSets([setup, ask, "authed/i18n-client-messages.spec.ts"]),
   ).toThrow(/standard/);
   expect(selectBrowserSeed([setup, ...platform])).toBe("base");
   expect(selectBrowserSeed([setup, ...platform, spaces])).toBe("spaces");
@@ -816,13 +829,13 @@ it("unions the verified browser sets without sharing mutable review data", () =>
   expect(selectBrowserSeed([setup, spaces, review])).toBe("spaces");
   expect(selectBrowserSeed([setup, review, spaces])).toBe("spaces");
   expect(
-    selectBrowserSeed([setup, spaces, "authed/workbench-git.spec.ts"]),
+    selectBrowserSeed([setup, spaces, "authed/i18n-client-messages.spec.ts"]),
   ).toBe("standard");
   expect(selectBrowserSeed([spaces])).toBe("standard");
   expect(() =>
     selectBrowserSeed([
       setup,
-      "authed/workbench-git.spec.ts",
+      "authed/i18n-client-messages.spec.ts",
       "authed/unmapped.spec.ts",
     ]),
   ).toThrow(/Unmapped Playwright fixture owner/);
