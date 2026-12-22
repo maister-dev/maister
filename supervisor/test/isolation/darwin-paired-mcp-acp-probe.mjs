@@ -5,14 +5,13 @@ import { createInterface } from "node:readline";
 
 const originPort = Number(process.argv[2]);
 
-async function assertNoDirectWebAccess() {
-  assert.ok(originPort > 0 && originPort <= 65535);
-  const socket = createConnection({ host: "127.0.0.1", port: originPort });
+async function assertConnectionDenied(address) {
+  const socket = createConnection(address);
   try {
     const errorCode = await new Promise((resolve, reject) => {
       socket.once("error", (error) => resolve(error.code));
-      socket.once("connect", () => reject(new Error("Workload reached Web directly")));
-      socket.setTimeout(2000, () => reject(new Error("Direct Web probe timed out")));
+      socket.once("connect", () => reject(new Error("Workload reached an ungranted endpoint")));
+      socket.setTimeout(2000, () => reject(new Error("Endpoint denial probe timed out")));
     });
     assert.ok(errorCode === "EACCES" || errorCode === "EPERM", errorCode);
   } finally {
@@ -53,7 +52,12 @@ try {
       assert.equal(descriptor.args.length, 2);
       assert.equal(process.env.MAISTER_PROJECT_TOKEN, undefined);
       assert.equal(process.env.MAISTER_API_BASE_URL, undefined);
-      if (process.argv[2]) await assertNoDirectWebAccess();
+      if (process.argv[2]) {
+        assert.ok(originPort > 0 && originPort <= 65535);
+        await assertConnectionDenied({ host: "127.0.0.1", port: originPort });
+        assert.equal(process.argv.slice(3).length, 2);
+        for (const path of process.argv.slice(3)) await assertConnectionDenied({ path });
+      }
       shim = spawn(descriptor.command, descriptor.args, { stdio: ["pipe", "pipe", "inherit"] });
       replies = createInterface({ input: shim.stdout })[Symbol.asyncIterator]();
       await mcp("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "isolated-fixture", version: "1" } });

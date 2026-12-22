@@ -235,13 +235,46 @@ for (const scenario of [
         1,
         reservation.requestDigest,
       );
-      const authority = resolveProtectedMcpAuthority({
-        ...input,
-        state: { ...state, boundRepository: input.state.boundRepository },
-        intent: { ...input.intent, target },
-        reservation,
-        installedFacade: { command: node.path, entry: entry.path },
-      });
+      const authorityInput: Parameters<typeof resolveProtectedMcpAuthority>[0] =
+        {
+          ...input,
+          state: { ...state, boundRepository: input.state.boundRepository },
+          intent: { ...input.intent, target },
+          reservation,
+          installedFacade: { command: node.path, entry: entry.path },
+        };
+
+      if (web) {
+        const declared = {
+          name: "declared-http",
+          transport: "http" as const,
+          url: new URL("/mcp", web.origin).href,
+        };
+
+        for (const mcpServers of [[declared], [facade, declared]]) {
+          assert.throws(
+            () =>
+              resolveProtectedMcpAuthority({
+                ...authorityInput,
+                request: { ...input.request, mcpServers },
+              }),
+            {
+              code: "PRECONDITION",
+              details: { reason: "isolation_unavailable", field: "mcp_owner" },
+            },
+          );
+        }
+        assert.equal(
+          state.isolation.get(reservation.executionId)?.phase,
+          "pending",
+        );
+        assert.equal(
+          state.isolationMcpFacades.get(reservation.executionId)?.phase,
+          "pending",
+        );
+        assert.deepEqual(web.calls, []);
+      }
+      const authority = resolveProtectedMcpAuthority(authorityInput);
       const parent = createDurableDarwinScopeOwner(state, {
         reservation,
         workspace,
@@ -338,7 +371,14 @@ for (const scenario of [
           .digest("hex"),
         executable: node.path,
         executableIdentity: node,
-        args: web ? [workloadEntry, String(web.port)] : [workloadEntry],
+        args: web
+          ? [
+              workloadEntry,
+              String(web.port),
+              join(root, `owned.${reservation.executionId}`, "ctrl"),
+              join(root, `owned.${childId}`, "ctrl"),
+            ]
+          : [workloadEntry],
         owner: parent,
         signal,
         scopeServices: [mcp],
