@@ -85,6 +85,8 @@ import {
   acknowledgeCompanyBinding,
   companyBindingControl,
   pendingCompanyBindings,
+  pendingCompanyRunnerReadiness,
+  refreshCompanyRunnerReadiness,
   requireAppliedCompanyBinding,
 } from "@/lib/execution-host/company-bindings";
 import { selectCompanyExecutionHost } from "@/lib/execution-host/company-placement";
@@ -98,6 +100,7 @@ import {
   WORKSPACE_RETAINED_DIAGNOSTIC,
   workloadVariants,
 } from "../../../../runtime/execution-host-profile";
+import type { CompanyRunnerCheckRequest } from "../../../../runtime/execution-host-company-binding";
 import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
 import {
   offerPersonalHostToCompany,
@@ -892,108 +895,309 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
     expect(prefsFinal.executionHostPreferenceRevision).toBe(2);
   });
 
-  it("IT-ROC-05 enforces company placement, binding reconciliation, ledger-control, workspace-input-authority, and assertRetainedProjectDemand on projectId=null", async () => {
-    const fullCompanyOps = [
-      "sendWorkspacePreparation",
-      "sendWorkspaceMaterialization",
-      "getWorkspaceCommandReceipt",
-      "getCommandReceipt",
-      "retireCommand",
-      "streamRuntimeEvents",
-      "acknowledgeRuntimeEvents",
-      "reserveRuntimeObject",
-      "uploadRuntimeObject",
-      "deleteRuntimeObject",
-      "openRuntimeObjectContent",
-      "getWorkspaceStatus",
-      "createSession",
-      "startPrompt",
-      "checkpointSession",
-      "cancelPrompt",
-      "deleteSession",
-      "listSessionsForRun",
-      "deliverInput",
-      "sendRetainedWorkspaceCommand",
-      workloadVariants.sendRetainedWorkspaceCommand.token,
-      WORKSPACE_RETAINED_DIAGNOSTIC,
-      "sendWorkspaceIntegrityCommand",
-      WORKSPACE_INTEGRITY,
-      "applyCompanyBinding",
-      "probeCompanyFacade",
-      "checkCompanyRunner",
-      COMPANY_EXECUTION,
-      WORKSPACE_PREPARE_COMPANY,
-    ];
+  const fullCompanyOps = [
+    "sendWorkspacePreparation",
+    "sendWorkspaceMaterialization",
+    "getWorkspaceCommandReceipt",
+    "getCommandReceipt",
+    "retireCommand",
+    "streamRuntimeEvents",
+    "acknowledgeRuntimeEvents",
+    "reserveRuntimeObject",
+    "uploadRuntimeObject",
+    "deleteRuntimeObject",
+    "openRuntimeObjectContent",
+    "getWorkspaceStatus",
+    "createSession",
+    "startPrompt",
+    "checkpointSession",
+    "cancelPrompt",
+    "deleteSession",
+    "listSessionsForRun",
+    "deliverInput",
+    "sendRetainedWorkspaceCommand",
+    workloadVariants.sendRetainedWorkspaceCommand.token,
+    WORKSPACE_RETAINED_DIAGNOSTIC,
+    "sendWorkspaceIntegrityCommand",
+    WORKSPACE_INTEGRITY,
+    "applyCompanyBinding",
+    "probeCompanyFacade",
+    "checkCompanyRunner",
+    COMPANY_EXECUTION,
+    WORKSPACE_PREPARE_COMPANY,
+  ];
 
-    async function seedConnectedCompanyHost(args: {
-      label: string;
-      ops: string[];
-      companyWorkspace: boolean;
-      ownerSlots?: number;
-    }) {
-      const host = await seedEnrolledHost({ ownerUserId: null, label: args.label });
-      const sessionId = randomUUID();
-      const observationId = randomUUID();
-      const now = new Date();
-      const expiresAt = new Date(now.getTime() + 10 * 60_000);
-      await db.transaction(async (tx) => {
-        await declareStageDHostRegistryWriter(tx);
-        await tx
-          .update(executionHosts)
-          .set({
-            capabilities: {
-              workspaceProtocol: [1],
-              operationalWorkspace: {
-                version: 1,
-                diagnosticArchive: true,
-                worktreeBranch: true,
-                companyWorkspace: args.companyWorkspace,
-              },
+  async function seedConnectedCompanyHost(args: {
+    label: string;
+    ops: string[];
+    companyWorkspace: boolean;
+    ownerSlots?: number;
+  }) {
+    const host = await seedEnrolledHost({
+      ownerUserId: null,
+      label: args.label,
+    });
+    const sessionId = randomUUID();
+    const observationId = randomUUID();
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 10 * 60_000);
+
+    await db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx);
+      await tx
+        .update(executionHosts)
+        .set({
+          capabilities: {
+            workspaceProtocol: [1],
+            operationalWorkspace: {
+              version: 1,
+              diagnosticArchive: true,
+              worktreeBranch: true,
+              companyWorkspace: args.companyWorkspace,
             },
-          })
-          .where(eq(executionHosts.id, host.hostId));
-        await tx.insert(executionHostCredentials).values({
-          id: randomUUID(),
+          },
+        })
+        .where(eq(executionHosts.id, host.hostId));
+      await tx.insert(executionHostCredentials).values({
+        id: randomUUID(),
+        hostId: host.hostId,
+        generation: 1n,
+        state: "active",
+        publicKey: `pk-${host.hostId.slice(0, 12)}`,
+        keyFingerprint: workspaceEvidenceDigest({
           hostId: host.hostId,
-          generation: 1n,
-          state: "active",
-          publicKey: `pk-${host.hostId.slice(0, 12)}`,
-          keyFingerprint: workspaceEvidenceDigest({ hostId: host.hostId, gen: 1 }),
-        });
-        await tx.insert(executionHostObservations).values({
-          hostId: host.hostId,
-          observationId,
-          observedAt: now,
-          bootId: `boot-${host.hostId.slice(0, 8)}`,
-          descriptor: {
-            hostKey: host.hostKey,
-            storeId: `store-${host.hostId.slice(0, 8)}`,
-            bootId: `boot-${host.hostId.slice(0, 8)}`,
-            backend: { id: "host-process", version: "1" },
-          } as never,
-          ownerSlots: args.ownerSlots ?? 4,
-        });
-        await tx.insert(executionHostDelivery).values({
-          hostId: host.hostId,
-          mode: "wss",
-          sessionId,
-          bootId: `boot-${host.hostId.slice(0, 8)}`,
-          generation: 1n,
-          credentialGeneration: 1n,
-          gatewayId: "gw-test",
-          attachmentId: randomUUID(),
-          wireVersion: 1,
-          effectiveOperations: args.ops,
-          attemptId: randomUUID(),
-          attemptDigest: workspaceEvidenceDigest({ sessionId }),
-          successorPublicKey: `spk-${host.hostId.slice(0, 12)}`,
-          lastContactAt: now,
-          expiresAt,
-        });
+          gen: 1,
+        }),
       });
-      return { ...host, sessionId, observationId, generation: 1n };
-    }
+      await tx.insert(executionHostObservations).values({
+        hostId: host.hostId,
+        observationId,
+        observedAt: now,
+        bootId: `boot-${host.hostId.slice(0, 8)}`,
+        descriptor: {
+          hostKey: host.hostKey,
+          storeId: `store-${host.hostId.slice(0, 8)}`,
+          bootId: `boot-${host.hostId.slice(0, 8)}`,
+          backend: { id: "host-process", version: "1" },
+        } as never,
+        ownerSlots: args.ownerSlots ?? 4,
+      });
+      await tx.insert(executionHostDelivery).values({
+        hostId: host.hostId,
+        mode: "wss",
+        sessionId,
+        bootId: `boot-${host.hostId.slice(0, 8)}`,
+        generation: 1n,
+        credentialGeneration: 1n,
+        gatewayId: "gw-test",
+        attachmentId: randomUUID(),
+        wireVersion: 1,
+        effectiveOperations: args.ops,
+        attemptId: randomUUID(),
+        attemptDigest: workspaceEvidenceDigest({ sessionId }),
+        successorPublicKey: `spk-${host.hostId.slice(0, 12)}`,
+        lastContactAt: now,
+        expiresAt,
+      });
+    });
 
+    return { ...host, sessionId, observationId, generation: 1n };
+  }
+
+  it("IT-ROC-05 keeps the latest observation per demanded runner and fences in-flight replies across regrant", async () => {
+    const { hostId } = await seedConnectedCompanyHost({
+      label: "Company readiness ordering",
+      ops: fullCompanyOps,
+      companyWorkspace: true,
+    });
+    const specialistId = randomUUID();
+    const defaultId = randomUUID();
+    const runnerIds = [specialistId, defaultId].sort();
+
+    for (const id of runnerIds) {
+      await db.insert(platformAcpRunners).values({
+        id,
+        adapter: "claude",
+        capabilityAgent: "claude",
+        model: "observed-model",
+        provider: { kind: "anthropic" },
+        readinessStatus: "Ready",
+      });
+    }
+    await db
+      .insert(platformRuntimeSettings)
+      .values({ id: "singleton", defaultRunnerId: defaultId })
+      .onConflictDoUpdate({
+        target: platformRuntimeSettings.id,
+        set: { defaultRunnerId: defaultId },
+      });
+    await seedCompanySpecialistPackage({
+      db,
+      companyId,
+      actorId: adminWithGrantId,
+      runnerId: specialistId,
+    });
+    const lease = await readActiveDeliveryLease(db, hostId);
+
+    if (!lease) throw new Error("Expected connected company host");
+    const identity = { hostId, companyId, actorId: adminWithGrantId };
+    const grant = await upsertCompanyHostGrant(db, {
+      ...identity,
+      expectedRevision: 0n,
+    });
+    const apply = async ({
+      revision,
+      bindingDigest,
+    }: typeof grant): Promise<void> => {
+      await acknowledgeCompanyBinding(
+        db,
+        lease,
+        { operation: "applyCompanyBinding", arguments: [companyId, revision] },
+        {
+          status: 200,
+          body: {
+            applied: true,
+            revision,
+            digest: bindingDigest,
+            action: "install",
+          },
+        },
+      );
+    };
+    const select = () =>
+      selectCompanyExecutionHost(db, {
+        companyId,
+        placement: { kind: "pinned", executionHostId: hostId },
+        runnerIds,
+        requireRunnerReadiness: true,
+      });
+    const unavailable = {
+      ok: false,
+      reason: "execution_host_runner_unavailable",
+    };
+
+    expect(await pendingCompanyRunnerReadiness(db, lease)).toEqual([]);
+    await apply(grant);
+    const candidate = (runnerId: string) => ({
+      runnerId,
+      companyId,
+      grantRevision: grant.revision,
+    });
+
+    expect(await pendingCompanyRunnerReadiness(db, lease)).toEqual(
+      runnerIds.map(candidate),
+    );
+
+    const reply = (
+      request: CompanyRunnerCheckRequest,
+      observedAt: Date,
+      reason: string | null,
+    ) => ({
+      status: 200,
+      body: {
+        runnerId: request.runnerId,
+        effectiveProfileDigest: request.profileDigest,
+        ready: reason === null,
+        reason,
+        observedAt: observedAt.toISOString(),
+      },
+    });
+    const probe = (observedAt: Date, reason: string | null) =>
+      refreshCompanyRunnerReadiness(
+        db,
+        lease,
+        candidate(specialistId),
+        async (request) => reply(request, observedAt, reason),
+      );
+    const now = Date.now();
+
+    await refreshCompanyRunnerReadiness(
+      db,
+      lease,
+      candidate(defaultId),
+      async (request) => reply(request, new Date(now), null),
+    );
+    await expect(select()).resolves.toMatchObject(unavailable);
+    await probe(new Date(now - 25 * 3_600_000), null);
+    await expect(select()).resolves.toMatchObject(unavailable);
+
+    // Deliver the older response last in both directions.
+    await refreshCompanyRunnerReadiness(
+      db,
+      lease,
+      candidate(specialistId),
+      async (request) => {
+        await probe(new Date(now - 3000), "runner_configuration_unavailable");
+
+        return reply(request, new Date(now - 4000), null);
+      },
+    );
+    await expect(select()).resolves.toMatchObject(unavailable);
+    await refreshCompanyRunnerReadiness(
+      db,
+      lease,
+      candidate(specialistId),
+      async (request) => {
+        await probe(new Date(now), null);
+
+        return reply(
+          request,
+          new Date(now - 1000),
+          "runner_configuration_unavailable",
+        );
+      },
+    );
+    await expect(select()).resolves.toMatchObject({
+      ok: true,
+      selected: { hostId, grantRevision: grant.revision },
+    });
+    const [stored] = await db
+      .select()
+      .from(executionHostCompanyReadiness)
+      .where(
+        and(
+          eq(executionHostCompanyReadiness.hostId, hostId),
+          eq(executionHostCompanyReadiness.companyId, companyId),
+          eq(executionHostCompanyReadiness.runnerId, specialistId),
+          eq(
+            executionHostCompanyReadiness.grantRevision,
+            BigInt(grant.revision),
+          ),
+        ),
+      );
+
+    expect(stored).toMatchObject({ ready: true, observedAt: new Date(now) });
+
+    await refreshCompanyRunnerReadiness(
+      db,
+      lease,
+      candidate(specialistId),
+      async (request) => {
+        const expectedRevision = BigInt(grant.revision);
+
+        await revokeCompanyHostGrant(db, { ...identity, expectedRevision });
+        const renewed = await upsertCompanyHostGrant(db, {
+          ...identity,
+          expectedRevision,
+        });
+
+        expect(renewed.revision).toBeGreaterThan(grant.revision);
+        await apply(renewed);
+
+        return reply(request, new Date(), null);
+      },
+    );
+    await expect(select()).resolves.toMatchObject(unavailable);
+    expect(await pendingCompanyRunnerReadiness(db, lease)).toEqual(
+      runnerIds.map((runnerId) => ({
+        runnerId,
+        companyId,
+        grantRevision: grant.revision + 1,
+      })),
+    );
+  });
+
+  it("IT-ROC-05 enforces company placement, binding reconciliation, ledger-control, workspace-input-authority, and assertRetainedProjectDemand on projectId=null", async () => {
     // 1. Project-only host is refused with company_host_grant_required
     const projectOnlyHost = await seedConnectedCompanyHost({
       label: "Project Only Connected Host",

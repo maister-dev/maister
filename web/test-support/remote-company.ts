@@ -351,6 +351,7 @@ mcps: []
       definitionSha256: agentDefinitionSha256(definition.parsed),
       enabled: true,
       configuration: {},
+      runnerId: args.runnerId ?? null,
       grantActions: [...bindingGrantActions],
       idempotencyKey: randomUUID(),
     },
