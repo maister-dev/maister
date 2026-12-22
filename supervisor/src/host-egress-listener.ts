@@ -7,6 +7,7 @@ import type {
 
 import { once } from "node:events";
 import { createServer } from "node:net";
+import { isAbsolute } from "node:path";
 
 import { createHostEgressLease } from "./host-egress-lease";
 import { SupervisorError } from "./types";
@@ -21,13 +22,21 @@ export type HostEgressListenerInput = HostEgressLeaseInput &
     ) => Promise<boolean>;
   }>;
 
-export type HostEgressListener = Readonly<{
-  port: number;
+type EgressListenerLifetime = Readonly<{
   signal: AbortSignal;
   counts: HostEgressLease["counts"];
   refusals: () => number;
   close: () => Promise<void>;
 }>;
+
+export type HostEgressListener = EgressListenerLifetime &
+  Readonly<{ port: number }>;
+
+export type HostUnixEgressListener = EgressListenerLifetime &
+  Readonly<{ socketPath: string }>;
+
+type ListenerAddress =
+  Readonly<{ kind: "tcp" }> | Readonly<{ kind: "unix"; socketPath: string }>;
 
 const loopback = "127.0.0.1";
 const maxConnections = 32;
@@ -106,10 +115,41 @@ async function readAuthority(
   throw unavailable();
 }
 
-/** Open an internal listener for exactly one execution and retire it with its lease. */
+/** Open an internal TCP listener for exactly one execution. */
 export async function openHostEgressListener(
   input: HostEgressListenerInput,
 ): Promise<HostEgressListener> {
+  const listener = await openEgress(input, { kind: "tcp" });
+
+  if (!("port" in listener)) throw unavailable();
+
+  return listener;
+}
+
+/** The caller supplies a fresh pathname within its private native session directory. */
+export async function openHostUnixEgressListener(
+  input: HostEgressListenerInput,
+  socketPath: string,
+): Promise<HostUnixEgressListener> {
+  // Reserve the terminating NUL in sockaddr_un.sun_path before attempting bind.
+  const maxPathBytes = process.platform === "linux" ? 107 : 103;
+  if (
+    !isAbsolute(socketPath) ||
+    socketPath.includes("\0") ||
+    Buffer.byteLength(socketPath) > maxPathBytes
+  )
+    throw unavailable();
+  const listener = await openEgress(input, { kind: "unix", socketPath });
+
+  if (!("socketPath" in listener)) throw unavailable();
+
+  return listener;
+}
+
+async function openEgress(
+  input: HostEgressListenerInput,
+  endpoint: ListenerAddress,
+): Promise<HostEgressListener | HostUnixEgressListener> {
   const owner = structuredClone(input.owner);
   const catalogue = structuredClone(input.catalogue);
   const clients = new Set<Socket>();
@@ -170,8 +210,9 @@ export async function openHostEgressListener(
     try {
       if (
         !lease ||
-        socket.remoteAddress !== loopback ||
-        socket.localAddress !== loopback
+        (endpoint.kind === "tcp" &&
+          (socket.remoteAddress !== loopback ||
+            socket.localAddress !== loopback))
       )
         throw unavailable();
       const signal = AbortSignal.any([
@@ -215,30 +256,43 @@ export async function openHostEgressListener(
   });
 
   try {
-    server.listen(0, loopback);
+    if (endpoint.kind === "tcp") server.listen(0, loopback);
+    else server.listen({ path: endpoint.socketPath });
     await once(server, "listening");
     const address = server.address();
+    const bound:
+      | Pick<HostEgressListener, "port">
+      | Pick<HostUnixEgressListener, "socketPath">
+      | undefined =
+      endpoint.kind === "tcp"
+        ? address && typeof address !== "string" && address.address === loopback
+          ? { port: address.port }
+          : undefined
+        : address === endpoint.socketPath
+          ? { socketPath: endpoint.socketPath }
+          : undefined;
 
-    if (!address || typeof address === "string" || address.address !== loopback)
-      throw unavailable();
-    const { port } = address;
+    if (!bound) throw unavailable();
 
     lease = createHostEgressLease({
       ...input,
       owner,
-      catalogue: {
-        ...catalogue,
-        reservedLocalPorts: [
-          ...new Set([...catalogue.reservedLocalPorts, port]),
-        ],
-      },
+      catalogue:
+        "port" in bound
+          ? {
+              ...catalogue,
+              reservedLocalPorts: [
+                ...new Set([...catalogue.reservedLocalPorts, bound.port]),
+              ],
+            }
+          : catalogue,
     });
     lease.signal.addEventListener("abort", retire, { once: true });
     server.on("error", retire);
     lease.assertCurrent();
 
     return Object.freeze({
-      port,
+      ...bound,
       signal: lease.signal,
       counts: lease.counts,
       refusals: () => refusals,
