@@ -117,6 +117,48 @@ it("HTTP forwarding: each hop owns its connection headers for ordinary, held and
   }
 });
 
+it("shutdown owns idle and streaming connections and preserves a sibling proxy", async () => {
+  const peers = new Set<Socket>();
+  const upstream = await startLoopbackServer((incoming, response) => {
+    const socket = incoming.socket;
+
+    if (!peers.has(socket)) {
+      peers.add(socket);
+      socket.once("close", () => peers.delete(socket));
+    }
+    if (incoming.url === "/runtime-events") {
+      response.writeHead(200, { "Content-Type": "text/event-stream" });
+      response.write('id: 1\ndata: {"payload":{}}\n\n');
+
+      return;
+    }
+    response.end("healthy");
+  });
+  const proxy = await startSupervisorFaultProxy(upstream.url);
+  const sibling = await startSupervisorFaultProxy(upstream.url);
+
+  try {
+    const stream = get(`${proxy.url}/runtime-events`);
+    const [response] = await once(stream, "response");
+    const received = response as IncomingMessage;
+    const closed = new Promise<void>((resolve) =>
+      received.once("close", resolve),
+    );
+
+    await once(received, "data");
+    expect(await (await fetch(proxy.url)).text()).toBe("healthy");
+    expect(await (await fetch(sibling.url)).text()).toBe("healthy");
+    expect(peers.size).toBe(3);
+    await Promise.all([proxy.close(), proxy.close(), closed]);
+    await expect.poll(() => peers.size).toBe(1);
+    expect(await (await fetch(sibling.url)).text()).toBe("healthy");
+    await sibling.close();
+    await expect.poll(() => peers.size).toBe(0);
+  } finally {
+    await closeFixtures([proxy, sibling, upstream]);
+  }
+});
+
 it("HTTP cancellation: an aborted upload drains and the proxy continues forwarding", async () => {
   const upstream = await startLoopbackServer((_incoming, response) => {
     response.end("healthy");
@@ -215,7 +257,10 @@ it("proxy refusal: malformed SSE and an unreleased barrier remain observable fai
       ],
     });
   } finally {
-    await expect(proxy.close()).rejects.toThrow("fault proxy did not drain");
+    const closing = proxy.close();
+
+    expect(proxy.close()).toBe(closing);
+    await expect(closing).rejects.toThrow("fault proxy did not drain");
     await upstream.close();
   }
 

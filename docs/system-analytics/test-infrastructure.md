@@ -670,9 +670,13 @@ Ordinary downstream cancellation is transport evidence: an aborted upload's
 the proxy. Structured disconnect metadata remains visible. Forwarding errors
 are classified even after downstream closure, so malformed buffered SSE,
 frame limits and unresolved barriers still fail `assertDrained`/`close`.
-`supervisor-fault-proxy.integration.test.ts` owns three real loopback controls:
-upload cancellation with continued forwarding, SSE cancellation with reconnect,
-and parser/barrier refusal both before and after client cancellation.
+Each proxy owns a keep-alive agent and both ends of its forwarded traffic.
+Concurrent shutdown callers share one result. Stop intake, abort outstanding
+waits, close idle and streaming sockets, then check forwarding and barrier
+failures. A sibling proxy can keep serving the same Supervisor.
+`supervisor-fault-proxy.integration.test.ts` checks hop headers, independent
+shutdown, upload cancellation, SSE reconnect and parser/barrier refusal
+before and after client cancellation.
 
 D1 drives checkpointing through the existing authenticated `POST /api/cron/gc`
 endpoint and its durable scheduler claim, after observing the unavailable
@@ -683,7 +687,7 @@ not invoke reducers, add a timer or implement S5.3's permission deadline.
 
 Barrier states: `armed → reached → released | owned_process_killed`.
 An explicit drop/cut is a release with that recorded fault disposition, not an
-untracked socket close. Disposal of an unresolved barrier fails before cleanup.
+untracked socket close. An unresolved barrier still fails disposal after connection cleanup.
 `unreached`, `unreleased`, selector mismatch, client abort without disposition,
 or invalid repeated single-shot consumption fails the test. `finally` destroys sockets,
 rejects pending waits, releases DB locks and removes test triggers while retaining
