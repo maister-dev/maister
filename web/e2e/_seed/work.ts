@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 
 import { insertProjectRecord } from "./project-record";
+import { insertUnpinnedFlowRun } from "./flow-run-record";
 import {
   e2eClaudeRunnerSnapshot,
   PLATFORM_DEFAULT_RUNNER_ID,
@@ -112,11 +113,15 @@ export async function seedWorkTableFixture(
   ): Promise<void> {
     const runId = randomUUID();
 
-    await pool.query(
-      `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-         VALUES ($1, $2, $3, $4, 'Running', 'plan', 'v0.0.1', now())`,
-      [runId, taskId, project.projectId, project.flowId],
-    );
+    await insertUnpinnedFlowRun(pool, {
+      id: runId,
+      taskId,
+      projectId: project.projectId,
+      flowId: project.flowId,
+      status: "Running",
+      currentStepId: "plan",
+      flowVersion: "v0.0.1",
+    });
     // The left rail renders active workspaces on EVERY page and refuses a run
     // whose snapshot carries no capability agent, so a workspace-bearing run
     // must have its session even though /work never reads one.

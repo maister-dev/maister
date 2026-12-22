@@ -42,6 +42,23 @@ reach several writes, including conditional branches. Review re-exports,
 callbacks passed through data, dynamic dispatch and indirect SQL separately. A static path does not
 establish that a particular parameter row ran. Check the migration cutoff
 and the intended state before converting a writer. The inventory omits statement text and values.
+
+For indirect Run writes, trace the following boundaries. In the browser
+seed, follow `selectedWriters` in `seed-selected.ts` through the listed
+key to the collecting owners in `browser-fixture-profiles.ts`. A reader
+can request multiple keys. A conditional writer may never run.
+
+| Indirect writer | Consumer and state to preserve |
+| --- | --- |
+| `flow-run-record.ts` | Existing unpinned Flow history for Work, plan review, the consensus parent and review fixtures. Keep the caller's task, status, node and transaction. A new admission must supply a pinned revision. |
+| `seed-e2e.ts` review and Git | `runSync`, `prReopen`, `workbenchGit`, `m11a`, `rework` and `m11cVisible` distinguish review entry, terminal branch state and pending review. Preserve the real repository when checking Git effects. |
+| `seedLaunchableProjectFixture` | Only `board`, `productBoardDeferral` and `productArtifactReview` request the pending review with a revision, session and worktree. Other project users must not inherit it. |
+| `seed-e2e.ts` other history | `humanAsk` retains a completed agent, `m19` retains crash and GC positions, `budgetFork` retains cost and age, `m27` retains both review kinds and actor. Keep `m22` execution policy, `scratchDetail` ownership and the `m23` observatory population explicit. |
+| `cutover-history.ts` | `m43Cutover` depends on the same workbench as `m22` and adds a separate legacy failure. |
+| Playwright extensions | `active-workspaces.ts` owns distinct Flow and Scratch rail rows. `consensus.ts` owns the participants under the parent. `plan-review.ts` owns the question and decisions. Each spec retires its own project. |
+| Browser helper and child | `memory-foundation-disclosure.ts` uses the three completed subjects in `memory-disclosure.ts` for scoped snapshot reads. `specialist-assignments.spec.ts` starts `seed-specialist-assignments.ts` for a running parent and paged history. |
+| `consensus-carrier.ts` | The dynamic import in `inherited-workspace.integration.test.ts` is specific to the graph option of IT-RPW-09 / IT-EDGE-RPW-06. Other workspace cases do not exercise that carrier. |
+
 For direct PostgreSQL helpers, `databaseSites` records the migration
 lineage, journal cutoff, storage, pool cap and expected writer policy.
 Literal and locally bound tags must exist in the journal. Parameter tables

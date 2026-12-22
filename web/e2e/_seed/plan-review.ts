@@ -8,6 +8,7 @@ import { test as base } from "@playwright/test";
 
 import { withE2EDb } from "./db";
 import { insertProjectRecord } from "./project-record";
+import { insertUnpinnedFlowRun } from "./flow-run-record";
 import { M17_MANIFEST } from "./hitl-manifest";
 import {
   e2eClaudeRunnerSnapshot,
@@ -116,11 +117,15 @@ async function seedPlanReviewFixture(
      VALUES ($1, $2, 1, $3, 'Review this plan', $4, 'InFlight', 'InFlight')`,
     [ids.task, ids.project, taskTitle, ids.flow],
   );
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-     VALUES ($1, $2, $3, $4, 'NeedsInput', 'review', 'v0.0.1', now())`,
-    [ids.run, ids.task, ids.project, ids.flow],
-  );
+  await insertUnpinnedFlowRun(pool, {
+    id: ids.run,
+    taskId: ids.task,
+    projectId: ids.project,
+    flowId: ids.flow,
+    status: "NeedsInput",
+    currentStepId: "review",
+    flowVersion: "v0.0.1",
+  });
   await seedDefaultRunSession(pool, {
     capabilityAgent: "claude",
     runId: ids.run,

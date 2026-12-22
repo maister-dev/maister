@@ -54,6 +54,7 @@ import {
 import { attachMentionAgents } from "./mentions";
 import { provisionWorktree, resetDir } from "./git-worktree";
 import { M17_MANIFEST } from "./hitl-manifest";
+import { insertUnpinnedFlowRun } from "./flow-run-record";
 import {
   e2eClaudeRunnerSnapshot,
   MANUAL_LAUNCH_RUNNER_ID,
@@ -2060,11 +2061,15 @@ async function seedM12EvidenceFixture(
      VALUES ($1, $2, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = $2), $3, $4, $5, 'InFlight', 'Backlog')`,
     [ids.task, ids.project, "E2E evidence graph", "do the thing", ids.flow],
   );
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-     VALUES ($1, $2, $3, $4, 'NeedsInput', 'review', 'v0.0.1', now())`,
-    [ids.run, ids.task, ids.project, ids.flow],
-  );
+  await insertUnpinnedFlowRun(pool, {
+    id: ids.run,
+    taskId: ids.task,
+    projectId: ids.project,
+    flowId: ids.flow,
+    status: "NeedsInput",
+    currentStepId: "review",
+    flowVersion: "v0.0.1",
+  });
   await seedDefaultRunSession(pool, {
     capabilityAgent: "claude",
     runId: ids.run,
@@ -2276,11 +2281,15 @@ async function seedM11bFixture(
      VALUES ($1, $2, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = $2), $3, $4, $5, 'InFlight', 'Backlog')`,
     [ids.task, ids.project, "E2E manual takeover", "do the thing", ids.flow],
   );
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-     VALUES ($1, $2, $3, $4, 'NeedsInput', $5, 'v0.0.1', now())`,
-    [ids.run, ids.task, ids.project, ids.flow, M11B_REVIEW_NODE],
-  );
+  await insertUnpinnedFlowRun(pool, {
+    id: ids.run,
+    taskId: ids.task,
+    projectId: ids.project,
+    flowId: ids.flow,
+    status: "NeedsInput",
+    currentStepId: M11B_REVIEW_NODE,
+    flowVersion: "v0.0.1",
+  });
   await seedDefaultRunSession(pool, {
     capabilityAgent: "claude",
     runId: ids.run,
@@ -2406,11 +2415,15 @@ async function seedAdr159ReworkClaimFixture(
     [ids.task, ids.project, "E2E rework claim", "do the thing", ids.flow],
   );
   // Review with a NULL cursor — the state runGraph leaves behind.
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-     VALUES ($1, $2, $3, $4, 'Review', NULL, 'v0.0.1', now())`,
-    [ids.run, ids.task, ids.project, ids.flow],
-  );
+  await insertUnpinnedFlowRun(pool, {
+    id: ids.run,
+    taskId: ids.task,
+    projectId: ids.project,
+    flowId: ids.flow,
+    status: "Review",
+    currentStepId: null,
+    flowVersion: "v0.0.1",
+  });
   await seedDefaultRunSession(pool, {
     capabilityAgent: "claude",
     runId: ids.run,
@@ -2530,11 +2543,15 @@ async function seedAdr160NodeInterruptFixture(
      VALUES ($1, $2, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = $2), $3, $4, $5, 'InFlight', 'Backlog')`,
     [ids.task, ids.project, "E2E node interrupt", "do the thing", ids.flow],
   );
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-     VALUES ($1, $2, $3, $4, 'NeedsInput', $5, 'v0.0.1', now())`,
-    [ids.run, ids.task, ids.project, ids.flow, ADR160_NODE],
-  );
+  await insertUnpinnedFlowRun(pool, {
+    id: ids.run,
+    taskId: ids.task,
+    projectId: ids.project,
+    flowId: ids.flow,
+    status: "NeedsInput",
+    currentStepId: ADR160_NODE,
+    flowVersion: "v0.0.1",
+  });
   await seedDefaultRunSession(pool, {
     capabilityAgent: "claude",
     runId: ids.run,
@@ -2716,11 +2733,15 @@ async function seedReviewCommentsFixture(
      VALUES ($1, $2, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = $2), $3, $4, $5, 'InFlight', 'Backlog')`,
     [ids.task, ids.project, "E2E review comments", "do the thing", ids.flow],
   );
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-     VALUES ($1, $2, $3, $4, 'NeedsInput', 'review', 'v0.0.1', now())`,
-    [ids.run, ids.task, ids.project, ids.flow],
-  );
+  await insertUnpinnedFlowRun(pool, {
+    id: ids.run,
+    taskId: ids.task,
+    projectId: ids.project,
+    flowId: ids.flow,
+    status: "NeedsInput",
+    currentStepId: "review",
+    flowVersion: "v0.0.1",
+  });
   await seedDefaultRunSession(pool, {
     capabilityAgent: "claude",
     runId: ids.run,
@@ -3800,11 +3821,15 @@ async function seedM15Fixture(
       ids.flow,
     ],
   );
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-     VALUES ($1, $2, $3, $4, 'Review', 'review', 'v0.0.1', now())`,
-    [ids.failedRun, ids.failedTask, ids.project, ids.flow],
-  );
+  await insertUnpinnedFlowRun(pool, {
+    id: ids.failedRun,
+    taskId: ids.failedTask,
+    projectId: ids.project,
+    flowId: ids.flow,
+    status: "Review",
+    currentStepId: "review",
+    flowVersion: "v0.0.1",
+  });
   await seedDefaultRunSession(pool, {
     capabilityAgent: "claude",
     runId: ids.failedRun,
@@ -3861,11 +3886,15 @@ async function seedM15Fixture(
       ids.flow,
     ],
   );
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-     VALUES ($1, $2, $3, $4, 'Review', 'review', 'v0.0.1', now())`,
-    [ids.overriddenRun, ids.overriddenTask, ids.project, ids.flow],
-  );
+  await insertUnpinnedFlowRun(pool, {
+    id: ids.overriddenRun,
+    taskId: ids.overriddenTask,
+    projectId: ids.project,
+    flowId: ids.flow,
+    status: "Review",
+    currentStepId: "review",
+    flowVersion: "v0.0.1",
+  });
   await seedDefaultRunSession(pool, {
     capabilityAgent: "claude",
     runId: ids.overriddenRun,
@@ -3990,11 +4019,15 @@ export async function seedM16Fixture(
      VALUES ($1, $2, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = $2), $3, $4, $5, 'InFlight', 'Backlog')`,
     [ids.task, base.projectId, "M16 external review", "do the thing", ids.flow],
   );
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-     VALUES ($1, $2, $3, $4, 'NeedsInput', 'review', 'v0.0.1', now())`,
-    [ids.run, ids.task, base.projectId, ids.flow],
-  );
+  await insertUnpinnedFlowRun(pool, {
+    id: ids.run,
+    taskId: ids.task,
+    projectId: base.projectId,
+    flowId: ids.flow,
+    status: "NeedsInput",
+    currentStepId: "review",
+    flowVersion: "v0.0.1",
+  });
   await seedDefaultRunSession(pool, {
     capabilityAgent: "claude",
     runId: ids.run,
@@ -4146,11 +4179,15 @@ async function seedM17Fixture(
       ids.flow1,
     ],
   );
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-     VALUES ($1, $2, $3, $4, 'NeedsInput', 'review', 'v0.0.1', now())`,
-    [ids.run1, ids.task1, ids.project1, ids.flow1],
-  );
+  await insertUnpinnedFlowRun(pool, {
+    id: ids.run1,
+    taskId: ids.task1,
+    projectId: ids.project1,
+    flowId: ids.flow1,
+    status: "NeedsInput",
+    currentStepId: "review",
+    flowVersion: "v0.0.1",
+  });
   await seedDefaultRunSession(pool, {
     capabilityAgent: "claude",
     runId: ids.run1,
@@ -4225,11 +4262,15 @@ async function seedM17Fixture(
       ids.flow2,
     ],
   );
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-     VALUES ($1, $2, $3, $4, 'NeedsInput', 'review', 'v0.0.1', now())`,
-    [ids.run2, ids.task2, ids.project2, ids.flow2],
-  );
+  await insertUnpinnedFlowRun(pool, {
+    id: ids.run2,
+    taskId: ids.task2,
+    projectId: ids.project2,
+    flowId: ids.flow2,
+    status: "NeedsInput",
+    currentStepId: "review",
+    flowVersion: "v0.0.1",
+  });
   await seedDefaultRunSession(pool, {
     capabilityAgent: "claude",
     runId: ids.run2,
@@ -4487,11 +4528,15 @@ async function seedM40HookTripRun(
      VALUES ($1, $2, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = $2), $3, $4, $5, 'InFlight', 'Backlog')`,
     [ids.task, projectId, taskTitle, "Loop on a boring task", flowId],
   );
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-     VALUES ($1, $2, $3, $4, 'NeedsInput', 'implement', 'v0.0.1', now())`,
-    [ids.run, ids.task, projectId, flowId],
-  );
+  await insertUnpinnedFlowRun(pool, {
+    id: ids.run,
+    taskId: ids.task,
+    projectId,
+    flowId,
+    status: "NeedsInput",
+    currentStepId: "implement",
+    flowVersion: "v0.0.1",
+  });
   await seedDefaultRunSession(pool, {
     capabilityAgent: "claude",
     runId: ids.run,
@@ -5052,11 +5097,15 @@ async function seedM18Fixture(
        VALUES ($1, $2, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = $2), $3, $4, $5, 'InFlight', 'Backlog')`,
       [s.taskId, ids.project, s.taskTitle, "do the thing", ids.flow],
     );
-    await pool.query(
-      `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-       VALUES ($1, $2, $3, $4, 'Review', $5, 'v0.0.1', now())`,
-      [s.runId, s.taskId, ids.project, ids.flow, M18_REVIEW_NODE],
-    );
+    await insertUnpinnedFlowRun(pool, {
+      id: s.runId,
+      taskId: s.taskId,
+      projectId: ids.project,
+      flowId: ids.flow,
+      status: "Review",
+      currentStepId: M18_REVIEW_NODE,
+      flowVersion: "v0.0.1",
+    });
     await seedDefaultRunSession(pool, {
       capabilityAgent: "claude",
       runId: s.runId,

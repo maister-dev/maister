@@ -6,6 +6,7 @@ import { test as base } from "@playwright/test";
 
 import { withE2ETransaction } from "./db";
 import { M17_MANIFEST } from "./hitl-manifest";
+import { insertUnpinnedFlowRun } from "./flow-run-record";
 import { insertProjectRecord } from "./project-record";
 import { scenarioNamespace } from "./scenario-namespace";
 
@@ -76,11 +77,15 @@ async function seedConsensus(
          'P0-5 consensus evidence', 'Review the partial draft', $3, 'InFlight', 'Backlog')`,
     [ids.task, projectId, flowId],
   );
-  await client.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-       VALUES ($1, $2, $3, $4, 'NeedsInput', 'review', 'v0.0.1', now())`,
-    [ids.run, ids.task, projectId, flowId],
-  );
+  await insertUnpinnedFlowRun(client, {
+    id: ids.run,
+    taskId: ids.task,
+    projectId,
+    flowId,
+    status: "NeedsInput",
+    currentStepId: "review",
+    flowVersion: "v0.0.1",
+  });
   for (const [childId, participantId, status] of [
     [ids.partialChild, "planner-a", "Failed"],
     [ids.unavailableChild, "planner-b", "Failed"],

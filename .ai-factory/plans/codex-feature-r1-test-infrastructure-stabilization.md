@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T38, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C5 Scratch resumption, C4 unpinned history and C7 private conversations. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C5 Scratch lifecycle and C7 parallel Librarian and Flow history verification. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -283,6 +283,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Trace the ten Pending Scratch Run writes and eight default sessions in input delivery to the production Scratch step and runner snapshot. Preserve explicit private completion, rebind and local package exceptions.
   - [x] Join literal IDs, distinct requirement rows and helpers to each write. On both Node lines link 704/709 in-suite Run writes and 12/56 shared Run writes to bound consumers. Preserve evidence gaps in dynamic dispatch, hook-only and unnumbered cases.
   - [x] Link all 709 in-suite Run writes to bound consumers. Verify Playwright destructuring, aliases, fixture shadowing and injected launch/spawn factories. Preserve the distinction between provisioning and observed execution.
+  - [x] Trace the indirect browser and consensus writers by key, conditional, dynamic import and consumer. Distinguish unpinned read history, crash/GC positions, the cutover predecessor, scoped disclosure, paged history and the graph-only carrier. Verify the same 709 suite and 42 support Run sites on Node 24 and 26.
   - [ ] Assign intent and requirements to each site and compare valid readback against admission.
 - [ ] **T14 M** Separate readonly scenario definitions, pure typed builders using schema insert types, transaction-bound persistence, real provisioning, owned disposal and outcome assertions. Pass explicit database/client, clock and namespace derived from invocation, worker, case and semantic label. Stable labels support replay, unique physical IDs prevent collision. Return narrow readonly handles. Separate functions for predecessor writers and invalid states, each naming the broken invariant. No arbitrary override bags or flag-driven universal builder.
   - [x] Separate typed graph task and Run definitions from persistence and isolate generated paths.
@@ -315,7 +316,8 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Prove the active-account precondition was missing from Portfolio. Compose active principals in Portfolio, Decisions and specialist assignments, keep the two predecessor schemas separate and remove the order-dependent account activation.
   - [x] Convert eight ordinary event Runs across seven owners to insertScratchEventRun. Keep explicit Pending, Running and NeedsInputIdle states. Retain generate_series and unnest for the projection-worker batch and horizon witnesses.
   - [x] Pass 40/40 cases in all seven event suites with the shared writer, including the real Supervisor, row locks, recovery of the killed projection process, batch limits and the original NUL payload.
-  - [ ] Complete other cohort and denial checks.
+  - [x] Replace 15 SQL writes in Work, consensus, plan decisions and the selected browser seed with one schema-checked unpinned Flow history writer. Compare all task and Run IDs, project, Flow, status, node, version and executor against the prior calls. Keep SQL now() within the original statement and transaction.
+  - [ ] Verify the affected browser journeys, then complete remaining cohort and denial checks.
 
 | Existing seam | Explicit composition and witnesses |
 |---|---|
@@ -1164,6 +1166,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C9 T39. RED missing groups for lint-typecheck-unit. GREEN 76/76 on both Node lines, docs passed. The complete job excludes Docker sampling. Only the aggregate counters enter resources-lint-typecheck-unit-attempt-<attempt>. The original unit and wire reports stay with their validators. Hosted upload proof remains open.
 
 - C7 T30, C8 T34, C9 T38/T39. Absent timing vector failed the diagnostic control. Both Node lines passed 76/76, docs and scoped lint passed. Darwin arm64 Node 24.22.3, 37 successful development pairs, median build 63.045 s, 29 builds longer than Playwright. Full 421-browser pass at ee52c770a took 963 s of Playwright for a 63.105 s build. Studio crosses Supervisor modes. Ask and Artifact use separate invocation, DB and build roots. Do not adopt a previous stamp. Local 2e3bc981d offline frozen install from empty node_modules and populated store took 12.359 s, sampled tree 1,167,072 KiB and zero Docker probes. Browser 89e8a76dd verified 420/421, B3 remains RED.
+
+- C4 T13/T16. All 15 source tuples matched the previous SQL arguments, including the null step and explicit review node overrides. Tracked inventory on Node 24.22.3 and 26.13.1 agrees on 709 suite inserts, 42 support inserts (56 before) and 32/32/34 scheduled job variants. Typecheck, scoped lint and docs passed. Keep runtime browser acceptance separate. This writer is excluded from new admissions.
 
 ## Commit Plan
 
