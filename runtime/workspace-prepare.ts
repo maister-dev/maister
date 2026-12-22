@@ -1,4 +1,4 @@
-import type { IsolationApplied, IsolationIntent } from "./execution-isolation.ts";
+import type { IsolationApplied, IsolationIntent, IsolationRetirement } from "./execution-isolation.ts";
 import type {
   RecoveryCheckpointPayload,
   RecoveryRestorePayload,
@@ -632,7 +632,10 @@ type WorkspaceReceipt<
           status: 202;
           acceptance: { commandId: string; state: "accepted" };
         }
-      | ({ streamId: string; eventId: string; outcomeSha256: string } & (
+      | ({ streamId: string; eventId: string; outcomeSha256: string } &
+        (Binding extends { operationId: typeof WORKSPACE_RUN_OPERATION }
+          ? { isolationRetirement?: IsolationRetirement }
+          : unknown) & (
           | { phase: "completed"; result: Result }
           | {
               phase: "rejected";

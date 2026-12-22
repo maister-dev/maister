@@ -552,7 +552,7 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
           capabilityDigest,
           workspace: { id: handle, generation: 1 },
         },
-      };
+      } as const;
       const workloadPayload = {
         generation: 1,
         workload: "cli",
