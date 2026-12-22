@@ -110,17 +110,14 @@ export type SeededGraphRun = {
   repoPath: string;
 };
 
-/**
- * Seeds the relational spine the graph-runner integration suites need before
- * calling runFlow: project → platform runner → [flow revision] → flow → task
- * → run → [run_session] → [workspace]. Defaults mirror the historical
- * per-file seed blocks; options carry the per-test deltas.
- */
-export async function seedGraphRun(
+type GraphRows = Omit<SeededGraphRun, "worktreePath" | "runtimeRoot">;
+
+async function insertGraphRows(
   db: NodePgDatabase,
   manifest: unknown,
-  options: SeedGraphRunOptions = {},
-): Promise<SeededGraphRun> {
+  options: Omit<SeedGraphRunOptions, "workspace" | "session">,
+  projectName: string,
+): Promise<GraphRows> {
   const projectId = randomUUID();
   const slug = `proj-${projectId.slice(0, 8)}`;
   const executorId = options.executorId ?? randomUUID();
@@ -131,18 +128,6 @@ export async function seedGraphRun(
   const flowRefId = options.flowRefId ?? "g";
   const installedPath = options.installedPath ?? `/tmp/flows/${flowRefId}`;
   const repoPath = options.repoPath ?? `/tmp/${slug}`;
-  const workspace = options.workspace ?? {};
-
-  const root = vitestGraphRoot();
-  const created = await mkdir(root, { recursive: true, mode: 0o700 });
-  const invocation = invocationFromEnvironment();
-
-  if (created && invocation) await registerRoot(invocation, root, "worktrees");
-
-  const worktreePath =
-    (workspace === false ? undefined : workspace.worktreePath) ??
-    (await mkdtemp(join(root, "wt-")));
-  const runtimeRoot = await mkdtemp(join(root, "rt-"));
   const flowRevision =
     options.flowRevision === true ? {} : options.flowRevision || undefined;
   const flowRevisionId = flowRevision === undefined ? undefined : randomUUID();
@@ -151,7 +136,7 @@ export async function seedGraphRun(
     taskKey: `T${randomUUID().slice(0, 8)}`.toUpperCase(),
     id: projectId,
     slug,
-    name: "Test",
+    name: projectName,
     repoPath,
   });
   await db
@@ -202,6 +187,66 @@ export async function seedGraphRun(
 
   if (options.insertRun) await options.insertRun(run);
   else await db.insert(schema.runs).values(run);
+
+  return { ...identity, slug, executorId, flowRevisionId, repoPath };
+}
+
+/** Query projections consume committed rows without a live session or workspace. */
+export function seedQueryGraph(
+  db: NodePgDatabase,
+  scenario: Readonly<{
+    projectName: string;
+    title: string;
+    prompt: string;
+    status: "Running" | "Review";
+    currentStepId: string | null;
+  }>,
+): Promise<GraphIdentity> {
+  const { title, prompt, status, currentStepId, projectName } = scenario;
+
+  return db.transaction(async (tx) => {
+    const { projectId, flowId, taskId, runId } = await insertGraphRows(
+      tx,
+      { schemaVersion: 1, name: "aif", nodes: [] },
+      {
+        flowRefId: "aif",
+        task: { title, prompt },
+        run: { status, currentStepId },
+      },
+      projectName,
+    );
+
+    return { projectId, flowId, taskId, runId };
+  });
+}
+
+/**
+ * Seeds the relational spine the graph-runner integration suites need before
+ * calling runFlow: project → platform runner → [flow revision] → flow → task
+ * → run → [run_session] → [workspace]. Defaults mirror the historical
+ * per-file seed blocks; options carry the per-test deltas.
+ */
+export async function seedGraphRun(
+  db: NodePgDatabase,
+  manifest: unknown,
+  options: SeedGraphRunOptions = {},
+): Promise<SeededGraphRun> {
+  const agent = options.agent ?? "claude";
+  const workspace = options.workspace ?? {};
+
+  const root = vitestGraphRoot();
+  const created = await mkdir(root, { recursive: true, mode: 0o700 });
+  const invocation = invocationFromEnvironment();
+
+  if (created && invocation) await registerRoot(invocation, root, "worktrees");
+
+  const worktreePath =
+    (workspace === false ? undefined : workspace.worktreePath) ??
+    (await mkdtemp(join(root, "wt-")));
+  const runtimeRoot = await mkdtemp(join(root, "rt-"));
+  const rows = await insertGraphRows(db, manifest, options, "Test");
+  const { runId, projectId, executorId, repoPath } = rows;
+
   if (options.session !== "absent") {
     await db.insert(schema.runSessions).values({
       id: randomUUID(),
@@ -224,18 +269,7 @@ export async function seedGraphRun(
     });
   }
 
-  return {
-    projectId,
-    slug,
-    executorId,
-    flowId,
-    flowRevisionId,
-    taskId,
-    runId,
-    worktreePath,
-    runtimeRoot,
-    repoPath,
-  };
+  return { ...rows, worktreePath, runtimeRoot };
 }
 
 /** Seed the launch placement for a session-less graph fixture. The caller uses

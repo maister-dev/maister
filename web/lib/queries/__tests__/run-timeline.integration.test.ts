@@ -3,13 +3,8 @@ import { randomUUID } from "node:crypto";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-// FIXME(any): drizzle-orm dual peer-dep variants — runtime works, cast silences
-// the type-only clash (matches ledger.integration.test.ts).
-import * as fullSchema from "@/lib/db/schema";
-import {
-  testPlatformRunnerRow,
-  testRunnerSnapshot,
-} from "@/lib/__tests__/runner-fixtures";
+import * as schema from "@/lib/db/schema";
+import { seedQueryGraph } from "@/test-support/graph-run-seed";
 import {
   getRunCostSummary,
   getRunTimeline,
@@ -23,8 +18,6 @@ import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
-
-const schema = fullSchema as unknown as Record<string, any>;
 
 let testDatabase: StartedPostgresTestDb;
 let db: NodePgDatabase;
@@ -43,62 +36,14 @@ afterAll(async () => {
   await testDatabase?.stop();
 });
 
-// Seed a real flows + users row and thread the non-null flowId, per the
-// project test-hygiene rule (tasks/runs.flow_id is NOT NULL + FK since 0000).
-async function seedRun(): Promise<{
-  projectId: string;
-  runId: string;
-  taskId: string;
-}> {
-  const projectId = randomUUID();
-  const executorId = randomUUID();
-  const flowId = randomUUID();
-  const taskId = randomUUID();
-  const runId = randomUUID();
-  const slug = `proj-${projectId.slice(0, 8)}`;
-
-  await db.insert(schema.projects).values({
-    taskKey: `T${crypto.randomUUID().slice(0, 8)}`.toUpperCase(),
-    id: projectId,
-    slug,
-    name: "Timeline Test",
-    repoPath: `/tmp/${slug}`,
-    maisterYamlPath: `/tmp/${slug}/maister.yaml`,
-  });
-  await db
-    .insert(schema.platformAcpRunners)
-    .values(testPlatformRunnerRow(executorId, "claude"));
-  await db.insert(schema.flows).values({
-    id: flowId,
-    projectId,
-    flowRefId: "aif",
-    source: "github.com/x/y",
-    version: "v1.0.0",
-    installedPath: "/tmp/flows/aif",
-    manifest: { schemaVersion: 1, name: "aif", nodes: [] },
-    schemaVersion: 1,
-  });
-  await db.insert(schema.tasks).values({
-    number: Math.trunc(Math.random() * 1e9) + 1,
-    id: taskId,
-    projectId,
+function seedRun(): ReturnType<typeof seedQueryGraph> {
+  return seedQueryGraph(db, {
+    projectName: "Timeline Test",
     title: "t",
     prompt: "p",
-    flowId,
-  });
-  await db.insert(schema.runs).values({
-    id: runId,
-    taskId,
-    projectId,
-    flowId,
-    runnerId: executorId,
-    capabilityAgent: "claude",
-    runnerSnapshot: testRunnerSnapshot(executorId),
     status: "Running",
-    flowVersion: "v1.0.0",
+    currentStepId: null,
   });
-
-  return { projectId, runId, taskId };
 }
 
 async function seedUser(name: string | null): Promise<string> {
@@ -269,7 +214,7 @@ describe("getRunTimeline (integration)", () => {
       createdAt: new Date("2026-05-31T10:10:30.000Z"),
     });
 
-    await db.insert(fullSchema.executionEvents).values({
+    await db.insert(schema.executionEvents).values({
       id: randomUUID(),
       source: "manager",
       sourceKey: `timeline-cost:${runId}`,

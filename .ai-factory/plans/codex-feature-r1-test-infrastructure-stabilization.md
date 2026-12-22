@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C5 Scratch and C4 query validation. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C2 and C3 diagnostics and C5 handoff controls. Hosted CI is not authorized.
 
 ## Settings
 
@@ -287,6 +287,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
 - [ ] **T16 M** Move remaining repeated current-state SQL in audited cohorts to the proven helpers. Prove same scenario in two namespaces, order reversal, denied/mixed scope and stale fence refusals. Simulate one mandatory-field change in a disposable type/fixture control, identify affected definitions and callers without modifying production schema. Require explicit review of new raw exceptions.
   - [x] Simulate a mandatory GraphRun field in memory and typecheck the builder and 78 consumer files before and after changing one definition.
   - [x] Replace 17 delegation SQL sites with typed coordinator and agent positions. Confirm all 65 cases including routing, promotion, messaging and child ID contracts.
+  - [x] Reuse the graph writer in node status, timeline and evidence projections. Keep graph relationships and explicit state, exclude workspaces and sessions, and verify the one-query guard.
   - [ ] Complete current-state migrations, two-namespace and denial controls and review raw exceptions.
 
 | Existing seam | Explicit composition and witnesses |
@@ -906,6 +907,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T06. Found two private adapter journal directories created with no matching removal. Both pass through the registered canonical root helper now. Reused the projection worker scope and registered the continuation when acquired. Original repaired owners 26/26 and revised lifetime owners 26/26 on Node 24.22.3, including registry expiry, pressure and worktree isolation.
 
 - T06. A live owned process with a rejected application status and missing log initially returned only ENOENT. Now status and archive errors remain in causal order. The three selected status, retirement and inspector-drain controls passed on each Node line, including clean SIGTERM.
+
+- T14/T16. Three projection owners duplicated five inserts each, random task numbers and obsolete Run fields via untyped schema views. Reuse the row writer without host, session or filesystem provisioning. Run status now expects preparationStage null for Running while preserving exact shape and single-query guard. Real database checks passed 38/38 across the three projections, context mounts and wait resolver. Typecheck tracked independently.
 
 ## Commit Plan
 
