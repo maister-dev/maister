@@ -2,16 +2,16 @@ import type { FaultBarrier } from "@/test-support/supervisor-fault-proxy";
 
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rm, writeFile } from "node:fs/promises";
 
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 
 import {
-  invocationFromEnvironment,
-  signalInvocationProcess,
-} from "@/test-support/process-invocation";
-import { captureOwnedAdapterProcess } from "@/test-support/capture-supervisor-process-groups";
-import { ADMISSIBLE_PROMPT_INCARNATION_STATES } from "@/lib/execution-host/session-binding";
+  boundScratchAdapterPrompt,
+  scratchAdapterPrompt,
+  signalScratchAdapter,
+  waitForRecoveredScratchPrompt,
+} from "@/test-support/scratch-dispatch";
 import {
   readScratchPromptIntent,
   type ScratchPromptIntent,
@@ -34,18 +34,24 @@ import { mkdtempReal } from "@/test-support/worktree-test-root";
 let fixture: ProductionFaultFixture | undefined;
 let suite: ProductionFaultSuite;
 
+const resources = new AsyncDisposableStack();
+
 beforeAll(async () => {
-  const logs =
-    process.env.MAISTER_TEST_EVIDENCE_DIR ??
-    (await mkdtempReal("r9-s1-build-"));
+  let logs = process.env.MAISTER_TEST_EVIDENCE_DIR;
+
+  if (!logs) {
+    const root = await mkdtempReal("r9-s1-build-");
+
+    resources.defer(() => rm(root, { recursive: true, force: true }));
+    logs = root;
+  }
 
   await buildProductionWeb(path.join(logs, "scratch-dispatch-next-build.log"));
   suite = await startProductionFaultSuite();
+  resources.defer(() => suite.stop());
 }, 600_000);
 
-afterAll(async () => {
-  await suite?.stop();
-}, 90_000);
+afterAll(() => resources.disposeAsync(), 90_000);
 
 afterEach(async (context) => {
   const finishedFixture = fixture;
@@ -149,41 +155,19 @@ async function restartUnadmittedTurn(
       "scratch command admission after the eligible worker wake",
     );
     await releaseRestartedTurn();
-    const completed = await poll(
-      async () => {
-        const result = await fixture!.database.pool.query<{
-          id: string;
-          request_canonical_json: string;
-          logical_operation_key: string;
-          target_session_id: string;
-          state: string;
-          completion_applied_at: Date | null;
-        }>(
-          "SELECT * FROM execution_commands WHERE run_id = $1 AND kind = 'session.prompt'",
-          [before.run_id],
-        );
-
-        const admitted = result.rows.filter(({ id }) => !previousIds.has(id));
-
-        return admitted.some((row) => row.completion_applied_at !== null)
-          ? admitted
-          : null;
-      },
-      // The killed event consumer can retain its existing 30-second lease.
-      // Admission has its separate bound above; completion waits for the
-      // canonical transcript frontier after that lease is reclaimed.
-      60_000,
-      "scratch continuation after an unadmitted Running commit",
+    const completed = await waitForRecoveredScratchPrompt(
+      fixture,
+      before.run_id,
+      previousIds,
     );
 
-    expect(completed).toHaveLength(1);
-    expect(completed[0]!.state).toBe("succeeded");
-    expect(completed[0]!.target_session_id).toBe(before.host_session_id);
+    expect(completed.state).toBe("succeeded");
+    expect(completed.target_session_id).toBe(before.host_session_id);
     expect(before.active_prompt_intent).not.toBeNull();
-    expect(completed[0]!.logical_operation_key).toBe(
+    expect(completed.logical_operation_key).toBe(
       before.active_prompt_intent!.logicalOperationKey,
     );
-    expect(JSON.parse(completed[0]!.request_canonical_json).payload).toEqual(
+    expect(JSON.parse(completed.request_canonical_json).payload).toEqual(
       before.active_prompt_intent!.payload,
     );
     const dialog = await fixture.database.pool.query<{ dialog_status: string }>(
@@ -240,117 +224,6 @@ function message(runId: string, content: string): Promise<Response> {
 }
 const outputPrompt = 'fixture-output:{"bytes":0,"text":"dispatch recovered"}';
 
-async function adapterPrompt(
-  index: number,
-): Promise<{ pid: number; sessionId: string }> {
-  return poll(
-    async () => {
-      let data: string;
-
-      try {
-        data = await readFile(fixture!.adapterLog, "utf8");
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-        throw error;
-      }
-      const rows = data
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map(
-          (line) =>
-            JSON.parse(line) as {
-              pid: number;
-              sessionId: string;
-              method: string;
-            },
-        )
-        .filter((row) => row.method === "session/prompt");
-
-      return rows[index] ?? null;
-    },
-    45_000,
-    `adapter prompt ${index}`,
-  );
-}
-
-type BoundScratchPrompt = {
-  id: string;
-  run_id: string;
-  state: (typeof ADMISSIBLE_PROMPT_INCARNATION_STATES)[number];
-};
-
-async function boundScratchAdapterPrompt(
-  sessionId: string,
-  assignmentEpoch: number,
-  deadline: number,
-): Promise<BoundScratchPrompt> {
-  return poll(
-    async () => {
-      const { rows } = await fixture!.database.pool.query<BoundScratchPrompt>(
-        `SELECT c.id, c.run_id, i.state
-         FROM execution_commands c
-         JOIN run_session_incarnations i ON i.id = c.owner_ref->>'incarnationId'
-         WHERE c.kind = 'session.prompt' AND c.owner_kind = 'scratch_message'
-           AND c.assignment_epoch = $1 AND i.acp_session_id = $2
-           AND c.target_session_id = i.host_session_id
-           AND i.state = ANY($3)`,
-        [assignmentEpoch, sessionId, ADMISSIBLE_PROMPT_INCARNATION_STATES],
-      );
-
-      expect(rows.length).toBeLessThanOrEqual(1);
-
-      return rows[0] ?? null;
-    },
-    deadline - Date.now(),
-    "canonical scratch prompt bound to the adapter incarnation",
-  );
-}
-
-async function signalAdapter(
-  index: number,
-  signal: NodeJS.Signals,
-): Promise<void> {
-  const row = await adapterPrompt(index);
-  const { rows } = await fixture!.database.pool.query<{
-    run_id: string;
-    assignment_id: string;
-    assignment_epoch: number;
-    acp_session_id: string;
-    host_session_id: string;
-  }>(
-    `SELECT r.id AS run_id, a.id AS assignment_id,
-       a.epoch AS assignment_epoch, rs.acp_session_id, rs.host_session_id
-     FROM runs r
-     JOIN execution_assignments a ON a.id = r.execution_assignment_id
-       AND a.run_id = r.id AND a.state = 'active'
-     JOIN run_sessions rs ON rs.run_id = r.id
-       AND rs.execution_assignment_id = a.id
-     WHERE rs.acp_session_id = $1 AND rs.host_session_id <> ''`,
-    [row.sessionId],
-  );
-
-  expect(rows).toHaveLength(1);
-  const owner = rows[0]!;
-  const invocation = invocationFromEnvironment();
-
-  if (!invocation) throw new Error("Scratch fixture requires its invocation");
-  const { adapter } = await captureOwnedAdapterProcess({
-    invocation,
-    supervisor: fixture!.supervisor,
-    sessionId: owner.host_session_id,
-    expected: {
-      runId: owner.run_id,
-      assignmentId: owner.assignment_id,
-      assignmentEpoch: owner.assignment_epoch,
-      acpSessionId: owner.acp_session_id,
-    },
-  });
-
-  expect(adapter.pid).toBe(row.pid);
-  await signalInvocationProcess(invocation, adapter, signal);
-}
-
 it("S1 launch: a web death after Running commits and before prompt admission re-drives the original turn once", async () => {
   fixture = await suite.startFixture();
   const recovered = await restartUnadmittedTurn(() =>
@@ -384,7 +257,7 @@ it("S1 queue: death after FIFO queued-to-prompted commit re-drives that message"
   );
 
   try {
-    await adapterPrompt(0);
+    await scratchAdapterPrompt(fixture!, 0);
     const queued = await message(runId, outputPrompt);
 
     expect(queued.status).toBe(202);
@@ -397,11 +270,11 @@ it("S1 queue: death after FIFO queued-to-prompted commit re-drives that message"
     expect(accepted.delivery).toBe("queued");
     const recovered = await restartUnadmittedTurn(
       async () => {
-        await signalAdapter(0, "SIGUSR1");
+        await signalScratchAdapter(fixture!, 0, "SIGUSR1");
 
         return first;
       },
-      () => signalAdapter(1, "SIGUSR1"),
+      () => signalScratchAdapter(fixture!, 1, "SIGUSR1"),
       {
         logical_operation_key: `scratch_message:message:${accepted.messageId}:${accepted.sequence}`,
       },
@@ -425,7 +298,7 @@ it("S1 Recover: death after the recovery generation's Running commit preserves i
   );
 
   try {
-    await signalAdapter(0, "SIGKILL");
+    await signalScratchAdapter(fixture!, 0, "SIGKILL");
     await first;
     await poll(
       async () => {
@@ -446,7 +319,7 @@ it("S1 Recover: death after the recovery generation's Running commit preserves i
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ prompt: outputPrompt }),
         }),
-      () => signalAdapter(1, "SIGUSR1"),
+      () => signalScratchAdapter(fixture!, 1, "SIGUSR1"),
     );
 
     expect(recovered.intent.owner.ref.variant).toBe("recovery");
@@ -482,11 +355,12 @@ it("S1 D-A8: death after a parked permission respawns preserves the generation t
     );
   try {
     const admissionDeadline = Date.now() + 60_000;
-    const initialAdapter = await adapterPrompt(0);
+    const initialAdapter = await scratchAdapterPrompt(fixture!, 0);
     // The real create ACK permits prompt admission even while the independent
     // lifecycle consumer has not yet seen session.created.
     await created.awaitReached(admissionDeadline - Date.now());
     const initial = await boundScratchAdapterPrompt(
+      fixture!,
       initialAdapter.sessionId,
       1,
       admissionDeadline,
@@ -495,7 +369,7 @@ it("S1 D-A8: death after a parked permission respawns preserves the generation t
     expect(initial.state).toBe("created");
     created.release();
     createdReleased = true;
-    await signalAdapter(0, "SIGUSR1");
+    await signalScratchAdapter(fixture!, 0, "SIGUSR1");
     // The host cap starts when the released adapter requests permission.
     // Cold prompt admission must not consume the wait for its projection.
     const parked = await poll(
@@ -526,15 +400,16 @@ it("S1 D-A8: death after a parked permission respawns preserves the generation t
         const resumeDeadline = Date.now() + 60_000;
         // Allow POST admission during Web boot. Only the ACP adapter waits to
         // request permission until the restarted Web is ready.
-        const successorAdapter = await adapterPrompt(1);
+        const successorAdapter = await scratchAdapterPrompt(fixture!, 1);
         const successor = await boundScratchAdapterPrompt(
+          fixture!,
           successorAdapter.sessionId,
           2,
           resumeDeadline,
         );
 
         expect(successor.run_id).toBe(parked.run_id);
-        await signalAdapter(1, "SIGUSR1");
+        await signalScratchAdapter(fixture!, 1, "SIGUSR1");
       },
     );
 
@@ -907,11 +782,12 @@ it("S3 transport: a held parked exit is fenced before the canonical scratch cons
 
   try {
     const initialDeadline = Date.now() + 60_000;
-    const initialAdapter = await adapterPrompt(0);
+    const initialAdapter = await scratchAdapterPrompt(fixture!, 0);
 
     // The adapter has received its durably bound prompt and waits before
     // requesting permission, without holding a socket or command lock.
     const initial = await boundScratchAdapterPrompt(
+      fixture!,
       initialAdapter.sessionId,
       1,
       initialDeadline,
@@ -930,7 +806,7 @@ it("S3 transport: a held parked exit is fenced before the canonical scratch cons
       },
       "hold-events",
     );
-    await signalAdapter(0, "SIGUSR1");
+    await signalScratchAdapter(fixture!, 0, "SIGUSR1");
 
     // Model slow delivery of the permission while the host parks the session.
     // Both terminal events stay held as the Web projects the earlier request.
@@ -1018,7 +894,7 @@ it("S3 transport: a held parked exit is fenced before the canonical scratch cons
 
     if ("error" in response) throw response.error;
     expect(response.response.status).toBe(202);
-    const successorAdapter = await adapterPrompt(1);
+    const successorAdapter = await scratchAdapterPrompt(fixture!, 1);
     const before = await fixture.database.pool.query(
       `SELECT r.status,s.dialog_status,i.assignment_epoch FROM runs r
        JOIN scratch_runs s ON s.run_id=r.id
@@ -1063,7 +939,7 @@ it("S3 transport: a held parked exit is fenced before the canonical scratch cons
       dialog_status: "Running",
     });
 
-    await signalAdapter(1, "SIGUSR1");
+    await signalScratchAdapter(fixture!, 1, "SIGUSR1");
     await poll(
       async () => {
         const state = await fixture!.database.pool.query(

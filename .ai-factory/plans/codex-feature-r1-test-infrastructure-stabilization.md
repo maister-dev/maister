@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C6 Scratch restart and driver evidence, C10 acceptance tracking. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C6 prompt drivers, C10 evidence reconciliation. Hosted CI is not authorized.
 
 ## Settings
 
@@ -303,7 +303,8 @@ pnpm validate:spaces-coverage
   - [ ] Complete stale-runner, revocation and installed transport experiments.
 - [ ] **T21 M** Execute Intel W06/W08, L1 and S1 D-A8 experiments. For L1 log elapsed and remaining budget at entry, interrupt acceptance, cancelled terminal receipt, single application, stray adapter signal and same-session next prompt. Compare focused L1 against the preceding five cases plus L1 and all eight in original order. Keep the complete part as the qualifying command. Inspect whether compilation, cumulative suite work or a blocked transition exhausts the ceiling. Place two-owner barriers at durable intent, host effect, replay and completion. Exercise death during recovery and verify one logical effect, idempotent same-payload replay, changed-payload refusal and successor authority. Reconcile job budget and PG errors separately. For each confirmed defect commit a focused repair at its owning layer with the RED record, no unrelated production edits.
   - [x] Correlate Scratch continuation with its command and classify master Intel and installed permission evidence.
-  - [ ] Reproduce W06/W08, L1 and S1 under the applicable runtime conditions.
+  - [x] Verify real S1 and S3 on Darwin arm64 after a fresh preflight. Keep the original command, payload, session, worker and permission assertions.
+  - [ ] Reproduce W06/W08, L1 and S1 on Intel and the corresponding installed profiles.
 
 ```sh
 pnpm --filter @maister/supervisor test:unit src/__tests__/workload-company-runner-check.test.ts
@@ -339,7 +340,8 @@ The Supervisor control requires the reviewed master base. Run the shuffle diagno
   - [x] Move compatible graph consumers to typed Run and task creation.
   - [x] Isolate all 36 Scratch lifecycle cases and factor their project, membership, runner and tool-free setup. Verify normal and shuffled orders against the same title inventory.
   - [x] Share projection startup and teardown for Agent, Flow and consensus. Compare all 183 real outcomes with the dynamic title inventory.
-  - [ ] Complete Scratch dispatch, review remaining prompt intent and session setup, and verify full setup counts.
+  - [x] Reuse complete adapter records. Match session and incarnation to the active assignment before signalling the owned process. Observe Scratch command state separately from completion.
+  - [ ] Verify the final shared prompt driver and setup counts through the full three-suite run.
 - [x] **T25 M** Separate fake host wire errors, replay/command receipts, stream queues, canonical event sink and memory clients behind existing exports. Compare equivalent observable outcomes against real Supervisor controls. Do not migrate transport tests to the fake. Apply proven extractions to remaining high-cost files in reviewed batches, or document why atomic. E2E seed decomposition belongs to C7.
   - [x] Extract wire refusals, replay and receipts, event sink and memory client behind existing exports.
   - [x] Verify stream queues and parity with real Supervisor controls.
@@ -753,6 +755,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C1/C3 · T01/T09. Node 24.24.0 and 26.13.1 Darwin discovered identical rows and database owners, 2,281 files and 2,132 Vitest entries. At this checkpoint 899 direct calls in 822 Web integration files, 41 wrapper calls in 31, and three integration child-process links cover 854 unique files out of 876. Spaces uses both direct and indirect calls. The unit Docker probe is the fourth child link. Fifteen non-suite modules contain 15 helper sites plus an independent reaper worker. A shadowed import, an unrelated helper and a diagnostics-only import produce no allocation. These are static references.
 
 - C2 · T07. Runtime tails requested up to 4 MiB per service and duplicated PostgreSQL output. Limit each service to 16 KiB and PostgreSQL to 64 KiB with explicit truncation indicators. Escaped control and Unicode input retained each final marker and passed all three diagnostic controls. The production checkpoint-fencing error path needs a native failure drill. Darwin 4/6 was already running during this separate change.
+
+- C5/C6 · T21/T24. Darwin arm64 Node 24.24.0, dry preflight 1/1 and real `test:integration:isolation --part 4/6` 10/10 including S1 D-A8 and S3 against independent titles. 186.926 s for cases after one production build. One migrated template, ten clones opened and dropped, 17 Web and 20 Supervisor registrations, clean sweep. All seven recovered commands reached applied in 501–1506 ms from the completion wait. This sample does not explain Intel.
 
 ## Commit Plan
 
