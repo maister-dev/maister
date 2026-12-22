@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C3 retirement evidence and C5 owner checks. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C3 cleanup and C5 regression witnesses. Hosted CI is not authorized.
 
 ## Settings
 
@@ -312,7 +312,8 @@ pnpm validate:spaces-coverage
 - [ ] **T18 M** Extend existing wait helpers with separate typed receipt, durable state, readiness, stream and physical-exit predicates. Subscribe before triggering or replay from a cursor. Use read-only bounded DB observations when no event exists. Fail immediately on terminal mismatch or owner death. On deadline retain last safe value, sequence, expected identity and pending owners. Cancel and await losers, remove listeners and drain timers. No test poll drives product progress.
   - [x] Wait for the exact assignment, epoch and checkpoint on IT-ROC-09. Verify the complete remote-company file 16/16.
   - [x] Reproduce Node 24 stream disconnect loss after GC. Retain the Fetch Request for the combined signal lifetime. Verify disconnect and abort precedence on both Node lines.
-  - [ ] Confirm the complete Attention stream owner. Complete typed stream, persisted outcome and physical exit predicates for other incident families.
+  - [x] Confirm the complete Attention SSE owner including the previously open stream on Node 24.22.3.
+  - [ ] Complete typed stream, persisted outcome and physical exit predicates for other incident families.
 - [ ] **T19 M** Execute both External experiments and the gallery experiment from the ledger. For IT-EXSG-01 replace the first-item assumption in the diagnostic by finding the exact seeded agent across pages. Attribute both U and S Run IDs, reconcile their distinct duplicate outcomes and capture membership changes in the guarded impact sets. Freeze both admissions through update, then force settlement across preview/update to prove the intended 409. Require successful stable update and denied reader without advancing a stale operation. Never loop until a 200. Check stale conflict vs valid uninterrupted flow, authorization before and after preview, and committed visible browser selection. Separately force stale epochs in `live-remote-operational.spec.ts:256–288`. Require host and strictly advanced epoch in one observation before accepting recovery. Use actual authorized live execution only for live claims.
   - [x] Select the seeded project and agent, verify the entire External lane and pair the browser epoch with the expected owner.
   - [x] Hold both user and service agent prompts, verify authorized and denied updates, then settle the user prompt between preview and mutation. Verify the work set shrinks, the stale write fails and its revision remains unchanged on both packaged transports.
@@ -870,6 +871,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T14. The remainder reached tasks_project_number_uq before the deleted sibling scenario. The typed project-local allocation now assigns 2 alongside the graph task at 1 and deliberately retains number 1 in the separate project. Wait resolver and HITL host pressure passed 10/10 on Node 24.22.3.
 
 - T13/T16. Moved 12 agent and five coordinator row definitions into the delegation layer. The six collected owners (delegate, delegate-agent-compat, message, promote-rework, star-routing and child-run-id-contract) keep their original IDs, stimuli and assertions. Explicit parent, root, project, agent and nullable task keep negative relationships local. Real PostgreSQL 65/65 at Node 24.22.3. No changes to route admission or credentials.
+
+- T18. The 33-case owner originally observed a still-open stream after disconnect on d4dbd8fed. The entire owner now passes 33/33 on Node 24.22.3 after 01fcaa0b4, alongside the forced-GC and precedence controls. One full pass is not the stability streak.
 
 ## Commit Plan
 
