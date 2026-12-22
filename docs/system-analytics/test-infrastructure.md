@@ -164,8 +164,11 @@ includes both individual migration timings.
 
 ### CI attempt diagnostics
 
-The External integration and browser jobs, Web remainder and A/B Web and
-Supervisor integration commands run inside
+The Node 26 compatibility job records its four Vitest suites under
+`runtime` and the real Supervisor browser cases under `transport`. Keep
+both summaries separate even when they run on the same checkout.
+These commands, the External integration and browser jobs, Web remainder
+and A/B Web and Supervisor integration commands run inside
 `scripts/observe-tests.mjs` with a private root below `runner.temp`. Only
 the outer integration runner writes `lane.json`. It records the selected files and
 the first failing phase, then the number of terminal cleanup errors.

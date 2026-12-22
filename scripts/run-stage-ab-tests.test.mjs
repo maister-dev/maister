@@ -86,6 +86,7 @@ test("External browser diagnostics match the exact built invocation, selection a
     assert.throws(() => ciTestReceipt(context, sample, lane, build, altered));
   }
   for (const [job, group, expected] of [
+    ["node26-compatibility", "transport", ["execution-ab/execution-ab-content.spec.ts", "execution-ab/execution-ab-workspace-integrity.spec.ts"]],
     ["librarian-acceptance", undefined, ["librarian/librarian-acceptance.spec.ts"]],
     ["company-brain-specialist-acceptance", undefined, ["authed/company-brain.spec.ts", "authed/specialist-assignments.spec.ts"]],
     ["structured-ask-artifact-acceptance", "ask", ["authed/r1-structured-ask.spec.ts"]],
@@ -746,6 +747,25 @@ test("CI diagnostics bind the whole attempt, reject partial success and discard 
   const lane = { observation, cleanupErrors: 0, phase: "complete", files: laneSuites.supervisor, passed: 70, digest: "b".repeat(64) };
   const receipt = ciTestReceipt(context, sample, lane);
 
+  const job = "node26-compatibility";
+  const runtime = { ...context, job, group: "runtime" };
+  const observedRuntime = { ...sample, job, group: "runtime" };
+  const files = [
+    "lib/execution-host/__tests__/registrar.integration.test.ts",
+    "lib/execution-host/events/__tests__/consumer-batching.integration.test.ts",
+    "lib/scheduler/__tests__/clock-boot.integration.test.ts",
+    "test-support/__tests__/real-supervisor.integration.test.ts",
+  ];
+  assert.equal(ciTestReceipt(runtime, observedRuntime, { ...lane, files }).expectedSuites, 4);
+  assert.throws(() => ciTestReceipt(runtime, observedRuntime, { ...lane, files: files.slice(1) }), /selection mismatch/);
+  assert.throws(() => ciTestReceipt(runtime, { ...observedRuntime, group: "transport" }, lane), /mismatch/);
+  const { steps } = YAML.parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8")).jobs[job];
+  const native = steps.find(step => step.id === "runtime_compatibility");
+  assert.equal(native.env.MAISTER_TEST_GROUP, "runtime");
+  assert.match(native.run, /observe-tests.mjs cold pnpm test:runtime:compatibility/);
+  assert.equal(steps.find(step => step.run?.includes("test:e2e:execution-ab")).env.MAISTER_TEST_GROUP, "transport");
+  assert.deepEqual(steps.find(step => step.with?.name === "node-26-web-compatibility").with.path.trim().split("\n"),
+    ["${{ runner.temp }}/maister-observation-runtime/test-resources-*/maister-ab-web-*/vitest.json", "web/test-results"]);
   assert.equal(receipt.passed, 70);
   assert.equal(receipt.metrics.dockerDeparturesOnFailure, 1);
   assert.throws(() => ciTestReceipt(context, { ...sample, dockerRecheckFailures: -1 }, lane), /counter/);

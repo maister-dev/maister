@@ -635,15 +635,37 @@ jobs:
           cache_dependency_path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - id: runtime_compatibility
-        run: pnpm test:runtime:compatibility
+        env:
+          MAISTER_TEST_GROUP: runtime
+          MAISTER_TEST_CI_RECEIPT: "1"
+          MAISTER_TEST_EVIDENCE_DIR: ${{ runner.temp }}/maister-observation-runtime
+        run: |
+          mkdir -m 700 "$MAISTER_TEST_EVIDENCE_DIR"
+          node scripts/observe-tests.mjs cold pnpm test:runtime:compatibility
+      - name: Summarize native runtime checks
+        if: always() && steps.runtime_compatibility.outcome != 'skipped'
+        env:
+          MAISTER_TEST_GROUP: runtime
+        run: node scripts/ci-test-receipt.mjs
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium
-      - run: pnpm --filter maister-web test:e2e:execution-ab
+      - run: bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e:execution-ab
+        env:
+          MAISTER_TEST_GROUP: transport
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/maister-diagnostic-runtime.json
+            ${{ runner.temp }}/maister-diagnostic-transport.json
+          if-no-files-found: warn
+          retention-days: 7
       - uses: actions/upload-artifact@v7.0.2
         if: ${{ always() && (steps.runtime_compatibility.outcome == 'success' || steps.runtime_compatibility.outcome == 'failure') }}
         with:
           name: node-26-web-compatibility
           path: |
-            /tmp/maister-ab-*/vitest.json
+            ${{ runner.temp }}/maister-observation-runtime/test-resources-*/maister-ab-web-*/vitest.json
             web/test-results
           if-no-files-found: error
 

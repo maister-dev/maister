@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C5 runner readiness and C10 remainder. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C5 runner ordering, C7 browser selection and C10 remainder. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -578,6 +578,7 @@ node scripts/validate-requirement-coverage.mjs --group operational-preparation-r
   - [x] Wire External Chromium to its own attempt summary. Verify rejection of changed project, digest, selection size, build owner, browser errors, skips and retry passes and check the retained artifact path.
   - [x] Exercise the summary on the complete real 22-case External browser owner in a clean detached checkout with local attempt metadata. Validate the three required External IDs, five collecting owners, selection and build ID, zero cleanup errors and an observed container departure.
   - [x] Join default Chromium, Librarian, Company, remote project and review, Studio and Structured Ask browser reports to their verified build before another group can replace it. Publish only exact named summary files and check the 107-owner digest against an actual 421-pass report.
+  - [x] Separate Node 26 compatibility into runtime and transport observations. Reject partial runtime membership and mixed groups, verify both execution-ab owners and retain the original Vitest and Playwright artifacts.
   - [ ] Verify actual uploads, cancellation and measurement cost for these jobs. Cover the remaining owners, keeping diagnostics outside the strict isolation and Stage D payloads.
 
 ```sh
@@ -1047,6 +1048,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C4 T13. Node 24/26 selector tests 40/40 each. Inventory with current working writers agrees on 1,080 imports, 4,373 reachable caller records and 997 with primary IDs. Static leads only. C7 c7d0a8185 selected review 20/20, M11c setup plus three pairs 7/7. Both exact project/title multisets with first attempts only, clean sweeps and zero leaks.
 
 - C4. Workbench persisted nextTaskNumber 1 instead of 13. createTask repaired the stale fixture in production. Verify 13 before creation and retain the publication witness. Passed 307 cases in 25 owners, 165 in 54 historical suites, 28 wrapper cases, Web types after correcting caller types, lint, documentation and requirements. PostgreSQL reclaimed a port binding timeout before SQL in the historical group.
+
+- C9. Node 26 compatibility keeps four runtime files and both execution-ab browser specs with auth. Verified 40/40 receipt and lane controls on Node 24 and 26, 72/72 stage and isolation checks on Node 24 and documentation. Actual Actions uploads remain outstanding.
 
 ## Commit Plan
 

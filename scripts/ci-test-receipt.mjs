@@ -17,6 +17,7 @@ function counter(value) {
 
 const authed = (...names) => names.map(name => "authed/" + name + ".spec.ts");
 const browserGroups = new Map([
+  ["node26-compatibility", { transport: ["execution-ab/execution-ab-content.spec.ts", "execution-ab/execution-ab-workspace-integrity.spec.ts"] }],
   ["external-browser-acceptance", { main: authed("m16-external-operations", "r1-structured-ask", "run-schedules", "scratch-detail") }],
   ["browser-acceptance", { main: defaultBrowserOwners() }],
   ["librarian-acceptance", { main: ["librarian/librarian-acceptance.spec.ts"] }],
@@ -37,7 +38,20 @@ const browserGroups = new Map([
   }],
 ]);
 
+function browserAttempt(job, group) {
+  return browserGroups.has(job) && !(job === "node26-compatibility" && group === "runtime");
+}
+
 function selection(job, shard, group) {
+  if (job === "node26-compatibility" && group === "runtime") {
+    assert.equal(shard, undefined);
+    return [
+      "lib/execution-host/__tests__/registrar.integration.test.ts",
+      "lib/execution-host/events/__tests__/consumer-batching.integration.test.ts",
+      "lib/scheduler/__tests__/clock-boot.integration.test.ts",
+      "test-support/__tests__/real-supervisor.integration.test.ts",
+    ];
+  }
   const groups = browserGroups.get(job);
   if (groups) {
     assert.equal(shard, undefined);
@@ -112,7 +126,7 @@ export function ciTestReceipt(context, sample, lane, build, report) {
   const exitCode = counter(sample.exitCode);
   const phase = lane?.phase ?? "incomplete";
   const cleanupErrors = counter(lane?.cleanupErrors);
-  const browser = browserGroups.has(job);
+  const browser = browserAttempt(job, group);
   const passed = browser ? (exitCode === 0 ? browserPasses(lane, report) : null) : counter(lane?.passed);
   const digest = lane?.digest ?? null;
 
@@ -188,7 +202,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const suffix = group === undefined ? "" : "-" + group;
   const root = join(env.RUNNER_TEMP, "maister-observation" + suffix);
   const sample = await readOne(root, "test-resources-*/resources.json");
-  const browser = browserGroups.has(env.GITHUB_JOB);
+  const browser = browserAttempt(env.GITHUB_JOB, group);
   const lane = await readOne(root, browser ? "test-resources-*/maister-e2e/processes/*/browser.json"
     : "test-resources-*/maister-ab-*/lane.json");
   const report = browser && sample?.exitCode === 0
