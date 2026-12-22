@@ -269,7 +269,11 @@ Inside the locked command transaction the
 [binding writer](../../web/lib/execution-host/workspace-isolation-retirement.ts)
 records first application before retirement. The existing address guard
 requires the current assignment, workspace and host boot for first application.
-An intervening reboot can therefore leave a completed effect on hold.
+After a reboot, an authenticated peer on the original store can report
+historical retirement. The address check still requires the same current
+assignment and workspace. The original command retains the evidence, and
+no first application is recorded on the new boot. A changed store, an
+unresolved Stop or conflicting replay cannot authorize this transition.
 The writer records retirement and the command outcome in one commit.
 A failed transition rolls both back. A rejected command needs matching
 retirement evidence. Stop may record local `no_start` only for a locked,
