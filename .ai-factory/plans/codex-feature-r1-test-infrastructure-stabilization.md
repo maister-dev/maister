@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C3 bounded comparison, native worker isolation and broad Chromium.. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C5 controlled activation deadline and C3 comparisons.. Hosted CI is not authorized.
 
 ## Settings
 
@@ -328,6 +328,7 @@ pnpm validate:spaces-coverage
   - [x] Verify budget enforcement against the persisted token meter, warning and stop. Exercise the stale-read interleaving at the real meter boundary.
   - [x] Correlate Scratch launch with its committed spawning receipt. Assert the superseded driver on permission park and the checkpointed outbox-pressure error independently of dialog state.
   - [x] Type the durable worker prompt ledger directly against executionCommands and remove unchecked row casts. Verify the Web typecheck and focused lint.
+  - [x] Pass native macOS arm64 preflight and all three isolation part 3 owners with typed prompt ledger rows, including process death and two competing Web instances.
   - [ ] Complete typed stream, persisted outcome and physical exit predicates for other incident families.
 - [ ] **T19 M** Execute both External experiments and the gallery experiment from the ledger. For IT-EXSG-01 replace the first-item assumption in the diagnostic by finding the exact seeded agent across pages. Attribute both U and S Run IDs, reconcile their distinct duplicate outcomes and capture membership changes in the guarded impact sets. Freeze both admissions through update, then force settlement across preview/update to prove the intended 409. Require successful stable update and denied reader without advancing a stale operation. Never loop until a 200. Check stale conflict vs valid uninterrupted flow, authorization before and after preview, and committed visible browser selection. Separately force stale epochs in `live-remote-operational.spec.ts:256–288`. Require host and strictly advanced epoch in one observation before accepting recovery. Use actual authorized live execution only for live claims.
   - [x] Select the seeded project and agent, verify the entire External lane and pair the browser epoch with the expected owner.
@@ -931,6 +932,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 T27. Admin Chromium on 1900a71ee, Node 24.22.3, --workers=2 --fully-parallel. Selection digest 7b00fafa0f4b, seed [admin, platform], auth plus six admin cases 7/7 in 17.226 s excluding build and provisioning. Worker indices 1 and 2 each executed three scenarios. No retries, skips or unexpected outcomes. validate:docs:all passed. C10 T41 original remainder remains red until a complete run passes.
 
 - C3 transport at 6d97248de, Node 24.22.3. All 12 measured readbacks and the warm prime passed. Cold median migration 1731.7 → 897.8 ms, lane 5034 → 4069 ms. Warm 1848.4 → 866.3 ms, lane 4994 → 4076 ms. All paired gains above 296 ms. Native max RSS paired median growth cold 7553024 bytes exceeds the stock span 2326528. Warm growth 10633216 bytes within 36569088. Do not adopt for main-only. C3 follow-up bound. The hot path allocates a joined copy and encoded buffer of the entire SQL lineage. In the same 6d97248de checkout compare one submission per pending migration including its ledger row inside the same transaction. Use the same blind protocol and thresholds as 77ccd1c5c, same arm ordering and number of pairs. Do not combine with or discard the rejected all-at-once results. Require fresh parity and failure controls before adoption.
+
+- C5 T18. Clean detached 248c5d4ee, macOS arm64 Node 24.22.3. Preflight 1/1, part 3/6 passed 14/14 across boot (10), concurrency (3) and capability finalization (1). One shared production build ID and a clean checkout after the invocation. Does not cover Intel, Linux or hosted acceptance.
 
 ## Commit Plan
 
