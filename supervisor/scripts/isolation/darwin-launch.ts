@@ -26,6 +26,7 @@ import {
   assertDarwinOwnedProtectedEnvironment,
   authorizeDarwinOwnedScope,
   createDarwinOwnedScopeDeadline,
+  type DarwinOwnedFacadeEnvironment,
   type DarwinOwnedProtectedEnvironment,
   type DarwinOwnedScopeOwner,
   type DarwinOwnedScopeRegistration,
@@ -36,6 +37,7 @@ import {
   type DarwinExecutableIdentity,
   verifyExecutableIdentity,
 } from "../../src/darwin-executable-identity.ts";
+import { bindDarwinPrivateGate } from "../../src/darwin-peer-proof.ts";
 import { prepareSeatbeltProfile } from "../../src/seatbelt-profile.ts";
 import { validateProtectedCodexEnvironment } from "../../src/workspace-adapter-environment.ts";
 
@@ -47,7 +49,9 @@ import {
 import {
   assertOriginalDeveloperDarwinOwnedRecovery,
   darwinOwnedRecoveryAddress,
+  type DurableRecovery,
   inspectOriginalDarwinDeveloperService,
+  readDarwinCompanionRecovery,
   readDurableDarwinOwnedRecovery,
   retainDeveloperDarwinOwnedRecovery,
 } from "./darwin-owned-recovery.ts";
@@ -197,11 +201,11 @@ type Channel = Readonly<{
   socket: () => Socket | undefined;
 }>;
 
-async function listen(path: string): Promise<Channel> {
+async function listen(path: string, pauseOnConnect = false): Promise<Channel> {
   if (Buffer.byteLength(path) >= 104)
     throw new Error("Darwin fixture socket path is too long");
   let connection: Socket | undefined;
-  const server = createServer((socket) => {
+  const server = createServer({ pauseOnConnect }, (socket) => {
     socket.on("error", () => socket.destroy());
     if (connection) {
       socket.destroy();
@@ -296,6 +300,8 @@ type DarwinOwnedProbe = Readonly<{
   gateIdentity: DarwinExecutableIdentity;
   profileSha256: string;
   protectedEnvironment?: DarwinOwnedProtectedEnvironment;
+  facadeEnvironment?: DarwinOwnedFacadeEnvironment;
+  gatePeerVerifier?: DarwinExecutableIdentity;
   scopeServices?: readonly DarwinOwnedScopeService[];
 }>;
 
@@ -307,6 +313,10 @@ function assertOwnedDeveloperProbe(
     throw new Error(
       "The owned Darwin probe is limited to an offline developer fixture",
     );
+  if (input.facadeEnvironment && input.protectedEnvironment)
+    throw new Error("A native scope may run only one protected workload");
+  if (input.facadeEnvironment && !input.gatePeerVerifier)
+    throw new Error("The Darwin façade requires a private gate peer verifier");
   if (input.protectedEnvironment)
     assertDarwinOwnedProtectedEnvironment(
       input.owner,
@@ -492,7 +502,8 @@ async function startProbe(
     ? createDarwinOwnedScopeDeadline(
         input.timeoutMs,
         owned.signal,
-        owned.protectedEnvironment?.intent,
+        owned.protectedEnvironment?.intent ??
+          owned.facadeEnvironment?.facadeAuthority.intent,
       )
     : undefined;
 
@@ -559,6 +570,7 @@ async function startProbe(
       )
     : undefined;
   let recoveryRecorded = false;
+  let gateChannelsConfirmed = !owned?.facadeEnvironment;
   const scopeServices = owned?.scopeServices ?? [];
 
   function revokeScopeServices(): void {
@@ -571,7 +583,7 @@ async function startProbe(
       (lease ?? channels[2]?.socket())?.destroy();
       if (bootstrapAttempted) {
         try {
-          if (owned?.output === "session") {
+          if (owned?.output === "session" && gateChannelsConfirmed) {
             // Disposal owns both streams once the consumer relinquishes them.
             channels[0]?.socket()?.resume();
             channels[1]?.socket()?.resume();
@@ -627,7 +639,9 @@ async function startProbe(
   try {
     await writeFile(retirementPath, "", { flag: "wx", mode: 0o600 });
     for (const name of ["io", "err", "ctrl"])
-      channels.push(await listen(join(channelRoot, name)));
+      channels.push(
+        await listen(join(channelRoot, name), !!owned?.facadeEnvironment),
+      );
     await verifyExecutableIdentity(input.executable, input.executableIdentity);
     if (owned)
       await verifyExecutableIdentity(input.gatePath, owned.gateIdentity);
@@ -661,6 +675,42 @@ async function startProbe(
         ),
       ),
     );
+
+    let privateGate:
+      Awaited<ReturnType<typeof bindDarwinPrivateGate>> | undefined;
+
+    if (owned?.facadeEnvironment) {
+      if (!owned.gatePeerVerifier || !deadline || !recoveryAddress)
+        throw new Error(
+          "The Darwin façade gate cannot confirm its native peer",
+        );
+      let coalitionId: string | undefined;
+      const inspectMonitor = async () =>
+        coalitionId
+          ? (
+              await inspectOriginalDarwinDeveloperService(
+                recoveryAddress,
+                coalitionId,
+              )
+            ).pid
+          : (await control.inspect(label)).pid;
+      const monitorPid = await inspectMonitor();
+
+      if (monitorPid === null)
+        throw new Error("The Darwin façade gate is not running");
+      privateGate = await bindDarwinPrivateGate({
+        verifier: owned.gatePeerVerifier,
+        monitorPid,
+        inspectMonitor,
+        signal: deadline.signal,
+        channels: { control: controlSocket, io, errors },
+      });
+      coalitionId = privateGate.coalitionId;
+      if ((await inspectMonitor()) !== monitorPid)
+        throw new Error("The Darwin façade gate launchd job changed");
+      deadline.signal.throwIfAborted();
+      gateChannelsConfirmed = true;
+    }
 
     lease = controlSocket;
     if (scopeServices.length > 0) {
@@ -727,6 +777,10 @@ async function startProbe(
         controlSocket,
         {
           ...owned.owner,
+          async assertCurrent() {
+            await owned.owner.assertCurrent();
+            await privateGate?.confirm();
+          },
           async registerScope(scope) {
             const { pid } = await inspectOriginalDarwinDeveloperService(
               recoveryAddress,
@@ -735,6 +789,9 @@ async function startProbe(
 
             if (
               pid !== scope.registration.witness.monitorPid ||
+              (privateGate &&
+                privateGate.coalitionId !==
+                  scope.registration.witness.scopeKey) ||
               !(await verifyLiveGateUid(pid, uid)) ||
               !(await verifyLiveGateUid(scope.workerPid, uid))
             )
@@ -793,7 +850,7 @@ async function startProbe(
             ),
           ]),
         deadline,
-        owned.protectedEnvironment,
+        owned.protectedEnvironment ?? owned.facadeEnvironment,
       );
       application = "C";
     }
@@ -802,6 +859,7 @@ async function startProbe(
       application += bytes.toString("utf8");
       if (application !== "C") controlSocket.destroy();
     });
+    if (privateGate) controlSocket.resume();
     await waitUntil(
       async () => {
         if (application === "C") return true;
@@ -1094,14 +1152,97 @@ export async function recoverOwnedDeveloperDarwinRetirement(
     throw new Error(
       "Darwin owned recovery requires its canonical fixture root",
     );
-  const address = darwinOwnedRecoveryAddress(root, input.executionId, uid);
-
-  await checkDirectory(address.channel, uid);
   const recovery = readDurableDarwinOwnedRecovery(
     input.state,
     input.executionId,
   );
+  const companion = input.state.isolationMcpFacades.get(input.executionId);
+  const parent = await observeOwnedRetirement(
+    recovery,
+    root,
+    uid,
+    input.coalitionObserver,
+  );
+  let child: ObservedRetirement | undefined;
+
+  if (companion) {
+    try {
+      const facade = readDarwinCompanionRecovery(input.state, recovery);
+
+      if (facade) {
+        const address = darwinOwnedRecoveryAddress(
+          root,
+          facade.snapshot.executionId,
+          uid,
+        );
+
+        // A previous controller may have finished child cleanup before dying.
+        if (
+          companion.phase !== "retired" ||
+          (await directoryStillPresent(address.channel))
+        ) {
+          child = await observeOwnedRetirement(
+            facade,
+            root,
+            uid,
+            input.coalitionObserver,
+          );
+          await child.settle();
+        }
+      }
+    } catch (error) {
+      if (companion.phase !== "retired") {
+        try {
+          input.state.isolationMcpFacades.hold({
+            parentExecutionId: input.executionId,
+            executionId: companion.execution_id,
+            authorityDigest: companion.authority_digest,
+          });
+        } catch (hold) {
+          throw new AggregateError(
+            [error, hold],
+            "Darwin MCP recovery and hold failed",
+          );
+        }
+      }
+      throw error;
+    }
+  }
+  await parent.settle();
+
+  return async () => {
+    await child?.dispose();
+    await parent.dispose();
+  };
+}
+
+async function directoryStillPresent(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+
+    return true;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT")
+      return false;
+    throw error;
+  }
+}
+
+type ObservedRetirement = Readonly<{
+  settle: () => Promise<void>;
+  dispose: () => Promise<void>;
+}>;
+
+async function observeOwnedRetirement(
+  recovery: DurableRecovery,
+  root: string,
+  uid: number,
+  coalitionObserver: DarwinExecutableIdentity,
+): Promise<ObservedRetirement> {
   const { snapshot } = recovery;
+  const address = darwinOwnedRecoveryAddress(root, snapshot.executionId, uid);
+
+  await checkDirectory(address.channel, uid);
   const scopeKey = snapshot.witness.scopeKey;
   const proof = await waitUntil(
     async () => {
@@ -1120,8 +1261,8 @@ export async function recoverOwnedDeveloperDarwinRetirement(
           `Unconfirmed Darwin owned retirement status: ${terminal.exitCode ?? "missing"}`,
         );
       const observer = await verifyExecutableIdentity(
-        input.coalitionObserver.path,
-        input.coalitionObserver,
+        coalitionObserver.path,
+        coalitionObserver,
       );
       const { stdout } = await execute(observer, [scopeKey], {
         timeout: 1000,
@@ -1142,26 +1283,12 @@ export async function recoverOwnedDeveloperDarwinRetirement(
     `No durable retirement proof for developer scope ${address.label}`,
   );
 
-  await recovery.verifyWorkspace();
-  if (!(await assertOriginalDeveloperDarwinOwnedRecovery(address, snapshot)))
-    throw new Error(
-      "Darwin owned recovery lost its positive retirement marker",
-    );
-  const terminal = await inspectOriginalDarwinDeveloperService(
-    address,
-    scopeKey,
-  );
-
-  if (terminal.pid !== null || terminal.exitCode !== proof.terminal.exitCode)
-    throw new Error("Darwin owned recovery lost its verified launchd service");
-  recovery.retire(proof.terminal, proof.counts);
-
   const control = createDeveloperDarwinLaunchControl(uid, address.channel);
 
-  return async () => {
+  async function verifyOriginalJob(): Promise<void> {
     if (!(await assertOriginalDeveloperDarwinOwnedRecovery(address, snapshot)))
       throw new Error(
-        "Darwin owned cleanup lost its positive retirement marker",
+        "Darwin owned recovery lost its positive retirement marker",
       );
     const observed = await inspectOriginalDarwinDeveloperService(
       address,
@@ -1169,9 +1296,24 @@ export async function recoverOwnedDeveloperDarwinRetirement(
     );
 
     if (observed.pid !== null || observed.exitCode !== proof.terminal.exitCode)
-      throw new Error("Darwin owned cleanup lost its verified launchd service");
+      throw new Error(
+        "Darwin owned recovery lost its verified launchd service",
+      );
+  }
+
+  async function dispose(): Promise<void> {
+    await verifyOriginalJob();
     await control.bootout(address.label);
     await rm(address.channel, { recursive: true });
     await rm(address.record);
+  }
+
+  return {
+    async settle() {
+      await recovery.verifyWorkspace();
+      await verifyOriginalJob();
+      recovery.retire(proof.terminal, proof.counts);
+    },
+    dispose,
   };
 }

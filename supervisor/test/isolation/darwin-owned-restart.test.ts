@@ -286,8 +286,56 @@ for (const phase of ["accepted", "completed"] as const) {
             await reopened.stop();
           }
         }
+        const companion = state.isolationMcpFacades.get(witness.executionId);
+
+        if (phase === "accepted") {
+          assert.ok(companion && companion.phase === "registered");
+          assert.notEqual(
+            companion.native_scope_key,
+            original.native_scope_key,
+          );
+          const childRecord = join(
+            root,
+            `recovery.${companion.execution_id}.json`,
+          );
+
+          await rename(childRecord, childRecord + ".away");
+          try {
+            await assert.rejects(
+              recoverOwnedDeveloperDarwinRetirement(recovery),
+              /ENOENT/u,
+            );
+            assert.equal(
+              state.sessionProcessesForRun(witness.runId)[0]?.phase,
+              "registered",
+            );
+            assert.notEqual(
+              state.isolation.get(witness.executionId)?.phase,
+              "retired",
+            );
+          } finally {
+            await rename(childRecord + ".away", childRecord);
+          }
+        } else {
+          assert.equal(companion, null);
+        }
         await recoverOwnedDeveloperDarwinRetirement(recovery);
         const retired = state.isolation.get(witness.executionId);
+
+        if (companion) {
+          const observed = state.isolationMcpFacades.get(witness.executionId);
+
+          assert.equal(observed?.phase, "retired");
+          assert.equal(observed?.retirement_kind, "scope_empty");
+          assert.notEqual(
+            observed?.retirement_digest,
+            retired?.retirement_digest,
+          );
+          assert.ok(companion.worker_pid);
+          assert.throws(() => process.kill(companion.worker_pid!, 0), {
+            code: "ESRCH",
+          });
+        }
 
         assert.equal(retired?.phase, "retired");
         assert.deepEqual(state.getReceipt(receipt.commandId), receipt);
@@ -359,6 +407,12 @@ for (const phase of ["accepted", "completed"] as const) {
         assert.deepEqual(state.isolation.get(witness.executionId), retired);
         await dispose();
         disposed = true;
+        if (companion) {
+          await assert.rejects(
+            readFile(join(root, `recovery.${companion.execution_id}.json`)),
+            { code: "ENOENT" },
+          );
+        }
         if (expectedRetirement) {
           assert.ok(receipt.terminalStreamId && receipt.terminalSequence);
           state.recoverReleasedSessionProcess(receipt.commandId);

@@ -1,4 +1,5 @@
 import type { Socket } from "node:net";
+import type { ProtectedMcpAuthority } from "./protected-mcp-authority";
 import type { IsolationReservation } from "./isolation-store";
 import type { ProtectedSessionHome } from "./protected-session-home";
 import type { DarwinOwnedScopeRegistration } from "./session-process-transport";
@@ -11,6 +12,7 @@ import type { ProtectedCodexSessionLaunch } from "./spawn";
 
 import { once } from "node:events";
 
+import { canonicalCommandJson } from "../../runtime/command-json";
 import { parseIsolationIntent } from "../../runtime/execution-isolation";
 
 import { workspaceIsolationKey } from "./isolation-store";
@@ -174,16 +176,46 @@ export function assertDarwinOwnedProtectedEnvironment(
     launch.childEnv,
     launch.companions,
   );
-  encodeAuthorization(value);
+  encodeAuthorization(value.launch.childEnv);
+}
+
+/** Exact host-issued authority for a separate native façade owner. */
+export type DarwinOwnedFacadeEnvironment = Readonly<{
+  facadeAuthority: ProtectedMcpAuthority;
+}>;
+
+function assertDarwinOwnedFacadeEnvironment(
+  owner: DarwinOwnedScopeOwner,
+  { facadeAuthority }: DarwinOwnedFacadeEnvironment,
+): void {
+  const { executionId: parentExecutionId, ...parent } =
+    facadeAuthority.reservation;
+  const { executionId: childExecutionId, ...child } = owner.reservation;
+  const { target } = facadeAuthority.intent;
+
+  if (
+    childExecutionId === parentExecutionId ||
+    owner.resume ||
+    owner.hostSessionId !== facadeAuthority.hostSessionId ||
+    typeof owner.assertReleaseAuthority !== "function" ||
+    canonicalCommandJson(child) !== canonicalCommandJson(parent) ||
+    owner.target.hostKey !== target.hostKey ||
+    owner.target.storeId !== target.storeId ||
+    owner.target.bootId !== target.bootId ||
+    !facadeAuthority.isOwnerCurrent()
+  )
+    throw new Error(
+      "Protected façade environment does not match its separate native owner",
+    );
 }
 
 const maxEnvironmentBytes = 8192;
 const maxEnvironmentEntries = 64;
 
 function encodeAuthorization(
-  environment: DarwinOwnedProtectedEnvironment | undefined,
+  environment: Readonly<Record<string, string>> | undefined,
 ): Buffer {
-  const entries = Object.entries(environment?.launch.childEnv ?? {});
+  const entries = Object.entries(environment ?? {});
 
   if (entries.length > maxEnvironmentEntries)
     throw new Error("Protected Darwin environment exceeds its entry bound");
@@ -319,11 +351,22 @@ export async function authorizeDarwinOwnedScope(
   owner: DarwinOwnedScopeOwner,
   recheckExecutable: () => Promise<unknown>,
   deadline: DarwinOwnedScopeDeadline,
-  environment?: DarwinOwnedProtectedEnvironment,
+  environment?: DarwinOwnedProtectedEnvironment | DarwinOwnedFacadeEnvironment,
 ): Promise<DarwinOwnedScopeRegistration> {
   assertDarwinOwnedScopeOwner(owner);
-  if (environment) assertDarwinOwnedProtectedEnvironment(owner, environment);
-  const authorization = encodeAuthorization(environment);
+  const facade =
+    environment && "facadeAuthority" in environment ? environment : undefined;
+  const workload =
+    environment && "launch" in environment ? environment : undefined;
+
+  if (workload) assertDarwinOwnedProtectedEnvironment(owner, workload);
+  if (facade) assertDarwinOwnedFacadeEnvironment(owner, facade);
+  const authorization = encodeAuthorization(
+    facade
+      ? { ...facade.facadeAuthority.facade.env, NODE_ENV: "production" }
+      : workload?.launch.childEnv,
+  );
+
   const lost = new AbortController();
   const close = () =>
     lost.abort(
@@ -359,19 +402,19 @@ export async function authorizeDarwinOwnedScope(
     signal.throwIfAborted();
     await Promise.race([recheckExecutable(), cancelled]);
     await Promise.race([verifyWorkspaceFileRoot(owner.workspace), cancelled]);
-    if (environment) {
+    if (workload) {
       await Promise.race([
         validateProtectedCodexEnvironment(
-          environment.launch.home,
-          environment.launch.childEnv,
-          environment.launch.companions,
+          workload.launch.home,
+          workload.launch.childEnv,
+          workload.launch.companions,
         ),
         cancelled,
       ]);
     }
     await Promise.race([owner.assertCurrent(), cancelled]);
-    if (environment) {
-      const { launch } = environment;
+    if (workload) {
+      const { launch } = workload;
       const configRoot = launch.home.directories.find(
         (root) => root.path === launch.childEnv.CODEX_HOME,
       );
@@ -388,7 +431,8 @@ export async function authorizeDarwinOwnedScope(
     // The filesystem checks can yield. Read the durable authority once more
     // on the same thread immediately before releasing the registered worker.
     owner.assertReleaseAuthority?.();
-    if (environment) assertDarwinOwnedProtectedEnvironment(owner, environment);
+    if (workload) assertDarwinOwnedProtectedEnvironment(owner, workload);
+    if (facade) assertDarwinOwnedFacadeEnvironment(owner, facade);
     deadline.remainingMs();
     signal.throwIfAborted();
     if (control.destroyed || control.readableEnded || !control.writable)

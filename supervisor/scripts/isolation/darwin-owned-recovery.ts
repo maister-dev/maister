@@ -110,7 +110,7 @@ type OwnerSnapshot = Readonly<{
   workerPid: number;
 }>;
 
-type DurableRecovery = Readonly<{
+export type DurableRecovery = Readonly<{
   snapshot: OwnerSnapshot;
   verifyWorkspace: () => Promise<unknown>;
   retire: (
@@ -228,6 +228,83 @@ export async function assertOriginalDeveloperDarwinOwnedRecovery(
     return refuse();
 
   return actual.marker === "C";
+}
+
+/** Reconstruct the separate gated job only from the original ACP owner and its child row. */
+export function readDarwinCompanionRecovery(
+  state: HostState,
+  parent: DurableRecovery,
+): DurableRecovery | null {
+  const original = parent.snapshot;
+  const child = state.isolationMcpFacades.get(original.executionId);
+
+  if (
+    !child ||
+    (child.phase === "retired" && child.retirement_kind === "no_start")
+  )
+    return null;
+  if (
+    child.host_session_id !== original.hostSessionId ||
+    child.authority_digest !== original.authorityDigest ||
+    child.execution_id === original.executionId ||
+    child.driver !== "darwin_seatbelt" ||
+    !child.native_witness_json ||
+    (child.phase === "retired" && child.retirement_kind !== "scope_empty")
+  )
+    return refuse();
+  const witness = witnessSchema.parse(JSON.parse(child.native_witness_json));
+  const workerPid = pid.parse(child.worker_pid);
+
+  if (
+    witness.scopeKey === original.witness.scopeKey ||
+    witness.scopeKey !== child.native_scope_key ||
+    witness.monitorPid === workerPid ||
+    canonicalCommandJson(witness) !== child.native_witness_json
+  )
+    return refuse();
+  const snapshot: OwnerSnapshot = {
+    ...original,
+    executionId: child.execution_id,
+    proof: { ...original.proof, executionId: child.execution_id },
+    witness,
+    workerPid,
+  };
+
+  return {
+    snapshot,
+    verifyWorkspace: parent.verifyWorkspace,
+    retire(terminal, counts) {
+      const current = readDurableDarwinOwnedRecovery(
+        state,
+        original.executionId,
+      );
+      const companion = readDarwinCompanionRecovery(state, current);
+
+      if (
+        !companion ||
+        canonicalCommandJson(companion.snapshot) !==
+          canonicalCommandJson(snapshot)
+      )
+        return refuse();
+      // The live controller may already have committed its own affirmative proof.
+      if (child.phase === "retired") return;
+      state.isolationMcpFacades.retire({
+        parentExecutionId: original.executionId,
+        executionId: snapshot.executionId,
+        authorityDigest: snapshot.authorityDigest,
+        kind: "scope_empty",
+        nativeScopeKey: witness.scopeKey,
+        retirementDigest: workspaceEvidenceDigest({
+          protocol: "darwin-mcp-recovery.v1",
+          parentExecutionId: original.executionId,
+          snapshot,
+          terminal,
+          counts,
+          osBootIdentity: child.os_boot_identity,
+        }),
+      });
+    },
+  };
 }
 
 export function readDurableDarwinOwnedRecovery(

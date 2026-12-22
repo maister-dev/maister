@@ -95,6 +95,16 @@ state.insertWorkspace({
   releasedAt: null,
   contextMounts: null,
 });
+const companion = completed
+  ? undefined
+  : {
+      parentExecutionId: reservation.executionId,
+      executionId: randomUUID(),
+      authorityDigest: reservation.authorityDigest,
+      hostSessionId,
+      expiresAt: new Date(Date.now() + 30_000).toISOString(),
+    };
+
 state.putReceipt(
   {
     commandId: owner.commandId,
@@ -116,6 +126,7 @@ state.putReceipt(
   },
   { kind: "producer", outputBindingCount: 0 },
   reservation,
+  companion,
 );
 const durable = createDurableDarwinScopeOwner(state, {
   reservation,
@@ -309,7 +320,7 @@ if (git) {
   const profilePath = join(root, "scope.sb");
 
   await writeFile(profilePath, profile.source, { flag: "wx", mode: 0o600 });
-  const probe = await startOwnedDarwinIsolationProbe({
+  const launch = {
     fixtureRoot: root,
     workingDirectory,
     executable,
@@ -320,14 +331,48 @@ if (git) {
     gateIdentity: await captureDarwinExecutableIdentity(gatePath),
     args: ["hold"],
     timeoutMs: 15_000,
-    mode: { kind: "developer" },
+    mode: { kind: "developer" } as const,
     signal,
+  };
+
+  assert.ok(companion);
+  const probe = await startOwnedDarwinIsolationProbe({
+    ...launch,
     owner: durable,
   });
   const output = await probe.waitForOutput(/ready [0-9]+ [0-9]+\n/u);
   const matched = /ready ([0-9]+) ([0-9]+)\n/u.exec(output);
 
   assert.ok(matched && probe.registration);
+  // The two jobs have distinct native owners but share one accepted command.
+  const child = await startOwnedDarwinIsolationProbe({
+    ...launch,
+    owner: {
+      target: durable.target,
+      workspace,
+      hostSessionId,
+      reservation: { ...reservation, executionId: companion.executionId },
+      async registerScope({ registration, workerPid }) {
+        state.isolationMcpFacades.register({
+          parentExecutionId: reservation.executionId,
+          executionId: companion.executionId,
+          authorityDigest: reservation.authorityDigest,
+          witness: registration.witness,
+          workerPid,
+        });
+      },
+      assertCurrent: durable.assertCurrent,
+      assertReleaseAuthority() {
+        durable.assertReleaseAuthority?.();
+        const row = state.isolationMcpFacades.get(reservation.executionId);
+
+        assert.equal(row?.phase, "registered");
+        assert.equal(row?.execution_id, companion.executionId);
+      },
+    },
+  });
+
+  await child.waitForOutput(/ready [0-9]+ [0-9]+\n/u);
   process.send({
     ...message,
     workerPid: Number(matched[1]),
