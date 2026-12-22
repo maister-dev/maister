@@ -102,7 +102,13 @@ allowable noise before changing a cohort.
 The observer prints a private directory containing resources.json with
 one-second process-tree RSS and CPU observations and three-second samples of
 only PostgreSQL containers labeled for this observation. Each list is limited
-to 4096 entries. RSS sums may count shared pages more than once. Short-lived
+to 4096 entries. RSS sums may count shared pages more than once.
+`treePeak` captures the time, process count and RSS by executable role at
+the highest sampled tree RSS. Its `rssKiB` values sum to `peakTreeKiB`.
+`peakRoleKiB` reports each role's own maximum across all samples. Compare
+these independently because peaks may occur at different times. Both fields
+are null without a tree sample. A generic Node executable may host workers,
+so use the invocation ledger and worker events to attribute its work. Short-lived
 processes and containers can escape sampling. Treat missing observations and
 failed samples as incomplete evidence. Correlate with pool and migration logs,
 compare against uninstrumented timings and keep raw logs local. Remove private

@@ -134,6 +134,8 @@ async function sampleContainers() {
 let failedSamples = 0;
 let peakTreeKiB = 0;
 let peakProcesses = 0;
+let treePeak = null;
+const peakRoleKiB = new Map();
 
 // Never persist command lines, credentials or unrelated process identities.
 async function sample(root) {
@@ -157,6 +159,7 @@ async function sample(root) {
   const now = Math.round(performance.now() - started);
   const queue = [first];
   let rss = 0;
+  const byRole = new Map();
   for (const [, id, parent, group, kib, cpu, start, commandName] of queue) {
     const pid = Number(id);
     const role = /playwright|chromium|firefox|chrome|vitest|next-server|next-build|supervisor|node|git|postgres|docker/i.exec(commandName.split("/").at(-1))?.[0].toLowerCase() ?? "other";
@@ -168,9 +171,17 @@ async function sample(root) {
       peakKiB: Math.max(previous?.peakKiB ?? 0, Number(kib)),
     });
     rss += Number(kib);
+    byRole.set(role, (byRole.get(role) ?? 0) + Number(kib));
     queue.push(...children.get(pid) ?? []);
   }
-  peakTreeKiB = Math.max(peakTreeKiB, rss);
+  // Record a simultaneous attribution, even if the per-process ledger
+  // has reached its cap. Per-role maxima need not coincide with this tick.
+  if (!treePeak || rss > peakTreeKiB) {
+    peakTreeKiB = rss;
+    treePeak = { atMs: now, processes: queue.length, rssKiB: Object.fromEntries(byRole) };
+  }
+  for (const [role, kib] of byRole)
+    peakRoleKiB.set(role, Math.max(peakRoleKiB.get(role) ?? 0, kib));
   peakProcesses = Math.max(peakProcesses, queue.length);
   samples++;
 }
@@ -208,6 +219,7 @@ function snapshot() {
   return {
     ...identity, cancellation, storageSamples, storageFailures, peakEvidenceKiB, samples, failedSamples, missedTicks, missedDockerTicks, truncated,
     peakTemporaryKiB, temporaryFailures, temporarySamples, peakContainerBytes,
+    treePeak, peakRoleKiB: samples ? Object.fromEntries(peakRoleKiB) : null,
     peakTreeKiB: samples ? peakTreeKiB : null, peakProcesses: samples ? peakProcesses : null,
     // An empty label query cannot distinguish an older checkout from a short-lived allocation.
     dockerSamples, dockerFailures, peakContainers: peakContainers || null,

@@ -185,6 +185,13 @@ esac
   assert.equal(result.status, 0, result.stderr);
   const start = JSON.parse(result.stderr.split("\n")[0]);
   const report = JSON.parse(await readFile(path.join(start.directory, "resources.json"), "utf8"));
+  assert(report.treePeak?.atMs >= 0);
+  const { rssKiB, processes } = report.treePeak;
+  assert.equal(Object.values(rssKiB).reduce((sum, kib) => sum + kib, 0), report.peakTreeKiB);
+  assert(processes > 0 && processes <= report.peakProcesses);
+  assert(rssKiB.node > 0);
+  for (const [role, kib] of Object.entries(rssKiB))
+    assert(report.peakRoleKiB[role] >= kib);
   assert.equal(report.peakContainers, 2);
   assert.equal(report.dockerSamples, 0);
   assert(report.dockerFailures > 0);
@@ -208,6 +215,8 @@ test("resource observations preserve the failed launch without leaking command a
   const report = JSON.parse(await readFile(path.join(start.directory, "resources.json"), "utf8"));
   assert.equal(report.launchError, "ENOENT");
   assert.equal(report.peakTreeKiB, null);
+  assert.equal(report.treePeak, null);
+  assert.equal(report.peakRoleKiB, null);
   assert.equal(report.code, null);
   assert.equal(report.complete, true);
 });

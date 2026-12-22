@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: Scratch lifecycle and integration regression checks. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: integration failures and resource qualification. Hosted CI is not authorized.
 
 ## Settings
 
@@ -148,6 +148,7 @@ Commands are run separately from the repository root after `pnpm install --froze
   - [x] Preserve the first cancellation even when the child drains successfully. Verify private evidence disk samples and redaction on both Node lines.
   - [x] Run alternating on/off control pairs against clean master on Darwin. Represent unobserved containers as unknown even after a successful empty label query.
   - [x] Check registered temporary storage on Darwin including nested roots and symlinks. Discard incomplete Docker statistics atomically and distinguish simultaneous memory from sums of peaks.
+  - [x] Record simultaneous RSS by executable role at peak tree RSS and separate per-role maxima. Verify sums and missing observations on both Node lines.
   - [ ] Calibrate VM, longer-duration overhead and lost samples across comparable hosts.
 - [ ] **T04 M** Capture raw baseline for representative unit, PG, A/B, isolation and browser cases and run the complete current local partitions specified in Phase 10 now. Use authorized historical installed receipts only for the values they actually supply. Record two baselines when blocked, one as-found for failure and one corrected reference with only proven repairs for performance. Use identical instrumentation on both arms. Never compare a shortened failed run with a full passing run. Publish the frozen comparison recipe in the existing analytics. Record incomplete hosted strata for the first separately authorized instrumented base. Do not apply optimizations to a stratum before the relevant baseline and thresholds exist.
   - [x] Capture six original PG runs, the 39-suite External run with its failure, browser setup and local regression results.
@@ -851,6 +852,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 · T26/T27. The former admin edit changed the M13 actor and deletion consumed a global seed row. C16 depended on an unrelated viewer. Each now owns its target, including repeated selections. Retain the original reset-password precondition and verify the specific viewer. The admin-only selector was standard before and now chooses base on 24.22.3. Mixed Spaces and M13 selections retain their sets. Lint and Web typecheck pass. Real browser verification pending.
 
 - C4 · T13. The cast control initially missed two writes. Both Node lines now pass all 67 stage and observer controls. Identical inventory on 24.22.3 and 26.13.1 across 2,281 suites, 36 tracked fixture writer modules and 15 database owner modules. Working tree snapshot including pending fixture edits counted 4,448 Web integration insert candidates, 770 with scoped IDs. All earlier Run leads accounted for including eight casts and two historical comments. Static sites are not execution counts or proof of intent. Documentation checks passed.
+
+- C1 · T03. Existing receipts could not reconstruct memory composition at the peak from individual maxima. Two failing controls then 7/7 on each Node line, including the sum at the peak, process count and missing launch. The generic executable label cannot distinguish every Vitest worker. Keep the worker receipts and the separate VM calibration gate.
 
 ## Commit Plan
 
