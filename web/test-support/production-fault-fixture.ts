@@ -153,7 +153,7 @@ async function preservePostgresCrashCore(
 
 export async function postgresDiagnostics(
   database: StartedPostgresTestDb,
-): Promise<PostgresFaultDiagnostics> {
+): Promise<ReturnType<typeof boundedPostgresDiagnostics>> {
   const containerId = database.container.getId();
   const runtime = await getContainerRuntimeClient();
   const container = runtime.container.getById(containerId);
@@ -177,7 +177,7 @@ export async function postgresDiagnostics(
 
   await preservePostgresCrashCore(containerId, inspection.Image, snapshot.logTail);
 
-  return {
+  return boundedPostgresDiagnostics({
     containerId,
     databaseName: decodeURIComponent(
       new URL(database.databaseUrl).pathname.slice(1),
@@ -196,7 +196,7 @@ export async function postgresDiagnostics(
     },
     restartCount: inspection.RestartCount,
     ...snapshot,
-  };
+  });
 }
 
 const FIXTURE_LOG_BYTES = 16 * 1024;
@@ -205,10 +205,13 @@ type FaultLog = Readonly<{ tail: string; truncated: boolean }>;
 
 function boundedLog(value: string, limit: number): FaultLog {
   // Limit serialized bytes including escapes and avoid splitting surrogate pairs.
-  if (Buffer.byteLength(JSON.stringify(value)) <= limit)
+  if (
+    value.length <= limit &&
+    Buffer.byteLength(JSON.stringify(value)) <= limit
+  )
     return { tail: value, truncated: false };
 
-  const points = Array.from(value);
+  const points = Array.from(value.slice(-limit));
   let start = points.length;
   let remaining = limit - 2;
 
@@ -221,6 +224,41 @@ function boundedLog(value: string, limit: number): FaultLog {
   }
 
   return { tail: points.slice(start).join(""), truncated: true };
+}
+
+export function boundedPostgresDiagnostics(
+  input: PostgresFaultDiagnostics,
+): PostgresFaultDiagnostics & { metadataTruncated: boolean } {
+  const containerId = boundedLog(input.containerId, 256);
+  const databaseName = boundedLog(input.databaseName, 256);
+  const status = boundedLog(input.state.status, 256);
+  const startedAt = boundedLog(input.state.startedAt, 256);
+  const finishedAt = boundedLog(input.state.finishedAt, 256);
+  const error = boundedLog(input.state.error, 1536);
+  const log = boundedLog(input.logTail, POSTGRES_LOG_LIMIT_BYTES);
+
+  return {
+    ...input,
+    containerId: containerId.tail,
+    databaseName: databaseName.tail,
+    state: {
+      ...input.state,
+      status: status.tail,
+      startedAt: startedAt.tail,
+      finishedAt: finishedAt.tail,
+      error: error.tail,
+    },
+    metadataTruncated: [
+      containerId,
+      databaseName,
+      status,
+      startedAt,
+      finishedAt,
+      error,
+    ].some((field) => field.truncated),
+    logTail: log.tail,
+    logTruncated: input.logTruncated || log.truncated,
+  };
 }
 
 export function boundedFaultLogs(
@@ -240,7 +278,7 @@ type FaultDiagnostics = Readonly<{
   webTruncated: boolean;
   supervisor: string;
   supervisorTruncated: boolean;
-  postgres: PostgresFaultDiagnostics;
+  postgres: ReturnType<typeof boundedPostgresDiagnostics>;
 }>;
 
 export type ProductionFaultFixture = {

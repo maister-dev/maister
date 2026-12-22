@@ -617,8 +617,9 @@ Failure diagnostics retain the owned PostgreSQL container's state,
 restart/OOM indicators and database name. Omit the connection URL. Read
 up to 200 Docker log lines with a three-second deadline and keep at most
 64 KiB. The three serialized log strings together use at most 96 KiB,
-including JSON escapes, with 16 KiB each for Web and Supervisor. Check the
-truncation flags before inferring an event was absent. Keep the original
+including JSON escapes, with 16 KiB each for Web and Supervisor.
+Docker metadata and the compact JSON envelope bring the limit to 100 KiB.
+Check `metadataTruncated` and the log truncation flags before inferring an event was absent. Keep the original
 failure when diagnostics fail and close the fixture on every path.
 
 For Scratch dispatch recovery, match the adapter's complete prompt record to

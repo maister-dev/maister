@@ -147,6 +147,77 @@ describe("real-supervisor harness", () => {
     }
   });
 
+  it("refuses a bind retry when an unverified group member prevents retirement", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "failed-retirement-"));
+    const invocation = await createInvocation(root);
+    const logFile = path.join(root, "bind.log");
+    const first = new Error("bind failed");
+    let starts = 0;
+
+    // The untagged peer shares the group but owns no invocation resources.
+    // Closing stdin lets both processes exit without signalling the group.
+    const peer = 'process.stdin.resume(); process.stdout.write("ready")';
+    const leader = `
+      const child = require("node:child_process").spawn(process.execPath,
+        ["-e", ${JSON.stringify(peer)}], { env: {}, stdio: ["pipe", "inherit", "inherit"] });
+      process.stdin.pipe(child.stdin);
+    `;
+
+    try {
+      await writeFile(logFile, "EADDRINUSE\\n");
+      const child = spawn(process.execPath, ["-e", leader], {
+        detached: true,
+        env: {
+          ...process.env,
+          ...(await fixtureProcessEnvironment(invocation)),
+        },
+      });
+      const closed = once(child, "close");
+
+      try {
+        expect(String((await once(child.stdout, "data"))[0])).toBe("ready");
+        await expect(
+          retryFixtureStart(async () => {
+            starts++;
+            if (starts > 1) throw new Error("retried an unretired fixture");
+
+            return startOwnedFixture({
+              child,
+              invocation,
+              role: "supervisor",
+              root,
+              logFile,
+              bootId: "refused-retirement",
+              killGraceMs: 5_000,
+              ready: async () => {
+                throw first;
+              },
+            });
+          }),
+        ).rejects.toMatchObject({
+          cause: {
+            errors: [
+              first,
+              expect.objectContaining({
+                message: expect.stringContaining(
+                  "refusing unverifiable fixture group",
+                ),
+              }),
+            ],
+          },
+        });
+        expect(starts).toBe(1);
+        expect(child.signalCode).toBeNull();
+      } finally {
+        child.stdin.end();
+        expect(await closed).toEqual([0, null]);
+      }
+    } finally {
+      await sweepInvocation(invocation);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("reallocates a raced port after retiring the failed owned supervisor and preserves the competing listener", async () => {
     const peer = {
       source: "competing-listener",

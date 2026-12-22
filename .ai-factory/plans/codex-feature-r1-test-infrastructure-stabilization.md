@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C2 listener qualification and C5 owner checks. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C2 Linux listener probe and C5 owner checks. Hosted CI is not authorized.
 
 ## Settings
 
@@ -204,7 +204,8 @@ pnpm validate:ai-output-repair-coverage
   - [x] Reject a foreign login page, a stale bind receipt and the wrong boot ID on both Node lines.
   - [x] Preserve the primary readiness error when log archival and the final tail read both fail. Verify no restart with incomplete evidence on Node 24 and 26.
   - [x] Bound Web, Supervisor and PostgreSQL log strings to 96 KiB in aggregate including JSON escaping and report truncation. Confirm the real Darwin listener across the Scratch restart lane.
-  - [ ] Verify Linux listener identity, failed process retirement and limits on remaining diagnostic metadata.
+  - [x] Refuse bind retries after a real group retirement refusal. Preserve first cause, live untagged peer and clean natural exit on Node 24 and 26. Bound the complete compact fault receipt to 100 KiB including metadata.
+  - [ ] Verify Linux listener identity.
 - [ ] **T08 M** Extend existing lifecycle controls with success, failed assertion, failed/partial setup, timeout, cancellation, child death, worker death, parent death and interrupted cleanup. Test concurrent sibling worktree and unrelated sentinel PID, directory and container. Verify external guardian/terminal finalizer with the owner dead. Log registrations, survivor snapshots, reclamation and failed inspections. Use existing fault barriers, no blanket signals or Docker prune.
   - [x] Run the real Darwin arm64 isolation preflight and the process and reaper controls.
   - [ ] Verify sibling and parent-death cleanup on each required kernel.
@@ -882,6 +883,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T09/T14. IT-EDGE-ASK-05 failed on columns absent at 0406. IT-CBX-01 rejected the two nullable 0544 additions after the upgrade. Explicit historical SQL now targets the actual predecessor while the full post-upgrade object check includes both nulls. The owning files passed 8/8 and 7/7 on Node 24.22.3.
 
 - T15. The stop-after-finish witness previously rejected an incomplete authorization mock before checking the Scratch transition. Shared user seed, real access checks and a scoped authenticated identity restore the original conflict assertions. Workbench stop passed 13/13 on 24.22.3.
+
+- T07. Real group with one unverified member refused signalling, kept the original startup cause before the ownership error and exited through stdin without a retry. Supervisor owner 6/6 and fault payload controls 4/4 on both Node lines. Escaped and oversized metadata and logs remain within the envelope with OOM and status retained.
 
 ## Commit Plan
 
