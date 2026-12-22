@@ -5,8 +5,34 @@ import YAML from "yaml";
 import { fileURLToPath } from "node:url";
 
 import { assertCurrentReport, laneFailure, isolationCaseTitles, laneConcurrency, lanePackages, laneSuites, vitestArgs, validateLaneReport, requiredIsolationCases, webShardFiles, webRemainderFiles, parseLaneInvocation } from "./run-stage-ab-tests.mjs";
+import { COVERAGE_GROUPS } from "./validate-requirement-coverage.mjs";
 import { externalIntegrationFiles } from "./validate-external-collection.mjs";
 import { buildMaxWorkers, testMaxWorkers } from "./validation-resources.mjs";
+
+test("CI keeps both validation surfaces and executes registered requirement groups once", () => {
+  const workflow = YAML.parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
+  const validation = workflow.jobs["lint-typecheck-unit"].steps.flatMap(step => step.run?.split("\n") ?? []);
+  const { scripts } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url)));
+
+  for (const [entry, shared] of [
+    ["validate:docs:all", "validate:docs:structure"],
+    ["validate:contracts", "validate:contracts:schemas"],
+  ]) {
+    assert.equal(validation.filter(command => command === "pnpm " + shared).length, 1);
+    assert(!validation.includes("pnpm " + entry));
+    const [first, ...coverage] = scripts[entry].split(" && ");
+
+    assert.equal(first, "pnpm " + shared);
+    assert(coverage.length);
+    for (const call of coverage) {
+      const group = /^node scripts\/validate-requirement-coverage\.mjs --group (\S+)$/.exec(scripts[call.slice(5)]);
+
+      assert.ok(group && Object.hasOwn(COVERAGE_GROUPS, group[1]), "Lost validator " + call);
+    }
+  }
+  assert.equal(validation.filter(command => command === "pnpm validate:requirements").length, 1);
+  assert.equal(scripts["validate:requirements"], "node scripts/validate-requirement-coverage.mjs --all");
+});
 
 test("project registration, Scratch and review keep their integration and authenticated browser lanes", () => {
   assert.ok(laneSuites.web.includes("lib/execution-host/__tests__/remote-registration.integration.test.ts"));

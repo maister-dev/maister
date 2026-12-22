@@ -5,7 +5,9 @@ import { relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 
-import { isolationFiles, laneSuites, webRemainderFiles } from "./run-stage-ab-tests.mjs";
+import YAML from "yaml";
+
+import { isolationFiles, laneSuites, webRemainderFiles, webShardFiles } from "./run-stage-ab-tests.mjs";
 import { COVERAGE_GROUPS, matrixRows, testIdPattern, testIdsInSource } from "./validate-requirement-coverage.mjs";
 import { externalIntegrationFiles } from "./validate-external-collection.mjs";
 import { isolationPreflightFiles } from "./isolation-ci-evidence.mjs";
@@ -106,6 +108,59 @@ const expected = rows.filter(row => /^(?:web|supervisor|mcp)\//.test(row.path) &
 const keys = list => list.map(row => row.project + ":" + row.path).sort();
 assert.deepEqual(keys(collected), keys(expected), "Vitest project discovery differs from tracked test files");
 const byPath = new Map(rows.map(row => [row.path, row]));
+// Enumerate the pinned workflow's jobs, including repetitions that own a
+// platform, installation or transport boundary. Fail closed on new conditions.
+function jobVariants(matrix) {
+  if (!matrix) return [{}];
+  if (matrix.include) {
+    assert.deepEqual(Object.keys(matrix), ["include"]);
+    return matrix.include;
+  }
+  assert(!matrix.exclude, "Review excluded matrix entries");
+  return Object.entries(matrix).reduce((rows, [axis, options]) =>
+    rows.flatMap(row => options.map(value => ({ ...row, [axis]: value }))), [{}]);
+}
+
+function workflowInventory() {
+  const { jobs } = YAML.parse(read(".github/workflows/ci.yml"));
+  const labels = "contains(github.event.pull_request.labels.*.name, 'integration')";
+  const modes = ["master", "pull-request", "integration-labelled"];
+  const instances = [];
+
+  for (const [job, config] of Object.entries(jobs)) {
+    assert([undefined, labels, "${{ !cancelled() }}"].includes(config.if), "Unclassified job condition: " + job);
+    const matrix = config.strategy?.matrix;
+    for (const variant of jobVariants(matrix)) {
+      const selected = config.steps.filter(step =>
+        !step.if?.startsWith("matrix.suite ==") || step.if === "matrix.suite == '" + variant.suite + "'");
+      const commands = selected.map(step => step.run ?? "").join("\n");
+      const literalPaths = [...new Set(commands.match(/[\w./[\]()-]+\.(?:integration\.test|spec)\.ts\b/g) ?? [])];
+      const explicit = literalPaths.map(file => {
+        const path = (file.startsWith("src/") ? "supervisor/" : "web/") + file;
+        assert(byPath.has(path), "Unowned workflow test " + path);
+        return { path, owners: byPath.get(path).owners };
+      });
+      const entry = {
+        job, variant, runner: variant.runner ?? config["runs-on"],
+        modes: config.if === labels ? ["integration-labelled"] : modes,
+        explicit,
+      };
+
+      if (job === "execution-data-plane")
+        entry.paths = webShardFiles(laneSuites.web, variant.shard, matrix.shard.length);
+      if (job === "external-api-integration") entry.paths = partitions.external;
+      if (job === "integration") entry.paths = partitions.remainder;
+      if (job === "execution-runtime-supervisor") entry.paths = laneSuites.supervisor;
+      instances.push(entry);
+    }
+  }
+  return {
+    definitions: Object.keys(jobs).length,
+    expected: Object.fromEntries(modes.map(mode => [mode, instances.filter(row => row.modes.includes(mode)).length])),
+    instances,
+  };
+}
+
 const { values } = parseArgs({ options: { report: { type: "string", multiple: true } } });
 
 function reportCases(report) {
@@ -139,7 +194,7 @@ function reportCases(report) {
 
   if (report.testResults) {
     for (const suite of report.testResults) {
-      const file = relative(root, suite.name).replaceAll("\\\\", "/");
+      const file = relative(root, suite.name).replaceAll("\\", "/");
       const row = byPath.get(file);
       assert(row && row.project !== "browser", "Wrong Vitest owner: " + file);
       for (const item of suite.assertionResults)
@@ -154,5 +209,5 @@ function reportCases(report) {
 const reports = (values.report ?? []).map(file => reportCases(JSON.parse(readFileSync(file, "utf8"))));
 console.log(JSON.stringify({
   revision: git("rev-parse", "HEAD").trim(), platform: process.platform, node: process.version,
-  files: rows.length, vitestFiles: collected.length, groups: Object.keys(COVERAGE_GROUPS), rows, reports,
+  files: rows.length, vitestFiles: collected.length, groups: Object.keys(COVERAGE_GROUPS), workflow: workflowInventory(), rows, reports,
 }));

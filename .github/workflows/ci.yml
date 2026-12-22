@@ -54,11 +54,13 @@ jobs:
       # check reads the Drizzle schema, not a database.
       - name: Validate docs, Company Brain traceability and API contracts
         run: |
-          pnpm validate:docs:all
+          pnpm validate:docs:structure
           pnpm site-docs:validate
           pnpm --filter @maister/site-docs links
           node --test scripts/validate-external-collection.test.mjs
-          pnpm validate:contracts
+          pnpm validate:contracts:schemas
+          pnpm validate:requirements
+          node scripts/test-inventory.mjs > "$RUNNER_TEMP/test-inventory.json"
           pnpm test:supervisor-onboarding
 
       - name: Lint (web)
