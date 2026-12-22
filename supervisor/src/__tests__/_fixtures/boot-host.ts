@@ -1,3 +1,4 @@
+import type { OfflineWorkspaceCommandDriver } from "../../workspace-workload-isolation";
 import type { RuntimeLimits } from "../../runtime-limits";
 // ADR-166 test harness: boot the supervisor routes in-process on a REAL
 // execution-host state store (temp dir) with a fake ACP adapter fixture.
@@ -125,6 +126,7 @@ export type BootHostOptions = {
   enrolledWorkload?: true;
   verifiedIsolation?: VerifiedIsolationSource;
   offlineIsolation?: OfflineIsolationDriver;
+  offlineWorkspaceCommand?: OfflineWorkspaceCommandDriver;
   installedRelease?: SupervisorRelease | null;
   runtimeEventSubscribers?: RuntimeEventSubscribers;
   // Full override (a custom spawn function without a binary override); wins
@@ -194,6 +196,7 @@ export async function bootHost(
     companyWorkspaceEnabled: Boolean(runnerChecks),
     verifiedIsolation: opts.verifiedIsolation,
     offlineIsolation: opts.offlineIsolation,
+    offlineWorkspaceCommand: opts.offlineWorkspaceCommand,
     installedRelease: opts.installedRelease,
     workspaceRoots,
     runtimeEventSubscribers: opts.runtimeEventSubscribers,

@@ -1,4 +1,24 @@
-import type { RegisterRoutesOptions } from "./http-api/types";
+import type { OfflineWorkspaceCommandDriver } from "./workspace-workload-isolation";
+import { nativeEnvironment } from "./workspace-adapter-environment";
+import { bundledWindowsAdapter, nativeAdapterLaunch, windowsExecutableCandidates } from "./native-adapter-launch";
+import type { ImmutableObjectReference } from "../../runtime/command-evidence";
+import type { ServerResponse } from "node:http";
+import type { ReceiptAdmission } from "./outbox-budget";
+import type { FastifyInstance, FastifyReply } from "fastify";
+import type * as acp from "@agentclientprotocol/sdk/unstable";
+import type { Logger } from "pino";
+import type {
+  AppendRuntimeEventInput,
+  HostRuntimeObjectRow,
+  HostState,
+} from "./host-state";
+import type {
+  IntentionalReason,
+  SessionRegistry,
+  RegistryEntry,
+} from "./registry";
+import type { WorkspaceResolution } from "./workspace-registry";
+import type { AcpConnection } from "./acp-connection";
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -302,6 +322,7 @@ export type RegisterRoutesOptions = {
   companyWorkspaceEnabled?: boolean;
   verifiedIsolation?: VerifiedIsolationSource;
   offlineIsolation?: OfflineIsolationDriver;
+  offlineWorkspaceCommand?: OfflineWorkspaceCommandDriver;
   installedRelease?: SupervisorRelease | null;
   killGraceMs?: number;
   // ADR-182: the host's bound on one steer; tests shorten it.
@@ -2577,14 +2598,17 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
   const workspaceSources: WorkspaceSources = opts.workspaceSources ?? configuredWorkspaceSources();
   registerLivePreviewApi(app, hostState, workspaces);
   registerWorkspacePreparation({
-    app: ctx.app,
-    state: ctx.hostState,
-    registry: ctx.workspaces,
-    sessions: ctx.registry,
-    objects: ctx.runtimeObjects,
-    events: ctx.runtimeEvents,
-    runtimeRoot: ctx.runtimeRoot,
-    sources: ctx.workspaceSources,
+    app,
+    state: hostState,
+    registry: workspaces,
+    sessions: registry,
+    objects: runtimeObjects,
+    events: runtimeEvents,
+    runtimeRoot,
+    sources: workspaceSources,
+    offlineWorkspaceCommand: opts.offlineWorkspaceCommand,
+    readCurrentIsolationCapability: () =>
+      currentIsolationCapability(hostState, installedRelease, opts.verifiedIsolation),
     onWorkspaceReleased: ({ runId, workspaceId, generation }) =>
       ctx.turnWorkspaceViews.releaseWorkspaceViews(
         runId,

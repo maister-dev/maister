@@ -1,4 +1,4 @@
-import type { WorkspaceWorkloadRequest } from "../../../runtime/workspace-prepare";
+import type { WorkspaceWorkloadRequest, WorkspaceWorkloadResult } from "../../../runtime/workspace-prepare";
 import type { IsolationReservation } from "../../src/isolation-store";
 
 import assert from "node:assert/strict";
@@ -10,17 +10,19 @@ import {
   mkdtemp,
   readFile,
   realpath,
+  rename,
   rm,
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import pino from "pino";
 
-import { parseIsolationIntent } from "../../../runtime/execution-isolation";
+import { isolationCapabilityDigest, parseIsolationIntent, parseIsolationRetirement } from "../../../runtime/execution-isolation";
 import { resolveIsolationPolicy } from "../../../runtime/isolation-access-policy";
 import { WORKSPACE_INPUT_MANIFEST_NAME } from "../../../runtime/workspace-input-policy";
 import {
@@ -32,8 +34,15 @@ import {
 } from "../../../runtime/workspace-prepare";
 import { captureDarwinExecutableIdentity } from "../../src/darwin-executable-identity";
 import { qualifyDarwinWorkspaceCommand } from "../../scripts/isolation/darwin-workspace-command";
-import { waitFor } from "../../src/__tests__/_fixtures/boot-host";
-import { openHostState } from "../../src/host-state";
+import {
+  bootHost,
+  fixtureIsolationCapability,
+  fixtureSupervisorRelease,
+  waitFor,
+  type BootedHost,
+} from "../../src/__tests__/_fixtures/boot-host";
+import { EXECUTION_HOST_KEY_HEADER } from "../../../runtime/execution-host-address";
+import { HOST_STATE_FILE, openHostState } from "../../src/host-state";
 import { workspaceIsolationKey } from "../../src/isolation-store";
 import { RuntimeEventPublisher } from "../../src/runtime-event-publisher";
 import { RuntimeObjectRegistry } from "../../src/runtime-objects";
@@ -59,6 +68,14 @@ for (const fixture of [
   "offline_requirement",
   "unqualified_assets",
   "stream_overrun",
+  "addressed_cli",
+  "addressed_cancel",
+  "addressed_unavailable",
+  "addressed_stale_capability",
+  "addressed_assets",
+  "addressed_no_start",
+  "addressed_ambiguous",
+  "addressed_output_rollback",
 ] as const)
   test(
     `IT-ISO-09: protected workspace command preserves the native owner and complete output boundary: ${fixture}`,
@@ -66,6 +83,8 @@ for (const fixture of [
     async () => {
       const root = await realpath(await mkdtemp("/tmp/ms-command."));
       const state = openHostState({ stateDir: join(root, "db") });
+
+      let host: BootedHost | undefined;
 
       try {
         const workspace = await createDarwinOfflineWorktree(root);
@@ -105,13 +124,16 @@ for (const fixture of [
         const artifact = { id: "checks", path: "checks.txt" };
         const sibling = join(root, "sibling.txt");
         const started = join(workspace.checkout, "check-started");
-        const slow = fixture === "timeout" || fixture === "cancelled";
+        const addressed = fixture.startsWith("addressed_");
+        const assets = fixture === "unqualified_assets" || fixture === "addressed_assets";
+        const slow = fixture === "timeout" || fixture === "cancelled" ||
+          fixture === "addressed_cancel";
         const plain =
           fixture === "offline_gate" || fixture === "offline_requirement";
         const workload =
           fixture === "offline_requirement"
             ? "requirementProbe"
-            : fixture === "offline_cli" || fixture === "unqualified_assets"
+            : fixture === "offline_cli" || fixture === "addressed_cli" || assets
               ? "cli"
               : "check";
         const declarationId =
@@ -136,7 +158,7 @@ for (const fixture of [
           ...(!plain && fixture !== "missing_artifact"
             ? ['printf "checks passed\\n" > "${MAISTER_OUTPUT_FILE%/*}/checks.txt"']
             : []),
-          ...(fixture === "unqualified_assets"
+          ...(assets
             ? ["printf started > check-started", 'test -d "$MAISTER_FLOW_DIR"']
             : []),
           ...(fixture === "stream_overrun"
@@ -151,7 +173,7 @@ for (const fixture of [
             command,
             timeoutMs: fixture === "timeout" ? 2000 : 5000,
             ...(!plain && { structuredOutput: "jsonFile", artifacts: [artifact] }),
-            ...(fixture === "unqualified_assets" && { flowAssets: true }),
+            ...(assets && { flowAssets: true }),
           },
         ]);
         const manifest = JSON.stringify({
@@ -192,6 +214,36 @@ for (const fixture of [
         ]);
         state.recordWorkspaceInput(handle, 1, digest, "ownWorktree");
         state.recordWorkspaceMaterialization(handle, 1, inputDigest);
+        const capability = fixtureIsolationCapability(state);
+        const commandCapability = {
+          ...capability,
+          profiles: capability.profiles.map((profile) => ({
+            ...profile,
+            workloadClass: "workspace_command" as const,
+          })),
+        };
+        const capabilityDigest = addressed ? isolationCapabilityDigest(commandCapability) : digest;
+        const intent = parseIsolationIntent({
+          version: 1,
+          owner: {
+            kind: "workspace_command",
+            commandId,
+            runId,
+            assignmentId,
+            assignmentEpoch: 1,
+          },
+          target: {
+            hostKey: state.hostKey,
+            storeId: state.storeId,
+            bootId: state.bootId,
+            capabilityDigest,
+            workspace: { id: handle, generation: 1 },
+          },
+          policyDigest,
+          authorityDigest: digest,
+          policy: decision.policy,
+          expiresAt: new Date(Date.now() + 10000).toISOString(),
+        });
         const request: WorkspaceWorkloadRequest = {
           workspaceProtocol: 1,
           command: { id: commandId, kind: "workspace.run", issuedAt },
@@ -208,7 +260,8 @@ for (const fixture of [
             declarationId,
             inputGeneration: 1,
             inputDigest,
-            artifactKeys: plain ? [] : [workspaceArtifactKey(artifact)],
+            ...(!plain && { artifactKeys: [workspaceArtifactKey(artifact)] }),
+            ...(addressed && { isolationIntent: intent }),
           },
         };
         const requestDigest = workspaceCommandRequestDigest(request, {
@@ -229,7 +282,7 @@ for (const fixture of [
             key: workspaceIsolationKey(workspace.checkout),
             generation: 1,
           },
-          capabilityDigest: digest,
+          capabilityDigest,
           policyDigest,
           authorityDigest: digest,
           requestDigest,
@@ -237,7 +290,7 @@ for (const fixture of [
           nextRetryAt: issuedAt,
         };
 
-        state.putReceipt(
+        if (!addressed) state.putReceipt(
           {
             commandId,
             kind: "workspace.run",
@@ -323,27 +376,180 @@ for (const fixture of [
           "-o",
           gatePath,
         ]);
-        const intent = parseIsolationIntent({
-          version: 1,
-          owner: {
-            kind: "workspace_command",
-            commandId,
-            runId,
-            assignmentId,
-            assignmentEpoch: 1,
-          },
-          target: {
-            hostKey: state.hostKey,
-            storeId: state.storeId,
-            bootId: state.bootId,
-            capabilityDigest: digest,
-            workspace: { id: handle, generation: 1 },
-          },
-          policyDigest,
-          authorityDigest: digest,
-          policy: decision.policy,
-          expiresAt: new Date(Date.now() + 10000).toISOString(),
-        });
+        const gate = await captureDarwinExecutableIdentity(gatePath);
+        const shell = await captureDarwinExecutableIdentity("/bin/bash");
+
+        if (addressed) {
+          const haltedGate = join(root, "halted-gate");
+          if (fixture === "addressed_no_start")
+            await rename(workspace.checkout, join(root, "missing-worktree"));
+          if (fixture === "addressed_ambiguous")
+            await rename(gatePath, haltedGate);
+
+          if (fixture === "addressed_output_rollback") {
+            const db = new DatabaseSync(join(root, "db", HOST_STATE_FILE));
+            try {
+              db.exec(`CREATE TRIGGER refuse_workspace_terminal
+                BEFORE INSERT ON runtime_event_outbox
+                WHEN json_extract(NEW.envelope_json, '$.eventType') = 'workspace.command.terminal'
+                BEGIN SELECT RAISE(ABORT, 'fixture terminal refusal'); END;`);
+            } finally {
+              db.close();
+            }
+          }
+
+          let launches = 0;
+          const addressedHost = await bootHost({
+            hostState: state,
+            runtimeRoot: root,
+            workspaceRoots: [root],
+            installedRelease: await fixtureSupervisorRelease(root),
+            verifiedIsolation: () => fixture === "addressed_stale_capability" ? capability : commandCapability,
+            ...(fixture !== "addressed_unavailable" && {
+              offlineWorkspaceCommand: {
+                createCommand(input) {
+                  launches++;
+                  return qualifyDarwinWorkspaceCommand({ root, gate, shell, ...input });
+                },
+              },
+            }),
+          });
+          host = addressedHost;
+          const headers = { [EXECUTION_HOST_KEY_HEADER]: state.hostKey };
+          const route = `/v1/workspaces/${handle}/commands`;
+          const send = (url: string, payload?: object) =>
+            addressedHost.app.inject(payload
+              ? { method: "POST", url, headers, payload }
+              : { method: "GET", url, headers });
+          const commandPath = `/v1/commands/${commandId}`;
+
+          const accepted = await send(route, request);
+          if (fixture === "addressed_unavailable" || fixture === "addressed_stale_capability") {
+            assert.equal(accepted.statusCode, 409, accepted.body);
+            assert.equal(accepted.json().details.reason, "isolation_unavailable");
+            assert.equal(state.getReceipt(commandId), null);
+            assert.equal(state.isolation.getCommand(commandId), null);
+
+            return;
+          }
+          assert.equal(accepted.statusCode, 202, accepted.body);
+          if (fixture === "addressed_output_rollback") {
+            await waitFor(() => state.isolation.getCommand(commandId)?.phase === "held", 3000);
+            assert.equal(state.getReceipt(commandId)?.phase, "accepted");
+            const scope = state.isolation.getCommand(commandId);
+            assert.equal(scope?.applied_digest, null);
+            assert.equal(scope?.retirement_digest, null);
+            assert.equal(state.runtimeEventsAfter(state.getRuntimeEventStreamId(), null).length, 0);
+            assert.equal(launches, 1);
+
+            return;
+          }
+          if (assets || fixture === "addressed_no_start") {
+            await waitFor(() => state.getReceipt(commandId)?.phase === "rejected", 3000);
+            const refused = (await send(commandPath)).json();
+            assert.equal(refused.refusal.details.reason, "isolation_unavailable");
+            const retirement = parseIsolationRetirement(refused.isolationRetirement);
+            assert.equal(retirement.reason, "no_start");
+            assert.equal(retirement.evidenceDigest, state.isolation.getCommand(commandId)?.retirement_digest);
+            assert.equal(existsSync(started), false);
+            assert.equal(launches, 0);
+
+            return;
+          }
+          if (fixture === "addressed_ambiguous") {
+            await waitFor(() => state.getReceipt(commandId)?.eventId !== null, 3000);
+            const interrupted = (await send(commandPath)).json();
+            assert.equal(interrupted.phase, "indeterminate");
+            assert.equal(interrupted.condition, "effect_unconfirmed");
+            assert.equal(interrupted.isolationRetirement, undefined);
+            assert.equal(state.isolation.getCommand(commandId)?.phase, "held");
+            assert.equal(state.isolation.getCommand(commandId)?.retirement_kind, null);
+            await rename(haltedGate, gatePath);
+            assert.equal((await send(route, request)).headers["x-maister-command-replayed"], "true");
+            assert.deepEqual((await send(commandPath)).json(), interrupted);
+            assert.equal(launches, 1);
+            for (const isolationIntent of [undefined, intent]) {
+              const id = randomUUID();
+              const fresh = {
+                ...request,
+                command: { ...request.command, id },
+                payload: {
+                  ...request.payload,
+                  isolationIntent: isolationIntent && {
+                    ...isolationIntent,
+                    owner: { ...isolationIntent.owner, commandId: id },
+                  },
+                },
+              };
+              const blocked = await send(route, fresh);
+              assert.equal(blocked.statusCode, 409, blocked.body);
+              assert.equal(blocked.json().details.reason, "workspace_in_use");
+              assert.equal(state.getReceipt(id), null);
+            }
+
+            return;
+          }
+          if (fixture === "addressed_cancel") {
+            await waitFor(() => existsSync(started), 3000);
+            assert.equal((await send(route, request)).headers["x-maister-command-replayed"], "true");
+            assert.equal(launches, 1);
+            const cancelId = randomUUID();
+            const cancelled = await send(`${route}/${commandId}/cancel`, {
+              workspaceProtocol: 1,
+              command: { id: cancelId, kind: "workspace.cancel", issuedAt: new Date().toISOString() },
+              owner: request.owner,
+              payload: { generation: 1 },
+            });
+            assert.equal(cancelled.statusCode, 202, cancelled.body);
+            await waitFor(() => state.getReceipt(cancelId)?.phase === "completed", 3000);
+            const cancellation = (await send(`/v1/commands/${cancelId}`)).json();
+            assert.deepEqual(cancellation.result, { targetCommandId: commandId, quiescence: "proved", objects: [] });
+          }
+          await waitFor(() => state.getReceipt(commandId)?.phase === "completed", 3000);
+          const settled = (await send(commandPath)).json<{
+            eventId: string;
+            result: WorkspaceWorkloadResult;
+            isolationRetirement: unknown;
+          }>();
+          assert.equal(settled.result.quiescence, "proved");
+          assert.equal(settled.result.processOutcome, fixture === "addressed_cancel" ? "cancelled" : "exited");
+          assert.equal(settled.result.outputState, fixture === "addressed_cli" ? "sealed" : "unavailable");
+          assert.equal(settled.result.objects.length, fixture === "addressed_cli" ? 4 : 0);
+          const scope = state.isolation.getCommand(commandId);
+          assert.ok(scope);
+          assert.equal(scope.retirement_kind, "scope_empty");
+          const retirement = parseIsolationRetirement(settled.isolationRetirement);
+          assert.equal(retirement.reason, "scope_empty");
+          assert.equal(retirement.executionId, scope.execution_id);
+          assert.equal(retirement.evidenceDigest, scope.retirement_digest);
+          assert.equal(settled.result.isolationApplied?.executionId, scope.execution_id);
+          assert.equal(scope.applied_digest, workspaceEvidenceDigest(settled.result.isolationApplied));
+          if (fixture === "addressed_cli") {
+            const artifactRef = settled.result.objects.at(-1);
+            assert.ok(artifactRef);
+            const content = await send(`/runtime-objects/${artifactRef.objectId}/content`);
+            assert.equal(content.statusCode, 200, content.body);
+            assert.equal(content.body, "checks passed\n");
+
+            const events = state.runtimeEventsAfter(state.getRuntimeEventStreamId(), null);
+            assert.equal(events.at(-1)?.eventId, settled.eventId);
+            assert.deepEqual(events.slice(0, -1).map(({ envelope }) => envelope.eventType),
+              Array.from({ length: 4 }, () => "runtime_object.available"));
+          }
+          assert.equal((await send(route, request)).headers["x-maister-command-replayed"], "true");
+          assert.deepEqual((await send(commandPath)).json(), settled);
+          assert.equal(launches, 1);
+          const changedIntent = {
+            ...request,
+            payload: { ...request.payload, isolationIntent: { ...intent, authorityDigest: sha256("changed") } },
+          };
+          const mismatch = await send(route, changedIntent);
+          assert.equal(mismatch.statusCode, 409);
+          assert.equal(mismatch.json().details.reason, "command_digest_mismatch");
+
+          return;
+        }
+
         const running = runWorkspaceWorkload({
           ...params,
           qualifiedCommand: qualifyDarwinWorkspaceCommand({
@@ -351,8 +557,8 @@ for (const fixture of [
             state,
             reservation,
             intent,
-            gate: await captureDarwinExecutableIdentity(gatePath),
-            shell: await captureDarwinExecutableIdentity("/bin/bash"),
+            gate,
+            shell,
           }),
         });
 
@@ -437,6 +643,7 @@ for (const fixture of [
           plain ? "offline predicate passed\n" : "checks passed\n",
         );
       } finally {
+        await host?.stop();
         state.close();
         await rm(root, { recursive: true, force: true });
       }

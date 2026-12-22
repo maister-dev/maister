@@ -2,7 +2,7 @@ import type { IsolationIntent } from "../../../runtime/execution-isolation.ts";
 import type { DarwinExecutableIdentity } from "../../src/darwin-executable-identity.ts";
 import type { DarwinOwnedScopeOwner } from "../../src/darwin-owned-scope.ts";
 import type { HostState } from "../../src/host-state.ts";
-import type { IsolationReservation } from "../../src/isolation-store.ts";
+import type { IsolationReservation, IsolationRetirement } from "../../src/isolation-store.ts";
 import type { QualifiedWorkspaceCommand } from "../../src/workspace-workload-process.ts";
 
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -10,6 +10,7 @@ import { join } from "node:path";
 
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare.ts";
 import { supportsQualifiedOfflineWorkload } from "../../src/workspace-workload-process.ts";
+import { workspaceIsolationKey } from "../../src/isolation-store.ts";
 import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root.ts";
 
 import {
@@ -28,9 +29,11 @@ export function qualifyDarwinWorkspaceCommand(
     state: HostState;
     reservation: IsolationReservation;
     intent: IsolationIntent;
+    assertCapability?: () => void;
+    recordRetirement?: (retirement: IsolationRetirement, appliedAt?: string) => void;
   }>,
 ): QualifiedWorkspaceCommand {
-  const { root, gate, shell, state, reservation, intent } = options;
+  const { root, gate, shell, state, reservation, intent, assertCapability, recordRetirement } = options;
   const { owner } = reservation;
   const proof = {
     executionId: reservation.executionId,
@@ -64,6 +67,7 @@ export function qualifyDarwinWorkspaceCommand(
 
     const { commandId, runId, assignmentId, epoch } = owner;
     const workspace = await assertCanonicalDirectoryNoFollow(cwd);
+    const physicalKey = workspaceIsolationKey(workspace.realPath);
     const target = {
       hostKey: state.hostKey,
       storeId: state.storeId,
@@ -72,6 +76,7 @@ export function qualifyDarwinWorkspaceCommand(
 
     function assertOwner(phase: "pending" | "registered"): void {
       signal.throwIfAborted();
+      assertCapability?.();
       const retained = state.isolation.getCommand(commandId);
       const receipt = state.getReceipt(commandId);
       const fence = state.getFence(runId);
@@ -84,6 +89,7 @@ export function qualifyDarwinWorkspaceCommand(
         retained?.execution_id !== proof.executionId ||
         retained.owner_kind !== "workspace_command" ||
         retained.phase !== phase ||
+        state.isolation.hasOtherWorkspaceHold(physicalKey, proof.executionId) ||
         retained.policy_digest !== proof.policyDigest ||
         retained.authority_digest !== reservation.authorityDigest ||
         retained.capability_digest !== proof.capabilityDigest ||
@@ -116,6 +122,7 @@ export function qualifyDarwinWorkspaceCommand(
     assertOwner("pending");
     const privateRoot = await mkdtemp(join(root, "check."));
     let retired = false;
+    let appliedAt: string | undefined;
 
     try {
       await mkdir(join(privateRoot, "home"), { mode: 0o700 });
@@ -150,6 +157,7 @@ export function qualifyDarwinWorkspaceCommand(
         },
         assertReleaseAuthority() {
           assertOwner("registered");
+          appliedAt ??= new Date().toISOString();
         },
         lifecycle: {
           requestRetirement: () => state.isolation.requestRetirement(proof),
@@ -164,27 +172,31 @@ export function qualifyDarwinWorkspaceCommand(
             const retirementDigest = workspaceEvidenceDigest(evidence);
             const stored = state.isolation.getCommand(commandId);
 
+            let retirement: IsolationRetirement;
             if (stored?.native_scope_key === witness.scopeKey)
-              state.isolation.retire({
+              retirement = {
                 ...proof,
                 kind: "scope_empty",
                 nativeScopeKey: witness.scopeKey,
                 retirementDigest,
-              });
+              };
             else if (
               stored?.native_scope_key === null &&
               !evidence.authorizationSent &&
               evidence.terminal.exitCode === 137
             )
-              state.isolation.retire({
+              retirement = {
                 ...proof,
                 kind: "no_start",
                 retirementDigest,
-              });
+              };
             else
               throw new Error(
                 "Darwin workspace command lacks matching native retirement evidence",
               );
+            if (recordRetirement)
+              recordRetirement(retirement, evidence.authorizationSent ? appliedAt : undefined);
+            else state.isolation.retire(retirement);
             retired = true;
           },
         },

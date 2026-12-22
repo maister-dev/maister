@@ -1,4 +1,40 @@
-import type { WorkspacePrepareArgs } from "./workspace-prepare/admission-and-receipts";
+import type { IsolationCapability } from "../../runtime/execution-isolation";
+import type { IsolationApplication, IsolationRetirement } from "./isolation-store";
+import type { OfflineWorkspaceCommandDriver, QualifiedOfflineWorkspaceCommand } from "./workspace-workload-isolation";
+import type { WorkspaceSources } from "./workspace-source";
+import type { FastifyInstance, FastifyReply } from "fastify";
+import type { Logger } from "pino";
+import type { AppendRuntimeEventInput, HostState, CommandReceiptRow, SettledReceiptRow } from "./host-state";
+import type { SessionRegistry } from "./registry";
+import type { CommandFence } from "./types";
+import type { WorkspaceRegistry } from "./workspace-registry";
+import type {
+  MaterializedWorkspaceInputs,
+  PreparedWorkspace,
+  WorkspaceAssignmentOwner,
+  WorkspaceCommandBinding,
+  WorkspaceCommandRequest,
+  WorkspaceIntegrityBinding,
+  WorkspacePrepareRequest,
+  WorkspaceWorkloadResult,
+  WorkspaceCancelWorkloadResult,
+  WorkspaceGitCheckpointResult,
+  WorkspaceOperationOwner,
+  WorkspaceRetainedBinding,
+  WorkspaceRetainedRequest,
+  WorkspacePublishResult,
+  WorkspaceSyncResult,
+  WorkspaceTerminalPayload,
+  WorkspacePreserveResult,
+  WorkspaceReleaseResult,
+} from "../../runtime/workspace-prepare";
+import type {
+  WorkspaceIntegrityRequest,
+  WorkspaceIntegrityResult,
+  WorkspaceRetainedIntegrityOwner,
+} from "../../runtime/operational-workspace";
+import type { RuntimeObjectRegistry } from "./runtime-objects";
+import type { RuntimeEventPublisher } from "./runtime-event-publisher";
 
 import { createWorkspacePrepareContext } from "./workspace-prepare/admission-and-receipts";
 import { registerWorkspaceLifecycleRoutes } from "./workspace-prepare/routes-lifecycle";
@@ -8,6 +44,10 @@ import { registerWorkspaceWorkloadAndOutputRoutes } from "./workspace-prepare/ro
 export function registerWorkspacePreparation(args: WorkspacePrepareArgs): void {
   const ctx = createWorkspacePrepareContext(args);
 
+import { readWorkspaceIsolationRetirement } from "./command-isolation-retirement";
+import { workspaceIsolationKey } from "./isolation-store";
+import { parseWorkspaceWorkloadControlRequest } from "../../runtime/execution-host-control";
+import { qualifyOfflineWorkspaceCommand, offlineWorkspaceUnavailable } from "./workspace-workload-isolation";
 import { EXECUTION_HOST_KEY_PATTERN } from "../../runtime/execution-host-address";
 import {
   checkpointPayloadSchema,
@@ -326,6 +366,7 @@ type WorkspaceEffect = (
   run: (
     assertOwner: () => void,
     assertMayCreate: () => void,
+    qualification?: QualifiedOfflineWorkspaceCommand,
   ) => Promise<
     | PreparedWorkspace
     | MaterializedWorkspaceInputs
@@ -474,6 +515,8 @@ export function registerWorkspacePreparation(args: {
   events: RuntimeEventPublisher;
   runtimeRoot: string;
   sources: Pick<WorkspaceSources, "get" | "revision">;
+  offlineWorkspaceCommand?: OfflineWorkspaceCommandDriver;
+  readCurrentIsolationCapability?: () => IsolationCapability | undefined;
   onWorkspaceReleased?: (info: {
     runId: string;
     workspaceId: string;
@@ -574,11 +617,15 @@ export function registerWorkspacePreparation(args: {
     row: SettledReceiptRow,
     payload: WorkspaceTerminalPayload,
     completedAt: string,
+    application?: IsolationApplication,
+    retirement?: IsolationRetirement,
+    workspaceOutputs?: readonly AppendRuntimeEventInput[],
   ): void {
     if (row.assignmentId === null)
       throw new SupervisorError("ACP_PROTOCOL", "Workspace receipt has no retained assignment provenance");
     state.putReceiptWithRuntimeEvent({ ...row, completedAt }, {
       terminal: true,
+      ...(workspaceOutputs?.length && { workspaceOutputs }),
       draft: {
         runId: row.runId,
         assignmentId: row.assignmentId,
@@ -588,7 +635,7 @@ export function registerWorkspacePreparation(args: {
         occurredAt: completedAt,
         payload,
       },
-    });
+    }, undefined, application, retirement);
   }
 
   function settleStoppedWorkload(
@@ -596,7 +643,8 @@ export function registerWorkspacePreparation(args: {
     owner: WorkspaceAssignmentOwner,
     result: WorkspaceWorkloadResult,
   ): void {
-    if (receipt.phase !== "completed" || !receipt.eventId || !receipt.requestDigest ||
+    if (state.isolation.getCommand(receipt.commandId) ||
+      receipt.phase !== "completed" || !receipt.eventId || !receipt.requestDigest ||
       !isUnconfirmedWorkspaceReceipt(receipt) || result.quiescence !== "proved" ||
       state.getReceipt(receipt.commandId)?.eventId !== receipt.eventId) return;
     const binding = receiptBinding(receipt);
@@ -618,6 +666,7 @@ export function registerWorkspacePreparation(args: {
   async function finish(
     row: CommandReceiptRow,
     effect: WorkspaceEffect,
+    qualification?: QualifiedOfflineWorkspaceCommand,
   ): Promise<void> {
     const { request, binding } = effect;
     const reconciling = isUnconfirmedWorkspaceReceipt(row);
@@ -635,11 +684,15 @@ export function registerWorkspacePreparation(args: {
             details: { reason: "addressed_stop_before_workspace_delivery" },
           });
       };
-      const result = await effect.run(() => assertCurrent(row), assertMayCreate);
+      const result = await effect.run(() => assertCurrent(row), assertMayCreate, qualification);
       if (result === null) return;
       if (reconciling && request.command.kind === "workspace.cancel" &&
         (result as { quiescence?: unknown }).quiescence !== "proved") return;
-      outcome = { result };
+      if (qualification) {
+        const applied = qualification.applied();
+        if (!applied || !qualification.scopeEmpty()) throw offlineWorkspaceUnavailable();
+        outcome = { result: { ...result, isolationApplied: applied } };
+      } else outcome = { result };
       phase = "completed";
     } catch (error) {
       const confirmedRefusal = isSupervisorError(error) &&
@@ -670,12 +723,18 @@ export function registerWorkspacePreparation(args: {
         { workspaceProcessRetired?: unknown } | undefined;
       const workloadStopped = request.command.kind === "workspace.run" &&
         processReceipt?.workspaceProcessRetired === true;
-      if (isSupervisorError(error) || workloadStopped) {
-        const failure = isSupervisorError(error) ? error : new SupervisorError(
-          "EXECUTOR_UNAVAILABLE",
-          "The workload ended, but its output could not be recorded",
-          { cause: error, details: { reason: "required_output_incomplete" } },
-        );
+      const noStart = qualification?.provedNoStart();
+      if ((!qualification || qualification.hasTerminalProof()) &&
+        (noStart || isSupervisorError(error) || workloadStopped)) {
+        const failure = isSupervisorError(error)
+          ? error
+          : noStart
+            ? offlineWorkspaceUnavailable()
+            : new SupervisorError(
+                "EXECUTOR_UNAVAILABLE",
+                "The workload ended, but its output could not be recorded",
+                { cause: error, details: { reason: "required_output_incomplete" } },
+              );
         const reason = failure.details?.reason;
         outcome = {
           refusal: refusal(
@@ -743,6 +802,15 @@ export function registerWorkspacePreparation(args: {
             | { removalProof?: string }
             | undefined)
         : undefined;
+    const retirement = qualification?.terminalRetirement();
+    const applied = phase === "completed" ? qualification?.applied() : undefined;
+    const application = applied && qualification ? {
+      executionId: qualification.reservation.executionId,
+      requestDigest: qualification.reservation.requestDigest,
+      capabilityDigest: qualification.reservation.capabilityDigest,
+      policyDigest: qualification.reservation.policyDigest,
+      appliedDigest: workspaceEvidenceDigest(applied),
+    } : undefined;
     persistTerminal(
       {
         ...row,
@@ -771,13 +839,16 @@ export function registerWorkspacePreparation(args: {
           ...(processEvidence
             ? {
                 workspaceProcess: processEvidence.workspaceProcess,
-                workspaceProcessRetired: processEvidence.workspaceProcessRetired,
+                workspaceProcessRetired: qualification?.scopeEmpty() || processEvidence.workspaceProcessRetired,
               }
             : {}),
         },
       },
       payload,
       completedAt,
+      application,
+      retirement,
+      phase === "completed" ? qualification?.outputEvents : undefined,
     );
     if (
       request.command.kind === "workspace.release" &&
@@ -860,7 +931,11 @@ export function registerWorkspacePreparation(args: {
       logger.info({ commandId: command.id, runId: existing.runId, assignmentId: existing.assignmentId,
         active: inflight.has(command.id) }, "workspace preparation Stop retained");
     }
-    if (existing && ((existing.phase !== "accepted" && !reconcile) || inflight.has(command.id)))
+    if (existing && (
+      (existing.phase !== "accepted" && !reconcile) ||
+      inflight.has(command.id) ||
+      (request.command.kind === "workspace.run" && state.isolation.getCommand(command.id))
+    ))
       return accept();
 
     if (
@@ -878,6 +953,35 @@ export function registerWorkspacePreparation(args: {
             "Workspace source approval changed since acceptance",
           ),
         );
+    if (!existing && owner.kind === "assignment" && binding.operationId === WORKSPACE_RUN_OPERATION) {
+      const workspace = state.getWorkspace(binding.target.handle);
+      if (workspace?.runId === owner.runId &&
+        state.isolation.hasWorkspaceHold(workspaceIsolationKey(workspace.realPath)))
+        return reply.status(409).send(
+          refusal("CONFLICT", "workspace_in_use", "An isolated scope still owns the workspace"),
+        );
+    }
+    let qualification: QualifiedOfflineWorkspaceCommand | undefined;
+    if (
+      !existing && request.command.kind === "workspace.run" &&
+      binding.operationId === WORKSPACE_RUN_OPERATION &&
+      "isolationIntent" in request.payload
+    ) {
+      const workload = parseWorkspaceWorkloadControlRequest(request, binding.target.handle);
+      try {
+        qualification = qualifyOfflineWorkspaceCommand({
+          request: workload,
+          handle: binding.target.handle,
+          requestDigest,
+          state,
+          driver: args.offlineWorkspaceCommand,
+          readCurrentCapability: args.readCurrentIsolationCapability ?? (() => undefined),
+        });
+      } catch (error) {
+        if (!isSupervisorError(error)) throw error;
+        return reply.status(409).send(refusal(error.code, "isolation_unavailable", error.message));
+      }
+    }
     let provenance: { runId: string; assignmentId: string; assignmentEpoch: number };
     if (owner.kind === "assignment") {
       const { hostKey, runId, assignmentId, assignmentEpoch }: CommandFence = owner;
@@ -976,7 +1080,7 @@ export function registerWorkspacePreparation(args: {
             : command.kind === "workspace.integrity.verify"
               ? "resolve"
               : "new_work",
-      });
+      }, qualification?.reservation);
 
     const execution = finish(
       row,
@@ -992,8 +1096,10 @@ export function registerWorkspacePreparation(args: {
             },
           }
         : effect,
+      qualification,
     )
       .catch((error: unknown) => {
+        qualification?.holdIfUnretired();
         state.reportRuntimeStorageFailure(error);
         logger.error(
           {
@@ -1510,9 +1616,21 @@ export function registerWorkspacePreparation(args: {
   app.post<{ Params: { id: string } }>(
     "/v1/workspaces/:id/commands",
     async (req, reply) => {
-      const parsed = workloadSchema.safeParse(req.body);
       const handle = workspaceHandle.safeParse(req.params.id);
-      if (!parsed.success || !handle.success)
+      let request: ReturnType<typeof parseWorkspaceWorkloadControlRequest> | undefined;
+      try {
+        if (handle.success) {
+          const payload = (req.body as { payload?: unknown } | null)?.payload;
+          if (payload && typeof payload === "object" && Object.hasOwn(payload, "isolationIntent"))
+            request = parseWorkspaceWorkloadControlRequest(req.body, handle.data);
+          else request = workloadSchema.parse(req.body);
+        }
+      } catch {
+        return reply.status(400).send(
+          refusal("PRECONDITION", "invalid_request", "Invalid workspace workload request"),
+        );
+      }
+      if (!request || !handle.success)
         return reply
           .status(400)
           .send(
@@ -1522,7 +1640,6 @@ export function registerWorkspacePreparation(args: {
               "Invalid workspace workload request",
             ),
           );
-      const request = parsed.data;
 
       if (request.owner.hostKey === state.hostKey && !state.getReceipt(request.command.id) && state.isWorkspaceWorkloadCancelled({
         ...request.owner,
@@ -1542,7 +1659,7 @@ export function registerWorkspacePreparation(args: {
           },
         },
         sourceDigest: null,
-        async run(assertOwner) {
+        async run(assertOwner, _assertMayCreate, qualification) {
           const controller = new AbortController();
           workloads.set(request.command.id, controller);
           try {
@@ -1554,6 +1671,11 @@ export function registerWorkspacePreparation(args: {
               objects,
               runtimeRoot,
               signal: controller.signal,
+              ...(qualification && {
+                qualifiedCommand: qualification.command,
+                hasVerifiedScopeRetirement: qualification.scopeEmpty,
+                recordQualifiedOutput: qualification.recordOutput,
+              }),
               assertOwner,
               logger,
             });
@@ -2154,8 +2276,12 @@ export function registerWorkspacePreparation(args: {
         ...outcome
       } = row.body as Record<string, unknown>;
 
+      const isolationRetirement = binding.operationId === WORKSPACE_RUN_OPERATION
+        ? readWorkspaceIsolationRetirement(state, row)
+        : undefined;
       return reply.status(200).send({
         ...record,
+        ...(isolationRetirement && { isolationRetirement }),
         phase: workspacePhase,
         streamId: row.terminalStreamId,
         eventId: row.eventId,

@@ -3,7 +3,7 @@ import type {
   WorkspaceInputObject,
   WorkspaceWorkloadResult,
 } from "../../runtime/workspace-prepare";
-import type { CommandReceiptRow, HostState } from "./host-state";
+import type { AppendRuntimeEventInput, CommandReceiptRow, HostState } from "./host-state";
 import type { RuntimeObjectRegistry } from "./runtime-objects";
 import type { RuntimeEventPublisher } from "./runtime-event-publisher";
 import type { Logger } from "pino";
@@ -58,7 +58,7 @@ import {
 } from "./workspace-workload-process";
 import { protectWorkspaceProcess } from "./workspace-read-only-process";
 import { loadWorkspaceContextMounts, parseWorkspaceContextInputs } from "./workspace-context-inputs";
-import { sealWorkspaceOutput } from "./workspace-output-object";
+import { sealWorkspaceOutput, stageWorkspaceOutput } from "./workspace-output-object";
 import { copyPreparedFlowAssets, runFlowSetup } from "./workspace-flow-setup";
 
 const declarationsSchema = z
@@ -279,6 +279,8 @@ export async function runWorkspaceWorkload(
     signal: AbortSignal;
     logger: Logger;
     qualifiedCommand?: QualifiedWorkspaceCommand;
+    hasVerifiedScopeRetirement?: () => boolean;
+    recordQualifiedOutput?: (event: AppendRuntimeEventInput) => void;
   }>,
 ): Promise<WorkspaceWorkloadResult> {
   const { state, handle, request, assertOwner, runtimeRoot } = input;
@@ -298,7 +300,7 @@ export async function runWorkspaceWorkload(
   if (
     scope
       ? scope.owner_kind !== "workspace_command" || !qualifiedCommand
-      : qualifiedCommand
+      : qualifiedCommand || request.payload.isolationIntent
   )
     isolationUnavailable();
   if (scope && scope.request_digest !== workspaceCommandRequestDigest(request, {
@@ -462,6 +464,15 @@ export async function runWorkspaceWorkload(
     ? join(artifactRoot, "output.json")
     : outputDirectory && declaration.structuredOutput === "jsonFile" ? join(outputDirectory, "output.json") : undefined;
   const source = { workspaceWorkloadCommandId: request.command.id };
+  async function sealOutput(
+    output: Readonly<{ logicalName: string; mimeType: string; bytes: Buffer }>,
+  ): Promise<WorkspaceInputObject> {
+    if (!input.recordQualifiedOutput) return sealWorkspaceOutput(input, owner, { ...output, source });
+    const sealed = await stageWorkspaceOutput(input, owner, { ...output, source });
+    input.recordQualifiedOutput(sealed.event);
+
+    return sealed.reference;
+  }
   const sealedArtifacts: WorkspaceInputObject[] = [];
   let result: Awaited<ReturnType<typeof executeWorkspaceWorkloadProcess>>;
   let declaredOutput:
@@ -473,7 +484,7 @@ export async function runWorkspaceWorkload(
     bytes: Buffer,
   ): Promise<void> {
     assertOwner();
-    const reference = await sealWorkspaceOutput(input, owner, {
+    const reference = await sealOutput({
       logicalName: workspaceArtifactName(
         request.command.id,
         workspaceArtifactKey(artifact),
@@ -481,7 +492,6 @@ export async function runWorkspaceWorkload(
       mimeType:
         retainedArtifactTextType(artifact.path) ?? "application/octet-stream",
       bytes,
-      source,
     });
 
     sealedArtifacts.push(reference);
@@ -561,8 +571,8 @@ export async function runWorkspaceWorkload(
       qualifiedCommand &&
       completed.retired &&
       (processGroup === undefined ||
-        state.isolation.getCommand(request.command.id)?.retirement_kind !==
-          "scope_empty")
+        !(input.hasVerifiedScopeRetirement?.() ??
+          state.isolation.getCommand(request.command.id)?.retirement_kind === "scope_empty"))
     )
       throw new SupervisorError(
         "PRECONDITION",
@@ -685,17 +695,15 @@ export async function runWorkspaceWorkload(
   }
   if (qualifiedCommand) assertOwner();
   const objects = [
-    await sealWorkspaceOutput(input, owner, {
+    await sealOutput({
       logicalName: "workload-stdout.txt",
       mimeType: "text/plain",
       bytes: result.stdout,
-      source,
     }),
-    await sealWorkspaceOutput(input, owner, {
+    await sealOutput({
       logicalName: "workload-stderr.txt",
       mimeType: "text/plain",
       bytes: result.stderr,
-      source,
     }),
   ];
   let checkValidity: WorkspaceWorkloadResult["checkValidity"] = "notRequested";
@@ -710,11 +718,10 @@ export async function runWorkspaceWorkload(
     if (declaredOutput?.kind === "present") {
       checkValidity = jsonValidity(declaredOutput.bytes);
       objects.push(
-        await sealWorkspaceOutput(input, owner, {
+        await sealOutput({
           logicalName: "workload-result.json",
           mimeType: "application/json",
           bytes: declaredOutput.bytes,
-          source,
         }),
       );
     }
