@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { validateStandaloneReceipt, assertCurrentReport, laneFailure, isolationCaseTitles, laneConcurrency, lanePackages, laneSuites, vitestArgs, validateLaneReport, requiredIsolationCases, webShardFiles, webRemainderFiles, parseLaneInvocation } from "./run-stage-ab-tests.mjs";
 import { ciTestReceipt } from "./ci-test-receipt.mjs";
-import { databaseSites } from "./test-database-sites.mjs";
+import { databaseSites, databaseWrapperCalls } from "./test-database-sites.mjs";
 import { compareTestCases, compareVitestList } from "./compare-test-cases.mjs";
 import { COVERAGE_GROUPS } from "./validate-requirement-coverage.mjs";
 import { externalIntegrationFiles } from "./validate-external-collection.mjs";
@@ -43,6 +43,21 @@ test("fixture inventory distinguishes historical, template and dynamic ownership
   ]);
   assert.equal(sites[0].cutoff, "0360_workspace_integrity_limits");
   assert(!JSON.stringify(sites).includes("private"));
+});
+
+test("database wrapper calls follow the imported binding without attributing shadowed calls or diagnostic readers", () => {
+  const calls = databaseWrapperCalls("web/lib/brain/__tests__/owner.integration.test.ts", [
+    'import { startBrainTestDb as start } from "./helpers";',
+    'import { postgresDiagnostics } from "@/test-support/production-fault-fixture";',
+    'await start("sensitive");',
+    'function another(start) { return start(); }',
+    'await postgresDiagnostics(database);',
+    'import { startBrainTestDb } from "./unrelated";',
+    'await startBrainTestDb();',
+  ].join("\n"));
+  assert.deepEqual(calls, [{
+    line: 3, helper: "startBrainTestDb", owner: "web/lib/brain/__tests__/helpers.ts",
+  }]);
 });
 
 test("historical fixture discovery respects lexical shadowing, table parameters and nullable cutoffs", () => {

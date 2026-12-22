@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 
 import { selectBrowserSeed } from "../web/e2e/browser-selection.ts";
-import { databaseSites } from "./test-database-sites.mjs";
+import { databaseSites, databaseWrapperCalls } from "./test-database-sites.mjs";
 import { compareTestCases, compareVitestList } from "./compare-test-cases.mjs";
 import { isolationFiles, laneSuites, webRemainderFiles, webShardFiles } from "./run-stage-ab-tests.mjs";
 import { COVERAGE_GROUPS, matrixRows, testIdPattern, testIdsInSource } from "./validate-requirement-coverage.mjs";
@@ -122,6 +122,26 @@ function qualification(path, source) {
   };
 }
 
+// Spawned workers are separate process boundaries. Keep their call sites
+// separate from the modules which only read a diagnostic or start a child.
+const databaseChildren = new Map([
+  ["web/test-support/__tests__/execution-ab-reaper.integration.test.ts", "web/test-support/fixtures/reaper-database-worker.mjs"],
+  ["web/test-support/__tests__/execution-ab-process-cleanup.integration.test.ts", "web/test-support/fixtures/process-cleanup-stack.ts"],
+  ["web/test-support/__tests__/pg-container.test.ts", "web/test-support/__tests__/fixtures/docker-probe-child.ts"],
+  ["web/test-support/__tests__/pg-container.integration.test.ts", "web/test-support/__tests__/fixtures/docker-probe-child.ts"],
+]);
+const suiteFiles = new Set(tracked);
+const databaseOwners = git("grep", "-lz", "-e", "pg-container", "-e", "PostgresTestDb", "-e", "new PostgreSqlContainer",
+  "--", "web/*.ts", "web/*.tsx", "web/*.mjs", "scripts/*.mjs").split("\0")
+  .filter(path => path && !suiteFiles.has(path) && path !== "web/test-support/pg-container.ts")
+  .flatMap(path => {
+    const source = read(path);
+    const databaseCalls = databaseSites(path, source);
+    const independentContainers = locations(source, /\bnew PostgreSqlContainer\s*\(/);
+    if (!databaseCalls.length && !independentContainers.length) return [];
+    return [{ path, databaseSites: databaseCalls, independentContainers, sites: fixtureSites(source) }];
+  });
+
 const rows = tracked.map(path => {
   const source = read(path);
   const project = path.endsWith(".spec.ts") ? "browser"
@@ -135,10 +155,19 @@ const rows = tracked.map(path => {
     path, project, platform, owners: selected, ids, primaryFor: ids.flatMap(id => requirements.get(id) ?? []),
     qualification: project === "qualification" ? qualification(path, source) : undefined,
     sites: fixtureSites(source), databaseSites: databaseSites(path, source),
+    databaseWrappers: databaseWrapperCalls(path, source), databaseChild: databaseChildren.get(path),
     setup: [...new Set(source.match(/\b(?:start\w*PostgresTestDb\w*|startProductionFaultSuite|startRealSupervisor|startRealWeb|buildProductionWeb)(?=\s*\()/g) ?? [])],
     directRunInsert: /insert\s+into\s+"?runs"?\b/i.test(source),
   };
 });
+for (const [caller, child] of databaseChildren) {
+  assert(suiteFiles.has(caller) && databaseOwners.some(entry => entry.path === child),
+    "Missing database child or caller: " + caller);
+}
+for (const row of rows) {
+  for (const { owner } of row.databaseWrappers)
+    assert(databaseOwners.some(entry => entry.path === owner), "Missing database wrapper owner: " + owner);
+}
 assert.deepEqual(rows.flatMap(row => row.qualification ? [row.qualification.key] : []).sort(),
   [...profiles.keys()].sort(), "Stale or duplicated qualification owner");
 const expected = rows.filter(row => /^(?:web|supervisor|mcp)\//.test(row.path) &&
@@ -313,5 +342,5 @@ const comparisons = references.map((file, i) => {
 });
 console.log(JSON.stringify({
   revision: git("rev-parse", "HEAD").trim(), platform: process.platform, node: process.version,
-  files: rows.length, vitestFiles: collected.length, groups: Object.keys(COVERAGE_GROUPS), workflow: workflowInventory(), rows, reports, browserProfiles, comparisons,
+  files: rows.length, vitestFiles: collected.length, groups: Object.keys(COVERAGE_GROUPS), workflow: workflowInventory(), databaseOwners, rows, reports, browserProfiles, comparisons,
 }));

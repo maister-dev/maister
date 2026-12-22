@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C2 bounded evidence and C6 Darwin Scratch isolation. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C2 diagnostic limits, C6 Scratch and prompt drivers. Hosted CI is not authorized.
 
 ## Settings
 
@@ -226,7 +226,8 @@ pnpm --filter @maister/supervisor test:integration
 - [ ] **T09 M** Classify call sites by lineage, migration cutoff, storage, writer capability, global DDL, external processes, transaction shape, fixture cardinality and actual pool use. Preserve bare, UpTo, upgrade, restart, real concurrent transactions, multiple clients, cross-process, physical isolation, process-death and independent Docker modes. Keep existing qualified fault templates with their storage policy. Preserve main then Brain, journals, 512 MiB tmpfs vs volume, WAL settings and current writer declaration on every required connection.
   - [x] Classify 907 direct PostgreSQL calls across 823 integration files by lineage, cutoff, options and writer policy.
   - [x] Resolve the 39 previously dynamic direct cutoffs from lexical bindings, parameter tables and conditional branches against the main journal.
-  - [ ] Inspect indirect calls, actual pool use and specialized ownership.
+  - [x] Link 41 reviewed wrapper calls in 31 integration files to Brain, Spaces, selected hosts, Linux lifecycle and production fault allocations. Include four child-process controls and the independent Ryuk worker. Keep E2E, smoke and generator sites separate.
+  - [ ] Compare actual pool use with static policies and verify specialized ownership across platforms.
 - [x] **T10 M** Exercise the existing main and main+Brain template contracts. Verify frozen source, independent writes of identical keys, clone URL propagation, committed visibility on a second connection, two workers/worktrees, template shutdown during allocation, connection leak refusal, failed migration and death. Close every pool before ordinary DROP, keep leak evidence and explicit errors. No FORCE drops or reuse of a failed template. Keep prepared data immutable, deterministic and independent of paths, clocks, authority or live sessions.
   - [x] Pass all five real template controls including concurrent private writes with identical keys and second-connection readback.
   - [x] Verify independent worktrees and owner death on Node 24 and 26. Verify a deliberate SQL migration failure with real PostgreSQL on Node 24.
@@ -747,6 +748,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C6 · T24. All 183/183 declared prompt cases passed on Node 24 arm64. Flow 80 in 1,603.448 s, Agent 76 in 979.766 s, consensus 27 in 323.346 s. One invocation, clean sweep. Only two of the three expected migration sequences are visible in the retained log. Leave resource equivalence unproven. Preserve separate drivers and fault boundaries.
 
 - C2 · T07. A missing log masked the real child startup failure with ENOENT. Both diagnostic failures now follow the first cause. The first post-fix run expired acquiring the testcontainers reaper before collection. An observed Ryuk container had no published port. Separate diagnostics on Node 24.24.0 and 26.13.1 each passed 5/5. Keep the acquisition interruption open. Web unit checkpoint 10,709/10,709, docs, requirements and contract checks passed before this change.
+
+- C1/C3 · T01/T09. Node 24.24.0 and 26.13.1 Darwin discovered identical rows and database owners, 2,281 files and 2,132 Vitest entries. At this checkpoint 899 direct calls in 822 Web integration files, 41 wrapper calls in 31, and three integration child-process links cover 854 unique files out of 876. Spaces uses both direct and indirect calls. The unit Docker probe is the fourth child link. Fifteen non-suite modules contain 15 helper sites plus an independent reaper worker. A shadowed import, an unrelated helper and a diagnostics-only import produce no allocation. These are static references.
 
 ## Commit Plan
 

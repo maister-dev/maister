@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { posix } from "node:path";
 
 const ts = createRequire(new URL("../web/package.json", import.meta.url))("typescript");
 const journal = JSON.parse(readFileSync(new URL("../web/lib/db/migrations/meta/_journal.json", import.meta.url), "utf8"));
@@ -112,4 +113,39 @@ export function databaseSites(file, source) {
   }
   visit(tree);
   return sites;
+}
+
+// These wrappers allocate in their own modules. The caller's line identifies
+// a possible acquisition, never a measured count or a second direct site.
+const wrappers = new Map([
+  ["startBrainTestDb", "web/lib/brain/__tests__/helpers.ts"],
+  ["startDisposableDeployment", "web/lib/spaces/__tests__/disposable-deployment.ts"],
+  ["startLinuxLifecycleFixture", "web/test-support/linux-lifecycle-fixture.ts"],
+  ["startProductionFaultSuite", "web/test-support/production-fault-fixture.ts"],
+  ["withSelectedHostCase", "web/test-support/selected-host-case.ts"],
+]);
+
+export function databaseWrapperCalls(file, source) {
+  if (![...wrappers.keys()].some(name => source.includes(name))) return [];
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const checker = localChecker(tree);
+  const calls = [];
+  function visit(node) {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+      const binding = checker.getSymbolAtLocation(node.expression)?.declarations?.[0];
+      if (binding && ts.isImportSpecifier(binding)) {
+        const helper = (binding.propertyName ?? binding.name).text;
+        const owner = wrappers.get(helper);
+        const specifier = binding.parent.parent.parent.moduleSpecifier.text;
+        const path = specifier.startsWith("@/") ? "web/" + specifier.slice(2)
+          : posix.join(posix.dirname(file), specifier);
+        if (owner && (path === owner || path + ".ts" === owner)) {
+          calls.push({ line: tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1, helper, owner });
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(tree);
+  return calls;
 }
