@@ -1,3 +1,4 @@
+import type { ProtectedProjectSetupDriver } from "./protected-project-setup";
 import type { ApprovedRunner } from "./runner-smoke-engine";
 import { readProjectChecks } from "../../runtime/project-checks";
 import { observeProjectChecks, ProviderRateLimited } from "./project-checks";
@@ -33,7 +34,7 @@ import {
   readProjectMutation,
   readProjectDisposal,
   readConfigCommit,
-  readProjectSetup,
+  readProjectSetupRequest,
   readProjectMcpProbe,
   readConfigPush,
   readProjectLookup,
@@ -44,7 +45,7 @@ import {
 import { RepositoryReadFailure } from "./repository-read";
 import { registerRepositoryReads } from "./repository-read-spool";
 import { applyProjectMcpProbe } from "./project-mcp-probe";
-import { applyProjectSetup } from "./project-dependency-setup";
+import { applyProjectSetup, applyProtectedProjectSetup } from "./project-dependency-setup";
 import { applyManagedConfig } from "./managed-project-config";
 import { disposeManagedCheckout } from "./managed-checkout-disposal";
 import { acquireManagedCheckout } from "./managed-project-checkout";
@@ -81,7 +82,9 @@ function refuse(reply: FastifyReply, error: unknown) {
     return reply.code(409).send({
       status: 409,
       code: "PRECONDITION",
-      reason: "project_binding_required",
+      reason: error.details?.reason === "isolation_unavailable"
+        ? "isolation_unavailable"
+        : "project_binding_required",
     });
   throw error;
 }
@@ -91,6 +94,7 @@ export function registerProjectOperations(
   state: HostState,
   approved: ApprovedRunner,
   runtimeRoot: string,
+  protectedSetup?: ProtectedProjectSetupDriver,
 ): void {
   app.addHook("onReady", async () => {
     await recoverRegistrationInspections(state);
@@ -390,18 +394,22 @@ export function registerProjectOperations(
   );
   app.post<{ Params: { id: string } }>(
     "/v1/projects/:id/setup",
-    { onRequest, bodyLimit: 4096 },
+    { onRequest, bodyLimit: 16384 },
     async (request, reply) => {
       let claim;
       try {
-        claim = readProjectSetup(request.body);
+        claim = readProjectSetupRequest(request.body);
       } catch {
         return reply.code(400).send(invalid);
       }
       if (claim.projectId !== request.params.id)
         return reply.code(409).send(conflict);
       try {
-        return reply.code(202).send(await applyProjectSetup(state, claim));
+        const { isolationIntent, ...setup } = claim;
+        const receipt = isolationIntent
+          ? await applyProtectedProjectSetup(state, setup, isolationIntent, protectedSetup)
+          : await applyProjectSetup(state, setup);
+        return reply.code(202).send(receipt);
       } catch (error) {
         return refuse(reply, error);
       }

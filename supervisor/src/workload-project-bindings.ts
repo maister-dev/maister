@@ -1,3 +1,4 @@
+import type { ProtectedProjectSetupDriver } from "./protected-project-setup";
 import type { FastifyInstance } from "fastify";
 import type { ProjectBindingUpdate } from "../../runtime/execution-host-project-binding";
 
@@ -30,8 +31,9 @@ export function registerWorkloadProjectBindings(
   state: HostState,
   approved: ApprovedRunner,
   runtimeRoot: string,
+  protectedSetup?: ProtectedProjectSetupDriver,
 ): WorkspaceSources {
-  registerProjectOperations(app, state, approved, runtimeRoot);
+  registerProjectOperations(app, state, approved, runtimeRoot, protectedSetup);
   app.get<{ Params: { repositoryId: string } }>(
     "/_workload/project-facade/:repositoryId",
     async (_request, reply) => reply.send({ state: "unready", reason: "facade_https_proof_required" }),

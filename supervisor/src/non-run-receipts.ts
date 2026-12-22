@@ -18,7 +18,10 @@ import type {
   ProjectFailure,
 } from "../../runtime/execution-host-project-operation";
 import type { SqliteStorage } from "./sqlite-storage";
-import type { IsolationApplied } from "../../runtime/execution-isolation";
+import type {
+  IsolationApplied,
+  IsolationRetirement as ProjectIsolationRetirement,
+} from "../../runtime/execution-isolation";
 import { workspaceIsolationKey, type IsolationApplication, type IsolationReservation, type IsolationRetirement, type IsolationStore } from "./isolation-store";
 
 import { createHash } from "node:crypto";
@@ -129,6 +132,9 @@ function receiptOf(row: StoredReceipt, key: ProjectLookup): ProjectReceipt {
       ? result.preview
         ? { result: result.result, preview: result.preview }
         : { result: result.proof || result.isolationApplied ? result.result : result }
+      : {}),
+    ...(result?.isolationApplied && row.purpose === "dependency_setup"
+      ? { isolationApplied: result.isolationApplied }
       : {}),
     ...(row.error_json !== null ? { error: JSON.parse(row.error_json) } : {}),
   });
@@ -251,9 +257,56 @@ export function projectReceiptStore(ctx: ReceiptContext) {
   function lookup(key: ProjectLookup): ProjectReceipt | null {
     const row = load(key);
     if (!row) return null;
-    return row.retired_at
+    const receipt: ProjectReceipt = row.retired_at
       ? { ...projectLookup(key), phase: "retired" }
       : receiptOf(row, key);
+    const isolationRetirement = setupRetirement(row, key);
+    return isolationRetirement
+      ? readProjectReceipt({ ...receipt, isolationRetirement })
+      : receipt;
+  }
+
+  function setupRetirement(
+    row: StoredReceipt,
+    key: ProjectLookup,
+  ): ProjectIsolationRetirement | undefined {
+    if (row.purpose !== "dependency_setup" || !row.project_id) return;
+    const scope = ctx.isolation.getOperation(key.operationId);
+    if (
+      scope?.owner_kind !== "project_setup" ||
+      scope.phase !== "retired" ||
+      scope.host_key !== row.host_key ||
+      scope.store_id !== key.storeId ||
+      scope.request_digest !== key.requestDigest ||
+      scope.authority_digest !== row.authority_digest ||
+      !scope.retirement_kind ||
+      !scope.retirement_digest ||
+      !scope.retired_at
+    )
+      return;
+    const reason = scope.retirement_kind === "os_boot_changed"
+      ? "boot_changed"
+      : scope.retirement_kind;
+    return {
+      version: 1,
+      owner: {
+        kind: "project_setup",
+        operationId: key.operationId,
+        scope: { kind: "project", projectId: row.project_id },
+      },
+      target: {
+        hostKey: scope.host_key,
+        storeId: scope.store_id,
+        bootId: scope.supervisor_boot_id,
+        capabilityDigest: scope.capability_digest,
+        workspace: null,
+      },
+      policyDigest: scope.policy_digest,
+      reason,
+      ...(reason === "no_start" ? {} : { executionId: scope.execution_id }),
+      evidenceDigest: scope.retirement_digest,
+      observedAt: scope.retired_at,
+    };
   }
   // Serialize a negative acknowledgement against every admission on this store.
   // Delayed delivery will find this exact terminal identity before any checkout access.
@@ -754,7 +807,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         db.prepare(
           "UPDATE managed_project_checkouts SET writer_claim_id=NULL WHERE writer_claim_id=?",
         ).run(receipt.operationId);
-      return receipt;
+      return lookup(receipt) ?? conflict();
     });
   }
   function retire(ack: ProjectRetirement): ProjectReceipt {

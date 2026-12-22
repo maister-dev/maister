@@ -170,6 +170,9 @@ function protectedSetupReplay(
     intent.owner.operationId !== claim.operationId ||
     intent.owner.scope.projectId !== claim.projectId ||
     scope.request_digest !== claim.requestDigest ||
+    intent.target.workspace !== null ||
+    intent.expiresAt !== claim.deadline ||
+    intent.authorityDigest !== claim.authorityDigest ||
     scope.authority_digest !== intent.authorityDigest ||
     scope.policy_digest !== intent.policyDigest ||
     scope.capability_digest !== intent.target.capabilityDigest ||

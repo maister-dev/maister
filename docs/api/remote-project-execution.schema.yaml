@@ -546,6 +546,13 @@ definitions:
       memberRef: {"$ref":"#/definitions/Id"}
       runnerDigest: {"$ref":"#/definitions/Digest"}
       projection: {"$ref":"#/definitions/ProjectObject"}
+      isolationIntent:
+        description: The protected intent expires at the sealed setup deadline.
+        allOf:
+          - $ref: "execution-isolation.schema.yaml#/definitions/IsolationIntent"
+          - properties:
+              owner: { properties: { kind: { const: project_setup } } }
+              target: { properties: { workspace: { type: "null" } } }
   EnvRefProbe:
     type: object
     additionalProperties: false
@@ -735,7 +742,23 @@ definitions:
       result: {"$ref":"#/definitions/ProjectObject"}
       preview: {"$ref":"#/definitions/Preview"}
       error: {"$ref":"#/definitions/Failure"}
+      isolationApplied:
+        allOf:
+          - $ref: "execution-isolation.schema.yaml#/definitions/IsolationApplied"
+          - properties:
+              owner: { properties: { kind: { const: project_setup } } }
+              target: { properties: { workspace: { type: "null" } } }
+      isolationRetirement:
+        allOf:
+          - $ref: "execution-isolation.schema.yaml#/definitions/IsolationRetirement"
+          - properties:
+              owner: { properties: { kind: { const: project_setup } } }
+              target: { properties: { workspace: { type: "null" } } }
     allOf:
+      - if: { required: [isolationApplied] }
+        then:
+          properties: { phase: { const: completed } }
+          not: { required: [preview] }
       - {"if":{"required":["preview"]},"then":{"properties":{"phase":{"const":"completed"}}}}
       - {"if":{"properties":{"phase":{"const":"completed"}}},"then":{"required":["result"]},"else":{"not":{"required":["result"]}}}
       - {"if":{"properties":{"phase":{"const":"rejected"}}},"then":{"required":["error"]},"else":{"not":{"required":["error"]}}}

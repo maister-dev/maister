@@ -91,6 +91,13 @@ describe("workload project runner, model, env-ref, and MCP probes", () => {
           : join(runtimeRoot, "runner.sock");
       await workload.listen({ path: sockPath });
       vi.stubEnv("MAISTER_WORKLOAD_SOCKET", sockPath);
+      const protectedCheck = await workload.inject({
+        method: "POST",
+        url: "/_workload/runner-checks",
+        payload: { ...payload, isolationIntent: { version: 1 } },
+      });
+      expect(protectedCheck.statusCode).toBe(400);
+      expect(protectedCheck.json()).toEqual({ reason: "invalid_runner_check_profile" });
       const check = (admit = async (): Promise<void> => {}) =>
         executeWorkloadControl(
           { operation: "checkProjectRunner", arguments: [payload] },
@@ -479,6 +486,15 @@ describe("workload project runner, model, env-ref, and MCP probes", () => {
         command: process.execPath,
         args: [fakeMcpFixture, "ok"],
       });
+      const protectedProbe = await workload.inject({
+        method: "POST",
+        url: "/_workload/mcp-probe",
+        headers: { [EXECUTION_HOST_KEY_HEADER]: host.hostKey },
+        payload: { ...stdioProbe.command.arguments[0], isolationIntent: { version: 1 } },
+      });
+      expect(protectedProbe.statusCode).toBe(400);
+      expect(host.projectOperations.lookup(stdioProbe.command.arguments[0])).toBeNull();
+
       const stdioReply = await executeWorkloadControl(
         stdioProbe.command,
         AbortSignal.timeout(10_000),

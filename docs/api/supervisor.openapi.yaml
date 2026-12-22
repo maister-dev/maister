@@ -1161,7 +1161,9 @@ paths:
       operationId: runProjectSetup
       x-designed-execution-isolation-operation: execution-isolation.schema.yaml#/x-operations/runProjectSetup
       summary: Prepare one trusted dependency on its approved execution host
-      description: Verify the store, project grant, sealed dependency tree and script digest before invoking setup.sh. A prior unresolved writer blocks replacement.
+      description: |
+        Verify the store, project grant, sealed dependency tree and script digest before invoking setup.sh. A prior unresolved writer blocks replacement.
+        The developer-only protected variant requires a qualified local driver for the exact isolation intent before setup can start. It returns applied evidence with the completed receipt.
       x-remote-project-request: remote-project-execution.schema.yaml#/definitions/Setup
       x-remote-project-response: remote-project-execution.schema.yaml#/definitions/Receipt
       parameters:
@@ -1180,7 +1182,7 @@ paths:
               schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Receipt' }
         "400": { description: Malformed project operation. }
         "403": { description: Incorrect workload identity. }
-        "409": { description: Operation scope or digest conflict. }
+        "409": { description: "Operation scope or digest conflict, or the requested protected setup is unavailable." }
   /v1/projects/{id}/config-commit:
     post:
       tags: [execution-host]

@@ -17,8 +17,15 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
+import Fastify from "fastify";
+import { EXECUTION_HOST_KEY_HEADER } from "../../../runtime/execution-host-address";
+import { registerWorkloadProjectBindings } from "../../src/workload-project-bindings";
+
 import { isolationCapabilityDigest } from "../../../runtime/execution-isolation";
 import {
+  projectLookup,
+  projectReceiptDigest,
+  readProjectReceipt,
   setupMaterialKey,
   setupOperationDigest,
   setupResourceKey,
@@ -335,18 +342,49 @@ test(
       assert.equal(runs, 0);
       assert.equal(state.projectOperations.lookup(claim), null);
 
-      const lostReply = new Error("Setup reply was lost after commit");
-      await assert.rejects(
-        async () => {
-          await applyProtectedProjectSetup(state, claim, intent, driver);
-          throw lostReply;
-        },
-        (error) => error === lostReply,
-      );
+      const sendSetup = async (
+        routeDriver?: ProtectedProjectSetupDriver,
+        requestIntent = intent,
+      ) => {
+        const app = Fastify();
+        registerWorkloadProjectBindings(app, state, () => undefined, root, routeDriver);
+        try {
+          return await app.inject({
+            method: "POST",
+            url: "/v1/projects/project-a/setup",
+            headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
+            payload: { ...claim, isolationIntent: requestIntent },
+          });
+        } finally {
+          await app.close();
+        }
+      };
+
+      const unavailable = await sendSetup();
+      assert.equal(unavailable.statusCode, 409, unavailable.body);
+      assert.equal(unavailable.json().reason, "isolation_unavailable");
+      assert.equal(state.projectOperations.lookup(claim), null);
+      const lostReply = await sendSetup(driver);
+      assert.equal(lostReply.statusCode, 202, lostReply.body);
 
       const receipt = state.projectOperations.lookup(claim);
       const retiredScope = state.isolation.getOperation(operationId);
       assert.equal(receipt?.phase, "completed");
+      assert.equal(receipt.isolationApplied?.executionId, retiredScope?.execution_id);
+      assert.equal(receipt.isolationRetirement?.reason, "scope_empty");
+      assert.deepEqual(readProjectReceipt(lostReply.json()), receipt);
+      const { isolationApplied: _applied, ...completedWithoutApplication } = receipt;
+      assert.throws(
+        () => readProjectReceipt(completedWithoutApplication),
+        /requires applied isolation evidence/,
+      );
+      assert.throws(() => readProjectReceipt({
+        ...receipt,
+        isolationRetirement: {
+          ...receipt.isolationRetirement,
+          observedAt: new Date(0).toISOString(),
+        },
+      }), /disagrees with the applied scope/);
       assert.equal(retiredScope?.retirement_kind, "scope_empty");
       const installedPath = join(materialDirectory, "installed.txt");
       assert.equal(await readFile(installedPath, "utf8"), "installed");
@@ -356,10 +394,15 @@ test(
       assert.equal(state.storeId, intent.target.storeId);
       assert.notEqual(state.bootId, intent.target.bootId);
       assert.deepEqual(state.isolation.getOperation(operationId), retiredScope);
-      assert.deepEqual(
-        await applyProtectedProjectSetup(state, claim, intent, driver),
-        receipt,
-      );
+      const replay = await sendSetup();
+      assert.equal(replay.statusCode, 202, replay.body);
+      assert.deepEqual(replay.json(), receipt);
+      const changedExpiry = await sendSetup(undefined, {
+        ...intent,
+        expiresAt: new Date(Date.parse(deadline) + 1).toISOString(),
+      });
+      assert.equal(changedExpiry.statusCode, 409, changedExpiry.body);
+      assert.equal(changedExpiry.json().reason, "isolation_unavailable");
       assert.equal(runs, 1);
       assert.equal(await readFile(installedPath, "utf8"), "installed");
 
@@ -456,6 +499,42 @@ test(
           readFile(join(materialDirectory, "installed.txt")),
           { code: "ENOENT" },
         );
+      }
+
+      const app = Fastify();
+      registerWorkloadProjectBindings(app, state, () => undefined, root);
+      try {
+        const url = "/non-run-commands/" + operationId;
+        const headers = { [EXECUTION_HOST_KEY_HEADER]: state.hostKey };
+        const getReceipt = () => app.inject({
+          method: "GET",
+          url,
+          headers: {
+            ...headers,
+            "x-maister-project-host": claim.hostId,
+            "x-maister-project-store": claim.storeId,
+            "x-maister-project-request": claim.requestDigest,
+          },
+        });
+        const fetched = await getReceipt();
+        assert.equal(fetched.statusCode, 200, fetched.body);
+        assert.deepEqual(readProjectReceipt(fetched.json()), receipt);
+        const retired = await app.inject({
+          method: "POST",
+          url: url + "/retire",
+          headers,
+          payload: { ...projectLookup(claim), appliedDigest: projectReceiptDigest(receipt) },
+        });
+        assert.equal(retired.statusCode, 200, retired.body);
+        const compacted = await getReceipt();
+        assert.equal(compacted.statusCode, 200, compacted.body);
+        assert.deepEqual(readProjectReceipt(compacted.json()), {
+          ...projectLookup(claim),
+          phase: "retired",
+          isolationRetirement: receipt.isolationRetirement,
+        });
+      } finally {
+        await app.close();
       }
     } finally {
       state.close();

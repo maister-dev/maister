@@ -81,7 +81,7 @@ export function qualifyProtectedProjectSetup(
     target.bootId !== state.bootId ||
     target.workspace !== null ||
     intent.authorityDigest !== claim.authorityDigest ||
-    deadline > Date.parse(claim.deadline) ||
+    intent.expiresAt !== claim.deadline ||
     policy.workspace !== "none" ||
     policy.network !== "none" ||
     [

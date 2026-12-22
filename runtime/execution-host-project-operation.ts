@@ -1,3 +1,11 @@
+import {
+  parseIsolationApplied,
+  parseIsolationIntent,
+  parseIsolationRetirement,
+  type IsolationApplied,
+  type IsolationIntent,
+  type IsolationRetirement,
+} from "./execution-isolation.ts";
 import type { ProjectChecks } from "./project-checks.ts";
 import type { RunnerProbeScope } from "./project-runner-probe.ts";
 import { remoteChange, type RemoteChange } from "./managed-remote.ts";
@@ -141,9 +149,10 @@ export type ProjectFailure =
     };
 
 export type ProjectReceipt = ProjectLookup &
+  Readonly<{ isolationRetirement?: IsolationRetirement }> &
   (
     | { phase: "accepted" | "indeterminate" | "retired" }
-    | { phase: "completed"; result: ProjectObject; preview?: DiscoveryPreview }
+    | { phase: "completed"; result: ProjectObject; preview?: DiscoveryPreview; isolationApplied?: IsolationApplied }
     | { phase: "rejected"; error: ProjectFailure }
   );
 
@@ -172,7 +181,8 @@ export function projectOperationDigest(
 }
 
 export function projectReceiptDigest(receipt: ProjectReceipt): string {
-  return workspaceEvidenceDigest(["project-receipt.v1", receipt]);
+  const { isolationRetirement: _retirement, ...outcome } = receipt;
+  return workspaceEvidenceDigest(["project-receipt.v1", outcome]);
 }
 
 const lookupFields = ["operationId", "hostId", "storeId", "requestDigest"];
@@ -302,6 +312,51 @@ export function readProjectMutation(value: unknown): ProjectMutation {
 }
 
 export function readProjectReceipt(value: unknown): ProjectReceipt {
+  if (
+    typeof value !== "object" || value === null ||
+    !(Object.hasOwn(value, "isolationApplied") || Object.hasOwn(value, "isolationRetirement"))
+  )
+    return readProjectReceiptBody(value);
+
+  const raw = value as Record<string, unknown>;
+  const { isolationApplied, isolationRetirement, ...body } = raw;
+  const receipt = readProjectReceiptBody(body);
+  const retirement = Object.hasOwn(raw, "isolationRetirement")
+    ? parseIsolationRetirement(isolationRetirement)
+    : undefined;
+  const applied = Object.hasOwn(raw, "isolationApplied")
+    ? parseIsolationApplied(isolationApplied)
+    : undefined;
+  for (const proof of [retirement, applied]) {
+    if (
+      proof && (
+        proof.owner.kind !== "project_setup" ||
+        proof.owner.operationId !== receipt.operationId ||
+        proof.target.storeId !== receipt.storeId ||
+        proof.target.workspace !== null
+      )
+    )
+      throw new Error("Project setup isolation evidence has the wrong owner or store");
+  }
+  if (retirement && receipt.phase === "completed" && !applied)
+    throw new Error("Completed protected project setup requires applied isolation evidence");
+  if (retirement && applied && (
+    retirement.executionId !== applied.executionId ||
+    retirement.reason !== "scope_empty" ||
+    Date.parse(retirement.observedAt) < Date.parse(applied.appliedAt) ||
+    workspaceEvidenceDigest([retirement.owner, retirement.target, retirement.policyDigest]) !==
+      workspaceEvidenceDigest([applied.owner, applied.target, applied.policyDigest])
+  ))
+    throw new Error("Project setup isolation retirement disagrees with the applied scope");
+
+  const result = retirement ? { ...receipt, isolationRetirement: retirement } : receipt;
+  if (!applied) return result;
+  if (result.phase !== "completed" || result.preview)
+    throw new Error("Unexpected applied project setup isolation evidence");
+  return { ...result, isolationApplied: applied };
+}
+
+function readProjectReceiptBody(value: unknown): ProjectReceipt {
   const keys = [...lookupFields, "phase"];
   const simple = exactRecord(value, keys);
   if (
@@ -595,6 +650,20 @@ export function setupOperationDigest(
   ]);
 }
 
+export type ProjectSetupRequest = ProjectSetup & {
+  isolationIntent?: IsolationIntent;
+};
+
+export function readProjectSetupRequest(value: unknown): ProjectSetupRequest {
+  if (typeof value !== "object" || value === null || !Object.hasOwn(value, "isolationIntent"))
+    return readProjectSetup(value);
+  const { isolationIntent, ...claim } = value as Record<string, unknown>;
+  return {
+    ...readProjectSetup(claim),
+    isolationIntent: parseIsolationIntent(isolationIntent),
+  };
+}
+
 export function readProjectSetup(input: unknown): ProjectSetup {
   const r = exactRecord(input, [
     ...lookupFields,
@@ -831,7 +900,7 @@ export type ProjectControl =
   | { operation: "transferProjectWindow"; arguments: [TransferWindow] }
   | { operation: "observeProjectChecks"; arguments: [ProjectChecks] }
   | { operation: "probeProjectMcp"; arguments: [ProjectMcpProbe] }
-  | { operation: "runProjectSetup"; arguments: [ProjectSetup] }
+  | { operation: "runProjectSetup"; arguments: [ProjectSetupRequest] }
   | { operation: "persistProjectConfig"; arguments: [ProjectConfigCommit] }
   | { operation: "pushProjectConfig"; arguments: [ProjectConfigPush] }
   | { operation: "disposeProjectCheckout"; arguments: [ProjectDisposal] }

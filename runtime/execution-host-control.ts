@@ -13,7 +13,7 @@ import type {
 import { isRepositoryMethod } from "./repository-read.ts";
 import {
   readProjectMcpProbe,
-  readProjectSetup,
+  readProjectSetupRequest,
   readConfigCommit,
   readConfigPush,
   readProjectDisposal,
@@ -1115,7 +1115,7 @@ export function permitsExecutionHostControl(
   if (request.operation === "probeProjectMcp")
     return effective.includes(connectorCapabilities.slots);
   if (request.operation === "runProjectSetup")
-    return !("isolationIntent" in request.arguments[0]) &&
+    return (!request.arguments[0].isolationIntent || negotiatedExecutionIsolation(effective)) &&
       effective.includes(workloadVariants.runProjectSetup.token) && effective.includes(connectorCapabilities.slots);
   if (request.operation === "manageProjectRemotes" || request.operation === "disposeProjectCheckout" || request.operation === "persistProjectConfig" || request.operation === "pushProjectConfig")
     return effective.includes(workloadVariants.manageProjectRemotes.token) && effective.includes(connectorCapabilities.slots);
@@ -1272,7 +1272,7 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
         },
       };
     if (projectMethod === "runProjectSetup")
-      return { ...context, kind:"command", payload:{ operation:projectMethod,arguments:[readProjectSetup(value)] } };
+      return { ...context, kind:"command", payload:{ operation:projectMethod,arguments:[readProjectSetupRequest(value)] } };
     if (projectMethod === "persistProjectConfig")
       return { ...context, kind:"command", payload:{ operation:projectMethod,arguments:[readConfigCommit(value)] } };
     if (projectMethod === "pushProjectConfig")
