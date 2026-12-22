@@ -34,6 +34,22 @@ export type OwnedFixture = {
   logTail(maxBytes: number): Promise<string>;
 };
 
+/** Only the current launch's log segment can attest a bind. */
+export async function fixtureHasBound(
+  listener: Readonly<{ logFile: string; offset: number }>,
+  identity: Readonly<{ bootId: string } | { pid: number }>,
+  port: number,
+): Promise<boolean> {
+  const marker = JSON.stringify({
+    event: "fixture-loopback-listening",
+    ...identity,
+    port,
+  });
+  const tail = await readLogTail(listener.logFile, 16 * 1024, listener.offset);
+
+  return tail.split("\n").includes(marker);
+}
+
 class RetiredBindFailure extends Error {}
 
 export type OwnedFixtureInput = {

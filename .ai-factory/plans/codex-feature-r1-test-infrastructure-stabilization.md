@@ -9,7 +9,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 
 **Progress** — 7 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
 
-Status: Local implementation in progress. Current work: Web listener ownership and final External integration verification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: complete cold External integration with build and invocation evidence. Hosted CI is not authorized.
 
 ## Settings
 
@@ -176,7 +176,8 @@ pnpm validate:ai-output-repair-coverage
   - [ ] Complete the shutdown matrix for live clients, failed servers and partially initialized fixtures.
 - [ ] **T07 M** Exercise `retryFixtureStart` (currently broad restart retries) against non-bind failures and failed retirement. Restrict retries to proven transient bind races after retirement, preserve fixed ports, explicit 3-attempt allocation policy and original causes. Correlate /login and /health with boot identity and early exit. Keep watchdog, reaper and verified signal checks. Record 16 KiB fixture tails and existing PG 200-line/64 KiB/3 s bounds, cap total diagnostic bytes and record truncation without losing the first failure.
   - [x] Reproduce 20 non-bind retries and a competing valid health response. Pass the three real Supervisor cases on both Node versions.
-  - [ ] Verify Web listener identity and the remaining retirement and diagnostic limits.
+  - [x] Reject a foreign login page, a stale bind receipt and the wrong boot ID on both Node lines.
+  - [ ] Verify positive Web listener identity under both isolation drivers, failed retirement and aggregate diagnostic limits.
 - [ ] **T08 M** Extend existing lifecycle controls with success, failed assertion, failed/partial setup, timeout, cancellation, child death, worker death, parent death and interrupted cleanup. Test concurrent sibling worktree and unrelated sentinel PID, directory and container. Verify external guardian/terminal finalizer with the owner dead. Log registrations, survivor snapshots, reclamation and failed inspections. Use existing fault barriers, no blanket signals or Docker prune.
   - [x] Run the real Darwin arm64 isolation preflight and the process and reaper controls.
   - [ ] Verify sibling and parent-death cleanup on each required kernel.
@@ -622,6 +623,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T08a GREEN. Start the installed Playwright CLI directly and request the controller's graceful SIGINT path, preserving the original parent cancellation status, escalation window and leak detector. Actual browser interruption after authentication returned 143 with clean sweep, one stop and no owned container or roots. Allocation and seed controls passed again. All nine discovery counts unchanged. Wrapper and PG tests 34/34 include controller signal refusal. Web typecheck passed.
 
 - T08a passed three independent Docker volume and Git registry controls. Normal cold workbench-git passed 4/4 including the EN/RU checks and real local Git operations. This complements allocation, seed and authenticated interruption evidence.
+
+- T07 RED then GREEN. The new competing-server control resolved against a foreign /login in 20 ms. A per-launch preload ID and port are now required in the current log segment. Real Web readiness and Supervisor harness checks passed 4/4 on Node 24 and 26. The namespace launcher identity remains separately verified.
 
 ## Commit Plan
 

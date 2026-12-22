@@ -14,12 +14,12 @@ import {
   assertInvocationGroupEmpty,
   fixtureProcessEnvironment,
   invocationFromEnvironment,
-  readLogTail,
   registerRoot,
   signalInvocationGroup,
 } from "./process-invocation";
 import { captureSupervisorProcessGroups } from "./capture-supervisor-process-groups";
 import {
+  fixtureHasBound,
   retryFixturePortAllocation,
   retryFixtureStart,
   startOwnedFixture,
@@ -170,11 +170,6 @@ async function waitForHealth(
   const deadline = Date.now() + timeoutMs;
   let done = false;
 
-  const marker = JSON.stringify({
-    event: "fixture-loopback-listening",
-    pid: listener.pid,
-    port: listener.port,
-  });
   let bound = false;
   let exitFailure: unknown;
 
@@ -194,13 +189,11 @@ async function waitForHealth(
         { cause: exitFailure },
       );
     if (!bound) {
-      const tail = await readLogTail(
-        listener.logFile,
-        16 * 1024,
-        listener.offset,
+      bound = await fixtureHasBound(
+        listener,
+        { pid: listener.pid },
+        listener.port,
       );
-
-      bound = tail.split("\n").includes(marker);
       if (!bound) {
         await new Promise((resolve) => setTimeout(resolve, 100));
         continue;

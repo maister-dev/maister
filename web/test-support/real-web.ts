@@ -8,7 +8,7 @@ import { closeSync, fstatSync, openSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 import { freePort } from "./real-supervisor";
@@ -23,6 +23,7 @@ import {
   logInvocation,
 } from "./process-invocation";
 import {
+  fixtureHasBound,
   retryFixturePortAllocation,
   retryFixtureStart,
   startOwnedFixture,
@@ -276,11 +277,18 @@ async function runNextBuild(logFile: string): Promise<string> {
   return (await readFile(BUILD_ID_FILE, "utf8")).trim();
 }
 
-async function waitForLogin(
+export async function waitForLogin(
   url: string,
   timeoutMs: number,
   exited: Promise<number | null>,
+  listener: Readonly<{
+    bootId: string;
+    logFile: string;
+    offset: number;
+    port: number;
+  }>,
 ): Promise<void> {
+  let bound = false;
   const deadline = Date.now() + timeoutMs;
   let done = false;
   let exitFailure: unknown;
@@ -299,6 +307,17 @@ async function waitForLogin(
       throw new Error(`real web exited before /login answered (${url})`, {
         cause: exitFailure,
       });
+    if (!bound) {
+      bound = await fixtureHasBound(
+        listener,
+        { bootId: listener.bootId },
+        listener.port,
+      );
+      if (!bound) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        continue;
+      }
+    }
     try {
       // `server.ts` listens only after `instrumentation.ts` finished booting,
       // so a served page means the production initialization completed.
@@ -307,7 +326,8 @@ async function waitForLogin(
         signal: AbortSignal.timeout(2_000),
       });
 
-      if (res.status === 200) return;
+      await res.body?.cancel();
+      if (res.status === 200 && !done) return;
     } catch {
       /* not up yet */
     }
@@ -361,12 +381,18 @@ async function startRealWebAttempt(options: RealWebOptions): Promise<RealWeb> {
   delete env.VITEST;
   delete env.VITEST_POOL_ID;
   delete env.VITEST_WORKER_ID;
+  const bootId = randomUUID();
+  const listener = pathToFileURL(path.join(HERE, "fixture-listener.mjs"));
+
+  listener.searchParams.set("bootId", bootId);
   const command = [
     process.execPath,
     "--import",
     ...(options.isolation?.driver.name === "bubblewrap"
       ? []
       : [FIXTURE_WATCHDOG, "--import"]),
+    listener.href,
+    "--import",
     TSX_LOADER,
     SERVER_ENTRY,
     "--loopback",
@@ -421,6 +447,7 @@ async function startRealWebAttempt(options: RealWebOptions): Promise<RealWeb> {
         url,
         Math.max(1, startupDeadline - Date.now()),
         exited,
+        { bootId, logFile, offset: logStart, port },
       );
 
       return undefined;

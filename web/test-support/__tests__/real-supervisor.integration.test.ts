@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { buildEnvelope } from "@/lib/execution-host/ledger";
 import { createLocalDirectTransport } from "@/lib/execution-host/transports/local-direct";
 import { asExecutionWorkspaceId } from "@/lib/execution-host/types";
+import { waitForLogin } from "@/test-support/real-web";
 import { captureOwnedAdapterProcess } from "@/test-support/capture-supervisor-process-groups";
 import {
   invocationFromEnvironment,
@@ -42,6 +43,56 @@ afterEach(async () => {
   else process.env.MAISTER_EXECUTION_HOST_KEY = previousPin;
   await sup?.kill();
   sup = null;
+});
+
+describe("real Web readiness", () => {
+  it("rejects a competing login page when the owned server has not bound its port", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "web-login-race-"));
+    const logFile = path.join(root, "web.log");
+    let requests = 0;
+    const peer = createServer((_request, response) => {
+      requests += 1;
+      response.end("foreign login");
+    });
+
+    try {
+      const listening = once(peer, "listening");
+
+      peer.listen(0, "127.0.0.1");
+      await listening;
+      const address = peer.address();
+
+      if (!address || typeof address === "string")
+        throw new Error("Peer has no TCP listener");
+      const url = `http://127.0.0.1:${address.port}`;
+      const bootId = randomUUID();
+      const receipt = (id: string): string =>
+        JSON.stringify({
+          event: "fixture-loopback-listening",
+          bootId: id,
+          port: address.port,
+        }) + "\n";
+      const old = receipt(bootId);
+
+      await writeFile(logFile, old + receipt(randomUUID()));
+      await expect(
+        waitForLogin(url, 500, new Promise<number>(() => {}), {
+          bootId,
+          logFile,
+          offset: Buffer.byteLength(old),
+          port: address.port,
+        }),
+      ).rejects.toThrow("did not answer /login");
+      expect(requests).toBe(0);
+      expect(await (await fetch(`${url}/login`)).text()).toBe("foreign login");
+    } finally {
+      if (peer.listening)
+        await new Promise<void>((resolve, reject) =>
+          peer.close((error) => (error ? reject(error) : resolve())),
+        );
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("real-supervisor harness", () => {
