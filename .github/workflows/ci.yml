@@ -227,7 +227,24 @@ jobs:
         run: pnpm --filter maister-web exec playwright install --with-deps chromium
 
       - name: Integration tests outside the mandatory A/B and isolation jobs
-        run: pnpm --filter maister-web test:integration:remainder
+        id: measured_integration
+        env:
+          MAISTER_TEST_CI_RECEIPT: "1"
+          MAISTER_TEST_EVIDENCE_DIR: ${{ runner.temp }}/maister-observation
+        run: |
+          mkdir -m 700 "$MAISTER_TEST_EVIDENCE_DIR"
+          node scripts/observe-tests.mjs cold pnpm --filter maister-web test:integration:remainder
+      - name: Summarize the integration attempt
+        if: always() && steps.measured_integration.outcome != 'skipped'
+        run: node scripts/ci-test-receipt.mjs
+      - name: Retain bounded integration metrics
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-diagnostic.json
+          if-no-files-found: warn
+          retention-days: 7
 
   browser-acceptance:
     name: Full web browser acceptance

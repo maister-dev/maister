@@ -125,7 +125,7 @@ produce a failed retirement even when zero clients remain.
 
 ### CI attempt diagnostics
 
-The External and A/B Web and Supervisor integration commands run inside
+The External, Web remainder and A/B Web and Supervisor integration commands run inside
 `scripts/observe-tests.mjs` with a private root below `runner.temp`. Only
 the outer runner writes `lane.json`. It records the selected files and
 the first failing phase, then the number of terminal cleanup errors.
@@ -134,7 +134,9 @@ The digest measures drift. It does not establish independent coverage.
 
 `scripts/ci-test-receipt.mjs` joins this record to one observation. The
 join requires the source SHA, job, Node, run and attempt. The shard selects
-the exact expected file list. For a successful External command, the Web build
+the exact expected file list. For the labelled Web remainder, compare the
+runner’s filesystem selection against tracked Web integration sources after
+excluding dedicated owners. For a successful External command, the Web build
 stamp must match the invocation ledger, revision and on-disk build ID.
 Only a digest of the build ID leaves the checkout in this summary. Look for the `test-diagnostics-` artifact
 with the matching matrix and attempt. It contains a single JSON summary,

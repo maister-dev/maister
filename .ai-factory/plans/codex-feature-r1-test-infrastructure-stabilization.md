@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: integration diagnostics and complete Web remainder. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: interruption diagnosis, domain fixtures and full local partitions. Hosted CI is not authorized.
 
 ## Settings
 
@@ -499,6 +499,7 @@ node scripts/validate-requirement-coverage.mjs --group operational-preparation-r
 - [ ] **T39 M** Integrate the C1 sampler and inventory receipts per job/attempt including selection, source SHA, build identity, first failure, exit and cleanup even after cancellation where possible. Test wrong SHA, partial uploads, mixed attempts, unexpected skips and empty selection. Separate diagnostic retention from required signed evidence. Write sidecar receipts outside existing strict isolation and Stage D payloads, upload even on failure where possible, and test name/path changes against `scripts/isolation-ci-workflow.test.mjs`, `scripts/isolation-ci-evidence.test.mjs` and `scripts/stage-d-qualification.test.mjs`. Do not upload unreviewed auth state, raw cores, environment, private logs or per-sample traces. Keep a sanitized, bounded summary on unexpected interruption. Update `CONTRIBUTING.md` and the analytics with exact partition commands and current budgets.
   - [x] Capture local resource and selection receipts with revision, job and attempt fields. Verify the peer and lane refusal tests.
   - [x] Wire bounded diagnostics for External and A/B Web and Supervisor. Exercise the External and Supervisor report join locally and reject identity, selection and build drift.
+  - [x] Bind the labelled Web remainder to tracked sources and the private attempt summary. Reject missing, foreign and duplicate suites and impossible pass totals.
   - [ ] Verify actual uploads, cancellation and measurement cost for these jobs. Cover the remaining owners, keeping diagnostics outside the strict isolation and Stage D payloads.
 
 ```sh
@@ -633,7 +634,7 @@ Use workflow job IDs below. Unless specified otherwise, ubuntu-latest, Node 24.2
 
 - [x] Add short test author guidance to the seven Web, Supervisor and MCP support and fixture directories.
 
-For External integration, the three Web A/B shards and both Supervisor A/B versions, also check the separate `test-diagnostics-` artifact named by job, matrix where applicable, run and attempt. Match the SHA, Node, selection, cleanup and complete status to each original report. Treat incomplete or missed samples as missing data. Diagnostic retention is seven days.
+For External integration, the labelled Web remainder, the three Web A/B shards and both Supervisor A/B versions, also check the separate `test-diagnostics-` artifact named by job, matrix where applicable, run and attempt. Match the SHA, Node, selection, cleanup and complete status to each original report. Treat incomplete or missed samples as missing data. Diagnostic retention is seven days.
 
 ## Remaining acceptance work
 
@@ -836,6 +837,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C6 · T24. After the 176/183 failure and ten consecutive corrected focused passes, the unfiltered production-driver run passed Flow 80/80, Agent 76/76 and consensus 27/27. Clean 177e92cda runtime discovery matched all 183 outcomes, including multiplicity. Three PG starts, three main migrations, three stops, one build registration and ten Supervisor registrations. Terminal invocation sweep clean on Darwin arm64, Node 24.24.0. This closes the local extraction task. Separate qualification gates still apply.
 
 - C1 · T03. At d4dbd8fed the 128 KiB registered root outside evidence was absent and one of two Docker rows counted as a successful sample. Both controls now pass with the other 39 observer and selection checks on Node 24.22.3. Invocation retirement passed 5/5. The observer reuses the device, inode and marker check and never publishes paths. A missing row discards the entire memory sample but retains the independent container census.
+
+- C9 · T39. The integration job had no recognized attempt owner in the summarizer (RED). On Node 24.22.3 the lane, workflow and isolation evidence checks now pass 66/66 including tracked vs discovered selection and changed upload paths. Node 26.13.1 passed the preceding observer checkpoint 66/66. The integration label, Chromium provisioning and heavy-check entry point are unchanged. These controls do not verify hosted publication.
 
 ## Commit Plan
 

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { glob, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { laneSuites, webShardFiles } from "./run-stage-ab-tests.mjs";
+import { laneSuites, webRemainderFiles, webShardFiles } from "./run-stage-ab-tests.mjs";
 import { externalIntegrationFiles } from "./validate-external-collection.mjs";
 
 function counter(value) {
@@ -17,6 +18,15 @@ function selection(job, shard) {
   if (job === "execution-data-plane") return webShardFiles(laneSuites.web, shard, 3);
   assert.equal(shard, undefined);
   if (job === "external-api-integration") return externalIntegrationFiles();
+  if (job === "integration") {
+    // Compare the runner's filesystem discovery with tracked sources independently.
+    const tracked = execFileSync("git", ["ls-files", "-z", "--", "*.integration.test.ts"], {
+      cwd: new URL("../web/", import.meta.url), encoding: "utf8",
+    });
+    const files = webRemainderFiles(tracked.split("\0").filter(Boolean));
+    assert(files.length > 0, "Empty tracked Web remainder");
+    return files;
+  }
   assert.equal(job, "execution-runtime-supervisor");
   return laneSuites.supervisor;
 }
@@ -52,7 +62,7 @@ export function ciTestReceipt(context, sample, lane, build) {
     if (exitCode === 0) {
       assert.equal(phase, "complete");
       assert.equal(cleanupErrors, 0);
-      assert(passed > 0 && digest !== null);
+      assert(passed >= files.length && digest !== null);
     }
   } else assert.equal(exitCode, null);
 

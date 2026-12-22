@@ -243,6 +243,31 @@ test("missing routine and mandatory paths fail independently", () => {
     cwd: fileURLToPath(new URL("../web/", import.meta.url)),
   }));
 
+  const context = { job: "integration", revision: "a".repeat(40), run: "123", attempt: "2", node: process.versions.node };
+  const sample = { ...context, observation: "11111111-2222-3333-4444-555555555555", schema: 4, complete: true, exitCode: 0 };
+  const lane = { observation: sample.observation, phase: "complete", files: routine, passed: routine.length,
+    cleanupErrors: 0, digest: "d".repeat(64) };
+
+  assert.equal(ciTestReceipt(context, sample, lane).expectedSuites, routine.length);
+  for (const files of [routine.slice(1), [...routine, external[0]], [...routine, routine[0]]])
+    assert.throws(() => ciTestReceipt(context, sample, { ...lane, files }), /Lane selection mismatch/);
+
+  const workflow = YAML.parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
+  const job = workflow.jobs.integration;
+  assert.match(job.if, /contains\(github.event.pull_request.labels\.\*\.name, 'integration'\)/u);
+  const measured = job.steps.filter(step => step.run?.includes("test:integration:remainder"));
+
+  assert.equal(measured.length, 1);
+  assert.equal(measured[0].env.MAISTER_TEST_CI_RECEIPT, "1");
+  assert(measured[0].run.trim().endsWith("node scripts/observe-tests.mjs cold pnpm --filter maister-web test:integration:remainder"));
+  assert(job.steps.some(step => step.run === "node scripts/ci-test-receipt.mjs" && step.if.includes("always()")));
+  const uploads = job.steps.filter(step => step.uses?.startsWith("actions/upload-artifact@"));
+
+  assert.equal(uploads.length, 1);
+  assert.equal(uploads[0].if, "always()");
+  assert.match(uploads[0].with.name, /github\.run_attempt/u);
+  assert.equal(uploads[0].with.path, "${{ runner.temp }}/maister-diagnostic.json");
+
   for (const files of [routine, external]) {
     const incomplete = { testResults: files.slice(1).map(file => ({ name: "/web/" + file })) };
 

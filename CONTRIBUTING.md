@@ -103,7 +103,8 @@ references with `pnpm validate:requirements`. For selector changes, run
 `pnpm test:stage-ab-lane` and `pnpm test:external-collection`. Verify the
 actual reports from the affected lanes before accepting a change.
 Match the [CI attempt diagnostics](docs/system-analytics/test-infrastructure.md#ci-attempt-diagnostics)
-to the job, shard, source revision and attempt of each A/B or External integration report.
+to the job, shard, source revision and attempt of each A/B, External or Web remainder report.
+Run the labelled Web partition with `pnpm --filter maister-web test:integration:remainder`.
 
 Run the full Supervisor integration suite with
 `pnpm --filter @maister/supervisor test:integration`. It inventories every
