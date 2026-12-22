@@ -18,11 +18,11 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 5 — Systemic instability and incident closure | — | T17, T18, T19, T20, T21 | — | — |
 | 6 — Large integration suites and support | T22, T23, T24, T25 | — | — | — |
 | 7 — E2E fixture architecture | T26a | T26, T27, T28, T29 | T30 | — |
-| 8 — Semantic deduplication and coverage preservation | T32 | T31, T34 | T33 | — |
+| 8 — Semantic deduplication and coverage preservation | T32 | T31, T33, T34 | — | — |
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 Chromium, C8 witness comparison and C9 local browser diagnostics. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C7 selected browser provisioning and C9 attempt verification. Hosted CI is not authorized.
 
 ## Settings
 
@@ -512,9 +512,12 @@ pnpm --filter maister-web test:e2e:librarian
   - [x] Review the sole repeated full title within one Darwin Web integration file. Retain all three pre-persistence validators.
   - [x] Review all 15 repeated Web unit title groups across eight files. Keep their 41 input and outcome witnesses.
   - [x] Retain the five Supervisor executions sharing two titles. No repeated full titles within one owner in either MCP project, the Node report or any one of the eleven browser lists.
+  - [x] Compare full titles across owners in seven Vitest lists and eleven Playwright selections (22,415 entries). Keep the three different form or dialog pairs and two package runtime entry points. Review the remaining ADR-116 predicate pair under T33.
   - [ ] Complete the per-behavior comparison across unit, integration, browser and qualification cases.
 - [x] **T32 M** For every proposed deletion or move record original path/title/test and requirement IDs, guarantee, surviving or replacement path/title/IDs, owner, equivalence rationale, distinguishing fault and before/after collected result. Keep in the existing traceability matrix or checkpoint diff record for unnumbered tests. For obsolete behavior cite the retired requirement, removal revision and surviving current guard. If evidence is incomplete retain the original.
 - [ ] **T33 C** Parameterize equivalent data, move pure computations only after proving the original boundary has no additional failure mode, and replace incidental implementation assertions with user-visible or durable outcomes. Run old and replacement together against the same induced fault, require both to fail then pass. Preserve negative authorization, migration, concurrency, real transport, idempotency, process-death, recovery and platform witnesses. Keep historical artifacts immutable.
+  - [x] Keep all 40 composition and BOM titles. Move the four repeated direct predicate checks to real BOM discovery with both YAML extensions and exclude nested and unrelated files. Verify old and new tests against the same induced defect.
+  - [ ] Evaluate additional candidates from T31 against a shared fault before any further consolidation.
 - [ ] **T34 M** Extend collector rejection controls for missing, wrong-project, duplicate, skipped, renamed and partially parameterized cases. Keep requirement, reverse mapping, path, multiplicity, packaged parity and isolation checks independent. Compare actual executed JSON/TAP sets with approved mappings. Record declared vs collected vs passed counts. Coverage percentages cannot substitute. The title scanner in `validate-requirement-coverage.mjs` reads test/spec suffixes, so imported scenario modules can silently lose static anchors. Keep titles in collecting files or prove both directions with the new collector. The commands below include the three unaliased groups missing from both umbrella gates. Compare failures against C1, with no silently dropped groups.
   - [x] Reject missing, duplicate, skipped, wrong-owner and renamed cases, including unnumbered and repeated parameters. Verify 23 requirement groups.
   - [x] Reject empty focused runs under custom reporters and verify project, files, filtered parameters, digest, first-attempt success and invocation identity.
@@ -1004,6 +1007,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C9 T37/T39. Initial receipts could not establish the actual worker and host profile. Collect it for the Web module vector. Replay matching complete attempts only with one worker. The synthetic comparison retains the six fixed remote controls and all 84 owners in canonical manifest order within each proposed shard. Control, requirement and external collector tests passed 65/65 on both Node lines. No workflow or actual assignment change. No real timing triplets or savings claim.
 
 - C9 T39. Node 24 and 26 each passed 66 selector and coverage controls, including a five-owner synthetic Playwright report. The public artifact excludes private titles, errors and paths. validate:docs and validate:requirements passed. A real local browser receipt and hosted upload verification remain separate gates.
+
+- C8 T31–33. In web/lib/local-packages/__tests__/{composition,bom}.test.ts the unnumbered ADR-116 §D6 direct-child title remains in each file. Composition retains github.yaml, github.yml, nested and README checks. BOM retains its re-export negative and now reads github.yaml and linear.yml from disk, excluding nested, README and foreign paths. A consumer losing .yml after classification now fails independently. Changing only the predicate to reject .yml in a detached checkout failed both originals, the new test and inline lookup. Restored code passed 48/48 together. All 40 permanent titles matched the reference and passed on 24 and shuffled 26. Only six BOM tests now need a directory.
 
 ## Commit Plan
 

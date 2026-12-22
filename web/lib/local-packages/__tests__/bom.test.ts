@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 
 import {
   collectInventoryFromFiles,
@@ -10,17 +10,19 @@ import {
   isMcpDescriptorPath,
 } from "@/lib/local-packages/bom";
 
-let root: string;
+async function packageRoot(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "localbom-"));
 
-beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), "localbom-"));
-});
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
 
-afterEach(async () => {
-  await rm(root, { recursive: true, force: true });
-});
+  return root;
+}
 
-async function write(rel: string, content: string): Promise<void> {
+async function write(
+  root: string,
+  rel: string,
+  content: string,
+): Promise<void> {
   const abs = join(root, rel);
 
   await mkdir(join(abs, ".."), { recursive: true });
@@ -28,12 +30,24 @@ async function write(rel: string, content: string): Promise<void> {
 }
 
 describe("isMcpDescriptorPath (ADR-116 §D6)", () => {
-  it("matches a direct mcps/*.yaml|yml child only", () => {
-    expect(isMcpDescriptorPath("mcps/github.yaml")).toBe(true);
-    expect(isMcpDescriptorPath("mcps/github.yml")).toBe(true);
-    expect(isMcpDescriptorPath("mcps/nested/x.yaml")).toBe(false);
-    expect(isMcpDescriptorPath("mcps/readme.md")).toBe(false);
+  it("matches a direct mcps/*.yaml|yml child only", async () => {
+    // The composition suite owns the predicate matrix. Exercise its BOM consumer.
+    const root = await packageRoot();
+
+    await seedManifest(root, "flows: []");
+    await write(root, "mcps/github.yaml", "id: github\n");
+    await write(root, "mcps/linear.yml", "id: linear\n");
+    await write(root, "mcps/nested/x.yaml", "id: x\n");
+    await write(root, "mcps/readme.md", "Local tooling\n");
+    await write(root, "skills/mcps/x.yaml", "id: x\n");
+
     expect(isMcpDescriptorPath("skills/mcps/x.yaml")).toBe(false);
+    const bom = await getLocalPackageBom({
+      slug: "local-pkg",
+      workingDir: root,
+    });
+
+    expect(bom.mcps.map(({ id }) => id).sort()).toEqual(["github", "linear"]);
   });
 });
 
@@ -64,8 +78,13 @@ describe("collectInventoryFromFiles (ADR-116 §D4 file-list inventory)", () => {
   });
 });
 
-async function seedManifest(flows: string, mcps = ""): Promise<void> {
+async function seedManifest(
+  root: string,
+  flows: string,
+  mcps = "",
+): Promise<void> {
   await write(
+    root,
     "maister-package.yaml",
     ["schemaVersion: 1", "name: local-pkg", flows, mcps, ""].join("\n"),
   );
@@ -73,10 +92,14 @@ async function seedManifest(flows: string, mcps = ""): Promise<void> {
 
 describe("getLocalPackageBom (ADR-116 §D4/D5)", () => {
   it("builds a BOM over a working dir: nested skill, capability subagent, platform agent, mcp file", async () => {
+    const root = await packageRoot();
+
     await seedManifest(
+      root,
       ["flows:", "  - id: dev", "    path: flows/dev"].join("\n"),
     );
     await write(
+      root,
       "flows/dev/flow.yaml",
       [
         "schemaVersion: 1",
@@ -94,15 +117,18 @@ describe("getLocalPackageBom (ADR-116 §D4/D5)", () => {
       ].join("\n"),
     );
     await write(
+      root,
       "skills/arch/SKILL.md",
       "---\nname: arch\ndescription: Arch skill.\n---\nbody\n",
     );
-    await write("skills/arch/references/x.md", "ref\n");
+    await write(root, "skills/arch/references/x.md", "ref\n");
     await write(
+      root,
       "capability/cap1/agents/sub1.md",
       "---\nname: sub1\ndescription: A subagent.\n---\nbody\n",
     );
     await write(
+      root,
       "maister-agents/plat1.md",
       [
         "---",
@@ -119,8 +145,9 @@ describe("getLocalPackageBom (ADR-116 §D4/D5)", () => {
         "",
       ].join("\n"),
     );
-    await write("rules/r1.md", "rule\n");
+    await write(root, "rules/r1.md", "rule\n");
     await write(
+      root,
       "mcps/github.yaml",
       "id: github\ntransport: stdio\ncommand: x\n",
     );
@@ -165,7 +192,10 @@ describe("getLocalPackageBom (ADR-116 §D4/D5)", () => {
   });
 
   it("unions manifest-declared mcps with mcps/*.yaml file stems (deduped)", async () => {
+    const root = await packageRoot();
+
     await seedManifest(
+      root,
       "flows: []",
       [
         "mcps:",
@@ -174,8 +204,8 @@ describe("getLocalPackageBom (ADR-116 §D4/D5)", () => {
         "    command: x",
       ].join("\n"),
     );
-    await write("mcps/github.yaml", "id: github\n");
-    await write("mcps/linear.yaml", "id: linear\n");
+    await write(root, "mcps/github.yaml", "id: github\n");
+    await write(root, "mcps/linear.yaml", "id: linear\n");
 
     const bom = await getLocalPackageBom({
       slug: "local-pkg",
@@ -186,8 +216,10 @@ describe("getLocalPackageBom (ADR-116 §D4/D5)", () => {
   });
 
   it("degrades a malformed manifest to a files-only BOM without throwing", async () => {
-    await write("maister-package.yaml", "name: [unterminated\n");
-    await write("rules/r1.md", "rule\n");
+    const root = await packageRoot();
+
+    await write(root, "maister-package.yaml", "name: [unterminated\n");
+    await write(root, "rules/r1.md", "rule\n");
 
     const bom = await getLocalPackageBom({
       slug: "local-pkg",
@@ -200,6 +232,8 @@ describe("getLocalPackageBom (ADR-116 §D4/D5)", () => {
   });
 
   it("does not read a flow whose manifest path escapes the working dir (Codex critical)", async () => {
+    const root = await packageRoot();
+
     // A real, compilable flow placed OUTSIDE the package working dir. Without
     // path confinement the lenient manifest `flows[].path` would `join` straight
     // into `loadFlowManifest` and compile it, leaking graph/tooltip metadata.
@@ -225,6 +259,7 @@ describe("getLocalPackageBom (ADR-116 §D4/D5)", () => {
       const escape = `${relative(root, outside)}/evil`;
 
       await seedManifest(
+        root,
         ["flows:", "  - id: evil", `    path: ${escape}`].join("\n"),
       );
 
@@ -248,6 +283,8 @@ describe("getLocalPackageBom (ADR-116 §D4/D5)", () => {
   });
 
   it("returns an empty BOM for a missing working dir (no throw)", async () => {
+    const root = await packageRoot();
+
     const bom = await getLocalPackageBom({
       slug: "gone",
       workingDir: join(root, "does-not-exist"),
