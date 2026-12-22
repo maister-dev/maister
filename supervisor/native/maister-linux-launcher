@@ -95,6 +95,24 @@ def sandbox_command(view: WorkspaceView, namespaces: dict[str, str],
             PYTHON, "-I", "-S", "-B", "-c", GATE, header, program, *args]
 
 
+def settle_workload(retire: Callable[[], None], reap: Callable[[], None]) -> None:
+    workload_error = sys.exception()
+    failures: list[BaseException] = []
+
+    for action in (retire, reap):
+        try:
+            action()
+        except BaseException as error:
+            failures.append(error)
+
+    if failures:
+        if workload_error is not None:
+            failures.insert(0, workload_error)
+        if len(failures) == 1:
+            raise failures[0]
+        raise BaseExceptionGroup("Linux workload and retirement did not settle cleanly", failures)
+
+
 def run_workload(parent: Path, view: WorkspaceView, program: str, args: tuple[str, ...],
                  register: Callable[[ScopeWitness], None], current_generation: Callable[[], int]) -> int:
     """Run one fixed offline qualification action inside the verified delegation."""
@@ -142,12 +160,15 @@ def run_workload(parent: Path, view: WorkspaceView, program: str, args: tuple[st
                 release.flush()
                 return child.wait(timeout=remaining())
         finally:
-            try:
+            def retire() -> None:
                 retire_scope(delegation, witness, timeout_ms=3000)
                 require(verify_retired(delegation, witness), "Unconfirmed Linux scope retirement")
-            finally:
+
+            def reap() -> None:
                 if child is not None:
                     child.wait(timeout=3)
+
+            settle_workload(retire, reap)
 
 
 if __name__ == "__main__":

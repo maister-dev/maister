@@ -46,6 +46,21 @@ class WorkspaceControls(unittest.TestCase):
                        cwd=self.repository, check=True, capture_output=True,
                        env={"HOME": str(self.root), "PATH": os.environ["PATH"], "GIT_CONFIG_NOSYSTEM": "1"})
 
+    def test_failed_reap_preserves_the_retirement_refusal(self) -> None:
+        launcher = runpy.run_path(str(Path(__file__).with_name("maister-linux-launcher")))
+        retire_error = RuntimeError("exact leaf remains populated")
+        reap_error = subprocess.TimeoutExpired("bubblewrap", 3)
+
+        def retire() -> None:
+            raise retire_error
+
+        def reap() -> None:
+            raise reap_error
+
+        with self.assertRaises(ExceptionGroup) as raised:
+            launcher["settle_workload"](retire, reap)
+        self.assertEqual(raised.exception.exceptions, (retire_error, reap_error))
+
     def test_only_selected_checkout_and_one_producer_are_writable(self) -> None:
         for mode in ("worktree", "repo_read", "none"):
             with self.subTest(mode=mode):
