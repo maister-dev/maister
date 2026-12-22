@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C6 case isolation and remote transport controls, C7 minimal browser sets. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C6 remote transport isolation and prompt lifecycle checks. Hosted CI is not authorized.
 
 ## Settings
 
@@ -398,7 +398,8 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
 - [ ] **T26 M** Build a typed project/spec-to-fixture dependency map using all nine `web/playwright*.config.ts` selectors, grep, setup dependencies and actual Playwright collection. Keep minimal migration-compatible installation, auth users and required references. Split `_seed/fixtures.ts` into validated narrow result shapes. Extract existing Scratch, knowledge, specialist, Studio and task helpers, then packages/Git, graph, agent, Run, media and recovery sets. Encode m43 → m22 and recursive harness → shared package prerequisites. Fail unmapped selections explicitly.
   - [x] Collect all nine Playwright configurations and dispatch native, Spaces, base and standard seeds from selected owners.
   - [x] Join eleven Playwright lists to 119 specs and 136 project/file pairs. Validate the admin, native and Spaces result shapes. Distinguish declaring helpers from collecting specs.
-  - [ ] Finish the domain dependency map for the remaining standard specs. Verify mixed minimal sets in a real browser.
+  - [x] Verify mixed minimal sets in a real browser. The auth setup, rework and four Spaces journeys pass together on the admin, platform and Spaces sets.
+  - [ ] Finish the domain dependency map for the remaining standard specs.
 - [x] **T26a M** Resolve the selection/seed dependency before extracting sets. Today `playwright.config.ts` consumes DB configuration, `auth.setup.ts` reads a fixed fixture file and `run.ts` selects native initialization from explicit basenames. Check discovery imports for runtime reads. Compare actual selected project, setup dependencies and cases under exact file, directory, regex, grep, project-only, list, empty and mixed-native arguments. Use the installed Playwright collector as authority, independently verify actual execution matches the provisioned selection, and reject unsupported mixed profiles before DB writes. No second regex grammar. Keep the working seeded list path until a separate discovery-only path passes parity. Record selection and seed-set IDs, never session data.
 - [ ] **T27 M** Provision immutable references once per invocation. Use test-scoped Playwright fixtures built on `isolated-admin.ts` and `withE2EDb` for independent users, writable projects, membership, tasks, runs, uploads, branches, cursors and session state. Key by invocation/project/worker/case. Maintain ADR-135's one DB per invocation. For independent mutating cases use a distinct invocation and database, with a separately verified Web runtime, unless a reviewed isolated clone binding is introduced. A namespace alone cannot isolate global scans, roles, queues or singleton settings. Restrict shared provisioning to immutable input, keep one intentionally dependent journey atomic, and measure the extra cost before rollout. Keep sequential steps when history is the behavior. Test concurrent scenarios with identical display names and distinct owners.
   - [x] Provision a minimal base and Spaces subset. Create separate rework projects, Runs, worktrees and HITL requests for both Flow browsers.
@@ -731,6 +732,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C9 T39 — local simulated job metadata only, Node 24 Supervisor 21/21 files and 240/240 cases under observation. Node 26 recorded all 240 in its bounded diagnostic. External 39/39, 550/550 and matching production build with zero cleanup errors, 692 process samples, 214 Docker samples and 16 failed Docker probes. Do not count this concurrent development run as a timing comparison or final SHA evidence. Mutation checks rejected a peer build, wrong SHA/attempt/Node, wrong shard, missing receipt, unexpected skip and partial or empty selection. Local Stage A/B 64/64, Stage D evidence 13/13, External validator, docs, contracts and requirements passed. Hosted upload and measurement impact remain open.
 
 - C6 T22 — independent runtime list vs execution joins now 69/69 Agent and 48/48 Flow, one container and one initial migration phase per file, 34 and 30 Supervisor registrations, both terminal sweeps clean. No new collection file. The comparison with 177e92cda covers 300/300 titles across Company and prompt owners. IT-CBA-05 normal passed with the expanded exact predicate, and yields also occurred during successful progress. That observation does not explain the interrupted handoff or establish stability. T17 retains this incident.
+
+- C7 · T26/T27. Changing HEAD during the first production build invalidated its source handle before Web startup. On stable `01fac6945`, Node 24.24.0 arm64, `output-repair-rework` and `spaces-delivery` passed 6/6 including login on one cold build and one database, with a clean final sweep. Rework provisions its own writable review. This does not validate parallel writers.
 
 ## Commit Plan
 
