@@ -286,6 +286,10 @@ it("admits only eligible siblings as frozen declarations realize, fail setup and
   const accepted = await register(
     new NextRequest("http://localhost/api/projects", {
       method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: "http://localhost",
+      },
       body: JSON.stringify({ target: repo }),
     }),
   );

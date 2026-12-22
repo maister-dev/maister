@@ -64,6 +64,10 @@ ${body}`,
   return POST(
     new NextRequest("http://localhost/api/projects", {
       method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: "http://localhost",
+      },
       body: JSON.stringify({ target }),
     }),
   );
@@ -236,7 +240,17 @@ capabilities:
       const response = await register(name, body);
 
       expect(response.status).toBe(422);
-      expect(await response.text()).not.toContain("do-not-echo");
+      const error = await response.text();
+
+      expect(error).not.toContain("do-not-echo");
+      expect(JSON.parse(error)).toMatchObject({
+        code: "CONFIG",
+        message: expect.stringContaining(
+          name === "shared-package-id"
+            ? 'packages id "deps" collides'
+            : "supported Git URL without credentials",
+        ),
+      });
       await expect(stat(join(root, name, ".git"))).rejects.toMatchObject({
         code: "ENOENT",
       });

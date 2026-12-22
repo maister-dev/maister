@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C2 Linux listener probe and C5 owner checks. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C5 graph and Scratch verification. Hosted CI is not authorized.
 
 ## Settings
 
@@ -279,6 +279,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Reuse the typed event Run shape in all three suites, including the independent transaction. Verify consumer readback, stale epochs, duplicate refusal, receipts and recovery.
   - [x] Pass the private source to the Brain proposal writer at admission and keep the tied timestamp explicit. Compare authorized pagination, the denied detail, External routes and the installed personal MCP client.
   - [x] Use an active persisted admin and the real authorization module for the Workbench stop owner. Confirm the finished Scratch conflict at its original boundary.
+  - [x] Send real JSON registration requests at project and package admission. Prove each denied configuration reaches its intended validation branch and still redacts input.
   - [ ] Complete remaining domain rows and their vertical readbacks.
 - [ ] **T16 M** Move remaining repeated current-state SQL in audited cohorts to the proven helpers. Prove same scenario in two namespaces, order reversal, denied/mixed scope and stale fence refusals. Simulate one mandatory-field change in a disposable type/fixture control, identify affected definitions and callers without modifying production schema. Require explicit review of new raw exceptions.
   - [x] Simulate a mandatory GraphRun field in memory and typecheck the builder and 78 consumer files before and after changing one definition.
@@ -885,6 +886,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T15. The stop-after-finish witness previously rejected an incomplete authorization mock before checking the Scratch transition. Shared user seed, real access checks and a scoped authenticated identity restore the original conflict assertions. Workbench stop passed 13/13 on 24.22.3.
 
 - T07. Real group with one unverified member refused signalling, kept the original startup cause before the ownership error and exited through stdin without a retry. Supervisor owner 6/6 and fault payload controls 4/4 on both Node lines. Escaped and oversized metadata and logs remain within the envelope with OOM and status retained.
+
+- T15. Default Fetch text/plain produced four unexpected 422 responses and three false-positive denials. Both owners now send application/json and Origin. Invalid Git sources and shared package ID collisions require distinct validation messages and retain the disclosure check. All seven pass on Node 24.22.3.
 
 ## Commit Plan
 
