@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C2 owned journals and C5 Scratch repairs. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C5 Scratch and budget readbacks. Hosted CI is not authorized.
 
 ## Settings
 
@@ -313,7 +313,8 @@ pnpm validate:spaces-coverage
   - [x] Reproduce three filtered event failures, give each case its own database and seed its stream frontier. Pass ten focused and three owner runs on Node 24.22.3.
   - [x] Reproduce the Darwin inspector deadline before the first counter write. Verify physical attempts and release the successful read on the timeout receipt on both Node lines.
   - [x] Compare the failed run with two successful 32-answer paths. All three observed a launch yield. The single unsuccessful handoff included a projection failure.
-  - [ ] Resolve the IT-CBA-05 normal interruption. Capture the exact turn at yield, check session incarnation and projector retry against redrive after a delayed create. One successful rerun cannot establish stability.
+  - [x] Trace IT-CBA-05 ordinals 2 through 32 across claim, current incarnation and accepted prompt on the real 32-answer path.
+  - [ ] Isolate the IT-CBA-05 interruption under delayed create and projector retry. Confirm the stability streak.
   - [ ] Finish order, pagination, cache and teardown classification for the other owners.
 - [ ] **T18 M** Extend existing wait helpers with separate typed receipt, durable state, readiness, stream and physical-exit predicates. Subscribe before triggering or replay from a cursor. Use read-only bounded DB observations when no event exists. Fail immediately on terminal mismatch or owner death. On deadline retain last safe value, sequence, expected identity and pending owners. Cancel and await losers, remove listeners and drain timers. No test poll drives product progress.
   - [x] Wait for the exact assignment, epoch and checkpoint on IT-ROC-09. Verify the complete remote-company file 16/16.
@@ -891,6 +892,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T15. Default Fetch text/plain produced four unexpected 422 responses and three false-positive denials. Both owners now send application/json and Origin. Invalid Git sources and shared package ID collisions require distinct validation messages and retain the disclosure check. All seven pass on Node 24.22.3.
 
 - T14. Original graph roots rejected eight permission and four host pressure cases and placed context mounts inside the scanned root. Permission deadline 10/10, host pressure 4/4, context mounts 8/8 and worktree controls 4/4 on Darwin arm64, Node 24.22.3, prior to replacing the remaining unmanaged ACP journals.
+
+- T17/T18. IT-CBA-05 normal completed all 32 answers on 24.22.3. Each of the 31 observed resumes (ordinals 2–32) reached an accepted agent_turn prompt on the expected assignment, epoch and incarnation. Slowest confirmed transition 11151 ms at ordinal 31. No failing projector attempt in these terminal samples. Retain the earlier interruption as unresolved.
 
 ## Commit Plan
 

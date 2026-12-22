@@ -108,6 +108,7 @@ import { validateOperationalEvidenceReferences } from "@/lib/run-results/operati
 import { decideAgentResult } from "@/lib/run-results/agent-result";
 import * as flowRunner from "@/lib/flows/runner";
 import { poll } from "@/test-support/durable-workers-ledger";
+import { expectAcceptedAgentResume } from "@/test-support/agent-prompt-receipt";
 import { answerAssignmentQuestion } from "@/lib/services/assignment-question-response";
 import { assignmentQuestionReceiptSchema } from "@/lib/specialist-assignments/question-types";
 import { retainDelegatedWorkInTransaction } from "@/lib/specialist-assignments/delegated-intake";
@@ -4065,49 +4066,13 @@ describe("company and project intake through the real supervisor and ACP", () =>
               )
             ).rows,
           ).toEqual([{ count: 1 }]);
-          const waitForAnsweredPrompt = async (
-            ordinal: number,
-          ): Promise<void> => {
-            await expect
-              .poll(
-                async () => {
-                  const result = await database.pool.query<{
-                    ordinal: number;
-                    turn: string | null;
-                    kind: string | null;
-                    command: string | null;
-                  }>(
-                    `SELECT $2::int AS ordinal, turn.state AS turn,
-                            command.kind, command.state AS command
-                       FROM runs r
-                       LEFT JOIN agent_turns turn
-                         ON turn.run_id=r.id AND turn.ordinal=$2
-                       LEFT JOIN execution_commands command
-                         ON command.id=turn.command_id AND command.run_id=r.id
-                      WHERE r.id=$1`,
-                    [runId, ordinal],
-                  );
-
-                  return result.rows;
-                },
-                { timeout: 30000, interval: 25 },
-              )
-              .toEqual([
-                {
-                  ordinal,
-                  turn: "dispatched",
-                  kind: "session.prompt",
-                  command: "accepted",
-                },
-              ]);
-          };
 
           for (
             let completedAnswers = 2;
             completedAnswers < 32;
             completedAnswers += 1
           ) {
-            await waitForAnsweredPrompt(completedAnswers);
+            await expectAcceptedAgentResume(db, receipt.runId, completedAnswers);
             const boundedQuestion = await createOrActivateAssignmentQuestion(
               db,
               { kind: "user", userId },
@@ -4136,7 +4101,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
               },
             );
           }
-          await waitForAnsweredPrompt(32);
+          await expectAcceptedAgentResume(db, receipt.runId, 32);
           const beforeLimit = (
             await database.pool.query(
               "SELECT count(*)::int AS count FROM execution_commands WHERE run_id=$1 AND kind='session.checkpoint'",
