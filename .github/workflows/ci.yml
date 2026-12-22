@@ -293,8 +293,16 @@ jobs:
           TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
           PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/external-browser.json
         run: |
-          pnpm --filter maister-web test:e2e --reporter=list,json
+          bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e
           node scripts/validate-external-collection.mjs browser "$PLAYWRIGHT_JSON_OUTPUT_FILE"
+      - name: Retain bounded browser metrics
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-diagnostic.json
+          if-no-files-found: warn
+          retention-days: 7
 
   librarian-acceptance:
     name: Librarian browser acceptance
@@ -312,13 +320,21 @@ jobs:
           cache_dependency_path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium
-      - run: pnpm --filter maister-web test:e2e:librarian
+      - run: bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e:librarian
         env:
           MAISTER_BUILD_PROFILE: cold-no-maps
           TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
           # Runtime client initialization includes Docker, Compose discovery and DNS.
           # Keep container/exec output namespaces disabled; diagnose the unchanged probe deadline.
           DEBUG: testcontainers
+      - name: Retain bounded browser metrics
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-diagnostic.json
+          if-no-files-found: warn
+          retention-days: 7
 
   remote-project-browser-acceptance:
     name: Remote project and review browser acceptance
@@ -331,6 +347,7 @@ jobs:
     env:
       MAISTER_BUILD_PROFILE: cold-no-maps
       TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
+      MAISTER_TEST_GROUP: ${{ matrix.suite }}
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.1.0
@@ -344,9 +361,17 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium
       - if: matrix.suite == 'ProjectUI'
-        run: pnpm --filter maister-web test:e2e --project=authed e2e/project-registration.spec.ts e2e/project-onboarding.spec.ts e2e/product-workspace.spec.ts e2e/admin-execution-host.spec.ts e2e/task-launch-gating.spec.ts e2e/project-automations.spec.ts e2e/package-management.spec.ts e2e/mcps.spec.ts e2e/scratch-launch.spec.ts e2e/scratch-detail.spec.ts
+        run: bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e --project=authed e2e/project-registration.spec.ts e2e/project-onboarding.spec.ts e2e/product-workspace.spec.ts e2e/admin-execution-host.spec.ts e2e/task-launch-gating.spec.ts e2e/project-automations.spec.ts e2e/package-management.spec.ts e2e/mcps.spec.ts e2e/scratch-launch.spec.ts e2e/scratch-detail.spec.ts
       - if: matrix.suite == 'ReviewUI'
-        run: pnpm --filter maister-web test:e2e --project=authed e2e/execution-host-contract.spec.ts e2e/gate-chat.spec.ts e2e/review-diff-scopes.spec.ts e2e/m11b-takeover.spec.ts e2e/flow-waits.spec.ts e2e/workbench-git.spec.ts e2e/consensus-resolution.spec.ts e2e/platform-agents-launch.spec.ts e2e/platform-agents-remote-operational.spec.ts
+        run: bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e --project=authed e2e/execution-host-contract.spec.ts e2e/gate-chat.spec.ts e2e/review-diff-scopes.spec.ts e2e/m11b-takeover.spec.ts e2e/flow-waits.spec.ts e2e/workbench-git.spec.ts e2e/consensus-resolution.spec.ts e2e/platform-agents-launch.spec.ts e2e/platform-agents-remote-operational.spec.ts
+      - name: Retain bounded browser metrics
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-diagnostic-${{ matrix.suite }}.json
+          if-no-files-found: warn
+          retention-days: 7
 
   company-brain-specialist-acceptance:
     name: Company Brain and specialist browser acceptance
@@ -364,10 +389,18 @@ jobs:
           cache_dependency_path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium
-      - run: pnpm --filter maister-web test:e2e --project=authed e2e/company-brain.spec.ts e2e/specialist-assignments.spec.ts
+      - run: bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e --project=authed e2e/company-brain.spec.ts e2e/specialist-assignments.spec.ts
         env:
           MAISTER_BUILD_PROFILE: cold-no-maps
           TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
+      - name: Retain bounded browser metrics
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-diagnostic.json
+          if-no-files-found: warn
+          retention-days: 7
 
   studio-catalog-acceptance:
     name: Studio catalog and Flow question browser acceptance
@@ -390,14 +423,28 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium firefox
       - name: Catalog adoption, project persona and Librarian keyboard acceptance
+        env:
+          MAISTER_TEST_GROUP: catalog
         run: >-
-          pnpm --filter maister-web test:e2e --project=authed
+          bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e --project=authed
           e2e/studio-local-edit.spec.ts
           e2e/platform-agents-operational.spec.ts
           e2e/librarian-panel.spec.ts
           --grep 'E2E-CAT-02|E2E-CAP-05|E2E-ASK-02-KEYBOARD'
       - name: Scoped package delivery and Inbox continuation
-        run: pnpm --filter maister-web test:e2e:studio-catalog
+        env:
+          MAISTER_TEST_GROUP: delivery
+        run: bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e:studio-catalog
+      - name: Retain bounded browser metrics
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/maister-diagnostic-catalog.json
+            ${{ runner.temp }}/maister-diagnostic-delivery.json
+          if-no-files-found: warn
+          retention-days: 7
 
   structured-ask-artifact-acceptance:
     name: Structured Ask and static artifact browser acceptance
@@ -420,7 +467,9 @@ jobs:
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium firefox
       - name: Structured Ask Run and Inbox compatibility
         id: structured_ask
-        run: pnpm --filter maister-web test:e2e --project=authed e2e/r1-structured-ask.spec.ts
+        env:
+          MAISTER_TEST_GROUP: ask
+        run: bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e --project=authed e2e/r1-structured-ask.spec.ts
       - name: Preserve failed Structured Ask browser diagnostics
         if: failure() && steps.structured_ask.outcome == 'failure'
         uses: actions/upload-artifact@v7.0.2
@@ -430,9 +479,21 @@ jobs:
             web/test-results/**/error-context.md
             web/test-results/**/trace.zip
       - name: Static artifact review in Chromium and Firefox
+        env:
+          MAISTER_TEST_GROUP: artifact
         run: >-
-          pnpm --filter maister-web test:e2e --config playwright.product.config.ts
+          bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e --config playwright.product.config.ts
           e2e/product-artifact-review.spec.ts --workers=1
+      - name: Retain bounded browser metrics
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/maister-diagnostic-ask.json
+            ${{ runner.temp }}/maister-diagnostic-artifact.json
+          if-no-files-found: warn
+          retention-days: 7
 
   execution-data-plane:
     name: A/B web (Node ${{ matrix.node }}, shard ${{ matrix.shard }}/3)

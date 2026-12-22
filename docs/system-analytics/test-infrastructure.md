@@ -169,22 +169,26 @@ the first failing phase, then the number of terminal cleanup errors.
 A successful collection includes a digest of the per-file title inventory.
 The digest measures drift. It does not establish independent coverage.
 
-For External Chromium, the wrapper writes a private `browser.json` after
-cleanup. It records the first failing phase, cleanup error count and planned
-selection. On success the summary checks the External requirement inventory
-and rebuilds the plan digest from Playwright JSON. It requires the setup
-project and four authenticated owners, one first-attempt pass per selected
-case and the same invocation for compilation and browser execution.
+Browser acceptance jobs write a private `browser.json` after cleanup. It
+records the first failing phase, cleanup error count and planned selection.
+The summary rebuilds the plan digest from Playwright JSON. Require setup,
+the exact collecting projects and files, a single first-attempt pass per
+case and the same invocation for compilation and browser execution. The
+full Chromium job checks the default owners in the fixture registry. Both
+the full and External Chromium jobs also check the External requirements.
+`scripts/observe-browser.sh` reads the stamp before the next build. Studio
+and Structured Ask keep separate evidence directories for each command.
+The remote project matrix publishes one summary per suite and attempt.
 A failed attempt keeps its exit and phase without claiming any passed count.
 
 `scripts/ci-test-receipt.mjs` joins this record to one observation. The
 join requires the source SHA, job, Node, run and attempt. The shard selects
 the exact expected file list. For the labelled Web remainder, compare the
 runner’s filesystem selection against tracked Web integration sources after
-excluding dedicated owners. For a successful External command, the Web build
+excluding dedicated owners. For a successful browser or External command, the Web build
 stamp must match the invocation ledger, revision and on-disk build ID.
 Only a digest of the build ID leaves the checkout in this summary. Look for the `test-diagnostics-` artifact
-with the matching matrix and attempt. It contains a single JSON summary,
+with the matching matrix and attempt. It contains one JSON summary per command,
 retained for seven days. Paths, test names, logs and process samples stay
 out of this summary. Existing Vitest and failure artifacts remain separate.
 For successful Web A/B shards, `moduleMs` contains one positive integer

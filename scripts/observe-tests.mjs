@@ -17,7 +17,7 @@ const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }
 const identity = {
   schema: 4, observation: randomUUID(), profile, revision, platform: process.platform, arch: process.arch,
   node: process.versions.node, run: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT,
-  job: process.env.GITHUB_JOB, workers: process.env.MAISTER_TEST_MAX_WORKERS,
+  job: process.env.GITHUB_JOB, group: process.env.MAISTER_TEST_GROUP, workers: process.env.MAISTER_TEST_MAX_WORKERS,
 };
 const started = performance.now();
 const observed = new Map();

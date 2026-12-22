@@ -5,6 +5,7 @@ import { glob, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { defaultBrowserOwners } from "../web/e2e/browser-fixture-profiles.ts";
 import { laneSuites, webRemainderFiles, webShardFiles } from "./run-stage-ab-tests.mjs";
 import { assertExternalCollection, externalIntegrationFiles } from "./validate-external-collection.mjs";
 
@@ -14,13 +15,39 @@ function counter(value) {
   return value;
 }
 
-function selection(job, shard) {
+const authed = (...names) => names.map(name => "authed/" + name + ".spec.ts");
+const browserGroups = new Map([
+  ["external-browser-acceptance", { main: authed("m16-external-operations", "r1-structured-ask", "run-schedules", "scratch-detail") }],
+  ["browser-acceptance", { main: defaultBrowserOwners() }],
+  ["librarian-acceptance", { main: ["librarian/librarian-acceptance.spec.ts"] }],
+  ["company-brain-specialist-acceptance", { main: authed("company-brain", "specialist-assignments") }],
+  ["remote-project-browser-acceptance", {
+    ProjectUI: authed("project-registration", "project-onboarding", "product-workspace", "admin-execution-host",
+      "task-launch-gating", "project-automations", "package-management", "mcps", "scratch-launch", "scratch-detail"),
+    ReviewUI: authed("execution-host-contract", "gate-chat", "review-diff-scopes", "m11b-takeover", "flow-waits",
+      "workbench-git", "consensus-resolution", "platform-agents-launch", "platform-agents-remote-operational"),
+  }],
+  ["studio-catalog-acceptance", {
+    catalog: authed("studio-local-edit", "platform-agents-operational", "librarian-panel"),
+    delivery: ["studio-delivery/studio-catalog-delivery.spec.ts", "studio-delivery/flow-node-question.spec.ts"],
+  }],
+  ["structured-ask-artifact-acceptance", {
+    ask: authed("r1-structured-ask"),
+    artifact: [...authed("product-artifact-review"), "product-firefox/product-artifact-review.spec.ts"],
+  }],
+]);
+
+function selection(job, shard, group) {
+  const groups = browserGroups.get(job);
+  if (groups) {
+    assert.equal(shard, undefined);
+    const key = group ?? "main";
+    assert(typeof key === "string" && Object.hasOwn(groups, key), "Unexpected browser group");
+    return [...groups[key], "setup/auth.setup.ts"].sort();
+  }
+  assert.equal(group, undefined);
   if (job === "execution-data-plane") return webShardFiles(laneSuites.web, shard, 3);
   assert.equal(shard, undefined);
-  if (job === "external-browser-acceptance") return [
-    "authed/m16-external-operations.spec.ts", "authed/r1-structured-ask.spec.ts",
-    "authed/run-schedules.spec.ts", "authed/scratch-detail.spec.ts", "setup/auth.setup.ts",
-  ];
   if (job === "external-api-integration") return externalIntegrationFiles();
   if (job === "integration") {
     // Compare the runner's filesystem discovery with tracked sources independently.
@@ -71,11 +98,12 @@ function browserPasses(lane, report) {
 // invocation record, error text, title, command, path or environment.
 export function ciTestReceipt(context, sample, lane, build, report) {
   const { job, revision, run, attempt, node, shard } = context;
-  const files = selection(job, shard);
+  const { group } = context;
+  const files = selection(job, shard, group);
 
   assert(sample, "Missing observation for this attempt");
   assert.equal(sample.schema, 4);
-  for (const key of ["job", "revision", "run", "attempt", "node"])
+  for (const key of ["job", "revision", "run", "attempt", "node", "group"])
     assert(sample[key] === context[key], "Observation mismatch: " + key);
   assert(/^[0-9a-f]{40}$/u.test(revision) && /^\d+$/u.test(run) && /^\d+$/u.test(attempt));
   assert(/^\d+\.\d+\.\d+$/u.test(node));
@@ -84,7 +112,7 @@ export function ciTestReceipt(context, sample, lane, build, report) {
   const exitCode = counter(sample.exitCode);
   const phase = lane?.phase ?? "incomplete";
   const cleanupErrors = counter(lane?.cleanupErrors);
-  const browser = job === "external-browser-acceptance";
+  const browser = browserGroups.has(job);
   const passed = browser ? (exitCode === 0 ? browserPasses(lane, report) : null) : counter(lane?.passed);
   const digest = lane?.digest ?? null;
 
@@ -141,7 +169,7 @@ export function ciTestReceipt(context, sample, lane, build, report) {
     metrics[key] = counter(sample[key]);
 
   return {
-    schema: 1, job, revision, run, attempt, node, shard, observation: sample.observation,
+    schema: 1, job, group, revision, run, attempt, node, shard, observation: sample.observation,
     expectedSuites: files.length, passed, digest, buildDigest, phase, cleanupErrors, exitCode, moduleMs, timingProfile,
     complete: sample.complete, truncated: sample.truncated === true, metrics,
   };
@@ -155,14 +183,18 @@ async function readOne(directory, pattern) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const env = process.env;
-  const root = join(env.RUNNER_TEMP, "maister-observation");
+  const group = env.MAISTER_TEST_GROUP;
+  if (group !== undefined) selection(env.GITHUB_JOB, undefined, group);
+  const suffix = group === undefined ? "" : "-" + group;
+  const root = join(env.RUNNER_TEMP, "maister-observation" + suffix);
   const sample = await readOne(root, "test-resources-*/resources.json");
-  const browser = env.GITHUB_JOB === "external-browser-acceptance";
+  const browser = browserGroups.has(env.GITHUB_JOB);
   const lane = await readOne(root, browser ? "test-resources-*/maister-e2e/processes/*/browser.json"
     : "test-resources-*/maister-ab-*/lane.json");
   const report = browser && sample?.exitCode === 0
-    ? JSON.parse(await readFile(join(env.RUNNER_TEMP, "external-browser.json"), "utf8")) : undefined;
-  if (report) assertExternalCollection("browser", report);
+    ? JSON.parse(await readFile(join(env.RUNNER_TEMP, "external-browser" + suffix + ".json"), "utf8")) : undefined;
+  if (report && ["external-browser-acceptance", "browser-acceptance"].includes(env.GITHUB_JOB))
+    assertExternalCollection("browser", report);
   let build;
   if ((browser || env.GITHUB_JOB === "external-api-integration") && sample?.exitCode === 0) {
     const directory = new URL("../web/.next/", import.meta.url);
@@ -172,10 +204,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     build = { ...handle, actual };
   }
   const receipt = ciTestReceipt({
-    job: env.GITHUB_JOB, revision: env.GITHUB_SHA, run: env.GITHUB_RUN_ID,
+    job: env.GITHUB_JOB, group, revision: env.GITHUB_SHA, run: env.GITHUB_RUN_ID,
     attempt: env.GITHUB_RUN_ATTEMPT, node: process.versions.node,
     shard: process.argv[2] === undefined ? undefined : Number(process.argv[2]),
   }, sample, lane, build, report);
 
-  await writeFile(join(env.RUNNER_TEMP, "maister-diagnostic.json"), JSON.stringify(receipt), { flag: "wx", mode: 0o600 });
+  await writeFile(join(env.RUNNER_TEMP, "maister-diagnostic" + suffix + ".json"), JSON.stringify(receipt), { flag: "wx", mode: 0o600 });
 }

@@ -219,6 +219,12 @@ export type BrowserFixtureKey = Exclude<Profile["reads"][number], "users">;
 
 const byOwner: ReadonlyMap<string, Profile> = new Map(Object.entries(profiles));
 
+export function defaultBrowserOwners(): string[] {
+  return [...byOwner.keys()].filter(
+    (owner) => owner.startsWith("authed/") || owner.startsWith("chromium/"),
+  );
+}
+
 export function browserFixtureProfile(owner: string): Profile {
   const profile = byOwner.get(owner);
 

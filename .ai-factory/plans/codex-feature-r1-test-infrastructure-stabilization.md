@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 Run history and C10 local regression. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C4 fixture audit and C10 remainder replay. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -468,7 +468,8 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Compare standard and selected External Chromium reports, 22/22 on both, equal selection digests and full title inventory. Verify the exact task and Scratch identifiers through their consumers.
   - [x] Verify both the base and Spaces paths after consolidation. Give three delegation owners one invocation-scoped worker installation and link the exact revision and installation IDs. Verify independent selection without seeding sibling projects in the wrapper controls.
   - [x] Verify the three coordinator writers independently and together with execution host placement against actual Chromium collection.
-  - [ ] Verify Workbench, retained history, task context and transcript in real browsers. Complete remaining domain extractions and narrow readbacks.
+  - [x] Replay all 37 Workbench, cutover, task context and transcript cases together and both cutover cases alone with exact collection, M22 and history only.
+  - [ ] Complete remaining domain extractions and narrow readbacks.
 - [x] **T26a M** Resolve the selection/seed dependency before extracting sets. Today `playwright.config.ts` consumes DB configuration, `auth.setup.ts` reads a fixed fixture file and `run.ts` selects native initialization from explicit basenames. Check discovery imports for runtime reads. Compare actual selected project, setup dependencies and cases under exact file, directory, regex, grep, project-only, list, empty and mixed-native arguments. Use the installed Playwright collector as authority, independently verify actual execution matches the provisioned selection, and reject unsupported mixed profiles before DB writes. No second regex grammar. Keep the working seeded list path until a separate discovery-only path passes parity. Record selection and seed-set IDs, never session data.
 - [ ] **T27 M** Provision immutable references once per invocation. Use test-scoped Playwright fixtures built on `isolated-admin.ts` and `withE2EDb` for independent users, writable projects, membership, tasks, runs, uploads, branches, cursors and session state. Key by invocation/project/worker/case. Maintain ADR-135's one DB per invocation. For independent mutating cases use a distinct invocation and database, with a separately verified Web runtime, unless a reviewed isolated clone binding is introduced. A namespace alone cannot isolate global scans, roles, queues or singleton settings. Restrict shared provisioning to immutable input, keep one intentionally dependent journey atomic, and measure the extra cost before rollout. Keep sequential steps when history is the behavior. Test concurrent scenarios with identical display names and distinct owners.
   - [x] Provision a minimal base and Spaces subset. Create separate rework projects, Runs, worktrees and HITL requests for both Flow browsers.
@@ -478,6 +479,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Give the clipboard Space a private project and remove owned records after use. Run E2E-CLIP-12 before PW-01 and preserve the assertion of exactly one expanded standalone project.
   - [x] Give each Plan Review its own project, parent and children with a validated PlanReviewV1 question and option set. Verify reverse insertion, per-answer receipts and parent chat across three repetitions with two workers.
   - [x] Give the clipboard assignment its own principal, trusted installation, agent stem and grants. Prove its image survives a 201 and detail reload, then run all six assignment cases in the same Chromium database.
+  - [x] Use atomic project-local task numbers, named default sessions, per-case Run provisioning and disposal for task context and transcript. Verify both in the two-worker history group.
   - [ ] Move remaining mutable scenarios to independent provisioning and verify concurrent writers.
 - [ ] **T28 M** Move auth setup, storageState, all direct fixtures.json readers, .runtime, fake-gh, stub sessions, logs and Git roots together under owned paths. Coordinate E2E_PORT and E2E_SUPERVISOR_PORT, preserve explicit allocation semantics. Use cancellation-aware owned preparation children, with the invocation environment before migration and seed. Keep migrations before server guard and login. Preserve volume-backed `live-company-brain-specialists.spec.ts` and `live-stand-specialists.spec.ts` with native seed and empty Run ledger. Reject incompatible mixed requests. Include `web/e2e/auth.setup.ts`, config-level `storageState`, Librarian runtime directories and `web/e2e/output-repair-rework.spec.ts` direct readers. Avoid copying mutable storage state across users. Cover unauthorized access and mixed project visibility with parallel workers.
   - [x] Move auth and runtime paths in 45 browser/config files to private roots and reject mixed native selections before provisioning.
@@ -569,6 +571,7 @@ node scripts/validate-requirement-coverage.mjs --group operational-preparation-r
   - [x] Record hook-inclusive module durations for successful Web A/B shards in selection order. Reject incomplete or malformed timing vectors without publishing module paths.
   - [x] Wire External Chromium to its own attempt summary. Verify rejection of changed project, digest, selection size, build owner, browser errors, skips and retry passes and check the retained artifact path.
   - [x] Exercise the summary on the complete real 22-case External browser owner in a clean detached checkout with local attempt metadata. Validate the three required External IDs, five collecting owners, selection and build ID, zero cleanup errors and an observed container departure.
+  - [x] Join default Chromium, Librarian, Company, remote project and review, Studio and Structured Ask browser reports to their verified build before another group can replace it. Publish only exact named summary files and check the 107-owner digest against an actual 421-pass report.
   - [ ] Verify actual uploads, cancellation and measurement cost for these jobs. Cover the remaining owners, keeping diagnostics outside the strict isolation and Stage D payloads.
 
 ```sh
@@ -1028,6 +1031,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 T26 and T29. At e5d109704 the two-worker base execution passed 15/15 and the two-worker Spaces selection passed 12/12. Each matched its projected independent Chromium inventory with clean sweep. Coordinator profile checks passed 26/26, tsc and focused lint passed. The package writer now returns its exact IDs and has no cross-project deletion or first-row lookup. Verify real browser delegation separately.
 
 - C7 T26/T27. 1e1b5ba31 coordinator and placement selected Chromium 2+5+2+2 including setup match the full list, first attempt, clean ledgers. Wrapper 28/28, Web types and requirements/docs pass. History browser verification pending.
+
+- C7/C9. 7ea4b170e two-worker history group 37/37, standalone cutover 2/2 matching complete Chromium titles with clean sweeps. Librarian receipt RED before wiring. Stage A/B controls 70/70 then targeted workflow tests 39/39 on 24.22.3 and 26.13.1. Real prior Chromium report and discovery digest match (107 owners, 421 results) with synthetic CI metadata only. Requirements and docs green. Actual uploads pending.
 
 ## Commit Plan
 

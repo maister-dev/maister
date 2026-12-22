@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { globSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import YAML from "yaml";
@@ -84,10 +85,47 @@ test("External browser diagnostics match the exact built invocation, selection a
     Object.assign(altered.suites[0].specs[0].tests[0], change);
     assert.throws(() => ciTestReceipt(context, sample, lane, build, altered));
   }
+  for (const [job, group, expected] of [
+    ["librarian-acceptance", undefined, ["librarian/librarian-acceptance.spec.ts"]],
+    ["company-brain-specialist-acceptance", undefined, ["authed/company-brain.spec.ts", "authed/specialist-assignments.spec.ts"]],
+    ["structured-ask-artifact-acceptance", "ask", ["authed/r1-structured-ask.spec.ts"]],
+    ["structured-ask-artifact-acceptance", "artifact", ["authed/product-artifact-review.spec.ts", "product-firefox/product-artifact-review.spec.ts"]],
+  ]) {
+    const owners = [...expected, "setup/auth.setup.ts"].sort();
+    const data = owners.map((owner, i) => {
+      const spec = structuredClone(suites[i].specs[0]);
+      spec.tests[0].projectName = owner.split("/")[0];
+      return { file: owner.split("/")[1], specs: [spec] };
+    });
+    const digest = createHash("sha256").update(JSON.stringify(owners.map((owner, i) =>
+      JSON.stringify([owner, "id-" + i, 0])).sort())).digest("hex");
+    const record = { ...lane, files: owners, digest, selected: owners.length };
+    const verify = key => ciTestReceipt({ ...context, job, group: key }, { ...sample, job, group },
+      record, build, { errors: [], suites: data });
+    assert.equal(verify(group).passed, owners.length);
+    assert.throws(() => verify("wrong"));
+  }
   const failed = ciTestReceipt(context, { ...sample, exitCode: 7 }, { ...lane, phase: "playwright", cleanupErrors: 1 });
   assert.equal(failed.phase, "playwright");
   assert.equal(failed.passed, null);
   assert.equal(failed.exitCode, 7);
+});
+
+test("browser lanes retain only their own bounded diagnostics across sequential builds", () => {
+  const { jobs } = YAML.parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
+  for (const [name, groups] of Object.entries({
+    "browser-acceptance": [""], "librarian-acceptance": [""], "company-brain-specialist-acceptance": [""],
+    "studio-catalog-acceptance": ["catalog", "delivery"], "structured-ask-artifact-acceptance": ["ask", "artifact"],
+    "remote-project-browser-acceptance": ["${{ matrix.suite }}"],
+  })) {
+    const job = jobs[name];
+    const measured = job.steps.filter(step => step.run?.includes("bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e"));
+    assert.deepEqual([...new Set(measured.map(step => step.env?.MAISTER_TEST_GROUP ?? job.env?.MAISTER_TEST_GROUP ?? ""))], groups);
+    const upload = job.steps.find(step => step.with?.name?.startsWith("test-diagnostics-"));
+    assert.equal(upload.if, "always()");
+    assert.deepEqual(upload.with.path.trim().split("\n"),
+      groups.map(group => "${{ runner.temp }}/maister-diagnostic" + (group ? "-" + group : "") + ".json"));
+  }
 });
 
 test("fixture writes keep case and shared setup separate without logging SQL or values", () => {
@@ -263,7 +301,8 @@ test("project registration, Scratch and review keep their integration and authen
   })) {
     const steps = job.steps.filter(step => step.if === `matrix.suite == '${suite}'`);
     assert.equal(steps.length, 1);
-    assert.equal(steps[0].run, "pnpm --filter maister-web test:e2e --project=authed " + expected.map(name => `e2e/${name}.spec.ts`).join(" "));
+    assert.equal(job.env.MAISTER_TEST_GROUP, "${{ matrix.suite }}");
+    assert.equal(steps[0].run, "bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e --project=authed " + expected.map(name => `e2e/${name}.spec.ts`).join(" "));
   }
 });
 
