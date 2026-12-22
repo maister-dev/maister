@@ -1944,6 +1944,7 @@ it("IT-RPC-11 stops the exact checkout before delivery and recovers an existing 
 async function prepareAndRead(
   host: BootedHost,
   payload: WorkspacePrepareInput,
+  runId = randomUUID(),
 ): Promise<WorkspacePrepareReceipt> {
   const id = randomUUID();
   const response = await addressedRequest(host, "/v1/workspaces/prepare", {
@@ -1956,7 +1957,7 @@ async function prepareAndRead(
     owner: {
       kind: "assignment",
       hostKey: host.hostState.hostKey,
-      runId: randomUUID(),
+      runId,
       assignmentId: randomUUID(),
       assignmentEpoch: 1,
     },
@@ -2622,7 +2623,7 @@ it("IT-EDGE-RPC-08 marks ownWorktree release indeterminate when checkout disappe
   expect(host.hostState.getWorkspace(handle)?.releasedAt).toBeNull();
 }, 30_000);
 
-it.each(["restart", "interrupted-removal", "missing"] as const)("C-10 preserves dirty tracked and untracked files before releasing a retained address (%s)", async (boundary) => {
+it.each(["restart", "interrupted-removal", "missing", "concurrent-ref-advance"] as const)("C-10 preserves dirty tracked and untracked files before releasing a retained address (%s)", async (boundary) => {
   const root = await mkdtemp(join(tmpdir(), "stage-c-retained-archive-"));
   roots.push(root);
   const repository = join(root, "source");
@@ -2634,13 +2635,25 @@ it.each(["restart", "interrupted-removal", "missing"] as const)("C-10 preserves 
   vi.stubEnv("MAISTER_WORKSPACE_REPOSITORIES", JSON.stringify({ fixture: repository }));
   const host = await bootHost({ runtimeRoot: root });
   hosts.push(host);
+  const runId = randomUUID();
+  const branchRef = `refs/heads/maister-op/${runId}`;
   const prepared = await prepareAndRead(host, {
     mode: "ownWorktree", repositoryId: "fixture", commit, inputDigest: "a".repeat(64),
-  });
+    ...(boundary === "concurrent-ref-advance" ? { branch: { ref: branchRef, exclusive: true } } : {}),
+  }, runId);
   if (prepared.phase !== "completed") throw new Error("archive fixture was not prepared");
   const { handle, generation } = prepared.result.workspace;
   const checkout = host.hostState.getWorkspace(handle);
   if (!checkout?.repoPath) throw new Error("archive fixture has no owned checkout");
+  if (boundary === "concurrent-ref-advance") {
+    const publication = await addressedRequest(host,
+      `/v1/workspaces/${handle}/publication-target?generation=${generation}&remoteId=fixture&targetRef=refs/heads/main`);
+
+    expect(publication.status).toBe(409);
+    expect(await publication.json()).toMatchObject({
+      details: { reason: "operational_delivery_forbidden" },
+    });
+  }
   await writeFile(join(checkout.realPath, "tracked.txt"), "dirty before archive\n");
   await writeFile(join(checkout.realPath, "untracked.txt"), "untracked before archive\n");
   const issuedAt = new Date().toISOString();
@@ -2696,7 +2709,21 @@ it.each(["restart", "interrupted-removal", "missing"] as const)("C-10 preserves 
     expect(host.hostState.getWorkspace(handle)?.releasedAt).toBeNull();
     return;
   }
-  if (boundary === "interrupted-removal") {
+  let concurrentTip: string | undefined;
+  if (boundary === "concurrent-ref-advance") {
+    const repo = checkout.repoPath;
+    const tree = git(repo, "rev-parse", `${commit}^{tree}`);
+    const tip = git(repo, "commit-tree", tree, "-p", commit, "-m", "legitimate Git writer");
+    const journal = host.hostState.journalWorkspaceRemoval;
+
+    concurrentTip = tip;
+    git(repo, "update-ref", "refs/heads/operator-sibling", tip, "0".repeat(tip.length));
+    expect(git(repo, "rev-parse", branchRef)).toBe(commit);
+    vi.spyOn(host.hostState, "journalWorkspaceRemoval").mockImplementationOnce((...args) => {
+      journal(...args);
+      git(repo, "update-ref", "--no-deref", branchRef, tip, commit);
+    });
+  } else if (boundary === "interrupted-removal") {
     const journal = host.hostState.journalWorkspaceRemoval;
     vi.spyOn(host.hostState, "journalWorkspaceRemoval").mockImplementationOnce((...args) => {
       journal(...args);
@@ -2710,11 +2737,69 @@ it.each(["restart", "interrupted-removal", "missing"] as const)("C-10 preserves 
   }
   expect((await release(host)).status).toBe(202);
   await vi.waitFor(async () => await expect(stat(checkout.realPath)).rejects.toMatchObject({ code: "ENOENT" }));
+  if (concurrentTip) expect(git(checkout.repoPath, "rev-parse", branchRef)).toBe(concurrentTip);
   await host.stop();
   hosts.splice(hosts.indexOf(host), 1);
   const restarted = await bootHost({ runtimeRoot: root });
   hosts.push(restarted);
   expect(restarted.hostState.getReceipt(releaseId)).toMatchObject({ phase: "accepted" });
+  if (concurrentTip) {
+    const response = await release(restarted);
+
+    expect(response.status).toBe(202);
+    await response.body?.cancel();
+    await restarted.stop();
+    hosts.splice(hosts.indexOf(restarted), 1);
+    expect(git(checkout.repoPath, "for-each-ref", "--format=%(objectname)", branchRef)).toBe(concurrentTip);
+    const persisted = new DatabaseSync(join(restarted.stateDir, HOST_STATE_FILE), { readOnly: true });
+
+    try {
+      expect(persisted.prepare("SELECT phase FROM command_receipts WHERE command_id=?").get(releaseId)?.phase).toBe("accepted");
+      expect(persisted.prepare("SELECT released_at FROM workspaces WHERE id=?").get(handle)?.released_at).toBeNull();
+    } finally {
+      persisted.close();
+    }
+
+    // for-each-ref omits a dangling symbolic ref, even though the ref still exists.
+    const danglingTarget = "refs/heads/missing-operational-target";
+
+    git(checkout.repoPath, "symbolic-ref", branchRef, danglingTarget);
+    const dangling = await bootHost({ runtimeRoot: root });
+
+    hosts.push(dangling);
+    const retried = await release(dangling);
+
+    expect(retried.status).toBe(202);
+    await retried.body?.cancel();
+    await dangling.stop();
+    hosts.splice(hosts.indexOf(dangling), 1);
+    expect(git(checkout.repoPath, "symbolic-ref", "--quiet", branchRef)).toBe(danglingTarget);
+    const unresolved = new DatabaseSync(join(dangling.stateDir, HOST_STATE_FILE), { readOnly: true });
+
+    try {
+      expect(unresolved.prepare("SELECT phase FROM command_receipts WHERE command_id=?").get(releaseId)?.phase).toBe("accepted");
+      expect(unresolved.prepare("SELECT released_at FROM workspaces WHERE id=?").get(handle)?.released_at).toBeNull();
+    } finally {
+      unresolved.close();
+    }
+
+    git(checkout.repoPath, "update-ref", "--no-deref", branchRef, commit);
+    const recovered = await bootHost({ runtimeRoot: root });
+
+    hosts.push(recovered);
+    const resumed = await release(recovered);
+
+    expect(resumed.status).toBe(202);
+    await resumed.body?.cancel();
+    expect(await waitForWorkspaceReceipt(recovered, releaseId)).toMatchObject({
+      phase: "completed",
+      result: { removed: true, gitRegistration: "removed" },
+    });
+    expect(git(checkout.repoPath, "for-each-ref", "--format=%(objectname)", branchRef)).toBe("");
+    expect(git(checkout.repoPath, "rev-parse", "refs/heads/operator-sibling")).toBe(concurrentTip);
+
+    return;
+  }
   expect((await release(restarted)).status).toBe(202);
   await vi.waitFor(async () => {
     const response = await addressedRequest(restarted, `/v1/commands/${releaseId}`);
