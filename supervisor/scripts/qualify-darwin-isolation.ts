@@ -45,6 +45,16 @@ const gateEntry = "runtime/maister-seatbelt-exec";
 const fixtureEntry = "runtime/maister-darwin-package-probe";
 const probeEntry = "supervisor/dist/qualify-darwin-isolation.mjs";
 const manifestEntry = "supervisor/release-manifest.json";
+const egressPeerEntry = "runtime/maister-darwin-egress-peer";
+const mcpStdioEntry = "supervisor/dist/protected-mcp-stdio.mjs";
+const signedEntries = [
+  gateEntry,
+  fixtureEntry,
+  probeEntry,
+  manifestEntry,
+  egressPeerEntry,
+  mcpStdioEntry,
+] as const;
 const launchctl = "/bin/launchctl";
 const fixtureSides = ["a", "b"] as const;
 
@@ -590,14 +600,24 @@ async function validateInstalled(root: string, buildId: string): Promise<void> {
       "Installed qualification directory is not protected",
     );
   }
-  for (const path of [gateEntry, fixtureEntry, probeEntry, manifestEntry]) {
+  for (const path of signedEntries) {
     const info = await lstat(join(root, path));
 
     assert.ok(
-      info.isFile() && protectedMetadata(info),
+      info.isFile() && protectedMetadata(info) && (info.mode & 0o7000) === 0,
       "Installed qualification file is not protected",
     );
   }
+  assert.equal(
+    (await lstat(join(root, egressPeerEntry))).mode & 0o777,
+    0o755,
+    "The installed egress verifier must be executable without elevated privileges",
+  );
+  assert.equal(
+    (await lstat(join(root, mcpStdioEntry))).mode & 0o777,
+    0o644,
+    "The installed MCP stdio shim must be a read-only script for the workload",
+  );
   const definition =
     "/Library/LaunchDaemons/dev.imaister.supervisor.workload.plist";
   const definitionInfo = await lstat(definition);
@@ -679,7 +699,7 @@ if (values.help) {
       values["verification-key"],
     );
 
-    for (const path of [gateEntry, fixtureEntry, probeEntry, manifestEntry]) {
+    for (const path of signedEntries) {
       const archived = execFileSync("/usr/bin/tar", ["-xOzf", archive, path], {
         timeout: 30_000,
         maxBuffer: 4 * 1024 * 1024,
@@ -758,6 +778,8 @@ if (values.help) {
           archiveDigest,
           driver: "darwin_seatbelt",
           driverSha256: digest(await readFile(gate)),
+          egressPeerSha256: digest(await readFile(join(packageRoot, egressPeerEntry))),
+          mcpStdioSha256: digest(await readFile(join(packageRoot, mcpStdioEntry))),
           osBuild: run("/usr/bin/sw_vers", ["-buildVersion"]),
           ...scopes,
         }) + "\n",

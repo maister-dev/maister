@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -41,8 +41,16 @@ test("IT-ISO-05 signed Darwin qualification archive contains the reusable native
     const extracted = join(scratch, "extracted");
     await mkdir(extracted);
     execFileSync("/usr/bin/tar", ["-xzf", archive, "-C", extracted], { timeout: 90_000 });
-    const gate = join(extracted, "runtime", "maister-seatbelt-exec");
-    await access(gate, constants.X_OK);
+    const runtimeFiles = [
+      ["runtime/maister-seatbelt-exec", 0o755],
+      ["runtime/maister-darwin-egress-peer", 0o755],
+      ["supervisor/dist/protected-mcp-stdio.mjs", 0o644],
+    ];
+    for (const [entry, mode] of runtimeFiles) {
+      const info = await lstat(join(extracted, entry));
+      assert.ok(info.isFile(), `Expected regular qualification artifact ${entry}`);
+      assert.equal(info.mode & 0o7777, mode, entry);
+    }
     await access(join(extracted, "runtime", "maister-darwin-package-probe"), constants.X_OK);
     const probe = join(extracted, "supervisor", "dist", "qualify-darwin-isolation.mjs");
     assert.match(execFileSync(process.execPath, [probe, "--help"], {
@@ -50,15 +58,18 @@ test("IT-ISO-05 signed Darwin qualification archive contains the reusable native
     }), /--mode developer\|installed/u);
     const command = [probe, "--mode", "developer", "--revision", revision,
       "--build-id", buildId, "--archive", archive, "--verification-key", verificationKey];
-    const original = await readFile(gate);
-    try {
-      await writeFile(gate, Buffer.concat([original, Buffer.from([0])]));
-      assert.throws(
-        () => execFileSync(process.execPath, command, { cwd: scratch, encoding: "utf8", timeout: 60_000 }),
-        /Qualification artifact differs from the signed archive/u,
-      );
-    } finally {
-      await writeFile(gate, original);
+    for (const [entry] of runtimeFiles) {
+      const artifact = join(extracted, entry);
+      const original = await readFile(artifact);
+      try {
+        await writeFile(artifact, Buffer.concat([original, Buffer.from([0])]));
+        assert.throws(
+          () => execFileSync(process.execPath, command, { cwd: scratch, encoding: "utf8", timeout: 60_000 }),
+          /Qualification artifact differs from the signed archive/u,
+        );
+      } finally {
+        await writeFile(artifact, original);
+      }
     }
     const receipt = JSON.parse(execFileSync(process.execPath, command, {
       cwd: scratch, encoding: "utf8", timeout: 120_000,
@@ -66,6 +77,13 @@ test("IT-ISO-05 signed Darwin qualification archive contains the reusable native
     assert.equal(receipt.installed, false);
     assert.equal(receipt.buildId, buildId);
     assert.equal(receipt.archiveDigest, digest);
+    for (const [entry, field] of [
+      ["runtime/maister-darwin-egress-peer", "egressPeerSha256"],
+      ["supervisor/dist/protected-mcp-stdio.mjs", "mcpStdioSha256"],
+    ]) {
+      const hash = createHash("sha256").update(await readFile(join(extracted, entry))).digest("hex");
+      assert.equal(receipt[field], hash);
+    }
     assert.equal(receipt.workloadUid, process.getuid());
     assert.equal(receipt.crossScopeReadDenied, true);
     assert.equal(receipt.siblingRemainedLive, true);

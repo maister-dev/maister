@@ -158,13 +158,22 @@ try {
   );
   await mkdir(join(root, "runtime"));
   if (darwinIsolation) {
-    for (const [source, name] of [
-      ["supervisor/native/maister-seatbelt-exec.c", "maister-seatbelt-exec"],
-      ["supervisor/test/isolation/darwin-package-probe.c", "maister-darwin-package-probe"],
-    ]) {
+    const mcpStdio = join(supervisorDir, "dist/protected-mcp-stdio.mjs");
+    await copyFile(join(repo, "supervisor/src/protected-mcp-stdio.mjs"), mcpStdio);
+    await chmod(mcpStdio, 0o644);
+
+    for (const [source, name, flags] of [
+      ["supervisor/native/maister-seatbelt-exec.c", "maister-seatbelt-exec", []],
+      [
+        "supervisor/native/maister-darwin-egress-peer.c",
+        "maister-darwin-egress-peer",
+        ["-Wno-unused-function", "-lbsm"],
+      ],
+      ["supervisor/test/isolation/darwin-package-probe.c", "maister-darwin-package-probe", []],
+    ] as const) {
       const binary = join(root, "runtime", name);
       execFileSync("/usr/bin/clang", [
-        "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
+        "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", ...flags,
         join(repo, source), "-o", binary,
       ], { stdio: "inherit" });
       await chmod(binary, 0o755);

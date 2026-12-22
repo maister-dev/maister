@@ -108,6 +108,8 @@ async function qualifyCandidate() {
     assert.equal(developerIsolation.installed, false);
     assert.equal(developerIsolation.archiveDigest, digest);
     assert.equal(developerIsolation.buildId, buildId);
+    assert.match(developerIsolation.egressPeerSha256, /^[a-f0-9]{64}$/u);
+    assert.match(developerIsolation.mcpStdioSha256, /^[a-f0-9]{64}$/u);
   }
   if (packageOnly) {
     console.log(JSON.stringify({ ...developerIsolation, checkoutClean: checkoutState === "", enrolled: false }));
@@ -205,6 +207,8 @@ async function qualifyCandidate() {
     assert.equal(installedQualification.archiveDigest, digest);
     assert.equal(installedQualification.buildId, buildId);
     assert.equal(installedQualification.driverSha256, developerIsolation.driverSha256);
+    assert.equal(installedQualification.egressPeerSha256, developerIsolation.egressPeerSha256);
+    assert.equal(installedQualification.mcpStdioSha256, developerIsolation.mcpStdioSha256);
     assert.notEqual(installedQualification.workloadUid, developerIsolation.workloadUid);
   }
   assert.equal(JSON.parse(run(cli, ["pause"], { cwd: scratch })).paused, true);
