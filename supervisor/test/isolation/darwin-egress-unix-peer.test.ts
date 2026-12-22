@@ -9,15 +9,26 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
+import { captureDarwinExecutableIdentity } from "../../src/darwin-executable-identity";
+import { bindDarwinPrivateGate } from "../../src/darwin-peer-proof";
+
 const execute = promisify(execFile);
 
 const client = `
 const { writeFileSync } = require("node:fs");
 const { spawn } = require("node:child_process");
 writeFileSync(process.argv[1], String(process.pid));
-spawn(process.execPath, ["-e", 
-  'require("node:net").createConnection(process.argv[1]).once("data", () => process.exit(0)).resume();',
-  process.argv[2]], { stdio: "ignore" });
+const connect = 'require("node:net").createConnection(process.argv[1]).once("data", () => process.exit(0)).resume();';
+if (process.argv[3] === "monitor") {
+  const connectMonitor = () => new Promise(resolve => {
+    require("node:net").createConnection(process.argv[2]).once("connect", resolve).resume();
+  });
+  Promise.all(Array.from({ length: 3 }, connectMonitor)).then(() => {
+    spawn(process.execPath, ["-e", connect, process.argv[2]], { stdio: "ignore" });
+  });
+} else {
+  spawn(process.execPath, ["-e", connect, process.argv[2]], { stdio: "ignore" });
+}
 setInterval(() => {}, 1000);
 `;
 
@@ -51,12 +62,23 @@ test(
       server.listen(socketPath);
       await once(server, "listening");
 
-      async function launch(): Promise<{ socket: Socket; identity: string[] }> {
+      async function launch(
+        peer: "monitor" | "descendant" = "descendant",
+      ): Promise<{
+        socket: Socket;
+        accepted: Socket[];
+        identity: [string, string, string];
+      }> {
         const label = `org.maister.test.unix-peer.${randomUUID()}`;
         const identityPath = join(root, label);
-        const connection = once(server, "connection", {
-          signal: AbortSignal.timeout(4000),
-        });
+        const accepted: Socket[] = [];
+        const expected = peer === "monitor" ? 4 : 1;
+
+        function collect(socket: Socket): void {
+          accepted.push(socket);
+        }
+
+        server.on("connection", collect);
         await execute("/bin/launchctl", [
           "submit",
           "-l",
@@ -67,36 +89,113 @@ test(
           client,
           identityPath,
           socketPath,
+          peer,
         ]);
         labels.push(label);
-        const [socket] = (await connection) as [Socket];
+        try {
+          const signal = AbortSignal.timeout(4000);
+
+          while (accepted.length < expected)
+            await once(server, "connection", { signal });
+        } finally {
+          server.off("connection", collect);
+        }
         const pid = await readFile(identityPath, "utf8");
         const { stdout } = await execute(verifier, ["monitor", pid]);
-        return { socket, identity: [pid, ...stdout.trim().split(" ")] };
+        const [generation, coalition] = stdout.trim().split(" ");
+
+        return {
+          socket: accepted[0]!,
+          accepted,
+          identity: [pid, generation!, coalition!],
+        };
       }
 
       async function verify(
         socket: Socket,
         monitor: string[],
+        mode: "unix" | "unix-monitor" = "unix",
       ): Promise<number | null> {
         const fd = (socket as Socket & { _handle?: { fd: number } })._handle
           ?.fd;
+
         assert.ok(fd !== undefined && fd >= 0);
-        const child = spawn(verifier, ["unix", ...monitor], {
+        const child = spawn(verifier, [mode, ...monitor], {
           stdio: ["ignore", "ignore", "inherit", fd],
         });
         const [code] = (await once(child, "exit")) as [number | null];
+
         return code;
       }
 
       const original = await launch();
       const sibling = await launch();
+
       assert.equal(await verify(original.socket, original.identity), 0);
       assert.equal(await verify(sibling.socket, original.identity), 1);
       assert.equal(await verify(sibling.socket, sibling.identity), 0);
+      const gate = await launch("monitor");
+
+      const [control, io, errors, descendant] = gate.accepted;
+
+      assert.ok(control && io && errors && descendant);
+      assert.equal(await verify(control, gate.identity, "unix-monitor"), 0);
+      assert.equal(
+        await verify(original.socket, original.identity, "unix-monitor"),
+        1,
+      );
+      assert.equal(
+        await verify(sibling.socket, gate.identity, "unix-monitor"),
+        1,
+      );
+      assert.equal(await verify(descendant, gate.identity), 0);
+      assert.equal(await verify(descendant, gate.identity, "unix-monitor"), 1);
+      const [monitorPid, generation, coalition] = gate.identity;
+
+      assert.equal(
+        await verify(
+          control,
+          [monitorPid, String(Number(generation) + 1), coalition],
+          "unix-monitor",
+        ),
+        1,
+      );
+      assert.equal(
+        await verify(
+          control,
+          [monitorPid, generation, (BigInt(coalition) + 1n).toString()],
+          "unix-monitor",
+        ),
+        1,
+      );
+      const lifetime = new AbortController();
+      const binding = {
+        verifier: await captureDarwinExecutableIdentity(verifier),
+        monitorPid: Number(monitorPid),
+        inspectMonitor: async () => Number(monitorPid),
+        signal: lifetime.signal,
+        channels: { control, io, errors },
+      };
+      const pinned = await bindDarwinPrivateGate(binding);
+
+      assert.equal(pinned.coalitionId, coalition);
+      await pinned.confirm();
+      for (const channel of ["control", "io", "errors"] as const) {
+        await assert.rejects(
+          bindDarwinPrivateGate({
+            ...binding,
+            channels: { ...binding.channels, [channel]: descendant },
+          }),
+          /Cannot confirm the native workload scope/u,
+        );
+      }
+      assert.ok(gate.accepted.every((socket) => socket.bytesWritten === 0));
+      lifetime.abort();
+      await assert.rejects(pinned.confirm(), { name: "AbortError" });
       const retired = once(original.socket, "end", {
         signal: AbortSignal.timeout(4000),
       });
+
       original.socket.resume();
       original.socket.write("retire");
       await retired;

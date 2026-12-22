@@ -255,7 +255,7 @@ static int watch_worker_scope(pid_t worker, int monitor, int armed, int witness,
 }
 
 static int protect_worker(int monitor, int watcher,
-        const struct darwin_coalition *coalition, pid_t coordinator) {
+        const struct darwin_coalition *coalition, pid_t coordinator, int registration_ready) {
     const pid_t worker = getpid();
     int armed[2];
     if (setsid() != worker || pipe(armed) != 0) return -1;
@@ -263,6 +263,7 @@ static int protect_worker(int monitor, int watcher,
     if (starter < 0) return -1;
     if (starter == 0) {
         close(armed[0]);
+        if (registration_ready >= 0) close(registration_ready);
         const pid_t protection = fork();
         if (protection < 0) _exit(125);
         // The watcher stays in the session and holds the lifetime pipe to exit.
@@ -386,8 +387,9 @@ static int64_t clock_milliseconds(clockid_t clock) {
 }
 
 static enum scope_event wait_for_scope_event(int queue, pid_t child,
-        int watcher, int release, int timeout_ms, int64_t deadline_ms, enum launch_scope scope) {
-    struct kevent changes[5];
+        int watcher, int release, int registration_ready, int timeout_ms, int64_t deadline_ms,
+        enum launch_scope scope, const struct darwin_coalition *coalition) {
+    struct kevent changes[6];
     EV_SET(&changes[0], LEASE_FD, EVFILT_READ, EV_ADD, 0, 0, NULL);
     EV_SET(&changes[1], child, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, NULL);
     EV_SET(&changes[2], 1, EVFILT_TIMER, EV_ADD | EV_ONESHOT,
@@ -404,7 +406,8 @@ static enum scope_event wait_for_scope_event(int queue, pid_t child,
         monotonic_deadline = started + timeout_ms;
         EV_SET(&changes[4], 2, EVFILT_TIMER, EV_ADD | EV_ONESHOT,
             NOTE_ABSOLUTE | NOTE_MACH_CONTINUOUS_TIME | NOTE_CRITICAL, deadline_ms, NULL);
-        change_count++;
+        EV_SET(&changes[5], registration_ready, EVFILT_READ, EV_ADD | EV_ONESHOT, 0, 0, NULL);
+        change_count += 2;
     }
     if (kevent(queue, changes, change_count, NULL, 0, NULL) != 0) {
         close(release);
@@ -420,11 +423,33 @@ static enum scope_event wait_for_scope_event(int queue, pid_t child,
     struct kevent event;
     unsigned char authorization[OWNED_ENV_HEADER + OWNED_ENV_MAX_BYTES];
     size_t authorization_bytes = 0;
+    bool registered = scope != MONITORED_OWNED_COALITION;
     for (;;) {
         int observed;
         do { observed = kevent(queue, NULL, 0, &event, 1, NULL); }
         while (observed < 0 && errno == EINTR);
-        if (release >= 0 && observed == 1 && event.filter == EVFILT_READ &&
+        if (!registered && observed == 1 && event.filter == EVFILT_READ &&
+            event.ident == (uintptr_t)registration_ready && (event.flags & EV_ERROR) == 0) {
+            char ready;
+            const int64_t wall_now = clock_milliseconds(CLOCK_REALTIME);
+            const int64_t monotonic_now = clock_milliseconds(CLOCK_MONOTONIC_RAW);
+            if (wall_now < 0 || monotonic_now < 0) observed = -1;
+            else if (wall_now >= deadline_ms || monotonic_now >= monotonic_deadline)
+                event.filter = EVFILT_TIMER;
+            else if (read(registration_ready, &ready, 1) == 1 && ready == '1') {
+                // Only the launchd monitor writes to the control peer before release.
+                char registration[64];
+                const int length = snprintf(registration, sizeof(registration),
+                    "R %d %d %llu\n", getpid(), child, (unsigned long long)coalition->resource_id);
+                if (length > 0 && length < (int)sizeof(registration) &&
+                    write(LEASE_FD, registration, (size_t)length) == length) {
+                    registered = true;
+                    continue;
+                }
+                observed = -1;
+            } else observed = -1;
+        }
+        if (registered && release >= 0 && observed == 1 && event.filter == EVFILT_READ &&
             event.ident == LEASE_FD && (event.flags & (EV_ERROR | EV_EOF)) == 0) {
             const int received = receive_authorization(authorization, &authorization_bytes, event.data);
             if (received == 0) continue;
@@ -520,7 +545,9 @@ static int supervise(char **arguments, char **environment, int timeout_ms, int64
     int barrier[2];
     int monitor[2];
     int watcher[2];
-    if (queue < 0 || pipe(barrier) < 0 || pipe(monitor) < 0 || pipe(watcher) < 0)
+    int registration_ready[2] = { -1, -1 };
+    if (queue < 0 || pipe(barrier) < 0 || pipe(monitor) < 0 || pipe(watcher) < 0 ||
+        (scope == MONITORED_OWNED_COALITION && pipe(registration_ready) < 0))
         return refuse("scope setup");
     const pid_t coordinator = getpid();
     const pid_t child = fork();
@@ -533,17 +560,15 @@ static int supervise(char **arguments, char **environment, int timeout_ms, int64
         close(watcher[0]);
         close(queue);
         if (scope == MONITORED_OWNED_COALITION) {
-            if (protect_worker(monitor[0], watcher[1], coalition, coordinator) != 0)
+            close(registration_ready[0]);
+            if (protect_worker(monitor[0], watcher[1], coalition, coordinator, registration_ready[1]) != 0)
                 _exit(refuse("worker session protection"));
             if (enter_coalition_workspace(view) != 0)
                 _exit(refuse("owned workspace"));
-            // Arm the independent monitor before the manager can authorize a first effect.
-            char registration[64];
-            const int length = snprintf(registration, sizeof(registration),
-                "R %d %d %llu\n", coordinator, getpid(), (unsigned long long)coalition->resource_id);
-            if (length < 1 || length >= (int)sizeof(registration) ||
-                write(APPLIED_FD, registration, (size_t)length) != length)
+            // Arm the independent watcher before signaling the monitor to publish readiness.
+            if (write(registration_ready[1], "1", 1) != 1)
                 _exit(refuse("scope registration channel"));
+            close(registration_ready[1]);
         }
         char owned_payload[OWNED_ENV_MAX_BYTES];
         char *owned_environment[OWNED_ENV_MAX_ENTRIES + 1];
@@ -557,7 +582,7 @@ static int supervise(char **arguments, char **environment, int timeout_ms, int64
         }
         close(barrier[0]);
         if (scope != MONITORED_OWNED_COALITION &&
-            protect_worker(monitor[0], watcher[1], coalition, coordinator) != 0)
+            protect_worker(monitor[0], watcher[1], coalition, coordinator, -1) != 0)
             _exit(refuse("worker session protection"));
         if (coalition != NULL) close(RETIRED_FD);
         if (scope == MONITORED_OWNED_COALITION) {
@@ -571,6 +596,7 @@ static int supervise(char **arguments, char **environment, int timeout_ms, int64
     }
 
     close(APPLIED_FD);
+    if (registration_ready[1] >= 0) close(registration_ready[1]);
     close(barrier[0]);
     close(monitor[0]);
     close(watcher[1]);
@@ -578,7 +604,9 @@ static int supervise(char **arguments, char **environment, int timeout_ms, int64
     enum scope_event event = SCOPE_ERROR;
     if ((coalition != NULL && resource_coalition_id(child) != coalition->resource_id) ||
         signal(SIGPIPE, SIG_IGN) == SIG_ERR) close(barrier[1]);
-    else event = wait_for_scope_event(queue, child, watcher[0], barrier[1], timeout_ms, deadline_ms, scope);
+    else event = wait_for_scope_event(queue, child, watcher[0], barrier[1], registration_ready[0],
+        timeout_ms, deadline_ms, scope, coalition);
+    if (registration_ready[0] >= 0) close(registration_ready[0]);
     // The worker PID remains reserved until this monitor reaps the child.
     if (event != SCOPE_EXIT &&
         kill(child, SIGKILL) < 0 && errno != ESRCH) return refuse("scope kill");

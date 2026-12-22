@@ -21,7 +21,15 @@ export type DarwinPeerProof = (
 export type DarwinScopePeers = Readonly<{
   tcp: DarwinPeerProof;
   unix: DarwinPeerProof;
+  unixMonitor: DarwinPeerProof;
   coalitionId: string;
+}>;
+
+type DarwinPeerBinding = Readonly<{
+  verifier: DarwinExecutableIdentity;
+  monitorPid: number;
+  inspectMonitor: () => Promise<number | null>;
+  signal: AbortSignal;
 }>;
 
 function unavailable(): SupervisorError {
@@ -36,12 +44,7 @@ function unavailable(): SupervisorError {
 
 /** The caller supplies the verified package executable and the inspector of one registered launchd job. */
 export async function bindDarwinScopePeers(
-  input: Readonly<{
-    verifier: DarwinExecutableIdentity;
-    monitorPid: number;
-    inspectMonitor: () => Promise<number | null>;
-    signal: AbortSignal;
-  }>,
+  input: DarwinPeerBinding,
 ): Promise<DarwinScopePeers> {
   const { verifier, monitorPid, inspectMonitor, signal } = input;
   const binding = AbortSignal.any([signal, AbortSignal.timeout(proofBudgetMs)]);
@@ -123,6 +126,35 @@ export async function bindDarwinScopePeers(
   return Object.freeze({
     tcp: proofFor([]),
     unix: proofFor(["unix"]),
+    unixMonitor: proofFor(["unix-monitor"]),
     coalitionId: coalition!,
   });
+}
+
+/** Bind the exact native monitor to the private control, I/O and error channels. */
+export async function bindDarwinPrivateGate(
+  input: DarwinPeerBinding &
+    Readonly<{
+      channels: Readonly<{ control: Socket; io: Socket; errors: Socket }>;
+    }>,
+): Promise<Readonly<{ coalitionId: string; confirm: () => Promise<void> }>> {
+  const { channels, signal } = input;
+  const sockets = [channels.control, channels.io, channels.errors];
+
+  if (new Set(sockets).size !== sockets.length) throw unavailable();
+  const peers = await bindDarwinScopePeers(input);
+
+  async function confirm(): Promise<void> {
+    signal.throwIfAborted();
+    const proofs = await Promise.all(
+      sockets.map((socket) => peers.unixMonitor(socket, signal)),
+    );
+
+    if (proofs.some((proved) => !proved)) throw unavailable();
+    signal.throwIfAborted();
+  }
+
+  await confirm();
+
+  return Object.freeze({ coalitionId: peers.coalitionId, confirm });
 }

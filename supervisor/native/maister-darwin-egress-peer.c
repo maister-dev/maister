@@ -148,7 +148,8 @@ static bool corroborate(struct process_identity monitor, uint64_t coalition) {
         launchd_monitor(monitor, coalition);
 }
 
-static bool corroborate_unix(struct process_identity monitor, uint64_t coalition) {
+static bool corroborate_unix(struct process_identity monitor, uint64_t coalition,
+        bool exact_monitor) {
     struct sockaddr_un endpoint;
     socklen_t endpoint_size = sizeof(endpoint);
     int type;
@@ -165,7 +166,9 @@ static bool corroborate_unix(struct process_identity monitor, uint64_t coalition
         audit_token_to_euid(token) != getuid()) return false;
     const pid_t peer = audit_token_to_pid(token);
     const int version = audit_token_to_pidversion(token);
-    return peer > 1 && version > 0 && member_version(peer, coalition) == version &&
+    return peer > 1 && version > 0 &&
+        (!exact_monitor || (peer == monitor.pid && version == monitor.version)) &&
+        member_version(peer, coalition) == version &&
         launchd_monitor(monitor, coalition);
 }
 
@@ -192,7 +195,8 @@ int main(int argc, char **argv) {
         const uint64_t pid = parse_positive(argv[2]);
         return pid > 1 && pid <= INT32_MAX ? print_monitor_identity((pid_t)pid) : 125;
     }
-    const bool unix_socket = argc == 5 && strcmp(argv[1], "unix") == 0;
+    const bool exact_monitor = argc == 5 && strcmp(argv[1], "unix-monitor") == 0;
+    const bool unix_socket = exact_monitor || (argc == 5 && strcmp(argv[1], "unix") == 0);
     if (argc != 4 && !unix_socket) return 125;
     char **identity = &argv[unix_socket ? 2 : 1];
     const uint64_t monitor_pid = parse_positive(identity[0]);
@@ -201,6 +205,6 @@ int main(int argc, char **argv) {
     if (monitor_pid <= 1 || monitor_pid > INT32_MAX || monitor_version > INT32_MAX ||
         monitor_version == 0 || coalition <= 1) return 125;
     const struct process_identity monitor = { (pid_t)monitor_pid, (int)monitor_version };
-    if (unix_socket) return corroborate_unix(monitor, coalition) ? 0 : 1;
+    if (unix_socket) return corroborate_unix(monitor, coalition, exact_monitor) ? 0 : 1;
     return corroborate(monitor, coalition) ? 0 : 1;
 }
