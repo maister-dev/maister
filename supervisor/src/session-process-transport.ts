@@ -15,10 +15,14 @@ export type DarwinOwnedScopeRegistration = Readonly<{
   workerPid: number;
 }>;
 
-export type DarwinOwnedSessionRetirement = Readonly<{
-  exitCode: 0 | 137;
+export type DarwinOwnedCommandExit = Readonly<{
+  exitCode: number;
   signal: null;
+  workerExit: true;
 }>;
+
+export type DarwinOwnedSessionRetirement =
+  Readonly<{ exitCode: 0 | 137; signal: null }> | DarwinOwnedCommandExit;
 
 export type DarwinOwnedSessionTransport = Readonly<{
   registration: DarwinOwnedScopeRegistration;

@@ -536,7 +536,7 @@ static int acknowledge_coalition_retirement(struct darwin_coalition coalition,
 
 static int supervise(char **arguments, char **environment, int timeout_ms, int64_t deadline_ms,
         char *view, enum launch_scope scope, const struct darwin_coalition *coalition,
-        struct workload_limits limits) {
+        struct workload_limits limits, bool command_exit_proof) {
     if (fcntl(LEASE_FD, F_GETFD) < 0 || fcntl(APPLIED_FD, F_GETFD) < 0 ||
         fcntl(RETIRED_FD, F_GETFD) < 0) return refuse("supervisor channels");
     if (coalition != NULL && !valid_scope_retirement_file())
@@ -625,6 +625,15 @@ static int supervise(char **arguments, char **environment, int timeout_ms, int64
     if (coalition == NULL && write(RETIRED_FD, expired ? "T" : "1", 1) != 1) {
         return refuse("retirement evidence");
     }
+    if (command_exit_proof && event == SCOPE_EXIT && WIFEXITED(status) && WEXITSTATUS(status) != 125) {
+        // The watcher proved emptiness and the monitor checked its final membership.
+        // Gate refusals reserve status 125 and never acquire a command exit witness.
+        char proof[8];
+        const int length = snprintf(proof, sizeof(proof), "E%d\n", WEXITSTATUS(status));
+        if (length < 1 || length >= (int)sizeof(proof) ||
+            pwrite(RETIRED_FD, proof, (size_t)length, 1) != length || fsync(RETIRED_FD) != 0)
+            return refuse("workspace command retirement");
+    }
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 }
 
@@ -701,6 +710,7 @@ int main(int argc, char **argv, char **environment) {
         (argc > 1 && strcmp(argv[1], "supervise") == 0);
     int first = cohort ? 5 : probe ? 4 : supervised ? 3 : 1;
     rlim_t deadline_ms = 0;
+    bool command_exit_proof = false;
     struct workload_limits limits = { 0 };
     if (owned) {
         if (argc <= first + 1 || strcmp(argv[first], "--deadline-ms") != 0 ||
@@ -708,6 +718,10 @@ int main(int argc, char **argv, char **environment) {
             deadline_ms == 0)
             return refuse("owned scope deadline");
         first += 2;
+        if (argc > first && strcmp(argv[first], "--command-exit-proof") == 0) {
+            command_exit_proof = true;
+            first++;
+        }
     }
     if (supervised && argc > first && strcmp(argv[first], "--limits") == 0) {
         if (argc <= first + 2 ||
@@ -736,7 +750,7 @@ int main(int argc, char **argv, char **environment) {
             (int)duration, (int64_t)deadline_ms,
             cohort ? argv[4] : probe ? argv[3] : NULL,
             owned ? MONITORED_OWNED_COALITION : cohort ? MONITORED_COALITION : MONITORED_SINGLE,
-            cohort ? &coalition : NULL, limits);
+            cohort ? &coalition : NULL, limits, command_exit_proof);
     }
     return execute_confined(&argv[first], environment, UNMONITORED, limits);
 }

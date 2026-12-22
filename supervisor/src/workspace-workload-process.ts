@@ -1,3 +1,5 @@
+import type { WorkspaceWorkloadRequest } from "../../runtime/workspace-prepare";
+
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -13,7 +15,7 @@ import {
 } from "./session-process-ownership";
 import { SupervisorError } from "./types";
 
-type WorkloadProcessResult = Readonly<{
+export type WorkloadProcessResult = Readonly<{
   stdout: Buffer;
   stderr: Buffer;
   exitCode: number | null;
@@ -23,6 +25,18 @@ type WorkloadProcessResult = Readonly<{
   truncated: boolean;
   retired: boolean;
 }>;
+
+export type QualifiedWorkspaceCommand = (
+  input: Readonly<{
+    command: string;
+    request: WorkspaceWorkloadRequest;
+    cwd: string;
+    timeoutMs: number;
+    signal: AbortSignal;
+    outputRoot?: string;
+    register: (group: number) => void;
+  }>,
+) => Promise<WorkloadProcessResult>;
 
 const log = pino({ name: "workspace-workload-process" });
 const OUTPUT_LIMIT = 4 * 1024 * 1024;

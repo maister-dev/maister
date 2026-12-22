@@ -2,7 +2,10 @@ import type { Socket } from "node:net";
 import type { ProtectedMcpAuthority } from "./protected-mcp-authority";
 import type { IsolationReservation } from "./isolation-store";
 import type { ProtectedSessionHome } from "./protected-session-home";
-import type { DarwinOwnedScopeRegistration } from "./session-process-transport";
+import type {
+  DarwinOwnedCommandExit,
+  DarwinOwnedScopeRegistration,
+} from "./session-process-transport";
 import type { WorkspaceFileRoot } from "./workspace-file-root";
 import type {
   IsolationIntent,
@@ -11,6 +14,7 @@ import type {
 import type { ProtectedCodexSessionLaunch } from "./spawn";
 
 import { once } from "node:events";
+import { join } from "node:path";
 
 import { canonicalCommandJson } from "../../runtime/command-json";
 import { parseIsolationIntent } from "../../runtime/execution-isolation";
@@ -33,7 +37,8 @@ export type DarwinVerifiedScopeRetirement = Readonly<{
   scope: DarwinOwnedScopeRegistration;
   terminal:
     | Readonly<{ exitCode: 0 | 137; signal: null }>
-    | Readonly<{ exitCode: null; signal: "SIGKILL" }>;
+    | Readonly<{ exitCode: null; signal: "SIGKILL" }>
+    | DarwinOwnedCommandExit;
   authorizationSent: boolean;
 }>;
 
@@ -69,6 +74,13 @@ export type DarwinOwnedScopeOwner = Readonly<{
 export type DarwinOwnedProtectedEnvironment = Readonly<{
   intent: IsolationIntent;
   launch: ProtectedCodexSessionLaunch;
+}>;
+
+export type DarwinOwnedCommandEnvironment = Readonly<{
+  commandIntent: IsolationIntent;
+  home: WorkspaceFileRoot;
+  temp: WorkspaceFileRoot;
+  output?: WorkspaceFileRoot;
 }>;
 
 export type DarwinOwnedScopeDeadline = Readonly<{
@@ -248,14 +260,15 @@ function encodeAuthorization(
   return Buffer.concat([header, ...buffers], header.length + size);
 }
 
-export function assertDarwinOwnedScopeOwner(
+function assertDarwinScopeOwnerKind(
   owner: DarwinOwnedScopeOwner,
+  kind: "acp_session" | "workspace_command",
 ): void {
   const { reservation, workspace } = owner;
 
   if (
     reservation.driver !== "darwin_seatbelt" ||
-    reservation.owner.kind !== "acp_session" ||
+    reservation.owner.kind !== kind ||
     !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(
       reservation.executionId,
     ) ||
@@ -266,6 +279,58 @@ export function assertDarwinOwnedScopeOwner(
   ) {
     throw new Error("Invalid Darwin scope owner or physical generation");
   }
+}
+
+export function assertDarwinOwnedScopeOwner(
+  owner: DarwinOwnedScopeOwner,
+): void {
+  assertDarwinScopeOwnerKind(owner, "acp_session");
+}
+
+export function assertDarwinOwnedCommandEnvironment(
+  owner: DarwinOwnedScopeOwner,
+  environment: DarwinOwnedCommandEnvironment,
+): void {
+  assertDarwinScopeOwnerKind(owner, "workspace_command");
+  const { reservation, target } = owner;
+  const intent = parseIsolationIntent(environment.commandIntent);
+  const command = reservation.owner;
+  const policy = intent.policy;
+
+  if (
+    command.kind !== "workspace_command" ||
+    intent.owner.kind !== "workspace_command" ||
+    intent.owner.commandId !== command.commandId ||
+    intent.owner.runId !== command.runId ||
+    intent.owner.assignmentId !== command.assignmentId ||
+    intent.owner.assignmentEpoch !== command.epoch ||
+    intent.target.hostKey !== target.hostKey ||
+    intent.target.storeId !== target.storeId ||
+    intent.target.bootId !== target.bootId ||
+    intent.target.workspace?.id !== reservation.workspace?.handle ||
+    intent.target.workspace?.generation !== reservation.workspace?.generation ||
+    reservation.capabilityDigest !== intent.target.capabilityDigest ||
+    reservation.policyDigest !== intent.policyDigest ||
+    reservation.authorityDigest !== intent.authorityDigest ||
+    policy.workspace !== "worktree" ||
+    policy.network !== "none" ||
+    policy.hardLimits.length !== 0 ||
+    [
+      policy.destinationIds,
+      policy.serviceIds,
+      policy.toolIds,
+      policy.mcpIds,
+      policy.readOnlyRootIds,
+      policy.writableRootIds,
+    ].some((grants) => grants.length !== 0) ||
+    owner.hostSessionId !== undefined ||
+    owner.resume !== undefined ||
+    !owner.lifecycle ||
+    !owner.assertReleaseAuthority
+  )
+    throw new Error(
+      "Darwin workspace command falls outside the qualified offline profile",
+    );
 }
 
 function readRegistration(
@@ -351,9 +416,16 @@ export async function authorizeDarwinOwnedScope(
   owner: DarwinOwnedScopeOwner,
   recheckExecutable: () => Promise<unknown>,
   deadline: DarwinOwnedScopeDeadline,
-  environment?: DarwinOwnedProtectedEnvironment | DarwinOwnedFacadeEnvironment,
+  environment?:
+    | DarwinOwnedProtectedEnvironment
+    | DarwinOwnedFacadeEnvironment
+    | DarwinOwnedCommandEnvironment,
 ): Promise<DarwinOwnedScopeRegistration> {
-  assertDarwinOwnedScopeOwner(owner);
+  const command =
+    environment && "commandIntent" in environment ? environment : undefined;
+
+  if (command) assertDarwinOwnedCommandEnvironment(owner, command);
+  else assertDarwinOwnedScopeOwner(owner);
   const facade =
     environment && "facadeAuthority" in environment ? environment : undefined;
   const workload =
@@ -364,7 +436,21 @@ export async function authorizeDarwinOwnedScope(
   const authorization = encodeAuthorization(
     facade
       ? { ...facade.facadeAuthority.facade.env, NODE_ENV: "production" }
-      : workload?.launch.childEnv,
+      : command
+        ? {
+            HOME: command.home.realPath,
+            TMPDIR: command.temp.realPath,
+            PATH: "/usr/bin:/bin",
+            ...(command.output
+              ? {
+                  MAISTER_OUTPUT_FILE: join(
+                    command.output.realPath,
+                    "output.json",
+                  ),
+                }
+              : {}),
+          }
+        : workload?.launch.childEnv,
   );
 
   const lost = new AbortController();
@@ -412,6 +498,17 @@ export async function authorizeDarwinOwnedScope(
         cancelled,
       ]);
     }
+    if (command)
+      await Promise.race([
+        Promise.all(
+          [
+            command.home,
+            command.temp,
+            ...(command.output ? [command.output] : []),
+          ].map((root) => verifyWorkspaceFileRoot(root)),
+        ),
+        cancelled,
+      ]);
     await Promise.race([owner.assertCurrent(), cancelled]);
     if (workload) {
       const { launch } = workload;
@@ -433,6 +530,7 @@ export async function authorizeDarwinOwnedScope(
     owner.assertReleaseAuthority?.();
     if (workload) assertDarwinOwnedProtectedEnvironment(owner, workload);
     if (facade) assertDarwinOwnedFacadeEnvironment(owner, facade);
+    if (command) assertDarwinOwnedCommandEnvironment(owner, command);
     deadline.remainingMs();
     signal.throwIfAborted();
     if (control.destroyed || control.readableEnded || !control.writable)

@@ -23,6 +23,8 @@ import { promisify } from "node:util";
 
 import {
   assertDarwinOwnedScopeOwner,
+  assertDarwinOwnedCommandEnvironment,
+  type DarwinOwnedCommandEnvironment,
   assertDarwinOwnedProtectedEnvironment,
   authorizeDarwinOwnedScope,
   createDarwinOwnedScopeDeadline,
@@ -38,6 +40,10 @@ import {
   verifyExecutableIdentity,
 } from "../../src/darwin-executable-identity.ts";
 import { bindDarwinPrivateGate } from "../../src/darwin-peer-proof.ts";
+import {
+  type WorkspaceFileRoot,
+  verifyWorkspaceFileRoot,
+} from "../../src/workspace-file-root.ts";
 import { prepareSeatbeltProfile } from "../../src/seatbelt-profile.ts";
 import { validateProtectedCodexEnvironment } from "../../src/workspace-adapter-environment.ts";
 
@@ -243,10 +249,11 @@ function capture(socket: Socket): () => string {
   };
 }
 
-async function markerObserved(
+async function readRetirementMarker(
   path: string,
   uid: number,
-): Promise<true | undefined> {
+  maxSize: number,
+): Promise<string | undefined> {
   const stat = await lstat(path);
 
   if (
@@ -254,14 +261,54 @@ async function markerObserved(
     stat.uid !== uid ||
     stat.nlink !== 1 ||
     (stat.mode & 0o777) !== 0o600 ||
-    stat.size > 1
+    stat.size > maxSize
   )
     throw new Error("Invalid Darwin fixture retirement witness metadata");
   if (stat.size === 0) return undefined;
-  if ((await readFile(path, "utf8")) !== "C")
+
+  return readFile(path, "utf8");
+}
+
+async function markerObserved(
+  path: string,
+  uid: number,
+): Promise<true | undefined> {
+  const marker = await readRetirementMarker(path, uid, 1);
+
+  if (marker === undefined) return undefined;
+  if (marker !== "C")
     throw new Error("Invalid Darwin fixture retirement witness");
 
   return true;
+}
+
+type DarwinObservedTerminal = DarwinFixtureState &
+  Readonly<{ workerExitCode?: number }>;
+
+async function observeCommandTerminal(
+  path: string,
+  uid: number,
+  state: DarwinFixtureState,
+): Promise<DarwinObservedTerminal> {
+  const marker = await readRetirementMarker(path, uid, 7);
+
+  if (marker === "C" && (state.exitCode === 137 || state.signal === "SIGKILL"))
+    return state;
+  const proof = /^CE(0|[1-9][0-9]{0,2})\n$/u.exec(marker ?? "");
+  const workerExitCode = Number(proof?.[1]);
+
+  if (
+    !proof ||
+    workerExitCode > 255 ||
+    workerExitCode === 125 ||
+    workerExitCode !== state.exitCode ||
+    state.signal
+  )
+    throw new Error(
+      "Darwin workspace command lacks a matching worker exit witness",
+    );
+
+  return { ...state, workerExitCode };
 }
 
 async function checkIdentity(mode: LaunchMode): Promise<number> {
@@ -302,13 +349,22 @@ type DarwinOwnedProbe = Readonly<{
   protectedEnvironment?: DarwinOwnedProtectedEnvironment;
   facadeEnvironment?: DarwinOwnedFacadeEnvironment;
   gatePeerVerifier?: DarwinExecutableIdentity;
+  commandEnvironment?: DarwinOwnedCommandEnvironment;
   scopeServices?: readonly DarwinOwnedScopeService[];
 }>;
 
 function assertOwnedDeveloperProbe(
   input: Omit<DarwinIsolationProbeInput, "env"> & DarwinOwnedProbe,
 ): void {
-  assertDarwinOwnedScopeOwner(input.owner);
+  if (input.commandEnvironment) {
+    if (input.facadeEnvironment || input.protectedEnvironment)
+      throw new Error(
+        "A Darwin command cannot use session or façade authority",
+      );
+    assertDarwinOwnedCommandEnvironment(input.owner, input.commandEnvironment);
+  } else {
+    assertDarwinOwnedScopeOwner(input.owner);
+  }
   if (input.mode.kind !== "developer" || "env" in input)
     throw new Error(
       "The owned Darwin probe is limited to an offline developer fixture",
@@ -407,11 +463,44 @@ export async function startOwnedDarwinSessionProbe(
   });
 }
 
+export async function prepareDarwinWorkspaceCommandProfile(
+  workspace: WorkspaceFileRoot,
+  executable: string,
+  environment: DarwinOwnedCommandEnvironment,
+): Promise<Awaited<ReturnType<typeof prepareSeatbeltProfile>>> {
+  const { home, temp, output } = environment;
+  const roots = [workspace, home, temp, ...(output ? [output] : [])];
+
+  await Promise.all(roots.map((root) => verifyWorkspaceFileRoot(root)));
+
+  return prepareSeatbeltProfile({
+    executables: [executable],
+    readFiles: [],
+    readOnlyRoots: [],
+    writableRoots: roots.map(({ realPath }) => realPath),
+    protectedFiles: [join(workspace.realPath, ".git")],
+  });
+}
+
 async function verifyProtectedEnvironmentProfile(
   owned: DarwinOwnedProbe,
   executable: string,
   workingDirectory: string,
 ): Promise<void> {
+  if (owned.commandEnvironment) {
+    const profile = await prepareDarwinWorkspaceCommandProfile(
+      owned.owner.workspace,
+      executable,
+      owned.commandEnvironment,
+    );
+
+    if (profile.sha256 !== owned.profileSha256)
+      throw new Error(
+        "Darwin workspace command profile differs from its qualified grants",
+      );
+
+    return;
+  }
   const environment = owned.protectedEnvironment;
 
   if (!environment) return;
@@ -503,7 +592,8 @@ async function startProbe(
         input.timeoutMs,
         owned.signal,
         owned.protectedEnvironment?.intent ??
-          owned.facadeEnvironment?.facadeAuthority.intent,
+          owned.facadeEnvironment?.facadeAuthority.intent ??
+          owned.commandEnvironment?.commandIntent,
       )
     : undefined;
 
@@ -659,6 +749,7 @@ async function startProbe(
         channelRoot,
         workingDirectory,
         ...(deadline ? ["--deadline-ms", String(deadline.expiresAtMs)] : []),
+        ...(owned?.commandEnvironment ? ["--command-exit-proof"] : []),
         profile,
         executable,
         ...(input.args ?? []),
@@ -731,17 +822,27 @@ async function startProbe(
 
     async function waitForTerminal(
       budgetMs: number,
-    ): Promise<DarwinFixtureState> {
+    ): Promise<DarwinObservedTerminal> {
       return waitUntil(
         async () => {
-          if (!(await markerObserved(retirementPath, uid))) return undefined;
+          const command = owned?.commandEnvironment;
+          const marker = command
+            ? await readRetirementMarker(retirementPath, uid, 7)
+            : await markerObserved(retirementPath, uid);
+
+          if (!marker) return undefined;
           const observed = await control.inspect(label);
 
-          return observed.pid === null &&
-            io.readableEnded &&
-            errors.readableEnded
-            ? observed
-            : undefined;
+          if (
+            observed.pid !== null ||
+            !io.readableEnded ||
+            !errors.readableEnded
+          )
+            return undefined;
+
+          return command
+            ? observeCommandTerminal(retirementPath, uid, observed)
+            : observed;
         },
         budgetMs,
         `Unconfirmed retirement for ${launchDomain}/${label}`,
@@ -750,14 +851,20 @@ async function startProbe(
 
     function recordVerifiedRetirement(
       scope: DarwinOwnedScopeRegistration,
-      observed: DarwinFixtureState,
+      observed: DarwinObservedTerminal,
     ): void {
       const lifecycle = owned?.owner.lifecycle;
 
       if (!lifecycle) return;
       let terminal: DarwinVerifiedScopeRetirement["terminal"];
 
-      if (observed.signal === "SIGKILL" && observed.exitCode === null)
+      if (observed.workerExitCode !== undefined)
+        terminal = {
+          exitCode: observed.workerExitCode,
+          signal: null,
+          workerExit: true,
+        };
+      else if (observed.signal === "SIGKILL" && observed.exitCode === null)
         terminal = { exitCode: null, signal: "SIGKILL" };
       else if (
         !observed.signal &&
@@ -850,7 +957,9 @@ async function startProbe(
             ),
           ]),
         deadline,
-        owned.protectedEnvironment ?? owned.facadeEnvironment,
+        owned.protectedEnvironment ??
+          owned.facadeEnvironment ??
+          owned.commandEnvironment,
       );
       application = "C";
     }
@@ -881,7 +990,7 @@ async function startProbe(
         : null;
 
     async function confirmRetirement<T>(
-      verify: (state: DarwinFixtureState) => Promise<T>,
+      verify: (state: DarwinObservedTerminal) => Promise<T>,
       budgetMs = input.timeoutMs + retirementBudgetMs,
     ): Promise<T> {
       settlementAttempted = true;
@@ -919,8 +1028,10 @@ async function startProbe(
 
       observeSessionRetirement = () => {
         result ??= confirmRetirement(async (observed) => {
-          const { exitCode, signal } = observed;
+          const { exitCode, signal, workerExitCode } = observed;
 
+          if (workerExitCode !== undefined)
+            return { exitCode: workerExitCode, signal: null, workerExit: true };
           if (signal || (exitCode !== 0 && exitCode !== 137))
             throw new Error(
               `Unconfirmed Darwin session retirement: ${signal ?? exitCode ?? "no terminal status"}`,

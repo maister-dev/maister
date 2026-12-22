@@ -1,0 +1,266 @@
+import type { IsolationIntent } from "../../../runtime/execution-isolation.ts";
+import type { DarwinExecutableIdentity } from "../../src/darwin-executable-identity.ts";
+import type { DarwinOwnedScopeOwner } from "../../src/darwin-owned-scope.ts";
+import type { HostState } from "../../src/host-state.ts";
+import type { IsolationReservation } from "../../src/isolation-store.ts";
+import type { QualifiedWorkspaceCommand } from "../../src/workspace-workload-process.ts";
+
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare.ts";
+import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root.ts";
+
+import {
+  prepareDarwinWorkspaceCommandProfile,
+  startOwnedDarwinSessionProbe,
+} from "./darwin-launch.ts";
+
+const outputLimit = 4 * 1024 * 1024;
+
+/** Explicit developer qualification. The ordinary workspace HTTP routes never install this driver. */
+export function qualifyDarwinWorkspaceCheck(
+  options: Readonly<{
+    root: string;
+    gate: DarwinExecutableIdentity;
+    shell: DarwinExecutableIdentity;
+    state: HostState;
+    reservation: IsolationReservation;
+    intent: IsolationIntent;
+  }>,
+): QualifiedWorkspaceCommand {
+  const { root, gate, shell, state, reservation, intent } = options;
+  const { owner } = reservation;
+  const proof = {
+    executionId: reservation.executionId,
+    capabilityDigest: reservation.capabilityDigest,
+    policyDigest: reservation.policyDigest,
+    requestDigest: reservation.requestDigest,
+  };
+
+  return async ({
+    request,
+    command,
+    cwd,
+    timeoutMs,
+    outputRoot,
+    register,
+    signal,
+  }) => {
+    if (
+      shell.path !== "/bin/bash" ||
+      owner.kind !== "workspace_command" ||
+      request.command.id !== owner.commandId ||
+      request.owner.runId !== owner.runId ||
+      request.owner.assignmentId !== owner.assignmentId ||
+      request.owner.assignmentEpoch !== owner.epoch ||
+      request.owner.hostKey !== state.hostKey ||
+      request.payload.workload !== "check"
+    )
+      throw new Error(
+        "The Darwin check does not match its qualified owner and executable",
+      );
+
+    const { commandId, runId, assignmentId, epoch } = owner;
+    const workspace = await assertCanonicalDirectoryNoFollow(cwd);
+    const target = {
+      hostKey: state.hostKey,
+      storeId: state.storeId,
+      bootId: state.bootId,
+    };
+
+    function assertOwner(phase: "pending" | "registered"): void {
+      signal.throwIfAborted();
+      const retained = state.isolation.getCommand(commandId);
+      const receipt = state.getReceipt(commandId);
+      const fence = state.getFence(runId);
+      const address = reservation.workspace;
+      const adopted = address && state.getWorkspace(address.handle);
+      const execution =
+        address && state.getWorkspaceExecutionState(address.handle);
+
+      if (
+        retained?.execution_id !== proof.executionId ||
+        retained.owner_kind !== "workspace_command" ||
+        retained.phase !== phase ||
+        retained.policy_digest !== proof.policyDigest ||
+        retained.authority_digest !== reservation.authorityDigest ||
+        retained.capability_digest !== proof.capabilityDigest ||
+        retained.request_digest !== proof.requestDigest ||
+        retained.host_key !== target.hostKey ||
+        retained.store_id !== target.storeId ||
+        retained.supervisor_boot_id !== target.bootId ||
+        receipt?.kind !== "workspace.run" ||
+        receipt.phase !== "accepted" ||
+        receipt.requestDigest !== proof.requestDigest ||
+        receipt.runId !== runId ||
+        receipt.assignmentId !== assignmentId ||
+        receipt.epoch !== epoch ||
+        fence?.assignmentId !== assignmentId ||
+        fence.epoch !== epoch ||
+        adopted?.runId !== runId ||
+        adopted.releasedAt !== null ||
+        adopted.realPath !== cwd ||
+        execution?.generation !== request.payload.generation ||
+        execution.operationClaimId !== null ||
+        execution.materializationGeneration !==
+          request.payload.inputGeneration ||
+        execution.materializationDigest !== request.payload.inputDigest
+      )
+        throw new Error(
+          "Darwin workspace command lost its accepted request or workspace owner",
+        );
+    }
+
+    assertOwner("pending");
+    const privateRoot = await mkdtemp(join(root, "check."));
+    let retired = false;
+
+    try {
+      await mkdir(join(privateRoot, "home"), { mode: 0o700 });
+      await mkdir(join(privateRoot, "temp"), { mode: 0o700 });
+      const environment = {
+        commandIntent: intent,
+        home: await assertCanonicalDirectoryNoFollow(join(privateRoot, "home")),
+        temp: await assertCanonicalDirectoryNoFollow(join(privateRoot, "temp")),
+        ...(outputRoot
+          ? { output: await assertCanonicalDirectoryNoFollow(outputRoot) }
+          : {}),
+      };
+      const profile = await prepareDarwinWorkspaceCommandProfile(
+        workspace,
+        shell.path,
+        environment,
+      );
+      const profilePath = join(privateRoot, "profile.sb");
+
+      await writeFile(profilePath, profile.source, { flag: "wx", mode: 0o600 });
+      const nativeOwner: DarwinOwnedScopeOwner = {
+        reservation,
+        workspace,
+        target,
+        async registerScope({ registration, workerPid }) {
+          assertOwner("pending");
+          register(workerPid);
+          state.isolation.registerCommand(registration);
+        },
+        async assertCurrent() {
+          assertOwner("registered");
+        },
+        assertReleaseAuthority() {
+          assertOwner("registered");
+        },
+        lifecycle: {
+          requestRetirement: () => state.isolation.requestRetirement(proof),
+          holdUncertainRetirement: () =>
+            state.isolation.hold({
+              ...proof,
+              reason: "scope_unverified",
+              nextRetryAt: new Date().toISOString(),
+            }),
+          recordVerifiedRetirement(evidence) {
+            const witness = evidence.scope.registration.witness;
+            const retirementDigest = workspaceEvidenceDigest(evidence);
+            const stored = state.isolation.getCommand(commandId);
+
+            if (stored?.native_scope_key === witness.scopeKey)
+              state.isolation.retire({
+                ...proof,
+                kind: "scope_empty",
+                nativeScopeKey: witness.scopeKey,
+                retirementDigest,
+              });
+            else if (
+              stored?.native_scope_key === null &&
+              !evidence.authorizationSent &&
+              evidence.terminal.exitCode === 137
+            )
+              state.isolation.retire({
+                ...proof,
+                kind: "no_start",
+                retirementDigest,
+              });
+            else
+              throw new Error(
+                "Darwin workspace command lacks matching native retirement evidence",
+              );
+            retired = true;
+          },
+        },
+      };
+      const timeout = Math.min(
+        timeoutMs,
+        60_000,
+        intent.policy.limits.timeoutMs,
+        Date.parse(intent.expiresAt) - Date.now(),
+      );
+      const deadline = performance.now() + timeout;
+      const transport = await startOwnedDarwinSessionProbe({
+        gatePath: gate.path,
+        gateIdentity: gate,
+        fixtureRoot: root,
+        workingDirectory: cwd,
+        executable: shell.path,
+        executableIdentity: shell,
+        profilePath,
+        profileSha256: profile.sha256,
+        args: ["--noprofile", "--norc", "-c", command],
+        owner: nativeOwner,
+        commandEnvironment: environment,
+        mode: { kind: "developer" },
+        timeoutMs: timeout,
+        signal,
+      });
+      const stdout: Buffer[] = [];
+      const stderr: Buffer[] = [];
+      let bytes = 0;
+      let truncated = false;
+      const collect = (target: Buffer[]) => (chunk: Buffer) => {
+        if (truncated) return;
+        target.push(chunk.subarray(0, Math.max(0, outputLimit - bytes)));
+        bytes += chunk.length;
+        if (bytes > outputLimit) {
+          truncated = true;
+          transport.stop();
+        }
+      };
+
+      transport.io.on("data", collect(stdout)).resume();
+      transport.stderr.on("data", collect(stderr)).resume();
+      const stop = () => transport.stop();
+
+      signal.addEventListener("abort", stop, { once: true });
+      if (signal.aborted) stop();
+      try {
+        const terminal = await transport.waitForRetirement();
+        const workerExit = "workerExit" in terminal;
+
+        return {
+          stdout: Buffer.concat(stdout),
+          stderr: Buffer.concat(stderr),
+          exitCode:
+            workerExit && !signal.aborted && !truncated
+              ? terminal.exitCode
+              : null,
+          signal: !workerExit && terminal.exitCode === 137 ? "SIGKILL" : null,
+          processOutcome: signal.aborted
+            ? "cancelled"
+            : truncated
+              ? "signalled"
+              : !workerExit && terminal.exitCode === 137
+                ? performance.now() >= deadline
+                  ? "timedOut"
+                  : "interrupted"
+                : "exited",
+          truncated,
+          retired,
+        };
+      } finally {
+        signal.removeEventListener("abort", stop);
+        await transport.dispose();
+      }
+    } finally {
+      if (retired) await rm(privateRoot, { recursive: true, force: true });
+    }
+  };
+}

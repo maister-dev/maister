@@ -110,6 +110,7 @@ it("runs Flow Bash syntax using the native installation and limits protected inp
 });
 
 it("reconciles Windows workspace receipts only with a valid boot and Job witness", async () => {
+  const isolation = { hasCommandHold: () => false };
   const boot = { pidNamespace: "win32", osBootIdentity: "a".repeat(32) };
   const witness = { ...boot, group: 17, physicalKey: "b".repeat(64), processOwnerToken: "c".repeat(32) };
   const receipt = {
@@ -121,14 +122,14 @@ it("reconciles Windows workspace receipts only with a valid boot and Job witness
   const inspect = vi.spyOn(groups, "inspectProcessGroup").mockResolvedValueOnce({ state: "active", states: ["job"] })
     .mockResolvedValueOnce({ state: "retired" });
   try {
-    expect(await recoverWorkspaceWorkload(receipt, 1)).toBeNull();
+    expect(await recoverWorkspaceWorkload(receipt, 1, isolation)).toBeNull();
     expect(inspect).toHaveBeenCalledWith(17, 5000, witness.processOwnerToken);
-    expect(await recoverWorkspaceWorkload(receipt, 1)).toMatchObject({ quiescence: "proved" });
+    expect(await recoverWorkspaceWorkload(receipt, 1, isolation)).toMatchObject({ quiescence: "proved" });
     read.mockReturnValue({ ...boot, osBootIdentity: "d".repeat(32) });
-    expect(await recoverWorkspaceWorkload(receipt, 1)).toMatchObject({ quiescence: "proved" });
+    expect(await recoverWorkspaceWorkload(receipt, 1, isolation)).toMatchObject({ quiescence: "proved" });
     for (const invalid of [{ processOwnerToken: undefined }, { osBootIdentity: randomUUID() }, { pidNamespace: "darwin" }]) {
       const body = { workspaceProcess: { ...witness, ...invalid } };
-      expect(await recoverWorkspaceWorkload({ ...receipt, body }, 1)).toMatchObject({ quiescence: "uncertain" });
+      expect(await recoverWorkspaceWorkload({ ...receipt, body }, 1, isolation)).toMatchObject({ quiescence: "uncertain" });
     }
     expect(inspect).toHaveBeenCalledTimes(2);
   } finally {
