@@ -1,11 +1,14 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
+
+import { onTestFinished } from "vitest";
+
+import { mkdtempReal } from "./worktree-test-root";
 
 import { agentDefinitionSha256 } from "@/lib/agents/activity-snapshot";
 import { reserveCompanyAgentRunInTransaction } from "@/lib/agents/company-agent-launch";
@@ -99,7 +102,9 @@ export async function seedCompanySpecialistPackage(args: {
     }>;
   }>;
 }> {
-  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "maister-co-pkg-"));
+  const tmpDir = await mkdtempReal("maister-co-pkg-");
+
+  onTestFinished(() => rm(tmpDir, { recursive: true, force: true }));
   const pkgName = args.pkgName ?? `co-pkg-${randomUUID().slice(0, 6)}`;
   const agentSlug = args.agentSlug ?? "diagnostic";
   const flowSlug = args.flowSlug ?? `stand-maint-${pkgName.slice(-6)}`;

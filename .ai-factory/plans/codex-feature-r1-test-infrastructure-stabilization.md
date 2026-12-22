@@ -7,7 +7,7 @@ Planning review master: [bac7508790df3c523cfa6633aa66470a0673c980](https://githu
 Implementation base: [177e92cda01b66ce0c01026589dc09595b0497ed](https://github.com/maister-dev/maister/commit/177e92cda01b66ce0c01026589dc09595b0497ed)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
 
-**Progress** — 12 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
+**Progress** — 13 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
 
 | Phase | Complete | In progress | Conditional, waiting for evidence | Other open |
 | --- | --- | --- | --- | --- |
@@ -16,13 +16,13 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 3 — PostgreSQL lifecycle and pilot | T10 | T09, T11 | T12 | — |
 | 4 — Typed domain fixtures | — | T13, T14, T15, T16 | — | — |
 | 5 — Systemic instability and incident closure | — | T17, T18, T19, T20, T21 | — | — |
-| 6 — Large integration suites and support | T22, T25 | T23, T24 | — | — |
+| 6 — Large integration suites and support | T22, T23, T25 | T24 | — | — |
 | 7 — E2E fixture architecture | T26a | T26, T27, T28, T29 | T30 | — |
 | 8 — Semantic deduplication and coverage preservation | T32 | T31, T34 | T33 | — |
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C6 remote transport isolation and prompt lifecycle checks. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C6 Scratch and prompt lifecycle controls, C10 local validation. Hosted CI is not authorized.
 
 ## Settings
 
@@ -328,9 +328,10 @@ The Supervisor control requires the reviewed master base. Run the shuffle diagno
   - [x] Retain the stale coordinator refusal at the reservation race and run all 48 Flow cases. Verify the 0247 database boundary and match the runtime list.
   - [x] Replace pre-admission host pressure with a real occupied scheduler slot. Preserve the pressure refusal and make cron dispatch explicit.
   - [x] Confirm the Agent execution report and setup counts. Track the separate clarification interruption in C5.
-- [ ] **T23 M** Separate `agents/remote-operational` and `specialist-assignments/remote-company` by profile, transport, grant, refusal, recovery and governance. Replace suite-wide mutable DB/cache and default-runner coupling with case-owned state. Keep real probe cases distinct from synthetic preconditions. Extract setup for `execution-host/selected-host-pair` and `command-recovery` without losing host identity, physical death or receipt ordering.
+- [x] **T23 M** Separate `agents/remote-operational` and `specialist-assignments/remote-company` by profile, transport, grant, refusal, recovery and governance. Replace suite-wide mutable DB/cache and default-runner coupling with case-owned state. Keep real probe cases distinct from synthetic preconditions. Extract setup for `execution-host/selected-host-pair` and `command-recovery` without losing host identity, physical death or receipt ordering.
   - [x] Isolate the remote-company parked driver and scheduler handoff while preserving IT-ROC-07 traversal.
-  - [ ] Complete transport-specific separation and compare both full remote owner inventories.
+  - [x] Give each ROE and ROC case a fresh writable database. Keep ROE-01–04 placement, refusal and grant setup distinct from ROI disposal and ROE-05 integrity. Keep S1 and ROC-10 direct/WSS/HTTPS-poll probes and P2 gateway reconciliation on real transports. ROC-01/03/05 retain governance, ROC-06–09 retain launch, Flow, stand and recovery ownership.
+  - [x] Compare both full remote inventories and both host owners. Keep the same four collectors to preserve IDs, real restart sequences and setup cardinality.
 - [ ] **T24 M** Factor shared intent/session constructors from Agent and Flow `prompt-owners`, consensus, Scratch `scratch-phase5-lifecycle` and `dispatch-window`. Keep graph revision, node attempts, turn, permission incarnation and crash windows visible at each call. Preserve long real-adapter sequences and fixed isolation titles. Use the single collecting file with imported helpers first. Keep traceability IDs discoverable in the files scanned by the validator.
   - [x] Move compatible graph consumers to typed Run and task creation.
   - [ ] Complete prompt ownership, consensus and Scratch fixture decomposition and cost checks.
@@ -610,7 +611,7 @@ The implementation advanced with focused reference runs while the complete C1 ba
 |---|---|
 | C1–C2 | Complete local reference partitions and paired observer overhead. Match Node TAP and generated titles. Exercise every resource class through owner death, cancellation, failed setup and sibling worktrees. Prove Web listener identity under both isolation drivers. |
 | C3–C4 | Requalify historical, cross-process and lease boundaries. Keep dedicated containers after the unsuccessful pilot. Review remaining direct Run inserts by invariant and finish per-domain constructor and readback migrations. |
-| C5–C6 | Run paired stale and uninterrupted admissions and readiness probes, Intel interruptions and installed controls. Complete the Flow, prompt-owner, Scratch, remote and execution-host decomposition with equivalent fault witnesses and setup counts. |
+| C5–C6 | Run paired stale and uninterrupted admissions and readiness probes, Intel interruptions and installed controls. Complete prompt and Scratch fixture decomposition and compare fault witnesses and setup counts. Requalify the Company and remote owners on supported platforms. |
 | C7–C8 | Complete the per-spec seed dependency map and independent mutable data beyond the selected pilots. Verify all browser projects, including multilingual, native and parallel selections. Keep outstanding semantic duplicates until equivalent executions are proven. |
 | C9–C10 | Repeat the final partition including the verified packaged build. Complete per-job diagnostics and compare measured shard costs. Keep the existing shard rule unless paired data justifies a change. Run the full local matrix, physical and installed profiles and the same-source hosted manifest after authorization. |
 
@@ -734,6 +735,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C6 T22 — independent runtime list vs execution joins now 69/69 Agent and 48/48 Flow, one container and one initial migration phase per file, 34 and 30 Supervisor registrations, both terminal sweeps clean. No new collection file. The comparison with 177e92cda covers 300/300 titles across Company and prompt owners. IT-CBA-05 normal passed with the expanded exact predicate, and yields also occurred during successful progress. That observation does not explain the interrupted handoff or establish stability. T17 retains this incident.
 
 - C7 · T26/T27. Changing HEAD during the first production build invalidated its source handle before Web startup. On stable `01fac6945`, Node 24.24.0 arm64, `output-repair-rework` and `spaces-delivery` passed 6/6 including login on one cold build and one database, with a clean final sweep. Rework provisions its own writable review. This does not validate parallel writers.
+
+- C6 · T23. Before the change, IT-EDGE-ROE-01 inherited the preceding IT-ROE-01 default runner. The new precondition failed against shared state. Node 24.24.0 arm64 matched clean master for 63/63 expanded names and passed 31 host cases, 16 operational, 16 company and separately five upgrade cases. Repeated both remote files with `--sequence.shuffle --sequence.seed=1729`, matching 32/32, 32 clone creations and drops, two container starts and migration sequences, 42 Supervisor registrations, clean sweep. The two suite-local templates replace shared mutable databases solely for isolation. The throughput pilot remains rejected.
 
 ## Commit Plan
 

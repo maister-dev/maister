@@ -1896,8 +1896,6 @@ describe("Migration OA (0541_remote_operational_integrity) schema, triggers, wri
          WHERE conname = 'operational_integrity_observations_run_id_runs_id_fk'`,
       );
       expect(obsFkRows[0]?.confdeltype).toBe("r");
-
-      await rm(coPkg.tmpDir, { recursive: true, force: true });
     } finally {
       if (dir0542) await rm(dir0542, { recursive: true, force: true });
       await db.stop();

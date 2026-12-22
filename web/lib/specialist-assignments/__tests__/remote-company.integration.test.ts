@@ -1,11 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { access, mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import {
   reserveCompanyAgentRun,
@@ -113,6 +112,8 @@ import {
   withCompanyEventDrain,
 } from "@/test-support/remote-company";
 import {
+  type RemoteOperationalHostPair,
+  type RemoteOperationalHostPairOptions,
   REMOTE_OPERATIONAL_TRANSPORT_MODES,
   startRemoteOperationalHostPair,
 } from "@/test-support/remote-operational";
@@ -173,10 +174,12 @@ import {
 import { verifyStandHealth } from "@/lib/stand-operations/verify";
 import { TokenAuthError, verifyToken } from "@/lib/tokens/verify";
 import {
-  declareCurrentTestDatabaseWriter,
-  startMainAndBrainPostgresTestDb,
+  startMainAndBrainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { mkdtempReal } from "@/test-support/worktree-test-root";
+import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 
 const mockedAuthState = vi.hoisted(() => ({
@@ -292,15 +295,52 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
     });
   }
 
-  let previousAuthUrl: string | undefined;
+  let template: PostgresTestDbTemplate;
+  let pairs: AsyncDisposableStack;
+
+  async function startCompanyPair(
+    options: Omit<RemoteOperationalHostPairOptions, "db" | "pool" | "databaseUrl" | "actorId">,
+  ): Promise<RemoteOperationalHostPair> {
+    const pair = await startRemoteOperationalHostPair({
+      db,
+      pool: database.pool,
+      databaseUrl: database.databaseUrl,
+      actorId: adminWithGrantId,
+      ...options,
+    });
+
+    pairs.defer(() => pair.close());
+
+    return pair;
+  }
 
   beforeAll(async () => {
-    previousAuthUrl = process.env.AUTH_URL;
-    process.env.AUTH_URL = "https://maister.example.test";
-    database = await startMainAndBrainPostgresTestDb({
+    template = await startMainAndBrainPostgresTestDbTemplate({
       databaseName: "remote_company_governance",
       lane: "integration",
     });
+  }, 60_000);
+
+  afterAll(() => template?.stop());
+
+  beforeEach(async () => {
+    const resources = new AsyncDisposableStack();
+
+    onTestFinished(() => resources.disposeAsync());
+    resources.defer(() => {
+      mockedAuthState.db = null;
+      mockedAuthState.actor = null;
+      resetResolverForTests();
+      vi.unstubAllEnvs();
+    });
+    vi.stubEnv("AUTH_URL", "https://maister.example.test");
+    const current = await template.createDatabase();
+
+    resources.defer(() => current.stop());
+    pairs = new AsyncDisposableStack();
+    resources.use(pairs);
+    resources.defer(stopRuntimeEventConsumers);
+    database = current;
     db = database.db as unknown as Db;
     mockedAuthState.db = db;
 
@@ -353,17 +393,6 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       },
     ]);
   }, 60_000);
-
-  afterAll(async () => {
-    if (previousAuthUrl === undefined) {
-      delete process.env.AUTH_URL;
-    } else {
-      process.env.AUTH_URL = previousAuthUrl;
-    }
-    mockedAuthState.db = null;
-    mockedAuthState.actor = null;
-    await database?.stop();
-  });
 
   it("IT-ROC-01 enforces COMPANY_ACTIONS hosts:manage, default-deny company host grants/offers/readiness/token grants, and rejects project-only grants", async () => {
     expect(COMPANY_ACTIONS).toContain("hosts:manage");
@@ -587,7 +616,6 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
     expect(
       await companyRunHostGrantStillApplies(db, { runId, companyId, tokenId }),
     ).toBe(false);
-    await rm(coPkg.tmpDir, { recursive: true, force: true });
   });
 
   it("IT-ROC-03 enforces dual host-admin + company hosts:manage authority, personal-host offer lifecycle, expected-revision CAS, and bearer rejection across all 3 admin routes", async () => {
@@ -1326,11 +1354,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
   it("IT-ROC-06 routes company specialist launch to remote host via company-placement with per-host readiness, zero localHost/Web-FS, token grant enforcement, installation toolset refusal, and clean Pending prep failure", async () => {
     resetResolverForTests();
     const webOrigin = "https://maister.example.test";
-    const pair = await startRemoteOperationalHostPair({
-      db: db as never,
-      pool: database.pool,
-      databaseUrl: database.databaseUrl,
-      actorId: adminWithGrantId,
+    const pair = await startCompanyPair({
       mode: "wss",
       webOrigin,
       env: {
@@ -1342,7 +1366,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       fixtureAdapters: ["claude"],
       fixtureArgs: ["--hang-prompt", "--supports-resume"],
     });
-    const localCleanupDirs: string[] = [];
+
     try {
       const coPkg = await seedCompanySpecialistPackage({
         db: db as never,
@@ -1350,7 +1374,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         actorId: adminWithGrantId,
         includeFlow: false,
       });
-      localCleanupDirs.push(coPkg.tmpDir);
+
 
       // Mark Host A global runner Unready — Host B's per-host execution_host_company_readiness MUST govern!
       await db
@@ -1515,24 +1539,17 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         TokenAuthError,
       );
     } finally {
-      await pair.close();
-      for (const dir of localCleanupDirs) {
-        await rm(dir, { recursive: true, force: true }).catch(() => {});
-      }
+      await pairs.disposeAsync();
     }
   }, 60_000);
 
   it("IT-EDGE-ROC-03 enforces company Pending Stop cancellation fencing, pre-work replacement retry after pre-prompt failure for specialist & coordinator Flow, and installation credential refusal on remote host", async () => {
     resetResolverForTests();
-    const pair = await startRemoteOperationalHostPair({
-      db: db as never,
-      pool: database.pool,
-      databaseUrl: database.databaseUrl,
-      actorId: adminWithGrantId,
+    const pair = await startCompanyPair({
       mode: "wss",
       ownerSlots: 4,
     });
-    const localCleanupDirs: string[] = [];
+
     try {
       const coPkg = await seedCompanySpecialistPackage({
         db: db as never,
@@ -1540,7 +1557,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         actorId: adminWithGrantId,
         includeFlow: true,
       });
-      localCleanupDirs.push(coPkg.tmpDir);
+
 
       await db
         .update(platformAcpRunners)
@@ -1728,8 +1745,8 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
           ${JSON.stringify({ scopes: ["knowledge:read"] })}::jsonb,
           ${JSON.stringify({ kind: "manual", userId: adminWithGrantId })}::jsonb
         )
-      `).catch(() => {});
-      // Even without matching schema row, direct guard assertion verifies installation toolset refusal
+      `);
+      // Verify the outbound refusal with the installation witness in place.
       const hostRow = await loadHostRow(db as never, pair.hostId);
       expect(() =>
         assertCompanyToolsetAllowedOnHost({
@@ -1739,21 +1756,14 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         }),
       ).toThrow();
     } finally {
-      await pair.close();
-      for (const dir of localCleanupDirs) {
-        await rm(dir, { recursive: true, force: true }).catch(() => {});
-      }
+      await pairs.disposeAsync();
     }
   }, 60_000);
 
   it("IT-ROC-07 executes remote company coordinator Flow via runner-core, prepareCompanyFlowWorkspace, addressed prepareAddressedCapabilityProfile, pre_prompt/terminal V3 integrity, and remote child delegation with zero localHost or Web FS", async () => {
     resetResolverForTests();
     const webOrigin = "https://maister.example.test";
-    const pair = await startRemoteOperationalHostPair({
-      db: db as never,
-      pool: database.pool,
-      databaseUrl: database.databaseUrl,
-      actorId: adminWithGrantId,
+    const pair = await startCompanyPair({
       mode: "wss",
       webOrigin,
       env: {
@@ -1765,7 +1775,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       fixtureAdapters: ["claude"],
       fixtureArgs: ["--hang-prompt", "--supports-resume"],
     });
-    const localCleanupDirs: string[] = [];
+
     try {
       const coPkg = await seedCompanySpecialistPackage({
         db: db as never,
@@ -1773,7 +1783,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         actorId: adminWithGrantId,
         includeFlow: true,
       });
-      localCleanupDirs.push(coPkg.tmpDir);
+
 
       // Host A global runner Unready -> Host B per-host readiness governs!
       await db
@@ -1948,21 +1958,14 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         state: "released",
       });
     } finally {
-      await pair.close();
-      for (const dir of localCleanupDirs) {
-        await rm(dir, { recursive: true, force: true }).catch(() => {});
-      }
+      await pairs.disposeAsync();
     }
   }, 60_000);
 
   it("IT-ROC-08 routes all stand_operation_{observe,logs,verify,dispatch,reconcile} calls from a remote specialist on Host B strictly to Host A's direct connector (never Host B's outbound channel)", async () => {
     resetResolverForTests();
     const webOrigin = "https://maister.example.test";
-    const pair = await startRemoteOperationalHostPair({
-      db: db as never,
-      pool: database.pool,
-      databaseUrl: database.databaseUrl,
-      actorId: adminWithGrantId,
+    const pair = await startCompanyPair({
       mode: "wss",
       webOrigin,
       env: {
@@ -1974,7 +1977,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       fixtureAdapters: ["claude"],
       fixtureArgs: ["--hang-prompt", "--supports-resume"],
     });
-    const localCleanupDirs: string[] = [];
+
     const originalDefaultTransport = defaultTransport();
     const prevStandHelper = process.env.STAND_HELPER;
     const helperToken = `helper-${randomUUID()}`;
@@ -2021,7 +2024,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
           "targets:restart",
         ],
       });
-      localCleanupDirs.push(coPkg.tmpDir);
+
 
       // Grant targets:* and knowledge:review to user and specialist agent
       for (const action of [
@@ -2411,21 +2414,14 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
           .set({ retiredAt: new Date() })
           .where(eq(executionHosts.hostKey, "local"));
       });
-      await pair.close();
-      for (const dir of localCleanupDirs) {
-        await rm(dir, { recursive: true, force: true }).catch(() => {});
-      }
+      await pairs.disposeAsync();
     }
   }, 60_000);
 
   it("IT-EDGE-ROC-04 refuses stand-target launch before workspace.prepare when no ready direct stand-connector route is available", async () => {
     resetResolverForTests();
     const webOrigin = "https://maister.example.test";
-    const pair = await startRemoteOperationalHostPair({
-      db: db as never,
-      pool: database.pool,
-      databaseUrl: database.databaseUrl,
-      actorId: adminWithGrantId,
+    const pair = await startCompanyPair({
       mode: "wss",
       webOrigin,
       env: {
@@ -2437,7 +2433,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       fixtureAdapters: ["claude"],
       fixtureArgs: ["--hang-prompt", "--supports-resume"],
     });
-    const localCleanupDirs: string[] = [];
+
     try {
       const coPkg = await seedCompanySpecialistPackage({
         db: db as never,
@@ -2445,7 +2441,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         actorId: adminWithGrantId,
         includeFlow: true,
       });
-      localCleanupDirs.push(coPkg.tmpDir);
+
 
       // Mark all local_direct hosts unavailable so NO direct stand connector route is ready!
       await db.transaction(async (tx) => {
@@ -2563,21 +2559,14 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
           .set({ readiness: "ready" })
           .where(eq(executionHosts.kind, "local_direct"));
       });
-      await pair.close();
-      for (const dir of localCleanupDirs) {
-        await rm(dir, { recursive: true, force: true }).catch(() => {});
-      }
+      await pairs.disposeAsync();
     }
   }, 60_000);
 
   it("IT-ROC-09 wakes flow pool on company flow assignment question recovery, admits company Structured Ask v2 media under flag, and disposes clean company emptyDirectory via stageCPreserve/stageCRelease", async () => {
     resetResolverForTests();
     const webOrigin = "https://maister.example.test";
-    const pair = await startRemoteOperationalHostPair({
-      db: db as never,
-      pool: database.pool,
-      databaseUrl: database.databaseUrl,
-      actorId: adminWithGrantId,
+    const pair = await startCompanyPair({
       mode: "wss",
       webOrigin,
       env: {
@@ -2589,7 +2578,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       fixtureAdapters: ["claude"],
       fixtureArgs: ["--hang-prompt", "--supports-resume"],
     });
-    const localCleanupDirs: string[] = [];
+
     const prevFlag = process.env.MAISTER_R3_SPECIALIST_FILE_QUESTIONS;
     process.env.MAISTER_R3_SPECIALIST_FILE_QUESTIONS = "1";
     try {
@@ -2599,7 +2588,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         actorId: adminWithGrantId,
         includeFlow: true,
       });
-      localCleanupDirs.push(coPkg.tmpDir);
+
 
       await grantAndBindCompanyHost(db as never, pair, {
         companyId,
@@ -3087,21 +3076,14 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       } else {
         process.env.MAISTER_R3_SPECIALIST_FILE_QUESTIONS = prevFlag;
       }
-      await pair.close();
-      for (const dir of localCleanupDirs) {
-        await rm(dir, { recursive: true, force: true }).catch(() => {});
-      }
+      await pairs.disposeAsync();
     }
   }, 60_000);
 
   it("IT-EDGE-ROC-05 denies unauthorized/cross-company Structured Ask v2 media uploads, preserves diagnostic_archive on dirty company emptyDirectory, and excludes company flows from workspace-gc", async () => {
     resetResolverForTests();
     const webOrigin = "https://maister.example.test";
-    const pair = await startRemoteOperationalHostPair({
-      db: db as never,
-      pool: database.pool,
-      databaseUrl: database.databaseUrl,
-      actorId: adminWithGrantId,
+    const pair = await startCompanyPair({
       mode: "wss",
       webOrigin,
       env: {
@@ -3113,7 +3095,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       fixtureAdapters: ["claude"],
       fixtureArgs: ["--hang-prompt", "--supports-resume"],
     });
-    const localCleanupDirs: string[] = [];
+
     const prevFlag = process.env.MAISTER_R3_SPECIALIST_FILE_QUESTIONS;
     process.env.MAISTER_R3_SPECIALIST_FILE_QUESTIONS = "1";
     try {
@@ -3123,7 +3105,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         actorId: adminWithGrantId,
         includeFlow: true,
       });
-      localCleanupDirs.push(coPkg.tmpDir);
+
 
       await grantAndBindCompanyHost(db as never, pair, {
         companyId,
@@ -3250,10 +3232,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       } else {
         process.env.MAISTER_R3_SPECIALIST_FILE_QUESTIONS = prevFlag;
       }
-      await pair.close();
-      for (const dir of localCleanupDirs) {
-        await rm(dir, { recursive: true, force: true }).catch(() => {});
-      }
+      await pairs.disposeAsync();
     }
   }, 60_000);
 
@@ -3273,11 +3252,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         if (directCompanyRoot) {
           await mkdir(directCompanyRoot, { recursive: true });
         }
-        const pair = await startRemoteOperationalHostPair({
-          db: db as never,
-          pool: database.pool,
-          databaseUrl: database.databaseUrl,
-          actorId: adminWithGrantId,
+        const pair = await startCompanyPair({
           mode,
           webOrigin: expectedOrigin,
           fixture: "mock-acp-compatibility.mjs",
@@ -3292,7 +3267,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
               : {}),
           },
         });
-        const localCleanupDirs: string[] = [];
+
         if (mode === "direct") {
           setDefaultTransportForTests(pair.transport);
         }
@@ -3303,7 +3278,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
             actorId: adminWithGrantId,
             includeFlow: true,
           });
-          localCleanupDirs.push(coPkg.tmpDir);
+
 
           await grantAndBindCompanyHost(db as never, pair, {
             companyId,
@@ -3476,10 +3451,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
             setDefaultTransportForTests(null);
           }
           vi.unstubAllEnvs();
-          await pair.close();
-          for (const dir of localCleanupDirs) {
-            await rm(dir, { recursive: true, force: true }).catch(() => {});
-          }
+          await pairs.disposeAsync();
         }
       },
       60_000,
@@ -3489,11 +3461,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
   it("IT-EDGE-ROC-06 revokes company host grant before workspace.prepare delivery (settling Pending cleanly) and during NeedsInputIdle resume (blocking dispatch and revoking bearer token)", async () => {
     resetResolverForTests();
     const webOrigin = "https://maister.example.test";
-    const pair = await startRemoteOperationalHostPair({
-      db: db as never,
-      pool: database.pool,
-      databaseUrl: database.databaseUrl,
-      actorId: adminWithGrantId,
+    const pair = await startCompanyPair({
       mode: "wss",
       webOrigin,
       env: {
@@ -3505,7 +3473,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       fixtureAdapters: ["claude"],
       fixtureArgs: ["--hang-prompt", "--supports-resume"],
     });
-    const localCleanupDirs: string[] = [];
+
     try {
       const coPkg = await seedCompanySpecialistPackage({
         db: db as never,
@@ -3513,7 +3481,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         actorId: adminWithGrantId,
         includeFlow: false,
       });
-      localCleanupDirs.push(coPkg.tmpDir);
+
 
       await grantAndBindCompanyHost(db as never, pair, {
         companyId,
@@ -3609,37 +3577,26 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         verifyToken(parkedToken.secret, db as never),
       ).rejects.toThrow(TokenAuthError);
     } finally {
-      await pair.close();
-      for (const dir of localCleanupDirs) {
-        await rm(dir, { recursive: true, force: true }).catch(() => {});
-      }
+      await pairs.disposeAsync();
     }
   }, 60_000);
 
   it("regresses C-3 (company coordinator Flow integrity failure settles Pending), H-1 (heterogeneous multi-host company placement), M-1 (stale revoke CAS), and H-6 (company run selectedHost projection)", async () => {
     resetResolverForTests();
     const webOrigin = "https://maister.example.test";
-    const pairNoRunner = await startRemoteOperationalHostPair({
-      db: db as never,
-      pool: database.pool,
-      databaseUrl: database.databaseUrl,
-      actorId: adminWithGrantId,
+    const pairNoRunner = await startCompanyPair({
       mode: "wss",
       webOrigin,
       fixtureAdapters: ["claude"],
       fixtureArgs: ["--supports-resume"],
     });
-    const pairWithRunner = await startRemoteOperationalHostPair({
-      db: db as never,
-      pool: database.pool,
-      databaseUrl: database.databaseUrl,
-      actorId: adminWithGrantId,
+    const pairWithRunner = await startCompanyPair({
       mode: "wss",
       webOrigin,
       fixtureAdapters: ["claude"],
       fixtureArgs: ["--supports-resume"],
     });
-    const localCleanupDirs: string[] = [];
+
     try {
       // Seed company specialist + coordinator Flow package
       const coPkg = await seedCompanySpecialistPackage({
@@ -3648,7 +3605,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         actorId: adminWithGrantId,
         includeFlow: true,
       });
-      localCleanupDirs.push(coPkg.tmpDir);
+
 
       // Grant pairNoRunner WITHOUT runner readiness, and grant pairWithRunner WITH runner readiness
       await grantAndBindCompanyHost(db as never, pairNoRunner, {
@@ -3905,17 +3862,15 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       });
       expect(idempotentRevoke.revokedAt).not.toBeNull();
     } finally {
-      await pairWithRunner.close();
-      await pairNoRunner.close();
-      for (const dir of localCleanupDirs) {
-        await rm(dir, { recursive: true, force: true }).catch(() => {});
-      }
+      await pairs.disposeAsync();
     }
   }, 90_000);
 
   it("P2-C1 + P2-H8 + P2-H13 + P2-H17: production WssGateway reconciles company runner readiness without manual SQL, parked NeedsInputIdle company Stop succeeds, listAdminCompanyHostGrants redacts retired/revoked/deactivated/mismatched hosts, and manual/request intakes enforce runner readiness", async () => {
     resetResolverForTests();
-    const credDir = await mkdtemp(path.join(tmpdir(), "maister-p2c1-creds-"));
+    const credDir = await mkdtempReal("maister-p2c1-creds-");
+
+    onTestFinished(() => rm(credDir, { recursive: true, force: true }));
     await writeFile(path.join(credDir, "anthropic-api-key"), "fixture-claude-key\n", {
       mode: 0o600,
     });
@@ -3935,11 +3890,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         target: platformRuntimeSettings.id,
         set: { defaultRunnerId: probeRunnerId },
       });
-    const pair = await startRemoteOperationalHostPair({
-      db: db as never,
-      pool: database.pool,
-      databaseUrl: database.databaseUrl,
-      actorId: adminWithGrantId,
+    const pair = await startCompanyPair({
       mode: "wss",
       fixture: "mock-acp-compatibility.mjs",
       fixtureAdapters: ["claude"],
@@ -3948,7 +3899,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         MAISTER_WORKLOAD_CREDENTIAL_ROOT: credDir,
       },
     });
-    const localCleanupDirs: string[] = [credDir];
+
     try {
       const coPkg = await seedCompanySpecialistPackage({
         db: db as never,
@@ -3956,7 +3907,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         actorId: adminWithGrantId,
         runnerId: probeRunnerId,
       });
-      localCleanupDirs.push(coPkg.tmpDir);
+
 
       // P2-C1: Grant the host WITHOUT calling grantAndBindCompanyHost and WITHOUT manual SQL into execution_host_company_readiness
       const grant = await upsertCompanyHostGrant(db as never, {
@@ -4219,10 +4170,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       expect(listedIds.has(revokedCredHostId)).toBe(false);
       expect(listedIds.has(disabledOwnerHostId)).toBe(false);
     } finally {
-      await pair.close();
-      for (const dir of localCleanupDirs) {
-        await rm(dir, { recursive: true, force: true }).catch(() => {});
-      }
+      await pairs.disposeAsync();
     }
   }, 90_000);
 });

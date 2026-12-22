@@ -1,12 +1,11 @@
 import type { Db } from "@/lib/execution-host/db";
 
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, lstat, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { and, eq, sql } from "drizzle-orm";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import {
   agentPreparationOperations,
@@ -92,7 +91,7 @@ import { claimAddressedRunStop } from "@/lib/execution-host/workspace-stop";
 import { recoverAddressedAgentStop } from "@/lib/runs/stop";
 import { canonicalLifecycleProjector } from "@/lib/execution-host/events/lifecycle-projector";
 import { canonicalRuntimeObjectProjector } from "@/lib/execution-host/events/runtime-object-projector";
-import { consumeRuntimeEventStreamOnce } from "@/lib/execution-host/events/consumer";
+import { consumeRuntimeEventStreamOnce, stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
 import { projectExecutionEvents } from "@/lib/execution-host/events/projector";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { createLocalDirectTransport } from "@/lib/execution-host/transports/local-direct";
@@ -158,26 +157,46 @@ import {
 import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
 import {
   declareCurrentTestDatabaseWriter,
-  startMainPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { mkdtempReal } from "@/test-support/worktree-test-root";
 
+// The client mock and process environment belong to this serial worker.
+let template: PostgresTestDbTemplate;
 let database: StartedPostgresTestDb;
 let cacheRoot: string;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => database.db }));
 
 beforeAll(async () => {
-  cacheRoot = await mkdtemp(join(tmpdir(), "maister-rem-op-pkg-"));
-  database = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "remote_operational_it",
   });
-  await declareCurrentTestDatabaseWriter(database);
 }, 180_000);
 
-afterAll(async () => {
-  await database?.stop();
-  if (cacheRoot) await rm(cacheRoot, { recursive: true, force: true });
+afterAll(() => template?.stop());
+
+beforeEach(async () => {
+  const resources = new AsyncDisposableStack();
+
+  onTestFinished(() => resources.disposeAsync());
+  const root = await mkdtempReal("maister-rem-op-pkg-");
+
+  resources.defer(() => rm(root, { recursive: true, force: true }));
+  cacheRoot = root;
+  const current = await template.createDatabase();
+
+  resources.defer(() => current.stop());
+  resources.defer(stopRuntimeEventConsumers);
+  database = current;
+  await declareCurrentTestDatabaseWriter(current);
+  const inherited = await database.db
+    .select({ defaultRunnerId: platformRuntimeSettings.defaultRunnerId })
+    .from(platformRuntimeSettings);
+
+  expect(inherited.every((row) => row.defaultRunnerId === null)).toBe(true);
 });
 
 afterEach(() => {
@@ -185,6 +204,16 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
+
+async function selectScenarioRunner(db: Db, defaultRunnerId: string): Promise<void> {
+  await db
+    .insert(platformRuntimeSettings)
+    .values({ id: "singleton", defaultRunnerId })
+    .onConflictDoUpdate({
+      target: platformRuntimeSettings.id,
+      set: { defaultRunnerId },
+    });
+}
 
 function readyDiagnosticsPayload() {
   const checkedAt = new Date().toISOString();
@@ -637,13 +666,7 @@ describe("Phase 2 — Remote Operational Execution (workspace: none)", () => {
         testPlatformRunnerRow(defaultRunnerId, "claude"),
         testPlatformRunnerRow(opRunnerId, "codex"),
       ]);
-    await db
-      .insert(platformRuntimeSettings)
-      .values({ id: "singleton", defaultRunnerId })
-      .onConflictDoUpdate({
-        target: platformRuntimeSettings.id,
-        set: { defaultRunnerId },
-      });
+    await selectScenarioRunner(db, defaultRunnerId);
 
     // 1. Remote project with repo_path = NULL (zero local checkout on Web)
     const project = await seedRemoteProject(db, { autoPlacement: true });
@@ -926,13 +949,7 @@ describe("Phase 2 — Remote Operational Execution (workspace: none)", () => {
     await db
       .insert(platformAcpRunners)
       .values(testPlatformRunnerRow(runnerId, "codex"));
-    await db
-      .insert(platformRuntimeSettings)
-      .values({ id: "singleton", defaultRunnerId: runnerId })
-      .onConflictDoUpdate({
-        target: platformRuntimeSettings.id,
-        set: { defaultRunnerId: runnerId },
-      });
+    await selectScenarioRunner(db, runnerId);
 
     const project = await seedRemoteProject(db);
     await db.insert(projectMembers).values({
@@ -1259,13 +1276,7 @@ describe("Phase 2 — Remote Operational Execution (workspace: none)", () => {
     await db
       .insert(platformAcpRunners)
       .values(testPlatformRunnerRow(runnerId, "codex"));
-    await db
-      .insert(platformRuntimeSettings)
-      .values({ id: "singleton", defaultRunnerId: runnerId })
-      .onConflictDoUpdate({
-        target: platformRuntimeSettings.id,
-        set: { defaultRunnerId: runnerId },
-      });
+    await selectScenarioRunner(db, runnerId);
 
     const project = await seedRemoteProject(db);
     await db.insert(projectMembers).values({
@@ -1763,13 +1774,7 @@ describe("Phase 2 — Remote Operational Execution (workspace: none)", () => {
     await db
       .insert(platformAcpRunners)
       .values(testPlatformRunnerRow(runnerId, "codex"));
-    await db
-      .insert(platformRuntimeSettings)
-      .values({ id: "singleton", defaultRunnerId: runnerId })
-      .onConflictDoUpdate({
-        target: platformRuntimeSettings.id,
-        set: { defaultRunnerId: runnerId },
-      });
+    await selectScenarioRunner(db, runnerId);
 
     const project = await seedRemoteProject(db);
     await db.insert(projectMembers).values({
@@ -1923,13 +1928,7 @@ describe("Phase 2 — Remote Operational Execution (workspace: none)", () => {
     await db
       .insert(platformAcpRunners)
       .values(testPlatformRunnerRow(runnerId, "codex"));
-    await db
-      .insert(platformRuntimeSettings)
-      .values({ id: "singleton", defaultRunnerId: runnerId })
-      .onConflictDoUpdate({
-        target: platformRuntimeSettings.id,
-        set: { defaultRunnerId: runnerId },
-      });
+    await selectScenarioRunner(db, runnerId);
 
     const project = await seedRemoteProject(db);
     await db.insert(projectMembers).values({
@@ -2923,13 +2922,7 @@ describe("Phase 2 — Remote Operational Execution (workspace: none)", () => {
     await db
       .insert(platformAcpRunners)
       .values(testPlatformRunnerRow(runnerId, "codex"));
-    await db
-      .insert(platformRuntimeSettings)
-      .values({ id: "singleton", defaultRunnerId: runnerId })
-      .onConflictDoUpdate({
-        target: platformRuntimeSettings.id,
-        set: { defaultRunnerId: runnerId },
-      });
+    await selectScenarioRunner(db, runnerId);
 
     const project = await seedRemoteProject(db);
     await db.insert(projectMembers).values({
@@ -3184,13 +3177,7 @@ describe("Phase 2 — Remote Operational Execution (workspace: none)", () => {
     await db
       .insert(platformAcpRunners)
       .values(testPlatformRunnerRow(runnerId, "codex"));
-    await db
-      .insert(platformRuntimeSettings)
-      .values({ id: "singleton", defaultRunnerId: runnerId })
-      .onConflictDoUpdate({
-        target: platformRuntimeSettings.id,
-        set: { defaultRunnerId: runnerId },
-      });
+    await selectScenarioRunner(db, runnerId);
 
     const project = await seedRemoteProject(db);
     await db.insert(projectMembers).values({
@@ -4085,13 +4072,7 @@ describe("Phase 2 — Remote Operational Execution (workspace: none)", () => {
         testPlatformRunnerRow(codexRunnerId, "codex"),
         testPlatformRunnerRow(agyRunnerId, "agy"),
       ]);
-    await db
-      .insert(platformRuntimeSettings)
-      .values({ id: "singleton", defaultRunnerId: codexRunnerId })
-      .onConflictDoUpdate({
-        target: platformRuntimeSettings.id,
-        set: { defaultRunnerId: codexRunnerId },
-      });
+    await selectScenarioRunner(db, codexRunnerId);
 
     const project = await seedRemoteProject(db);
     await db.insert(projectMembers).values({
@@ -7484,13 +7465,7 @@ describe("T20 — Slice S1 repository-free operational qualification (direct, WS
     await db
       .insert(platformAcpRunners)
       .values(testPlatformRunnerRow(runnerId, "claude"));
-    await db
-      .insert(platformRuntimeSettings)
-      .values({ id: "singleton", defaultRunnerId: runnerId })
-      .onConflictDoUpdate({
-        target: platformRuntimeSettings.id,
-        set: { defaultRunnerId: runnerId },
-      });
+    await selectScenarioRunner(db, runnerId);
 
     const legacyPair = await startRemoteOperationalHostPair({
       db,

@@ -90,7 +90,7 @@ const schema = fullSchema as unknown as Record<string, any>;
 let testDatabase: StartedPostgresTestDb;
 let db: Db;
 let sup: RealSupervisor;
-let restoreUrl: () => void = () => {};
+const resources = new AsyncDisposableStack();
 let hosts: ExecutionHosts;
 let project: { id: string; slug: string; repoPath: string };
 let hostId: string;
@@ -195,11 +195,18 @@ beforeAll(async () => {
   testDatabase = await startMainPostgresTestDb({
     databaseName: "eh_recovery_test",
   });
+  resources.defer(() => testDatabase.stop());
   db = testDatabase.db as unknown as Db;
   // `--hang-prompt` never completes a turn: the W4 window needs a prompt that
   // is still `accepted` when the host is killed.
   sup = await startRealSupervisor({ fixtureArgs: ["--hang-prompt"] });
-  restoreUrl = useRealSupervisorUrl(sup.url);
+  // These closures follow the active host and projector through the real restarts.
+  resources.defer(() => sup.kill());
+  resources.defer(useRealSupervisorUrl(sup.url));
+  resources.defer(resetRegistrarStateForTests);
+  resources.defer(resetResolverForTests);
+  resources.defer(() => projectionWorker?.stop());
+  resources.defer(stopRuntimeEventConsumers);
   resetRegistrarStateForTests();
   resetResolverForTests();
   project = await seedProjectRow(testDatabase.db, {
@@ -217,13 +224,7 @@ beforeAll(async () => {
   });
 }, 180_000);
 
-afterAll(async () => {
-  restoreUrl();
-  await stopRuntimeEventConsumers();
-  await projectionWorker?.stop();
-  await sup?.kill();
-  await testDatabase?.stop();
-});
+afterAll(() => resources.disposeAsync());
 
 describe("execution-command recovery (real supervisor)", () => {
   it("IT-EDGE-RPC-02 fences a detached driver before its first host effect", async () => {
