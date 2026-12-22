@@ -364,6 +364,31 @@ launch. The same command may repeat its exact witness. A different command
 cannot consume that checkpoint again. A fresh session in the same attempt
 starts with a different HOME owner and no copied ACP handle.
 
+## Protected MCP companion in SQLite v34
+
+**Implemented in the [host store](../../supervisor/src/isolation-mcp-facade-store.ts).** A protected internal MCP façade is a child of exactly one
+ACP execution. It is neither a second create command nor an independent
+`mcp_probe`. Keep the unique receipt and session process obligation on the
+parent. The supervisor owns the companion independently of the adapter.
+
+| Private `isolation_mcp_facades` data | Required behavior |
+| --- | --- |
+| `parent_execution_id`, `execution_id` | One row per parent. Reference `isolation_process_scopes.execution_id` with deletion restricted. The child has its own immutable UUID. Reserve it with the pending ACP owner in one transaction, before any native effect. Do not reconstruct children for historical Runs. |
+| Authority and registration | Pin the reviewed authority digest. Inherit the exact host, store, OS boot, PID namespace and driver from the immutable parent. Register a bounded native witness and scope key while the child is gated. Reject a key already used by a live parent or child in the same namespace, regardless of registration order. Never persist credentials, URLs, IPC paths or message data. |
+| Lifecycle and retirement | Only a registered companion can accompany application of its parent. Reject parent retirement or compaction while a companion lacks affirmative retirement. Record the independent retirement digest and retain it after compaction. A never-started child requires positive no-start evidence. A changed OS boot must match the original installation and differ from the captured boot. An uncertain child holds its parent and therefore its workspace. |
+
+Recover the companion before the parent, including after a supervisor
+restart. A missing listener, leader exit, reused PID or private cleanup
+is insufficient proof. The original command and retirement protocol
+remain authoritative for Web. An unqualified host refuses the combined
+configuration before launching either process.
+
+Upgrade populated v33 stores in a separate additive transaction. Never
+replay the v33 column addition. Validate the predecessor before changing
+the journal, check foreign keys and advance the version last. Test rollback,
+reopen, current schema validation and refusal by older readers. Earlier
+stores retain the v32 and v33 upgrade invariants.
+
 ## Recovery queries and populated upgrades
 
 1. Discover newly terminal Web bindings using bounded pages of the
@@ -430,8 +455,8 @@ and
 | --- | --- |
 | Prepare | Deploy readers able to parse both old and new records before activation. Apply PostgreSQL migrations 0545 and 0546 in order. The latter replaces only the command guard function. Check the journal, snapshot ID chain, increasing tags/indices/timestamps, canonical SQL and generated ERD. Use `upgradeMainTestDb` on the populated predecessor. Run clean install, a repeated no-op migration, and `db:check` on the isolated target. |
 | PostgreSQL contract | Declare current capability on each independent fixture connection using `declareCurrentTestDatabaseWriter`. Use a separate old writer to exercise direct missing-decision insert and downgrade attempts during active enforcement. Verify actual migration-session lock/statement timeouts and session settings after success, lock timeout and rollback. Test the settings/source-promotion race and binding/retirement CAS with two connections and controlled barriers. |
-| Supervisor upgrade | Validate the existing fingerprint and version before journal-mode changes or SQL writes. Check the v32 scope and v33 checkpoint tables, required columns, foreign keys, triggers and indexes while keeping the [pilot-store refusal](../../supervisor/src/host-state.ts). Install missing isolation structures under `BEGIN IMMEDIATE`, check foreign keys and set `user_version=33` last. Verify fresh v33, interrupted upgrade rollback, successful retry, reopen, populated v31 and v32 upgrades and refusal by predecessor binaries. For a rejected pilot fixture compare original bytes and ensure no alternate store was created. |
-| Mixed deployment | Run both upgrade orders and interrupt between stores. Readers can inspect historical evidence. Enable protected admissions only when writer floor and the selected host's negotiated isolation support are present. An older Web worker cannot perform protected writes or claim new admissions once enforced. A v31 or v32 supervisor cannot open v33 and an old peer cannot negotiate protected work. Keep supported readers through drain. |
+| Supervisor upgrade | Validate the existing fingerprint and version before journal-mode changes or SQL writes. Check the v32 scope, v33 checkpoint and v34 companion tables, required columns, foreign keys, triggers and indexes while keeping the [pilot-store refusal](../../supervisor/src/host-state.ts). Install missing isolation structures under `BEGIN IMMEDIATE`, check foreign keys and set `user_version=34` last. Verify fresh v34, interrupted upgrade rollback, successful retry, reopen, populated v31, v32 and v33 upgrades and refusal by predecessor binaries. For a rejected pilot fixture compare original bytes and ensure no alternate store was created. |
+| Mixed deployment | Run both upgrade orders and interrupt between stores. Readers can inspect historical evidence. Enable protected admissions only when writer floor and the selected host's negotiated isolation support are present. An older Web worker cannot perform protected writes or claim new admissions once enforced. A v31, v32 or v33 supervisor cannot open v34 and an old peer cannot negotiate protected work. Keep supported readers through drain. |
 | Protected crash and compaction | Admit once after activation, lose the initial reply and reopen with the original host/store. Recover the same registered owner or preserve the hold. With matching proof, bind once, checkpoint, and resume the original handle under a newly verified incarnation when it requires a new process. Crash after positive host retirement but before PostgreSQL compaction. Repeat host retirement and compact once. Replay a late acknowledgement and verify no new incarnation or prompt. |
 | Rollback | Switch to `drain` before attempting binary rollback. Keep the current reader and drain worker, the store schema and the writer floor. Settle or retain each original owner under its original store and policy. A legacy peer must refuse incompatible work. Restore protected admissions only after the compatible pair and the required qualification evidence return. |
 

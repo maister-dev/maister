@@ -22,11 +22,17 @@ import {
   type WorkspaceRow,
 } from "../host-state";
 import {
+  createIsolationStore,
   workspaceIsolationKey,
   type IsolationReservation,
 } from "../isolation-store";
 
+import { createIsolationMcpFacadeStore } from "../isolation-mcp-facade-store";
+import { DEFAULT_RUNTIME_LIMITS } from "../runtime-limits";
+import { createSqliteStorage } from "../sqlite-storage";
+
 import {
+  removeIsolationMcpFacadeSchema,
   removeIsolationStoreSchema,
   removeProtectedSessionHomeSchema,
 } from "./_fixtures/legacy-host-state";
@@ -117,7 +123,7 @@ afterEach(() => {
     rmSync(root, { recursive: true, force: true });
 });
 
-it("IT-ISO-03 reopens a populated v31 SQLite store as v33 with the original ownership", () => {
+it("IT-ISO-03 reopens a populated v31 SQLite store as v34 with the original ownership", () => {
   const root = fixtureRoot();
   const file = join(root, HOST_STATE_FILE);
   const old = openHostState({ stateDir: root });
@@ -138,7 +144,7 @@ it("IT-ISO-03 reopens a populated v31 SQLite store as v33 with the original owne
 
   try {
     expect(predecessor.prepare("PRAGMA user_version").get()).toEqual({
-      user_version: 33,
+      user_version: 34,
     });
     expect(next.hostKey).toBe(hostKey);
     expect(next.storeId).toBe(storeId);
@@ -206,7 +212,7 @@ it("rolls back the v32 sidecar and version on a failed foreign-key audit, then r
   );
   openHostState({ stateDir: root }).close();
   expect(predecessor.prepare("PRAGMA user_version").get()).toEqual({
-    user_version: 33,
+    user_version: 34,
   });
 });
 
@@ -399,7 +405,7 @@ it("upgrades a populated v32 protected scope without guessing its missing ACP sl
   const upgraded = openHostState({ stateDir: root });
 
   try {
-    expect(raw.prepare("PRAGMA user_version").get()).toEqual({ user_version: 33 });
+    expect(raw.prepare("PRAGMA user_version").get()).toEqual({ user_version: 34 });
     expect(upgraded.hostKey).toBe(predecessor.hostKey);
     expect(upgraded.storeId).toBe(predecessor.storeId);
     expect(upgraded.getReceipt(commandId)).toMatchObject({ phase: "accepted" });
@@ -855,4 +861,372 @@ it("binds a protected project probe to its native receipt and blocks acknowledge
   } finally {
     state.close();
   }
+});
+
+it("IT-ISO-05 atomically reserves an MCP facade with its current accepted ACP owner", () => {
+  const root = fixtureRoot();
+  const host = openHostState({ stateDir: root, now: () => new Date(stamp) });
+  const child = {
+    parentExecutionId: executionId,
+    executionId: "52eb2cf1-2301-4d31-b286-374809bd8639",
+    authorityDigest: "d".repeat(64),
+    hostSessionId: "62eb2cf1-2301-4d31-b286-374809bd8639",
+    expiresAt: "2026-12-21T12:01:00.000Z",
+  } as const;
+
+  try {
+    host.setFence("run-isolation", assignmentId, 3);
+    host.insertWorkspace(workspace(root));
+
+    expect(() =>
+      host.putReceipt(
+        receipt(host, "session.create"),
+        { kind: "producer", outputBindingCount: 0 },
+        reservation(root, "acp_session"),
+        { ...child, executionId },
+      ),
+    ).toThrow();
+    expect(host.getReceipt(commandId)).toBeNull();
+    expect(host.isolation.get(executionId)).toBeNull();
+    expect(() => host.putReceipt(
+      receipt(host, "session.create"), { kind: "producer", outputBindingCount: 0 },
+      reservation(root, "acp_session"), { ...child, authorityDigest: "e".repeat(64) },
+    )).toThrow(/current pending ACP owner/u);
+    expect(host.getReceipt(commandId)).toBeNull();
+    expect(host.isolation.get(executionId)).toBeNull();
+    host.putReceipt(
+      receipt(host, "session.create"),
+      { kind: "producer", outputBindingCount: 0 },
+      reservation(root, "acp_session"),
+      child,
+    );
+    expect(host.isolationMcpFacades.get(executionId)).toMatchObject({
+      execution_id: child.executionId,
+      parent_execution_id: executionId,
+      phase: "pending",
+      store_id: host.storeId,
+    });
+    const parentRetirement = {
+      ...proof,
+      kind: "no_start",
+      retirementDigest: "f".repeat(64),
+    } as const;
+    expect(() => host.isolation.retire(parentRetirement)).toThrow(
+      /facade retirement/u,
+    );
+    host.isolationMcpFacades.retire({
+      parentExecutionId: child.parentExecutionId,
+      executionId: child.executionId,
+      authorityDigest: child.authorityDigest,
+      kind: "no_start",
+      retirementDigest: "1".repeat(64),
+    });
+    host.isolation.retire(parentRetirement);
+    expect(host.isolation.get(executionId)?.phase).toBe("retired");
+  } finally {
+    host.close();
+  }
+});
+
+it("upgrades a populated v33 store in its own transaction and rolls back on an invalid foreign key", () => {
+  const root = fixtureRoot();
+  const file = join(root, HOST_STATE_FILE);
+  const workspaceRoot = fixtureRoot();
+  const prior = openHostState({ stateDir: root });
+
+  try {
+    prior.setFence("run-isolation", assignmentId, 3);
+    prior.insertWorkspace(workspace(workspaceRoot));
+    prior.putReceipt(
+      receipt(prior, "session.create"),
+      { kind: "producer", outputBindingCount: 0 },
+      reservation(workspaceRoot, "acp_session"),
+    );
+  } finally {
+    prior.close();
+  }
+  using raw = new DatabaseSync(file);
+  removeIsolationMcpFacadeSchema(raw);
+  const homeSchema = raw
+    .prepare(
+      "SELECT sql FROM sqlite_schema WHERE name='protected_session_homes'",
+    )
+    .get();
+  raw.exec(`
+    PRAGMA user_version=33;
+    PRAGMA foreign_keys=OFF;
+    INSERT INTO workspace_wait_witnesses(wait_id,workspace_id,run_id,assignment_id,generation,head_sha)
+    VALUES ('orphan','missing-owner','run-isolation','assignment-isolation',1,'head');
+  `);
+
+  expect(() => openHostState({ stateDir: root })).toThrow(/host state/iu);
+  expect(raw.prepare("PRAGMA user_version").get()).toEqual({
+    user_version: 33,
+  });
+  expect(
+    raw
+      .prepare(
+        "SELECT name FROM sqlite_schema WHERE name LIKE 'isolation_mcp_facade%'",
+      )
+      .all(),
+  ).toEqual([]);
+  expect(
+    raw
+      .prepare(
+        "SELECT sql FROM sqlite_schema WHERE name='protected_session_homes'",
+      )
+      .get(),
+  ).toEqual(homeSchema);
+
+  raw.exec("DELETE FROM workspace_wait_witnesses WHERE wait_id='orphan'");
+  for (const _attempt of [1, 2]) {
+    const current = openHostState({ stateDir: root });
+
+    try {
+      expect(raw.prepare("PRAGMA user_version").get()).toEqual({
+        user_version: 34,
+      });
+      expect(current.storeId).toBe(prior.storeId);
+      expect(current.isolation.get(executionId)?.phase).toBe("pending");
+      expect(current.isolationMcpFacades.get(executionId)).toBeNull();
+      expect(() =>
+        current.putReceipt(
+          receipt(current, "session.create"),
+          { kind: "producer", outputBindingCount: 0 },
+          reservation(workspaceRoot, "acp_session"),
+          {
+            parentExecutionId: executionId,
+            executionId: "52eb2cf1-2301-4d31-b286-374809bd8639",
+            authorityDigest: "d".repeat(64),
+            hostSessionId: "62eb2cf1-2301-4d31-b286-374809bd8639",
+            expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          },
+        ),
+      ).toThrow(/original ACP owner/u);
+    } finally {
+      current.close();
+    }
+  }
+  raw.exec("DROP TRIGGER isolation_mcp_facade_parent_update_guard");
+  expect(() => openHostState({ stateDir: root })).toThrow(/host state/iu);
+});
+
+it.each(["facade-first", "parent-first"] as const)(
+  "blocks native scope aliases in %s order and retains independent facade retirement evidence",
+  (order) => {
+    const root = fixtureRoot();
+    const file = join(root, HOST_STATE_FILE);
+    const initial = openHostState({
+      stateDir: root,
+      now: () => new Date(stamp),
+    });
+    const command = receipt(initial, "session.create");
+    const child = {
+      parentExecutionId: executionId,
+      executionId: "52eb2cf1-2301-4d31-b286-374809bd8639",
+      authorityDigest: "d".repeat(64),
+    };
+    const hostSessionId = "62eb2cf1-2301-4d31-b286-374809bd8639";
+    const parentWitness = {
+      driver: "darwin_seatbelt",
+      scopeKey: "101",
+      monitorPid: 301,
+    } as const;
+    const childWitness = {
+      driver: "darwin_seatbelt",
+      scopeKey: "102",
+      monitorPid: 303,
+    } as const;
+    const registerParent = (scopeKey: string) =>
+      initial.registerSessionProcess({
+        commandId,
+        runId: command.runId,
+        assignmentId,
+        epoch: command.epoch,
+        hostSessionId,
+        processGroup: 302,
+        isolation: { ...proof, witness: { ...parentWitness, scopeKey } },
+      });
+    const registerChild = (scopeKey: string) =>
+      initial.isolationMcpFacades.register({
+        ...child,
+        workerPid: 304,
+        witness: { ...childWitness, scopeKey },
+      });
+
+    try {
+      initial.setFence(command.runId, assignmentId, 3);
+      initial.insertWorkspace(workspace(root));
+      initial.putReceipt(
+        command,
+        { kind: "producer", outputBindingCount: 0 },
+        reservation(root, "acp_session"),
+        {
+          ...child,
+          hostSessionId,
+          expiresAt: "2026-12-21T12:01:00.000Z",
+        },
+      );
+      if (order === "facade-first") {
+        registerChild(childWitness.scopeKey);
+        expect(() => registerParent(childWitness.scopeKey)).toThrow(
+          /companion/u,
+        );
+        expect(initial.pendingSessionProcesses()).toEqual([]);
+        registerParent(parentWitness.scopeKey);
+      } else {
+        registerParent(parentWitness.scopeKey);
+        using raw = new DatabaseSync(file);
+        expect(() =>
+          raw
+            .prepare(
+              `UPDATE isolation_process_scopes SET phase='applied',applied_at=?,applied_digest=? WHERE execution_id=?`,
+            )
+            .run(stamp, "f".repeat(64), executionId),
+        ).toThrow(/registered MCP facade/u);
+        expect(() => registerChild(parentWitness.scopeKey)).toThrow(
+          /native owner/u,
+        );
+        registerChild(childWitness.scopeKey);
+      }
+      registerChild(childWitness.scopeKey);
+      initial.isolationMcpFacades.hold(child);
+      initial.putReceipt({
+        ...command,
+        phase: "rejected",
+        httpStatus: 503,
+        completedAt: stamp,
+      });
+    } finally {
+      initial.close();
+    }
+
+    const next = openHostState({ stateDir: root });
+    try {
+      expect(next.isolation.get(executionId)?.phase).toBe("held");
+      expect(next.isolationMcpFacades.get(executionId)).toMatchObject({
+        phase: "held",
+        worker_pid: 304,
+        native_scope_key: "102",
+      });
+      const parentRetirement = {
+        ...proof,
+        kind: "scope_empty",
+        nativeScopeKey: "101",
+        retirementDigest: "3".repeat(64),
+      } as const;
+      expect(() => next.isolation.retire(parentRetirement)).toThrow(
+        /facade retirement/u,
+      );
+      const childRetirement = {
+        ...child,
+        kind: "scope_empty",
+        nativeScopeKey: "102",
+        retirementDigest: "4".repeat(64),
+      } as const;
+      expect(() =>
+        next.isolationMcpFacades.retire({
+          ...childRetirement,
+          nativeScopeKey: "103",
+        }),
+      ).toThrow(/native scope/u);
+      expect(() =>
+        next.isolationMcpFacades.retire({
+          ...child,
+          kind: "no_start",
+          retirementDigest: "5".repeat(64),
+        }),
+      ).toThrow(/registered MCP facade/u);
+      expect(() =>
+        next.isolationMcpFacades.retire({
+          ...child,
+          kind: "os_boot_changed",
+          retirementDigest: "5".repeat(64),
+          observedOsBootIdentity:
+            next.isolationMcpFacades.get(executionId)!.os_boot_identity,
+        }),
+      ).toThrow(/changed OS boot/u);
+      next.isolationMcpFacades.retire(childRetirement);
+      next.isolationMcpFacades.retire(childRetirement);
+      next.isolation.retire(parentRetirement);
+      expect(
+        next.retireReceipt(commandId, {
+          expectedPhase: "rejected",
+          assignmentEpoch: command.epoch,
+          expectedRequestSha256: proof.requestDigest,
+        }).outcome,
+      ).toBe("retired");
+      expect(next.isolationMcpFacades.get(executionId)).toMatchObject({
+        phase: "retired",
+        retirement_digest: childRetirement.retirementDigest,
+        native_scope_key: "102",
+        worker_pid: 304,
+        native_witness_json: null,
+        compacted_at: expect.any(String),
+      });
+    } finally {
+      next.close();
+    }
+  },
+);
+
+it("accepts paired MCP facade and ACP retirement only after a modeled OS boot change", () => {
+  const root = fixtureRoot();
+  const file = join(root, HOST_STATE_FILE);
+  const workspaceRoot = fixtureRoot();
+  const first = openHostState({ stateDir: root, now: () => new Date(stamp) });
+  const child = {
+    parentExecutionId: executionId,
+    executionId: "52eb2cf1-2301-4d31-b286-374809bd8639",
+    authorityDigest: reservation(workspaceRoot, "acp_session").authorityDigest,
+  };
+  const hostSessionId = "62eb2cf1-2301-4d31-b286-374809bd8639";
+  let original: ReturnType<typeof first.isolationMcpFacades.get>;
+
+  try {
+    first.setFence("run-isolation", assignmentId, 3);
+    first.insertWorkspace(workspace(workspaceRoot));
+    first.putReceipt(receipt(first, "session.create"),
+      { kind: "producer", outputBindingCount: 0 },
+      reservation(workspaceRoot, "acp_session"),
+      { ...child, hostSessionId, expiresAt: "2026-12-21T12:01:00.000Z" },
+    );
+    first.registerSessionProcess({
+      commandId, runId: "run-isolation", assignmentId, epoch: 3, hostSessionId, processGroup: 302,
+      isolation: { ...proof, witness: { driver: "darwin_seatbelt", scopeKey: "101", monitorPid: 301 } },
+    });
+    first.isolationMcpFacades.register({
+      ...child, workerPid: 304, witness: { driver: "darwin_seatbelt", scopeKey: "102", monitorPid: 303 },
+    });
+    original = first.isolationMcpFacades.get(executionId);
+  } finally {
+    first.close();
+  }
+
+  using db = new DatabaseSync(file);
+  const storage = createSqliteStorage({ db, file, limits: DEFAULT_RUNTIME_LIMITS });
+  const osBootIdentity = "72eb2cf1-2301-4d31-b286-374809bd8639";
+
+  expect(original?.os_boot_identity).not.toBe(osBootIdentity);
+  const reopened = {
+    db, storage, hostKey: first.hostKey, storeId: first.storeId,
+    bootId: "82eb2cf1-2301-4d31-b286-374809bd8639", osBootIdentity,
+    pidNamespace: original!.pid_namespace,
+    now: () => new Date("2026-12-21T12:03:00.000Z"),
+  };
+  const parent = createIsolationStore(reopened);
+  const facade = createIsolationMcpFacadeStore(reopened);
+  const retirement = {
+    kind: "os_boot_changed", observedOsBootIdentity: osBootIdentity,
+  } as const;
+
+  expect(() => parent.retire({ ...proof, ...retirement, retirementDigest: "4".repeat(64) })).toThrow(/facade retirement/u);
+  facade.retire({ ...child, ...retirement, retirementDigest: "5".repeat(64) });
+  parent.retire({ ...proof, ...retirement, retirementDigest: "4".repeat(64) });
+  expect(facade.get(executionId)).toMatchObject({
+    retirement_kind: "os_boot_changed", retired_os_boot_identity: osBootIdentity,
+  });
+  expect(parent.get(executionId)).toMatchObject({
+    retirement_kind: "os_boot_changed", retired_os_boot_identity: osBootIdentity,
+  });
 });

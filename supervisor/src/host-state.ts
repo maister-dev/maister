@@ -18,6 +18,15 @@ import {
   type OperationalIntegrityStore,
 } from "./operational-integrity-store";
 import {
+  ISOLATION_MCP_FACADE_GUARDS,
+  ISOLATION_MCP_FACADE_INDEX,
+  ISOLATION_MCP_FACADE_SCHEMA,
+  ISOLATION_MCP_FACADE_TABLE,
+  createIsolationMcpFacadeStore,
+  type IsolationMcpFacadeReservation,
+  type IsolationMcpFacadeStore,
+} from "./isolation-mcp-facade-store";
+import {
   ISOLATION_SCOPE_TABLE,
   ISOLATION_STORE_SCHEMA,
   createIsolationStore,
@@ -175,7 +184,7 @@ export type ReceiptRetirementOutcome =
     };
 export const EXECUTION_HOST_PROTOCOL_VERSION = 1;
 // `PRAGMA user_version` of the state file; bumped with every migration below.
-export const HOST_STATE_SCHEMA_VERSION = 33;
+export const HOST_STATE_SCHEMA_VERSION = 34;
 
 /** Native retirement survives registry loss. Released identities share the receipt tombstone's permanent retention and cannot reactivate. */
 export type SessionProcessObligation = Readonly<{
@@ -592,6 +601,7 @@ export type HostState = {
   readonly operationalIntegrity: OperationalIntegrityStore;
   readonly isolation: IsolationStore;
   readonly protectedSessionHomes: ProtectedSessionHomeStore;
+  readonly isolationMcpFacades: IsolationMcpFacadeStore;
   applyProjectBinding(update: ProjectBindingUpdate): ProjectBindingOutcome;
   getProjectRepository(repositoryId: string): string | undefined;
   getProjectRepositoryRevision(repositoryId: string): string | undefined;
@@ -619,7 +629,12 @@ export type HostState = {
   getReceipt(commandId: string): CommandReceiptRow | null;
   // ADR-183 D5: an accepted receipt names its admission; a settlement
   // (completed / rejected) admits nothing, so it names none.
-  putReceipt(row: CommandReceiptRow, admission: ReceiptAdmission, isolation?: IsolationReservation): void;
+  putReceipt(
+    row: CommandReceiptRow,
+    admission: ReceiptAdmission,
+    isolation?: IsolationReservation,
+    mcpFacade?: IsolationMcpFacadeReservation,
+  ): void;
   putReceipt(row: SettledReceiptRow): void;
   // ADR-183: whether a producer wallet can still fund terminal evidence; a
   // teardown of a session whose wallet closed writes regular rows instead.
@@ -1491,8 +1506,31 @@ function assertSupportedHostStore(db: DatabaseSync, version: number): void {
              ("from" IN ('origin_command_id','checkpoint_command_id') AND "table"='protected_session_homes'))
     `).get()?.count === 3;
 
+  const facadeGuards = db.prepare(`
+    SELECT COUNT(*) AS count FROM sqlite_schema WHERE type='trigger'
+      AND name IN (${ISOLATION_MCP_FACADE_GUARDS.map(() => "?").join(",")})
+  `).get(...ISOLATION_MCP_FACADE_GUARDS)?.count;
+  const facadeSchema = version < 34
+    ? facadeGuards === 0 && !names.has(ISOLATION_MCP_FACADE_TABLE) && !names.has(ISOLATION_MCP_FACADE_INDEX)
+    : facadeGuards === ISOLATION_MCP_FACADE_GUARDS.length &&
+      names.has(ISOLATION_MCP_FACADE_TABLE) && names.has(ISOLATION_MCP_FACADE_INDEX) &&
+      db.prepare("SELECT 1 FROM pragma_table_list WHERE name=? AND strict=1").get(ISOLATION_MCP_FACADE_TABLE) !== undefined &&
+      db.prepare("SELECT 1 FROM pragma_index_list(?) WHERE name=? AND partial=1").get(ISOLATION_MCP_FACADE_TABLE, ISOLATION_MCP_FACADE_INDEX) !== undefined &&
+      db.prepare("SELECT 1 FROM pragma_index_info(?) WHERE seqno=0 AND name='native_scope_key'").get(ISOLATION_MCP_FACADE_INDEX) !== undefined &&
+      db.prepare(`
+        SELECT COUNT(*) AS count FROM pragma_table_info('isolation_mcp_facades')
+        WHERE name IN ('parent_execution_id','execution_id','authority_digest','host_session_id','expires_at',
+          'phase','native_scope_key','native_witness_json','worker_pid','registered_at','retirement_kind',
+          'retirement_digest','retired_at','retired_os_boot_identity','compacted_at')
+      `).get()?.count === 15 &&
+      db.prepare(`
+        SELECT 1 FROM pragma_foreign_key_list('isolation_mcp_facades')
+        WHERE "table"='isolation_process_scopes' AND "from"='parent_execution_id' AND "to"='execution_id'
+          AND on_delete='RESTRICT'
+      `).get() !== undefined;
+
   if (divergences.length || missing.length || !workspaceFence || !sessionRunIndex || !scopeColumns ||
-    !scopeOwnerKeys || !scopeGuards || unexpectedScopeTable || !protectedHomeGuards) {
+    !scopeOwnerKeys || !scopeGuards || unexpectedScopeTable || !protectedHomeGuards || !facadeSchema) {
     throw new HostRuntimeEventError("stream_corrupt", "unsupported host state schema fingerprint");
   }
 }
@@ -1512,6 +1550,7 @@ function applySchema(
 
   if (fresh) {
     installIsolationSchema(db, SCHEMA);
+    installIsolationMcpFacadeSchema(db);
     return;
   }
 
@@ -1615,6 +1654,7 @@ function applySchema(
     db.exec(`BEGIN IMMEDIATE; ${HOST_COMPANY_BINDING_SCHEMA} PRAGMA user_version = 31; COMMIT;`);
   }
   if (userVersion < 33) installIsolationSchema(db, "");
+  if (userVersion < 34) installIsolationMcpFacadeSchema(db);
 }
 
 function installIsolationSchema(db: DatabaseSync, predecessorSchema: string): void {
@@ -1625,7 +1665,21 @@ function installIsolationSchema(db: DatabaseSync, predecessorSchema: string): vo
     db.exec(PROTECTED_SESSION_HOME_SCHEMA);
     if (db.prepare("PRAGMA foreign_key_check").get())
       throw new HostRuntimeEventError("stream_corrupt", "Host store contains invalid isolation owner references");
-    db.exec(`PRAGMA user_version = ${HOST_STATE_SCHEMA_VERSION}; COMMIT;`);
+    db.exec("PRAGMA user_version = 33; COMMIT;");
+  } catch (error) {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+function installIsolationMcpFacadeSchema(db: DatabaseSync): void {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(ISOLATION_MCP_FACADE_SCHEMA);
+    assertSupportedHostStore(db, 34);
+    if (db.prepare("PRAGMA foreign_key_check").get())
+      throw new HostRuntimeEventError("stream_corrupt", "Host store contains invalid MCP facade owner references");
+    db.exec("PRAGMA user_version = 34; COMMIT;");
   } catch (error) {
     if (db.isTransaction) db.exec("ROLLBACK");
     throw error;
@@ -1884,6 +1938,9 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
   });
   const bootId = randomUUID();
   const isolation = createIsolationStore({ db, storage, hostKey, storeId, bootId, now, ...processContext });
+  const { reserveInTransaction: reserveMcpFacade, ...isolationMcpFacades } = createIsolationMcpFacadeStore({
+    db, storage, hostKey, storeId, bootId, now, ...processContext,
+  });
   const protectedSessionHomes = createProtectedSessionHomeStore({
     db, hostKey, storeId, bootId,
     write: (operation) => storage.write(operation),
@@ -2423,6 +2480,7 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
     projectOperations: projectReceiptStore({db,storage,hostKey,storeId,stateDirReal,now,assertPhysicalAdmission,isolation}),
     isolation,
     protectedSessionHomes,
+    isolationMcpFacades,
     operationalIntegrity: createOperationalIntegrityStore({
       db,
       storage,
@@ -2671,7 +2729,12 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
           .all(afterCommandId, limit) as CommandReceiptDbRow[]
       ).map(toCommandReceiptRow);
     },
-    putReceipt(row: CommandReceiptRow, admission?: ReceiptAdmission, protectedReservation?: IsolationReservation) {
+    putReceipt(
+      row: CommandReceiptRow,
+      admission?: ReceiptAdmission,
+      protectedReservation?: IsolationReservation,
+      mcpFacade?: IsolationMcpFacadeReservation,
+    ) {
       return storage.write(() => {
         try {
           if (row.phase === "accepted" && admission?.kind !== "teardown")
@@ -2707,7 +2770,18 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
             if (row.phase !== "accepted" || !("commandId" in protectedReservation.owner) ||
               protectedReservation.owner.commandId !== row.commandId)
               throw new HostRuntimeEventError("command_invariant_conflict", "Isolation reservation requires its own accepted receipt");
-            isolation.reserveInTransaction(protectedReservation);
+            const reserved = isolation.reserveInTransaction(protectedReservation);
+            const existingFacade = isolationMcpFacades.get(protectedReservation.executionId);
+            if (mcpFacade) {
+              if (protectedReservation.executionId !== mcpFacade.parentExecutionId ||
+                (reserved === "existing" && !existingFacade))
+                throw new HostRuntimeEventError("command_invariant_conflict", "MCP facade reservation requires its original ACP owner");
+              reserveMcpFacade(mcpFacade);
+            } else if (existingFacade) {
+              throw new HostRuntimeEventError("command_invariant_conflict", "ACP reservation replay omitted its original MCP facade");
+            }
+          } else if (mcpFacade) {
+            throw new HostRuntimeEventError("command_invariant_conflict", "MCP facade reservation requires its original ACP owner");
           }
           if (row.kind === "workspace.cancel" && row.phase === "accepted") {
             const target = (row.body as { workspaceTarget?: unknown }).workspaceTarget;
