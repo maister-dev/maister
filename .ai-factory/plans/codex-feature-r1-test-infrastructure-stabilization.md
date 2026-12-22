@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T38, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C5 Scratch and Company streaks, C7 browser owners and C9 measured job costs. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C4 shared graph numbering and operational history, C5 streaks and C7 browser runs. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -651,6 +651,7 @@ node scripts/validate-requirement-coverage.mjs --group operational-preparation-r
   - [x] Add Docker-free Web unit summaries on both Node lines. Check the reporter start time, all tracked files, per-case success, title digests and run counts, retaining the original External validation.
   - [x] Wire separate resource files for isolation, combined gate, image, replicas, native targets and installed Stage D. Verify 75/75 on Node 24 and 26 and recheck foreign SHA and repeat-write refusal on Node 24. Preserve raw owner directories and exit codes.
   - [x] Instrument the Docker-free job's frozen install, onboarding, lint, checks and package test commands in 15 disjoint groups. Require the separate always-upload artifact and preserve the Web unit and MCP report validators.
+  - [x] Separate replica-build, predecessor-install, predecessor-build and candidate-build under the existing resource uploads. Keep invocation revision, pinned predecessor and original smoke evidence distinct. Require both ordered builds before the signed Scratch witness.
   - [ ] Verify actual uploads, cancellation and measurement cost for these jobs. Cover the remaining owners, keeping diagnostics outside the strict isolation and Stage D payloads.
 
 ```sh
@@ -1190,6 +1191,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T27. In the 421-case run the mobile RU reason changed from awaiting an answer to disabled, moving the composer 16.09375px. The two concurrent scenarios shared the admin conversation. Test-scoped sign-in preserves the original geometry assertion. Typecheck, three concurrent pairs and the 16-file integration with Flow history passed.
 
 - C8. The old matcher counted three source examples in the validator itself and missed the chained IT-EDGE-HBA-01 table. The negative control exposed all three false forms. Both runtimes agree on the corrected owners and 139 indexed case links. validate:docs:all passed. Source discovery and list reports carry no execution credit.
+
+- C9 T39. Both workflow controls failed on missing measurements. Confirm 76/76 Stage and resource tests on both Node versions plus validate:docs:all. Retain the existing cold profiles and all release evidence checks. Hosted receipts remain pending.
 
 ## Commit Plan
 

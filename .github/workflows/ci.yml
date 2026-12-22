@@ -1055,7 +1055,7 @@ jobs:
             lib/execution-host/__tests__/command-retirement.integration.test.ts \
             lib/services/__tests__/flow-node-question.integration.test.ts
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium
-      - run: pnpm --filter maister-web build
+      - run: node scripts/observe-tests.mjs cold --qualification replica-build pnpm --filter maister-web build
         env:
           # The runtime smoke consumes the build once, so there is no cache to reuse.
           MAISTER_BUILD_PROFILE: cold-no-maps
@@ -1180,8 +1180,8 @@ jobs:
           predecessor="$RUNNER_TEMP/browser-auth-predecessor"
           git fetch --no-tags --depth=1 origin "$MAISTER_BROWSER_AUTH_PREDECESSOR_REVISION"
           git worktree add --detach "$predecessor" "$MAISTER_BROWSER_AUTH_PREDECESSOR_REVISION"
-          pnpm --dir "$predecessor" install --frozen-lockfile
-          pnpm --dir "$predecessor" --filter maister-web build
+          node scripts/observe-tests.mjs cold --qualification predecessor-install pnpm --dir "$predecessor" install --frozen-lockfile
+          node scripts/observe-tests.mjs cold --qualification predecessor-build pnpm --dir "$predecessor" --filter maister-web build
           printf 'MAISTER_BROWSER_AUTH_PREVIOUS_WEB=%s/web\n' "$predecessor" >> "$GITHUB_ENV"
       - name: Verify signed builds, systemd startup and the Linux OCI entry point
         shell: bash
@@ -1343,7 +1343,7 @@ jobs:
           app/api/admin/execution-hosts/invitations/__tests__/route.integration.test.ts
           -t 'recovers headless enrollment and rotation'
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium
-      - run: pnpm --filter maister-web build
+      - run: node scripts/observe-tests.mjs cold --qualification candidate-build pnpm --filter maister-web build
         env:
           MAISTER_BUILD_PROFILE: cold-no-maps
           TURBO_TASKS_AVAILABLE_PARALLELISM: "2"

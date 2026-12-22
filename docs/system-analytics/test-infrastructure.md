@@ -227,6 +227,11 @@ and platform to the mandatory reports. A missing or incomplete sample
 cannot prove qualification. No raw process list or command arguments
 are in these uploads. Windows records elapsed time and exit only.
 Use original lane reports for selection, build identity and cleanup.
+Compare `replica-build`, `predecessor-install`, `predecessor-build` and
+`candidate-build` separately. The observation revision identifies the
+workflow checkout. Both predecessor commands target the detached worktree
+at `MAISTER_BROWSER_AUTH_PREDECESSOR_REVISION`. Its invitation-only profile
+and the candidate's installed smoke require distinct builds.
 
 The Docker-free job measures its frozen install, lint, type checks,
 onboarding, Supervisor, MCP and stand connector commands in separate

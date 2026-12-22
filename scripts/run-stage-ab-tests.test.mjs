@@ -394,9 +394,9 @@ test("qualification observations have unique groups and stay outside mandatory a
     ["execution-isolation", ["preflight-1", "part-1"]],
     ["execution-isolation-complete", ["combined"]],
     ["execution-image", ["image-build", "image-mcp", "image-binary", "image-http", "image-users", "image-addressed", "image-assigned"]],
-    ["execution-stage-d-replicas", ["replica-host", "replica-web", "replicas"]],
+    ["execution-stage-d-replicas", ["replica-host", "replica-web", "replica-build", "replicas"]],
     ["execution-supervisor-native-install", ["native-linux-x64"]],
-    ["execution-stage-d-artifacts", ["enrollment", "evidence", "scratch", "proxy"]],
+    ["execution-stage-d-artifacts", ["predecessor-install", "predecessor-build", "enrollment", "candidate-build", "evidence", "scratch", "proxy"]],
   ]);
   for (const [job, groups] of owners) {
     const { steps } = workflow.jobs[job];
@@ -416,9 +416,11 @@ test("qualification observations have unique groups and stay outside mandatory a
 test("Stage D runs Scratch inputs separately against the installed candidate after the Web build", () => {
   const workflow = YAML.parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
   const { steps } = workflow.jobs["execution-stage-d-artifacts"];
-  const build = steps.findIndex(step => step.run === "pnpm --filter maister-web build" && step.env?.MAISTER_STAGE_D_BUILD === "1");
+  const predecessor = steps.findIndex(step => step.run?.includes('node scripts/observe-tests.mjs cold --qualification predecessor-build pnpm --dir "$predecessor" --filter maister-web build') &&
+    step.env?.MAISTER_STAGE_D_BUILD === "1" && step.env?.MAISTER_BUILD_PROFILE === "cold");
+  const build = steps.findIndex(step => step.run === "node scripts/observe-tests.mjs cold --qualification candidate-build pnpm --filter maister-web build" && step.env?.MAISTER_STAGE_D_BUILD === "1");
   const scratch = steps.findIndex(step => step.run?.includes("--scratch-inputs"));
-  assert.ok(build >= 0 && scratch > build, "the installed Scratch smoke needs the production Web build");
+  assert.ok(predecessor >= 0 && build > predecessor && scratch > build, "the installed Scratch smoke needs the production Web build");
   assert.equal(steps[scratch]["working-directory"], "web");
   assert.equal(steps[scratch]["continue-on-error"], undefined);
   assert.match(steps[scratch].run, /smoke-stage-d-web-replicas\.ts --release-dir \/opt\/maister-supervisor\/current --scratch-inputs\b/u);
