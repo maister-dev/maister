@@ -247,6 +247,52 @@ async function requestRepair(
   return taskLaunchV2ReceiptSchema.parse(receipt).requestId;
 }
 
+type CorrectionMode = "live_reuse" | "session_resume" | "fresh_fallback";
+
+/** The native worker derives its ACP ID from the HOME marker's device and inode. */
+async function verifyRepairOwners(
+  db: Db,
+  runId: string,
+  root: string,
+  sessionMode: CorrectionMode,
+): Promise<void> {
+  const binding = executionIsolationBindings;
+  const owners = await db.select({
+    commandId: binding.commandId,
+    executionId: binding.executionId,
+    acpId: runSessionIncarnations.acpSessionId,
+    hostId: binding.executionHostId,
+    handle: binding.workspaceHandle,
+    generation: binding.workspaceGeneration,
+    assignmentId: binding.assignmentId,
+  })
+    .from(binding)
+    .innerJoin(runSessionIncarnations, eq(runSessionIncarnations.id, binding.incarnationId))
+    .where(and(eq(binding.runId, runId), eq(binding.ownerKind, "acp_session")))
+    .orderBy(asc(runSessionIncarnations.createdAt));
+  expect(owners).toHaveLength(sessionMode === "live_reuse" ? 1 : 2);
+  const [workspace] = await db.select({
+    hostId: workspaces.executionHostId,
+    handle: workspaces.executionWorkspaceId,
+    generation: workspaces.workspaceGeneration,
+    assignmentId: runs.executionAssignmentId,
+  }).from(workspaces).innerJoin(runs, eq(runs.id, workspaces.runId))
+    .where(eq(workspaces.runId, runId));
+  expect(workspace.handle).toEqual(expect.any(String));
+  expect(workspace.assignmentId).toEqual(expect.any(String));
+  expect(new Set(owners.map(({ executionId }) => executionId)).size).toBe(owners.length);
+  for (const owner of owners) {
+    expect(owner).toMatchObject({
+      ...workspace,
+      executionId: expect.any(String), acpId: expect.any(String),
+    });
+    const homeOwner = sessionMode === "fresh_fallback" ? owner : owners[0];
+    if (!homeOwner.commandId) throw new Error("Missing creator of the protected session HOME");
+    const directory = join(root, "homes", homeOwner.commandId, "home", "codex");
+    expect(await readFile(join(directory, "session.fixture"), "utf8")).toBe(owner.acpId);
+  }
+}
+
 async function verifyCorrection(
   db: Db,
   host: NativeHost,
@@ -254,7 +300,7 @@ async function verifyCorrection(
   projectId: string,
   root: string,
   expected: Readonly<{
-    sessionMode: "live_reuse" | "session_resume" | "fresh_fallback";
+    sessionMode: CorrectionMode;
     promptOrdinal: number;
     originalChangeMissing?: true;
   }>,
@@ -291,6 +337,7 @@ async function verifyCorrection(
     ],
   });
   expect(attempt.outputRepairSnapshot?.pendingVerification).toBeNull();
+  await verifyRepairOwners(db, runId, root, expected.sessionMode);
   const prompts = await db
     .select({
       id: executionCommands.id,
@@ -713,7 +760,7 @@ async function runWithLostVerificationReply(
   }
 }
 
-it("T16 recovers a lost sealed verification reply on the same protected Darwin Flow attempt", async () => {
+it("IT-EDGE-ISO-19 T16 recovers a lost sealed verification reply on the same protected Darwin Flow attempt", async () => {
   await withRepairAttempt(
     deferEdit,
     async ({ db, host, projectId, root, run }) => {
