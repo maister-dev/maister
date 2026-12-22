@@ -257,32 +257,26 @@ test.describe("T44 live-adapter remote operational qualification", () => {
           // Poll until continuation advances assignment epoch on the original verifiedHost.id
           await expect
             .poll(
-              async () =>
-                singleValue<{ hostId: string; epoch: number }>(
+              async () => {
+                const latest = await singleValue<{ hostId: string; epoch: number }>(
                   `SELECT json_build_object('hostId', execution_host_id, 'epoch', epoch) AS value
                    FROM execution_assignments
                    WHERE run_id = $1
                    ORDER BY epoch DESC LIMIT 1`,
                   [runId],
-                ),
+                );
+
+                return {
+                  hostId: latest?.hostId,
+                  advanced: (latest?.epoch ?? 0) > epochBeforeAnswer,
+                };
+              },
               {
                 timeout: 60_000,
                 message: "Expected clarification resume to advance epoch on original host",
               },
             )
-            .toEqual({
-              hostId: verifiedHost.id,
-              epoch: expect.any(Number),
-            });
-          const resumed = await singleValue<{ hostId: string; epoch: number }>(
-            `SELECT json_build_object('hostId', execution_host_id, 'epoch', epoch) AS value
-             FROM execution_assignments
-             WHERE run_id = $1
-             ORDER BY epoch DESC LIMIT 1`,
-            [runId],
-          );
-          expect(resumed?.hostId).toBe(verifiedHost.id);
-          expect(resumed?.epoch ?? 0).toBeGreaterThan(epochBeforeAnswer);
+            .toEqual({ hostId: verifiedHost.id, advanced: true });
         }
       }
       await page.waitForTimeout(1000);

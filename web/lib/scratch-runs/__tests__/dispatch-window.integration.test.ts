@@ -109,12 +109,12 @@ async function restartUnadmittedTurn(
 
     expect(rows).toHaveLength(1);
     const before = rows[0]!;
-    const count = await fixture.database.pool.query<{ count: number }>(
-      "SELECT count(*)::int AS count FROM execution_commands WHERE run_id = $1 AND kind = 'session.prompt'",
+    const previous = await fixture.database.pool.query<{ id: string }>(
+      "SELECT id FROM execution_commands WHERE run_id = $1 AND kind = 'session.prompt'",
       [before.run_id],
     );
 
-    const previousCount = count.rows[0]!.count;
+    const previousIds = new Set(previous.rows.map(({ id }) => id));
 
     // The bound is two eligible ticks. Keep the live driver's admission
     // blocked until the persisted wake threshold has actually passed.
@@ -138,12 +138,12 @@ async function restartUnadmittedTurn(
     await fixture.restartWeb();
     await poll(
       async () => {
-        const commands = await fixture!.database.pool.query<{ count: number }>(
-          "SELECT count(*)::int AS count FROM execution_commands WHERE run_id=$1 AND kind='session.prompt'",
+        const commands = await fixture!.database.pool.query<{ id: string }>(
+          "SELECT id FROM execution_commands WHERE run_id=$1 AND kind='session.prompt'",
           [before.run_id],
         );
 
-        return commands.rows[0]!.count > previousCount ? true : null;
+        return commands.rows.some(({ id }) => !previousIds.has(id)) ? true : null;
       },
       5_000,
       "scratch command admission after the eligible worker wake",
@@ -159,15 +159,14 @@ async function restartUnadmittedTurn(
           state: string;
           completion_applied_at: Date | null;
         }>(
-          "SELECT * FROM execution_commands WHERE run_id = $1 AND kind = 'session.prompt' ORDER BY created_at",
+          "SELECT * FROM execution_commands WHERE run_id = $1 AND kind = 'session.prompt'",
           [before.run_id],
         );
 
-        return result.rows.length > previousCount &&
-          result.rows
-            .slice(previousCount)
-            .some((row) => row.completion_applied_at !== null)
-          ? result.rows.slice(previousCount)
+        const admitted = result.rows.filter(({ id }) => !previousIds.has(id));
+
+        return admitted.some((row) => row.completion_applied_at !== null)
+          ? admitted
           : null;
       },
       // The killed event consumer can retain its existing 30-second lease.

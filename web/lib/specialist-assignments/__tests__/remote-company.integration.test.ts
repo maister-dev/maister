@@ -3959,7 +3959,8 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
               eq(executionHostCompanyReadiness.runnerId, coPkg.runnerId),
             ),
           );
-        if (readinessRow?.ready) break;
+        if (readinessRow?.ready && readinessRow.grantRevision === BigInt(grant.revision))
+          break;
         await new Promise((r) => setTimeout(r, 150));
       }
       expect(readinessRow?.ready).toBe(true);
