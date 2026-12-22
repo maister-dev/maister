@@ -57,6 +57,8 @@ import {
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 
+export { OwnedCreateResultSchema } from "./create-session-result";
+
 const log = pino({
   name: "create-ack",
   level: process.env.LOG_LEVEL ?? "info",

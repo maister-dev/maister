@@ -1,17 +1,22 @@
+import type { NativeHost } from "#darwin-host";
 import type { Workspace } from "@/lib/db/schema";
 import type { Db } from "@/lib/execution-host/db";
 import type { StoredDeliveryPolicy } from "@/lib/runs/delivery-policy";
 import type { TaskLaunchOptionsSnapshot } from "@/lib/tasks/launch-options";
 
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { lstat, readFile, realpath, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import { dirname, join } from "node:path";
+import { promisify } from "node:util";
 
 import { eq } from "drizzle-orm";
 import { NextRequest } from "next/server";
 import { expect, it, vi } from "vitest";
 
 import { WORKSPACE_PUBLISH_OPERATION } from "../../../runtime/workspace-prepare";
+import { bootNativeHost } from "#darwin-host";
 import { withNativeBoardHost } from "./board-host.mts";
 import { verifyNativeRetirement } from "./retirement.mts";
 
@@ -19,8 +24,15 @@ import { POST as archiveWorkbench } from "@/app/api/runs/[runId]/archive/route";
 import { POST as promoteRun } from "@/app/api/runs/[runId]/promote/route";
 import { GET as options } from "@/app/api/task-launch-intents/options/route";
 import { POST as launch } from "@/app/api/task-launch-intents/route";
-import { executionCommands, executionHosts, runs, tasks, workspaces } from "@/lib/db/schema";
-import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
+import {
+  executionAssignments, executionCommands, executionHosts, projects, runs,
+  taskLaunchRequests, tasks, workspaces,
+} from "@/lib/db/schema";
+import {
+  ensureAdditionalExecutionDataPlane,
+  ensurePrimaryExecutionDataPlane,
+} from "@/lib/execution-host/event-plane";
+import { pinnedExecutionHostTransport, transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { reserveWorkspaceGitOperation } from "@/lib/execution-host/workspace-checkpoint";
 import { readAddressedWorkspaceReviewSnapshot } from "@/lib/execution-host/workspace-review";
 import {
@@ -38,18 +50,21 @@ vi.mock("@/auth", () => ({
   auth: async () => ({ user: { id: session.userId } }),
 }));
 
-async function requestBoardLaunch(
+async function prepareBoardLaunch(
   project: Awaited<ReturnType<typeof seedOfflineAgentProject>>,
   executionHostId: string,
   deliveryPolicy?: StoredDeliveryPolicy,
-): Promise<string> {
+): Promise<() => Promise<string>> {
+  const requestKey = randomUUID();
   const { taskId, selection, runnerId } = project;
   const query = new URLSearchParams({
     taskId,
     ...selection,
     placement: "pinned",
     executionHostId,
-    ...(deliveryPolicy ? { deliveryPolicy: JSON.stringify(deliveryPolicy) } : {}),
+    ...(deliveryPolicy
+      ? { deliveryPolicy: JSON.stringify(deliveryPolicy) }
+      : {}),
   });
   const url = "http://localhost/api/task-launch-intents";
   const response = await options(
@@ -76,30 +91,40 @@ async function requestBoardLaunch(
       isolation: { slots: [{ class: "isolated", eligible: true }] },
     },
   });
-  const post = await launch(
-    new Request(url, {
-      method: "POST",
-      headers: {
-        Accept: TASK_LAUNCH_V2_MEDIA_TYPE,
-        "Content-Type": TASK_LAUNCH_V2_MEDIA_TYPE,
-        Origin: "http://localhost",
-        "Idempotency-Key": randomUUID(),
-      },
-      body: JSON.stringify({
-        taskId,
-        ...selection,
-        placement,
-        ...(deliveryPolicy ? { deliveryPolicy } : {}),
-        expectedTaskRevision: preview.taskRevision,
-        expectedSettingsToken: preview.settingsToken,
+  return async () => {
+    const post = await launch(
+      new Request(url, {
+        method: "POST",
+        headers: {
+          Accept: TASK_LAUNCH_V2_MEDIA_TYPE,
+          "Content-Type": TASK_LAUNCH_V2_MEDIA_TYPE,
+          Origin: "http://localhost",
+          "Idempotency-Key": requestKey,
+        },
+        body: JSON.stringify({
+          taskId,
+          ...selection,
+          placement,
+          ...(deliveryPolicy ? { deliveryPolicy } : {}),
+          expectedTaskRevision: preview.taskRevision,
+          expectedSettingsToken: preview.settingsToken,
+        }),
       }),
-    }),
-  );
+    );
 
-  expect(post.status).toBe(202);
-  const receipt = taskLaunchV2ReceiptSchema.parse(await post.json());
+    expect(post.status).toBe(202);
+    const receipt = taskLaunchV2ReceiptSchema.parse(await post.json());
 
-  return receipt.requestId;
+    return receipt.requestId;
+  };
+}
+
+async function requestBoardLaunch(
+  project: Awaited<ReturnType<typeof seedOfflineAgentProject>>,
+  executionHostId: string,
+  deliveryPolicy?: StoredDeliveryPolicy,
+): Promise<string> {
+  return (await prepareBoardLaunch(project, executionHostId, deliveryPolicy))();
 }
 
 async function verifyReviewRefusals(
@@ -143,13 +168,31 @@ async function verifyReviewRefusals(
 }
 
 async function archiveReviewedCheckout(runId: string): Promise<void> {
-  const requestArchive = () => archiveWorkbench(
-    new Request(`http://localhost/api/runs/${runId}/archive`, { method: "POST" }),
-    { params: Promise.resolve({ runId }) },
-  );
-  const archive = await requestArchive();
+  const requestArchive = () =>
+    archiveWorkbench(
+      new Request(`http://localhost/api/runs/${runId}/archive`, {
+        method: "POST",
+      }),
+      { params: Promise.resolve({ runId }) },
+    );
+  let outcome:
+    { status: number; body: { code?: string; message?: string } } | undefined;
 
-  expect({ status: archive.status, body: await archive.json() }).toMatchObject({
+  await vi.waitUntil(
+    async () => {
+      const archive = await requestArchive();
+
+      outcome = { status: archive.status, body: await archive.json() };
+      return !(
+        outcome.status === 409 &&
+        outcome.body.code === "CONFLICT" &&
+        outcome.body.message === "The Run is being changed by another operation"
+      );
+    },
+    { timeout: 5_000, interval: 100 },
+  );
+
+  expect(outcome).toMatchObject({
     status: 200,
     body: {
       operation: "archive",
@@ -496,4 +539,240 @@ it("T16 publishes reviewed protected source to one approved local branch", async
       });
     },
   );
+}, 180_000);
+
+it("T23 applies one protected Board edit on Darwin peer B with independent A and C controls", async () => {
+  const controls: NativeHost[] = [];
+  const workerIds: number[] = [];
+  let connections = 0;
+  const listener = createServer((socket) => {
+    connections++;
+    socket.destroy();
+  });
+  const controlRoot = await realpath(await mkdtemp("/tmp/ms-controls."));
+  try {
+    await new Promise<void>((resolve, reject) => {
+      listener.once("error", reject);
+      listener.listen(0, "127.0.0.1", resolve);
+    });
+    const address = listener.address();
+    if (!address || typeof address === "string")
+      throw new Error("Missing loopback probe port");
+    const observeProcess = promisify(execFile);
+
+    await withNativeBoardHost(
+      "darwin_assigned_board",
+      seedOfflineAgentProject,
+      async ({ db, project, host, executionHostId, runUntilReview }) => {
+        session.userId = project.userId;
+        const [primary, ineligible] = controls;
+        expect(
+          new Set(
+            [host, primary, ineligible].map(
+              ({ capability }) => capability.storeId,
+            ),
+          ).size,
+        ).toBe(3);
+        expect(
+          new Set(
+            [host, primary, ineligible].map(
+              ({ capability }) => capability.hostKey,
+            ),
+          ).size,
+        ).toBe(3);
+
+        await writeFile(
+          join(project.repo, host.offlineEditPath),
+          "original\n",
+          { flag: "wx" },
+        );
+        await git(project.repo, "add", "--", host.offlineEditPath);
+        await git(project.repo, "commit", "-qm", "assigned peer fixture");
+        const base = await git(project.repo, "rev-parse", "HEAD");
+
+        for (const control of controls) {
+          const transport = pinnedExecutionHostTransport({
+            url: control.url,
+            hostKey: control.capability.hostKey,
+          });
+          if (!transport.resolveWorkspaceRevision)
+            throw new Error("The fixture transport lacks source verification");
+          await expect(
+            transport.resolveWorkspaceRevision(
+              project.projectId,
+              "refs/heads/main",
+            ),
+          ).rejects.toMatchObject({
+            code: "PRECONDITION",
+            details: { reason: "resource_not_found", httpStatus: 404 },
+          });
+        }
+
+        // The Board's configured local path has no checkout. Only B can
+        // resolve the project ID to an actual repository.
+        const managerCheckout = join(controlRoot, "manager-checkout-unavailable");
+        await db.update(projects).set({
+          repoPath: managerCheckout, maisterYamlPath: null,
+        }).where(eq(projects.id, project.projectId));
+        await expect(lstat(managerCheckout)).rejects.toMatchObject({ code: "ENOENT" });
+
+        const submit = await prepareBoardLaunch(project, executionHostId);
+        const requestId = await submit();
+        expect(await submit()).toBe(requestId);
+        const runId = await runUntilReview(requestId);
+        expect(await submit()).toBe(requestId);
+        const [workspace] = await db
+          .select()
+          .from(workspaces)
+          .where(eq(workspaces.runId, runId));
+
+        if (!workspace?.executionWorkspaceId)
+          throw new Error("Missing assigned workspace");
+        expect(workspace.executionHostId).toBe(executionHostId);
+        const checkout = host.checkoutPath(workspace.executionWorkspaceId);
+        expect(
+          await readFile(join(checkout, host.offlineEditPath), "utf8"),
+        ).toBe(host.offlineEdit);
+        expect(
+          await readFile(join(project.repo, host.offlineEditPath), "utf8"),
+        ).toBe("original\n");
+        const review = await readAddressedWorkspaceReviewSnapshot({
+          db,
+          workspace,
+          range: { base },
+          signal: AbortSignal.timeout(10_000),
+        });
+        expect(review.files.map(({ path }) => path)).toEqual([
+          host.offlineEditPath,
+        ]);
+        expect(review.patch).toMatch(/^\+Darwin offline ACP edit$/mu);
+
+        expect(
+          await db
+            .select()
+            .from(taskLaunchRequests)
+            .where(eq(taskLaunchRequests.projectId, project.projectId)),
+        ).toMatchObject([{ id: requestId, state: "accepted" }]);
+        expect(
+          await db
+            .select()
+            .from(runs)
+            .where(eq(runs.projectId, project.projectId)),
+        ).toMatchObject([{ id: runId }]);
+        const assignments = await db
+          .select()
+          .from(executionAssignments)
+          .where(eq(executionAssignments.runId, runId));
+
+        expect(assignments).toMatchObject([{ executionHostId }]);
+        const [assignment] = assignments;
+        const commands = await db
+          .select()
+          .from(executionCommands)
+          .where(eq(executionCommands.runId, runId));
+        expect(
+          new Set(commands.map(({ executionHostId }) => executionHostId)),
+        ).toEqual(new Set([executionHostId]));
+        expect(
+          commands.filter(({ kind }) => kind === "session.prompt"),
+        ).toMatchObject([{ state: "succeeded", applicationState: "applied" }]);
+        expect(host.launches()).toBe(1);
+        expect(workerIds).toEqual([process.getuid?.()]);
+        expect(connections).toBe(0);
+        for (const control of controls) {
+          expect(control.launches()).toBe(0);
+          expect(control.processPhases(runId)).toEqual([]);
+          expect(await readFile(control.outsideFile, "utf8")).toBe(
+            "parent only\n",
+          );
+        }
+
+        expect(
+          commands.filter(({ kind }) => kind === "workspace.release"),
+        ).toEqual([]);
+        await verifyNativeRetirement(db, host, runId);
+        await archiveReviewedCheckout(runId);
+        await verifyArchiveSettlement(db, workspace, assignment.id);
+        await expect(lstat(checkout)).rejects.toMatchObject({ code: "ENOENT" });
+      },
+      {
+        observe: {
+          loopbackPort: address.port,
+          async workerStarted(pid) {
+            const { stdout } = await observeProcess("/bin/ps", [
+              "-p",
+              String(pid),
+              "-o",
+              "uid=",
+            ]);
+
+            expect(stdout.trim()).toMatch(/^\d+$/u);
+            workerIds.push(Number(stdout.trim()));
+          },
+        },
+        async register(db, project, host) {
+          const bootControl = async (name: string): Promise<NativeHost> => {
+            const directory = join(controlRoot, name);
+            await mkdir(directory, { mode: 0o700 });
+            const control = await bootNativeHost(directory, project.runnerId);
+            controls.push(control);
+
+            return control;
+          };
+          vi.stubEnv("MAISTER_WORKSPACE_REPOSITORIES", "{}");
+          const primary = await bootControl("control-a");
+          const ineligible = await bootControl("control-c");
+          vi.stubEnv(
+            "MAISTER_WORKSPACE_REPOSITORIES",
+            JSON.stringify({ [project.projectId]: project.repo }),
+          );
+          vi.stubEnv("MAISTER_SUPERVISOR_URL", primary.url);
+          vi.stubEnv(
+            "MAISTER_SELECTED_EXECUTION_HOST_KEY",
+            primary.capability.hostKey,
+          );
+          const registeredPrimary = await ensurePrimaryExecutionDataPlane({
+            db,
+            refreshDirectRunners: false,
+          });
+          expect(registeredPrimary.status).toBe("registered");
+
+          const c = {
+            url: ineligible.url,
+            hostKey: ineligible.capability.hostKey,
+            displayName: "Darwin control C",
+            projectIds: [],
+            maxConcurrentRuns: 1,
+          };
+          const registeredControl = await ensureAdditionalExecutionDataPlane(
+            c,
+            { db, refreshDirectRunners: false },
+          );
+          expect(registeredControl).toMatchObject({
+            status: "unavailable",
+            reason: "workspace_protocol_unsupported",
+          });
+
+          const b = {
+            url: host.url,
+            hostKey: host.capability.hostKey,
+            displayName: "Darwin assigned peer B",
+            projectIds: [project.projectId],
+            maxConcurrentRuns: 1,
+          };
+          vi.stubEnv("MAISTER_ADDITIONAL_EXECUTION_HOSTS", JSON.stringify([b]));
+
+          return ensureAdditionalExecutionDataPlane(b, {
+            db,
+            refreshDirectRunners: false,
+          });
+        },
+      },
+    );
+  } finally {
+    if (listener.listening)
+      await new Promise<void>((resolve) => listener.close(() => resolve()));
+    await Promise.all(controls.map((control) => control.stop()));
+    await rm(controlRoot, { recursive: true });
+  }
 }, 180_000);

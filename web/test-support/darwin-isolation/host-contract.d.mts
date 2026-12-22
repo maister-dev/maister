@@ -26,9 +26,15 @@ export type NativeHost = Readonly<{
   stop: () => Promise<void>;
 }>;
 
+export type NativeHostObservation = Readonly<{
+  loopbackPort: number;
+  workerStarted: (pid: number) => Promise<void>;
+}>;
+
 export declare function bootNativeHost(
   root: string,
   runnerId?: string,
+  observation?: NativeHostObservation,
 ): Promise<NativeHost>;
 
 export type NativeReceiptHost = Pick<

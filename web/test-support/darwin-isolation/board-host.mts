@@ -1,5 +1,6 @@
-import type { NativeHost } from "#darwin-host";
+import type { NativeHost, NativeHostObservation } from "#darwin-host";
 import type { Db } from "@/lib/execution-host/db";
+import type { RegistrationResult } from "@/lib/execution-host/registrar";
 import type { ProjectionWorker } from "@/lib/execution-host/events/projection-worker";
 import type { StartedPostgresTestDb } from "@/test-support/pg-container";
 import type { TaskLaunchFixture } from "@/test-support/task-launch-admission";
@@ -22,6 +23,7 @@ import {
   taskLaunchIntents,
   taskLaunchRequests,
 } from "@/lib/db/schema";
+import { declareExecutionHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { ensurePrimaryExecutionDataPlane } from "@/lib/execution-host/event-plane";
 import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
 import { canonicalProjectors } from "@/lib/execution-host/events/projection-runtime";
@@ -49,6 +51,15 @@ type BoardContext<T extends NativeProject> = Readonly<{
   executionHostId: string;
   runUntilReview: (requestId: string) => Promise<string>;
 }>;
+
+type RegisterBoardHost = (
+  db: Db,
+  project: NativeProject,
+  host: NativeHost,
+) => Promise<RegistrationResult>;
+
+const registerPrimaryBoardHost: RegisterBoardHost = (db) =>
+  ensurePrimaryExecutionDataPlane({ db, refreshDirectRunners: false });
 
 async function runUntilReview(
   db: Db,
@@ -116,6 +127,10 @@ export async function withNativeBoardHost<T extends NativeProject>(
   databaseName: string,
   seed: (database: StartedPostgresTestDb, root: string) => Promise<T>,
   verify: (input: BoardContext<T>) => Promise<void>,
+  options: Readonly<{
+    register?: RegisterBoardHost;
+    observe?: NativeHostObservation;
+  }> = {},
 ): Promise<void> {
   if (process.platform !== "darwin") throw new Error("Darwin only");
   const database = await startMainPostgresTestDb({
@@ -138,17 +153,15 @@ export async function withNativeBoardHost<T extends NativeProject>(
     );
     vi.stubEnv("MAISTER_WORKTREES_ROOT", join(root, "worktrees"));
     vi.stubEnv("MAISTER_RUNTIME_ROOT", join(root, "runtime"));
-    const supervisor = await bootNativeHost(root, runnerId);
+    const supervisor = await bootNativeHost(root, runnerId, options.observe);
 
     host = supervisor;
     vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.capability.hostKey);
     vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1");
     vi.stubEnv("MAISTER_SUPERVISOR_URL", host.url);
 
-    const registered = await ensurePrimaryExecutionDataPlane({
-      db,
-      refreshDirectRunners: false,
-    });
+    const register = options.register ?? registerPrimaryBoardHost;
+    const registered = await register(db, project, supervisor);
 
     if (registered.status !== "registered")
       throw new Error("Host registration failed");
@@ -166,10 +179,13 @@ export async function withNativeBoardHost<T extends NativeProject>(
       revisions: { [runnerId]: projectRunnerRevision(runner) },
     };
 
-    await db
-      .update(executionHosts)
-      .set({ capabilities: { ...capabilities, directProjectRunners } })
-      .where(eq(executionHosts.id, executionHostId));
+    await db.transaction(async (tx) => {
+      await declareExecutionHostRegistryWriter(tx);
+      await tx
+        .update(executionHosts)
+        .set({ capabilities: { ...capabilities, directProjectRunners } })
+        .where(eq(executionHosts.id, executionHostId));
+    });
     await db
       .update(platformRuntimeSettings)
       .set({ isolationAdmissionState: "active" })
