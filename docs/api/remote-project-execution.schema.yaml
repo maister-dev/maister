@@ -721,6 +721,19 @@ definitions:
       ownerId: {"$ref":"#/definitions/Id"}
       authorityDigest: {"$ref":"#/definitions/Digest"}
       purpose: {type: string, enum: [remote_mutation, registration_inspect, config_commit, config_push, checkout_disposal, mcp_probe, dependency_setup]}
+      setupRequest:
+        description: >
+          The original sealed protected setup request. If the addressed store
+          never accepted it, settlement records a no-start proof for its original
+          owner and target in the same transaction as the refusal. A prior
+          receipt is replayed with its original evidence.
+        allOf:
+          - $ref: "#/definitions/Setup"
+          - required: [isolationIntent]
+    dependencies:
+      setupRequest:
+        properties:
+          purpose: {const: dependency_setup}
   Retirement:
     type: object
     additionalProperties: false

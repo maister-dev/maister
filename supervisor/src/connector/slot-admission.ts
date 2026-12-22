@@ -95,6 +95,7 @@ function projectSettlementKey(
         purpose: "dependency_setup",
         ownerId: arg.projectId,
         authorityDigest: arg.authorityDigest,
+        ...(arg.isolationIntent ? { setupRequest: { ...arg, isolationIntent: arg.isolationIntent } } : {}),
       };
     }
     case "persistProjectConfig": {

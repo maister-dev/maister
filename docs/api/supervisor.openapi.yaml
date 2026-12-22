@@ -1355,7 +1355,8 @@ paths:
       tags: [execution-host]
       operationId: settleProjectOperation
       x-designed-execution-isolation-operation: execution-isolation.schema.yaml#/x-operations/settleProjectOperation
-      summary: Return the accepted result or atomically record a refusal before delayed admission. Settlement cannot initiate a Git mutation.
+      summary: Replay settlement or atomically refuse delayed admission.
+      description: The original protected setup request binds no-start evidence when the addressed store never accepted the operation.
       x-remote-project-request: remote-project-execution.schema.yaml#/definitions/Settlement
       x-remote-project-response: remote-project-execution.schema.yaml#/definitions/Receipt
       parameters:

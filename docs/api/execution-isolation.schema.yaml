@@ -187,7 +187,11 @@ x-operations:
     method: POST
     path: /non-run-commands/{operationId}/settle
     actor: receipt_owner
-    description: Keep the existing scoped settlement owner. Settlement is separate from native retirement.
+    description: >
+      A protected setup settlement can include its original sealed request.
+      When the addressed store has no matching admission, settlement records
+      no-start evidence for that request and refuses delayed delivery atomically.
+      A previously accepted operation retains its own native retirement rules.
   streamExecutionHostRuntimeEvents:
     catalogMethod: streamRuntimeEvents
     method: GET

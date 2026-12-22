@@ -862,13 +862,16 @@ export type ProjectSettlement = ProjectLookup &
     purpose: (typeof settlementPurposes)[number];
     ownerId: string;
     authorityDigest: string;
+    setupRequest?: ProjectSetupRequest & Readonly<{ isolationIntent: IsolationIntent }>;
   }>;
 export function readProjectSettlement(value: unknown): ProjectSettlement {
+  const includesSetup = typeof value === "object" && value !== null && Object.hasOwn(value, "setupRequest");
   const row = exactRecord(value, [
     ...lookupFields,
     "purpose",
     "ownerId",
     "authorityDigest",
+    ...(includesSetup ? ["setupRequest"] : []),
   ]);
   const purpose = settlementPurposes.find((item) => item === row?.purpose);
   if (
@@ -878,12 +881,36 @@ export function readProjectSettlement(value: unknown): ProjectSettlement {
     !matches(row.authorityDigest, digest)
   )
     throw new Error("Invalid project settlement identity");
-  return {
+
+  const settlement = {
     ...lookupFromFields(row),
     purpose,
     ownerId: row.ownerId,
     authorityDigest: row.authorityDigest,
   };
+  if (!includesSetup) return settlement;
+
+  const setupRequest = readProjectSetupRequest(row.setupRequest);
+  const { isolationIntent } = setupRequest;
+  if (
+    purpose !== "dependency_setup" ||
+    setupRequest.operationId !== settlement.operationId ||
+    setupRequest.hostId !== settlement.hostId ||
+    setupRequest.storeId !== settlement.storeId ||
+    setupRequest.requestDigest !== settlement.requestDigest ||
+    setupRequest.projectId !== settlement.ownerId ||
+    setupRequest.authorityDigest !== settlement.authorityDigest ||
+    !isolationIntent ||
+    isolationIntent.owner.kind !== "project_setup" ||
+    isolationIntent.owner.operationId !== setupRequest.operationId ||
+    isolationIntent.owner.scope.projectId !== setupRequest.projectId ||
+    isolationIntent.target.storeId !== setupRequest.storeId ||
+    isolationIntent.target.workspace !== null ||
+    isolationIntent.authorityDigest !== setupRequest.authorityDigest ||
+    isolationIntent.expiresAt !== setupRequest.deadline
+  )
+    throw new Error("Protected setup settlement does not match its original authority");
+  return { ...settlement, setupRequest: { ...setupRequest, isolationIntent } };
 }
 
 export const projectOperationNames = [

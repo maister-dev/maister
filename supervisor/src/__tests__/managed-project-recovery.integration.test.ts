@@ -18,6 +18,8 @@ import {
   setupOperationDigest,
   setupResourceKey,
 } from "../../../runtime/execution-host-project-operation";
+import { parseIsolationIntent } from "../../../runtime/execution-isolation";
+import { resolveIsolationPolicy } from "../../../runtime/isolation-access-policy";
 import { managedRemoteDigest } from "../../../runtime/managed-remote";
 import { createProjectChecks } from "../../../runtime/project-checks";
 import { openHostState } from "../host-state";
@@ -28,7 +30,7 @@ import { settleProjectOperation } from "../managed-project-settlement";
 import { checkoutSnapshot, gitPolicy } from "../managed-remote";
 import { privateDirectory } from "../prepare-owned-workspace";
 import { observeProjectChecks, ProviderUnavailable } from "../project-checks";
-import { applyProjectSetup } from "../project-dependency-setup";
+import { applyProjectSetup, applyProtectedProjectSetup } from "../project-dependency-setup";
 import { applyProjectMcpProbe } from "../project-mcp-probe";
 import { withSqliteFileLock } from "../sqlite-file-lock";
 import { inspectOwnedGitState } from "../workspace-git-checkpoint";
@@ -94,6 +96,73 @@ it("expires only the exact pre-effect writer and releases a later interrupted in
   store.markIndeterminate(next);
   host.expire();
   expect((await settleProjectOperation(host.state, { ...key, ...projectLookup(next) })).phase).toBe("rejected");
+});
+
+it("IT-ISO-10 records original-store no-start for a missing protected setup and fences late delivery", async () => {
+  const stateDir = await mkdtemp(join(tmpdir(), "maister-setup-absence-"));
+  let state = openHostState({ stateDir });
+
+  try {
+    const operationId = randomUUID();
+    const material = {
+      operationId, hostId: "machine-b", storeId: state.storeId,
+      projectId: binding.projectId, grantRevision: binding.revision,
+      sourceRevision: binding.sourceRevision, authorityDigest: binding.digest,
+      deadline: new Date(Date.now() - 60_000).toISOString(), trustRevision: 1,
+      installGeneration: 1, packageId: "package", memberId: "member", memberRef: "cap",
+      physicalKey: setupResourceKey(binding.projectId, "cap"),
+      runnerDigest: "c".repeat(64), scriptDigest: "d".repeat(64),
+      projection: { objectId: operationId, byteLength: 10, sha256: "e".repeat(64) },
+    };
+    const { hostKey, storeId, bootId } = state;
+    const decision = resolveIsolationPolicy({
+      platform: { required: true, workspace: "none", network: "none" },
+      restrictions: [], assignedGrants: {},
+      demand: { required: true, workspace: "none", network: "none" },
+    });
+    if (!decision.allowed) throw new Error("Missing fixture isolation policy");
+    const isolationIntent = parseIsolationIntent({
+      version: 1, policy: decision.policy, policyDigest: decision.policyDigest,
+      authorityDigest: material.authorityDigest, expiresAt: material.deadline,
+      owner: { kind: "project_setup", operationId, scope: { kind: "project", projectId: material.projectId } },
+      target: { hostKey, storeId, bootId, workspace: null, capabilityDigest: "f".repeat(64) },
+    });
+    const sealed = { ...material, materialKey: setupMaterialKey(material), isolationIntent };
+    const setupRequest = { ...sealed, requestDigest: setupOperationDigest(sealed) };
+    const key = {
+      ...projectLookup(setupRequest), setupRequest, purpose: "dependency_setup",
+      ownerId: material.projectId, authorityDigest: material.authorityDigest,
+    } as const;
+
+    state.close();
+    state = openHostState({ stateDir });
+    expect(state.bootId).not.toBe(bootId);
+    await expect(settleProjectOperation(state, { ...key, ownerId: "other" })).rejects.toThrow();
+    expect(state.projectOperations.lookup(key)).toBeNull();
+
+    const settled = await settleProjectOperation(state, key);
+    expect(settled).toMatchObject({
+      phase: "rejected",
+      error: { reason: "source_unavailable" },
+      isolationRetirement: {
+        reason: "no_start", owner: isolationIntent.owner, target: isolationIntent.target,
+        policyDigest: isolationIntent.policyDigest, evidenceDigest: expect.stringMatching(/^[0-9a-f]{64}$/u),
+      },
+    });
+    expect(settled.isolationRetirement).not.toHaveProperty("executionId");
+    expect(state.isolation.getOperation(operationId)).toBeNull();
+    await expect(applyProtectedProjectSetup(state, setupRequest, isolationIntent, undefined)).resolves.toEqual(settled);
+    state.close();
+    state = openHostState({ stateDir });
+    expect(state.projectOperations.lookup(key)).toEqual(settled);
+    const compacted = state.projectOperations.retire({ ...projectLookup(key), appliedDigest: projectReceiptDigest(settled) });
+    expect(compacted).toMatchObject({ phase: "retired", isolationRetirement: settled.isolationRetirement });
+    await expect(settleProjectOperation(state, key)).resolves.toEqual(compacted);
+    expect(state.isolation.getOperation(operationId)).toBeNull();
+  } finally {
+    state.close();
+    await rm(stateDir, { recursive: true, force: true });
+  }
 });
 
 it("rejects retired invalid assets and permits a subsequent non-executable Bash setup", async () => {

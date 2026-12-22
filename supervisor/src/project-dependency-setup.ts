@@ -19,6 +19,7 @@ import {
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
+import { canonicalCommandJson } from "../../runtime/command-json";
 import { parseIsolationIntent } from "../../runtime/execution-isolation";
 import { readProjectSetup, readProjectSetupRequest } from "../../runtime/execution-host-project-operation";
 import { exactRecord } from "../../runtime/execution-host-reads";
@@ -164,6 +165,17 @@ function protectedSetupReplay(
 ): ProjectReceipt {
   const intent = parseIsolationIntent(value);
   const scope = state.isolation.getOperation(claim.operationId);
+
+  const absence = receipt.isolationRetirement;
+  if (
+    !scope &&
+    (receipt.phase === "rejected" || receipt.phase === "retired") &&
+    absence?.reason === "no_start" &&
+    absence.policyDigest === intent.policyDigest &&
+    canonicalCommandJson(absence.owner) === canonicalCommandJson(intent.owner) &&
+    canonicalCommandJson(absence.target) === canonicalCommandJson(intent.target)
+  )
+    return receipt;
 
   if (
     !scope ||

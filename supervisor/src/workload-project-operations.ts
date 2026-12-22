@@ -508,7 +508,7 @@ export function registerProjectOperations(
   );
   app.post<{ Params: { operationId: string } }>(
     "/non-run-commands/:operationId/settle",
-    { onRequest, bodyLimit: 2048 },
+    { onRequest, bodyLimit: 18432 },
     async (request, reply) => {
       let key;
       try {

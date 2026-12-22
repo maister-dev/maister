@@ -25,6 +25,8 @@ import type {
 } from "../../runtime/execution-isolation";
 import { workspaceIsolationKey, type IsolationApplication, type IsolationReservation, type IsolationRetirement, type IsolationStore } from "./isolation-store";
 
+import { parseIsolationRetirement } from "../../runtime/execution-isolation";
+import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 
@@ -121,7 +123,15 @@ function conflict(): never {
   );
 }
 
+function storedFailure(row: StoredReceipt): (ProjectFailure & {
+  isolationRetirement?: unknown;
+}) | null {
+  return row.error_json === null ? null : JSON.parse(row.error_json) as
+    ProjectFailure & { isolationRetirement?: unknown };
+}
+
 function receiptOf(row: StoredReceipt, key: ProjectLookup): ProjectReceipt {
+  const { isolationRetirement: _retirement, ...failure } = storedFailure(row) ?? {};
   const result =
     row.result_json === null
       ? null
@@ -137,7 +147,7 @@ function receiptOf(row: StoredReceipt, key: ProjectLookup): ProjectReceipt {
     ...(result?.isolationApplied && row.purpose === "dependency_setup"
       ? { isolationApplied: result.isolationApplied }
       : {}),
-    ...(row.error_json !== null ? { error: JSON.parse(row.error_json) } : {}),
+    ...(row.error_json !== null ? { error: failure } : {}),
   });
 }
 
@@ -273,6 +283,23 @@ export function projectReceiptStore(ctx: ReceiptContext) {
   ): ProjectIsolationRetirement | undefined {
     if (row.purpose !== "dependency_setup" || !row.project_id) return;
     const scope = ctx.isolation.getOperation(key.operationId);
+    const rawAbsence = storedFailure(row)?.isolationRetirement;
+    if (rawAbsence !== undefined) {
+      const absence = parseIsolationRetirement(rawAbsence);
+      if (
+        scope ||
+        row.phase !== "rejected" ||
+        absence.reason !== "no_start" ||
+        absence.owner.kind !== "project_setup" ||
+        absence.owner.operationId !== key.operationId ||
+        absence.owner.scope.projectId !== row.project_id ||
+        absence.target.hostKey !== row.host_key ||
+        absence.target.storeId !== key.storeId ||
+        absence.target.workspace !== null
+      )
+        conflict();
+      return absence;
+    }
     if (
       scope?.owner_kind !== "project_setup" ||
       scope.phase !== "retired" ||
@@ -313,8 +340,10 @@ export function projectReceiptStore(ctx: ReceiptContext) {
   // Delayed delivery will find this exact terminal identity before any checkout access.
   function settleMissing(input: ProjectSettlement): ProjectReceipt {
     const key = readProjectSettlement(input);
+    const intent = key.setupRequest?.isolationIntent;
     return write(() => {
       const row = load(key);
+      if (intent && intent.target.hostKey !== ctx.hostKey) conflict();
       if (row) {
         if (
           row.purpose !== key.purpose ||
@@ -328,6 +357,18 @@ export function projectReceiptStore(ctx: ReceiptContext) {
       }
       const stamp = now().toISOString();
       const inspection = key.purpose === "registration_inspect";
+      if (intent && ctx.isolation.getOperation(key.operationId)) conflict();
+      const isolationRetirement = intent && parseIsolationRetirement({
+        version: 1,
+        owner: intent.owner,
+        target: intent.target,
+        policyDigest: intent.policyDigest,
+        reason: "no_start",
+        evidenceDigest: workspaceEvidenceDigest([
+          "project-setup-absent.v1", projectLookup(key), intent, stamp,
+        ]),
+        observedAt: stamp,
+      });
       const error: ProjectFailure = {
         status: 503,
         code: "EXECUTOR_UNAVAILABLE",
@@ -347,12 +388,12 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         inspection ? key.ownerId : null,
         key.authorityDigest,
         key.requestDigest,
-        JSON.stringify(error),
+        JSON.stringify({ ...error, ...(isolationRetirement ? { isolationRetirement } : {}) }),
         stamp,
         stamp,
         stamp,
       );
-      return { ...projectLookup(key), phase: "rejected", error };
+      return lookup(key) ?? conflict();
     });
   }
   function rejectInterruptedMcpProbes(): readonly string[] {
@@ -470,6 +511,8 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         ctx.isolation.reserveInTransaction(isolation, physical);
       };
       if (prior) {
+        if (prior.isolationRetirement?.reason === "no_start" &&
+            !ctx.isolation.getOperation(claim.operationId)) return prior;
         reserve();
         return prior;
       }
