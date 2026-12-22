@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C5 Scratch and budget readbacks. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C2 and C5 targeted regression checks. Hosted CI is not authorized.
 
 ## Settings
 
@@ -447,6 +447,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [ ] Verify these writes in Chromium, move remaining mutable scenarios to independent provisioning and verify concurrent writers.
 - [ ] **T28 M** Move auth setup, storageState, all direct fixtures.json readers, .runtime, fake-gh, stub sessions, logs and Git roots together under owned paths. Coordinate E2E_PORT and E2E_SUPERVISOR_PORT, preserve explicit allocation semantics. Use cancellation-aware owned preparation children, with the invocation environment before migration and seed. Keep migrations before server guard and login. Preserve volume-backed `live-company-brain-specialists.spec.ts` and `live-stand-specialists.spec.ts` with native seed and empty Run ledger. Reject incompatible mixed requests. Include `web/e2e/auth.setup.ts`, config-level `storageState`, Librarian runtime directories and `web/e2e/output-repair-rework.spec.ts` direct readers. Avoid copying mutable storage state across users. Cover unauthorized access and mixed project visibility with parallel workers.
   - [x] Move auth and runtime paths in 45 browser/config files to private roots and reject mixed native selections before provisioning.
+  - [x] Give the Vitest orchestrator its own registered browser state root before loading the shared supervisor. Exercise the complete delegation, park and resume over HTTP and SSE.
   - [ ] Verify parallel visibility, port coordination and volume cleanup in the remaining profiles.
 - [ ] **T29 M** Verify selected-only, full, filtered, empty and list collection. Make list metadata-only if selection parity is proven. Compare real journeys across EN/RU, role/name and scoped stable locators, focus/history, denial, SSE replay, recovery, files, Git and actual host interactions. Wait for the precise response or visible result. Exercise one and multiple workers, failing global setup and browser exit. Keep trace-on-failure where allowed and zero retries.
   - [x] Verify metadata-only lists, rejected empty selection, Spaces, Flow in Chromium and Firefox, and six Structured Ask results including RU.
@@ -894,6 +895,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T14. Original graph roots rejected eight permission and four host pressure cases and placed context mounts inside the scanned root. Permission deadline 10/10, host pressure 4/4, context mounts 8/8 and worktree controls 4/4 on Darwin arm64, Node 24.22.3, prior to replacing the remaining unmanaged ACP journals.
 
 - T17/T18. IT-CBA-05 normal completed all 32 answers on 24.22.3. Each of the 31 observed resumes (ordinals 2–32) reached an accepted agent_turn prompt on the expected assignment, epoch and incarnation. Slowest confirmed transition 11151 ms at ordinal 31. No failing projector attempt in these terminal samples. Retain the earlier interruption as unresolved.
+
+- T28. Initial collection skipped the only case after shared stub import rejected a missing state owner. Private registered state and ordered teardown now allow the original real HTTP/SSE loop to complete 1/1 through Review on Node 24.22.3. No shared browser directory.
 
 ## Commit Plan
 
