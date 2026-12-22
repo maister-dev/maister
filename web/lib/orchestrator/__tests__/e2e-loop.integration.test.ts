@@ -124,7 +124,7 @@ const directLaunchHook: DelegateHook = async (req) => {
     throw new Error(`orchestrator parent ${req.orchestratorRunId} not found`);
 
   const input: Parameters<typeof launchAgentRun>[0] = {
-    agentId: process.env.MAISTER_TEST_CHILD_AGENT_ID as string,
+    agentId: childAgentId,
     projectId: parent.projectId,
     taskId: null,
     launchOverrideRunnerId: null,
@@ -466,7 +466,6 @@ describe("M37 orchestrator full loop through the real supervisor-client wire", (
     const { runId } = await seedOrchestratorRun();
 
     childAgentId = await seedChildAgent();
-    vi.stubEnv("MAISTER_TEST_CHILD_AGENT_ID", childAgentId);
 
     // ---- Stage 1: run the orchestrator node through the REAL wire. ----------
     // runFlow → runGraph → real runner-agent → createSession + sendPrompt over

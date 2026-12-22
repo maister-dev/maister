@@ -53,6 +53,7 @@ import {
   E2E_EXECUTION_HOST_SLUG,
   E2E_ORCHESTRATOR_SLUG,
   E2E_PREWORK_FAILURE_RUNNER,
+  E2E_WORKER_AGENT,
 } from "./fixtures";
 import { E2E_HOLD_TURN_MARKER } from "./stub-supervisor";
 
@@ -526,7 +527,6 @@ const AGENT_BODY_MARKER = "E2E-HELPER-SYSTEM-PROMPT-MARKER";
 // picks the delegation target by looking for this project's delegated flow, so
 // the two loops cannot interfere with each other's child counts.
 const ORCHESTRATOR_FLOW_SLUG = "e2e-orchestrator-flow";
-const E2E_WORKER_AGENT = "e2e-orc-pkg:e2e-worker";
 
 // --- ADR-166 execution-host contract fixture (T6.2) -------------------------
 // One launchable project with a Backlog task bound to a single-`ai_coding`

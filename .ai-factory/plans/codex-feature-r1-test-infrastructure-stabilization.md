@@ -7,12 +7,12 @@ Planning review master: [bac7508790df3c523cfa6633aa66470a0673c980](https://githu
 Implementation base: [177e92cda01b66ce0c01026589dc09595b0497ed](https://github.com/maister-dev/maister/commit/177e92cda01b66ce0c01026589dc09595b0497ed)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
 
-**Progress** — 16 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
+**Progress** — 17 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
 
 | Phase | Complete | In progress | Conditional, waiting for evidence | Other open |
 | --- | --- | --- | --- | --- |
 | 1 — Inventory, failure classification and baseline | T04a | T01, T02, T03, T04 | — | — |
-| 2 — Observability and resource lifecycle | T05, T07, T08a | T06, T08 | — | — |
+| 2 — Observability and resource lifecycle | T05, T06, T07, T08a | T08 | — | — |
 | 3 — PostgreSQL lifecycle and pilot | T10, T11 | T09 | T12 | — |
 | 4 — Typed domain fixtures | — | T13, T14, T15, T16 | — | — |
 | 5 — Systemic instability and incident closure | — | T17, T18, T19, T20, T21 | — | — |
@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C2 Supervisor cleanup, C7 selected browser evidence and C10 local regression. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C7 browser fixture composition and C10 local validation. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -197,14 +197,14 @@ pnpm validate:ai-output-repair-coverage
 - [x] **T05 M** Extract the shared invocation scope from `run-stage-ab-tests.mjs` for standalone Web commands and External prebuild, preserving existing `run-supervisor-integration.mjs` and `web/e2e/run.ts` ownership. Distinguish fresh root, verified inherited lease and worker. Keep selection/report policies separate, forward focused arguments, retain Ryuk through worker turnover, release exactly once. Change Web wiring in `web/package.json` without forcing Docker into `mcp/package.json` or unit/build. The shared shell script also serves MCP. Preserve standalone filters and reporter options. Full `validateLaneReport` rejects skipped siblings, so a focused `-t` run needs an explicit expected-case receipt and can never satisfy a full lane. Keep `test:qualification` profile-specific and cover its direct Vitest lifecycle too.
   - [x] Share runner ownership across Web integration, qualification and External. Exercise a filtered PG case, WI-08 and the complete External owner.
   - [x] Exercise inherited and standalone leases. Verify exact selected cases on both integration and qualification commands with custom dot and JSON reporters. Keep specialized scenario acceptance under T41.
-- [ ] **T06 M** Register each acquired disposer immediately, including setup children. Stop intake, abort workers and timers, drain SSE/HTTP/WebSocket/ACP, close browser contexts, browser and servers, verify process groups, close pools before DB/container, detach Git worktrees before roots. Continue independent cleanup after errors, aggregate in causal order. Preserve numeric child failure when cleanup also fails. Test failed Web/Supervisor startup and `web/e2e/global-setup.ts` pool release.
+- [x] **T06 M** Register each acquired disposer immediately, including setup children. Stop intake, abort workers and timers, drain SSE/HTTP/WebSocket/ACP, close browser contexts, browser and servers, verify process groups, close pools before DB/container, detach Git worktrees before roots. Continue independent cleanup after errors, aggregate in causal order. Preserve numeric child failure when cleanup also fails. Test failed Web/Supervisor startup and `web/e2e/global-setup.ts` pool release.
   - [x] Preserve child exit 7 on database cleanup failure and close the global setup pool on startup error.
   - [x] Inject an early failure in K11/K12 before seeding. Prove pool shutdown and environment restoration independently of the original failure and preserve HTTP listener disposal.
   - [x] Register both ACP journals before Supervisor startup in permission deadline and host-pressure park. Dispose continuation, event and projection workers before their transport and DB.
   - [x] Preserve a rejected application status before a missing log error during teardown. Clear the grace timer when process exit wins. Confirm graceful inspector drain and refusal on both Node lines.
   - [x] Verify concurrent shutdown of two proxies against one real upstream. Close idle and streaming connections without disturbing the sibling or losing malformed SSE and undisposed barrier failures on Node 24 and 26.
   - [x] Force synchronous Node launch refusal in the real Supervisor harness. Preserve the error and previous log contents, and verify descriptor closure on both Node lines. Use the same log lifetime around the Web and Next build spawns.
-  - [ ] Complete the shutdown matrix for live clients, failed servers and partially initialized fixtures.
+  - [x] Prove failed Playwright global setup closes the real pool once, preserves the occupied port and caller identity, and a live keep-alive SSE finishes on concurrent stop. Require one close event, successful rebind and explicit ERR_SERVER_NOT_RUNNING after foreign retirement. Verify the complete database-backed Orchestrator loop.
 - [x] **T07 M** Exercise `retryFixtureStart` (currently broad restart retries) against non-bind failures and failed retirement. Restrict retries to proven transient bind races after retirement, preserve fixed ports, explicit 3-attempt allocation policy and original causes. Correlate /login and /health with boot identity and early exit. Keep watchdog, reaper and verified signal checks. Record 16 KiB fixture tails and existing PG 200-line/64 KiB/3 s bounds, cap total diagnostic bytes and record truncation without losing the first failure.
   - [x] Reproduce 20 non-bind retries and a competing valid health response. Pass the three real Supervisor cases on both Node versions.
   - [x] Reject a foreign login page, a stale bind receipt and the wrong boot ID on both Node lines.
@@ -333,6 +333,7 @@ pnpm validate:spaces-coverage
   - [x] Trace IT-CBA-05 ordinals 2 through 32 across claim, current incarnation and accepted prompt on the real 32-answer path.
   - [x] Hold the turn 24 incarnation activation until the real lifecycle projection is retrying, confirm accepted prompts on turns 2–32 and prove the retried event binds to the active turn.
   - [x] Reproduce ROC-10 granting shared users assignments:read and specialists:read before AV-06. Isolate policy principals. Verify all four remote operational and six specialist journeys in order without suppressing the duplicate-grant refusal.
+  - [x] Remove the shared MAISTER_TEST_CHILD_AGENT_ID write after reproducing caller environment corruption on failed global setup. Use the seeded worker registration for browser delegation and the case-owned ID in the Node loop.
   - [ ] Compare the combined delayed-create and projection deadline schedule with the original IT-CBA-05 interruption. Complete the stability streak.
   - [ ] Finish order, pagination, cache and teardown classification for the other owners.
 - [ ] **T18 M** Extend existing wait helpers with separate typed receipt, durable state, readiness, stream and physical-exit predicates. Subscribe before triggering or replay from a cursor. Use read-only bounded DB observations when no event exists. Fail immediately on terminal mismatch or owner death. On deadline retain last safe value, sequence, expected identity and pending owners. Cancel and await losers, remove listeners and drain timers. No test poll drives product progress.
@@ -464,7 +465,8 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Register all 135 wrapper-owned pairs with their seed and known shared fixture reads. Preserve the separate Stage D TLS owner and reject unknown pairs before database startup.
   - [x] Select admin and platform only for scheduler, MCP catalog and model suggestions. Confirm setup and five journeys on real Chromium with the minimal database.
   - [x] Register the four External Chromium cases by collecting spec and compose the union from Playwright’s private plan. Select Scratch detail for Structured Ask, bind its source Run by ID and the schedule task by project, task and Flow. Verify selection controls and Web types.
-  - [ ] Verify the selected External, base and Spaces sets in real browsers after the shared dispatch change. Extract remaining domains and verify their indirect dependencies and narrow readbacks.
+  - [x] Compare standard and selected External Chromium reports, 22/22 on both, equal selection digests and full title inventory. Verify the exact task and Scratch identifiers through their consumers.
+  - [ ] Verify the base and Spaces sets after the shared dispatch change. Extract remaining domains and verify their indirect dependencies and narrow readbacks.
 - [x] **T26a M** Resolve the selection/seed dependency before extracting sets. Today `playwright.config.ts` consumes DB configuration, `auth.setup.ts` reads a fixed fixture file and `run.ts` selects native initialization from explicit basenames. Check discovery imports for runtime reads. Compare actual selected project, setup dependencies and cases under exact file, directory, regex, grep, project-only, list, empty and mixed-native arguments. Use the installed Playwright collector as authority, independently verify actual execution matches the provisioned selection, and reject unsupported mixed profiles before DB writes. No second regex grammar. Keep the working seeded list path until a separate discovery-only path passes parity. Record selection and seed-set IDs, never session data.
 - [ ] **T27 M** Provision immutable references once per invocation. Use test-scoped Playwright fixtures built on `isolated-admin.ts` and `withE2EDb` for independent users, writable projects, membership, tasks, runs, uploads, branches, cursors and session state. Key by invocation/project/worker/case. Maintain ADR-135's one DB per invocation. For independent mutating cases use a distinct invocation and database, with a separately verified Web runtime, unless a reviewed isolated clone binding is introduced. A namespace alone cannot isolate global scans, roles, queues or singleton settings. Restrict shared provisioning to immutable input, keep one intentionally dependent journey atomic, and measure the extra cost before rollout. Keep sequential steps when history is the behavior. Test concurrent scenarios with identical display names and distinct owners.
   - [x] Provision a minimal base and Spaces subset. Create separate rework projects, Runs, worktrees and HITL requests for both Flow browsers.
@@ -1018,6 +1020,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 and C10. ee52c770a Darwin arm64 Chromium passed all 421, runtime 963.4 s, command 1041.42 s with a clean sweep. The independent inventory and External validator passed. This precedes the next selection change. Structured Ask originally chose the full installation and copied a Scratch row by name. The new selected-set control passed in the 26-case wrapper suite, Web types passed and lint had no errors. Runtime verification of the new union remains open.
 
 - C9 T39. Darwin arm64 24.22.3 at 652488871, local identity only. All 22 External Chromium outcomes validated with the same invocation as the production stamp. The resource observer recorded 292 successful process samples and one failed Docker sample on container departure. The wrapper ended with a clean sweep, no retries or cleanup errors. Both Node versions passed the 70 Stage A/B and infrastructure controls.
+
+- C2 T06 and C5 T17. EADDRINUSE ended the new pool once but changed the caller's worker ID. Concurrent stop produced two close events. After repair the wrapper and lifecycle controls passed 28/28 on Node 24.22.3 and 26.13.1, Web types and real PG Orchestrator HTTP loop passed. C7 External local cold-no-maps 652488871 → dd4a976bc passed 22/22 twice with identical digest and clean sweeps. Seed registration to build spawn 6137 → 1595 ms, builds 222872 → 229376 ms, overall 291987 → 320188 ms, sampled tree peak 15627856 → 15371312 KiB. One pair under varying load cannot establish total savings.
 
 ## Commit Plan
 

@@ -58,7 +58,11 @@ import { canonicalCommandJson } from "../../../runtime/command-json";
 import { objectDigest, objectEtag } from "../../../runtime/object-integrity";
 
 import { e2eSupervisorDiagnostics } from "./supervisor-diagnostics";
-import { E2E_EXECUTION_HOST_SLUG, E2E_ORCHESTRATOR_SLUG } from "./fixtures";
+import {
+  E2E_EXECUTION_HOST_SLUG,
+  E2E_ORCHESTRATOR_SLUG,
+  E2E_WORKER_AGENT,
+} from "./fixtures";
 import { RECURSIVE_RESEARCH_RELEASE } from "./recursive-release";
 import {
   STUB_BOOT_ID,
@@ -185,7 +189,7 @@ export type DelegateRequest = {
   // `resultProfile` an RAH agent child is delegated under. A per-run lookup
   // rather than an env var, because every orchestrator spec shares one
   // supervisor process and a global switch would flip the others' children too.
-  resolveDelegation?: () => Promise<DelegationTarget>;
+  resolveDelegation: () => Promise<DelegationTarget>;
 };
 
 /** What one delegation asks for: an agent or a flow, optionally under a profile. */
@@ -358,9 +362,7 @@ const httpDelegateHook: DelegateHook = async (req) => {
   }
 
   // The delegation target is decided PER RUN (see resolveDelegation).
-  const resolved = (await req.resolveDelegation?.()) ?? {
-    target: { agentId: process.env.MAISTER_TEST_CHILD_AGENT_ID },
-  };
+  const resolved = await req.resolveDelegation();
   const request: RequestInit = {
     method: "POST",
     headers: {
@@ -443,7 +445,23 @@ export async function startTestSupervisor(
   let acknowledgedThrough = -1n;
   const runtimeOutbox: StageBEnvelope[] = [];
   const runtimeSubscribers = new Set<ServerResponse>();
+  const sessionStreams = new Set<ServerResponse>();
+  const holds = new Set<NodeJS.Timeout>();
+  let stopping: Promise<void> | undefined;
+
+  const startHold = (poll: () => void): NodeJS.Timeout => {
+    const timer = setInterval(poll, STUB_RELEASE_POLL_MS);
+
+    holds.add(timer);
+
+    return timer;
+  };
+  const endHold = (timer: NodeJS.Timeout): void => {
+    clearInterval(timer);
+    holds.delete(timer);
+  };
   const runtimeObjects = new Map<string, TestRuntimeObject>();
+
   const promptReceipts = new Map<
     string,
     {
@@ -864,12 +882,12 @@ export async function startTestSupervisor(
     const backstop = rec.holdWorkerPrompt
       ? E2E_HOLD_TURN_BACKSTOP_MS
       : STUB_RELEASE_BACKSTOP_MS;
-    const timer = setInterval(() => {
+    const timer = startHold(() => {
       const released = existsSync(releasePath);
       const expired = Date.now() - startedAt > backstop;
 
       if (!released && !expired) return;
-      clearInterval(timer);
+      endHold(timer);
       res.write(
         `data: ${JSON.stringify({
           type: "session.exited",
@@ -879,9 +897,9 @@ export async function startTestSupervisor(
         })}\n\n`,
       );
       res.end();
-    }, STUB_RELEASE_POLL_MS);
+    });
 
-    res.on("close", () => clearInterval(timer));
+    res.on("close", () => endHold(timer));
   };
 
   // ---- ADR-165: the public-result plane --------------------------------------
@@ -1299,7 +1317,7 @@ export async function startTestSupervisor(
     }
     if (flowRef === RAH_RESEARCH_FLOW_REF) {
       return {
-        target: { agentId: process.env.MAISTER_TEST_CHILD_AGENT_ID },
+        target: { agentId: E2E_WORKER_AGENT },
         resultProfile: RAH_RESULT_PROFILE,
       };
     }
@@ -1315,7 +1333,7 @@ export async function startTestSupervisor(
 
     return delegatedFlow
       ? { target: { flowId: delegatedFlow } }
-      : { target: { agentId: process.env.MAISTER_TEST_CHILD_AGENT_ID } };
+      : { target: { agentId: E2E_WORKER_AGENT } };
   }
 
   const server = createServer((req, res) => {
@@ -1394,7 +1412,7 @@ export async function startTestSupervisor(
         }
       }
       runtimeSubscribers.add(res);
-      req.on("close", () => runtimeSubscribers.delete(res));
+      res.once("close", () => runtimeSubscribers.delete(res));
 
       return;
     }
@@ -2475,6 +2493,7 @@ export async function startTestSupervisor(
           if (!pending)
             throw new Error("Controlled hold has no pending prompt");
           const deadline = setTimeout(() => {
+            holds.delete(deadline);
             if (rec.pendingPrompt !== held) return;
             resolvePendingPrompt(rec, "cancelled");
             rec.exitPending = true;
@@ -2485,10 +2504,12 @@ export async function startTestSupervisor(
             ...pending,
             respond: (status: number, result: unknown): void => {
               clearTimeout(deadline);
+              holds.delete(deadline);
               pending.respond(status, result);
             },
           };
 
+          holds.add(deadline);
           rec.pendingPrompt = held;
           stubAppendPrompt(rec.sessionId, body);
 
@@ -2529,14 +2550,14 @@ export async function startTestSupervisor(
               `${rec.sessionId}.release`,
             );
             const startedAt = Date.now();
-            const timer = setInterval(() => {
+            const timer = startHold(() => {
               if (
                 !existsSync(releasePath) &&
                 Date.now() - startedAt <= STUB_RELEASE_BACKSTOP_MS
               ) {
                 return;
               }
-              clearInterval(timer);
+              endHold(timer);
               stubExitSession(rec.sessionId);
               emitOrQueue(rec, {
                 type: "session.exited",
@@ -2544,7 +2565,7 @@ export async function startTestSupervisor(
                 monotonicId: nextId(),
                 exitCode: 0,
               });
-            }, STUB_RELEASE_POLL_MS);
+            });
           };
 
           // ADR-182 (T4.6): a held turn completes only when the spec drops
@@ -2583,7 +2604,7 @@ export async function startTestSupervisor(
                   `${rec.sessionId}.context-${signal}`,
                 ),
               );
-            const hold = setInterval(() => {
+            const hold = startHold(() => {
               if (
                 observesContext &&
                 !refreshedUsage &&
@@ -2650,10 +2671,10 @@ export async function startTestSupervisor(
                 });
               }
               if (!released) return;
-              clearInterval(hold);
+              endHold(hold);
               complete(out);
               armExit();
-            }, STUB_RELEASE_POLL_MS);
+            });
 
             return;
           }
@@ -2730,6 +2751,8 @@ export async function startTestSupervisor(
         return;
       }
 
+      sessionStreams.add(res);
+      res.once("close", () => sessionStreams.delete(res));
       // stub-compat: emit one update, then HOLD until `<sessionId>.release`.
       if (rec.stub) {
         res.write(
@@ -2745,7 +2768,7 @@ export async function startTestSupervisor(
         return;
       }
 
-      rec.emit = (event: Record<string, unknown>) => {
+      const emit = (event: Record<string, unknown>): void => {
         res.write(`id: ${event.monotonicId}\n`);
         res.write(`data: ${JSON.stringify(event)}\n\n`);
         if (
@@ -2756,6 +2779,8 @@ export async function startTestSupervisor(
           res.end();
         }
       };
+
+      rec.emit = emit;
       // A child run's stream may connect AFTER its prompt already queued the
       // exit (consumeAgentSession starts the stream in a microtask, then awaits
       // sendPrompt) — flush queued events, then any pending exit.
@@ -2764,8 +2789,8 @@ export async function startTestSupervisor(
       }
       flushExit(rec);
 
-      req.on("close", () => {
-        if (rec.emit) rec.emit = null;
+      res.once("close", () => {
+        if (rec.emit === emit) rec.emit = null;
       });
 
       return;
@@ -2944,6 +2969,7 @@ export async function startTestSupervisor(
   const port = await new Promise<number>((resolve, reject) => {
     server.once("error", reject);
     server.listen(opts.portHint ?? 0, "127.0.0.1", () => {
+      server.off("error", reject);
       resolve((server.address() as AddressInfo).port);
     });
   });
@@ -2951,17 +2977,27 @@ export async function startTestSupervisor(
 
   console.log(`test-supervisor: listening on ${serverUrl}`);
 
+  const shutdown = async (): Promise<void> => {
+    const closed = new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+
+    for (const timer of holds) clearTimeout(timer);
+    holds.clear();
+    // close() only reaps sockets already idle when shutdown begins.
+    for (const response of [...runtimeSubscribers, ...sessionStreams]) {
+      response.once("finish", () => server.closeIdleConnections());
+      response.end();
+    }
+    await closed;
+  };
+
   return {
     server,
     port,
     url: serverUrl,
     createdSessions: () => created,
     delegations: () => delegations,
-    stop: () =>
-      new Promise<void>((resolve) => {
-        for (const response of runtimeSubscribers) response.end();
-        runtimeSubscribers.clear();
-        server.close(() => resolve());
-      }),
+    stop: () => (stopping ??= shutdown()),
   };
 }

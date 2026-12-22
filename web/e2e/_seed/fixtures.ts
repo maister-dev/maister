@@ -52,6 +52,7 @@ export type E2EPlatformAgentsFixture = E2EProjectFixture & {
 // M37 (ADR-098) orchestrator-loop fixture: a launchable orchestrator flow + its
 // delegate-target worker agent.
 export const E2E_ORCHESTRATOR_SLUG = "e2e-orchestrator";
+export const E2E_WORKER_AGENT = "e2e-orc-pkg:e2e-worker";
 
 export type E2EOrchestratorFixture = E2EProjectFixture & {
   workerAgentId: string;
