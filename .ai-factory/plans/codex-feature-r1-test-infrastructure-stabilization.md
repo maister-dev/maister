@@ -5,7 +5,7 @@ Created: 2026-12-21
 Planning branch base: `b0620f5e332acc14872a910993cf18a6d4de6be3` (PR #80 merged)
 Reviewed master: [bac7508790df3c523cfa6633aa66470a0673c980](https://github.com/maister-dev/maister/commit/bac7508790df3c523cfa6633aa66470a0673c980)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
-Status: Local implementation in progress. Current work: C5 Supervisor and C7 browser selection. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C7 selection and C9 evidence. Hosted CI is not authorized.
 
 ## Settings
 
@@ -474,6 +474,8 @@ Use workflow job IDs below. Unless specified otherwise, ubuntu-latest, Node 24.2
 - C7 and C10. Focused SPC-08 plus auth passed with full and selected seeds on separate cold builds, 294.57 s and 391.56 s respectively. Second build alone took 355.01 s under concurrent validation. No speed claim. Node 24.24.0 Web unit 10,705/10,705 across 1,106 files with External unit report accepted. Updated current analytics and CONTRIBUTING, added short agent instructions to seven support directories. pnpm validate:docs:all passed. These checks predate final acceptance.
 
 - T03 partial. Missing executable RED exposed its arguments and lost the receipt. GREEN uses only the error code, atomic private partial snapshots, process group and start identity, capped maps and explicit missed intervals. Real Supervisor integration 244 process samples, no missed ticks, simultaneous sampled peak 4,105,728 KiB. Heavy checks and stage controls 53/53.
+
+- C5 additional defect IT-RPW-04. macOS normal TMPDIR caused EINVAL at restarted.listen in full (562/563) and standalone. Short private prefix and socket names with immediate test-bound cleanup passed ten consecutive focused observations including three file runs with two shuffled seeds. Full Supervisor integration on Node 24.24.0 passed 563/563 in 69 files. Supervisor typecheck and scoped lint passed.
 
 ## Commit Plan
 
