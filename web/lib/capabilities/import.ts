@@ -976,10 +976,12 @@ export async function confirmCapabilityTrust(opts: {
     }
 
     await requireParentPackageTrust(tx, row.packageInstallId);
-    await tx
-      .update(capabilityImports)
-      .set({ trustStatus: "trusted", updatedAt: new Date() })
-      .where(eq(capabilityImports.id, row.id));
+    if (row.trustStatus !== "trusted") {
+      await tx
+        .update(capabilityImports)
+        .set({ trustStatus: "trusted", updatedAt: new Date() })
+        .where(eq(capabilityImports.id, row.id));
+    }
 
     return {
       importRowId: row.id,

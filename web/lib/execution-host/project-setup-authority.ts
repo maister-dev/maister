@@ -3,7 +3,7 @@ import "server-only";
 import { assertNoUnqualifiedCompanionEffect } from "@/lib/execution-isolation/preflight";
 
 import type { Db } from "./db";
-import type { ProjectSetup } from "../../../runtime/execution-host-project-operation";
+import type { ProjectSetupRequest } from "../../../runtime/execution-host-project-operation";
 import { createHash, randomUUID } from "node:crypto";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import pino from "pino";
@@ -19,9 +19,12 @@ import {
 } from "./project-setup-demand";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { WORKSPACE_FLOW_ASSET_DIRECTORY } from "../../../runtime/workspace-input-policy";
+import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import {
   capabilityImports,
+  executionIsolationBindings,
+  projects,
   projectHostOperations as ops,
   projectDependencySetupReceipts as receipts,
   runSessions,
@@ -32,12 +35,19 @@ import {
   executionAssignments,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { requireDependencyAdmin } from "@/lib/project-dependencies/claims";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
 import { assertProjectLaunchFirstEffect } from "./project-placement";
 import { databaseNow } from "./enrollment/invitations";
 import { requireAppliedProjectBinding } from "./project-binding-authority";
 import { captureWorkspaceFlowAssets } from "./workspace-input-capture";
 import { assertWorkspaceRunAuthority } from "./workspace-input-authority";
+import {
+  mayReplaceUnstartedSetup,
+  protectProjectSetup,
+  protectedSetupUnavailable,
+  readOwnedSetup,
+} from "./project-setup-isolation";
 
 const log = pino({ name: "project-setup-authority" });
 type Operation = typeof ops.$inferSelect;
@@ -74,16 +84,16 @@ function unavailable(): never {
 
 async function setupCandidate(
   db: Db,
-  runId: string,
+  projectId: string,
   hostId: string,
   memberId: string,
   operationId: string,
   deadline: string,
+  runnerDigest: string,
 ) {
   const {
     rows: [owner],
   } = await db.execute<{
-    project_id: string;
     member_ref: string;
     install_id: string;
     generation: number;
@@ -92,22 +102,21 @@ async function setupCandidate(
     witness: string;
     manifest_digest: string;
     approval_digest: string;
-  }>(sql`SELECT c.project_id,c.capability_ref_id AS member_ref,COALESCE(c.package_install_id,c.id) AS install_id,
+  }>(sql`SELECT c.capability_ref_id AS member_ref,COALESCE(c.package_install_id,c.id) AS install_id,
       c.resolved_revision AS revision,c.installed_path,c.manifest->>'contentWitness' AS witness,c.manifest_digest,
       d.generation,encode(sha256(convert_to(jsonb_build_array(d.id,d.desired,d.effective_revision,c.trust_status,
         c.updated_at,i.trust_status,i.resolved_revision)::text,'UTF8')),'hex') AS approval_digest
-    FROM runs r JOIN capability_imports c ON c.project_id=r.project_id
+    FROM capability_imports c
     LEFT JOIN package_installs i ON i.id=c.package_install_id
     LEFT JOIN project_package_attachments a ON a.package_install_id=i.id AND a.project_id=c.project_id
     JOIN project_dependency_declarations d ON d.project_id=c.project_id AND d.generation=d.effective_generation AND
       ((c.package_install_id IS NULL AND d.kind='capability_import' AND d.logical_id=c.capability_ref_id AND d.effective_revision=c.resolved_revision)
        OR (d.kind='package' AND d.effective_attachment_id=a.id AND d.effective_revision=i.resolved_revision
         AND i.trust_status IN ('trusted','trusted_by_policy') AND i.package_status='Installed'))
-    WHERE r.id=${runId} AND r.status='Pending' AND c.id=${memberId} AND c.trust_status IN ('trusted','trusted_by_policy')
+    WHERE c.project_id=${projectId} AND c.id=${memberId} AND c.trust_status IN ('trusted','trusted_by_policy')
       AND c.package_status='Installed' AND c.setup_status IN ('pending','done')
     FOR SHARE OF c,d`);
   if (!owner?.witness) unavailable();
-  const projectId = owner.project_id;
   const binding = await requireAppliedProjectBinding(db, hostId, projectId);
   const lease = await readActiveDeliveryLease(db, hostId);
   if (
@@ -117,19 +126,6 @@ async function setupCandidate(
     )
   )
     unavailable();
-  const runners = await db
-    .select({ runner: platformAcpRunners })
-    .from(runSessions)
-    .innerJoin(
-      platformAcpRunners,
-      eq(platformAcpRunners.id, runSessions.runnerId),
-    )
-    .where(eq(runSessions.runId, runId))
-    .orderBy(asc(runSessions.sessionName));
-  if (runners.some(({ runner }) => !runner.enabled)) unavailable();
-  const runnerDigest = workspaceEvidenceDigest(
-    runners.map(({ runner }) => [runner.id, projectRunnerRevision(runner)]),
-  );
   const files = await captureWorkspaceFlowAssets(owner.installed_path);
   const script = files.find(
     (f) => f.path === WORKSPACE_FLOW_ASSET_DIRECTORY + "/setup.sh",
@@ -182,7 +178,160 @@ async function setupCandidate(
     ...request,
     requestDigest: setupOperationDigest(request),
   });
-  return { command, bytes };
+  return { command, bytes, lease };
+}
+
+async function runSetupCandidate(
+  db: Db,
+  runId: string,
+  hostId: string,
+  memberId: string,
+  operationId: string,
+  deadline: string,
+) {
+  const [run] = await db.select({ projectId: runs.projectId }).from(runs)
+    .where(and(eq(runs.id, runId), eq(runs.status, "Pending")));
+  if (!run?.projectId) unavailable();
+  const runners = await db
+    .select({ runner: platformAcpRunners })
+    .from(runSessions)
+    .innerJoin(
+      platformAcpRunners,
+      eq(platformAcpRunners.id, runSessions.runnerId),
+    )
+    .where(eq(runSessions.runId, runId))
+    .orderBy(asc(runSessions.sessionName));
+  if (runners.some(({ runner }) => !runner.enabled)) unavailable();
+  const runnerDigest = workspaceEvidenceDigest(
+    runners.map(({ runner }) => [runner.id, projectRunnerRevision(runner)]),
+  );
+  return setupCandidate(db, run.projectId, hostId, memberId, operationId, deadline, runnerDigest);
+}
+
+async function protectedSetupCandidate(
+  db: Db,
+  projectId: string,
+  hostId: string,
+  memberId: string,
+  operationId: string,
+  deadline: string,
+) {
+  const [project] = await db.select({
+    selectedHostId: projects.defaultExecutionHostId,
+    archivedAt: projects.archivedAt,
+  }).from(projects).where(eq(projects.id, projectId)).for("share");
+  if (!project || project.archivedAt || project.selectedHostId !== hostId)
+    protectedSetupUnavailable();
+
+  const candidate = await setupCandidate(
+    db, projectId, hostId, memberId, operationId, deadline,
+    workspaceEvidenceDigest(["project_setup", "runner_independent"]),
+  );
+  const protection = await protectProjectSetup(db, candidate.command, candidate.lease);
+  return { ...protection, bytes: candidate.bytes };
+}
+
+/** Reserve one currently authorized effective capability member without a Run. */
+export async function reserveProtectedDependencySetup(
+  db: Db,
+  projectId: string,
+  hostId: string,
+  memberId: string,
+  actorUserId: string,
+): Promise<string> {
+  return db.transaction(async (tx) => {
+    await requireDependencyAdmin(tx, actorUserId);
+    const now = await databaseNow(tx);
+    const deadline = new Date(now.getTime() + 120_000);
+    const { command, decision, isolationIntent } = await protectedSetupCandidate(
+      tx, projectId, hostId, memberId, randomUUID(), deadline.toISOString(),
+    );
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${command.physicalKey},0))`);
+    const history = await tx.select({ receipt: receipts, operation: ops })
+      .from(receipts)
+      .innerJoin(ops, eq(ops.id, receipts.hostOperationId))
+      .where(eq(receipts.physicalKey, command.physicalKey))
+      .for("update", { of: receipts });
+    const same = history.find(({ receipt }) =>
+      receipt.executionHostId === hostId &&
+      receipt.hostStoreId === command.storeId &&
+      receipt.materialKey === command.materialKey);
+    if (same && same.receipt.status !== "failed") {
+      const previous = readOwnedSetup(same.operation);
+      if (
+        !previous.isolationIntent ||
+        same.operation.isolationDecision?.policyDigest !== decision.policyDigest ||
+        workspaceEvidenceDigest(same.operation.isolationDecision.sourceRevisions) !==
+          workspaceEvidenceDigest(decision.sourceRevisions)
+      )
+        protectedSetupUnavailable();
+      return same.operation.id;
+    }
+    if (history.some(({ receipt }) => receipt.status === "running"))
+      protectedSetupUnavailable();
+    for (const prior of history) {
+      const { receipt, operation } = prior;
+      if (receipt.hostStoreId !== command.storeId || receipt.installGeneration !== command.installGeneration)
+        continue;
+      if (!(await mayReplaceUnstartedSetup(tx, operation)))
+        protectedSetupUnavailable();
+    }
+    if (same) {
+      // Keep the original operation and no-start proof while moving the
+      // material pointer to the newly authorized revision.
+      await tx.delete(receipts).where(eq(receipts.materialKey, same.receipt.materialKey));
+    }
+
+    const operationId = command.operationId;
+    await tx.insert(ops).values({
+      id: operationId,
+      projectId,
+      executionHostId: hostId,
+      hostStoreId: command.storeId,
+      scopedKey: operationId,
+      purpose: "dependency_setup",
+      actorUserId,
+      sourceRevision: BigInt(command.sourceRevision),
+      grantRevision: BigInt(command.grantRevision),
+      requestDigest: command.requestDigest,
+      requestPayload: command,
+      isolationCaptureVersion: 1,
+      isolationDecision: decision,
+      state: "queued",
+      maxAttempts: 3,
+      nextAttemptAt: now,
+      deadlineAt: deadline,
+    });
+    await tx.insert(executionIsolationBindings).values({
+      id: randomUUID(),
+      operationId,
+      executionHostId: hostId,
+      ownerKind: "project_setup",
+      hostKey: isolationIntent.target.hostKey,
+      hostStoreId: command.storeId,
+      hostBootId: isolationIntent.target.bootId,
+      capabilityDigest: isolationIntent.target.capabilityDigest,
+      policyDigest: isolationIntent.policyDigest,
+      authorityDigest: isolationIntent.authorityDigest,
+      requestDigest: command.requestDigest,
+      isolationIntent,
+      state: "pending",
+      retryDeadlineAt: deadline,
+    });
+    await tx.insert(receipts).values({
+      materialKey: command.materialKey,
+      physicalKey: command.physicalKey,
+      executionHostId: hostId,
+      hostStoreId: command.storeId,
+      hostOperationId: operationId,
+      installGeneration: command.installGeneration,
+      scriptDigest: command.scriptDigest,
+      contentWitness: command.projection.sha256,
+      status: "running",
+      claimToken: operationId,
+    });
+    return operationId;
+  });
 }
 
 export async function reserveDependencySetups(
@@ -202,7 +351,7 @@ export async function reserveDependencySetups(
   for (const { id } of members) {
     const now = await databaseNow(db);
     const deadline = new Date(now.getTime() + 300000);
-    const { command } = await setupCandidate(
+    const { command } = await runSetupCandidate(
       db,
       runId,
       hostId,
@@ -231,7 +380,7 @@ export async function reserveDependencySetups(
       sql`SELECT pg_advisory_xact_lock(hashtextextended(${physicalKey},0))`,
     );
     const history = await db
-      .select({ receipt: receipts, state: ops.state })
+      .select({ receipt: receipts, state: ops.state, isolationCaptureVersion: ops.isolationCaptureVersion })
       .from(receipts)
       .innerJoin(ops, eq(ops.id, receipts.hostOperationId))
       .where(
@@ -241,6 +390,8 @@ export async function reserveDependencySetups(
         ),
       )
       .for("update", { of: receipts });
+    if (history.some(({ isolationCaptureVersion }) => isolationCaptureVersion === 1))
+      protectedSetupUnavailable();
     if (
       history.some(
         ({ receipt }) =>
@@ -340,18 +491,34 @@ export async function reserveDependencySetups(
 export async function activeSetup(
   db: Db,
   row: Operation,
-): Promise<{ command: ProjectSetup; bytes: Buffer }> {
-  const request = readProjectSetup(row.requestPayload);
-  if (
-    !row.serviceOwnerRef ||
-    row.purpose !== "dependency_setup" ||
-    request.projectId !== row.projectId ||
-    request.storeId !== row.hostStoreId ||
-    request.hostId !== row.executionHostId ||
-    row.id !== request.operationId ||
-    request.requestDigest !== row.requestDigest
-  )
-    unavailable();
+): Promise<{ command: ProjectSetupRequest; bytes: Buffer }> {
+  const request = readOwnedSetup(row);
+  if (request.isolationIntent) {
+    if (!row.actorUserId || row.serviceOwnerRef) protectedSetupUnavailable();
+    await requireDependencyAdmin(db, row.actorUserId);
+    const [binding] = await db.select().from(executionIsolationBindings)
+      .where(eq(executionIsolationBindings.operationId, row.id));
+    if (
+      binding?.state !== "pending" ||
+      binding.requestDigest !== row.requestDigest ||
+      workspaceEvidenceDigest(binding.isolationIntent) !== workspaceEvidenceDigest(request.isolationIntent)
+    )
+      protectedSetupUnavailable();
+    const prepared = await protectedSetupCandidate(
+      db, request.projectId, request.hostId, request.memberId, request.operationId, request.deadline,
+    );
+    if (
+      prepared.command.requestDigest !== request.requestDigest ||
+      workspaceEvidenceDigest(prepared.decision) !== workspaceEvidenceDigest(row.isolationDecision)
+    )
+      protectedSetupUnavailable();
+    return prepared;
+  }
+  if (!row.serviceOwnerRef) unavailable();
+  const settings = await readRunnerIsolationSettings({ projectId: request.projectId, runnerIds: [] }, db);
+  if (settings.project?.policy?.required || settings.platform.policy?.required)
+    protectedSetupUnavailable();
+
   const owners = await db
     .select({ runId: workspaces.runId, workspaceId: workspaces.id })
     .from(workspaces)
@@ -391,7 +558,7 @@ export async function activeSetup(
     try {
       await assertProjectLaunchFirstEffect(db, owner.runId, row.executionHostId);
       await assertWorkspaceRunAuthority(db, owner.runId);
-      const candidate = await setupCandidate(
+      const candidate = await runSetupCandidate(
         db,
         owner.runId,
         row.executionHostId,
@@ -415,7 +582,7 @@ export async function settleDependencySetup(
   status: "succeeded" | "failed",
   now: Date,
 ): Promise<void> {
-  const command = readProjectSetup(row.requestPayload);
+  const command = readOwnedSetup(row);
   const [result] = await db
     .update(receipts)
     .set({ status, updatedAt: now })

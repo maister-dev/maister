@@ -1,6 +1,7 @@
 import "server-only";
 import { activeMcpProbe } from "./project-mcp-authority";
 import { activeSetup, settleDependencySetup } from "./project-setup-authority";
+import { readBackSetupIsolation, readOwnedSetup, retireUnsentProtectedSetup, verifySetupIsolationReceipt } from "./project-setup-isolation";
 import {
   activeConfig,
   configSettlement,
@@ -53,7 +54,7 @@ import {
   projectLookup,
 } from "../../../runtime/execution-host-project-operation";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
-import { projectHostOperations as ops, projects } from "@/lib/db/schema";
+import { executionIsolationBindings, projectHostOperations as ops, projects } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { projectChecksControl, providerObservationId } from "./project-checks";
@@ -403,8 +404,10 @@ export async function claimProjectOperation(
         .where(eq(ops.id, id))
         .returning();
       const settledRow = cancelled ?? { ...row, state: "cancelled" as const };
-      if (settledRow.purpose === "dependency_setup")
+      if (settledRow.purpose === "dependency_setup") {
+        await retireUnsentProtectedSetup(tx, settledRow, now);
         await settleDependencySetup(tx, settledRow, "failed", now);
+      }
       await rejectConfig(tx, settledRow, now);
       if (settledRow.registrationIntentId)
         await failInspection(tx, settledRow, {
@@ -537,6 +540,9 @@ export async function projectWorkloadControl(
     };
   if (relay.operation === "settleProjectOperation") {
     if (row.completedAt || row.appliedAt) conflict();
+    const setupRequest = row.purpose === "dependency_setup" && row.isolationCaptureVersion === 1
+      ? readOwnedSetup(row)
+      : undefined;
     return {
       operation: relay.operation,
       arguments: [
@@ -545,6 +551,7 @@ export async function projectWorkloadControl(
           purpose: row.purpose,
           ownerId: row.projectId ?? row.registrationIntentId,
           authorityDigest: row.requestPayload.authorityDigest,
+          ...(setupRequest && { setupRequest }),
         }),
       ],
     };
@@ -626,6 +633,7 @@ function matchingReply(
       receipt.result.sha256 !== createHash("sha256").digest("hex"))
   )
     conflict();
+  verifySetupIsolationReceipt(row, receipt);
   return receipt;
 }
 
@@ -729,18 +737,43 @@ export async function recordProjectReply(
     const receipt = matchingReply(row, relay, reply);
     if (relay.operation === "retireProjectOperation") {
       if (receipt.phase !== "retired") conflict();
+      if (row.isolationCaptureVersion === 1 && row.purpose === "dependency_setup") {
+        if (!receipt.isolationRetirement) conflict();
+        await readBackSetupIsolation(tx, row, receipt);
+      }
       await retireConfig(tx, row, now);
       await tx
         .update(ops)
         .set({ retiredAt: now, updatedAt: now })
         .where(eq(ops.id, row.id));
+      if (row.isolationCaptureVersion === 1 && row.purpose === "dependency_setup")
+        await tx.update(executionIsolationBindings)
+          .set({ compactedAt: now, isolationIntent: null })
+          .where(eq(executionIsolationBindings.operationId, row.id));
       return;
     }
     if (receipt.phase === "retired") conflict();
+    const protectedSetup = row.isolationCaptureVersion === 1 && row.purpose === "dependency_setup";
     const terminal =
       receipt.phase === "completed" || receipt.phase === "rejected";
     const receiptDigest = projectReceiptDigest(receipt);
     if (row.receiptDigest && row.receiptDigest !== receiptDigest) conflict();
+    if (protectedSetup && relay.operation === "runProjectSetup") {
+      // A writer response alone cannot commit dependency material. Reopen it on
+      // the original enrolled store using the independent receipt operation.
+      await tx.update(ops).set({
+        state: "accepted",
+        acceptedAt: row.acceptedAt ?? now,
+        claimToken: null,
+        leaseExpiresAt: null,
+        receiptRef: receipt,
+        ...(terminal ? { receiptDigest } : {}),
+        updatedAt: now,
+        nextAttemptAt: now,
+      }).where(eq(ops.id, row.id));
+      return;
+    }
+    if (protectedSetup) await readBackSetupIsolation(tx, row, receipt);
     await tx
       .update(ops)
       .set({

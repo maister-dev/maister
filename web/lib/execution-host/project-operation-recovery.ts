@@ -1,5 +1,6 @@
 import "server-only";
 import { settleDependencySetup } from "./project-setup-authority";
+import { holdProtectedSetup, retireUnsentProtectedSetup } from "./project-setup-isolation";
 import {
   compactConfigReceipts,
   rejectConfig,
@@ -136,6 +137,7 @@ async function deferDelivery(
         nextAttemptAt: new Date(now.getTime() + 5000),
       })
       .where(eq(ops.id, id));
+    if (state === "reconciliation_required") await holdProtectedSetup(tx, row);
     if (state === "failed" && row.purpose === "dependency_setup") {
       await settleDependencySetup(tx, row, "failed", now);
     }
@@ -277,9 +279,12 @@ export async function recoverProjectOperations(db: Db): Promise<void> {
         ),
       )
       .returning();
-    for (const row of cancelled)
-      if (row.purpose === "dependency_setup")
-        await settleDependencySetup(tx, row, "failed", await databaseNow(tx));
+    for (const row of cancelled) {
+      if (row.purpose !== "dependency_setup") continue;
+      const now = await databaseNow(tx);
+      await retireUnsentProtectedSetup(tx, row, now);
+      await settleDependencySetup(tx, row, "failed", now);
+    }
     for (const row of cancelled)
       await rejectConfig(tx, row, await databaseNow(tx));
     for (const row of cancelled)

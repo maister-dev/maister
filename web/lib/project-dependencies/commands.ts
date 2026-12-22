@@ -135,7 +135,7 @@ type ResubmitInput =
   | z.infer<typeof recoverDependencySchema>;
 
 export function resubmitDependency(
-  db: Db,
+  db: Db | Tx,
   target: Target,
   input: ResubmitInput,
 ): Promise<AttemptReceipt | null> {
