@@ -7,7 +7,7 @@
 import { test, expect } from "@playwright/test";
 
 import { singleValue } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadScratchProject } from "./_seed/fixtures";
 
 const SUPERVISOR_URL = `http://127.0.0.1:${process.env.MAISTER_SUPERVISOR_PORT ?? 7777}`;
 
@@ -41,7 +41,7 @@ test("S2: a live scratch launch is placed on the host with an adopted workspace 
   page,
   request,
 }) => {
-  const fx = loadFixtures().byKey.scratch;
+  const fx = loadScratchProject();
   const branchName = `${fx.projectSlug}/scratch/live-eh-${Date.now()}`;
 
   await page.goto(`/scratch-runs/new?projectId=${fx.projectId}`);

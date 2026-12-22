@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C5 verify overlapping agent and task workers on the new catalog, plus the existing retry drift refusal tests.. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C7 check browser results on narrow setup and migrate account-specific records.. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -489,6 +489,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Extract the Work, Activity and Desk writers with validated records. Declare the admin's HITL, crash and review witnesses explicitly and provide the anonymous-to-project reader independently of the Activity cursor.
   - [x] Migrate 15 board consumers to selected writers and validated board, Workbench and Scratch readers. Record package-management's implicit M22 and Studio Local Edit's second project. Remove standard provisioning for seven Studio and onboarding selections.
   - [x] Compare the 50 collected Work, Push, task, webhook, board, ACP and automation outcomes against the independent full list. Pass every first attempt on two workers with only board, scratch and workTable beyond the base install.
+  - [x] Pass all 29 package, Studio and onboarding titles on two workers using only board, m22 and scratch beyond the base. Move Inbox, Scratch, Clipboard and localization reads to named, validated sets including the real M11a review and the Scratch project skill.
   - [ ] Complete remaining domain extractions and narrow readbacks.
 - [x] **T26a M** Resolve the selection/seed dependency before extracting sets. Today `playwright.config.ts` consumes DB configuration, `auth.setup.ts` reads a fixed fixture file and `run.ts` selects native initialization from explicit basenames. Check discovery imports for runtime reads. Compare actual selected project, setup dependencies and cases under exact file, directory, regex, grep, project-only, list, empty and mixed-native arguments. Use the installed Playwright collector as authority, independently verify actual execution matches the provisioned selection, and reject unsupported mixed profiles before DB writes. No second regex grammar. Keep the working seeded list path until a separate discovery-only path passes parity. Record selection and seed-set IDs, never session data.
 - [ ] **T27 M** Provision immutable references once per invocation. Use test-scoped Playwright fixtures built on `isolated-admin.ts` and `withE2EDb` for independent users, writable projects, membership, tasks, runs, uploads, branches, cursors and session state. Key by invocation/project/worker/case. Maintain ADR-135's one DB per invocation. For independent mutating cases use a distinct invocation and database, with a separately verified Web runtime, unless a reviewed isolated clone binding is introduced. A namespace alone cannot isolate global scans, roles, queues or singleton settings. Restrict shared provisioning to immutable input, keep one intentionally dependent journey atomic, and measure the extra cost before rollout. Keep sequential steps when history is the behavior. Test concurrent scenarios with identical display names and distinct owners.
@@ -1109,6 +1110,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 typed board readers, scenario-member and production task allocation pass Web types, 26 wrapper tests, targeted lint and requirement gates. At c4621ed38 locale selection matched 31/31. E2E-UX-03 batch accepted two intents then refused both for retry_context_changed during overlapping catalog setup. Keep this separate from pagination.
 
 - C5 E2E-UX-03 at c4621ed38 accepted two receipts at 1797974809863 and 1797974809889 and then refused both with retry_context_changed as E2E-CAP-05 initialized. The eligible catalog participates in the accepted digest. Provision the same three runner profiles once, coordinate settings mutation with preview, and preserve real product drift guards. Typecheck, targeted lint and requirements pass. C7 0b1be7a9e board group 50/50.
+
+- C7 0b1be7a9e Studio and onboarding match 29/29 first attempts. Narrow selections pass Web types, wrapper 26/26 and requirements. Agent retry integration 18/18 including real drift refusal.
 
 ## Commit Plan
 

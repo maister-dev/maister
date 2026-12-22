@@ -34,7 +34,10 @@ const profiles = {
     reads: ["capabilityEnforcement"],
   },
   "authed/child-run-peek.spec.ts": { seed: "selected", reads: ["m11a", "m22"] },
-  "authed/clipboard-image-paste.spec.ts": standard("users", "board", "scratch"),
+  "authed/clipboard-image-paste.spec.ts": {
+    seed: "selected",
+    reads: ["scratch"],
+  },
   "authed/company-brain.spec.ts": standard("m11a", "platformAgents"),
   "authed/consensus-resolution.spec.ts": { seed: "base", reads: [] },
   // Desk projects the admin's actual cross-project decisions and stage panels.
@@ -58,8 +61,14 @@ const profiles = {
   "authed/flows-authoring.spec.ts": { seed: "base", reads: [] },
   "authed/forked-package-loop.spec.ts": { seed: "selected", reads: ["board"] },
   "authed/gate-chat.spec.ts": { seed: "selected", reads: ["gateChat"] },
-  "authed/i18n-client-messages.spec.ts": standard("users", "m23", "spaces"),
-  "authed/inbox.spec.ts": standard("humanAsk", "reviewDiffScopes"),
+  "authed/i18n-client-messages.spec.ts": {
+    seed: "selected",
+    reads: ["m11a", "m23", "spaces"],
+  },
+  "authed/inbox.spec.ts": {
+    seed: "selected",
+    reads: ["humanAsk", "reviewDiffScopes"],
+  },
   "authed/librarian-panel.spec.ts": { seed: "base", reads: [] },
   "authed/m11a-review-rework.spec.ts": { seed: "selected", reads: ["rework"] },
   "authed/m11b-takeover.spec.ts": { seed: "selected", reads: ["m11b"] },
@@ -163,12 +172,12 @@ const profiles = {
   "authed/run-sync.spec.ts": { seed: "selected", reads: ["runSync"] },
   "authed/run-task-context.spec.ts": { seed: "selected", reads: ["m22"] },
   "authed/run-transcript-history.spec.ts": { seed: "selected", reads: ["m22"] },
-  "authed/scratch-composer.spec.ts": standard("scratch"),
+  "authed/scratch-composer.spec.ts": { seed: "selected", reads: ["scratch"] },
   "authed/scratch-detail.spec.ts": {
     seed: "selected",
     reads: ["users", "scratch", "scratchDetail"],
   },
-  "authed/scratch-launch.spec.ts": standard("scratch"),
+  "authed/scratch-launch.spec.ts": { seed: "selected", reads: ["scratch"] },
   "authed/social-board.spec.ts": standard(),
   "authed/spaces-delivery.spec.ts": { seed: "spaces", reads: ["spaces"] },
   "authed/specialist-assignments.spec.ts": standard("users", "board"),
@@ -205,7 +214,10 @@ const profiles = {
   "flow-firefox/m22-workbench.spec.ts": { seed: "selected", reads: ["m22"] },
   "flow-firefox/output-repair-rework.spec.ts": { seed: "base", reads: [] },
   "knowledge-firefox/company-brain.spec.ts": standard("m11a", "platformAgents"),
-  "knowledge-firefox/inbox.spec.ts": standard("humanAsk", "reviewDiffScopes"),
+  "knowledge-firefox/inbox.spec.ts": {
+    seed: "selected",
+    reads: ["humanAsk", "reviewDiffScopes"],
+  },
   "knowledge-firefox/memory-knowledge-foundation.spec.ts":
     standard("platformAgents"),
   "knowledge-firefox/platform-agents-memory.spec.ts": {
@@ -223,8 +235,14 @@ const profiles = {
     seed: "native",
     reads: ["scratch"],
   },
-  "live-supervisor/live-execution-host.spec.ts": standard("scratch"),
-  "live-supervisor/live-r3-media.spec.ts": standard("scratch"),
+  "live-supervisor/live-execution-host.spec.ts": {
+    seed: "selected",
+    reads: ["scratch"],
+  },
+  "live-supervisor/live-r3-media.spec.ts": {
+    seed: "selected",
+    reads: ["scratch"],
+  },
   "live-supervisor/live-remote-operational.spec.ts": standard(),
   "live-supervisor/live-stand-specialists.spec.ts": {
     seed: "native",

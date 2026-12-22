@@ -14,6 +14,7 @@ import {
   seedBrowserBase,
   seedBrowserSpaces,
   seedExecutionHostFixture,
+  seedHumanAskFixture,
   seedM16Fixture,
   seedMember,
   seedReviewProject,
@@ -40,6 +41,7 @@ function selectedWriters(pool: Pool, admin: E2EUserFixture): Writers {
 
   return {
     activityFeed: () => seedActivityFeedFixture(pool, adminId),
+    humanAsk: () => seedHumanAskFixture(pool, adminId),
     workTable: () => seedWorkTableFixture(pool, adminId),
     desk: () => seedDeskFixture(pool),
     board: () => seedBoard(pool, adminId),

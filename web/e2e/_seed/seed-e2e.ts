@@ -3141,7 +3141,7 @@ async function seedLaunchableProjectFixture(
 // its active clarification remains actionable through the task-bound HITL row.
 // Keeping this project separate prevents a visibility test from changing the
 // ordering or count assumptions of existing Inbox fixtures.
-async function seedHumanAskFixture(
+export async function seedHumanAskFixture(
   pool: Pool,
   userId: string,
 ): Promise<HumanAskFixture> {
@@ -7161,17 +7161,30 @@ export function seedBoard(pool: Pool, userId: string): Promise<ProjectFixture> {
   });
 }
 
-export function seedScratchProject(
+export async function seedScratchProject(
   pool: Pool,
   userId: string,
 ): Promise<ProjectFixture> {
-  return seedLaunchableProjectFixture(pool, {
+  const project = await seedLaunchableProjectFixture(pool, {
     slug: SCRATCH_SLUG,
     projectName: "E2E Acceptance Scratch",
     userId,
     repoPath: path.join(RUNTIME_ROOT, "repos", SCRATCH_SLUG),
     defaultRunnerId: CODEX_RUNNER_ID,
   });
+
+  // FR-D: a project skill so the launcher's CapabilityComposer autocomplete
+  // has a `/`-triggerable entry (scratch-composer.spec).
+  await pool.query(
+    `INSERT INTO capability_records
+       (id, project_id, capability_ref_id, kind, label, source, agents, material)
+     VALUES ($1, $2, 'aif-plan', 'skill', 'AIF Plan', 'flow-package',
+       '["claude","codex"]'::jsonb,
+       '{"description":"Plan a feature","argHint":"<feature>"}'::jsonb)`,
+    [randomUUID(), project.projectId],
+  );
+
+  return project;
 }
 
 export function seedBrowserSpaces(
@@ -7399,17 +7412,6 @@ async function main(): Promise<void> {
 
     const scratch = await seedScratchProject(pool, admin.id);
 
-    // FR-D: a project skill so the launcher's CapabilityComposer autocomplete
-    // has a `/`-triggerable entry (scratch-composer.spec).
-    await pool.query(
-      `INSERT INTO capability_records
-         (id, project_id, capability_ref_id, kind, label, source, agents, material)
-       SELECT $1, p.id, 'aif-plan', 'skill', 'AIF Plan', 'flow-package',
-         '["claude","codex"]'::jsonb,
-         '{"description":"Plan a feature","argHint":"<feature>"}'::jsonb
-       FROM projects p WHERE p.slug = $2`,
-      [randomUUID(), SCRATCH_SLUG],
-    );
     const registration = await createRegistrationFixture();
     const m11cVisible = await reviews.m11cVisible();
     const m11cRefuse = await reviews.m11cRefuse();

@@ -842,8 +842,11 @@ it("unions the verified browser sets without sharing mutable review data", () =>
     ]),
   ).toEqual(["m22", "m43Cutover"]);
   expect(selectedBrowserSets([setup, schedules])).toEqual(["board"]);
-  expect(() =>
+  expect(
     selectedBrowserSets([setup, ask, "authed/i18n-client-messages.spec.ts"]),
+  ).toEqual(["m11a", "m22", "m23", "scratchDetail", "spaces", "users"]);
+  expect(() =>
+    selectedBrowserSets([setup, ask, "chromium/auth-lifecycle.spec.ts"]),
   ).toThrow(/standard/);
   expect(selectBrowserSeed([setup, ...platform])).toBe("base");
   expect(selectBrowserSeed([setup, ...platform, spaces])).toBe("spaces");
@@ -859,7 +862,7 @@ it("unions the verified browser sets without sharing mutable review data", () =>
   expect(selectBrowserSeed([setup, review, spaces])).toBe("spaces");
   expect(
     selectBrowserSeed([setup, spaces, "authed/i18n-client-messages.spec.ts"]),
-  ).toBe("standard");
+  ).toBe("selected");
   expect(selectBrowserSeed([spaces])).toBe("standard");
   expect(() =>
     selectBrowserSeed([

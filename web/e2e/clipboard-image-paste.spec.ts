@@ -9,7 +9,7 @@ import sharp from "sharp";
 
 import { browserStatePath } from "./_seed/state";
 import { withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadBrowserBase, loadScratchProject } from "./_seed/fixtures";
 import { insertProjectRecord } from "./_seed/project-record";
 import { signInIsolatedAdmin } from "./_seed/isolated-admin";
 import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
@@ -149,7 +149,7 @@ test("E2E-CLIP-12 Scratch Launcher and Scratch Composer paste, dedup, remove, im
 }) => {
   test.setTimeout(120_000);
   const assertNoErrors = watchRuntimeErrors(page);
-  const fx = loadFixtures().byKey.scratch;
+  const fx = loadScratchProject();
 
   try {
     await test.step("Scratch Launcher: paste two image.png files, remove one, launch, and verify transcript thumbnail + lightbox", async () => {
@@ -244,7 +244,7 @@ test("E2E-CLIP-12 Personal Librarian panel pastes PNG and renders owner bubble t
         conversation: { id: string; ownerUserId?: string };
         segment: { id: string };
       };
-      const { adminEmail } = loadFixtures();
+      const { adminEmail } = loadBrowserBase();
       const messageId = seededMessageId;
       const attachmentId = randomUUID();
       const sha256 = createHash("sha256").update(bluePngBuffer).digest("hex");
@@ -331,7 +331,7 @@ test("E2E-CLIP-12 Space Discussions paste PNG on create and follow-up in Discuss
   page,
 }) => {
   const assertNoErrors = watchRuntimeErrors(page);
-  const actor = loadFixtures().users.admin;
+  const actor = loadBrowserBase().users.admin;
   const projectId = randomUUID();
   const spaceId = randomUUID();
   const discussionId = randomUUID();
@@ -681,7 +681,7 @@ test("E2E-CLIP-12 Run HITL Gate Chat pastes PNG, submits image-only turn, and ve
 }) => {
   test.setTimeout(120_000);
   const assertNoErrors = watchRuntimeErrors(page);
-  const fx = loadFixtures().byKey.scratch;
+  const fx = loadScratchProject();
   const runId = randomUUID();
   const hitlId = randomUUID();
   const taskId = randomUUID();

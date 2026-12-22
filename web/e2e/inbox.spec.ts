@@ -5,7 +5,8 @@ import { test, expect } from "@playwright/test";
 import { generateToken } from "../lib/tokens/secret";
 
 import { chooseSelectOption } from "./_seed/select-field";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadBrowserBase, loadHumanAsk } from "./_seed/fixtures";
+import { loadReview } from "./_seed/review-fixtures";
 import { seedDefaultRunSession, withE2EDb } from "./_seed/db";
 
 // Inbox card redesign: the full-bleed, project-grouped /inbox surface rendering
@@ -46,7 +47,7 @@ test("E2E-UIB-08 AV-04 applies a webhook run's pending note through Inbox while 
   const token = generateToken();
   const reviewerId = randomUUID();
   const reviewerEmail = `vault-${reviewerId}@example.test`;
-  const { adminEmail, adminPassword } = loadFixtures();
+  const { adminEmail, adminPassword } = loadBrowserBase();
   const administratorState = await page.context().storageState();
 
   await withE2EDb(async (pool) => {
@@ -447,7 +448,7 @@ test.describe("Inbox card redesign", () => {
   test("shows an active agent clarification after its source agent has ended", async ({
     page,
   }) => {
-    const humanAsk = loadFixtures().byKey.humanAsk;
+    const humanAsk = loadHumanAsk();
 
     await page.goto("/inbox");
 
@@ -490,7 +491,7 @@ test.describe("Inbox card redesign", () => {
   }) => {
     // This parked gate has a real Git worktree and stays open after the
     // diff-scope scenario records its dirty-worktree decision.
-    const reviewRunId = loadFixtures().byKey.reviewDiffScopes.runId;
+    const reviewRunId = loadReview("reviewDiffScopes").runId;
 
     await page.goto("/inbox");
 

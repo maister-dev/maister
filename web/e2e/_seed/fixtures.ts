@@ -107,12 +107,14 @@ export type E2EM16Fixture = E2EProjectFixture & {
 // ADR-136: a terminal agent run whose active question remains actionable in
 // Inbox. The source run must stay terminal to cover the rule that makes this
 // HITL different from ordinary NeedsInput flow gates.
-export type E2EHumanAskFixture = {
-  projectSlug: string;
-  taskId: string;
-  hitlRequestId: string;
-  question: string;
-};
+const humanAsk = z.object({
+  projectSlug: z.string().min(1),
+  taskId: z.string().uuid(),
+  hitlRequestId: z.string().uuid(),
+  question: z.string().min(1),
+});
+
+export type E2EHumanAskFixture = z.infer<typeof humanAsk>;
 
 // M22 Phase 6: workbench fixture. ONE project with a REAL repo (tracked files +
 // an oversized blob + a committed run-branch diff) and a flow run parked at
@@ -282,7 +284,9 @@ const reviewBoard = scheduleBoard.extend({
   runnerId: z.string().min(1),
   runId: z.string().uuid(),
 });
-const scratchProject = scratchFixtures.shape.byKey.shape.scratch;
+const scratchProject = scratchFixtures.shape.byKey.shape.scratch.extend({
+  repoPath: z.string().min(1),
+});
 const externalProject = project.extend({
   flowId: z.string().uuid(),
   launchFlowId: z.string().uuid(),
@@ -367,6 +371,10 @@ export function loadReviewBoard(): z.infer<typeof reviewBoard> {
 
 export function loadScratchProject(): z.infer<typeof scratchProject> {
   return scratchProject.parse(readBrowserFixtureRecord("scratch"));
+}
+
+export function loadHumanAsk(): E2EHumanAskFixture {
+  return humanAsk.parse(readBrowserFixtureRecord("humanAsk"));
 }
 
 export function loadExternalProject(): z.infer<typeof externalProject> {
