@@ -35,7 +35,7 @@ export function offlineWorkspaceUnavailable(): SupervisorError {
   );
 }
 
-export function qualifyOfflineWorkspaceCommand(input: Readonly<{
+export function prepareOfflineWorkspaceCommand(input: Readonly<{
   request: WorkspaceWorkloadRequest;
   handle: string;
   requestDigest: string;
@@ -53,7 +53,7 @@ export function qualifyOfflineWorkspaceCommand(input: Readonly<{
   if (
     process.platform !== "darwin" ||
     !intent ||
-    !driver ||
+    state.isolation.getCommand(request.command.id) ||
     !workspace ||
     workspace.runId !== assignment.runId ||
     workspace.releasedAt !== null ||
@@ -87,9 +87,10 @@ export function qualifyOfflineWorkspaceCommand(input: Readonly<{
   ) throw offlineWorkspaceUnavailable();
 
   const deadline = Date.parse(intent.expiresAt);
-  function assertCapability(): void {
+  function assertCapability(): OfflineWorkspaceCommandDriver {
     const capability = readCurrentCapability();
     if (
+      !driver ||
       deadline <= Date.now() ||
       capability?.driver !== "darwin_seatbelt" ||
       capability.os !== "darwin" ||
@@ -101,9 +102,9 @@ export function qualifyOfflineWorkspaceCommand(input: Readonly<{
         profile.network === "none",
       )
     ) throw offlineWorkspaceUnavailable();
+    return driver;
   }
 
-  assertCapability();
   const reservation: IsolationReservation = {
     executionId: randomUUID(),
     owner: {
@@ -134,9 +135,9 @@ export function qualifyOfflineWorkspaceCommand(input: Readonly<{
   const outputEvents: AppendRuntimeEventInput[] = [];
 
   const command: QualifiedWorkspaceCommand = async (commandInput) => {
-    assertCapability();
+    const currentDriver = assertCapability();
     enteredDriver = true;
-    return driver.createCommand({
+    return currentDriver.createCommand({
       state,
       intent,
       reservation,
@@ -181,6 +182,7 @@ export function qualifyOfflineWorkspaceCommand(input: Readonly<{
   return {
     reservation,
     command,
+    assertCapability,
     outputEvents,
     recordOutput(event: AppendRuntimeEventInput): void {
       outputEvents.push(event);
@@ -208,4 +210,4 @@ export function qualifyOfflineWorkspaceCommand(input: Readonly<{
   };
 }
 
-export type QualifiedOfflineWorkspaceCommand = ReturnType<typeof qualifyOfflineWorkspaceCommand>;
+export type PreparedOfflineWorkspaceCommand = ReturnType<typeof prepareOfflineWorkspaceCommand>;

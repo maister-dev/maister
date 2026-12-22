@@ -1,6 +1,6 @@
 import type { IsolationCapability } from "../../runtime/execution-isolation";
 import type { IsolationApplication, IsolationRetirement } from "./isolation-store";
-import type { OfflineWorkspaceCommandDriver, QualifiedOfflineWorkspaceCommand } from "./workspace-workload-isolation";
+import type { OfflineWorkspaceCommandDriver, PreparedOfflineWorkspaceCommand } from "./workspace-workload-isolation";
 import type { WorkspaceSources } from "./workspace-source";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { Logger } from "pino";
@@ -47,7 +47,7 @@ export function registerWorkspacePreparation(args: WorkspacePrepareArgs): void {
 import { readWorkspaceIsolationRetirement } from "./command-isolation-retirement";
 import { workspaceIsolationKey } from "./isolation-store";
 import { parseWorkspaceWorkloadControlRequest } from "../../runtime/execution-host-control";
-import { qualifyOfflineWorkspaceCommand, offlineWorkspaceUnavailable } from "./workspace-workload-isolation";
+import { prepareOfflineWorkspaceCommand, offlineWorkspaceUnavailable } from "./workspace-workload-isolation";
 import { EXECUTION_HOST_KEY_PATTERN } from "../../runtime/execution-host-address";
 import {
   checkpointPayloadSchema,
@@ -366,7 +366,7 @@ type WorkspaceEffect = (
   run: (
     assertOwner: () => void,
     assertMayCreate: () => void,
-    qualification?: QualifiedOfflineWorkspaceCommand,
+    qualification?: PreparedOfflineWorkspaceCommand,
   ) => Promise<
     | PreparedWorkspace
     | MaterializedWorkspaceInputs
@@ -666,7 +666,7 @@ export function registerWorkspacePreparation(args: {
   async function finish(
     row: CommandReceiptRow,
     effect: WorkspaceEffect,
-    qualification?: QualifiedOfflineWorkspaceCommand,
+    qualification?: PreparedOfflineWorkspaceCommand,
   ): Promise<void> {
     const { request, binding } = effect;
     const reconciling = isUnconfirmedWorkspaceReceipt(row);
@@ -675,6 +675,8 @@ export function registerWorkspacePreparation(args: {
     let outcome: Record<string, unknown>;
     let phase: "completed" | "rejected" | "indeterminate";
     try {
+      // The original owner is reserved before a launch refusal can settle.
+      qualification?.assertCapability();
       const assertMayCreate = (): void => {
         assertCurrent(row);
         const witness = state.getReceipt(row.commandId);
@@ -961,7 +963,7 @@ export function registerWorkspacePreparation(args: {
           refusal("CONFLICT", "workspace_in_use", "An isolated scope still owns the workspace"),
         );
     }
-    let qualification: QualifiedOfflineWorkspaceCommand | undefined;
+    let qualification: PreparedOfflineWorkspaceCommand | undefined;
     if (
       !existing && request.command.kind === "workspace.run" &&
       binding.operationId === WORKSPACE_RUN_OPERATION &&
@@ -969,7 +971,7 @@ export function registerWorkspacePreparation(args: {
     ) {
       const workload = parseWorkspaceWorkloadControlRequest(request, binding.target.handle);
       try {
-        qualification = qualifyOfflineWorkspaceCommand({
+        qualification = prepareOfflineWorkspaceCommand({
           request: workload,
           handle: binding.target.handle,
           requestDigest,

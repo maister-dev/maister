@@ -73,6 +73,7 @@ for (const fixture of [
   "addressed_cancel",
   "addressed_unavailable",
   "addressed_stale_capability",
+  "addressed_expired_intent",
   "addressed_assets",
   "addressed_no_start",
   "addressed_ambiguous",
@@ -248,7 +249,7 @@ for (const fixture of [
           policyDigest,
           authorityDigest: digest,
           policy: decision.policy,
-          expiresAt: new Date(Date.now() + 10000).toISOString(),
+          expiresAt: new Date(Date.now() + (fixture === "addressed_expired_intent" ? -1000 : 10000)).toISOString(),
         });
         const request: WorkspaceWorkloadRequest = {
           workspaceProtocol: 1,
@@ -430,11 +431,43 @@ for (const fixture of [
           const commandPath = `/v1/commands/${commandId}`;
 
           const accepted = await send(route, request);
-          if (fixture === "addressed_unavailable" || fixture === "addressed_stale_capability") {
-            assert.equal(accepted.statusCode, 409, accepted.body);
-            assert.equal(accepted.json().details.reason, "isolation_unavailable");
-            assert.equal(state.getReceipt(commandId), null);
-            assert.equal(state.isolation.getCommand(commandId), null);
+          if (
+            fixture === "addressed_unavailable" ||
+            fixture === "addressed_stale_capability" ||
+            fixture === "addressed_expired_intent"
+          ) {
+            assert.equal(accepted.statusCode, 202, accepted.body);
+            await waitFor(() => state.getReceipt(commandId)?.phase === "rejected", 3000);
+            const refused = (await send(commandPath)).json();
+            assert.equal(refused.phase, "rejected");
+            assert.equal(refused.refusal.details.reason, "isolation_unavailable");
+            const retirement = parseIsolationRetirement(refused.isolationRetirement);
+            assert.equal(retirement.reason, "no_start");
+            assert.deepEqual(retirement.owner, intent.owner);
+            assert.deepEqual(retirement.target, intent.target);
+            assert.equal(retirement.evidenceDigest, state.isolation.getCommand(commandId)?.retirement_digest);
+            assert.equal((await send(route, request)).headers["x-maister-command-replayed"], "true");
+            assert.deepEqual((await send(commandPath)).json(), refused);
+            assert.equal(state.runtimeEventsAfter(state.getRuntimeEventStreamId(), null).length, 1);
+
+            const differentId = randomUUID();
+            const foreignBoot = await send(route, {
+              ...request,
+              command: { ...request.command, id: differentId },
+              payload: {
+                ...request.payload,
+                isolationIntent: {
+                  ...intent,
+                  owner: { ...intent.owner, commandId: differentId },
+                  target: { ...intent.target, bootId: randomUUID() },
+                },
+              },
+            });
+            assert.equal(foreignBoot.statusCode, 409, foreignBoot.body);
+            assert.equal(state.getReceipt(differentId), null);
+            assert.equal(state.isolation.getCommand(differentId), null);
+            assert.equal(existsSync(started), false);
+            assert.equal(launches, 0);
 
             return;
           }
