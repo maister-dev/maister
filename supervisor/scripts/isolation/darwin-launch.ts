@@ -29,6 +29,7 @@ import {
   type DarwinOwnedProtectedEnvironment,
   type DarwinOwnedScopeOwner,
   type DarwinOwnedScopeRegistration,
+  type DarwinOwnedScopeService,
   type DarwinVerifiedScopeRetirement,
 } from "../../src/darwin-owned-scope.ts";
 import {
@@ -295,6 +296,7 @@ type DarwinOwnedProbe = Readonly<{
   gateIdentity: DarwinExecutableIdentity;
   profileSha256: string;
   protectedEnvironment?: DarwinOwnedProtectedEnvironment;
+  scopeServices?: readonly DarwinOwnedScopeService[];
 }>;
 
 function assertOwnedDeveloperProbe(
@@ -312,22 +314,87 @@ function assertOwnedDeveloperProbe(
     );
 }
 
+// Start failure, Stop and disposal can all observe the same service retirement.
+// Share one outcome, including a failed retirement, across every caller.
+function retainScopeService(
+  service: DarwinOwnedScopeService,
+): DarwinOwnedScopeService {
+  let closing: Promise<void> | undefined;
+  let revoked = false;
+
+  return {
+    bindScope: (...args) => service.bindScope(...args),
+    revoke() {
+      if (revoked) return;
+      service.revoke();
+      revoked = true;
+    },
+    close() {
+      closing ??= Promise.resolve().then(() => service.close());
+
+      return closing;
+    },
+  };
+}
+
+async function closeScopeServices(
+  services: readonly DarwinOwnedScopeService[],
+): Promise<void> {
+  const closed = await Promise.allSettled(
+    services.map((service) => service.close()),
+  );
+  const errors = closed.flatMap((result) =>
+    result.status === "rejected" ? [result.reason] : [],
+  );
+
+  if (errors.length > 0)
+    throw new AggregateError(errors, "Darwin scope service cleanup failed");
+}
+
+async function startWithScopeServices<T>(
+  services: readonly DarwinOwnedScopeService[],
+  start: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await start();
+  } catch (cause) {
+    for (const service of services) service.revoke();
+    try {
+      await closeScopeServices(services);
+    } catch (cleanup) {
+      throw new AggregateError(
+        [cause, cleanup],
+        "Darwin launch and scope service cleanup failed",
+      );
+    }
+    throw cause;
+  }
+}
+
 export async function startOwnedDarwinIsolationProbe(
   input: Omit<DarwinIsolationProbeInput, "env"> & DarwinOwnedProbe,
 ): Promise<DarwinIsolationProbe> {
-  assertOwnedDeveloperProbe(input);
+  const scopeServices = (input.scopeServices ?? []).map(retainScopeService);
 
-  return startProbe(input, { ...input, output: "capture" });
+  return startWithScopeServices(scopeServices, () => {
+    assertOwnedDeveloperProbe(input);
+
+    return startProbe(input, { ...input, scopeServices, output: "capture" });
+  });
 }
 
 export async function startOwnedDarwinSessionProbe(
   input: Omit<DarwinIsolationProbeInput, "env"> & DarwinOwnedProbe,
 ): Promise<DarwinOwnedSessionTransport> {
-  assertOwnedDeveloperProbe(input);
-  if (!input.owner.lifecycle)
-    throw new Error("Darwin session transport requires durable retirement");
+  const scopeServices = (input.scopeServices ?? []).map(retainScopeService);
 
-  return startProbe(input, { ...input, output: "session" });
+  return startWithScopeServices(scopeServices, () => {
+    assertOwnedDeveloperProbe(input);
+    if (!input.owner.lifecycle)
+      throw new Error("Darwin session transport requires durable retirement");
+
+    return startProbe(input, { ...input, scopeServices, output: "session" });
+  });
 }
 
 async function verifyProtectedEnvironmentProfile(
@@ -492,9 +559,15 @@ async function startProbe(
       )
     : undefined;
   let recoveryRecorded = false;
+  const scopeServices = owned?.scopeServices ?? [];
+
+  function revokeScopeServices(): void {
+    for (const service of scopeServices) service.revoke();
+  }
 
   async function cleanUp(): Promise<void> {
     try {
+      revokeScopeServices();
       (lease ?? channels[2]?.socket())?.destroy();
       if (bootstrapAttempted) {
         try {
@@ -540,6 +613,8 @@ async function startProbe(
         channel.socket()?.destroy();
         channel.server.close();
       }
+      deadline?.signal.removeEventListener("abort", revokeScopeServices);
+      await closeScopeServices(scopeServices);
     }
   }
 
@@ -588,6 +663,13 @@ async function startProbe(
     );
 
     lease = controlSocket;
+    if (scopeServices.length > 0) {
+      controlSocket.once("end", revokeScopeServices);
+      controlSocket.once("close", revokeScopeServices);
+      deadline?.signal.addEventListener("abort", revokeScopeServices, {
+        once: true,
+      });
+    }
     if (owned?.output === "session") {
       io.pause();
       errors.pause();
@@ -664,6 +746,8 @@ async function startProbe(
               const terminal = await waitForTerminal(retirementBudgetMs);
 
               assertExpectedRetirementExit(terminal, 137);
+              revokeScopeServices();
+              await closeScopeServices(scopeServices);
               recordVerifiedRetirement(scope, terminal);
               retirementConfirmed = true;
             };
@@ -680,6 +764,19 @@ async function startProbe(
               recoveryRecorded = true;
             }
             await owned.owner.registerScope(scope);
+            const inspectMonitor = async () =>
+              (
+                await inspectOriginalDarwinDeveloperService(
+                  recoveryAddress,
+                  scope.registration.witness.scopeKey,
+                )
+              ).pid;
+
+            await Promise.all(
+              scopeServices.map((service) =>
+                service.bindScope(scope, inspectMonitor, owned.owner.target),
+              ),
+            );
           },
         },
         () =>
@@ -733,10 +830,12 @@ async function startProbe(
       try {
         const state = await waitForTerminal(budgetMs);
 
+        revokeScopeServices();
         if (application !== "C")
           throw new Error(`Malformed application witness for ${label}`);
         const result = await verify(state);
 
+        await closeScopeServices(scopeServices);
         if (registration) recordVerifiedRetirement(registration, state);
         retirementConfirmed = true;
 
@@ -782,6 +881,7 @@ async function startProbe(
         stop() {
           if (stopRequested || retirementConfirmed) return;
           stopRequested = true;
+          revokeScopeServices();
           try {
             owned.owner.lifecycle?.requestRetirement();
           } finally {
@@ -846,6 +946,7 @@ async function startProbe(
       io,
       stop() {
         expectedExit = 137;
+        revokeScopeServices();
         try {
           owned?.owner.lifecycle?.requestRetirement();
         } finally {
@@ -854,6 +955,7 @@ async function startProbe(
       },
       loseControl() {
         expectedExit = 137;
+        revokeScopeServices();
         controlSocket.destroy();
       },
       waitForOutput: (pattern) =>

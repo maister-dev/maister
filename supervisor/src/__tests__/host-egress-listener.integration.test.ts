@@ -15,6 +15,8 @@ import {
   isolationPolicyDigest,
   parseEffectiveIsolationPolicy,
 } from "../../../runtime/isolation-access-policy";
+import { openDarwinOwnedEgress } from "../darwin-owned-egress";
+import { captureDarwinExecutableIdentity } from "../darwin-executable-identity";
 import { openHostEgressListener } from "../host-egress-listener";
 
 const cleanup: (() => Promise<void>)[] = [];
@@ -317,4 +319,79 @@ it("retires both idle tunnel sockets when current ownership is lost", async () =
     }),
   ]);
   expect(listener.signal.aborted).toBe(true);
+});
+
+it("keeps an owned Darwin route closed until its exact native scope is registered", async () => {
+  const ownerSignal = new AbortController();
+  const resolve = vi.fn(async () => ["127.0.0.1"]);
+  const input = listenerInput(ownerSignal.signal, 1, { resolve });
+  const { intent, executionId } = input.owner;
+
+  if (intent.owner.kind !== "acp_session" || !intent.target.workspace)
+    throw new Error("Expected a workspace-bound ACP intent");
+  const reservation = {
+    driver: "darwin_seatbelt",
+    executionId,
+    owner: {
+      kind: "acp_session",
+      commandId: intent.owner.commandId,
+      runId: intent.owner.runId,
+      assignmentId: intent.owner.assignmentId,
+      epoch: intent.owner.assignmentEpoch,
+      slot: intent.owner.slot,
+    },
+    capabilityDigest: intent.target.capabilityDigest,
+    policyDigest: intent.policyDigest,
+    authorityDigest: intent.authorityDigest,
+    requestDigest: "e".repeat(64),
+    workspace: {
+      handle: intent.target.workspace.id,
+      generation: intent.target.workspace.generation,
+    },
+    physical: {
+      key: "a".repeat(64),
+      generation: intent.target.workspace.generation,
+    },
+    nextRetryAt: intent.expiresAt,
+  } as const;
+  const route = await openDarwinOwnedEgress({
+    ...input,
+    reservation,
+    verifier: await captureDarwinExecutableIdentity(process.execPath),
+  });
+
+  cleanup.push(route.close);
+  const client = await openClient(route.port);
+  const closed = new Promise<void>((done) => client.once("close", done));
+
+  client.write(
+    `CONNECT ${approvedAuthority} HTTP/1.1\r\nHost: ${approvedAuthority}\r\n\r\n`,
+  );
+  await closed;
+  expect(resolve).not.toHaveBeenCalled();
+
+  const inspectMonitor = vi.fn(async () => process.pid);
+  await expect(
+    route.bindScope(
+      {
+        reservation: { ...reservation, executionId: randomUUID() },
+        registration: {
+          executionId,
+          capabilityDigest: reservation.capabilityDigest,
+          policyDigest: reservation.policyDigest,
+          requestDigest: reservation.requestDigest,
+          witness: {
+            driver: "darwin_seatbelt",
+            scopeKey: "123",
+            monitorPid: process.pid,
+          },
+        },
+        workerPid: process.pid + 1,
+      },
+      inspectMonitor,
+      intent.target,
+    ),
+  ).rejects.toThrow("Cannot bind protected Darwin egress");
+  expect(inspectMonitor).not.toHaveBeenCalled();
+  expect(route.signal.aborted).toBe(true);
 });

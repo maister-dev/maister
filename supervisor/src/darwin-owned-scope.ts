@@ -35,6 +35,17 @@ export type DarwinVerifiedScopeRetirement = Readonly<{
   authorizationSent: boolean;
 }>;
 
+/** A host-owned service tied to the gate's exact registered native job. */
+export type DarwinOwnedScopeService = Readonly<{
+  bindScope: (
+    scope: DarwinOwnedScopeRegistration,
+    inspectMonitor: () => Promise<number | null>,
+    target: DarwinOwnedScopeOwner["target"],
+  ) => Promise<void>;
+  revoke: () => void;
+  close: () => Promise<void>;
+}>;
+
 export type DarwinOwnedScopeLifecycle = Readonly<{
   requestRetirement: () => void;
   recordVerifiedRetirement: (retirement: DarwinVerifiedScopeRetirement) => void;

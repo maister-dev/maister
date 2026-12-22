@@ -5,7 +5,7 @@ import type {
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import {
   copyFile,
@@ -20,6 +20,7 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
+import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -27,6 +28,11 @@ import { promisify } from "node:util";
 
 import pino from "pino";
 
+import { parseIsolationIntent } from "../../../runtime/execution-isolation";
+import {
+  isolationPolicyDigest,
+  parseEffectiveIsolationPolicy,
+} from "../../../runtime/isolation-access-policy";
 import {
   captureDarwinExecutableIdentity,
   startDarwinIsolationProbe,
@@ -35,6 +41,7 @@ import {
   type DarwinIsolationProbe,
   type DarwinOwnedSessionTransport,
 } from "../../scripts/isolation/darwin-launch";
+import { openDarwinOwnedEgress } from "../../src/darwin-owned-egress";
 import { workspaceIsolationKey } from "../../src/isolation-store";
 import { openHostState } from "../../src/host-state";
 import { createDurableDarwinScopeOwner } from "../../src/isolation-darwin-bridge";
@@ -190,9 +197,35 @@ test(
           const stop = new AbortController();
           const receipt = join(root, "registered");
           let probe: DarwinIsolationProbe | undefined;
+          let bound = false;
+          let revoked = false;
+          let closures = 0;
+          const scopeServices = [
+            {
+              async bindScope(
+                scope: DarwinOwnedScopeRegistration,
+                inspectMonitor: () => Promise<number | null>,
+              ) {
+                assert.ok((await stat(receipt)).isFile());
+                await assert.rejects(stat(control.effect), { code: "ENOENT" });
+                assert.equal(
+                  await inspectMonitor(),
+                  scope.registration.witness.monitorPid,
+                );
+                bound = true;
+              },
+              revoke() {
+                revoked = true;
+              },
+              async close() {
+                closures++;
+              },
+            },
+          ];
           const pending = startOwnedDarwinIsolationProbe({
             ...control.input,
             signal: stop.signal,
+            scopeServices,
             owner: {
               reservation: control.reservation,
               target: control.target,
@@ -247,16 +280,196 @@ test(
             ]);
             await assert.rejects(stat(control.effect), { code: "ENOENT" });
             await assert.rejects(stat(receipt), { code: "ENOENT" });
+            assert.equal(bound, false);
             permitCommit.resolve();
             probe = await pending;
             assert.deepEqual(probe.registration, scope);
             assert.equal((await probe.waitForRetirement()).exitCode, 0);
+            assert.equal(bound, true);
             assert.equal(await readFile(control.effect, "utf8"), "owned\n");
+            assert.equal(revoked, true);
+            assert.equal(
+              closures,
+              1,
+              "A companion must finish retirement before the parent can settle",
+            );
+            await probe.dispose();
+            assert.equal(
+              closures,
+              1,
+              "Disposal cannot repeat the companion retirement",
+            );
           } finally {
             stop.abort();
             permitCommit.resolve();
             await pending.catch(() => {});
             await probe?.dispose();
+          }
+        },
+      );
+
+      await t.test(
+        "only a live registered Darwin scope can use its owned CONNECT route",
+        async () => {
+          const control = await fixture("owned-route");
+          const peerPath = join(root, "egress-verifier");
+
+          await execute("/usr/bin/clang", [
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wno-unused-function",
+            "-lbsm",
+            fileURLToPath(
+              new URL(
+                "../../native/maister-darwin-egress-peer.c",
+                import.meta.url,
+              ),
+            ),
+            "-o",
+            peerPath,
+          ]);
+          const verifier = await captureDarwinExecutableIdentity(peerPath);
+          const upstreamClosed = deferred<void>();
+          let upstream: Socket | undefined;
+          const server = createServer((socket) => {
+            upstream = socket;
+            socket.once("close", () => upstreamClosed.resolve());
+            socket.pipe(socket);
+          });
+          const signal = new AbortController();
+          let route:
+            Awaited<ReturnType<typeof openDarwinOwnedEgress>> | undefined;
+          let probe: DarwinIsolationProbe | undefined;
+
+          try {
+            server.listen(0, "127.0.0.1");
+            await once(server, "listening");
+            const address = server.address();
+
+            assert.ok(address && typeof address === "object");
+            const originPort = address.port;
+            const policy = parseEffectiveIsolationPolicy({
+              version: 1,
+              workspace: "worktree",
+              network: "allowlist",
+              destinationIds: [],
+              serviceIds: ["owned"],
+              toolIds: [],
+              mcpIds: [],
+              readOnlyRootIds: [],
+              writableRootIds: [],
+              hardLimits: [],
+              limits: {
+                timeoutMs: 5000,
+                memoryBytes: 1073741824,
+                processes: 16,
+                cpuMillicores: 1000,
+              },
+            });
+            const admitted = control.reservation.owner;
+            const workspace = control.reservation.workspace;
+
+            assert.ok(
+              admitted.kind === "acp_session" &&
+                "commandId" in admitted &&
+                workspace,
+            );
+            const reservation = {
+              ...control.reservation,
+              policyDigest: isolationPolicyDigest(policy),
+            };
+            const target = {
+              ...control.target,
+              hostKey: "eh_" + "a".repeat(32),
+            };
+            const intent = parseIsolationIntent({
+              version: 1,
+              owner: {
+                kind: admitted.kind,
+                commandId: admitted.commandId,
+                runId: admitted.runId,
+                assignmentId: admitted.assignmentId,
+                assignmentEpoch: admitted.epoch,
+                slot: "default",
+              },
+              target: {
+                ...target,
+                capabilityDigest: reservation.capabilityDigest,
+                workspace: {
+                  id: workspace.handle,
+                  generation: workspace.generation,
+                },
+              },
+              policy,
+              policyDigest: reservation.policyDigest,
+              authorityDigest: reservation.authorityDigest,
+              expiresAt: new Date(Date.now() + 5000).toISOString(),
+            });
+
+            route = await openDarwinOwnedEgress({
+              owner: { executionId: reservation.executionId, intent },
+              ownerSignal: signal.signal,
+              reservation,
+              verifier,
+              isCurrent: () => !signal.signal.aborted,
+              catalogue: {
+                services: [
+                  {
+                    id: "owned",
+                    authority: `owned.lease.invalid:${originPort}`,
+                    address: "127.0.0.1",
+                  },
+                ],
+                destinations: [],
+                protectedEndpoints: [{ address: "127.0.0.1", port: 1 }],
+                protectedAuthorities: [],
+                reservedLocalPorts: [1],
+              },
+              async resolve() {
+                throw new Error("Reviewed loopback service must bypass DNS");
+              },
+            });
+            const profile =
+              (await readFile(control.input.profilePath, "utf8")) +
+              "\n" +
+              route.seatbeltRule;
+
+            await writeFile(control.input.profilePath, profile);
+            probe = await startOwnedDarwinIsolationProbe({
+              ...control.input,
+              args: ["owned-connect", String(route.port), String(originPort)],
+              profileSha256: createHash("sha256").update(profile).digest("hex"),
+              scopeServices: [route],
+              signal: signal.signal,
+              owner: {
+                reservation,
+                target,
+                workspace: control.workspace,
+                async registerScope(scope) {
+                  assert.deepEqual(scope.reservation, reservation);
+                },
+                async assertCurrent() {
+                  signal.signal.throwIfAborted();
+                },
+              },
+            });
+
+            await probe.waitForOutput(/^routed$/m);
+            assert.deepEqual(route.counts(), [
+              { kind: "service", destinationId: "owned", count: 1 },
+            ]);
+            probe.stop();
+            assert.equal(route.signal.aborted, true);
+            assert.equal((await probe.waitForRetirement()).exitCode, 137);
+            await upstreamClosed.promise;
+          } finally {
+            signal.abort();
+            upstream?.destroy();
+            await probe?.dispose();
+            await route?.close();
+            await new Promise<void>((done) => server.close(() => done()));
           }
         },
       );
