@@ -55,6 +55,7 @@ const execute = promisify(execFile);
 
 for (const scenario of [
   "paired",
+  "unapplied",
   "preflight",
   "pre-aborted",
   "uncertain",
@@ -88,7 +89,7 @@ for (const scenario of [
       const profile = "(version 1)\n(allow default)\n(deny network*)";
 
       web =
-        scenario === "paired"
+        scenario === "paired" || scenario === "unapplied"
           ? await openPairedMcpWeb(root, secret)
           : undefined;
       const facade = web
@@ -272,7 +273,7 @@ for (const scenario of [
           state.isolationMcpFacades.get(reservation.executionId)?.phase,
           "pending",
         );
-        assert.deepEqual(web.calls, []);
+        assert.equal(web.calls.length, 0);
       }
       const authority = resolveProtectedMcpAuthority(authorityInput);
       const parent = createDurableDarwinScopeOwner(state, {
@@ -354,7 +355,12 @@ for (const scenario of [
 
       closeMcp = mcp.close;
       assert.throws(() => mcp.descriptorForAcp(), /authority is unavailable/);
-      const workloadProfile = `${profile}\n${mcp.seatbeltRule}`;
+      const workloadProfile = [
+        profile,
+        "(deny file-write*)",
+        `(allow file-write* (subpath ${JSON.stringify(workspace.realPath)}))`,
+        mcp.seatbeltRule,
+      ].join("\n");
 
       await writeFile(workloadProfilePath, workloadProfile, { mode: 0o600 });
       if (scenario === "preflight")
@@ -375,6 +381,7 @@ for (const scenario of [
           ? [
               workloadEntry,
               String(web.port),
+              join(root, "unapproved-edit.txt"),
               join(root, `owned.${reservation.executionId}`, "ctrl"),
               join(root, `owned.${childId}`, "ctrl"),
             ]
@@ -386,7 +393,7 @@ for (const scenario of [
         mode: { kind: "developer" },
       });
 
-      if (scenario !== "paired") {
+      if (!web) {
         await assert.rejects(pendingWorkload);
         const companion = state.isolationMcpFacades.get(
           reservation.executionId,
@@ -473,7 +480,22 @@ for (const scenario of [
 
       assert.equal(acp.acpSessionId, "paired-acp");
       assert.equal(authority.canCallTools(), false);
-      assert.deepEqual(web?.calls, []);
+      assert.equal(web.calls.length, 0);
+      if (scenario === "unapplied") {
+        await assert.rejects(
+          acp.connection.prompt({
+            sessionId: acp.acpSessionId,
+            prompt: [{ type: "text", text: "Check missing tool authority" }],
+          }),
+        );
+        assert.equal(web.calls.length, 0);
+        await workload.waitForRetirement();
+        assert.equal(
+          state.isolationMcpFacades.get(reservation.executionId)?.retirement_kind,
+          "scope_empty",
+        );
+        return;
+      }
 
       const applied = {
         version: 1,
@@ -539,7 +561,21 @@ for (const scenario of [
       const transcript = frames.join("\n");
 
       assert.ok(transcript.includes(pairedAskId));
-      assert.deepEqual(web?.calls, [
+      const edit = join(workspace.realPath, "approved-edit.txt");
+
+      await assert.rejects(readFile(edit), { code: "ENOENT" });
+      const humanAnswer = { requestId: pairedAskId, answers: { approve: true } };
+      const resumed = await acp.connection.prompt({
+        sessionId: acp.acpSessionId,
+        prompt: [{ type: "text", text: JSON.stringify(humanAnswer) }],
+      });
+
+      assert.equal(resumed.stopReason, "end_turn");
+      assert.equal(await readFile(edit, "utf8"), JSON.stringify(humanAnswer));
+      await assert.rejects(readFile(join(root, "unapproved-edit.txt")), {
+        code: "ENOENT",
+      });
+      assert.deepEqual(web.calls, [
         {
           method: "POST",
           path: "/api/v1/ext/flow-node/human-asks",
@@ -570,6 +606,30 @@ for (const scenario of [
       assert.ok(!transcript.includes(secret));
       assert.ok(!transcript.includes(input.grant.webOrigin));
       assert.ok(observed.includes("release-authority"));
+      const beforeRevocation = frames.length;
+      const revokedPrompt = assert.rejects(
+        acp.connection.prompt({
+          sessionId: acp.acpSessionId,
+          prompt: [{ type: "text", text: "Check in-flight revocation" }],
+        }),
+      );
+
+      await Promise.race([
+        web.revocationRequest,
+        revokedPrompt.then(() =>
+          assert.fail("ACP settled before the held request reached the endpoint"),
+        ),
+      ]);
+      assert.equal(web.calls.length, 2);
+      assert.equal(web.calls.at(-1)?.authorized, true);
+      state.setFence(owner.runId, owner.assignmentId, owner.epoch + 1);
+      assert.equal(authority.canCallTools(), false);
+      await revokedPrompt;
+      await web.revocationConnectionClosed;
+      assert.equal(web.calls.length, 2);
+      assert.ok(
+        frames.slice(beforeRevocation).every((frame) => !frame.includes(pairedAskId)),
+      );
       await retire();
       retire = undefined;
       assert.throws(() => mcp.descriptorForAcp(), /authority is unavailable/);

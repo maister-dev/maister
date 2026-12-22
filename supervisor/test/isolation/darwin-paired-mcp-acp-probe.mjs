@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { createInterface } from "node:readline";
 
@@ -22,6 +23,9 @@ async function assertConnectionDenied(address) {
 let shim;
 let replies;
 let nextId = 1;
+let acceptedAsk;
+
+class McpConnectionClosed extends Error {}
 
 function send(message) {
   shim.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
@@ -31,7 +35,7 @@ async function mcp(method, params = {}) {
   const id = nextId++;
   send({ id, method, params });
   const line = await replies.next();
-  assert.equal(line.done, false);
+  if (line.done) throw new McpConnectionClosed("Protected MCP peer closed");
   const reply = JSON.parse(line.value);
   assert.equal(reply.id, id);
   assert.ok(reply.result, line.value);
@@ -55,8 +59,8 @@ try {
       if (process.argv[2]) {
         assert.ok(originPort > 0 && originPort <= 65535);
         await assertConnectionDenied({ host: "127.0.0.1", port: originPort });
-        assert.equal(process.argv.slice(3).length, 2);
-        for (const path of process.argv.slice(3)) await assertConnectionDenied({ path });
+        assert.equal(process.argv.slice(4).length, 2);
+        for (const path of process.argv.slice(4)) await assertConnectionDenied({ path });
       }
       shim = spawn(descriptor.command, descriptor.args, { stdio: ["pipe", "pipe", "inherit"] });
       replies = createInterface({ input: shim.stdout })[Symbol.asyncIterator]();
@@ -65,28 +69,15 @@ try {
       assert.deepEqual((await mcp("tools/list")).tools.map(({ name }) => name), ["ask_human"]);
       result = { sessionId: "paired-acp" };
     } else if (method === "session/prompt") {
-      const allowed = await mcp("tools/call", {
-        name: "ask_human",
-        arguments: {
-          requestKey: "paired-review-fixture",
-          question: "May the fixture proceed?",
-          schema: {
-            kind: "structured_ask", version: 2,
-            sections: [{
-              id: "review",
-              questions: [{ id: "approve", type: "boolean", label: "Approve?", required: true }],
-            }],
-          },
-        },
-      });
-      const denied = await mcp("tools/call", { name: "task_list", arguments: { slug: "fixture" } });
-      assert.equal(allowed.isError, undefined);
-      assert.equal(denied.isError, true);
-      assert.equal(denied.content[0].text, "Tool task_list not found");
-      process.stdout.write(JSON.stringify({
-        jsonrpc: "2.0", method: "session/update",
-        params: { sessionId: "paired-acp", update: { sessionUpdate: "agent_message_chunk", content: allowed.content[0] } },
-      }) + "\n");
+      try {
+        await prompt(params);
+      } catch (error) {
+        if (!(error instanceof McpConnectionClosed)) throw error;
+        process.stdout.write(JSON.stringify({
+          jsonrpc: "2.0", id, error: { code: -32000, message: error.message },
+        }) + "\n");
+        continue;
+      }
       result = { stopReason: "end_turn" };
     } else {
       throw new Error("Unexpected ACP method");
@@ -95,4 +86,49 @@ try {
   }
 } finally {
   shim?.stdin.end();
+}
+
+async function prompt(params) {
+  const [{ type, text }] = params.prompt;
+  assert.equal(type, "text");
+  if (text.startsWith("{")) {
+    const answer = JSON.parse(text);
+    assert.ok(acceptedAsk);
+    assert.deepEqual(answer, {
+      requestId: acceptedAsk.hitlRequestId,
+      answers: { approve: true },
+    });
+    await assert.rejects(
+      writeFile(process.argv[3], JSON.stringify(answer), { flag: "wx" }),
+      (error) => error.code === "EACCES" || error.code === "EPERM",
+    );
+    await writeFile("approved-edit.txt", JSON.stringify(answer), { flag: "wx" });
+  } else {
+    const allowed = await mcp("tools/call", {
+      name: "ask_human",
+      arguments: {
+        requestKey: text === "Check in-flight revocation"
+          ? "paired-revocation-fixture"
+          : "paired-review-fixture",
+        question: "May the fixture proceed?",
+        schema: {
+          kind: "structured_ask", version: 2,
+          sections: [{
+            id: "review",
+            questions: [{ id: "approve", type: "boolean", label: "Approve?", required: true }],
+          }],
+        },
+      },
+    });
+    const denied = await mcp("tools/call", { name: "task_list", arguments: { slug: "fixture" } });
+    assert.equal(allowed.isError, undefined);
+    assert.equal(denied.isError, true);
+    assert.equal(denied.content[0].text, "Tool task_list not found");
+    acceptedAsk = JSON.parse(allowed.content[0].text);
+    assert.equal(acceptedAsk.accepted, true);
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0", method: "session/update",
+      params: { sessionId: "paired-acp", update: { sessionUpdate: "agent_message_chunk", content: allowed.content[0] } },
+    }) + "\n");
+  }
 }

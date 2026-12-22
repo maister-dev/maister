@@ -66,6 +66,8 @@ subjectAltName = IP:127.0.0.1
       body: unknown;
     }>
   > = [];
+  const revocationRequest = Promise.withResolvers<void>();
+  const revocationConnectionClosed = Promise.withResolvers<void>();
   const server = createServer({ key, cert }, (request, response) => {
     let text = "";
 
@@ -104,6 +106,14 @@ subjectAltName = IP:127.0.0.1
 
         return;
       }
+      if (
+        typeof body === "object" && body !== null &&
+        "requestKey" in body && body.requestKey === "paired-revocation-fixture"
+      ) {
+        response.once("close", () => revocationConnectionClosed.resolve());
+        revocationRequest.resolve();
+        return;
+      }
       response.writeHead(202, { "content-type": "application/json" });
       response.end(
         JSON.stringify({ accepted: true, hitlRequestId: pairedAskId }),
@@ -124,6 +134,8 @@ subjectAltName = IP:127.0.0.1
       origin: `https://127.0.0.1:${address.port}`,
       cert,
       calls,
+      revocationRequest: revocationRequest.promise,
+      revocationConnectionClosed: revocationConnectionClosed.promise,
       async close() {
         server.closeAllConnections();
         await new Promise<void>((resolve) => server.close(() => resolve()));
