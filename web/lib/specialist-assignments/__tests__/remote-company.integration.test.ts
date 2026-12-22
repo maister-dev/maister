@@ -1304,12 +1304,26 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
     );
   });
 
-  it("IT-ROC-05 enforces company placement, binding reconciliation, ledger-control, workspace-input-authority, and assertRetainedProjectDemand on projectId=null", async () => {
+  it("IT-ROC-05 & IT-EDGE-ISO-23 enforce company placement, binding reconciliation, ledger-control, workspace-input-authority, and assertRetainedProjectDemand on projectId=null", async () => {
     // 1. Project-only host is refused with company_host_grant_required
     const projectOnlyHost = await seedConnectedCompanyHost({
       label: "Project Only Connected Host",
       ops: fullCompanyOps,
       companyWorkspace: true,
+    });
+    const projectId = await seedProject(db as never);
+
+    await db.insert(executionHostProjectGrants).values({
+      hostId: projectOnlyHost.hostId,
+      projectId,
+      revision: 1n,
+      approvedByUserId: adminWithGrantId,
+      repositoryId: projectId,
+      sourceRevision: "1",
+      bindingDigest: "a".repeat(64),
+      appliedAt: new Date(),
+      bindingAckGeneration: projectOnlyHost.generation,
+      bindingAckAction: "install",
     });
     const noGrantRes = await selectCompanyExecutionHost(db, {
       companyId,
@@ -1368,19 +1382,22 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
 
     // pendingCompanyBindings lists the unacknowledged grant; acknowledgeCompanyBinding marks it applied
     const lease = await readActiveDeliveryLease(db, capableHost.hostId);
-    expect(lease).toBeDefined();
-    const pending = await pendingCompanyBindings(db, lease!);
+    if (!lease) throw new Error("Expected the initial company delivery lease");
+    const pending = await pendingCompanyBindings(db, lease);
     expect(pending).toEqual([
       { operation: "applyCompanyBinding", arguments: [companyId, grant.revision] },
     ]);
-    const control = await companyBindingControl(db, capableHost.hostId, pending[0]!);
+    const [bindingRequest] = pending;
+
+    if (!bindingRequest) throw new Error("Expected the pending company binding");
+    const control = await companyBindingControl(db, capableHost.hostId, bindingRequest);
     expect(control.arguments[0]).toMatchObject({
       companyId,
       grantRevision: grant.revision,
       bindingDigest: grant.bindingDigest,
       action: "install",
     });
-    await acknowledgeCompanyBinding(db, lease!, pending[0]!, {
+    const acknowledgement = {
       status: 200,
       body: {
         applied: true,
@@ -1388,7 +1405,8 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         digest: grant.bindingDigest,
         action: "install",
       },
-    });
+    };
+    await acknowledgeCompanyBinding(db, lease, bindingRequest, acknowledgement);
 
     // Placement now succeeds!
     const selectedRes = await selectCompanyExecutionHost(db, {
@@ -1406,6 +1424,47 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
     await expect(
       requireAppliedCompanyBinding(db, capableHost.hostId, companyId),
     ).resolves.toMatchObject({ companyId, grantRevision: grant.revision });
+
+    const successorSessionId = randomUUID();
+    await db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx);
+      await tx
+        .update(executionHostDelivery)
+        .set({
+          generation: lease.generation + 1n,
+          sessionId: successorSessionId,
+          attachmentId: randomUUID(),
+          attemptId: randomUUID(),
+          attemptDigest: workspaceEvidenceDigest({ sessionId: successorSessionId }),
+        })
+        .where(eq(executionHostDelivery.hostId, capableHost.hostId));
+    });
+    const successor = await readActiveDeliveryLease(db, capableHost.hostId);
+
+    if (!successor) throw new Error("Expected a replacement company delivery lease");
+    expect(successor.sessionId).toBe(successorSessionId);
+    await expect(
+      acknowledgeCompanyBinding(db, lease, bindingRequest, acknowledgement),
+    ).rejects.toMatchObject({ details: { reason: "company_binding_required" } });
+    await expect(
+      requireAppliedCompanyBinding(db, capableHost.hostId, companyId),
+    ).rejects.toMatchObject({ details: { reason: "company_binding_required" } });
+    await expect(
+      selectCompanyExecutionHost(db, {
+        companyId,
+        placement: { kind: "pinned", executionHostId: capableHost.hostId },
+        runnerIds: [],
+      }),
+    ).resolves.toMatchObject({ ok: false, reason: "company_binding_required" });
+    await expect(pendingCompanyBindings(db, successor)).resolves.toEqual(pending);
+    await acknowledgeCompanyBinding(db, successor, bindingRequest, acknowledgement);
+    await expect(
+      requireAppliedCompanyBinding(db, capableHost.hostId, companyId),
+    ).resolves.toMatchObject({
+      companyId,
+      grantRevision: grant.revision,
+      generation: successor.generation,
+    });
 
     // 4. Reserve real company specialist run + company host_owned workspace + capture + commands
     const coPkg = await seedCompanySpecialistPackage({
