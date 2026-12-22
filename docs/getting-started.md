@@ -61,6 +61,16 @@ pnpm --version    # 9.x or newer
 git --version
 ```
 
+### Assigned-host execution isolation
+
+For the developer harness, follow the [Darwin launch and retirement checks](supervisor.md#offline-session-isolation-on-darwin)
+or the separate [Ubuntu service preflight](supervisor.md#installed-workload-isolation-preflight-on-ubuntu).
+The [launch dialog](screens/chrome/launch-dialog.md#execution-isolation-preview-implemented)
+shows the selected host's eligibility where available. Look for applied evidence
+in the [Run inspector](screens/runs/run-inspector.md#execution-isolation-evidence-implemented).
+Legacy execution has no verified process and network boundary. Credentials supplied
+to a process remain visible to that process.
+
 ### Production isolation test prerequisites
 
 The production isolation lane is separate from ordinary unit/build tests.

@@ -1936,6 +1936,11 @@ the original private HOME only after verified retirement and an authorized
 successor claim in [SQLite v33](db/execution-isolation.md). The successor
 receives a new physical scope and application receipt.
 
+The [v34 companion owner](db/execution-isolation.md#protected-mcp-companion-in-sqlite-v34)
+reserves an optional, separate MCP process under the same command. It
+requires an independent retirement proof before the parent can release
+its workspace. Upgrading a store does not enable protected MCP.
+
 On a development Mac, use the supported supervisor Node version. Run
 `pnpm --filter @maister/supervisor typecheck:isolation:darwin` for the
 native fixtures, then `pnpm --filter @maister/supervisor test:isolation:darwin`.
@@ -1956,9 +1961,53 @@ The test supplies a local HTTPS origin, a temporary CA and an explicit
 loopback proxy. Expect two accepted tunnels and two requests. The first
 client cancels after a partial response. Both sockets must close before
 that client exits. A fresh client completes the second turn. The check
-also expects a TLS trust failure and two refused authorities. It uses
-one synthetic lease throughout. Production routing still requires
-[independent client identification](system-analytics/execution-isolation.md#connection-ownership).
+also expects a TLS trust failure. Each job gets its own listener. The
+listener refuses an unrelated authority, a wrong port and a same-account
+process outside the registered job. Both jobs must stop before the native
+deadline. See [connection ownership](system-analytics/execution-isolation.md#connection-ownership)
+for the separate production requirements.
+
+### Command and preview qualification
+
+The Darwin suite also runs a bounded offline Flow check, a project setup
+fixture and a private tool cache fixture. Their [supported scopes](system-analytics/execution-isolation.md#commands-and-independent-authorities)
+are independent. Running the suite leaves ordinary protected admission disabled.
+
+For the Docker preview lifetime check, set `MAISTER_R3_LIVE_TEST_IMAGE` to a
+trusted local image containing `/usr/bin/node`. Run
+`pnpm --filter @maister/supervisor test:isolation:preview`. The disposable
+container has no network, published port or source mount. The test exercises
+lease ownership, cancellation, a live stream and an idle relay before container
+retirement. It does not require an installed workload service.
+
+On Linux, run `pnpm --filter @maister/supervisor test:isolation:linux:peer`
+as a non-root developer with Node, a C compiler and a readable cgroup v2
+hierarchy. This checks an actual Unix peer in its current group and rejects
+an unrelated group, UID and destination. The service qualification still needs
+a separate, delegated execution leaf and the approved socket inside the workload.
+
+## Installed workload isolation preflight on Ubuntu
+
+**Implemented harness.** Run the portable checks with `python3 scripts/test-qualify-ubuntu-isolation.py`.
+Native qualification is a separate test on a disposable Ubuntu 24.04 guest with the signed supervisor installed. Both installed services must be live in the test environment. The workload and connector must run under their distinct service accounts. Use the distribution Bubblewrap build with `--disable-userns` and `--assert-userns-disabled`. Keep Ubuntu’s AppArmor and restricted unprivileged user namespaces enabled.
+
+Run these commands on the disposable guest from the candidate checkout after installation and test enrollment. The [qualification-only drop-in](../scripts/fixtures/ubuntu-isolation/qualification.conf) adds delegation and runs the probe from systemd’s `.control` leaf. The [packaged workload unit](../deploy/maister-supervisor-workload.service) supplies the service identity, filesystem restrictions, `NoNewPrivileges=true` and `UMask=0077`.
+
+```sh
+sudo install -D -o root -g root -m 0644 scripts/qualify-ubuntu-isolation.py /opt/maister-isolation-qualification/qualify-ubuntu-isolation.py
+sudo install -o root -g root -m 0644 scripts/fixtures/ubuntu-isolation/workspace_probe.py /opt/maister-isolation-qualification/
+sudo install -o root -g root -m 0644 supervisor/native/maister-linux-launcher supervisor/native/maister_linux_scope.py supervisor/native/maister_linux_workspace.py /opt/maister-isolation-qualification/
+sudo install -D -o root -g root -m 0644 scripts/fixtures/ubuntu-isolation/qualification.conf /etc/systemd/system/maister-supervisor-workload.service.d/90-isolation-qualification.conf
+sudo apparmor_parser -r scripts/isolation-linux-bwrap.apparmor
+sudo systemctl daemon-reload
+sudo systemctl restart maister-supervisor-workload.service maister-supervisor-connector.service
+sudo systemctl reload maister-supervisor-workload.service
+sudo journalctl -u maister-supervisor-workload.service --since '-5 minutes' --no-pager
+```
+
+The probe checks the installed Node entry point, process identities, empty controller parent and separate service leaves. It enables only missing `cpu`, `memory` and `pids` controllers within the disposable delegation and its empty `workloads` intermediate group. It binds a gated Bubblewrap process to a new leaf below `workloads` with bounded limits. It verifies private namespaces, dropped capabilities, the narrow AppArmor profile, and the absence of Bubblewrap and both service-state roots inside the sandbox. A passing native receipt requires the probe leaf to be gone and the delegated controllers restored. The probe reuses an empty workload-owned `workloads` directory when provisioned for subsequent runtime tests. Otherwise it creates and removes the intermediate group for this probe. An unverified native failure retains the private fixture and its recorded scope witnesses for recovery. A retained child group prevents a new probe. The [workspace witness](../scripts/fixtures/ubuntu-isolation/workspace_probe.py) runs before the delegated controllers are restored. It uses two linked Git worktrees to check `none`, `repo_read` and `worktree`, nested read-only overlays and the Git pointer, sealed inputs, and one preallocated producer per scope. A positive parent-side loopback request establishes the listener before isolated calls are denied. Each worker requires exact native registration before release, including a refusal when the generation changes after registration. The scope witness reopens its cgroup owner on the same boot and retires a populated scope while independently verifying that its sibling stays live.
+
+Collect the receipt against the candidate build and installed guest. The fixture records hashes of the trusted staged qualification files. The same-boot cgroup check reopens retained evidence inside the installed service’s native control environment. Full service restart, upgraded installations, and production coding acceptance require separate native evidence.
 
 ## Configured stand operation transport
 

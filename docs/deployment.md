@@ -1288,6 +1288,34 @@ Remote operational agents ([ADR-251](decisions/adr-251.md)) store full private i
 - **Web-only integrity limits:** `MAISTER_WORKSPACE_INTEGRITY_*` environment variables belong exclusively on Web (`/etc/maister/maister.env`) and are never injected into supervisor or connector units.
 - **Stand-connector separation:** Stand operations (`stand_operation_*`) remain routed to each stand target's owning direct connector (`directOnly = 6`), even when the company specialist or coordinator Flow executes on an enrolled remote supervisor.
 
+## Execution isolation rollout and recovery
+
+**Implemented.** An ordinary installation starts with required isolation
+disabled. An enrolled host, a working connector and a successful runner probe
+do not establish a workload boundary. Check [policy settings](configuration.md#execution-isolation-settings)
+and the selected assignment. When a launch reports `launch_isolation_unavailable`,
+use a currently eligible configuration for the full requirement or leave the
+request blocked. A legacy Run cannot demonstrate isolation.
+
+**Designed rollout.** Deploy readers for the [PostgreSQL and supervisor
+schemas](db/execution-isolation.md#recovery-queries-and-populated-upgrades)
+before requiring the new writers. Qualify each supported host build, OS,
+account and transport, including a successful effect, independent denials
+and verified retirement. The [Darwin developer checks](supervisor.md#offline-session-isolation-on-darwin)
+and [Ubuntu preflight](supervisor.md#installed-workload-isolation-preflight-on-ubuntu)
+cover different prerequisites. Keep admission in `prepare` until the installed
+combination is qualified. The release process owns activation.
+
+After activation, rollback uses `drain` to stop new protected work while retaining
+the writer floor and original owners. Preserve both stores. If the
+[Run inspector](screens/runs/run-inspector.md#execution-isolation-evidence-implemented)
+reports a retirement hold, stop active work through the existing control and
+restore connectivity to the original supervisor with its original state directory.
+Allow reconciliation to retrieve the matching receipt. Verify retirement and
+the separate workspace disposal outcome before reusing resources. A terminal
+Run or a replacement host cannot clear an unresolved physical obligation.
+If the original receipt is unavailable, retain the hold for operator investigation.
+
 ## Linked artifacts
 
 - [`deploy/`](../deploy) — systemd units, env template, nginx config.

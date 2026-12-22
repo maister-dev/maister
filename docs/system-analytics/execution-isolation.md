@@ -194,6 +194,28 @@ These actions are the examples for
 | Company specialist or coordinator | Require an active company grant and applied binding, current readiness and an acknowledgement on the enrolled host's active delivery lease. Include a personal host owner offer when applicable. Use company `emptyDirectory` and scoped media. When Triager starts a successor Flow it places under that Flow's own authority. A Space source still requires its own read authorization. Stand operations retain their stand connector. |
 | External REST, external MCP and Scratch | Bind isolation to the native Run or command while retaining the external operation identity, including version, issuer, operation kind, canonical target, normalized input and client key. Reauthorize repeat reads. An approved Scratch replacement can republish only its authorized inputs and verify readback under the new epoch. Live processes, ACP handles and operational continuations stay on their original host. Webhook delivery is a Web action with its own authorization. |
 
+**Implemented developer controls.** A [Darwin check](../../supervisor/scripts/isolation/darwin-workspace-command.ts)
+uses an offline worktree, a fixed shell and private output. The monitor records
+the worker exit separately after scope retirement. A failed check publishes no
+artifacts. Gate refusal and unproved retirement retain the owner. A
+[project setup](../../supervisor/src/protected-project-setup.ts) uses an
+independent operation receipt and install generation. Registration and
+permission to start share the policy deadline. Late success is rejected even
+when retirement is provable. A committed operation replays its receipt.
+Both controls require a trusted developer driver. Other command classes,
+unqualified probes and general protected setup remain unavailable.
+
+The [private cache fixture](../../supervisor/src/darwin-command-local-grants.ts)
+pins host-selected binaries and allocates a fresh directory per execution.
+It establishes no policy-selected tool grant. A [live preview relay](../../supervisor/src/live-preview-container.ts)
+checks the container incarnation, lease, service port and deadline. Expiry
+closes a live stream and an unused listener even when container cleanup is late.
+
+On operational cleanup the [archive owner](../../supervisor/src/workspace-archive.ts)
+uses the sealed archive's parent commit as the expected worktree head.
+An intervening writer, a symbolic branch or missing attribution prevents
+release. Recovery cannot adopt an observed replacement as the expected head.
+
 ### Standalone admission and replay
 
 The [project agent launch](../../web/lib/agents/launch.ts) supports an
@@ -248,14 +270,19 @@ absolute expiry and the allowed elapsed time. Retire idle connections too.
 The [socket checks](../../supervisor/src/__tests__/host-egress-lease.integration.test.ts)
 exercise a delayed lookup, owner loss, a time jump and a live stream.
 
-The [local compatibility test](../../supervisor/test/isolation/darwin-codex.test.ts)
-uses a test-only CONNECT listener and one HTTPS origin. It supplies the
-owner directly. Product use requires independent evidence that the process
-opening the connection belongs to the live native scope. A listener port,
-shared service account or claimed execution ID is insufficient. Prove that
-a sibling with the same configuration receives no route before DNS or
-dialing. Refuse ambiguous ownership and a connection to a retired listener
-even when the port is reused. Protected network access remains unavailable.
+The [CONNECT listener](../../supervisor/src/host-egress-listener.ts) checks
+the peer before resolving a destination. On Darwin the
+[native verifier](../../supervisor/native/maister-darwin-egress-peer.c)
+checks the original monitor's process generation and coalition and matches
+the accepted socket to a current descendant. A listener port, shared account
+or client-supplied identity is insufficient. Reject inconclusive ownership,
+retired listeners and stale clients even when the port is reused. The
+[pinned client test](../../supervisor/test/isolation/darwin-codex.test.ts)
+uses a temporary launchd job per adapter and a controlled HTTPS origin.
+A same-account sibling receives no tunnel for the approved authority.
+Connection admission alone does not establish continued ownership after
+descriptor transfer. The production host still withholds protected network
+access pending installed qualification and a reviewed destination catalogue.
 
 ### Internal MCP ownership
 
@@ -274,6 +301,13 @@ Ask origin and version, media owner and attachment publisher. On Stop,
 expiry, assignment change or either owner disappearing, refuse new work,
 close the channel and verify retirement of both scopes before release.
 An independently declared HTTP MCP server needs its own approved destination.
+
+The [native IPC test](../../supervisor/test/isolation/darwin-protected-mcp.test.ts)
+exercises the stdio bridge and the installed workspace façade on a developer
+account. It checks Unix peer identity, direct Web denial and the permitted
+tool set. Its detached façade is a test process. Product activation requires
+the [durable companion owner](../db/execution-isolation.md#protected-mcp-companion-in-sqlite-v34)
+and independent proof of retirement after interruption.
 
 ### Policy resolution and limits
 
@@ -393,6 +427,40 @@ authorized Run snapshot and SSE replay and recheck disclosure on reconnect.
 Keep private paths, process handles, policy bodies and snapshots out of public
 payloads, logs and metrics. Existing authorized transcript and review
 channels retain their own contracts.
+
+The [Run snapshot](../../web/app/api/runs/[runId]/isolation/route.ts)
+at `GET /api/runs/{runId}/isolation` uses the Run inspector's viewer checks
+before and after reading the projection and returns a private, non-cacheable
+response. Slot aliases are stable within a Run. A prior unretired assignment
+continues to show a hold even when the current assignment changes. Missing
+proof cannot turn a legacy slot into a verified one.
+
+The inspector subscribes with `isolation=1` on the existing streams.
+The manager appends `execution.isolation_changed` for binding transitions
+and wakes the shared inspector after commit. Recovery that only holds a
+binding lock sends the inspector wake without acquiring a contended Run
+lock. Both paths invalidate the authorized snapshot. On reconnect read
+again, ignore older reads that finish late, and remove displayed evidence
+when access is refused. A terminal Run can still await native retirement.
+
+### Linux workload view
+
+The Linux developer harness targets an offline linked checkout in the
+delegated workload service. It must refuse the host root, Git administration
+directories, nested repositories, links to other objects and unsupported
+grants. The trusted workspace owner supplies the checkout, generation,
+read-only overlays and individual producer files. A private input and
+producer cannot share an inode or expose their parent directories. The
+launcher checks the physical view again after Bubblewrap has mounted it.
+The workload cannot supply paths, mount options or its own environment.
+
+The private worker sends readiness only after checking namespace separation,
+effective privileges, the mounted identities and access modes. The service
+verifies the assignment, current workspace generation and cgroup limits and
+records the scope before acknowledging release. A failed check leaves no
+permission to start. The cgroup must be empty before cleanup. Portable
+filesystem and request tests cannot qualify the kernel or the installed
+service. This harness advertises no runtime capability.
 
 ## Expectations
 

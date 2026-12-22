@@ -1214,6 +1214,20 @@ with private temp directories, mount a common writable directory and set
 same underlying lock files. Drain active checks before changing the limit or
 directory.
 
+## Execution isolation settings
+
+**Implemented.** Platform administrators set the [platform ceiling and runner
+policy](screens/settings-acp-runners.md#execution-isolation-settings-implemented).
+Authorized project editors set [project restrictions](screens/projects/project-settings-agents.md).
+Review the saved revision before applying a change. A `409 isolation_settings_revision_changed`
+requires reloading the current policy. An omitted grant inherits restrictions.
+An explicit empty list grants nothing in that category.
+
+The installed service currently leaves required isolation off. A write requiring
+it returns `409 isolation_settings_unavailable`. There is no environment variable
+to qualify a workload driver. See [deployment and recovery](deployment.md#execution-isolation-rollout-and-recovery)
+for the difference between a saved policy, current eligibility and applied proof.
+
 ## Test-only isolation selector
 
 `MAISTER_TEST_ISOLATION` is read only by
