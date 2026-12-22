@@ -7,9 +7,9 @@ Planning review master: [bac7508790df3c523cfa6633aa66470a0673c980](https://githu
 Implementation base: [177e92cda01b66ce0c01026589dc09595b0497ed](https://github.com/maister-dev/maister/commit/177e92cda01b66ce0c01026589dc09595b0497ed)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
 
-**Progress** — 7 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
+**Progress** — 8 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
 
-Status: Local implementation in progress. Current work: complete cold External integration with build and invocation evidence. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: migration cutoff evidence and two-worktree template owner checks. Hosted CI is not authorized.
 
 ## Settings
 
@@ -168,9 +168,9 @@ pnpm validate:ai-output-repair-coverage
 
 **Objective and owners.** After C1 ensure one verified owner from acquisition through physical release. `web/test-support/{process-invocation,owned-fixture,real-web,real-supervisor,production-fault-fixture,lane-reaper}.ts` already implement most primitives. Direct Web integration execs Vitest, while `vitest-worktree-root.setup.ts` cleans worker worktrees and the A/B outer runner performs broader terminal release. Prove the difference with actual survivors.
 
-- [ ] **T05 M** Extract the shared invocation scope from `run-stage-ab-tests.mjs` for standalone Web commands and External prebuild, preserving existing `run-supervisor-integration.mjs` and `web/e2e/run.ts` ownership. Distinguish fresh root, verified inherited lease and worker. Keep selection/report policies separate, forward focused arguments, retain Ryuk through worker turnover, release exactly once. Change Web wiring in `web/package.json` without forcing Docker into `mcp/package.json` or unit/build. The shared shell script also serves MCP. Preserve standalone filters and reporter options. Full `validateLaneReport` rejects skipped siblings, so a focused `-t` run needs an explicit expected-case receipt and can never satisfy a full lane. Keep `test:qualification` profile-specific and cover its direct Vitest lifecycle too.
+- [x] **T05 M** Extract the shared invocation scope from `run-stage-ab-tests.mjs` for standalone Web commands and External prebuild, preserving existing `run-supervisor-integration.mjs` and `web/e2e/run.ts` ownership. Distinguish fresh root, verified inherited lease and worker. Keep selection/report policies separate, forward focused arguments, retain Ryuk through worker turnover, release exactly once. Change Web wiring in `web/package.json` without forcing Docker into `mcp/package.json` or unit/build. The shared shell script also serves MCP. Preserve standalone filters and reporter options. Full `validateLaneReport` rejects skipped siblings, so a focused `-t` run needs an explicit expected-case receipt and can never satisfy a full lane. Keep `test:qualification` profile-specific and cover its direct Vitest lifecycle too.
   - [x] Share runner ownership across Web integration, qualification and External. Exercise a filtered PG case, WI-08 and the complete External owner.
-  - [ ] Check inherited leases, custom reporters and exact focused-case receipts across all profiles.
+  - [x] Exercise inherited and standalone leases. Verify exact selected cases on both integration and qualification commands with custom dot and JSON reporters. Keep specialized scenario acceptance under T41.
 - [ ] **T06 M** Register each acquired disposer immediately, including setup children. Stop intake, abort workers and timers, drain SSE/HTTP/WebSocket/ACP, close browser contexts, browser and servers, verify process groups, close pools before DB/container, detach Git worktrees before roots. Continue independent cleanup after errors, aggregate in causal order. Preserve numeric child failure when cleanup also fails. Test failed Web/Supervisor startup and `web/e2e/global-setup.ts` pool release.
   - [x] Preserve child exit 7 on database cleanup failure and close the global setup pool on startup error.
   - [ ] Complete the shutdown matrix for live clients, failed servers and partially initialized fixtures.
@@ -366,6 +366,7 @@ pnpm --filter maister-web test:e2e:librarian
 - [ ] **T33 C** Parameterize equivalent data, move pure computations only after proving the original boundary has no additional failure mode, and replace incidental implementation assertions with user-visible or durable outcomes. Run old and replacement together against the same induced fault, require both to fail then pass. Preserve negative authorization, migration, concurrency, real transport, idempotency, process-death, recovery and platform witnesses. Keep historical artifacts immutable.
 - [ ] **T34 M** Extend collector rejection controls for missing, wrong-project, duplicate, skipped, renamed and partially parameterized cases. Keep requirement, reverse mapping, path, multiplicity, packaged parity and isolation checks independent. Compare actual executed JSON/TAP sets with approved mappings. Record declared vs collected vs passed counts. Coverage percentages cannot substitute. The title scanner in `validate-requirement-coverage.mjs` reads test/spec suffixes, so imported scenario modules can silently lose static anchors. Keep titles in collecting files or prove both directions with the new collector. The commands below include the three unaliased groups missing from both umbrella gates. Compare failures against C1, with no silently dropped groups.
   - [x] Reject missing, duplicate, skipped, wrong-owner and renamed cases, including unnumbered and repeated parameters. Verify 23 requirement groups.
+  - [x] Reject empty focused runs under custom reporters and verify project, files, filtered parameters, digest, first-attempt success and invocation identity.
   - [ ] Compare the remaining actual lane reports with independent approved inventories.
 
 ```sh
@@ -625,6 +626,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T08a passed three independent Docker volume and Git registry controls. Normal cold workbench-git passed 4/4 including the EN/RU checks and real local Git operations. This complements allocation, seed and authenticated interruption evidence.
 
 - T07 RED then GREEN. The new competing-server control resolved against a foreign /login in 20 ms. A per-launch preload ID and port are now required in the current log segment. Real Web readiness and Supervisor harness checks passed 4/4 on Node 24 and 26. The namespace launcher identity remains separately verified.
+
+- T05 RED then GREEN. An empty custom dot selection returned 0 with 4/4 skipped. The same selection now fails explicitly. Filtered dot passed 1 with 3 filtered, default 4/4, WI-08 custom JSON 1/1. Nested and standalone O-reaper passed with actual worker SIGKILL, sibling start, verified release and clean parent. Web types and all 60 runner controls passed.
 
 ## Commit Plan
 

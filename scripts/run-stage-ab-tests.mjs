@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { access, mkdtemp, readFile } from "node:fs/promises";
 import { availableParallelism, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createInvocation, fixtureProcessEnvironment, FIXTURE_WATCHDOG, logInvocation, invocationFromEnvironment, invocationRecords, fixtureLogTail, registerProcess, registerSpawnedProcess, releaseInvocation, signalInvocationGroup } from "../web/test-support/process-invocation.ts";
@@ -415,24 +415,34 @@ export async function runExternalIntegration() {
   });
 }
 
+export function validateStandaloneReceipt(receipt, invocationId, project, expectedFiles) {
+  assert.equal(receipt.invocationId, invocationId, "Foreign standalone receipt");
+  assert(receipt.selected > 0, "Empty standalone Web selection");
+  assert.deepEqual(receipt.projects, [project], "Unexpected standalone project");
+  assert.deepEqual(receipt.files, receipt.requested, "Incomplete Web collection");
+  assert.equal(receipt.passed, receipt.selected, "Incomplete standalone execution");
+  assert.equal(receipt.retries, 0, "Retried standalone Web case");
+  assert.match(receipt.digest, /^[a-f0-9]{64}$/);
+  assert.equal(receipt.executed, receipt.digest, "Changed standalone Web titles");
+  for (const file of expectedFiles)
+    assert.equal(receipt.files.filter(name => name === file).length, 1, "Missing or ambiguous Web selection: " + file);
+}
+
 export async function runStandaloneWeb(project, filters) {
   assert(["integration", "qualification"].includes(project), "Unknown Web project");
   const files = filters.filter(value => value.endsWith("." + project + ".test.ts") && !value.startsWith("-"));
-  const customReport = filters.some(value => /^--(?:reporter|outputFile)(?:[.=]|$)/.test(value));
+  const reporter = fileURLToPath(new URL("./standalone-case-reporter.mjs", import.meta.url));
+  const customReporter = filters.some(value => /^--reporter(?:=|$)/.test(value));
+  const customReport = customReporter || filters.some(value => /^--outputFile(?:[.=]|$)/.test(value));
   return runOwnedVitest({
     slice: "web", files, project, evidenceDirectory: process.env.MAISTER_TEST_EVIDENCE_DIR,
     command(reportPath) {
-      return ["node_modules/vitest/vitest.mjs", "run", "--project", project, ...filters,
-        ...(customReport ? [] : ["--reporter=default", "--reporter=json", "--outputFile=" + reportPath])];
+      return ["node_modules/vitest/vitest.mjs", "run", "--project", project, "--reporter=" + reporter,
+        ...(customReporter ? [] : ["--reporter=default"]),
+        ...(customReport ? [] : ["--reporter=json", "--outputFile=" + reportPath]), ...filters];
     },
     validate: customReport ? undefined : (report) => {
       assert(report.success && report.numPassedTests > 0, "Empty or failed standalone Web selection");
-      for (const file of files) {
-        const matches = report.testResults.filter(suite => suite.name.endsWith("/" + file.replace(/^\.\//, "")));
-        assert.equal(matches.length, 1, "Missing or ambiguous Web selection: " + file);
-      }
-      console.log(JSON.stringify({ event: "standalone-selection", project, selected: report.numPassedTests,
-        filteredOrPending: report.numPendingTests, fullLane: false }));
     },
   });
 }
@@ -449,7 +459,7 @@ async function runOwnedVitest({ slice, files, evidenceDirectory, owningInvocatio
   // parent can reclaim exact resources even if this runner dies before IPC.
   if (owningInvocation) assert.deepEqual(invocationFromEnvironment(), owningInvocation,
     "A/B supplied invocation must match the inherited private lane capability");
-  await Promise.all(files.map((file) => access(join(cwd, file))));
+  await Promise.all(files.map((file) => access(resolve(cwd, file))));
   const directory = await mkdtemp(join(evidenceDirectory ?? tmpdir(), `maister-ab-${slice}-`));
   const invocation = owningInvocation ?? await createInvocation(directory);
   const reportPath = join(directory, "vitest.json");
@@ -524,6 +534,12 @@ async function runOwnedVitest({ slice, files, evidenceDirectory, owningInvocatio
     console.log(JSON.stringify({ slice, files, invocationId: invocation.id, ledger: invocation.directory, node: process.versions.node, bundledUndici: process.versions.undici, concurrency, reportPath, ...status }));
     assert.equal(caughtSignal, undefined, `A/B runner interrupted by ${caughtSignal}`);
     assert.equal(status.code, 0, "A/B integration runner failed");
+    if (project) {
+      const receipt = JSON.parse(await readFile(join(invocation.directory, "standalone.json"), "utf8"));
+      validateStandaloneReceipt(receipt, invocation.id, project, files.map(file => resolve(cwd, file)));
+      console.log(JSON.stringify({ event: "standalone-selection", project, selected: receipt.selected,
+        filteredOrPending: receipt.filtered, digest: receipt.digest, fullLane: false }));
+    }
     if (validate) {
       const report = JSON.parse(await readFile(reportPath, "utf8"));
 

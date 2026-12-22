@@ -10,6 +10,7 @@ import { expect, it } from "vitest";
 import { assertBoundedReaperAcquisition } from "../reaper-acquisition-control";
 import {
   assertInvocationGroupEmpty,
+  assertInvocationReleased,
   createInvocation,
   fixtureProcessEnvironment,
   FIXTURE_WATCHDOG,
@@ -80,6 +81,8 @@ async function runNestedControl(): Promise<void> {
       message !== null &&
       "event" in message &&
       message.event === "completed" &&
+      "invocationId" in message &&
+      message.invocationId === invocation.id &&
       "reportPath" in message &&
       typeof message.reportPath === "string"
     )
@@ -133,6 +136,7 @@ async function runNestedControl(): Promise<void> {
         reportPath.endsWith("/vitest.json"),
       output,
     ).toBe(true);
+    await assertInvocationReleased(invocation);
   } catch (error) {
     failure = error;
   } finally {
@@ -168,9 +172,12 @@ async function runNestedControl(): Promise<void> {
       cleanupErrors.push(error);
     }
     if (!child.pid || child.exitCode !== null || child.signalCode !== null) {
-      cleanupErrors.push(
-        ...(await releaseInvocation(invocation, "direct reaper control")),
-      );
+      // A missing receipt or surviving resource transfers containment back
+      // to the parent. A successful release is independently checked above.
+      if (failure || cleanupErrors.length)
+        cleanupErrors.push(
+          ...(await releaseInvocation(invocation, "direct reaper control")),
+        );
     } else {
       cleanupErrors.push(
         new Error(

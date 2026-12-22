@@ -1104,6 +1104,53 @@ export async function registerContainer(
   await writeRecord(invocation, { kind: "container", id });
 }
 
+async function listInvocationContainers(
+  invocation: Invocation,
+): Promise<string[]> {
+  const { stdout } = await execFileAsync(
+    "docker",
+    [
+      "container",
+      "ls",
+      "--all",
+      "--no-trunc",
+      "--filter",
+      `label=${INVOCATION_CONTAINER_LABEL}=${invocation.id}`,
+      "--format",
+      "{{.ID}}",
+    ],
+    { timeout: 30_000 },
+  );
+
+  return stdout.trim().split("\n").filter(Boolean);
+}
+
+/** A parent verifies its child's completed release without repeating disposal. */
+export async function assertInvocationReleased(
+  invocation: Invocation,
+): Promise<void> {
+  await assertInvocationProcessesQuiescent(invocation);
+  const records = await invocationRecords(invocation);
+
+  if (
+    records.some((record) => record.kind === "container") &&
+    (await listInvocationContainers(invocation)).length
+  )
+    throw new InvocationOwnershipError("owned database survived lane release");
+  for (const record of records) {
+    if (record.kind !== "root") continue;
+    try {
+      await lstat(record.root);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    throw new InvocationOwnershipError(
+      `root survived lane release: ${record.rootRole}`,
+    );
+  }
+}
+
 /** Ryuk may be shared with live sibling lanes, so it cannot own this boundary. */
 export async function removeInvocationContainers(
   invocation: Invocation,
@@ -1118,25 +1165,7 @@ export async function removeInvocationContainers(
     throw new InvocationOwnershipError(
       "cannot remove containers while invocation clients remain alive",
     );
-  const list = async (): Promise<string[]> => {
-    const { stdout } = await execFileAsync(
-      "docker",
-      [
-        "container",
-        "ls",
-        "--all",
-        "--no-trunc",
-        "--filter",
-        `label=${INVOCATION_CONTAINER_LABEL}=${invocation.id}`,
-        "--format",
-        "{{.ID}}",
-      ],
-      { timeout: 30_000 },
-    );
-
-    return stdout.trim().split("\n").filter(Boolean);
-  };
-  const containers = await list();
+  const containers = await listInvocationContainers(invocation);
 
   for (const id of containers) {
     if (!/^[a-f0-9]{64}$/u.test(id))
@@ -1170,11 +1199,11 @@ export async function removeInvocationContainers(
       });
     } catch (error) {
       if (error instanceof InvocationOwnershipError) throw error;
-      if ((await list()).includes(id)) throw error;
+      if ((await listInvocationContainers(invocation)).includes(id)) throw error;
       // Concurrent normal teardown or Ryuk already removed this exact object.
     }
   }
-  if ((await list()).length)
+  if ((await listInvocationContainers(invocation)).length)
     throw new InvocationOwnershipError(
       "invocation containers survived terminal cleanup",
     );

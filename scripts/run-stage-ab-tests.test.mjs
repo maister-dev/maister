@@ -4,12 +4,29 @@ import { test } from "node:test";
 import YAML from "yaml";
 import { fileURLToPath } from "node:url";
 
-import { assertCurrentReport, laneFailure, isolationCaseTitles, laneConcurrency, lanePackages, laneSuites, vitestArgs, validateLaneReport, requiredIsolationCases, webShardFiles, webRemainderFiles, parseLaneInvocation } from "./run-stage-ab-tests.mjs";
+import { validateStandaloneReceipt, assertCurrentReport, laneFailure, isolationCaseTitles, laneConcurrency, lanePackages, laneSuites, vitestArgs, validateLaneReport, requiredIsolationCases, webShardFiles, webRemainderFiles, parseLaneInvocation } from "./run-stage-ab-tests.mjs";
 import { databaseSites } from "./test-database-sites.mjs";
 import { compareTestCases } from "./compare-test-cases.mjs";
 import { COVERAGE_GROUPS } from "./validate-requirement-coverage.mjs";
 import { externalIntegrationFiles } from "./validate-external-collection.mjs";
 import { buildMaxWorkers, testMaxWorkers } from "./validation-resources.mjs";
+
+test("custom reporter receipts cannot pass empty, drifted, stale or retried standalone selections", () => {
+  const file = "/web/app/[id]/sample.integration.test.ts";
+  const digest = "a".repeat(64);
+  const receipt = {
+    invocationId: "current", projects: ["integration"], requested: [file], files: [file],
+    selected: 1, filtered: 3, passed: 1, retries: 0, digest, executed: digest, fullLane: false,
+  };
+  const verify = row => validateStandaloneReceipt(row, "current", "integration", [file]);
+
+  verify(receipt);
+  for (const change of [
+    { invocationId: "other" }, { selected: 0, passed: 0 }, { projects: ["qualification"] },
+    { requested: [file, "missing"] }, { files: [], requested: [] }, { passed: 0 },
+    { executed: "b".repeat(64) }, { files: [file, file], requested: [file, file] }, { retries: 1 },
+  ]) assert.throws(() => verify({ ...receipt, ...change }), assert.AssertionError);
+});
 
 test("fixture inventory distinguishes historical, template and dynamic ownership without copying database arguments", () => {
   const sites = databaseSites("suite.ts", [
