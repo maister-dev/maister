@@ -380,6 +380,10 @@ test("project registration, Scratch and review keep their integration and authen
 test("qualification observations have unique groups and stay outside mandatory artifacts", () => {
   const workflow = YAML.parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
   const owners = new Map([
+    ["lint-typecheck-unit", [
+      "dependencies", "onboarding", "web-lint", "web-check", "host-lint", "host-check", "host-unit", "host-integration",
+      "mcp-check", "mcp-build", "mcp-stdio", "mcp-unit", "mcp-wire", "stand-check", "stand-integration",
+    ]],
     ["execution-isolation", ["preflight-1", "part-1"]],
     ["execution-isolation-complete", ["combined"]],
     ["execution-image", ["image-build", "image-mcp", "image-binary", "image-http", "image-users", "image-addressed", "image-assigned"]],

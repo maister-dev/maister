@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T38, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C5 Scratch terminal delivery and C7 browser stability. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C7 build and browser timing, C5 Scratch delivery, C4 SQL history writers. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -626,6 +626,7 @@ node scripts/validate-requirement-coverage.mjs --group operational-preparation-r
   - [x] Separate Node 26 compatibility into runtime and transport observations. Reject partial runtime membership and mixed groups, verify both execution-ab owners and retain the original Vitest and Playwright artifacts.
   - [x] Add Docker-free Web unit summaries on both Node lines. Check the reporter start time, all tracked files, per-case success, title digests and run counts, retaining the original External validation.
   - [x] Wire separate resource files for isolation, combined gate, image, replicas, native targets and installed Stage D. Verify 75/75 on Node 24 and 26 and recheck foreign SHA and repeat-write refusal on Node 24. Preserve raw owner directories and exit codes.
+  - [x] Instrument the Docker-free job's frozen install, onboarding, lint, checks and package test commands in 15 disjoint groups. Require the separate always-upload artifact and preserve the Web unit and MCP report validators.
   - [ ] Verify actual uploads, cancellation and measurement cost for these jobs. Cover the remaining owners, keeping diagnostics outside the strict isolation and Stage D payloads.
 
 ```sh
@@ -1155,6 +1156,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C4 T13. RED empty caller list on the renamed history fixture. GREEN 76/76 Stage controls on both Node lines and all docs validators. All 709 suite-local Run sites now have consumer evidence, including the two E2E owners, admission-gate and judge-throttle. 12/56 support writes have direct import evidence. Keep 43 seed writers and the consensus wrapper separate for transitive review.
 
 - C1/C9 T02/T37/T38. GitHub job metadata, first attempts only. In order 51013149111, 50889339433, 50830484116, successful pnpm setup count/seconds 30/1325, 32/1274, 32/1329. Frozen installs 30/717, 32/716, 32/766. Browser provisioning including OS dependencies 13/333, 14/725, 14/312. These are aggregate step seconds, not additive critical path or download-only costs. A/B Web job wall seconds [1077,4014,1275], [1218,4368,983 failed], [1388 failed,4062,971]. On 51013149111 attempt 1 Intel part 3 failed during pnpm setup. Part 2 failed in isolation on both attempts. Native arm64 cancelled on the first. Preserve the skipped PR-only jobs. No cache, worker or sharding change inferred from incomplete attempts.
+
+- C9 T39. RED missing groups for lint-typecheck-unit. GREEN 76/76 on both Node lines, docs passed. The complete job excludes Docker sampling. Only the aggregate counters enter resources-lint-typecheck-unit-attempt-<attempt>. The original unit and wire reports stay with their validators. Hosted upload proof remains open.
 
 ## Commit Plan
 

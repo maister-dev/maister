@@ -45,7 +45,7 @@ jobs:
           cache_dependency_path: pnpm-lock.yaml
 
       - name: Install dependencies (monorepo root)
-        run: pnpm install --frozen-lockfile
+        run: node scripts/observe-tests.mjs cold --qualification dependencies pnpm install --frozen-lockfile
 
       # These were local-only gates: `validate:docs` is not reachable from any
       # hook this repo actually ships, so a schema change could land with a stale
@@ -61,15 +61,15 @@ jobs:
           pnpm validate:contracts:schemas
           pnpm validate:requirements
           node scripts/test-inventory.mjs > "$RUNNER_TEMP/test-inventory.json"
-          pnpm test:supervisor-onboarding
+          node scripts/observe-tests.mjs cold --qualification onboarding pnpm test:supervisor-onboarding
 
       - name: Lint (web)
-        run: pnpm --filter maister-web lint
+        run: node scripts/observe-tests.mjs cold --qualification web-lint pnpm --filter maister-web lint
 
       - name: Typecheck (web)
         env:
           NODE_OPTIONS: --max-old-space-size=8192
-        run: pnpm --filter maister-web typecheck
+        run: node scripts/observe-tests.mjs cold --qualification web-check pnpm --filter maister-web typecheck
 
       - name: Unit tests (web)
         id: measured_web_units
@@ -94,34 +94,42 @@ jobs:
           retention-days: 7
 
       - name: Lint (supervisor)
-        run: pnpm --filter @maister/supervisor exec eslint .
+        run: node scripts/observe-tests.mjs cold --qualification host-lint pnpm --filter @maister/supervisor exec eslint .
 
       - name: Typecheck (supervisor)
-        run: pnpm --filter @maister/supervisor typecheck
+        run: node scripts/observe-tests.mjs cold --qualification host-check pnpm --filter @maister/supervisor typecheck
 
       - name: Unit tests (supervisor)
-        run: pnpm --filter @maister/supervisor test:unit
+        run: node scripts/observe-tests.mjs cold --qualification host-unit pnpm --filter @maister/supervisor test:unit
 
       - name: Integration tests (supervisor)
-        run: pnpm --filter @maister/supervisor test:integration
+        run: node scripts/observe-tests.mjs cold --qualification host-integration pnpm --filter @maister/supervisor test:integration
 
       - name: Typecheck, build and verify internal MCP
         run: |
-          pnpm --filter @maister/mcp typecheck
-          pnpm --filter @maister/mcp build
-          pnpm --filter @maister/mcp verify:stdio-contract
+          node scripts/observe-tests.mjs cold --qualification mcp-check pnpm --filter @maister/mcp typecheck
+          node scripts/observe-tests.mjs cold --qualification mcp-build pnpm --filter @maister/mcp build
+          node scripts/observe-tests.mjs cold --qualification mcp-stdio pnpm --filter @maister/mcp verify:stdio-contract
 
       - name: Unit, API and stdio tests (internal MCP)
         run: |
-          pnpm --filter @maister/mcp test:unit --reporter=json --reporter=default --outputFile="$RUNNER_TEMP/external-mcp.json"
+          node scripts/observe-tests.mjs cold --qualification mcp-unit pnpm --filter @maister/mcp test:unit --reporter=json --reporter=default --outputFile="$RUNNER_TEMP/external-mcp.json"
           node scripts/validate-external-collection.mjs mcp "$RUNNER_TEMP/external-mcp.json"
-          pnpm --filter @maister/mcp test:integration --reporter=json --reporter=default --outputFile="$RUNNER_TEMP/external-wire.json"
+          node scripts/observe-tests.mjs cold --qualification mcp-wire pnpm --filter @maister/mcp test:integration --reporter=json --reporter=default --outputFile="$RUNNER_TEMP/external-wire.json"
           node scripts/validate-external-collection.mjs wire "$RUNNER_TEMP/external-wire.json"
 
       - name: Typecheck and integration tests (Stand Connector)
         run: |
-          pnpm --filter @maister/stand-connector typecheck
-          pnpm --filter @maister/stand-connector test:integration
+          node scripts/observe-tests.mjs cold --qualification stand-check pnpm --filter @maister/stand-connector typecheck
+          node scripts/observe-tests.mjs cold --qualification stand-integration pnpm --filter @maister/stand-connector test:integration
+      - name: Preserve Docker-free resource observations
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: resources-lint-typecheck-unit-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-qualification/*.json
+          retention-days: 7
+          if-no-files-found: warn
 
   external-api-integration:
     name: External API, MCP packaged & migration integration (web testcontainers)

@@ -190,6 +190,12 @@ cannot prove qualification. No raw process list or command arguments
 are in these uploads. Windows records elapsed time and exit only.
 Use original lane reports for selection, build identity and cleanup.
 
+The Docker-free job measures its frozen install, lint, type checks,
+onboarding, Supervisor, MCP and stand connector commands in separate
+groups. The observer needs only Node built-ins and the checkout for the
+install measurement. It never probes Docker in this job. Keep the MCP
+unit and wire selection checks on their original reports.
+
 Both Web unit jobs compare the Vitest JSON report with tracked unit files
 and retain a digest of the complete title multiset. The observer skips
 Docker sampling in the `webUnit` group. A null cleanup count means the

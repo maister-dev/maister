@@ -304,8 +304,9 @@ process.on("SIGTERM", terminate);
 process.on("SIGINT", interrupt);
 let pending;
 let dockerPending;
-// The Web unit lane must work without a daemon, including on hosts with no Docker CLI.
-const dockerFree = identity.group === "webUnit" || (qualification && (name.startsWith("native-") || name === "combined"));
+// The entire Docker-free job must work even without the Docker CLI.
+const dockerFree = identity.job === "lint-typecheck-unit" || identity.group === "webUnit" ||
+  (qualification && (name.startsWith("native-") || name === "combined"));
 const dockerInterval = dockerFree ? undefined : setInterval(() => {
   if (dockerPending) {
     missedDockerTicks++;
