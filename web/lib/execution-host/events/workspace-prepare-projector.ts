@@ -404,7 +404,34 @@ export async function applyWorkspaceEvidence(
     if (receipt.operationId === "stageCCancelWorkload")
       await assertLegacyWorkspaceCancellation(tx, receipt.target.commandId);
   }
-  if (command.state === "succeeded" || command.state === "failed") return;
+  if (command.state === "succeeded" || command.state === "failed") {
+    if (
+      !command.retiredAt &&
+      command.payload.isolationIntent !== undefined &&
+      receipt.operationId === "stageCRunWorkload" &&
+      receipt.phase !== "indeterminate"
+    ) {
+      const terminal = command.state === "succeeded" ? command.result : command.lastError;
+      if (
+        receipt.phase !== (command.state === "succeeded" ? "completed" : "rejected") ||
+        terminal?.eventId !== event.id ||
+        receipt.eventId !== event.id
+      ) throw inconsistent();
+
+      // Older failed commands have the original refusal fields without the outcome digest.
+      const storedOutcome = terminal.outcomeSha256 ??
+        (receipt.phase === "rejected"
+          ? workspaceEvidenceDigest({ refusal: {
+              code: terminal.code,
+              message: terminal.message,
+              ...(terminal.details !== undefined && { details: terminal.details }),
+            } })
+          : undefined);
+      if (storedOutcome !== receipt.outcomeSha256) throw inconsistent();
+      await foldWorkspaceIsolationRetirement(tx, command, receipt.owner.hostKey, receipt);
+    }
+    return;
+  }
   if (receipt.operationId === "stageCPublish" || receipt.operationId === "stageCSync" || receipt.operationId === "stageCPreserve" || receipt.operationId === "stageCRelease") {
     await applyRetainedWorkspaceReceipt(tx, event, command, receipt);
 
@@ -573,7 +600,10 @@ export async function applyWorkspaceEvidence(
         ...receipt.refusal,
         eventId: event.id,
         ...(receipt.operationId === "stageCRunWorkload" && receipt.isolationRetirement &&
-          { isolationRetirement: receipt.isolationRetirement }),
+          {
+            isolationRetirement: receipt.isolationRetirement,
+            outcomeSha256: receipt.outcomeSha256,
+          }),
       },
       { transportState: "acknowledged" },
     );

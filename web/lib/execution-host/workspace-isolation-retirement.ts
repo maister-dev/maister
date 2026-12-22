@@ -7,7 +7,7 @@ import type {
 import type { ExecutionCommand } from "@/lib/db/schema";
 import type { Db } from "./db";
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 
 import {
   WORKSPACE_RUN_OPERATION,
@@ -20,11 +20,12 @@ import { parseIsolationRetirement } from "../../../runtime/execution-isolation";
 import { matchesStoredIsolationRetirement } from "./isolation-retirement";
 import { wasProvenUnsent } from "./outbound-command-continuity";
 import {
+  assertWorkspaceIsolationReceiptPeer,
   assertWorkspaceReceipt,
   retainedWorkspaceWorkloadRequest,
 } from "./workspace-prepare-delivery";
 
-import { executionIsolationBindings as bindings } from "@/lib/db/schema";
+import { executionHosts, executionIsolationBindings as bindings } from "@/lib/db/schema";
 import { publishRunIsolationChanged } from "@/lib/execution-isolation/run-projection-events";
 
 type TerminalWorkloadReceipt = Extract<
@@ -108,6 +109,38 @@ async function storeWorkspaceIsolationRetirement(
   await publishRunIsolationChanged(tx, command.runId, binding.id, "retired");
 }
 
+async function canRecordCurrentWorkspaceApplication(
+  tx: Db,
+  command: ExecutionCommand,
+  binding: Binding,
+): Promise<boolean> {
+  const [host] = await tx
+    .select()
+    .from(executionHosts)
+    .where(eq(executionHosts.id, binding.executionHostId))
+    .for("share");
+  if (!host?.lastBootId || host.retiredAt || host.hostKey !== binding.hostKey)
+    throw new WorkspaceIsolationSettlementError(command.id);
+  if (host.lastBootId === binding.hostBootId) return true;
+
+  await assertWorkspaceIsolationReceiptPeer(tx, command, host);
+
+  // Evaluate the current address with just the boot replaced. The persisted
+  // binding and the receipt still refer to the original boot.
+  const [address] = await tx
+    .select({
+      current: sql<boolean>`public.isolation_target_is_current(
+        jsonb_populate_record(${bindings}, jsonb_build_object('host_boot_id', ${host.lastBootId}::text))
+      )`,
+    })
+    .from(bindings)
+    .where(eq(bindings.id, binding.id));
+  if (!address?.current)
+    throw new WorkspaceIsolationSettlementError(command.id);
+
+  return false;
+}
+
 /** Fold physical retirement inside the caller's locked terminal command transaction. */
 export async function foldWorkspaceIsolationRetirement(
   tx: Db,
@@ -152,7 +185,10 @@ export async function foldWorkspaceIsolationRetirement(
   if (binding.state === "retired") {
     if (
       !matchesStoredIsolationRetirement(binding, proof) ||
-      (applied && !binding.appliedAt)
+      (applied && !binding.appliedAt &&
+        (command.state !== "succeeded" ||
+          command.result?.eventId !== receipt.eventId ||
+          command.result?.outcomeSha256 !== receipt.outcomeSha256))
     )
       throw new WorkspaceIsolationSettlementError(command.id);
 
@@ -165,6 +201,11 @@ export async function foldWorkspaceIsolationRetirement(
   if (applied && !binding.appliedAt) {
     if (binding.stopRequestedAt)
       throw new WorkspaceIsolationSettlementError(command.id);
+
+    if (!(await canRecordCurrentWorkspaceApplication(tx, command, binding))) {
+      await storeWorkspaceIsolationRetirement(tx, command, binding, proof);
+      return;
+    }
 
     // The DB guard authorizes first application against the current target.
     // This intermediate state is visible only inside the terminal transaction.

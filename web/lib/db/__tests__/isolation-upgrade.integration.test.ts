@@ -11,6 +11,7 @@ import { canonicalCommandJson } from "../../../../runtime/command-json";
 import { CAPABILITY_PROFILE_V2 } from "../../../../runtime/execution-host-address";
 import { EXECUTION_ISOLATION } from "../../../../runtime/execution-host-profile";
 import {
+  WORKSPACE_TERMINAL_EVENT,
   workspaceCommandRequestDigest,
   workspaceEvidenceDigest,
   type WorkspaceWorkloadReceipt,
@@ -30,6 +31,8 @@ import {
   markFailed,
   markSucceeded,
 } from "@/lib/execution-host/commands";
+import { applyWorkspaceEvidence } from "@/lib/execution-host/events/workspace-prepare-projector";
+import { ExecutionEventProjectionError } from "@/lib/execution-host/events/projector";
 import { assertExecutionHostReadOwner } from "@/lib/execution-host/transports/read-authority";
 import {
   foldUnsentWorkspaceIsolationRetirement,
@@ -818,21 +821,117 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
       await expect(
         workloadDb.transaction(async (tx) => {
           const workload = await getCommand(tx, workloadCommandId);
-
           if (!workload) throw new Error("Missing fixture workload");
-          await tx.execute(
-            sql`UPDATE execution_hosts SET last_boot_id=${randomUUID()} WHERE id=${host.id}`,
-          );
-          await foldWorkspaceIsolationRetirement(
-            tx,
-            workload,
-            host.hostKey,
-            receipt,
-          );
+
+          const replacementBoot = randomUUID();
+          const establishPeer = async (peerStore: string): Promise<void> => {
+            const capabilities = {
+              capabilityEvidence: {
+                evidenceVersion: 1, sourceMode: "direct", bootId: replacementBoot,
+                storeId: peerStore, observedAt: issuedAt,
+              },
+              isolation: {
+                version: 1, hostKey: host.hostKey, storeId: peerStore, bootId: replacementBoot,
+                build: "fixture-build", os: "darwin", osVersion: "26.0", arch: "arm64",
+                driver: "darwin_seatbelt", driverVersion: "1",
+                profiles: [{ workloadClass: "workspace_command", workspace: "worktree", network: "none", hardLimits: [] }],
+              },
+            };
+            await tx.execute(sql`UPDATE execution_hosts
+              SET last_boot_id=${replacementBoot}, capabilities=capabilities || ${JSON.stringify(capabilities)}::jsonb
+              WHERE id=${host.id}`);
+          };
+          await establishPeer(randomUUID());
+          await expect(
+            foldWorkspaceIsolationRetirement(tx, workload, host.hostKey, receipt),
+          ).rejects.toMatchObject({ details: { reason: "isolation_unavailable" } });
+
+          await establishPeer(store);
+          await expect(
+            tx.transaction(async (savepoint) => {
+              await savepoint.update(executionIsolationBindings)
+                .set({ stopRequestedAt: new Date() })
+                .where(eq(executionIsolationBindings.id, workloadBindingId));
+              await foldWorkspaceIsolationRetirement(savepoint, workload, host.hostKey, receipt);
+            }),
+          ).rejects.toBeInstanceOf(WorkspaceIsolationSettlementError);
+
+          const event: dbSchema.ExecutionEvent = {
+            id: receipt.eventId,
+            source: "host",
+            sourceKey: null,
+            runId: run,
+            executionHostId: host.id,
+            eventStreamId: null,
+            hostSequence: 1n,
+            executionAssignmentId: assignment,
+            assignmentEpoch: 1,
+            runSessionIncarnationId: null,
+            hostBootId: boot,
+            hostSessionId: null,
+            envelopeVersion: 1,
+            eventType: WORKSPACE_TERMINAL_EVENT,
+            payloadSchema: WORKSPACE_TERMINAL_EVENT,
+            payload: { workspaceReceipt: receipt },
+            payloadSha256: null,
+            payloadBytes: null,
+            occurredAt: new Date(issuedAt),
+            receivedAt: new Date(issuedAt),
+            runSequence: 1n,
+            ingestDisposition: "accepted",
+            ingestError: null,
+          };
+          await expect(tx.transaction(async (savepoint) => {
+            const refusal = { code: "PRECONDITION", message: "Refused", details: { reason: "isolation_unavailable" } };
+            const rejected = {
+              phase: "rejected",
+              commandId: receipt.commandId,
+              operationId: receipt.operationId,
+              target: receipt.target,
+              owner: receipt.owner,
+              eventId: receipt.eventId,
+              streamId: receipt.streamId,
+              requestSha256: receipt.requestSha256,
+              outcomeSha256: workspaceEvidenceDigest({ refusal }),
+              refusal,
+              isolationRetirement: receipt.isolationRetirement,
+            };
+            const rejectedEvent = { ...event, payload: { workspaceReceipt: rejected } };
+            await applyWorkspaceEvidence(savepoint, rejectedEvent);
+            await applyWorkspaceEvidence(savepoint, rejectedEvent);
+            await expect(applyWorkspaceEvidence(savepoint, event)).rejects.toBeInstanceOf(ExecutionEventProjectionError);
+            await expect(applyWorkspaceEvidence(savepoint, {
+              ...event,
+              payload: { workspaceReceipt: {
+                ...rejected, isolationRetirement: { ...receipt.isolationRetirement, evidenceDigest: "e".repeat(64) },
+              } },
+            })).rejects.toBeInstanceOf(WorkspaceIsolationSettlementError);
+            throw rollback;
+          })).rejects.toBe(rollback);
+          await applyWorkspaceEvidence(tx, event);
+          const [historical] = await tx.select().from(executionIsolationBindings)
+            .where(eq(executionIsolationBindings.id, workloadBindingId));
+          expect(historical).toMatchObject({
+            state: "retired", appliedAt: null, appliedDigest: null, driver: null,
+            executionId: workloadExecutionId, retirementDigest,
+          });
+          expect(await getCommand(tx, workload.id)).toMatchObject({
+            state: "succeeded",
+            result: { ...result, eventId: receipt.eventId, outcomeSha256: receipt.outcomeSha256,
+              isolationRetirement: receipt.isolationRetirement },
+          });
+          await applyWorkspaceEvidence(tx, event);
+          const changedResult = { ...result, isolationApplied: { ...result.isolationApplied,
+            appliedAt: new Date(Date.parse(issuedAt) - 1).toISOString() } };
+          await expect(applyWorkspaceEvidence(tx, {
+            ...event,
+            payload: { workspaceReceipt: {
+              ...receipt, result: changedResult, outcomeSha256: workspaceEvidenceDigest({ result: changedResult }),
+            } },
+          })).rejects.toBeInstanceOf(ExecutionEventProjectionError);
+          throw rollback;
         }),
-      ).rejects.toMatchObject({
-        cause: { constraint: "isolation_binding_address" },
-      });
+      ).rejects.toBe(rollback);
 
       await expect(
         workloadDb.transaction(async (tx) => {
