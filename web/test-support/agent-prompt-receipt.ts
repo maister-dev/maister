@@ -1,10 +1,12 @@
 import type { DatabaseFaultBarrier } from "./fault-barriers";
+import type { ExecutionHostTransport } from "@/lib/execution-host/contracts";
 import type { Db } from "@/lib/execution-host/db";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { expect } from "vitest";
 
 import { poll } from "./durable-workers-ledger";
+import { createDeterministicBarrier } from "./remote-operational";
 
 import {
   agentTurns,
@@ -15,6 +17,67 @@ import {
   runs,
 } from "@/lib/db/schema";
 import { CANONICAL_PROJECTION_CONSUMERS } from "@/lib/execution-host/events/projection-consumers";
+
+type CreateWitness = Readonly<{ commandId: string; hostSessionId: string }>;
+type HeldReply = Readonly<{
+  awaitReached(): Promise<CreateWitness>;
+  release(): void;
+}>;
+
+// The host really creates the session. Keep only its HTTP reply pending while
+// the independent event consumer tries to activate that same incarnation.
+export function controlResumeCreate(inner: ExecutionHostTransport): Readonly<{
+  transport: ExecutionHostTransport;
+  holdNext(runId: string): HeldReply;
+}> {
+  let pending:
+    { runId: string; hold(witness: CreateWitness): Promise<void> } | undefined;
+
+  return {
+    transport: {
+      ...inner,
+      async createSession(envelope, options) {
+        const target =
+          pending?.runId === envelope.fence.runId ? pending : undefined;
+
+        if (target) pending = undefined;
+        const result = await inner.createSession(envelope, options);
+
+        if (target)
+          await target.hold({
+            commandId: envelope.command.id,
+            hostSessionId: result.sessionId,
+          });
+
+        return result;
+      },
+    },
+    holdNext(runId) {
+      if (pending) throw new Error("A session create reply is already armed");
+      const gate = createDeterministicBarrier("agent-resume-create");
+      let reply: CreateWitness | undefined;
+
+      pending = {
+        runId,
+        hold(witness) {
+          reply = witness;
+
+          return gate.enter();
+        },
+      };
+
+      return {
+        async awaitReached() {
+          await gate.awaitReached();
+          if (!reply) throw new Error("Missing held session create reply");
+
+          return reply;
+        },
+        release: () => gate.release(),
+      };
+    },
+  };
+}
 
 // Inspect the turn and its current binding in one snapshot. A delayed create
 // can have an incarnation before the prompt command exists.
@@ -138,8 +201,12 @@ async function retryBlockedActivation(
   db: Db,
   runId: string,
   activation: DatabaseFaultBarrier,
-): Promise<string> {
-  await activation.awaitReached();
+  reply: HeldReply,
+): Promise<CreateWitness & { eventId: string }> {
+  const [witness] = await Promise.all([
+    reply.awaitReached(),
+    activation.awaitReached(),
+  ]).finally(reply.release);
   const eventId = await poll(
     async () => {
       const [consumer] = await db
@@ -180,7 +247,7 @@ async function retryBlockedActivation(
   await activation.release();
   await activation.close();
 
-  return eventId;
+  return { ...witness, eventId };
 }
 
 export async function expectRetriedAgentResume(
@@ -188,9 +255,10 @@ export async function expectRetriedAgentResume(
   runId: string,
   ordinal: number,
   activation: DatabaseFaultBarrier,
+  reply: HeldReply,
 ): Promise<void> {
   const [retry, accepted] = await Promise.allSettled([
-    retryBlockedActivation(db, runId, activation),
+    retryBlockedActivation(db, runId, activation, reply),
     expectAcceptedAgentResume(db, runId, ordinal),
   ]);
 
@@ -209,6 +277,8 @@ export async function expectRetriedAgentResume(
         db
           .select({
             event: executionEvents.eventType,
+            commandId: sql<string>`${executionEvents.payload}->>'createdByCommandId'`,
+            hostSessionId: executionEvents.hostSessionId,
             incarnation: runSessionIncarnations.state,
             ordinal: agentTurns.ordinal,
           })
@@ -227,12 +297,20 @@ export async function expectRetriedAgentResume(
           .where(
             and(
               eq(executionEvents.runId, runId),
-              eq(executionEvents.id, retry.value),
+              eq(executionEvents.id, retry.value.eventId),
               eq(agentTurns.runId, runId),
               eq(agentTurns.ordinal, ordinal),
             ),
           ),
       { timeout: 30000, interval: 25 },
     )
-    .toEqual([{ event: "session.created", incarnation: "active", ordinal }]);
+    .toEqual([
+      {
+        event: "session.created",
+        commandId: retry.value.commandId,
+        hostSessionId: retry.value.hostSessionId,
+        incarnation: "active",
+        ordinal,
+      },
+    ]);
 }

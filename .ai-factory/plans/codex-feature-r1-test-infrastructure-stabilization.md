@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C5 recovery and task admission diagnostics. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C5 stability, C4 fixture attribution, C7 browser isolation and C9 lane cost. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -348,7 +348,8 @@ pnpm validate:spaces-coverage
   - [x] Match the original two-worker 35-case Agent, Flow, Librarian and Scheduler selection on 4bba8cdff. Confirm the two Done successors and the downstream Russian pagination case, with zero skipped or retried titles.
   - [x] Verify the runner setup on all 19/19 original assignment, rework, active-workspace, runner-settings and task-launch gating cases with two workers, no retries.
   - [x] Identify the two simultaneous T14 completion pairs at 22:08:26.916Z and 22:08:32.820Z. The two strict-match failures per pair were confined to /runs. Preserve exact title, locale, theme, duration and layout checks on the row for the seeded Run.
-  - [ ] Compare the combined delayed-create and projection deadline schedule with the original IT-CBA-05 interruption. Complete the stability streak.
+  - [x] Hold the turn-24 create reply until the independent activation blocks. Reproduce 57014, command success and caller yield, bind event to the held command and host session, verify all 31 resumed turns under the original deadline.
+  - [ ] Complete the focused and owner streak for the combined schedule and compare any interrupted handoffs.
   - [ ] Finish order, pagination, cache and teardown classification for the other owners.
 - [ ] **T18 M** Extend existing wait helpers with separate typed receipt, durable state, readiness, stream and physical-exit predicates. Subscribe before triggering or replay from a cursor. Use read-only bounded DB observations when no event exists. Fail immediately on terminal mismatch or owner death. On deadline retain last safe value, sequence, expected identity and pending owners. Cancel and await losers, remove listeners and drain timers. No test poll drives product progress.
   - [x] Wait for the exact assignment, epoch and checkpoint on IT-ROC-09. Verify the complete remote-company file 16/16.
@@ -1143,6 +1144,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C4 T15. Same six files, 29/29 on Node 24.22.3, typecheck and both CB and Spaces coverage passed. Five owners use insertActivePrincipal with RETURNING. Four local wrappers and two single-row writes now call addProjectMember. The pinned repository pair remains one statement. IT-ROC-01 in the 17/17 A/B Company file covers grant and credential generation. Graph admission and trusted RAH pins, event ledger and checkpoint recovery, Brain private-source disclosure and Spaces access supply the four verticals. Broader SQL exception review stays in T13/T16.
 
 - C5/C7. Default on 70c60cb80 collected all 421 cases but passed 413. Four mobile cases collided on equal timestamps. Scope both checks to the exact Run row and allocate task numbers atomically. Separate failure in manual admission: 201, 200, 200 then the qualification in a hidden streamed segment. Three serial successors did not run. Browser validation outstanding.
+
+- C5 T17. IT-CBA-05 focused normal passed 1/1 (68 filtered, 238.71 s), typecheck passed, lint exited with warnings in the large owner. The projection retry, yielded launch and activation match the earlier interruption sequence. This time ordinal 24 reached accepted session.prompt at 13,249 ms and the 32-answer path completed. This interleaving alone does not establish a production defect.
 
 ## Commit Plan
 

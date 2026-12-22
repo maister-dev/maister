@@ -109,6 +109,7 @@ import { decideAgentResult } from "@/lib/run-results/agent-result";
 import * as flowRunner from "@/lib/flows/runner";
 import { poll } from "@/test-support/durable-workers-ledger";
 import {
+  controlResumeCreate,
   expectAcceptedAgentResume,
   expectRetriedAgentResume,
 } from "@/test-support/agent-prompt-receipt";
@@ -3125,9 +3126,10 @@ describe("company and project intake through the real supervisor and ACP", () =>
             definitionSha256: agentDefinitionSha256(effective.parsed),
           },
         });
+        const createControl = controlResumeCreate(createLocalDirectTransport());
         const hosts = createExecutionHosts({
           db,
-          transport: createLocalDirectTransport(),
+          transport: createControl.transport,
         });
         const receipt = await reserveCompanyAgentRun(
           db,
@@ -4092,19 +4094,25 @@ describe("company and project intake through the real supervisor and ACP", () =>
               { executionHosts: hosts },
             );
 
-            // Reproduce the interrupted activation at turn 24. Let the real
-            // projector hit its deadline and retry the retained creation event.
-            const activation =
+            // Hold the real create reply until the independent projector
+            // reaches activation, then exercise its deadline on the same turn.
+            const fault =
               completedAnswers === 23
-                ? await holdDatabaseWrite({
-                    pool: database.pool,
-                    caseId: "IT-CBA-05-activation",
-                    table: "run_session_incarnations",
-                    matches: { run_id: receipt.runId, state: "active" },
-                  })
+                ? {
+                    activation: await holdDatabaseWrite({
+                      pool: database.pool,
+                      caseId: "IT-CBA-05-activation",
+                      table: "run_session_incarnations",
+                      matches: { run_id: receipt.runId, state: "active" },
+                    }),
+                    reply: createControl.holdNext(receipt.runId),
+                  }
                 : undefined;
 
-            if (activation) onTestFinished(() => activation.close());
+            if (fault) {
+              onTestFinished(() => fault.activation.close());
+              onTestFinished(() => fault.reply.release());
+            }
 
             await answerAssignmentQuestion(
               db,
@@ -4119,12 +4127,13 @@ describe("company and project intake through the real supervisor and ACP", () =>
               },
             );
 
-            if (activation) {
+            if (fault) {
               await expectRetriedAgentResume(
                 db,
                 receipt.runId,
                 completedAnswers + 1,
-                activation,
+                fault.activation,
+                fault.reply,
               );
             } else {
               await expectAcceptedAgentResume(
