@@ -262,6 +262,20 @@ cleanup writes concerning protected evidence even after settings clear.
 An absent or wrong writer setting fails with a named constraint. It is a
 schema compatibility floor. Authorization remains with the owning path.
 
+For a retained protected `workspace.run`, the
+[workspace projector](../../web/lib/execution-host/events/workspace-prepare-projector.ts)
+checks the authenticated store and receipt against the original request.
+Inside the locked command transaction the
+[binding writer](../../web/lib/execution-host/workspace-isolation-retirement.ts)
+records first application before retirement. The existing address guard
+requires the current assignment, workspace and host boot for first application.
+An intervening reboot can therefore leave a completed effect on hold.
+The writer records retirement and the command outcome in one commit.
+A failed transition rolls both back. A rejected command needs matching
+retirement evidence. Stop may record local `no_start` only for a locked,
+pending owner whose command provably never reached the transport. An unknown
+delivery cannot use this path. The original host receipt remains authoritative.
+
 Before activation, drain legacy in-flight work on its existing owners or
 retain it under the original hold. After activation a previously accepted
 launch without capture cannot promote into a required scope or start a
