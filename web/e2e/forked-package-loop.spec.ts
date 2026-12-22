@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test, expect, type Page } from "@playwright/test";
 
 import { chooseSelectOption } from "./_seed/select-field";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadReviewBoard } from "./_seed/fixtures";
 import { withE2EDb } from "./_seed/db";
 
 // ADR-132 / ADR-149 — the forked-package loop through the UI. The heavy git/DB
@@ -229,7 +229,7 @@ test("install → fork → edit → cut → evaluation batch shows fork-vs-upstr
   page,
 }) => {
   test.setTimeout(300_000);
-  const fx = loadFixtures().byKey.board;
+  const fx = loadReviewBoard();
 
   repo = buildPackageRepo();
 
@@ -470,7 +470,7 @@ test("attach the fork beside its upstream: rename explainer → rename + re-cut 
   page,
 }) => {
   test.setTimeout(240_000);
-  const fx = loadFixtures().byKey.board;
+  const fx = loadReviewBoard();
 
   // Picking the name-colliding cut surfaces the explainer and blocks Attach.
   await page.goto(`/projects/${fx.projectSlug}?tab=packages`);
@@ -685,7 +685,7 @@ test("upstream re-tag → install & sync with conflict → resolve → publish b
     page,
     (install) => install.versionLabel === `${RUN_TAG}/v2.0.0`,
   );
-  const { projectSlug } = loadFixtures().byKey.board;
+  const { projectSlug } = loadReviewBoard();
 
   await page.goto(`/projects/${projectSlug}?tab=packages`);
   await page.getByRole("link", { name: RUN_TAG, exact: true }).click();

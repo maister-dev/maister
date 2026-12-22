@@ -8,7 +8,7 @@ import { test, expect } from "@playwright/test";
 
 import { chooseSelectOption } from "./_seed/select-field";
 import { createE2EDbPool, withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadWorkbench, loadReviewBoard } from "./_seed/fixtures";
 
 import { resolvePostgresDbUrl } from "@/lib/db/postgres-url";
 
@@ -61,8 +61,8 @@ test("package source → discovery → install → attach → detach round-trip"
   page,
 }) => {
   test.setTimeout(180_000);
-  const fixtures = loadFixtures().byKey;
-  const projectSlug = fixtures.board.projectSlug;
+  const workbench = loadWorkbench();
+  const projectSlug = loadReviewBoard().projectSlug;
   const repo = buildPackageRepo();
   const main = page.getByRole("main");
 
@@ -184,10 +184,10 @@ test("package source → discovery → install → attach → detach round-trip"
     const viewer = await viewerContext.newPage();
 
     await viewer.goto("/login");
-    await viewer.locator('input[name="email"]').fill(fixtures.m22.viewerEmail);
+    await viewer.locator('input[name="email"]').fill(workbench.viewerEmail);
     await viewer
       .locator('input[name="password"]')
-      .fill(fixtures.m22.viewerPassword);
+      .fill(workbench.viewerPassword);
     await viewer.locator('form button[type="submit"]').click();
     await viewer.waitForURL((url) => !url.pathname.startsWith("/login"));
     expect(
@@ -434,7 +434,7 @@ test("package source → discovery → install → attach → detach round-trip"
     );
   }
 
-  const localProject = fixtures.m22.projectSlug;
+  const localProject = workbench.projectSlug;
   const localAttachment = await page.request.post(
     `/api/projects/${localProject}/packages`,
     {
@@ -649,7 +649,7 @@ for (const outcome of ["failed", "interrupted"] as const) {
     page,
   }, testInfo) => {
     test.setTimeout(120_000);
-    const slug = loadFixtures().byKey.board.projectSlug;
+    const slug = loadReviewBoard().projectSlug;
     const name = "trust-" + randomUUID().slice(0, 8);
     const root = testInfo.outputPath("trusted-package");
     const pkg = join(root, "package");

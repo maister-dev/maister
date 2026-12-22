@@ -1,14 +1,13 @@
 import { test, expect } from "@playwright/test";
 
-import { loadFixtures } from "./_seed/fixtures";
+import { loadScratchProject, loadReviewBoard } from "./_seed/fixtures";
 import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
 
 test("platform ACP runners drive admin settings, task launch, and scratch launch", async ({
   page,
 }) => {
-  const fixtures = loadFixtures().byKey;
-  const board = fixtures.board;
-  const scratch = fixtures.scratch;
+  const board = loadReviewBoard();
+  const scratch = loadScratchProject();
 
   await page.goto("/settings");
 

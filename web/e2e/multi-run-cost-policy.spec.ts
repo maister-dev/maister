@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { test, expect } from "@playwright/test";
 
 import { seedDefaultRunSession, withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadReviewBoard } from "./_seed/fixtures";
 
 type SeededMultiRunTask = {
   title: string;
@@ -11,7 +11,7 @@ type SeededMultiRunTask = {
 };
 
 async function seedMultiRunTask(): Promise<SeededMultiRunTask> {
-  const fx = loadFixtures().byKey.board;
+  const fx = loadReviewBoard();
   const idSuffix = randomUUID().slice(0, 8);
   const taskId = `task-multi-${idSuffix}`;
   const firstRunId = `run-multi-${idSuffix}-1`;
@@ -57,7 +57,7 @@ test.describe("multi-run cost and delivery policy UI", () => {
   test("task page offers a new attempt, launch overrides, history, and totals", async ({
     page,
   }) => {
-    const fx = loadFixtures().byKey.board;
+    const fx = loadReviewBoard();
     const seeded = await seedMultiRunTask();
 
     await page.goto(`/projects/${fx.projectSlug}/tasks/${seeded.number}`);
@@ -138,7 +138,7 @@ test.describe("multi-run cost and delivery policy UI", () => {
   test("board card shows run-count badge and settings expose policy default", async ({
     page,
   }) => {
-    const fx = loadFixtures().byKey.board;
+    const fx = loadReviewBoard();
     const seeded = await seedMultiRunTask();
 
     await page.goto(`/projects/${fx.projectSlug}`);

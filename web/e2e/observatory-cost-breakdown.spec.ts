@@ -9,13 +9,13 @@ import { randomUUID } from "node:crypto";
 import { test, expect } from "@playwright/test";
 
 import { withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadReviewBoard } from "./_seed/fixtures";
 
 const RUNNER_A = "claude/claude-sonnet-4-6";
 const RUNNER_B = "codex/gpt-5";
 
 async function seedCostRuns(): Promise<{ projectSlug: string }> {
-  const fx = loadFixtures().byKey.board;
+  const fx = loadReviewBoard();
   const suffix = randomUUID().slice(0, 8);
   const flowRunId = `run-cost-flow-${suffix}`;
   const scratchRunId = `run-cost-scratch-${suffix}`;

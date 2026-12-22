@@ -278,6 +278,11 @@ const scheduleBoard = project.extend({
   flowId: z.string().uuid(),
   taskId: z.string().uuid(),
 });
+const reviewBoard = scheduleBoard.extend({
+  runnerId: z.string().min(1),
+  runId: z.string().uuid(),
+});
+const scratchProject = scratchFixtures.shape.byKey.shape.scratch;
 const externalProject = project.extend({
   flowId: z.string().uuid(),
   launchFlowId: z.string().uuid(),
@@ -354,6 +359,14 @@ export function loadScheduleBoard(): z.infer<typeof scheduleBoard> {
   return z
     .object({ byKey: z.object({ board: scheduleBoard }) })
     .parse(readBrowserFixtureData()).byKey.board;
+}
+
+export function loadReviewBoard(): z.infer<typeof reviewBoard> {
+  return reviewBoard.parse(readBrowserFixtureRecord("board"));
+}
+
+export function loadScratchProject(): z.infer<typeof scratchProject> {
+  return scratchProject.parse(readBrowserFixtureRecord("scratch"));
 }
 
 export function loadExternalProject(): z.infer<typeof externalProject> {

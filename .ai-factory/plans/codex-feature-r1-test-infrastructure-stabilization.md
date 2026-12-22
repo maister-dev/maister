@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 base-only Agent, Flow and Librarian checks plus localized browser owners in a clean worktree.. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C7 run board and Studio selections and replay the retry catalog race.. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -486,6 +486,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Validate ten Run fixture records independently in selected and standard profiles. Preserve the explicit M19 non-recoverable identifiers and separate Consensus from M17.
   - [x] Compare all 41 Chromium outcomes from eleven selected Run specs and auth with the original inventory at 8cb1c7451. Confirm the ten declared sets plus base and no retries.
   - [x] Extract the Work, Activity and Desk writers with validated records. Declare the admin's HITL, crash and review witnesses explicitly and provide the anonymous-to-project reader independently of the Activity cursor.
+  - [x] Migrate 15 board consumers to selected writers and validated board, Workbench and Scratch readers. Record package-management's implicit M22 and Studio Local Edit's second project. Remove standard provisioning for seven Studio and onboarding selections.
   - [ ] Complete remaining domain extractions and narrow readbacks.
 - [x] **T26a M** Resolve the selection/seed dependency before extracting sets. Today `playwright.config.ts` consumes DB configuration, `auth.setup.ts` reads a fixed fixture file and `run.ts` selects native initialization from explicit basenames. Check discovery imports for runtime reads. Compare actual selected project, setup dependencies and cases under exact file, directory, regex, grep, project-only, list, empty and mixed-native arguments. Use the installed Playwright collector as authority, independently verify actual execution matches the provisioned selection, and reject unsupported mixed profiles before DB writes. No second regex grammar. Keep the working seeded list path until a separate discovery-only path passes parity. Record selection and seed-set IDs, never session data.
 - [ ] **T27 M** Provision immutable references once per invocation. Use test-scoped Playwright fixtures built on `isolated-admin.ts` and `withE2EDb` for independent users, writable projects, membership, tasks, runs, uploads, branches, cursors and session state. Key by invocation/project/worker/case. Maintain ADR-135's one DB per invocation. For independent mutating cases use a distinct invocation and database, with a separately verified Web runtime, unless a reviewed isolated clone binding is introduced. A namespace alone cannot isolate global scans, roles, queues or singleton settings. Restrict shared provisioning to immutable input, keep one intentionally dependent journey atomic, and measure the extra cost before rollout. Keep sequential steps when history is the behavior. Test concurrent scenarios with identical display names and distinct owners.
@@ -509,6 +510,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Interrupt both standard and selected seeds and pre-migration allocation after moving Workbench Git to selected. Confirm exit 143, an empty owner sweep and no residual roots for all three.
   - [x] After reproducing the 5,010 ms Web drain that outlived its controller, verify three consecutive real authenticated interruptions at 62a34f1b5. Each returned 143 with a clean sweep, one DB stop, no surviving owned container or process and removed roots.
   - [x] Reject equal Web and Supervisor ports and out-of-range values in the real Playwright collection. Bind cookies and request origins to the configured baseURL in five specs. Verify the independent port-owner failure still releases its pool.
+  - [x] Verify 31/31 budget, Consensus, Observatory, Product and localization titles on a non-default port pair with two Chromium workers.
   - [ ] Verify parallel visibility, port coordination and volume cleanup in the remaining profiles.
 - [x] **T29 M** Verify selected-only, full, filtered, empty and list collection. Make list metadata-only if selection parity is proven. Compare real journeys across EN/RU, role/name and scoped stable locators, focus/history, denial, SSE replay, recovery, files, Git and actual host interactions. Wait for the precise response or visible result. Exercise one and multiple workers, failing global setup and browser exit. Keep trace-on-failure where allowed and zero retries.
   - [x] Verify metadata-only lists, rejected empty selection, Spaces, Flow in Chromium and Firefox, and six Structured Ask results including RU.
@@ -1100,6 +1102,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C4 Portfolio access check denied the previous pending member before projection. Explicit roles, per-project numbering and pinned RAH resolution passed Decisions 17/17, Portfolio 38/38 and specialist assignments 33/33, Web typecheck, requirements, Company Brain and Spaces matrices on Node 24.
 
 - C7 equal ports allowed 7 tests to collect before the guard. Real collection rejects a collision, port 0 and port 65536, distinct values collect 7/7. Wrapper 29/29, Web types and docs green. The Incoming scenario switched to Russian before paging. Run the corrected selector against base-only installation.
+
+- C7 typed board readers, scenario-member and production task allocation pass Web types, 26 wrapper tests, targeted lint and requirement gates. At c4621ed38 locale selection matched 31/31. E2E-UX-03 batch accepted two intents then refused both for retry_context_changed during overlapping catalog setup. Keep this separate from pagination.
 
 ## Commit Plan
 

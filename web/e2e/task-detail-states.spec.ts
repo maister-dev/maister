@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { test, expect } from "@playwright/test";
 
 import { seedDefaultRunSession, withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadReviewBoard } from "./_seed/fixtures";
 import { chooseSelectOption } from "./_seed/select-field";
 
 type Seeded = { number: number; runId: string; completedAt: string | null };
@@ -40,7 +40,7 @@ test("C3 applies Run filters and aligns rows with an out-of-range page", async (
 });
 
 async function seedTask(status: "Backlog" | "Done"): Promise<Seeded> {
-  const fx = loadFixtures().byKey.board;
+  const fx = loadReviewBoard();
   const suffix = randomUUID().slice(0, 8);
   const taskId = `task-d10-${suffix}`;
   const runId = `run-d10-${suffix}`;
@@ -137,7 +137,7 @@ test.describe("task detail around state and result (D10)", () => {
   test("P-3: a Done task leads with its result, keeps a relaunch under More and loads graph and diff on demand", async ({
     page,
   }) => {
-    const fx = loadFixtures().byKey.board;
+    const fx = loadReviewBoard();
     const seeded = await seedTask("Done");
 
     await page.goto(`/projects/${fx.projectSlug}/tasks/${seeded.number}`);
@@ -178,7 +178,7 @@ test.describe("task detail around state and result (D10)", () => {
   test("P-3: a launchable Backlog task offers Launch first and triage under More", async ({
     page,
   }) => {
-    const fx = loadFixtures().byKey.board;
+    const fx = loadReviewBoard();
     const seeded = await seedTask("Backlog");
 
     await page.goto(`/projects/${fx.projectSlug}/tasks/${seeded.number}`);
@@ -199,7 +199,7 @@ test.describe("task detail around state and result (D10)", () => {
   test("P-4: repetitive system events collapse into one row that keeps every entry", async ({
     page,
   }) => {
-    const fx = loadFixtures().byKey.board;
+    const fx = loadReviewBoard();
     const seeded = await seedTask("Done");
 
     await page.goto(`/projects/${fx.projectSlug}/tasks/${seeded.number}`);
@@ -219,7 +219,7 @@ test.describe("task detail around state and result (D10)", () => {
   test("T-5: the execution breakdown opens from the keyboard and closes on Escape", async ({
     page,
   }) => {
-    const fx = loadFixtures().byKey.board;
+    const fx = loadReviewBoard();
     const seeded = await seedTask("Done");
 
     await page.goto(`/projects/${fx.projectSlug}/tasks/${seeded.number}`);
@@ -272,7 +272,7 @@ test.describe("T14 viewport, locale and theme (P-5)", () => {
           baseURL,
         }) => {
           if (!baseURL) throw new Error("T14 requires the Playwright base URL");
-          const fx = loadFixtures().byKey.board;
+          const fx = loadReviewBoard();
           const seeded = await seedTask("Done");
 
           await page.setViewportSize(viewport);

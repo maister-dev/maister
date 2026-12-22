@@ -8,7 +8,7 @@ import {
   seedDefaultRunSession,
   withE2EDb,
 } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadBrowserBase, loadReviewBoard } from "./_seed/fixtures";
 
 // ADR-149 T4.3 — the Evaluation Lab controlled-launch surface in a real browser,
 // replacing the retired experiment-comparison spec. The heavy execution/judge
@@ -58,8 +58,8 @@ test("E2E-UIB-16 evaluation lab: study, observed participant, controlled batch, 
   page,
 }) => {
   test.setTimeout(120_000);
-  const fixtures = loadFixtures();
-  const fx = fixtures.byKey.board;
+  const fixtures = loadBrowserBase();
+  const fx = loadReviewBoard();
   const suffix = randomUUID().slice(0, 8);
 
   // A task on the board flow so the Study has a launchable Flow context.

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { test, expect } from "@playwright/test";
 
 import { withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadReviewBoard } from "./_seed/fixtures";
 
 // `E2E-NAV-03` (ADR-172 D2): the portfolio moved from `/` to `/projects` and
 // must render exactly what `/` rendered before — the same heading, the same
@@ -12,7 +12,7 @@ import { loadFixtures } from "./_seed/fixtures";
 test("E2E-NAV-03 portfolio and project board expose seeded acceptance work", async ({
   page,
 }) => {
-  const fx = loadFixtures().byKey.board;
+  const fx = loadReviewBoard();
 
   await page.goto("/projects");
 
