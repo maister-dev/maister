@@ -1,58 +1,14 @@
-// T5.1 (e2e): the Flow Studio Phase 2 INTERACTIVE editing journeys deferred
-// from Phase 3/4 — artifact frontmatter form + save validation gate, the
-// form_schema builder + live preview, live YAML→graph re-seed, and the
-// typed-edge modal-on-connect. These close the QA-flagged e2e gap (spec §8.3
-// rows 12-16, §8.4 rows 17-18; matrix row "artifact-edit").
-//
-// All four journeys run on ONE DEDICATED authored `flow` DRAFT seeded by
-// e2e/_seed/seed-e2e.ts → seedFlowStudioArtifactsFixture. The spec opens it
-// DIRECTLY (page.goto /flows/<slug>/<capId>, like flows-authoring.spec.ts) —
-// it does NOT fork the shared installed package. (Forking aif-flow-viewer from
-// here raced flow-package-viewer.spec.ts under fullyParallel: both defaulted to
-// the same `aif-flow-viewer-fork` slug, both probed it free, one lost the
-// (project_id,kind,slug) unique → CONFLICT 409. The dedicated draft removes the
-// shared-slug contention entirely.) The draft's body carries skills/demo/SKILL.md,
-// schemas/review.json, scripts/run.sh and a graph flow.yaml with two
-// presentation-positioned nodes (implement → review); its revision `manifest`
-// declares `compat.engine_min`, so the editor's Graph tab is available
-// (journeys 3 + 4 need the canvas).
-//
-// Entry is the single page.goto (the editor); every step after is CLICK/drag.
-// Journeys are sequenced so an earlier mutation never invalidates a later
-// assertion: 1 (artifact-edit, persists + reloads) → 2 (schema builder, read
-// only on the reloaded editor) → typed-edge on the pristine canvas → live
-// yaml→graph LAST (it reseeds/remounts the canvas, so it runs after the edge
-// journey it would otherwise disturb).
-import { readFileSync } from "node:fs";
+// The wait editor and the multi-step artifact journey each get their own draft.
+// The artifact journey keeps the save, reload, edge and graph edits together.
+import { expect, type Page } from "@playwright/test";
 
-import { test, expect, type Page } from "@playwright/test";
-
-import { browserStatePath } from "./_seed/state";
+import { test, type FlowStudioArtifactsFixture } from "./_seed/editor-draft";
 import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
-
-type FlowStudioArtifactsFixture = {
-  projectSlug: string;
-  capId: string;
-  implementNode: string;
-  reviewNode: string;
-};
-
-function loadFixture(
-  key: "flowStudioArtifacts" | "flowStudioWait" = "flowStudioArtifacts",
-): FlowStudioArtifactsFixture {
-  const all = JSON.parse(
-    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
-  ) as {
-    byKey: Record<typeof key, FlowStudioArtifactsFixture>;
-  };
-
-  return all.byKey[key];
-}
 
 test("E2E-UIB-20 W10 edits a bounded condition on a new wait node", async ({
   page,
+  artifactDraft: fixture,
 }) => {
-  const fixture = loadFixture("flowStudioWait");
   const editorUrl = await openEditor(page, fixture);
   const main = page.getByRole("main");
 
@@ -167,9 +123,7 @@ async function connectNodes(
   source: string,
   target: string,
 ): Promise<void> {
-  const canvas = page
-    .getByRole("main")
-    .getByTestId("flow-graph-editor");
+  const canvas = page.getByRole("main").getByTestId("flow-graph-editor");
   const sourceSelector = `.react-flow__node[data-id="${source}"] .react-flow__handle-right`;
   const targetSelector = `.react-flow__node[data-id="${target}"] .react-flow__handle-left`;
   const sourceHandle = canvas.locator(sourceSelector);
@@ -182,26 +136,37 @@ async function connectNodes(
 
   const measured: { centers?: { x: number; y: number }[] } = {};
 
-  await expect.poll(async () => {
-    measured.centers = await canvas.evaluate((element, selectors) => {
-      return selectors.flatMap((selector) => {
-        const rect = element.querySelector(selector)?.getBoundingClientRect();
+  await expect
+    .poll(async () => {
+      measured.centers = await canvas.evaluate(
+        (element, selectors) => {
+          return selectors.flatMap((selector) => {
+            const rect = element
+              .querySelector(selector)
+              ?.getBoundingClientRect();
 
-        if (!rect || !rect.width || !rect.height) return [];
-        const x = rect.left + rect.width / 2;
-        const y = rect.top + rect.height / 2;
+            if (!rect || !rect.width || !rect.height) return [];
+            const x = rect.left + rect.width / 2;
+            const y = rect.top + rect.height / 2;
 
-        return x > 0 && x < window.innerWidth && y > 0 && y < window.innerHeight
-          ? [{ x, y }]
-          : [];
-      });
-    }, [sourceSelector, targetSelector]);
+            return x > 0 &&
+              x < window.innerWidth &&
+              y > 0 &&
+              y < window.innerHeight
+              ? [{ x, y }]
+              : [];
+          });
+        },
+        [sourceSelector, targetSelector],
+      );
 
-    return measured.centers.length;
-  }).toBe(2);
+      return measured.centers.length;
+    })
+    .toBe(2);
   const [from, to] = measured.centers ?? [];
 
-  if (!from || !to) throw new Error("Flow connection handles were not measured");
+  if (!from || !to)
+    throw new Error("Flow connection handles were not measured");
   const { x: fromX, y: fromY } = from;
   const { x: toX, y: toY } = to;
 
@@ -214,8 +179,8 @@ async function connectNodes(
 
 test("flow studio: artifact form + save gate, form-schema preview, typed edge, live yaml→graph", async ({
   page,
+  artifactDraft: fx,
 }) => {
-  const fx = loadFixture();
   const editorUrl = await openEditor(page, fx);
 
   // ── Journey 1 — artifact-edit + the per-kind content validation gate (§8.3) ──

@@ -1,18 +1,6 @@
-import { readFileSync } from "node:fs";
+import { expect, type Page } from "@playwright/test";
 
-import { test, expect, type Page } from "@playwright/test";
-
-import { browserStatePath } from "./_seed/state";
-
-type M27Fixture = { projectId: string; projectSlug: string; capId: string };
-
-function loadM27(): M27Fixture {
-  const all = JSON.parse(
-    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
-  ) as { byKey: { m27Editor: M27Fixture } };
-
-  return all.byKey.m27Editor;
-}
+import { test } from "./_seed/editor-draft";
 
 // The yaml tab is now a CodeMirror editor (T3.2). The live buffer is the source
 // of truth carried by the hidden `flowYaml` input (the save payload), so we read
@@ -60,8 +48,8 @@ async function saveDraft(page: Page, url: string): Promise<void> {
 // refuses an invalid manifest leaving the draft unchanged.
 test("M27 flow editor: canvas add-node saves + persists; invalid edit refused", async ({
   page,
+  graphDraft: fx,
 }) => {
-  const fx = loadM27();
   const url = `/flows/${fx.projectSlug}/${fx.capId}`;
 
   await page.goto(url);

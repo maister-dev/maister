@@ -1,9 +1,5 @@
-// T3.7 (e2e): the ADR-066 Phase-3 CodeMirror authored-Flow editor on
-// /flows/<projectSlug>/<capId>. Seeded by e2e/_seed/seed-e2e.ts →
-// seedFlowsAuthoringFixture: a DRAFT `flow`-kind authored capability whose
-// revision `body.flowYaml` is a valid manifest. Runs as the seeded admin
-// (storageState), who is the project owner → canManage → the editor is editable.
-//
+// Each editor starts with its own legacy steps draft. Saving a valid graph
+// must leave every concurrent legacy rejection unchanged.
 // Asserted, deterministic outcomes (no supervisor, no real repo):
 //   1. mount      — the CodeMirror editor (.cm-editor/.cm-content) renders the
 //      seeded flow.yaml with syntax token spans (.cm-content .ͼ* token classes).
@@ -15,40 +11,9 @@
 //      buffer (the hidden flowYaml input → updateAuthoredFlowAction); after a
 //      reload the editor shows the saved manifest and the validation panel
 //      reports a status.
-import { readFileSync } from "node:fs";
+import { expect, type Page } from "@playwright/test";
 
-import { test, expect, type Page } from "@playwright/test";
-
-import { browserStatePath } from "./_seed/state";
-
-// Every test in this file drives the SAME authored capability —
-// `/flows/{projectSlug}/{capId}` from one seeded fixture — and it is mutable
-// shared state, not a read-only page. `saving a restored valid manifest` calls
-// `save draft`, which REPLACES the seeded legacy `steps:` body server-side;
-// `an invalid manifest surfaces a lint marker` types unparseable YAML into it.
-// Under the root config's `fullyParallel: true` those ran concurrently across
-// four workers against that one document, so `legacy steps[] …` could read a
-// body another test had already overwritten — which is exactly what it did,
-// reporting "YAML is invalid" for a fixture that is valid YAML.
-//
-// Serial keeps them in file order, where the legacy reader runs before the
-// writer. The alternative — a per-test capability — is the better fix and a
-// bigger one: it means teaching the seed to mint fixtures per test.
-test.describe.configure({ mode: "serial" });
-
-type FlowsAuthoringFixture = {
-  projectSlug: string;
-  capId: string;
-  capSlug: string;
-};
-
-function loadFixture(): FlowsAuthoringFixture {
-  const all = JSON.parse(
-    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
-  ) as { byKey: { flowsAuthoring: FlowsAuthoringFixture } };
-
-  return all.byKey.flowsAuthoring;
-}
+import { test } from "./_seed/editor-draft";
 
 // Replace the whole editor buffer with `text`. CodeMirror owns the DOM, so we
 // drive it through the real contenteditable: focus, select-all, type.
@@ -65,9 +30,8 @@ async function replaceEditorContent(page: Page, text: string): Promise<void> {
 
 test("the authored-Flow editor mounts CodeMirror with highlighted flow.yaml", async ({
   page,
+  legacyDraft: fx,
 }) => {
-  const fx = loadFixture();
-
   await page.goto(`/flows/${fx.projectSlug}/${fx.capId}`);
 
   // The CodeMirror editor mounts (ssr:false dynamic import hydrates).
@@ -90,9 +54,8 @@ test("the authored-Flow editor mounts CodeMirror with highlighted flow.yaml", as
 
 test("an invalid manifest surfaces a CodeMirror lint marker", async ({
   page,
+  legacyDraft: fx,
 }) => {
-  const fx = loadFixture();
-
   await page.goto(`/flows/${fx.projectSlug}/${fx.capId}`);
   await expect(
     page.locator('[data-testid="code-editor"] .cm-content'),
@@ -110,9 +73,8 @@ test("an invalid manifest surfaces a CodeMirror lint marker", async ({
 
 test("legacy steps[] stays editable but blocks publish with graph-only remediation", async ({
   page,
+  legacyDraft: fx,
 }) => {
-  const fx = loadFixture();
-
   await page.goto(`/flows/${fx.projectSlug}/${fx.capId}`);
 
   await expect(page.getByRole("alert").first()).toContainText(
@@ -126,9 +88,8 @@ test("legacy steps[] stays editable but blocks publish with graph-only remediati
 
 test("Ctrl+Space opens autocomplete with the ai_coding node-type option", async ({
   page,
+  legacyDraft: fx,
 }) => {
-  const fx = loadFixture();
-
   await page.goto(`/flows/${fx.projectSlug}/${fx.capId}`);
   await expect(
     page.locator('[data-testid="code-editor"] .cm-content'),
@@ -157,8 +118,8 @@ test("Ctrl+Space opens autocomplete with the ai_coding node-type option", async 
 
 test("saving a restored valid manifest persists across reload", async ({
   page,
+  legacyDraft: fx,
 }) => {
-  const fx = loadFixture();
   const savedName = "E2E Authoring Saved";
   const validManifest = `schemaVersion: 1
 name: ${savedName}

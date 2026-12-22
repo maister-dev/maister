@@ -786,6 +786,15 @@ it("unions the verified browser sets without sharing mutable review data", () =>
   expect(
     selectBrowserSeed([setup, "authed/consensus-resolution.spec.ts"]),
   ).toBe("base");
+  expect(
+    selectBrowserSeed([
+      setup,
+      "authed/flow-editor.spec.ts",
+      "authed/m27-flow-editor.spec.ts",
+      "authed/flows-authoring.spec.ts",
+      "authed/flow-studio-artifacts.spec.ts",
+    ]),
+  ).toBe("base");
   const ask = "authed/r1-structured-ask.spec.ts";
   const scratch = "authed/scratch-detail.spec.ts";
   const schedules = "authed/run-schedules.spec.ts";

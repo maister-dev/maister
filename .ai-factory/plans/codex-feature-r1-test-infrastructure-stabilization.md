@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 parallel editor isolation. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C7 editor replay and C9 qualification observations. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -482,6 +482,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Use the typed M22 and M11a records in Child Run Peek. Assert the Flow-only selector requires M22 without a mutable HITL review on both engines. Reuse the verified Scratch, Spaces and transcript readers for specialist projects.
   - [x] Verify all 30 Child Run Peek results against the original default browser inventory. Execute five Flow controls per engine, including E2E-RWS-06, with only M15 and M22 on top of base.
   - [x] Validate ten Run fixture records independently in selected and standard profiles. Preserve the explicit M19 non-recoverable identifiers and separate Consensus from M17.
+  - [x] Compare all 41 Chromium outcomes from eleven selected Run specs and auth with the original inventory at 8cb1c7451. Confirm the ten declared sets plus base and no retries.
   - [ ] Complete remaining domain extractions and narrow readbacks.
 - [x] **T26a M** Resolve the selection/seed dependency before extracting sets. Today `playwright.config.ts` consumes DB configuration, `auth.setup.ts` reads a fixed fixture file and `run.ts` selects native initialization from explicit basenames. Check discovery imports for runtime reads. Compare actual selected project, setup dependencies and cases under exact file, directory, regex, grep, project-only, list, empty and mixed-native arguments. Use the installed Playwright collector as authority, independently verify actual execution matches the provisioned selection, and reject unsupported mixed profiles before DB writes. No second regex grammar. Keep the working seeded list path until a separate discovery-only path passes parity. Record selection and seed-set IDs, never session data.
 - [ ] **T27 M** Provision immutable references once per invocation. Use test-scoped Playwright fixtures built on `isolated-admin.ts` and `withE2EDb` for independent users, writable projects, membership, tasks, runs, uploads, branches, cursors and session state. Key by invocation/project/worker/case. Maintain ADR-135's one DB per invocation. For independent mutating cases use a distinct invocation and database, with a separately verified Web runtime, unless a reviewed isolated clone binding is introduced. A namespace alone cannot isolate global scans, roles, queues or singleton settings. Restrict shared provisioning to immutable input, keep one intentionally dependent journey atomic, and measure the extra cost before rollout. Keep sequential steps when history is the behavior. Test concurrent scenarios with identical display names and distinct owners.
@@ -494,6 +495,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Give the clipboard assignment its own principal, trusted installation, agent stem and grants. Prove its image survives a 201 and detail reload, then run all six assignment cases in the same Chromium database.
   - [x] Use atomic project-local task numbers, named default sessions, per-case Run provisioning and disposal for task context and transcript. Verify both in the two-worker history group.
   - [x] Prove rework and comment submission have no shared mutable gate with child navigation and Gate Chat. Replay all five consumers together, 36 first-attempt passes including setup.
+  - [x] Run both Consensus locales and M17 twice on two workers in one database. All 11 outcomes including auth matched the reference with no retries. Preserve the single-card checks and clean sweep.
   - [ ] Move remaining mutable scenarios to independent provisioning and verify concurrent writers.
 - [ ] **T28 M** Move auth setup, storageState, all direct fixtures.json readers, .runtime, fake-gh, stub sessions, logs and Git roots together under owned paths. Coordinate E2E_PORT and E2E_SUPERVISOR_PORT, preserve explicit allocation semantics. Use cancellation-aware owned preparation children, with the invocation environment before migration and seed. Keep migrations before server guard and login. Preserve volume-backed `live-company-brain-specialists.spec.ts` and `live-stand-specialists.spec.ts` with native seed and empty Run ledger. Reject incompatible mixed requests. Include `web/e2e/auth.setup.ts`, config-level `storageState`, Librarian runtime directories and `web/e2e/output-repair-rework.spec.ts` direct readers. Avoid copying mutable storage state across users. Cover unauthorized access and mixed project visibility with parallel workers.
   - [x] Move auth and runtime paths in 45 browser/config files to private roots and reject mixed native selections before provisioning.
@@ -1075,6 +1077,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C4 T13 and T16. Web typecheck and requirements passed. Real PostgreSQL Scratch delivery and lifecycle passed 54/54 with caller-owned transactions and production step identifiers. Removed eight unchecked runner snapshot casts.
 
 - C5 T20. Ten targeted passes plus three full 17/17 owner passes on Node 24 Darwin arm64. No unexplained skips in the full reports. This verifies the reproduced late-response defect locally. It does not attribute the original installed Stage D failure.
+
+- C7 T26 and T27. Remove four global draft records and the order dependency between legacy refusal and saving a valid graph. Use typed bodies and production file classification, scoped draft rows and transaction cleanup. Web typecheck, 28/28 selection controls, lint, docs and requirements passed. Real editor replay pending.
 
 ## Commit Plan
 

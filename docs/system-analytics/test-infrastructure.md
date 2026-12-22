@@ -367,6 +367,13 @@ the recoverable Run from the Run without a checkpoint. Consensus uses
 the base installation and its own project per locale. Both locales reuse
 the M17 manifest without adding a card to either M17 project.
 
+The Flow editor, CodeMirror and Studio artifact specs get a draft per
+test from `editor-draft.ts`. Only immutable bundle definitions are shared
+with the installation used by the package viewer. The legacy steps
+refusal and the graph save can run concurrently because each project
+owns its capability, revision and edit lock. The artifact journey retains
+its save and reload in one test.
+
 Review projects use the validated records in `review-fixtures.ts`. The
 rework decision owns a different Run from the pending review used by
 child navigation. Gate Chat, comment submission and diff scopes each

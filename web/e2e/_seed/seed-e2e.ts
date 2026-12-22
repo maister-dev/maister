@@ -44,6 +44,13 @@ import {
   seedOrchestratorAgentPackage,
   writeAgentDefinition,
 } from "./agent-package";
+import {
+  FLOW_VIEWER_BUNDLE_FILES,
+  FLOW_VIEWER_FLOW_YAML,
+  FLOW_VIEWER_IMPLEMENT_NODE,
+  FLOW_VIEWER_MANIFEST,
+  FLOW_VIEWER_REVIEW_NODE,
+} from "./flow-bundle";
 import { seedM43CutoverFixture } from "./cutover-history";
 import { provisionWorktree, resetDir } from "./git-worktree";
 import { M17_MANIFEST } from "./hitl-manifest";
@@ -67,7 +74,6 @@ import {
 import { E2E_HOLD_TURN_MARKER } from "./stub-supervisor";
 
 import { resolveTestWorktreesRoot } from "@/test-support/worktree-test-root";
-import { LEGACY_STEPS_REFUSAL_MESSAGE } from "@/lib/flows/manifest-shape";
 
 const execFileAsync = promisify(execFile);
 
@@ -827,140 +833,6 @@ const M11C_REFUSE_MANIFEST = {
 const FLOW_VIEWER_SLUG = "e2e-flow-viewer";
 const FLOW_VIEWER_REF = "aif-flow-viewer";
 const FLOW_VIEWER_VERSION = "v0.0.1";
-const FLOW_VIEWER_IMPLEMENT_NODE = "implement";
-const FLOW_VIEWER_REVIEW_NODE = "review";
-
-const FLOW_VIEWER_MANIFEST = {
-  schemaVersion: 1,
-  name: "flow-package-viewer-demo",
-  compat: { engine_min: "1.1.0" },
-  nodes: [
-    {
-      id: FLOW_VIEWER_IMPLEMENT_NODE,
-      type: "ai_coding",
-      action: {
-        prompt: "/aif-implement {{ task.prompt }}\n\n{{ review_comments }}",
-      },
-      transitions: { success: FLOW_VIEWER_REVIEW_NODE },
-    },
-    {
-      id: FLOW_VIEWER_REVIEW_NODE,
-      type: "human",
-      finish: {
-        human: { role: "maintainer", decisions: ["approve", "rework"] },
-      },
-      transitions: { approve: "done", rework: FLOW_VIEWER_IMPLEMENT_NODE },
-      rework: {
-        allowedTargets: [FLOW_VIEWER_IMPLEMENT_NODE],
-        workspacePolicies: ["keep"],
-        maxLoops: 3,
-        commentsVar: "review_comments",
-      },
-    },
-  ],
-  presentation: {
-    nodes: [
-      { id: FLOW_VIEWER_IMPLEMENT_NODE, x: 80, y: 60 },
-      { id: FLOW_VIEWER_REVIEW_NODE, x: 80, y: 260 },
-    ],
-  },
-};
-
-// The raw flow.yaml written to disk + read read-only by the viewer. Kept
-// byte-consistent with FLOW_VIEWER_MANIFEST (same nodes/presentation) so the
-// rendered graph and the raw text agree.
-const FLOW_VIEWER_FLOW_YAML = `schemaVersion: 1
-name: flow-package-viewer-demo
-compat:
-  engine_min: "1.1.0"
-nodes:
-  - id: ${FLOW_VIEWER_IMPLEMENT_NODE}
-    type: ai_coding
-    action:
-      prompt: |-
-        /aif-implement {{ task.prompt }}
-
-        {{ review_comments }}
-    transitions:
-      success: ${FLOW_VIEWER_REVIEW_NODE}
-  - id: ${FLOW_VIEWER_REVIEW_NODE}
-    type: human
-    finish:
-      human:
-        role: maintainer
-        decisions: [approve, rework]
-    transitions:
-      approve: done
-      rework: ${FLOW_VIEWER_IMPLEMENT_NODE}
-    rework:
-      allowedTargets: [${FLOW_VIEWER_IMPLEMENT_NODE}]
-      workspacePolicies: [keep]
-      maxLoops: 3
-      commentsVar: review_comments
-presentation:
-  nodes:
-    - id: ${FLOW_VIEWER_IMPLEMENT_NODE}
-      x: 80
-      y: 60
-    - id: ${FLOW_VIEWER_REVIEW_NODE}
-      x: 80
-      y: 260
-`;
-
-// Bundle artifact files (besides flow.yaml). Each is valid UTF-8 text so the
-// fork's `readAuthoredFlowPackageDirectory` decodes them without throwing, and
-// each classifies to its kind by path (skills/→skill, rules/→rule, etc.).
-const FLOW_VIEWER_BUNDLE_FILES: Record<string, string> = {
-  "skills/demo/SKILL.md": `---
-name: demo
-description: A demo skill bundled with the viewer fixture flow.
----
-
-# Demo skill
-
-This skill exists to populate the package file list for the viewer e2e.
-`,
-  "rules/guard.md": `---
-allowed_paths:
-  - src/**
-forbidden_paths:
-  - .git/**
----
-
-# Guard rule
-
-Keep edits inside src.
-`,
-  "schemas/review.json": `${JSON.stringify(
-    {
-      schemaVersion: 1,
-      fields: [
-        {
-          name: "decision",
-          label: "Decision",
-          type: "enum",
-          required: true,
-          options: ["approve", "rework"],
-        },
-        { name: "notes", label: "Notes", type: "string" },
-      ],
-    },
-    null,
-    2,
-  )}\n`,
-  "scripts/run.sh": `#!/usr/bin/env bash
-set -euo pipefail
-echo "viewer fixture script"
-`,
-  "setup.sh": `#!/usr/bin/env bash
-set -euo pipefail
-echo "viewer fixture setup (never executed by the fork)"
-`,
-  "README.md": `# flow-package-viewer-demo
-
-Fixture flow package for the Flow Studio Phase 2 nav-path e2e.
-`,
-};
 
 type FlowViewerFixtureRecord = {
   projectSlug: string;
@@ -971,33 +843,6 @@ type FlowViewerFixtureRecord = {
   // A bundle file the spec opens from the viewer's file list (kind: skill).
   sampleFilePath: string;
 };
-
-// Local copy of `@/lib/flows/editor/package-file-tree` `classifyPackageFilePath`
-// (the seeder cannot import app modules). Used to build the artifacts fixture's
-// `body.files[].kind` the same way `readAuthoredFlowPackageDirectory` would.
-type BundleFileKind =
-  | "readme"
-  | "setup"
-  | "schema"
-  | "skill"
-  | "rule"
-  | "agent_definition"
-  | "script"
-  | "template"
-  | "asset";
-
-function classifyBundlePath(relativePath: string): BundleFileKind {
-  if (relativePath === "README.md") return "readme";
-  if (relativePath === "setup.sh") return "setup";
-  if (relativePath.startsWith("schemas/")) return "schema";
-  if (relativePath.startsWith("skills/")) return "skill";
-  if (relativePath.startsWith("rules/")) return "rule";
-  if (relativePath.startsWith("agents/")) return "agent_definition";
-  if (relativePath.startsWith("scripts/")) return "script";
-  if (relativePath.startsWith("templates/")) return "template";
-
-  return "asset";
-}
 
 // --- M19 fixture: reconcile + GC UI ----------------------------------------
 // One project carrying a recoverable Crashed flow run plus two terminal
@@ -6276,357 +6121,6 @@ async function seedM23Fixture(
   };
 }
 
-// --- M27 fixture: authored flow capability for the flow-graph editor ---------
-// ONE project with a DRAFT authored `flow` capability whose manifest compiles
-// (plan ai_coding -> review human), so the editor page renders the canvas +
-// diff tabs. The e2e adds a node via the toolbar, saves through the existing
-// updateAuthoredFlowAction form, and asserts persistence + the invalid-edit
-// hard-gate refusal.
-const M27_EDITOR_SLUG = "e2e-m27-editor";
-
-const M27_EDITOR_MANIFEST = {
-  schemaVersion: 1,
-  name: "M27 Editor Flow",
-  compat: { engine_min: "1.3.0" },
-  nodes: [
-    {
-      id: "plan",
-      type: "ai_coding",
-      action: { prompt: "Plan the work" },
-      transitions: { done: "review" },
-    },
-    { id: "review", type: "human", transitions: { approve: "done" } },
-  ],
-};
-
-const M27_FLOW_YAML = `schemaVersion: 1
-name: M27 Editor Flow
-compat:
-  engine_min: "1.3.0"
-nodes:
-  - id: plan
-    type: ai_coding
-    action:
-      prompt: Plan the work
-    transitions:
-      done: review
-  - id: review
-    type: human
-    transitions:
-      approve: done
-`;
-
-async function seedM27FlowEditorFixture(
-  pool: Pool,
-  adminId: string,
-): Promise<{ projectId: string; projectSlug: string; capId: string }> {
-  const ids = {
-    project: randomUUID(),
-    member: randomUUID(),
-    cap: randomUUID(),
-    revision: randomUUID(),
-  };
-  const repoPath = `${RUNTIME_ROOT}/${ids.project}`;
-
-  await pool.query(`DELETE FROM projects WHERE slug = $1`, [M27_EDITOR_SLUG]);
-  await pool.query(
-    `INSERT INTO projects (id, slug, name, repo_path, maister_yaml_path, task_key)
-     VALUES ($1, $2, $3, $4, $5, 'E' || upper(substr(md5(random()::text), 1, 8)))`,
-    [
-      ids.project,
-      M27_EDITOR_SLUG,
-      "M27 Flow Editor (e2e)",
-      repoPath,
-      `${repoPath}/maister.yaml`,
-    ],
-  );
-  await pool.query(
-    `INSERT INTO project_members (id, project_id, user_id, role)
-     VALUES ($1, $2, $3, 'owner')`,
-    [ids.member, ids.project, adminId],
-  );
-
-  const body = {
-    flowYaml: M27_FLOW_YAML,
-    manifest: M27_EDITOR_MANIFEST,
-    packageMetadata: { slug: M27_EDITOR_SLUG, name: "M27 Editor Flow" },
-    files: [],
-    validation: {
-      status: "valid",
-      issueCount: 0,
-      issues: [],
-      manifestDigest: null,
-      contentHash: null,
-    },
-  };
-
-  await pool.query(
-    `INSERT INTO authored_capabilities
-       (id, project_id, kind, slug, title, lifecycle, draft_version,
-        current_draft_revision_id)
-     VALUES ($1, $2, 'flow', $3, $4, 'DRAFT', 1, $5)`,
-    [ids.cap, ids.project, M27_EDITOR_SLUG, "M27 Editor Flow", ids.revision],
-  );
-  await pool.query(
-    `INSERT INTO authored_capability_revisions
-       (id, capability_id, project_id, kind, revision_number, lifecycle,
-        draft_version, title, body, manifest, schema_version, content_hash)
-     VALUES ($1, $2, $3, 'flow', 1, 'DRAFT', 1, $4, $5::jsonb, $6::jsonb, 1, $7)`,
-    [
-      ids.revision,
-      ids.cap,
-      ids.project,
-      "M27 Editor Flow",
-      JSON.stringify(body),
-      JSON.stringify(M27_EDITOR_MANIFEST),
-      "m27-e2e-seed",
-    ],
-  );
-
-  return {
-    projectId: ids.project,
-    projectSlug: M27_EDITOR_SLUG,
-    capId: ids.cap,
-  };
-}
-
-// --- flows-authoring fixture: a DRAFT authored Flow capability to open in the
-// CodeMirror editor (ADR-066 Phase 3). No real repo/worktree — the editor reads
-// `body.flowYaml` straight from the revision row. The page resolves `capId`
-// against `authored_capabilities.id`, scoped to the project.
-
-const FLOWS_AUTHORING_SLUG = "e2e-flows-authoring";
-const FLOWS_AUTHORING_CAP_SLUG = "e2e-authoring-flow";
-
-const FLOWS_AUTHORING_FLOW_YAML = `schemaVersion: 1
-name: E2E Authoring Flow
-steps:
-  - id: plan
-    type: agent
-    mode: new-session
-    prompt: "/aif-plan {{ task.prompt }}"
-`;
-
-type FlowsAuthoringFixtureRecord = {
-  projectSlug: string;
-  capId: string;
-  capSlug: string;
-};
-
-async function seedFlowsAuthoringFixture(
-  pool: Pool,
-  userId: string,
-): Promise<FlowsAuthoringFixtureRecord> {
-  const ids = {
-    project: randomUUID(),
-    member: randomUUID(),
-    cap: randomUUID(),
-    revision: randomUUID(),
-  };
-  const repoPath = `${RUNTIME_ROOT}/${ids.project}`;
-  const body = {
-    flowYaml: FLOWS_AUTHORING_FLOW_YAML,
-    manifest: null,
-    packageMetadata: {
-      slug: FLOWS_AUTHORING_CAP_SLUG,
-      name: "E2E Authoring Flow",
-      versionLabel: "none",
-    },
-    files: [],
-    // This fixture's body is a legacy `steps:` manifest, which the validator
-    // REFUSES since the engine-3.0.0 graph-only cut-over — so "valid" with
-    // zero issues was a state no production writer can produce. The flows page
-    // derives `readinessReady` straight from `validation.status === "valid"`,
-    // so the stale payload left Publish ENABLED on a flow that cannot compile,
-    // and `flows-authoring.spec.ts`'s "blocks publish" assertion had nothing
-    // to hold. Seed what the validator actually returns for this body.
-    validation: {
-      status: "invalid",
-      issueCount: 1,
-      issues: [{ path: "", message: LEGACY_STEPS_REFUSAL_MESSAGE }],
-      manifestDigest: null,
-      contentHash: null,
-    },
-  };
-
-  await pool.query(`DELETE FROM projects WHERE slug = $1`, [
-    FLOWS_AUTHORING_SLUG,
-  ]);
-
-  await pool.query(
-    `INSERT INTO projects (id, slug, name, repo_path, main_branch, maister_yaml_path, task_key)
-     VALUES ($1, $2, $3, $4, 'main', $5, 'E' || upper(substr(md5(random()::text), 1, 8)))`,
-    [
-      ids.project,
-      FLOWS_AUTHORING_SLUG,
-      "MAIster E2E Flows Authoring",
-      repoPath,
-      `${repoPath}/maister.yaml`,
-    ],
-  );
-  await pool.query(
-    `INSERT INTO project_members (id, project_id, user_id, role)
-     VALUES ($1, $2, $3, 'owner')`,
-    [ids.member, ids.project, userId],
-  );
-  await pool.query(
-    `INSERT INTO authored_capabilities
-       (id, project_id, kind, slug, title, lifecycle, draft_version,
-        current_draft_revision_id)
-     VALUES ($1, $2, 'flow', $3, $4, 'DRAFT', 1, $5)`,
-    [
-      ids.cap,
-      ids.project,
-      FLOWS_AUTHORING_CAP_SLUG,
-      "E2E Authoring Flow",
-      ids.revision,
-    ],
-  );
-  await pool.query(
-    `INSERT INTO authored_capability_revisions
-       (id, capability_id, project_id, kind, revision_number, lifecycle,
-        draft_version, title, body, manifest, schema_version, content_hash)
-     VALUES ($1, $2, $3, 'flow', 1, 'DRAFT', 1, $4, $5::jsonb, NULL, 1, $6)`,
-    [
-      ids.revision,
-      ids.cap,
-      ids.project,
-      "E2E Authoring Flow",
-      JSON.stringify(body),
-      "e2e0000000000000000000000000000000000000000000000000000000000000",
-    ],
-  );
-
-  return {
-    projectSlug: FLOWS_AUTHORING_SLUG,
-    capId: ids.cap,
-    capSlug: FLOWS_AUTHORING_CAP_SLUG,
-  };
-}
-
-// --- Flow Studio Phase 2 (T5.1): artifact-editing DRAFT fixture --------------
-// A DEDICATED authored `flow` DRAFT the artifact-editing spec opens DIRECTLY
-// (page.goto /flows/<slug>/<capId>, like flows-authoring) — NOT a fork of the
-// shared installed package. Decoupling kills the slug-probe race that flaked
-// when flow-studio-artifacts and flow-package-viewer both forked aif-flow-viewer
-// under fullyParallel (both probed the same free `aif-flow-viewer-fork` slug →
-// one lost the (project_id,kind,slug) unique → CONFLICT 409).
-//
-// The body MIRRORS what `readAuthoredFlowPackageDirectory` produces for the
-// viewer bundle (same flow.yaml + same SKILL.md / review.json / rule / script /
-// setup / readme files), so the editor surface is byte-identical to a fork:
-// the SKILL.md frontmatter form (journey 1), the review.json form-schema builder
-// (journey 2), and — because the revision `manifest` column carries the 2-node
-// graph with `compat.engine_min` — the Graph tab (journeys 3 + 4).
-const FLOW_STUDIO_ARTIFACTS_SLUG = "e2e-flow-studio-artifacts";
-const FLOW_STUDIO_ARTIFACTS_CAP_SLUG = "flow-package-viewer-demo";
-
-// The body files: the viewer bundle (minus flow.yaml), classified by path and
-// sorted by path — exactly the shape readAuthoredFlowPackageDirectory emits.
-const FLOW_STUDIO_ARTIFACTS_FILES = Object.entries(FLOW_VIEWER_BUNDLE_FILES)
-  .map(([rel, content]) => ({
-    kind: classifyBundlePath(rel),
-    path: rel,
-    content,
-  }))
-  .sort((a, b) => a.path.localeCompare(b.path));
-
-type FlowStudioArtifactsFixtureRecord = {
-  projectSlug: string;
-  capId: string;
-  implementNode: string;
-  reviewNode: string;
-};
-
-async function seedFlowStudioArtifactsFixture(
-  pool: Pool,
-  userId: string,
-  projectSlug: string,
-  taskKey: string,
-): Promise<FlowStudioArtifactsFixtureRecord> {
-  const ids = {
-    project: randomUUID(),
-    member: randomUUID(),
-    cap: randomUUID(),
-    revision: randomUUID(),
-  };
-  const repoPath = `${RUNTIME_ROOT}/${ids.project}`;
-  const body = {
-    flowYaml: FLOW_VIEWER_FLOW_YAML,
-    manifest: FLOW_VIEWER_MANIFEST,
-    packageMetadata: {
-      slug: FLOW_STUDIO_ARTIFACTS_CAP_SLUG,
-      name: "flow-package-viewer-demo",
-      versionLabel: "none",
-    },
-    files: FLOW_STUDIO_ARTIFACTS_FILES,
-    validation: {
-      status: "valid",
-      issueCount: 0,
-      issues: [],
-      manifestDigest: null,
-      contentHash: null,
-    },
-  };
-
-  await pool.query(`DELETE FROM projects WHERE slug = $1`, [projectSlug]);
-
-  await pool.query(
-    `INSERT INTO projects (id, slug, name, repo_path, main_branch, maister_yaml_path, task_key)
-     VALUES ($1, $2, $3, $4, 'main', $5, $6)`,
-    [
-      ids.project,
-      projectSlug,
-      "MAIster E2E Flow Studio Artifacts",
-      repoPath,
-      `${repoPath}/maister.yaml`,
-      taskKey,
-    ],
-  );
-  await pool.query(
-    `INSERT INTO project_members (id, project_id, user_id, role)
-     VALUES ($1, $2, $3, 'owner')`,
-    [ids.member, ids.project, userId],
-  );
-  await pool.query(
-    `INSERT INTO authored_capabilities
-       (id, project_id, kind, slug, title, lifecycle, draft_version,
-        current_draft_revision_id)
-     VALUES ($1, $2, 'flow', $3, $4, 'DRAFT', 1, $5)`,
-    [
-      ids.cap,
-      ids.project,
-      FLOW_STUDIO_ARTIFACTS_CAP_SLUG,
-      "flow-package-viewer-demo",
-      ids.revision,
-    ],
-  );
-  // The revision `manifest` column carries the 2-node graph (NOT null) so the
-  // editor's buildAuthoredFlowGraph compiles → the Graph tab is available.
-  await pool.query(
-    `INSERT INTO authored_capability_revisions
-       (id, capability_id, project_id, kind, revision_number, lifecycle,
-        draft_version, title, body, manifest, schema_version, content_hash)
-     VALUES ($1, $2, $3, 'flow', 1, 'DRAFT', 1, $4, $5::jsonb, $6::jsonb, 1, $7)`,
-    [
-      ids.revision,
-      ids.cap,
-      ids.project,
-      "flow-package-viewer-demo",
-      JSON.stringify(body),
-      JSON.stringify(FLOW_VIEWER_MANIFEST),
-      "e2e1111111111111111111111111111111111111111111111111111111111111",
-    ],
-  );
-
-  return {
-    projectSlug,
-    capId: ids.cap,
-    implementNode: FLOW_VIEWER_IMPLEMENT_NODE,
-    reviewNode: FLOW_VIEWER_REVIEW_NODE,
-  };
-}
-
 // --- Flow Studio Phase 2 (T2.5): installed-package viewer + fork fixture -----
 // Writes a REAL immutable bundle to disk, then plants the `flows` + enabled
 // `flow_revisions` rows pointing at it. The bundle dir is rebuilt from scratch
@@ -8089,10 +7583,7 @@ async function main(): Promise<void> {
         M18_SLUG,
         M27_SLUG,
         M22_SLUG,
-        M27_EDITOR_SLUG,
-        FLOWS_AUTHORING_SLUG,
         RC_SLUG,
-        FLOW_STUDIO_ARTIFACTS_SLUG,
         FLOW_VIEWER_SLUG,
         M38_ROUTE_SLUG,
         M38_MISMATCH_SLUG,
@@ -8255,22 +7746,8 @@ async function main(): Promise<void> {
     const m43Cutover = await seedM43CutoverFixture(pool, m22);
     const scratchDetail = await seedScratchDetailFixture(pool, admin.id);
     const m23 = await runs.m23();
-    const m27Editor = await seedM27FlowEditorFixture(pool, admin.id);
-    const flowsAuthoring = await seedFlowsAuthoringFixture(pool, admin.id);
     const reviewComments = await reviews.reviewComments();
     const reviewDiffScopes = await reviews.reviewDiffScopes();
-    const flowStudioArtifacts = await seedFlowStudioArtifactsFixture(
-      pool,
-      admin.id,
-      FLOW_STUDIO_ARTIFACTS_SLUG,
-      "E2EFSA",
-    );
-    const flowStudioWait = await seedFlowStudioArtifactsFixture(
-      pool,
-      admin.id,
-      "e2e-flow-studio-wait",
-      "E2EFSW",
-    );
     const flowViewer = await seedInstalledPackageFixture(pool, admin.id);
     const platformAgents = await seedPlatformAgentsFixture(pool, admin.id);
 
@@ -8430,12 +7907,8 @@ You answer when summoned by an @mention.
         m43Cutover,
         scratchDetail,
         m23,
-        m27Editor,
-        flowsAuthoring,
         reviewComments,
         reviewDiffScopes,
-        flowStudioArtifacts,
-        flowStudioWait,
         flowViewer,
         platformAgents,
         orchestrator,
@@ -8466,9 +7939,7 @@ You answer when summoned by an @mention.
         `, m22 run ${m22.runId} (${M22_SLUG})` +
         `, scratch-detail ${scratchDetail.scratchRunId} (${SCRATCH_DETAIL_SLUG})` +
         `, m23 project ${m23.projectSlug}` +
-        `, flows-authoring cap ${flowsAuthoring.capId} (${FLOWS_AUTHORING_SLUG})` +
         `, review-comments ${reviewComments.runId} (${RC_SLUG})` +
-        `, flow-studio-artifacts cap ${flowStudioArtifacts.capId} (${FLOW_STUDIO_ARTIFACTS_SLUG})` +
         `, flow-viewer ref ${flowViewer.flowRefId} (${FLOW_VIEWER_SLUG})` +
         `, platform-agents ${platformAgents.helperAgentId}/${platformAgents.auditorAgentId} (${AGENTS_SLUG})`,
     );
