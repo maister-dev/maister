@@ -7,7 +7,7 @@ Planning review master: [bac7508790df3c523cfa6633aa66470a0673c980](https://githu
 Implementation base: [177e92cda01b66ce0c01026589dc09595b0497ed](https://github.com/maister-dev/maister/commit/177e92cda01b66ce0c01026589dc09595b0497ed)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
 
-**Progress** — 13 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
+**Progress** — 14 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
 
 | Phase | Complete | In progress | Conditional, waiting for evidence | Other open |
 | --- | --- | --- | --- | --- |
@@ -16,13 +16,13 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 3 — PostgreSQL lifecycle and pilot | T10 | T09, T11 | T12 | — |
 | 4 — Typed domain fixtures | — | T13, T14, T15, T16 | — | — |
 | 5 — Systemic instability and incident closure | — | T17, T18, T19, T20, T21 | — | — |
-| 6 — Large integration suites and support | T22, T23, T25 | T24 | — | — |
+| 6 — Large integration suites and support | T22, T23, T24, T25 | — | — | — |
 | 7 — E2E fixture architecture | T26a | T26, T27, T28, T29 | T30 | — |
 | 8 — Semantic deduplication and coverage preservation | T32 | T31, T34 | T33 | — |
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C6 full prompt verification, pending C1 and platform gates. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: complete the reference partitions, lifecycle and domain migrations, outstanding incident reproductions and the platform matrix. Hosted CI is not authorized.
 
 ## Settings
 
@@ -348,14 +348,14 @@ The Supervisor control requires the reviewed master base. Run the shuffle diagno
   - [x] Isolate the remote-company parked driver and scheduler handoff while preserving IT-ROC-07 traversal.
   - [x] Give each ROE and ROC case a fresh writable database. Keep ROE-01–04 placement, refusal and grant setup distinct from ROI disposal and ROE-05 integrity. Keep S1 and ROC-10 direct/WSS/HTTPS-poll probes and P2 gateway reconciliation on real transports. ROC-01/03/05 retain governance, ROC-06–09 retain launch, Flow, stand and recovery ownership.
   - [x] Compare both full remote inventories and both host owners. Keep the same four collectors to preserve IDs, real restart sequences and setup cardinality.
-- [ ] **T24 M** Factor shared intent/session constructors from Agent and Flow `prompt-owners`, consensus, Scratch `scratch-phase5-lifecycle` and `dispatch-window`. Keep graph revision, node attempts, turn, permission incarnation and crash windows visible at each call. Preserve long real-adapter sequences and fixed isolation titles. Use the single collecting file with imported helpers first. Keep traceability IDs discoverable in the files scanned by the validator.
+- [x] **T24 M** Factor shared intent/session constructors from Agent and Flow `prompt-owners`, consensus, Scratch `scratch-phase5-lifecycle` and `dispatch-window`. Keep graph revision, node attempts, turn, permission incarnation and crash windows visible at each call. Preserve long real-adapter sequences and fixed isolation titles. Use the single collecting file with imported helpers first. Keep traceability IDs discoverable in the files scanned by the validator.
   - [x] Move compatible graph consumers to typed Run and task creation.
   - [x] Isolate all 36 Scratch lifecycle cases and factor their project, membership, runner and tool-free setup. Verify normal and shuffled orders against the same title inventory.
   - [x] Share projection startup and teardown for Agent, Flow and consensus. Compare all 183 real outcomes with the dynamic title inventory.
   - [x] Reuse complete adapter records. Match session and incarnation to the active assignment before signalling the owned process. Observe Scratch command state separately from completion.
   - [x] Reproduce the seven Flow context drivers still running after state transition. Await their successful physical exit and verify all seven outcomes.
   - [x] Run the seven repaired Flow cases ten consecutive times, including nine seeded shuffles. Confirm all sweeps and setup counts.
-  - [ ] Verify the final shared prompt driver and setup counts through the full three-suite run.
+  - [x] Verify the final shared prompt driver and setup counts through the full three-suite run.
 - [x] **T25 M** Separate fake host wire errors, replay/command receipts, stream queues, canonical event sink and memory clients behind existing exports. Compare equivalent observable outcomes against real Supervisor controls. Do not migrate transport tests to the fake. Apply proven extractions to remaining high-cost files in reviewed batches, or document why atomic. E2E seed decomposition belongs to C7.
   - [x] Extract wire refusals, replay and receipts, event sink and memory client behind existing exports.
   - [x] Verify stream queues and parity with real Supervisor controls.
@@ -642,7 +642,7 @@ The implementation advanced with focused reference runs while the complete C1 ba
 |---|---|
 | C1–C2 | Complete local reference partitions and paired observer overhead. Match remaining generated titles across platforms. Exercise every resource class through owner death, cancellation, failed setup and sibling worktrees. Prove Web listener identity under both isolation drivers. |
 | C3–C4 | Requalify historical, cross-process and lease boundaries. Keep dedicated containers after the unsuccessful pilot. Review remaining direct Run inserts by invariant and finish per-domain constructor and readback migrations. |
-| C5–C6 | Run paired stale and uninterrupted admissions and readiness probes, Intel interruptions and installed controls. Complete prompt and Scratch fixture decomposition and compare fault witnesses and setup counts. Requalify the Company and remote owners on supported platforms. |
+| C5–C6 | Run paired stale and uninterrupted admissions and readiness probes, Intel interruptions and installed controls. Requalify the prompt and Scratch owners under the full native matrix. Requalify the Company and remote owners on supported platforms. |
 | C7–C8 | Complete the per-spec seed dependency map and independent mutable data beyond the selected pilots. Verify all browser projects, including multilingual, native and parallel selections. Keep outstanding semantic duplicates until equivalent executions are proven. |
 | C9–C10 | Repeat the final partition including the verified packaged build. Complete per-job diagnostics and compare measured shard costs. Keep the existing shard rule unless paired data justifies a change. Run the full local matrix, physical and installed profiles and the same-source hosted manifest after authorization. |
 
@@ -831,6 +831,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 · T27/T29. Node 24.22.3 Knowledge Firefox 37/40. K07 aborted the second navigation from an authored draft, AV-04 showed a second amber decision from the fixture’s failed Pending agent Run, and Scratch rejected the Chromium clipboard permission. Give each draft a page in the same authenticated context, model the active webhook session with seedDefaultRunSession and keep the single held task. Enable native asynchronous clipboard reads only in the Firefox test profile. The exact copied strings, amber count and original Markdown remain asserted. Independent list vs full execution 40/40 on the first corrected attempt. Both runs used one database with clean sweeps. Web typecheck, requirements and contracts passed, one unrelated formatting warning.
 
 - C7/C10 · T29/T41. On 0c04d2463 the repeat Knowledge Firefox selection passed 40/40, Chromium with two workers passed login plus all three affected journeys 4/4, all on Node 24.22.3. Actual case, project and attempt comparison passed. Each used one PG start and completed the terminal sweep cleanly. Detached 3f9856200 before the browser-only edits passed Web unit 10,710/10,710 twice, both matching runtime discovery, with 583.541 s and 1,890,224 KiB sampled tree peak cold and 544.070 s and 1,791,072 KiB warm. No missed process samples. Concurrent work and the failed reference preclude accepting performance gains.
+
+- C6 · T24. After the 176/183 failure and ten consecutive corrected focused passes, the unfiltered production-driver run passed Flow 80/80, Agent 76/76 and consensus 27/27. Clean 177e92cda runtime discovery matched all 183 outcomes, including multiplicity. Three PG starts, three main migrations, three stops, one build registration and ten Supervisor registrations. Terminal invocation sweep clean on Darwin arm64, Node 24.24.0. This closes the local extraction task. Separate qualification gates still apply.
 
 ## Commit Plan
 
