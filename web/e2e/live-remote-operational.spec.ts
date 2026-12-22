@@ -258,7 +258,10 @@ test.describe("T44 live-adapter remote operational qualification", () => {
           await expect
             .poll(
               async () => {
-                const latest = await singleValue<{ hostId: string; epoch: number }>(
+                const latest = await singleValue<{
+                  hostId: string;
+                  epoch: number;
+                }>(
                   `SELECT json_build_object('hostId', execution_host_id, 'epoch', epoch) AS value
                    FROM execution_assignments
                    WHERE run_id = $1

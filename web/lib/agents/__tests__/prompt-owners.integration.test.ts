@@ -4,6 +4,7 @@ import type { RealSupervisor } from "@/test-support/real-supervisor";
 import type { Invocation } from "@/test-support/process-invocation";
 
 import type { ChildProcess } from "node:child_process";
+
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -76,7 +77,11 @@ import {
   resetResolverForTests,
 } from "@/lib/execution-host/resolver";
 import { resetRegistrarStateForTests } from "@/lib/execution-host/registrar";
-import { forkPromptDriver, type PromptDriver, type PromptDriverScript } from "@/test-support/prompt-owner-driver";
+import {
+  forkPromptDriver,
+  type PromptDriver,
+  type PromptDriverScript,
+} from "@/test-support/prompt-owner-driver";
 import { startPromptOwnerProjection } from "@/test-support/prompt-owner-projection";
 import { appendRunMessage, lockTranscriptState } from "@/lib/execution-host/events/run-message-store";
 import { interruptPermissionInputAcknowledgement } from "@/test-support/permission-ack-fault";

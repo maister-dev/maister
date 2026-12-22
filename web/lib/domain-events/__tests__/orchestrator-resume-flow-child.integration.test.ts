@@ -83,7 +83,7 @@ const CLI_MANIFEST = {
 
 async function domainEventsFor(
   runId: string,
-  kind: typeof schema.domainEvents.$inferInsert["kind"],
+  kind: (typeof schema.domainEvents.$inferInsert)["kind"],
 ): Promise<DomainEventRow[]> {
   return (await db
     .select()

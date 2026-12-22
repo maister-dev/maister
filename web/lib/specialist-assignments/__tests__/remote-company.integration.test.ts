@@ -4,7 +4,16 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import {
   reserveCompanyAgentRun,
@@ -299,7 +308,10 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
   let pairs: AsyncDisposableStack;
 
   async function startCompanyPair(
-    options: Omit<RemoteOperationalHostPairOptions, "db" | "pool" | "databaseUrl" | "actorId">,
+    options: Omit<
+      RemoteOperationalHostPairOptions,
+      "db" | "pool" | "databaseUrl" | "actorId"
+    >,
   ): Promise<RemoteOperationalHostPair> {
     const pair = await startRemoteOperationalHostPair({
       db,
@@ -2684,94 +2696,143 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         .from(runs)
         .where(eq(runs.id, mediaRun.runId));
       const assignmentId = promotedMediaRow?.executionAssignmentId;
-      if (!assignmentId) throw new Error("Media specialist promotion has no assignment");
 
-      const v2Question = await withCompanyEventDrain(pair, mediaRun.runId, async () => {
-        const controller = new AbortController();
-        const session = startAgentSession(mediaRun.runId, {
+      if (!assignmentId)
+        throw new Error("Media specialist promotion has no assignment");
+
+      const v2Question = await withCompanyEventDrain(
+        pair,
+        mediaRun.runId,
+        async () => {
+          const controller = new AbortController();
+          const session = startAgentSession(mediaRun.runId, {
           db: db as never,
-          assignmentId,
-          executionHosts: hosts,
-          signal: controller.signal,
+            assignmentId,
+            executionHosts: hosts,
+            signal: controller.signal,
         });
-        const activate = async (): Promise<Awaited<ReturnType<typeof createOrActivateAssignmentQuestion>>> => {
-          await vi.waitFor(async () => {
-            const [prompt] = await db
-              .select({ acpSessionId: runSessionIncarnations.acpSessionId })
-              .from(runSessionIncarnations)
-              .innerJoin(executionCommands, and(
-                eq(executionCommands.runId, runSessionIncarnations.runId),
-                eq(executionCommands.executionAssignmentId, runSessionIncarnations.executionAssignmentId),
-                eq(executionCommands.assignmentEpoch, runSessionIncarnations.assignmentEpoch),
-                eq(executionCommands.targetSessionId, runSessionIncarnations.hostSessionId),
-                eq(executionCommands.kind, "session.prompt"),
-              ))
-              .where(and(
-                eq(runSessionIncarnations.runId, mediaRun.runId),
-                eq(runSessionIncarnations.executionAssignmentId, assignmentId),
-              ));
-            expect(prompt?.acpSessionId).toBeTruthy();
-          }, { interval: 100, timeout: 10_000 });
+          const activate = async (): Promise<
+            Awaited<ReturnType<typeof createOrActivateAssignmentQuestion>>
+          > => {
+            await vi.waitFor(
+              async () => {
+                const [prompt] = await db
+                  .select({ acpSessionId: runSessionIncarnations.acpSessionId })
+                  .from(runSessionIncarnations)
+                  .innerJoin(
+                    executionCommands,
+                    and(
+                      eq(executionCommands.runId, runSessionIncarnations.runId),
+                      eq(
+                        executionCommands.executionAssignmentId,
+                        runSessionIncarnations.executionAssignmentId,
+                      ),
+                      eq(
+                        executionCommands.assignmentEpoch,
+                        runSessionIncarnations.assignmentEpoch,
+                      ),
+                      eq(
+                        executionCommands.targetSessionId,
+                        runSessionIncarnations.hostSessionId,
+                      ),
+                      eq(executionCommands.kind, "session.prompt"),
+                    ),
+                  )
+                  .where(
+                    and(
+                      eq(runSessionIncarnations.runId, mediaRun.runId),
+                      eq(
+                        runSessionIncarnations.executionAssignmentId,
+                        assignmentId,
+                      ),
+                    ),
+                  );
 
-          const token = await issueCompanyAgentRunToken({
-            db: db as never,
-            runId: mediaRun.runId,
-          });
-          const question = await createOrActivateAssignmentQuestion(
-            db as never,
-            { kind: "token", tokenId: token.tokenId },
-            mediaAssign.assignmentId,
-            {
-              idempotencyKey: `ask-v2-${randomUUID().slice(0, 12)}`,
-              expectedRevision: 3,
-              inputRevision: 1,
-              question: "Attach diagnostic screenshot",
-              schema: {
-                kind: "structured_ask",
-                version: 2,
-                sections: [
-                  {
-                    title: "Evidence",
-                    questions: [
-                      {
-                        id: "screenshot",
-                        label: "Attach screenshot",
-                        type: "image",
-                        required: true,
-                      },
-                    ],
-                  },
-                ],
+                expect(prompt?.acpSessionId).toBeTruthy();
               },
+              { interval: 100, timeout: 10_000 },
+            );
+
+            const token = await issueCompanyAgentRunToken({
+              db: db as never,
+              runId: mediaRun.runId,
+            });
+            const question = await createOrActivateAssignmentQuestion(
+              db as never,
+              { kind: "token", tokenId: token.tokenId },
+              mediaAssign.assignmentId,
+              {
+                idempotencyKey: `ask-v2-${randomUUID().slice(0, 12)}`,
+                expectedRevision: 3,
+                inputRevision: 1,
+                question: "Attach diagnostic screenshot",
+                schema: {
+                  kind: "structured_ask",
+                  version: 2,
+                  sections: [
+                    {
+                      title: "Evidence",
+                      questions: [
+                        {
+                          id: "screenshot",
+                          label: "Attach screenshot",
+                          type: "image",
+                          required: true,
+                        },
+                      ],
+                    },
+                  ],
+                },
             },
-            {
-              executionHosts: hosts,
-            },
-          );
-          const [parked] = await db
-            .select({ status: runs.status, reason: executionAssignments.releasedReason })
-            .from(runs)
-            .innerJoin(executionAssignments, eq(runs.id, executionAssignments.runId))
-            .where(and(eq(runs.id, mediaRun.runId), eq(executionAssignments.id, assignmentId)));
+              {
+                executionHosts: hosts,
+              },
+            );
+            const [parked] = await db
+              .select({
+                status: runs.status,
+                reason: executionAssignments.releasedReason,
+              })
+              .from(runs)
+              .innerJoin(
+                executionAssignments,
+                eq(runs.id, executionAssignments.runId),
+              )
+              .where(
+                and(
+                  eq(runs.id, mediaRun.runId),
+                  eq(executionAssignments.id, assignmentId),
+                ),
+              );
 
-          expect(question.activationState).toBe("active");
-          expect(parked).toEqual({ status: "NeedsInputIdle", reason: "checkpointed" });
+            expect(question.activationState).toBe("active");
+            expect(parked).toEqual({
+              status: "NeedsInputIdle",
+              reason: "checkpointed",
+            });
 
-          return question;
-        };
+            return question;
+          };
 
-        // This adapter deliberately holds its prompt. Yield only after the
-        // persisted checkpoint, then join the driver before stopping delivery.
-        const question = activate().finally(() => controller.abort());
-        const [result, driver] = await Promise.allSettled([question, session]);
+          // This adapter deliberately holds its prompt. Yield only after the
+          // persisted checkpoint, then join the driver before stopping delivery.
+          const question = activate().finally(() => controller.abort());
+          const [result, driver] = await Promise.allSettled([
+            question,
+            session,
+          ]);
 
-        if (result.status === "rejected" && driver.status === "rejected")
-          throw new AggregateError([result.reason, driver.reason], "Media question and session failed");
-        if (result.status === "rejected") throw result.reason;
-        if (driver.status === "rejected") throw driver.reason;
+          if (result.status === "rejected" && driver.status === "rejected")
+            throw new AggregateError(
+              [result.reason, driver.reason],
+              "Media question and session failed",
+            );
+          if (result.status === "rejected") throw result.reason;
+          if (driver.status === "rejected") throw driver.reason;
 
-        return result.value;
-      });
+          return result.value;
+        },
+      );
       expect(v2Question.hitlRequestId).toBeTruthy();
       expect(v2Question.activationState).toBe("active");
 
@@ -3041,12 +3102,16 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       // dispatch before closing the host. IT-ROC-07 owns Flow traversal.
       const dispatched: string[] = [];
       const promote = scheduler.promoteNextPending;
-      const promotion = vi.spyOn(scheduler, "promoteNextPending").mockImplementationOnce(
-        (options) => promote({
-          ...options,
-          runFlow: (id) => { dispatched.push(id); },
-        }),
-      );
+      const promotion = vi
+        .spyOn(scheduler, "promoteNextPending")
+        .mockImplementationOnce((options) =>
+          promote({
+            ...options,
+            runFlow: (id) => {
+              dispatched.push(id);
+            },
+          }),
+        );
 
       try {
         const recovered = await recoverPendingAgentQuestions({
@@ -3936,7 +4001,10 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
               eq(executionHostCompanyReadiness.runnerId, coPkg.runnerId),
             ),
           );
-        if (readinessRow?.ready && readinessRow.grantRevision === BigInt(grant.revision))
+        if (
+          readinessRow?.ready &&
+          readinessRow.grantRevision === BigInt(grant.revision)
+        )
           break;
         await new Promise((r) => setTimeout(r, 150));
       }

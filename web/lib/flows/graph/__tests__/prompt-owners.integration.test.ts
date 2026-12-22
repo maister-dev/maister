@@ -13,7 +13,15 @@ import path from "node:path";
 
 import { and, eq, isNotNull } from "drizzle-orm";
 import { Client } from "pg";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import {
   executionCommands,
@@ -78,7 +86,11 @@ import { defaultTransport } from "@/lib/execution-host/default-transport";
 import { UNKNOWN_OUTCOME_DETAIL } from "@/lib/execution-host/contracts";
 import { MaisterError } from "@/lib/errors";
 import { mintAssignment } from "@/lib/execution-host/assignments";
-import { forkPromptDriver, type PromptDriver, type PromptDriverScript } from "@/test-support/prompt-owner-driver";
+import {
+  forkPromptDriver,
+  type PromptDriver,
+  type PromptDriverScript,
+} from "@/test-support/prompt-owner-driver";
 import { startPromptOwnerProjection } from "@/test-support/prompt-owner-projection";
 import {
   startRuntimeEventConsumer,

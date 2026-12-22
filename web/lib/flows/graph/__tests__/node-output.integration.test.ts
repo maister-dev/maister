@@ -410,7 +410,7 @@ describe("runGraph — M26 structured node output (P1)", () => {
 // park-vs-complete decision from real rows (AC-9).
 async function seedChildRun(
   seeded: SeededGraphRun,
-  status: typeof schema.runs.$inferInsert["status"],
+  status: (typeof schema.runs.$inferInsert)["status"],
 ): Promise<void> {
   const childTaskId = randomUUID();
 

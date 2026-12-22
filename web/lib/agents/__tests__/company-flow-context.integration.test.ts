@@ -2481,7 +2481,10 @@ it("IT-CBS-03 executes a native company graph through the existing driver, real 
     const defaultRunnerId = await seedPlatformRunner(database.db);
 
     onTestFinished(async () => {
-      const owned = eq(platformRuntimeSettings.defaultRunnerId, defaultRunnerId);
+      const owned = eq(
+        platformRuntimeSettings.defaultRunnerId,
+        defaultRunnerId,
+      );
 
       if (prior) {
         await database.db

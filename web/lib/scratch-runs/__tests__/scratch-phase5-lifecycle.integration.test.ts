@@ -90,7 +90,10 @@ import {
 import { decoratePromptForPlanMode } from "@/lib/scratch-runs/launch";
 import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
-import { scratchSetupWithoutTools, seedScratchLifecycleProject } from "@/test-support/scratch-lifecycle";
+import {
+  scratchSetupWithoutTools,
+  seedScratchLifecycleProject,
+} from "@/test-support/scratch-lifecycle";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 import {
   attachFakeCanonicalEventSink,
@@ -124,6 +127,7 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
   let repoPath: string;
   let userId: string;
   let projectId: string;
+
   type ScratchProject = Awaited<ReturnType<typeof seedScratchLifecycleProject>>;
   let runnerRow: ScratchProject["runnerRow"];
   let runnerSnapshot: ScratchProject["runnerSnapshot"];
@@ -162,9 +166,15 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
     vi.stubEnv("MAISTER_RUNTIME_ROOT", join(root, "runtime"));
     vi.stubEnv("MAISTER_MAX_CONCURRENT_RUNS", "8");
     db = current.db as unknown as Db;
-    const priorRuns = await db.select({ id: schema.runs.id }).from(schema.runs).limit(1);
+    const priorRuns = await db
+      .select({ id: schema.runs.id })
+      .from(schema.runs)
+      .limit(1);
 
-    expect(priorRuns, "Scratch lifecycle cases must start with an empty Run ledger").toEqual([]);
+    expect(
+      priorRuns,
+      "Scratch lifecycle cases must start with an empty Run ledger",
+    ).toEqual([]);
 
     await initRepo(repoPath);
     await writeFile(join(repoPath, "README.md"), "# Phase 5 Repo\n", "utf8");
@@ -172,7 +182,8 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
     await git(repoPath, "commit", "-m", "initial");
     baseCommit = (await git(repoPath, "rev-parse", "HEAD")).trim();
 
-    ({ userId, projectId, runnerRow, runnerSnapshot } = await seedScratchLifecycleProject(db, repoPath));
+    ({ userId, projectId, runnerRow, runnerSnapshot } =
+      await seedScratchLifecycleProject(db, repoPath));
     authState.userId = userId;
     const priorLifecycle = applicationLifecycle();
 
@@ -182,10 +193,13 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
     });
     resources.defer(stopRuntimeEventConsumers);
     await fakeExecutionHosts(db, { fake: createFakeExecutionHost() });
-    const transportFor = (targetHostId: string): FakeExecutionHost["transport"] => {
+    const transportFor = (
+      targetHostId: string,
+    ): FakeExecutionHost["transport"] => {
       const transport = hostTransports.get(targetHostId);
 
-      if (!transport) throw new Error(`Missing test transport for host ${targetHostId}`);
+      if (!transport)
+        throw new Error(`Missing test transport for host ${targetHostId}`);
 
       return transport;
     };
@@ -343,7 +357,11 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
           runnerSnapshot,
           baseCommit,
           profileDigest: seededProfileDigest,
-          setup: scratchSetupWithoutTools(seededProfileDigest, seededBundleDigest, seededCapability),
+          setup: scratchSetupWithoutTools(
+            seededProfileDigest,
+            seededBundleDigest,
+            seededCapability,
+          ),
         });
     const seededWorkspaceDigest =
       seededPreCreateIntent?.workspaceInputDigest ?? "a".repeat(64);
@@ -1528,7 +1546,11 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
         runnerSnapshot,
         baseCommit,
         profileDigest,
-        setup: scratchSetupWithoutTools(profileDigest, bundleContentDigest, capabilityContent),
+          setup: scratchSetupWithoutTools(
+            profileDigest,
+            bundleContentDigest,
+            capabilityContent,
+          ),
       });
 
       // Park the run in NeedsInputIdle (epoch 1 checkpointed & released) with matching workspaceInputDigest
@@ -4664,7 +4686,11 @@ describe("Phase 5 — Follow-Up Turns, Queue/Steer, Resume/Recover & Settlement 
         runnerSnapshot,
         baseCommit,
         profileDigest,
-        setup: scratchSetupWithoutTools(profileDigest, bundleContentDigest, validCapability),
+        setup: scratchSetupWithoutTools(
+          profileDigest,
+          bundleContentDigest,
+          validCapability,
+        ),
       });
 
       await db

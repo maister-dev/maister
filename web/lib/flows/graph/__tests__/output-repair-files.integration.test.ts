@@ -1069,7 +1069,10 @@ describe("Phase 4 host-authoritative AI file output repair & promotion", () => {
       .from(schema.executionEvents)
       .where(eq(schema.executionEvents.runId, h.seeded.runId));
     const maxSeq = existingEvents.reduce(
-      (max, row) => (row.runSequence !== null && row.runSequence > max ? row.runSequence : max),
+      (max, row) =>
+        row.runSequence !== null && row.runSequence > max
+          ? row.runSequence
+          : max,
       0n,
     );
     const seqBase = maxSeq + 100n;

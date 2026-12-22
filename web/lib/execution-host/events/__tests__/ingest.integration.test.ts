@@ -3,7 +3,15 @@ import type { ExecutionHostTransport } from "@/lib/execution-host/contracts";
 import { randomUUID } from "node:crypto";
 
 import { sql } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
 
 import { runs } from "@/lib/db/schema";
 import { ingestRuntimeEvent } from "@/lib/execution-host/events/ingest";
@@ -1059,7 +1067,12 @@ describe("runtime event ingestion", () => {
       await tx.execute(sql`insert into execution_hosts (id,host_key,kind,display_name,transport)
         values (${otherHostId},${otherHostKey},'local_direct','independent event host','{"kind":"local_direct","role":"secondary"}')`);
       await tx.insert(runs).values(
-        scratchEventRun({ id: otherRunId, projectId, status: "Pending", flowRevision: "manual" }),
+        scratchEventRun({
+          id: otherRunId,
+          projectId,
+          status: "Pending",
+          flowRevision: "manual",
+        }),
       );
       await tx.execute(sql`insert into execution_assignments (id,run_id,execution_host_id,epoch,state,placement_reason)
         values (${otherAssignmentId},${otherRunId},${otherHostId},1,'active','launch')`);

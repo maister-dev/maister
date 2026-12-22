@@ -149,7 +149,9 @@ async function restartUnadmittedTurn(
           [before.run_id],
         );
 
-        return commands.rows.some(({ id }) => !previousIds.has(id)) ? true : null;
+        return commands.rows.some(({ id }) => !previousIds.has(id))
+          ? true
+          : null;
       },
       5_000,
       "scratch command admission after the eligible worker wake",

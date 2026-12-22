@@ -96,7 +96,12 @@ function retainApplicationLifecycle(resources: AsyncDisposableStack): void {
 
   resources.defer(() => {
     if (previous) registerApplicationLifecycle(previous);
-    else if (!Reflect.deleteProperty(globalThis, Symbol.for("maister.application-lifecycle.v1")))
+    else if (
+      !Reflect.deleteProperty(
+        globalThis,
+        Symbol.for("maister.application-lifecycle.v1"),
+      )
+    )
       throw new Error("Cannot release the selected host test lifecycle");
   });
 }
@@ -139,7 +144,10 @@ async function killAdmissionWorker(checkpoint: "provisional" | "bound", intentId
   }
 }
 
-async function expireAdmissionLease(database: StartedPostgresTestDb, intentId: string): Promise<void> {
+async function expireAdmissionLease(
+  database: StartedPostgresTestDb,
+  intentId: string,
+): Promise<void> {
   await database.db.transaction(async (tx) => {
     await declareStageDPlacementWriter(tx);
     await tx.update(taskLaunchIntents).set({ leaseExpiresAt: sql`clock_timestamp()+interval '100 milliseconds'` })
@@ -154,17 +162,25 @@ async function expireAdmissionLease(database: StartedPostgresTestDb, intentId: s
 }
 
 it("IT-EDGE-HPL-04 retains one debit when workers die before and after assignment binding", async () => {
-  await withSelectedHostCase("stage_d_admission_workers", async ({ database, root, resources }) => {
-    resources.defer(() => { session.userId = ""; });
-    const db: Db = database.db;
-    const { projectId, userId, repo, flowId, runnerId } = await seedTaskLaunchFixture(database, root);
-    const supervisor = await startRealSupervisor({
-      env: { MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({ [projectId]: repo }) },
-      fixtureAdapters: ["codex"],
-    });
-    resources.defer(() => supervisor.kill());
-    resources.defer(closeDb);
-    resources.defer(stopRuntimeEventConsumers);
+  await withSelectedHostCase(
+    "stage_d_admission_workers",
+    async ({ database, root, resources }) => {
+      resources.defer(() => {
+        session.userId = "";
+      });
+      const db: Db = database.db;
+      const { projectId, userId, repo, flowId, runnerId } =
+        await seedTaskLaunchFixture(database, root);
+      const supervisor = await startRealSupervisor({
+        env: {
+          MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({ [projectId]: repo }),
+        },
+        fixtureAdapters: ["codex"],
+      });
+
+      resources.defer(() => supervisor.kill());
+      resources.defer(closeDb);
+      resources.defer(stopRuntimeEventConsumers);
     session.userId = userId;
     const { hostKey } = await identityOf(supervisor.url);
     vi.stubEnv("DB_URL", database.databaseUrl);
@@ -238,21 +254,37 @@ it("IT-EDGE-HPL-04 retains one debit when workers die before and after assignmen
     expect(await listCommandsForRun(db, runId)).toEqual([
       expect.objectContaining({ id: queued.id, executionAssignmentId: assignment?.id, attempts: 1 }),
     ]);
-  });
+    },
+  );
 }, 180_000);
 
 it("IT-HPL-03 advances an eligible request past 100 earlier busy pins", async () => {
-  await withSelectedHostCase("stage_d_queue_prefix", async ({ database, root, resources }) => {
-    resources.defer(() => { session.userId = ""; });
-    const db: Db = database.db;
-    const { projectId, userId, repo, flowId, runnerId } = await seedTaskLaunchFixture(database, root);
-    const env = { MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({ [projectId]: repo }) };
-    const primary = await startRealSupervisor({ env, fixtureAdapters: ["codex"] });
-    resources.defer(() => primary.kill());
-    const secondary = await startRealSupervisor({ env, fixtureAdapters: ["codex"] });
-    resources.defer(() => secondary.kill());
-    resources.defer(closeDb);
-    resources.defer(stopRuntimeEventConsumers);
+  await withSelectedHostCase(
+    "stage_d_queue_prefix",
+    async ({ database, root, resources }) => {
+      resources.defer(() => {
+        session.userId = "";
+      });
+      const db: Db = database.db;
+      const { projectId, userId, repo, flowId, runnerId } =
+        await seedTaskLaunchFixture(database, root);
+      const env = {
+        MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({ [projectId]: repo }),
+      };
+      const primary = await startRealSupervisor({
+        env,
+        fixtureAdapters: ["codex"],
+      });
+
+      resources.defer(() => primary.kill());
+      const secondary = await startRealSupervisor({
+        env,
+        fixtureAdapters: ["codex"],
+      });
+
+      resources.defer(() => secondary.kill());
+      resources.defer(closeDb);
+      resources.defer(stopRuntimeEventConsumers);
     session.userId = userId;
     const [busy, available] = await Promise.all([identityOf(primary.url), identityOf(secondary.url)]);
     vi.stubEnv("DB_URL", database.databaseUrl);
@@ -302,18 +334,30 @@ it("IT-HPL-03 advances an eligible request past 100 earlier busy pins", async ()
       [ids.slice(0, 100)],
     );
     expect(blocked.total).toBe(100);
-  });
+    },
+  );
 }, 180_000);
 
 it("IT-HPL-03 yields the last slot to an equally ranked backlogged pool after a flow debit", async () => {
-  await withSelectedHostCase("stage_d_pool_contention", async ({ database, root, resources }) => {
-    resources.defer(() => { session.userId = ""; });
-    const db: Db = database.db;
-    const { projectId, userId, repo, flowId, runnerId } = await seedTaskLaunchFixture(database, root);
-    const supervisor = await startRealSupervisor({ env: { MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({ [projectId]: repo }) }, fixtureAdapters: ["codex"] });
-    resources.defer(() => supervisor.kill());
-    resources.defer(closeDb);
-    resources.defer(stopRuntimeEventConsumers);
+  await withSelectedHostCase(
+    "stage_d_pool_contention",
+    async ({ database, root, resources }) => {
+      resources.defer(() => {
+        session.userId = "";
+      });
+      const db: Db = database.db;
+      const { projectId, userId, repo, flowId, runnerId } =
+        await seedTaskLaunchFixture(database, root);
+      const supervisor = await startRealSupervisor({
+        env: {
+          MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({ [projectId]: repo }),
+        },
+        fixtureAdapters: ["codex"],
+      });
+
+      resources.defer(() => supervisor.kill());
+      resources.defer(closeDb);
+      resources.defer(stopRuntimeEventConsumers);
     session.userId = userId;
     const identity = await identityOf(supervisor.url);
     vi.stubEnv("DB_URL", database.databaseUrl);
@@ -393,7 +437,8 @@ it("IT-HPL-03 yields the last slot to an equally ranked backlogged pool after a 
         phase: "completed", commandId: prepare.id, owner: { runId: winner.runId },
       });
     }, { timeout: 15_000 });
-  });
+    },
+  );
 }, 180_000);
 
 it("IT-EDGE-RPC-01 RPS-04 only B resolves the approved source and both replicas enforce the enrolled profile", async () => {
@@ -522,13 +567,18 @@ async function acknowledgeFixtureBinding(
 }
 
 it.each(["detached", "attached"])("IT-RPS-10 IT-RPW-04 IT-EDGE-RPW-03 IT-RPW-02 IT-EDGE-RPW-01 IT-EDGE-RPS-08 retains the accepted remote commit across replica races and a branch advance (%s)", async (attachment) => {
-  await withSelectedHostCase("remote_admission", async ({ database, root, resources }) => {
-    resources.defer(() => { session.userId = ""; });
-    const db: Db = database.db;
-    retainApplicationLifecycle(resources);
-    vi.stubEnv("AUTH_URL", "https://maister.example.test");
-    vi.stubEnv("DB_URL", database.databaseUrl);
-    resources.defer(closeDb);
+    await withSelectedHostCase(
+      "remote_admission",
+      async ({ database, root, resources }) => {
+        resources.defer(() => {
+          session.userId = "";
+        });
+        const db: Db = database.db;
+
+        retainApplicationLifecycle(resources);
+        vi.stubEnv("AUTH_URL", "https://maister.example.test");
+        vi.stubEnv("DB_URL", database.databaseUrl);
+        resources.defer(closeDb);
     const fixture = await seedTaskLaunchFixture(
       database,
       root,
@@ -933,14 +983,17 @@ it.each(["detached", "attached"])("IT-RPS-10 IT-RPW-04 IT-EDGE-RPW-03 IT-RPW-02 
         ),
       ).toMatchObject([{ state: "succeeded", executionHostId: hostId }]);
     });
-  });
+      },
+    );
 }, 120000);
 
 it("IT-RPC-03 IT-RPC-07 IT-RPC-08 IT-EDGE-RPC-05 recovers B's inputs and preflight with no selected endpoint and a narrow default", async () => {
-  await withSelectedHostCase("rpe_owner_recovery", async ({ database, root, resources }) => {
-    vi.stubEnv("AUTH_URL", "https://maister.example.test");
-    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", undefined);
-    retainApplicationLifecycle(resources);
+  await withSelectedHostCase(
+    "rpe_owner_recovery",
+    async ({ database, root, resources }) => {
+      vi.stubEnv("AUTH_URL", "https://maister.example.test");
+      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", undefined);
+      retainApplicationLifecycle(resources);
     const fixture = await seedTaskLaunchFixture(database, root);
     const { projectId, userId, repo } = fixture;
     const db: Db = database.db;
@@ -1260,12 +1313,15 @@ it("IT-RPC-03 IT-RPC-07 IT-RPC-08 IT-EDGE-RPC-05 recovers B's inputs and preflig
       await expect(validateExecutionHostReadResult(db, hostId, request, { status: 200, body: summary }))
         .rejects.toMatchObject({ details: { reason: "source_access_revoked" } });
     });
-  });
+    },
+  );
 }, 90_000);
 
 async function assertRetainedAdmissionRefused(operation: "sendWorkspaceGitCommand" | "getWorkspaceDiff"): Promise<void> {
-  await withSelectedHostCase("rpe_pinned_reentry", async ({ database, root }) => {
-    vi.stubEnv("AUTH_URL", "https://maister.example.test");
+  await withSelectedHostCase(
+    "rpe_pinned_reentry",
+    async ({ database, root }) => {
+      vi.stubEnv("AUTH_URL", "https://maister.example.test");
     const fixture = await seedTaskLaunchFixture(database, root);
     const db: Db = database.db;
     const { projectId, flowId } = fixture;
@@ -1342,7 +1398,8 @@ async function assertRetainedAdmissionRefused(operation: "sendWorkspaceGitComman
         LEFT JOIN execution_host_slot_reservations s ON s.assignment_id = a.id WHERE a.run_id = ${runId}`);
       expect(rows).toEqual([{ epoch: initial.epoch, assignment_id: null }]);
     });
-  });
+    },
+  );
 }
 
 it("IT-EDGE-RPC-03 refuses both retained claims when B loses Git during admission",
@@ -1352,38 +1409,67 @@ it("IT-RPC-06 refuses both retained claims when B loses diff during admission",
   () => assertRetainedAdmissionRefused("getWorkspaceDiff"), 90_000);
 
 it("C-13/C-14 isolate transport and retain a slot through partition, restart and drain", async () => {
-  await withSelectedHostCase("stage_c_host_pair", async ({ database, root, resources }) => {
-    resources.defer(() => { session.userId = ""; });
-    const db = database.db as unknown as Db;
-    const { projectId, userId: operatorId, repo: repository, flowId, runnerId } = await seedTaskLaunchFixture(database, root);
-    session.userId = operatorId;
-    const env = { MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({ [projectId]: repository }) };
-    const a = await startRealSupervisor({ env, fixtureAdapters: ["codex"] });
-    resources.defer(() => a.kill());
-    let b = await startRealSupervisor({ env, fixtureAdapters: ["codex"] });
-    resources.defer(() => b.kill());
-    let partitioned = false;
-    const connections = new Set<Socket>();
-    const relay = createServer((client) => {
-      if (partitioned) {
-        client.destroy();
-        return;
-      }
-      const endpoint = new URL(b.url);
-      const upstream = createConnection({ host: endpoint.hostname, port: Number(endpoint.port) });
-      connections.add(client);
-      client.on("error", () => upstream.destroy());
-      upstream.on("error", () => client.destroy());
-      client.on("close", () => { upstream.destroy(); connections.delete(client); });
-      upstream.on("close", () => client.destroy());
-      client.pipe(upstream).pipe(client);
-    });
-    resources.defer(async () => {
-      for (const connection of connections) connection.destroy();
-      if (relay.listening) await new Promise<void>((resolve, reject) => relay.close((error) => error ? reject(error) : resolve()));
-    });
-    resources.defer(closeDb);
-    resources.defer(stopRuntimeEventConsumers);
+  await withSelectedHostCase(
+    "stage_c_host_pair",
+    async ({ database, root, resources }) => {
+      resources.defer(() => {
+        session.userId = "";
+      });
+      const db = database.db as unknown as Db;
+      const {
+        projectId,
+        userId: operatorId,
+        repo: repository,
+        flowId,
+        runnerId,
+      } = await seedTaskLaunchFixture(database, root);
+
+      session.userId = operatorId;
+      const env = {
+        MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({
+          [projectId]: repository,
+        }),
+      };
+      const a = await startRealSupervisor({ env, fixtureAdapters: ["codex"] });
+
+      resources.defer(() => a.kill());
+      let b = await startRealSupervisor({ env, fixtureAdapters: ["codex"] });
+
+      resources.defer(() => b.kill());
+      let partitioned = false;
+      const connections = new Set<Socket>();
+      const relay = createServer((client) => {
+        if (partitioned) {
+          client.destroy();
+
+          return;
+        }
+        const endpoint = new URL(b.url);
+        const upstream = createConnection({
+          host: endpoint.hostname,
+          port: Number(endpoint.port),
+        });
+
+        connections.add(client);
+        client.on("error", () => upstream.destroy());
+        upstream.on("error", () => client.destroy());
+        client.on("close", () => {
+          upstream.destroy();
+          connections.delete(client);
+        });
+        upstream.on("close", () => client.destroy());
+        client.pipe(upstream).pipe(client);
+      });
+
+      resources.defer(async () => {
+        for (const connection of connections) connection.destroy();
+        if (relay.listening)
+          await new Promise<void>((resolve, reject) =>
+            relay.close((error) => (error ? reject(error) : resolve())),
+          );
+      });
+      resources.defer(closeDb);
+      resources.defer(stopRuntimeEventConsumers);
     await new Promise<void>((resolve, reject) => {
       relay.once("error", reject);
       relay.listen(0, "127.0.0.1", resolve);
@@ -1667,5 +1753,6 @@ it("C-13/C-14 isolate transport and retain a slot through partition, restart and
     await expect(readAddressedWorkspaceStatus(db, bCheckout)).resolves.toMatchObject({
       workspace: { handle: bCheckout.executionWorkspaceId },
     });
-  });
+    },
+  );
 }, 120_000);

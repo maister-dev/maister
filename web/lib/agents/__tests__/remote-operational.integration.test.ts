@@ -5,7 +5,17 @@ import { chmod, lstat, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { and, eq, sql } from "drizzle-orm";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import {
   agentPreparationOperations,
@@ -91,7 +101,10 @@ import { claimAddressedRunStop } from "@/lib/execution-host/workspace-stop";
 import { recoverAddressedAgentStop } from "@/lib/runs/stop";
 import { canonicalLifecycleProjector } from "@/lib/execution-host/events/lifecycle-projector";
 import { canonicalRuntimeObjectProjector } from "@/lib/execution-host/events/runtime-object-projector";
-import { consumeRuntimeEventStreamOnce, stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
+import {
+  consumeRuntimeEventStreamOnce,
+  stopRuntimeEventConsumers,
+} from "@/lib/execution-host/events/consumer";
 import { projectExecutionEvents } from "@/lib/execution-host/events/projector";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { createLocalDirectTransport } from "@/lib/execution-host/transports/local-direct";
@@ -205,7 +218,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function selectScenarioRunner(db: Db, defaultRunnerId: string): Promise<void> {
+async function selectScenarioRunner(
+  db: Db,
+  defaultRunnerId: string,
+): Promise<void> {
   await db
     .insert(platformRuntimeSettings)
     .values({ id: "singleton", defaultRunnerId })

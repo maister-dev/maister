@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C1 full Darwin discovery, corrected Web unit and C6 prompt verification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C1 corrected Web unit, C6 unfiltered prompt and native qualification. Hosted CI is not authorized.
 
 ## Settings
 
@@ -137,6 +137,7 @@ Commands are run separately from the repository root after `pnpm install --froze
   - [x] Match all 29 Node entry files on Darwin across 24.22.3 and 26.13.1, including nested titles, TAP counts and skip dispositions.
   - [x] Compare 2,396 actual MCP and Supervisor unit and integration cases with the clean reference, preserving generated parameters and hierarchy.
   - [x] Match all 24 runtime qualification titles in 15 files against the clean master with the reference checkout and load opt-ins present for discovery.
+  - [x] Compare 875 Darwin integration files against the clean master using runtime titles and multiplicities. Retain three distinct invalid inputs with one common title.
   - [ ] Reconcile the remaining cases, generated titles and skip dispositions on all platforms.
 - [ ] **T02 M** Populate the incident ledger above from run/attempt metadata and first logs. Compare recent completed and cancelled runs by exact SHA, workflow version, runner image and step, with rerun denominator. Reproduce current vs historical selections in separate fixed checkouts. Retain actual outcomes and differentiate incomplete reproduction from clearance.
   - [x] Compare both attempts on 2c128eb92 and the two newer master runs. Record the 20-run denominator and inspect six primary failures on 177e92cda.
@@ -451,6 +452,7 @@ pnpm --filter maister-web test:e2e:librarian
 
 - [ ] **T31 M** Join C1 records by requirement, precondition, actor, stimulus, observable outcome, boundary, transport, runtime, fault window and unique historical risk. Compare unit/service/route/packaged/browser/qualification and cross-package cases. Start with graph vs agent ownership, External service/route/wire, native vs fixture install, browser defaults vs specialized projects. Classify keep, parameterize, share setup, split, move, obsolete or identical.
   - [x] Classify repeated CI executions by Node, platform, installed transport and project. Preserve distinct replica witnesses.
+  - [x] Review the sole repeated full title within one Darwin Web integration file. Retain all three pre-persistence validators.
   - [ ] Complete the per-behavior comparison across unit, integration, browser and qualification cases.
 - [x] **T32 M** For every proposed deletion or move record original path/title/test and requirement IDs, guarantee, surviving or replacement path/title/IDs, owner, equivalence rationale, distinguishing fault and before/after collected result. Keep in the existing traceability matrix or checkpoint diff record for unnumbered tests. For obsolete behavior cite the retired requirement, removal revision and surviving current guard. If evidence is incomplete retain the original.
 - [ ] **T33 C** Parameterize equivalent data, move pure computations only after proving the original boundary has no additional failure mode, and replace incidental implementation assertions with user-visible or durable outcomes. Run old and replacement together against the same induced fault, require both to fail then pass. Preserve negative authorization, migration, concurrency, real transport, idempotency, process-death, recovery and platform witnesses. Keep historical artifacts immutable.
@@ -795,6 +797,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C1/C8 · T01/T34. On 177e92cda, vitest list --no-staticParse on 24.22.3 expanded MCP unit 156→1,177, integration 43→53, Supervisor unit 562→603, integration 492→563. Independent report joins verified all 2,396 titles and multiplicities across 135 files. Executions used Node 24.22.3 for the first three projects and the retained full 24.24.0 Supervisor integration report. This is cross-revision case evidence only.
 
 - C1/C6 · T01/T24. Initial qualification discovery refused three missing profile inputs. With the event-plane and host-span flags and the local maister-plugins checkout at fbcf3fe22, list --no-staticParse matched 24 titles across 15 files on both revisions. No qualification body executed. Separately the seven Flow controls passed ten consecutive times, once in normal order and seeds 7340–48, each with a single container, migration and build and a clean terminal sweep. A first cold Web unit arm on 0120e9604 failed the same inspector as the reference (10,709/10,710, 534.033 s and 1,981,920 KiB tree peak). Retain it as a failure before f8a1037f2.
+
+- C1/C8/C10 · T01/T31/T41. Node 24.22.3 list --no-staticParse matched all 7,895 original Web integration registrations in 875 Darwin files. The only additions were a competing login listener, lost startup log retention and two-connection clone isolation. The three project-links cases with one title reject overlong astral text, embedded NUL and an unmatched surrogate. Keep all three independent denial witnesses. Collection is distinct from a passing execution. At this checkpoint runtime, docs, requirements, contracts, Stage A/B, External collection, Stage D evidence and Web typecheck passed. Scoped formatting removed all 232 lint warnings on changed Web lines, full Web lint 0 errors and 33,690 warnings on other lines.
 
 ## Commit Plan
 

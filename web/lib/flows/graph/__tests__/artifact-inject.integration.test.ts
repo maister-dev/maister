@@ -68,9 +68,9 @@ async function runDirOf(seeded: SeededGraphRun): Promise<string> {
 async function seedArtifactRow(
   runId: string,
   artifactDefId: string,
-  kind: typeof schema.artifactInstances.$inferInsert["kind"],
-  producer: typeof schema.artifactInstances.$inferInsert["producer"],
-  locator: typeof schema.artifactInstances.$inferInsert["locator"],
+  kind: (typeof schema.artifactInstances.$inferInsert)["kind"],
+  producer: (typeof schema.artifactInstances.$inferInsert)["producer"],
+  locator: (typeof schema.artifactInstances.$inferInsert)["locator"],
 ): Promise<void> {
   await db.insert(schema.artifactInstances).values({
     id: randomUUID(),

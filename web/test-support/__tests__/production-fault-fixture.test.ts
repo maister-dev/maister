@@ -5,7 +5,10 @@ vi.mock("testcontainers", () => ({
   getContainerRuntimeClient: vi.fn(),
 }));
 
-import { boundedFaultLogs, postgresCrashPid } from "../production-fault-fixture";
+import {
+  boundedFaultLogs,
+  postgresCrashPid,
+} from "../production-fault-fixture";
 
 describe("production fault fixture PostgreSQL crash PID extraction", () => {
   it("extracts the latest backend PID terminated by SIGSEGV or SIGABRT", () => {
@@ -53,6 +56,9 @@ describe("production fault diagnostic limits", () => {
     expect(logs.supervisor.tail.endsWith("host")).toBe(true);
     expect(logs.postgres.tail.endsWith("pg")).toBe(true);
     expect(logs.web.tail.isWellFormed()).toBe(true);
-    expect(boundedFaultLogs("first", "", "").web).toEqual({ tail: "first", truncated: false });
+    expect(boundedFaultLogs("first", "", "").web).toEqual({
+      tail: "first",
+      truncated: false,
+    });
   });
 });

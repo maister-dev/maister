@@ -517,7 +517,8 @@ async function compareGalleryImages(
     name: "Alternative layout.png",
     exact: true,
   });
-  const preview = (id: string): string => `${list}/${id}/representations/preview`;
+  const preview = (id: string): string =>
+    `${list}/${id}/representations/preview`;
   const responses = new Map<string, number>();
 
   page.on("response", (response) => {

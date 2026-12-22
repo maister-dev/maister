@@ -758,12 +758,19 @@ export async function withCompanyEventDrain<T>(
     }
   })();
   const [action, events] = await Promise.allSettled([
-    Promise.resolve().then(fn).finally(() => { stopped = true; }),
+    Promise.resolve()
+      .then(fn)
+      .finally(() => {
+        stopped = true;
+      }),
     pump,
   ]);
 
   if (action.status === "rejected" && events.status === "rejected")
-    throw new AggregateError([action.reason, events.reason], "Company action and event drain failed");
+    throw new AggregateError(
+      [action.reason, events.reason],
+      "Company action and event drain failed",
+    );
   if (action.status === "rejected") throw action.reason;
   if (events.status === "rejected") throw events.reason;
 

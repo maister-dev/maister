@@ -221,7 +221,10 @@ import { issueUserAccessToken, issueToken } from "@/lib/tokens/issue";
 import { createCompanyCronSchedule } from "@/lib/agents/company-schedules";
 import { createCompanyEventSchedule } from "@/lib/agents/company-event-schedules";
 import { resolveCompanyEventChainDepth } from "@/lib/agents/chain-depth";
-import { ensureDefaultSchedulerJobs, requestSchedulerJobNow } from "@/lib/scheduler/jobs";
+import {
+  ensureDefaultSchedulerJobs,
+  requestSchedulerJobNow,
+} from "@/lib/scheduler/jobs";
 import { runSchedulerTick } from "@/lib/scheduler/tick-service";
 import {
   dispatchDomainEvents,
@@ -2492,7 +2495,10 @@ describe("company and project intake through the real supervisor and ACP", () =>
       expect((await submit(null)).status).toBe(401);
       const recoveryKey = randomUUID();
 
-      const host = await localHost({ db, transport: createLocalDirectTransport() });
+      const host = await localHost({
+        db,
+        transport: createLocalDirectTransport(),
+      });
 
       await database.pool.query(
         "INSERT INTO execution_host_pressure(execution_host_id,pressured_since) VALUES ($1,now())",
@@ -2703,7 +2709,10 @@ describe("company and project intake through the real supervisor and ACP", () =>
       );
       expect((await submit(token.secret)).status).toBe(401);
       expect((await submit(rotated.secret)).status).toBe(200);
-      const releaseIndependentSlot = await occupySchedulerPool(database, "agent");
+      const releaseIndependentSlot = await occupySchedulerPool(
+        database,
+        "agent",
+      );
       const independentKey = randomUUID();
       const independentResponse = await submit(
         rotated.secret,
