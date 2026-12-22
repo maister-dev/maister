@@ -121,7 +121,10 @@ export async function assertProtectedWorkspacePreflight(
     // This offline slice admits only projects whose dependencies need no script.
     refuseUnqualifiedCompanion("dependency_setup");
   }
-  if (input.flowSetupRevisionId && (run.runKind !== "flow" || input.flowSetupRevisionId !== run.flowRevisionId))
+  if (input.flowSetupRevisionId && (
+    input.mode !== "ownWorktree" || !demand.isolation.workspace?.required ||
+    run.runKind !== "flow" || input.flowSetupRevisionId !== run.flowRevisionId
+  ))
     refuseUnqualifiedCompanion("flow_setup");
   const probeCount = input.requirementProbeCount ?? 0;
   if (probeCount && (run.runKind !== "flow" || input.mode !== "ownWorktree" || !demand.isolation.workspace?.required))
