@@ -282,6 +282,9 @@ request. A focused `admin-users.spec.ts` run uses the same base. Account
 edits and deletions target case-owned users created by `insertUser`.
 Use `scenarioNamespace(testInfo)` for mutable identities so different
 projects, tests and repeat indices cannot overwrite each other's data.
+Plan Review also starts from this base. The test owns a project and both
+blocking decisions. Keep the validated questions and options on the parent.
+Create children in reverse order to check that Inbox follows the plan order.
 The active workspace rail also uses the base installation. Each case owns
 a project and a runner. Only the task-link case provisions a Flow and task.
 Other rail cases create a private Scratch session. Delete by owned ID.

@@ -79,7 +79,7 @@ const profiles = {
   "authed/outbound-webhooks.spec.ts": standard("board"),
   "authed/output-repair-rework.spec.ts": { seed: "base", reads: [] },
   "authed/package-management.spec.ts": standard("board"),
-  "authed/plan-review-decisions.spec.ts": standard("planReview"),
+  "authed/plan-review-decisions.spec.ts": { seed: "base", reads: [] },
   "authed/platform-acp-runners.spec.ts": standard("board", "scratch"),
   "authed/platform-agents-activity.spec.ts": standard(),
   "authed/platform-agents-binding.spec.ts": standard("platformAgents"),

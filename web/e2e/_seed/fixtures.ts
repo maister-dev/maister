@@ -129,12 +129,6 @@ export type E2EM17Fixture = {
   project2Branch: string;
 };
 
-export type E2EPlanReviewFixture = {
-  projectSlug: string;
-  runId: string;
-  taskTitle: string;
-};
-
 export type E2EM23Fixture = {
   projectId: string;
   projectSlug: string;
@@ -342,7 +336,6 @@ export type E2EFixtures = {
     scratchDetail: { scratchRunId: string };
     registration: E2ERegistrationFixture;
     m17: E2EM17Fixture;
-    planReview: E2EPlanReviewFixture;
     reviewDiffScopes: {
       runId: string;
       hitlRequestId: string;

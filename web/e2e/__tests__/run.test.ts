@@ -743,6 +743,7 @@ it("unions the verified browser sets without sharing mutable review data", () =>
     "authed/admin-scheduler.spec.ts",
     "authed/mcps.spec.ts",
     "authed/model-suggestions.spec.ts",
+    "authed/plan-review-decisions.spec.ts",
   ];
 
   expect(selectBrowserSeed([setup, ...platform])).toBe("base");

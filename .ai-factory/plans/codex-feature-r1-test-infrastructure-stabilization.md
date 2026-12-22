@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 plan decision order and diff review, then C10 browser qualification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C7 private clipboard specialist and streamed board lifecycle. Hosted CI is not authorized.
 
 ## Settings
 
@@ -465,6 +465,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Verify auth setup and six independent account mutations and lookups in Chromium. Both fully parallel workers executed three cases each with no skips or retries.
   - [x] Move all seven rail cases off the shared serial project. Create only the requested Flow or Scratch state with project-local teardown. Confirm both repeats on two Chromium workers.
   - [x] Give the clipboard Space a private project and remove owned records after use. Run E2E-CLIP-12 before PW-01 and preserve the assertion of exactly one expanded standalone project.
+  - [x] Give each Plan Review its own project, parent and children with a validated PlanReviewV1 question and option set. Verify reverse insertion, per-answer receipts and parent chat across three repetitions with two workers.
   - [ ] Move remaining mutable scenarios to independent provisioning and verify concurrent writers.
 - [ ] **T28 M** Move auth setup, storageState, all direct fixtures.json readers, .runtime, fake-gh, stub sessions, logs and Git roots together under owned paths. Coordinate E2E_PORT and E2E_SUPERVISOR_PORT, preserve explicit allocation semantics. Use cancellation-aware owned preparation children, with the invocation environment before migration and seed. Keep migrations before server guard and login. Preserve volume-backed `live-company-brain-specialists.spec.ts` and `live-stand-specialists.spec.ts` with native seed and empty Run ledger. Reject incompatible mixed requests. Include `web/e2e/auth.setup.ts`, config-level `storageState`, Librarian runtime directories and `web/e2e/output-repair-rework.spec.ts` direct readers. Avoid copying mutable storage state across users. Cover unauthorized access and mixed project visibility with parallel workers.
   - [x] Move auth and runtime paths in 45 browser/config files to private roots and reject mixed native selections before provisioning.
@@ -477,6 +478,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Verify an actual revision change during a Next build prevents browser startup, then run the same title inventory on a stable revision with only admin and platform data.
   - [x] Reproduce the exiting Project popover alongside the scheduler edit dialog. Await detachment by controlled list ID and identify the editor by its accessible name. Verify all three Scheduler journeys.
   - [x] Require the actual package RSC response after revocation and separate stale operational revision feedback into the inline alert and the notification. Confirm both denial outcomes, 409, rearm and acknowledgement.
+  - [x] Drive the unified new-file diff through its numbered row and hover control, verifying the submitted file, new side, line and body before the reply, resolution and rework sequence.
   - [ ] Complete broad browser acceptance, failure and parallel execution checks.
 - [ ] **T30 C** If repeated builds dominate, pilot one parent-owned verified build for compatible sequential browser groups. Extend `real-web.ts` build handle and `e2e/build-web.ts` checks, matching source/dependency fingerprint, Node, platform, profile, build-time env, route set and BUILD_ID. Separate runtime roots and mutable caches. Reject dirty, replaced or stale artifacts and concurrent writers. Preserve cold build, install, image and signed checks. Never bypass the invocation stamp.
 
@@ -969,6 +971,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7/C8/C10 at 71c97eb42, Node 24.22.3 Darwin arm64. The 17.9-minute default Chromium run matched all 421 independently listed project/title paths, including setup, in one attempt each. 409 passed, five failed, two timed out and five did not run after the specialist beforeAll failure. External browser validator 3/3. The seven failing owners were admin-scheduler, flow-package-viewer, plan-review-decisions, platform-agents-operational, product-workspace, review-comments and specialist-assignments. Retain this as a failure receipt, excluded from performance comparisons.
 
 - C7 T17/T26–29. Scheduler, MCP and suggestions selected only admin and platform (6/6 with setup). An exiting select dialog used to collide with the scheduler editor. Studio list revalidation used to redirect before the package link request. The operational refusal emitted both alert and toast. Clipboard linked the shared board into a Space, breaking PW-01. All these checks passed together in a replay whose separate Plan Review still failed. ROC-10 had granted the shared admin assignments:read, blocking all six specialist tests. All ten host and specialist journeys now passed in order, with the separate diff comment failure retained. Wrapper 26/26, Web types and 23 requirement groups passed.
+
+- C7 T27/T29. Inbox groups three requests under one task. The old parent had only IDs, so the parent view discarded both questions and returned resume first in one of three concurrent cases. The production plan contract with reversed child inserts passed 4/4 including setup and again in the owner selection. The new-file diff uses one unified gutter. Hover adds the button to the line cell name. A stable row anchor passed the atomic round trip, including POST 201, line, side, reply, resolution and feedback. Typecheck, 37 unit and 2 PostgreSQL tests passed. The broader 47-case selection found a hidden streamed panel in PW-06 and an additional shared grant writer in the clipboard specialist setup. Keep these separate failures open.
 
 ## Commit Plan
 

@@ -2,6 +2,8 @@ import type { Pool } from "pg";
 
 import { randomUUID } from "node:crypto";
 
+export const PLATFORM_DEFAULT_RUNNER_ID = "claude-code";
+
 // M42 (ADR-114): `runs` no longer carries the runner/resume mirror columns
 // (runner_id, runner_resolution_tier, capability_agent, runner_snapshot,
 // acp_session_id) — `run_sessions` is the SOLE source of truth. Seeds insert the
