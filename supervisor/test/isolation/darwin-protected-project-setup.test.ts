@@ -53,7 +53,12 @@ test(
   async () => {
     assert.ok(process.arch === "arm64" || process.arch === "x64");
     const root = await realpath(await mkdtemp("/tmp/ms-setup."));
-    const state = openHostState({ stateDir: join(root, "state") });
+    const stateDir = join(root, "state");
+    let state = openHostState({ stateDir });
+    const reopenState = () => {
+      state.close();
+      state = openHostState({ stateDir });
+    };
     const gate = join(root, "gate");
     const verifier = join(root, "verify");
     const entry = join(root, "entry.mjs");
@@ -76,7 +81,7 @@ test(
         locator: "https://git.example.invalid/team/project.git",
         ref: "refs/heads/main",
       });
-      const capability: IsolationCapability = {
+      let capability: IsolationCapability = {
         version: 1,
         hostKey: state.hostKey,
         storeId: state.storeId,
@@ -330,27 +335,35 @@ test(
       assert.equal(runs, 0);
       assert.equal(state.projectOperations.lookup(claim), null);
 
-      const receipt = await applyProtectedProjectSetup(
-        state,
-        claim,
-        intent,
-        driver,
+      const lostReply = new Error("Setup reply was lost after commit");
+      await assert.rejects(
+        async () => {
+          await applyProtectedProjectSetup(state, claim, intent, driver);
+          throw lostReply;
+        },
+        (error) => error === lostReply,
       );
 
-      assert.equal(receipt.phase, "completed");
-      assert.equal(
-        state.isolation.getOperation(operationId)?.retirement_kind,
-        "scope_empty",
-      );
-      assert.equal(
-        await readFile(join(materialDirectory, "installed.txt"), "utf8"),
-        "installed",
-      );
+      const receipt = state.projectOperations.lookup(claim);
+      const retiredScope = state.isolation.getOperation(operationId);
+      assert.equal(receipt?.phase, "completed");
+      assert.equal(retiredScope?.retirement_kind, "scope_empty");
+      const installedPath = join(materialDirectory, "installed.txt");
+      assert.equal(await readFile(installedPath, "utf8"), "installed");
+      assert.equal(runs, 1);
+
+      reopenState();
+      assert.equal(state.storeId, intent.target.storeId);
+      assert.notEqual(state.bootId, intent.target.bootId);
+      assert.deepEqual(state.isolation.getOperation(operationId), retiredScope);
       assert.deepEqual(
         await applyProtectedProjectSetup(state, claim, intent, driver),
         receipt,
       );
       assert.equal(runs, 1);
+      assert.equal(await readFile(installedPath, "utf8"), "installed");
+
+      capability = { ...capability, bootId: state.bootId };
       await assert.rejects(readFile(forbidden), { code: "ENOENT" });
 
       for (const installGeneration of [2, 3]) {
@@ -371,6 +384,11 @@ test(
         };
         const nextIntent: IsolationIntent = {
           ...intent,
+          target: {
+            ...intent.target,
+            bootId: state.bootId,
+            capabilityDigest: isolationCapabilityDigest(capability),
+          },
           owner: {
             kind: "project_setup",
             scope: { kind: "project", projectId: claim.projectId },
@@ -421,17 +439,16 @@ test(
           applyProtectedProjectSetup(state, nextClaim, shortIntent, driver),
           /is unavailable/,
         );
-        assert.equal(state.isolation.getOperation(interruptedId)?.phase, "held");
-        assert.equal(
-          (
-            await applyProtectedProjectSetup(
-              state,
-              nextClaim,
-              shortIntent,
-              driver,
-            )
-          ).phase,
-          "indeterminate",
+        const heldScope = state.isolation.getOperation(interruptedId);
+        assert.equal(heldScope?.phase, "held");
+        const ambiguous = state.projectOperations.lookup(nextClaim);
+        assert.equal(ambiguous?.phase, "indeterminate");
+
+        reopenState();
+        assert.deepEqual(state.isolation.getOperation(interruptedId), heldScope);
+        assert.deepEqual(
+          await applyProtectedProjectSetup(state, nextClaim, shortIntent, driver),
+          ambiguous,
         );
         assert.equal(runs, 3);
         assert.equal(await readFile(barrier, "utf8"), "waiting");
