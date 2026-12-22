@@ -136,6 +136,11 @@ Web workers emit V8 memory peaks and CPU deltas for each file scope.
 Pair `pool-created` and `pool-retirement` by pool ID. Check remaining clients
 and waiters against teardown errors. A deliberately misclosed pool can
 produce a failed retirement even when zero clients remain.
+Match `clone-ready` and `clone-stop` by container ID and database name.
+A successful DROP sets `dropped` even when a pool error makes cleanup fail.
+Inspect `errorCount` and `outcome` on clone and template retirement.
+Use `durationMs` on each migration receipt. The main+Brain total already
+includes both individual migration timings.
 
 ### CI attempt diagnostics
 

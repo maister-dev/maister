@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C3 cleanup and C5 regression witnesses. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C4 historical readbacks and C5 owner checks. Hosted CI is not authorized.
 
 ## Settings
 
@@ -237,6 +237,7 @@ pnpm --filter @maister/supervisor test:integration
   - [x] Classify 907 direct PostgreSQL calls across 823 integration files by lineage, cutoff, options and writer policy.
   - [x] Resolve the 39 previously dynamic direct cutoffs from lexical bindings, parameter tables and conditional branches against the main journal.
   - [x] Link 41 reviewed wrapper calls in 31 integration files to Brain, Spaces, selected hosts, Linux lifecycle and production fault allocations. Include four child-process controls and the independent Ryuk worker. Keep E2E, smoke and generator sites separate.
+  - [x] Time current, paired and cutoff migration paths, clone drops and template disposal. Match all ten ready clones to their drops, including the deliberate pool error.
   - [ ] Compare actual pool use with static policies and verify specialized ownership across platforms.
 - [x] **T10 M** Exercise the existing main and main+Brain template contracts. Verify frozen source, independent writes of identical keys, clone URL propagation, committed visibility on a second connection, two workers/worktrees, template shutdown during allocation, connection leak refusal, failed migration and death. Close every pool before ordinary DROP, keep leak evidence and explicit errors. No FORCE drops or reuse of a failed template. Keep prepared data immutable, deterministic and independent of paths, clocks, authority or live sessions.
   - [x] Pass all five real template controls including concurrent private writes with identical keys and second-connection readback.
@@ -873,6 +874,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T13/T16. Moved 12 agent and five coordinator row definitions into the delegation layer. The six collected owners (delegate, delegate-agent-compat, message, promote-rework, star-routing and child-run-id-contract) keep their original IDs, stimuli and assertions. Explicit parent, root, project, agent and nullable task keep negative relationships local. Real PostgreSQL 65/65 at Node 24.22.3. No changes to route admission or credentials.
 
 - T18. The 33-case owner originally observed a still-open stream after disconnect on d4dbd8fed. The entire owner now passes 33/33 on Node 24.22.3 after 01fcaa0b4, alongside the forced-GC and precedence controls. One full pass is not the stability streak.
+
+- T09. Before correction 10 clone-ready but only nine terminal records despite a successful catalog check. Rechecked 21/21 cases on 24.22.3. All ten allocations match by container and name. Deliberate early pool closure records dropped=true with failed retirement. Pending allocation and unclosed case both report template failure. The three failure assertions remain intact. No changes to migration SQL or storage.
 
 ## Commit Plan
 

@@ -838,6 +838,7 @@ export async function startMainPostgresTestDbUpTo(
   targetTag: string,
 ): Promise<StartedPostgresTestDb> {
   const database = await startBarePostgresTestDb(options);
+  const startedAt = performance.now();
 
   try {
     const journal = JSON.parse(
@@ -885,6 +886,7 @@ export async function startMainPostgresTestDbUpTo(
         lane: options.lane ?? "integration",
         lineage: "main-partial",
         phase: "migrate",
+        durationMs: performance.now() - startedAt,
         targetTag,
         applied: targetIndex + 1,
         endpoint: maskedEndpoint(database.databaseUrl),
@@ -903,6 +905,7 @@ export async function startMainAndBrainPostgresTestDb(
   schemaDirectory = "./lib/db",
 ): Promise<StartedPostgresTestDb> {
   const database = await startBarePostgresTestDb(options);
+  const startedAt = performance.now();
 
   try {
     await declareCurrentTestDatabaseWriter(database);
@@ -920,6 +923,7 @@ export async function startMainAndBrainPostgresTestDb(
         lane: options.lane ?? "integration",
         lineage: "main+brain",
         phase: "migrate",
+        durationMs: performance.now() - startedAt,
         main,
         brain,
         endpoint: maskedEndpoint(database.databaseUrl),
@@ -1031,6 +1035,7 @@ async function startPostgresTestDbTemplate(
     const stop = (): Promise<void> => {
       closing ??= (async () => {
         const errors: unknown[] = [];
+        const stopStartedAt = performance.now();
 
         try {
           await closeTestPool(pool);
@@ -1044,13 +1049,24 @@ async function startPostgresTestDbTemplate(
         } catch (error) {
           errors.push(error);
         }
-        if (errors.length)
-          throw new AggregateError(
-            errors,
-            "test database clone cleanup failed",
-          );
+        const receipt = {
+          lane,
+          phase: "clone-stop",
+          databaseName,
+          containerId: template.container.getId(),
+          durationMs: performance.now() - stopStartedAt,
+          errorCount: errors.length,
+          dropped: !activeCases.has(databaseName),
+        };
+
+        if (errors.length) {
+          const message = "test database clone cleanup failed";
+
+          logger.error({ ...receipt, outcome: "failed" }, message);
+          throw new AggregateError(errors, message);
+        }
         logger.info(
-          { lane, phase: "clone-stop", databaseName },
+          { ...receipt, outcome: "passed" },
           "dropped test database clone",
         );
       })();
@@ -1097,6 +1113,7 @@ async function startPostgresTestDbTemplate(
     stop(): Promise<void> {
       stopping ??= (async () => {
         const errors: unknown[] = [];
+        const stopStartedAt = performance.now();
         const pending = await Promise.allSettled([...allocations]);
 
         for (const result of pending) {
@@ -1124,17 +1141,22 @@ async function startPostgresTestDbTemplate(
         } catch (error) {
           errors.push(error);
         }
-        if (errors.length)
-          throw new AggregateError(
-            errors,
-            "test database template cleanup failed",
-          );
+        const receipt = {
+          lane,
+          phase: "template-stop",
+          durationMs: performance.now() - stopStartedAt,
+          containerId: template.container.getId(),
+          errorCount: errors.length,
+        };
+
+        if (errors.length) {
+          const message = "test database template cleanup failed";
+
+          logger.error({ ...receipt, outcome: "failed" }, message);
+          throw new AggregateError(errors, message);
+        }
         logger.info(
-          {
-            lane,
-            phase: "template-stop",
-            containerId: template.container.getId(),
-          },
+          { ...receipt, outcome: "passed" },
           "stopped test database template",
         );
       })();
