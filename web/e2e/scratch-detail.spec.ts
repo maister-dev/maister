@@ -36,6 +36,7 @@ function loadScratchDetailFixture(): ScratchDetailFixture {
 }
 
 test("scratch detail lands on the conversation with an enabled composer", async ({
+  browserName,
   page,
 }) => {
   const fx = loadScratchDetailFixture();
@@ -50,7 +51,10 @@ test("scratch detail lands on the conversation with an enabled composer", async 
   const conversation = page.locator('[data-testid="scratch-conversation"]');
 
   await expect(conversation).toBeVisible();
-  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  if (browserName === "chromium")
+    await page
+      .context()
+      .grantPermissions(["clipboard-read", "clipboard-write"]);
   for (const text of [
     "Please tweak the README.",
     "Done — updated README.md. Anything else?",

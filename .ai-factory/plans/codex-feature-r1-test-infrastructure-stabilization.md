@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C6 unfiltered prompt owners and C10 post-format Web unit verification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C6 prompt owners, C7 parallel Chromium and C10 unit comparison. Hosted CI is not authorized.
 
 ## Settings
 
@@ -431,6 +431,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [ ] Verify parallel visibility, port coordination and volume cleanup in the remaining profiles.
 - [ ] **T29 M** Verify selected-only, full, filtered, empty and list collection. Make list metadata-only if selection parity is proven. Compare real journeys across EN/RU, role/name and scoped stable locators, focus/history, denial, SSE replay, recovery, files, Git and actual host interactions. Wait for the precise response or visible result. Exercise one and multiple workers, failing global setup and browser exit. Keep trace-on-failure where allowed and zero retries.
   - [x] Verify metadata-only lists, rejected empty selection, Spaces, Flow in Chromium and Firefox, and six Structured Ask results including RU.
+  - [x] Exercise the full Knowledge Firefox selection including authored drafts, Inbox badge isolation and real clipboard reads. Match all 40 outcomes to the independent list.
   - [ ] Complete broad browser acceptance, failure and parallel execution checks.
 - [ ] **T30 C** If repeated builds dominate, pilot one parent-owned verified build for compatible sequential browser groups. Extend `real-web.ts` build handle and `e2e/build-web.ts` checks, matching source/dependency fingerprint, Node, platform, profile, build-time env, route set and BUILD_ID. Separate runtime roots and mutable caches. Reject dirty, replaced or stale artifacts and concurrent writers. Preserve cold build, install, image and signed checks. Never bypass the invocation stamp.
 
@@ -819,6 +820,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C1/C8/C10 · T01/T31/T41. Node 24.22.3 list --no-staticParse matched all 7,895 original Web integration registrations in 875 Darwin files. The only additions were a competing login listener, lost startup log retention and two-connection clone isolation. The three project-links cases with one title reject overlong astral text, embedded NUL and an unmatched surrogate. Keep all three independent denial witnesses. Collection is distinct from a passing execution. At this checkpoint runtime, docs, requirements, contracts, Stage A/B, External collection, Stage D evidence and Web typecheck passed. Scoped formatting removed all 232 lint warnings on changed Web lines, full Web lint 0 errors and 33,690 warnings on other lines.
 
 - C1/C5/C8/C10 · T01/T17/T31/T41. Node 24.22.3, Darwin arm64, one worker on detached 15c1abd5e. Cold 556.142 s, sampled RSS peak 1,861,824 KiB. Warm 516.230 s, 1,662,464 KiB. Both 10,710/10,710 from 1,107 files, matching the independent runtime list exactly. All 10,703 originals remain with seven new controls (five browser wrapper, one fake stream cancellation and one escaped fault log). No comparative speed claim with the failed reference and overlapping workloads. IT-CBA-05 normal on 3f9856200 passed the focused 32-answer path in 231.205 s. Observed last answer-to-activation intervals up to 22.979 s on the failed trace versus 11.407 and 11.207 s on two passing traces. Yields occurred in all three, the failed projection recovered to activation. Correlation alone does not resolve the missing prompt.
+
+- C7 · T27/T29. Node 24.22.3 Knowledge Firefox 37/40. K07 aborted the second navigation from an authored draft, AV-04 showed a second amber decision from the fixture’s failed Pending agent Run, and Scratch rejected the Chromium clipboard permission. Give each draft a page in the same authenticated context, model the active webhook session with seedDefaultRunSession and keep the single held task. Enable native asynchronous clipboard reads only in the Firefox test profile. The exact copied strings, amber count and original Markdown remain asserted. Independent list vs full execution 40/40 on the first corrected attempt. Both runs used one database with clean sweeps. Web typecheck, requirements and contracts passed, one unrelated formatting warning.
 
 ## Commit Plan
 

@@ -291,7 +291,7 @@ test("C5 changes the Review owner from a legacy History continuation", async ({
 });
 
 test("K07 opens authored rule and skill outcomes with their original Markdown", async ({
-  page,
+  context,
 }) => {
   test.setTimeout(90000);
   const { byKey } = loadFixtures();
@@ -329,6 +329,9 @@ test("K07 opens authored rule and skill outcomes with their original Markdown", 
         proposalId,
       });
 
+      // Each draft owns its navigation. A pending client transition from the
+      // rule must not cancel the next document request in Firefox.
+      const page = await context.newPage();
       const detailPath = `/api/inbox/reviews/brain/${proposalId}`;
       const [recheck] = await Promise.all([
         waitForPendingReviewRecheck(page, "brain", proposalId),
@@ -370,6 +373,7 @@ test("K07 opens authored rule and skill outcomes with their original Markdown", 
       await expect(
         page.getByRole("button", { name: "Save draft" }),
       ).toHaveCount(0);
+      await page.close();
     }
   } finally {
     await pool.end();
