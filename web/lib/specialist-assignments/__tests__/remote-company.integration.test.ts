@@ -2694,86 +2694,95 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         .select({ executionAssignmentId: runs.executionAssignmentId })
         .from(runs)
         .where(eq(runs.id, mediaRun.runId));
-      const stopMediaPump = new AbortController();
-      const mediaPump = (async () => {
-        while (!stopMediaPump.signal.aborted) {
-          await pair.drainEvents(mediaRun.runId).catch(() => {});
-          await new Promise((r) => setTimeout(r, 40));
-        }
-      })();
-      const mediaSessionPromise = startAgentSession(mediaRun.runId, {
-        db: db as never,
-        assignmentId: promotedMediaRow!.executionAssignmentId,
-        executionHosts: hosts,
-      });
-      let v2Question: Awaited<ReturnType<typeof createOrActivateAssignmentQuestion>>;
-      try {
-        let activePromptReady = false;
-        for (let i = 0; i < 100; i++) {
-          const [inc] = await db
-            .select()
-            .from(runSessionIncarnations)
-            .where(eq(runSessionIncarnations.runId, mediaRun.runId));
-          const [cmd] = await db
-            .select()
-            .from(executionCommands)
-            .where(
-              and(
-                eq(executionCommands.runId, mediaRun.runId),
-                eq(executionCommands.kind, "session.prompt"),
-              ),
-            );
-          if (inc?.acpSessionId && cmd) {
-            activePromptReady = true;
-            break;
-          }
-          await new Promise((r) => setTimeout(r, 100));
-        }
-        expect(activePromptReady).toBe(true);
+      const assignmentId = promotedMediaRow?.executionAssignmentId;
+      if (!assignmentId) throw new Error("Media specialist promotion has no assignment");
 
-        const token = await issueCompanyAgentRunToken({
+      const v2Question = await withCompanyEventDrain(pair, mediaRun.runId, async () => {
+        const controller = new AbortController();
+        const session = startAgentSession(mediaRun.runId, {
           db: db as never,
-          runId: mediaRun.runId,
+          assignmentId,
+          executionHosts: hosts,
+          signal: controller.signal,
         });
-        v2Question = await createOrActivateAssignmentQuestion(
-          db as never,
-          { kind: "token", tokenId: token.tokenId },
-          mediaAssign.assignmentId,
-          {
-            idempotencyKey: `ask-v2-${randomUUID().slice(0, 12)}`,
-            expectedRevision: 3,
-            inputRevision: 1,
-            question: "Attach diagnostic screenshot",
-            schema: {
-              kind: "structured_ask",
-              version: 2,
-              sections: [
-                {
-                  title: "Evidence",
-                  questions: [
-                    {
-                      id: "screenshot",
-                      label: "Attach screenshot",
-                      type: "image",
-                      required: true,
-                    },
-                  ],
-                },
-              ],
+        const activate = async (): Promise<Awaited<ReturnType<typeof createOrActivateAssignmentQuestion>>> => {
+          await vi.waitFor(async () => {
+            const [prompt] = await db
+              .select({ acpSessionId: runSessionIncarnations.acpSessionId })
+              .from(runSessionIncarnations)
+              .innerJoin(executionCommands, and(
+                eq(executionCommands.runId, runSessionIncarnations.runId),
+                eq(executionCommands.executionAssignmentId, runSessionIncarnations.executionAssignmentId),
+                eq(executionCommands.assignmentEpoch, runSessionIncarnations.assignmentEpoch),
+                eq(executionCommands.targetSessionId, runSessionIncarnations.hostSessionId),
+                eq(executionCommands.kind, "session.prompt"),
+              ))
+              .where(and(
+                eq(runSessionIncarnations.runId, mediaRun.runId),
+                eq(runSessionIncarnations.executionAssignmentId, assignmentId),
+              ));
+            expect(prompt?.acpSessionId).toBeTruthy();
+          }, { interval: 100, timeout: 10_000 });
+
+          const token = await issueCompanyAgentRunToken({
+            db: db as never,
+            runId: mediaRun.runId,
+          });
+          const question = await createOrActivateAssignmentQuestion(
+            db as never,
+            { kind: "token", tokenId: token.tokenId },
+            mediaAssign.assignmentId,
+            {
+              idempotencyKey: `ask-v2-${randomUUID().slice(0, 12)}`,
+              expectedRevision: 3,
+              inputRevision: 1,
+              question: "Attach diagnostic screenshot",
+              schema: {
+                kind: "structured_ask",
+                version: 2,
+                sections: [
+                  {
+                    title: "Evidence",
+                    questions: [
+                      {
+                        id: "screenshot",
+                        label: "Attach screenshot",
+                        type: "image",
+                        required: true,
+                      },
+                    ],
+                  },
+                ],
+              },
             },
-          },
-          {
-            executionHosts: hosts,
-          },
-        );
-        await Promise.race([
-          mediaSessionPromise.catch(() => {}),
-          new Promise((r) => setTimeout(r, 10_000)),
-        ]);
-      } finally {
-        stopMediaPump.abort();
-        await mediaPump;
-      }
+            {
+              executionHosts: hosts,
+            },
+          );
+          const [parked] = await db
+            .select({ status: runs.status, reason: executionAssignments.releasedReason })
+            .from(runs)
+            .innerJoin(executionAssignments, eq(runs.id, executionAssignments.runId))
+            .where(and(eq(runs.id, mediaRun.runId), eq(executionAssignments.id, assignmentId)));
+
+          expect(question.activationState).toBe("active");
+          expect(parked).toEqual({ status: "NeedsInputIdle", reason: "checkpointed" });
+
+          return question;
+        };
+
+        // This adapter deliberately holds its prompt. Yield only after the
+        // persisted checkpoint, then join the driver before stopping delivery.
+        const question = activate().finally(() => controller.abort());
+        const [result, driver] = await Promise.allSettled([question, session]);
+
+        if (result.status === "rejected" && driver.status === "rejected")
+          throw new AggregateError([result.reason, driver.reason], "Media question and session failed");
+        if (result.status === "rejected") throw result.reason;
+        if (driver.status === "rejected") throw driver.reason;
+
+        return result.value;
+      });
       expect(v2Question.hitlRequestId).toBeTruthy();
       expect(v2Question.activationState).toBe("active");
 

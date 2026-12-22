@@ -5,7 +5,7 @@ Created: 2026-12-21
 Planning branch base: `b0620f5e332acc14872a910993cf18a6d4de6be3` (PR #80 merged)
 Reviewed master: [bac7508790df3c523cfa6633aa66470a0673c980](https://github.com/maister-dev/maister/commit/bac7508790df3c523cfa6633aa66470a0673c980)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
-Status: Local implementation in progress. Current work: remote-company and browser gates. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: inventory and Flow checks. Hosted CI is not authorized.
 
 ## Settings
 
@@ -482,6 +482,8 @@ Use workflow job IDs below. Unless specified otherwise, ubuntu-latest, Node 24.2
 - T35. The mandatory owner passed 39/39 suites, all 550 cases and 53 required IDs in one invocation at 95479264a, 604.51 s wall, one cold build and matching packaged reuse. Compared with old 947.23 s failed sample, no savings inference. Reviewed file/ancestor/title multiplicities retained in scripts/external-integration-titles.json, IDs and paths in scripts/external-case-inventory.json. The only removed execution is the second identical invocation of each of these cases on labelled PRs. Original titles, paths, owner and behavior survive at the mandatory Web integration boundary. Same-SHA candidate validation remains. Missing External or routine file, stale and partial receipts, interrupted completion and cleanup controls passed in 55/55. Stricter build stamp check added after that run. T35a still needs physical prebuild interruption and candidate verification.
 
 - T10. Five real template controls passed. Added two concurrent main clones writing the same table/key and reading the distinct committed value through a second physical connection with current writer capability, URL and main-only migration assertions. Existing main+Brain, freeze, leak and interrupted-allocation witnesses remain. Cross-worktree and forced termination checks remain.
+
+- T17–18 IT-ROC-09. Original timer passed while its hung adapter still ran. A strict join reproduced the unsettled session past 10 seconds. Verified actual prompt, assignment, epoch, checkpoint release and NeedsInputIdle before aborting the held driver and joining it with event drain errors preserved. Focused 1/1 plus 16/16 remote-company passed. Scheduler still logged missing DB_URL after queued Flow promotion on the original focused run. Follow up separately on background ownership.
 
 ## Commit Plan
 

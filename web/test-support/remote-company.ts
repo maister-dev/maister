@@ -747,17 +747,22 @@ export async function withCompanyEventDrain<T>(
   let stopped = false;
   const pump = (async () => {
     while (!stopped) {
-      await pair.drainEvents(runId).catch(() => {});
+      await pair.drainEvents(runId);
       if (stopped) break;
       await new Promise((r) => setTimeout(r, 40));
     }
   })();
-  try {
-    return await fn();
-  } finally {
-    stopped = true;
-    await pump.catch(() => {});
-  }
+  const [action, events] = await Promise.allSettled([
+    Promise.resolve().then(fn).finally(() => { stopped = true; }),
+    pump,
+  ]);
+
+  if (action.status === "rejected" && events.status === "rejected")
+    throw new AggregateError([action.reason, events.reason], "Company action and event drain failed");
+  if (action.status === "rejected") throw action.reason;
+  if (events.status === "rejected") throw events.reason;
+
+  return action.value;
 }
 
 export async function driveCompanyWorkspaceToReady(
