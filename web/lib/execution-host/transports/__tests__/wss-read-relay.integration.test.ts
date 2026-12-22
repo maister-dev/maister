@@ -1,5 +1,7 @@
 import type { Db } from "../../db";
 
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { createServer } from "node:http";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -35,6 +37,9 @@ import {
   executionAssignments,
   executionCommands,
   executionHostCredentials,
+  executionHostProjectGrants,
+  flowRevisions,
+  nodeAttempts,
   executionHostDelivery,
   executionHostEnrollments,
   executionHostReadRelays,
@@ -48,6 +53,12 @@ import {
   workspaces,
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { bindingDigest } from "../../project-binding-authority";
+import { outputVerificationCommandId } from "../../workspace-output-verification-control";
+import { buildEnvelope } from "../../ledger";
+import { createLocalDirectTransport } from "../local-direct";
+import { startRealSupervisor } from "@/test-support/real-supervisor";
+import { workspaceOutputVerificationRequestDigest, type WorkspaceOutputVerificationRequest } from "../../../../../runtime/workspace-output-verification";
 import { mintAssignment } from "@/lib/execution-host/assignments";
 import { storeCreateIntent } from "@/lib/execution-host/create-intent";
 import { redactPayload } from "@/lib/execution-host/redact";
@@ -173,6 +184,7 @@ async function seedOutboundHostWithLease(
   db: Awaited<ReturnType<typeof startMainPostgresTestDb>>["db"],
   opts: {
     hostId?: string;
+    hostKey?: string;
     sessionId?: string;
     ownerGatewayId: string;
     mode?: "wss" | "httpsPoll";
@@ -206,7 +218,7 @@ async function seedOutboundHostWithLease(
     await tx.insert(executionHosts).values({
       id: hostId,
       kind: "outbound",
-      hostKey: `eh_${hostId.replace(/-/g, "").slice(0, 24)}`,
+      hostKey: opts.hostKey ?? `eh_${hostId.replace(/-/g, "").slice(0, 24)}`,
       displayName: "Relay Test Host",
       transport: { kind: "outbound" },
       capabilities: {},
@@ -4568,4 +4580,252 @@ it.each(["httpsPoll", "wss"] as const)(
     }
   },
   30_000,
+);
+
+it.each(["wss", "httpsPoll"] as const)(
+  "T23 rehydrates pinned file verification over %s and replays the assigned host seal",
+  async (mode) => {
+    const db = sharedDatabase.db;
+    const supervisor = await startRealSupervisor();
+    const gateway = createExecutionHostWssGateway(db);
+    const replica = createExecutionHostWssGateway(db);
+    const server = createServer();
+    let socket: WebSocket | undefined;
+    try {
+      vi.stubEnv("MAISTER_SUPERVISOR_URL", supervisor.url);
+      const health = await createLocalDirectTransport().health();
+      if (health.kind !== "ready" || !health.identity)
+        throw new Error("Missing disposable host identity");
+      const { hostKey, bootId } = health.identity;
+      const direct = createLocalDirectTransport({ endpoint: { url: supervisor.url, hostKey } });
+      const caps = await direct.capabilities();
+      if (!caps?.storeId) throw new Error("Missing disposable host store identity");
+      const { storeId } = caps;
+      const operations = ["verifyWorkspaceOutputs", "session.output-verification.v1"];
+      const { hostId, sessionId, privateKey, lease } = await seedOutboundHostWithLease(db, {
+        ownerGatewayId: randomUUID(), mode, hostKey, bootId, storeId, effectiveOperations: operations,
+      });
+
+      const project = await seedProjectRow(db);
+      const [boundProject] = await db.update(projects)
+        .set({ repoUrl: "https://github.com/fixture/verification.git" })
+        .where(eq(projects.id, project.id)).returning();
+      const userId = await seedActiveUser(db);
+      await db.insert(executionHostProjectGrants).values({
+        hostId,
+        projectId: project.id,
+        revision: 1n,
+        approvedByUserId: userId,
+        approvedAt: new Date(),
+        repositoryId: project.id,
+        sourceRevision: boundProject.executionHostSourceRevision.toString(),
+        bindingDigest: bindingDigest(boundProject, hostId, null),
+        appliedAt: new Date(),
+        bindingAckGeneration: 1n,
+        bindingAckAction: "install",
+      });
+
+      const revision = randomUUID();
+      const manifest = {
+        schemaVersion: 1,
+        name: "Relay output verification",
+        compat: { engine_min: "3.18.0" },
+        nodes: [{
+          id: "gen",
+          type: "ai_coding",
+          action: { prompt: "Write the assigned file" },
+          output: { produces: [{ id: "result", path: "result.md", kind: "generic_file", allow_empty: false }] },
+          transitions: { success: "done" },
+        }],
+      };
+      await db.insert(flowRevisions).values({
+        id: revision, flowRefId: revision, source: "local", versionLabel: "v1",
+        resolvedRevision: revision, manifestDigest: sha256Hex(Buffer.from(JSON.stringify(manifest))),
+        schemaVersion: 1, manifest, installedPath: project.repoPath,
+      });
+      const runId = await seedRun(db, { projectId: project.id, runKind: "flow" });
+      const assignment = await db.transaction((tx) => mintAssignment(tx, { runId, hostId, reason: "launch" }));
+      const directory = join(supervisor.runtimeRoot, "workspaces", runId);
+      await mkdir(directory, { recursive: true });
+      const { executionWorkspaceId } = await direct.adoptWorkspace(buildEnvelope({
+        kind: "workspace.adopt",
+        commandId: randomUUID(),
+        runId,
+        assignmentId: assignment.id,
+        assignmentEpoch: assignment.epoch,
+        hostKey,
+        payload: { runId, projectSlug: project.slug, kind: "directory", path: directory },
+      }));
+      await db.update(executionAssignments)
+        .set({ executionWorkspaceId: asExecutionWorkspaceId(executionWorkspaceId) })
+        .where(eq(executionAssignments.id, assignment.id));
+      await db.insert(workspaces).values({
+        id: randomUUID(), runId, projectId: project.id, branch: "fixture",
+        ownershipKind: "host_owned", executionHostId: hostId,
+        executionWorkspaceId, workspaceGeneration: 1, preparationAssignmentId: assignment.id,
+        workspaceInputDigest: "a".repeat(64),
+      });
+      const expiresAt = new Date(Date.now() + 60_000);
+      await db.update(runs).set({
+        status: "Running", flowRevisionId: revision, flowDriverToken: randomUUID(),
+        flowDriverLeaseExpiresAt: expiresAt,
+      }).where(eq(runs.id, runId));
+      const nodeAttemptId = randomUUID();
+      const commandId = outputVerificationCommandId({ nodeAttemptId, mode: "verify", promptOrdinal: 0 });
+      const request: WorkspaceOutputVerificationRequest = {
+        commandId, runId, assignmentId: assignment.id, assignmentEpoch: assignment.epoch, storeId,
+        payload: {
+          mode: "verify", workspaceGeneration: 1, nodeAttemptId, promptOrdinal: 0,
+          files: [{ id: "result", path: "result.md", allowEmpty: false, baselineSha256: null }],
+        },
+      };
+      await db.insert(nodeAttempts).values({
+        id: nodeAttemptId, runId, nodeId: "gen", nodeType: "ai_coding", status: "Running",
+        outputRepairSnapshot: {
+          schemaVersion: 1,
+          pendingVerification: {
+            commandId, mode: "verify", promptOrdinal: 0,
+            requestDigest: workspaceOutputVerificationRequestDigest(executionWorkspaceId, request),
+            startedAt: new Date().toISOString(),
+          },
+        },
+      });
+
+      let receivedWss = Promise.withResolvers<ExecutionHostControlCommand>();
+      async function attachWss(target: typeof gateway) {
+        await db.delete(executionHostSessionOffers).where(eq(executionHostSessionOffers.hostId, hostId));
+        const offerId = randomUUID();
+        const attemptId = randomUUID();
+        await db.insert(executionHostSessionOffers).values({
+          id: offerId, hostId, credentialGeneration: 1n, attemptId, mode,
+          hello: {
+            wireVersion: 1, bootId, storeId, supportedWireVersions: [1], capabilities: operations,
+            transportMode: mode, successorPublicKey: lease.successorPublicKey,
+          } as never,
+          helloDigest: "a".repeat(64), wireVersion: 1, effectiveOperations: operations, expiresAt,
+        });
+        server.removeAllListeners("upgrade");
+        server.on("upgrade", (req, connection, head) => {
+          void target.upgrade(req, connection, head);
+        });
+        if (!server.listening) await new Promise<void>((resolve, reject) => {
+          server.once("error", reject);
+          server.listen(0, "127.0.0.1", resolve);
+        });
+        const address = server.address();
+        if (!address || typeof address === "string") throw new Error("Missing WSS test port");
+        const client = new WebSocket(
+          `ws://127.0.0.1:${address.port}/api/execution-host/v1/channel`,
+          EXECUTION_HOST_CONTROL_PROTOCOL,
+          { headers: { authorization: `Bearer eho1.${offerId}` } },
+        );
+        socket = client;
+        client.on("message", (raw) => receivedWss.resolve(readWssCommand(JSON.parse(raw.toString()))));
+        await new Promise<void>((resolve, reject) => {
+          client.once("open", resolve);
+          client.once("error", reject);
+        });
+        const [offer] = await db.select().from(executionHostSessionOffers)
+          .where(eq(executionHostSessionOffers.id, offerId));
+        if (!offer.gatewayId || !offer.attachmentId) throw new Error("Missing WSS attachment");
+        await db.update(executionHostDelivery)
+          .set({ gatewayId: offer.gatewayId, attachmentId: offer.attachmentId, attemptId, closedAt: null })
+          .where(eq(executionHostDelivery.hostId, hostId));
+      }
+
+      if (mode === "wss") await attachWss(gateway);
+      const content = Buffer.from("# Assigned output\n");
+      await writeFile(join(directory, "result.md"), content);
+      const transport = createOutboundExecutionHostTransport(hostId, gateway);
+      const verify = transport.verifyWorkspaceOutputs;
+      const hostVerify = direct.verifyWorkspaceOutputs;
+      if (!verify || !hostVerify) throw new Error("Missing verification method");
+      const primary = await seedOutboundHostWithLease(db, {
+        ownerGatewayId: randomUUID(), mode, effectiveOperations: operations,
+      });
+      const ineligible = await seedOutboundHostWithLease(db, {
+        ownerGatewayId: randomUUID(), mode, effectiveOperations: ["verifyWorkspaceOutputs"],
+      });
+      const primaryVerify = createOutboundExecutionHostTransport(primary.hostId, gateway).verifyWorkspaceOutputs;
+      const ineligibleVerify = createOutboundExecutionHostTransport(ineligible.hostId, gateway).verifyWorkspaceOutputs;
+      if (!primaryVerify || !ineligibleVerify) throw new Error("Missing verification method for control hosts");
+      await expect(primaryVerify(executionWorkspaceId, request)).rejects.toMatchObject({
+        details: { reason: "stale_witness" },
+      });
+      await expect(ineligibleVerify(executionWorkspaceId, request)).rejects.toMatchObject({
+        details: { reason: "execution_host_operation_unavailable" },
+      });
+      for (const control of [primary, ineligible]) {
+        expect(await db.select().from(executionHostReadRelays)
+          .where(eq(executionHostReadRelays.hostId, control.hostId))).toHaveLength(0);
+      }
+      await expect(verify(executionWorkspaceId, {
+        ...request, payload: { ...request.payload, promptOrdinal: 1 },
+      })).rejects.toMatchObject({ details: { reason: "command_digest_mismatch" } });
+
+      let previousPollNonce: string | undefined;
+      const deliver = async (
+        seal: ReturnType<typeof hostVerify>,
+        onComplete?: () => Promise<void>,
+      ) => {
+        void seal.catch(() => undefined);
+        const pollNonce = randomUUID();
+        const poll = { sessionId, generation: "1", pollNonce, ...(previousPollNonce ? { previousPollNonce } : {}) };
+        const frame = await Promise.race([
+          mode === "wss" ? receivedWss.promise : receiveHttpsFrames(
+            db, deliveryAuthorization(poll, "receive", Date.now(), poll, privateKey),
+            poll, AbortSignal.timeout(5_000),
+          ).then(({ frames }) => frames[0]),
+          seal.then(() => { throw new Error("Verification returned before relay delivery"); }),
+        ]);
+        previousPollNonce = pollNonce;
+        receivedWss = Promise.withResolvers<ExecutionHostControlCommand>();
+        if (frame?.kind !== "command" || frame.payload.operation !== "verifyWorkspaceOutputs")
+          throw new Error("Missing verification command frame");
+        expect(frame.payload.arguments).toEqual([executionWorkspaceId, request]);
+        const body = await hostVerify(...frame.payload.arguments);
+        if (onComplete) {
+          await onComplete();
+          return body;
+        }
+        const reply = { sessionId, generation: "1", frames: [{
+          kind: "reply", sessionId, generation: "1", correlationId: frame.correlationId,
+          payload: { operation: "verifyWorkspaceOutputs", result: { status: 200, body } },
+        }] };
+        if (socket) socket.send(JSON.stringify(reply.frames[0]));
+        else await acceptHttpsFrames(db, deliveryAuthorization(reply, "send", Date.now(), reply, privateKey), reply);
+        return body;
+      };
+      const seal = verify(executionWorkspaceId, request);
+      const original = await deliver(seal, async () => {
+        if (socket) {
+          const closed = new Promise<void>((resolve) => socket!.once("close", resolve));
+          socket.terminate();
+          await closed;
+        }
+        await gateway.shutdown();
+      });
+      await expect(seal).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
+      expect(original).toMatchObject({
+        replayed: false,
+        entries: [{ status: "sealed", sha256: sha256Hex(content), objectId: expect.any(String) }],
+      });
+      await writeFile(join(directory, "result.md"), "# Changed after sealing\n");
+      if (mode === "wss") await attachWss(replica);
+      const recoveredTransport = createOutboundExecutionHostTransport(hostId, replica);
+      const recoveredVerify = recoveredTransport.verifyWorkspaceOutputs;
+      if (!recoveredVerify) throw new Error("Replica does not support output verification");
+      const replay = recoveredVerify(executionWorkspaceId, request);
+      await deliver(replay);
+      await expect(replay).resolves.toEqual({ ...original, replayed: true });
+    } finally {
+      vi.unstubAllEnvs();
+      socket?.terminate();
+      await Promise.all([gateway.shutdown(), replica.shutdown()]);
+      if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+      await supervisor.stop();
+      await rm(supervisor.runtimeRoot, { recursive: true, force: true });
+    }
+  },
+  60_000,
 );
