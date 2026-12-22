@@ -217,44 +217,34 @@ const spaces = z.object({
 
 export type E2ESpacesFixture = z.infer<typeof spaces>;
 
-export type E2EFixtures = {
-  adminEmail: string;
-  adminPassword: string;
-  runId: string;
-  hitlRequestId: string;
-  projectSlug: string;
-  branch: string;
-  users: {
-    admin: E2EUserFixture;
-    member: E2EUserFixture;
-    memberCandidate: E2EUserFixture;
+export type BrowserRecords = ReviewRecords &
+  RunRecords & {
+    socialBoard: E2EProjectFixture;
+    mentions: E2EProjectFixture;
+    board: E2EProjectFixture;
+    productLaunch: E2EProjectFixture;
+    productBoardDeferral: E2EProjectFixture;
+    productArtifactReview: E2EProjectFixture;
+    scratch: E2EProjectFixture;
+    scratchDetail: { scratchRunId: string };
+    registration: E2ERegistrationFixture;
+    flowViewer: FlowViewerFixtureRecord;
+    m16: E2EM16Fixture;
+    m22: E2EM22Fixture;
+    m43Cutover: z.infer<typeof cutover>;
+    platformAgents: E2EPlatformAgentsFixture;
+    orchestrator: E2EOrchestratorFixture;
+    // ADR-163: the flow-target delegation project.
+    orchestratorFlow: E2EOrchestratorFixture;
+    // ADR-165: the depth-2 recursive-harness project.
+    rah: E2ERahFixture;
+    executionHost: E2EExecutionHostFixture;
+    humanAsk: E2EHumanAskFixture;
+    workTable: E2EWorkTableFixture;
+    activityFeed: E2EActivityFeedFixture;
+    desk: E2EDeskFixture;
+    spaces: E2ESpacesFixture;
   };
-  byKey: ReviewRecords &
-    RunRecords & {
-      board: E2EProjectFixture;
-      productBoardDeferral: E2EProjectFixture;
-      productArtifactReview: E2EProjectFixture;
-      scratch: E2EProjectFixture;
-      scratchDetail: { scratchRunId: string };
-      registration: E2ERegistrationFixture;
-      flowViewer: FlowViewerFixtureRecord;
-      m16: E2EM16Fixture;
-      m22: E2EM22Fixture;
-      m43Cutover: z.infer<typeof cutover>;
-      platformAgents: E2EPlatformAgentsFixture;
-      orchestrator: E2EOrchestratorFixture;
-      // ADR-163: the flow-target delegation project.
-      orchestratorFlow: E2EOrchestratorFixture;
-      // ADR-165: the depth-2 recursive-harness project.
-      rah: E2ERahFixture;
-      executionHost: E2EExecutionHostFixture;
-      humanAsk: E2EHumanAskFixture;
-      workTable: E2EWorkTableFixture;
-      activityFeed: E2EActivityFeedFixture;
-      desk: E2EDeskFixture;
-      spaces: E2ESpacesFixture;
-    };
-};
 
 export const browserBase = z.object({
   adminEmail: z.string().email(),
@@ -430,6 +420,26 @@ export function loadAskFixtures(): z.infer<typeof askFixtures> {
   return askFixtures.parse(readBrowserFixtureData());
 }
 
-export function loadFixtures(): E2EFixtures {
-  return readBrowserFixtureData() as E2EFixtures;
+export function loadSocialBoard(): z.infer<typeof project> {
+  return project.parse(readBrowserFixtureRecord("socialBoard"));
+}
+
+export function loadMentions(): z.infer<typeof project> {
+  return project.parse(readBrowserFixtureRecord("mentions"));
+}
+
+export function loadProductLaunch(): z.infer<typeof scratchProject> {
+  return scratchProject.parse(readBrowserFixtureRecord("productLaunch"));
+}
+
+export function loadProductBoardDeferral(): z.infer<typeof project> {
+  return project.parse(readBrowserFixtureRecord("productBoardDeferral"));
+}
+
+const artifactReview = project.extend({ runId: z.string().uuid() });
+
+export function loadProductArtifactReview(): z.infer<typeof artifactReview> {
+  return artifactReview.parse(
+    readBrowserFixtureRecord("productArtifactReview"),
+  );
 }

@@ -351,10 +351,9 @@ IDs before provisioning and compares the selection digest at execution.
 Register each collecting project and spec in `web/e2e/browser-fixture-profiles.ts`.
 An unknown pair stops the invocation before PostgreSQL starts. The Stage D
 TLS journey runs under its own installed harness. The inventory's `reads`
-lists known shared fixture keys and additional users. An empty list can
-still depend on initial SQL, Git state or runtime configuration. Keep the
-standard seed until the actual browser journey passes with a narrower set.
-For base, Spaces and selected profiles, `_seed/seed-selected.ts` reads
+lists every required shared fixture set. Include indirect SQL, Git and
+runtime dependencies. Only unauthenticated Chromium cases can omit auth
+setup. For base, Spaces and selected profiles, `_seed/seed-selected.ts` reads
 the wrapper's private Playwright plan before opening its pool. It creates
 admin and platform records once and composes each requested set once.
 An authenticated Spaces delivery selection adds only Spaces. The External
@@ -362,8 +361,7 @@ Chromium owner adds the schedule board, token and gate project, review
 project with its reader and viewer, Scratch project and detail Run, and
 member. Structured Ask uses the detail Run ID for its retained history.
 Schedule previews read the exact seeded task and Flow. Register new writers
-and narrow readers together. The standard installation must supply the
-same records for mixed selections. The orchestrator, Flow delegation and
+and narrow readers together. Mixed selections use the union of those sets. The orchestrator, Flow delegation and
 recursive projects attach the same installation and revision by ID. The
 first selected coordinator creates the worker package. Each writer owns
 its project and launch task. Execution host placement has its own project.
@@ -373,8 +371,8 @@ allocates its case number from the project counter inside the Run creation
 transaction. Task context and transcript cases retire their own Runs after
 closing the page, including when assertions fail.
 Git publication, branch promotion, recovery, Observatory, guardrails and
-decision routing use `run-fixtures.ts`. Each selected writer returns the
-same validated record as the standard installation. M19 distinguishes
+decision routing use `run-fixtures.ts`. Focused and mixed selections
+use the same writer and validated reader. M19 distinguishes
 the recoverable Run from the Run without a checkpoint. Consensus uses
 the base installation and its own project per locale. Both locales reuse
 the M17 manifest without adding a card to either M17 project.
@@ -420,7 +418,12 @@ would grant unrelated actors access and register a live binding twice.
 Attaching a project to a Space removes it from the standalone
 rail. Use `insertProjectRecord` for an independent project that does not need
 a Git checkout and retire the Space and project by ID.
-Other standard selections receive the full seed.
+The social board owns the EAB task key and both tasks. Agent mentions use a
+separate project with an installed package so startup resync reads its actual
+definitions. Product artifact review archives its own project. Provision
+mutable member accounts with `activeMemberForCase(test.info())`. The
+invocation owns their audit history. No ordinary selection preloads the
+entire fixture catalog.
 Run each native specialist spec separately with its setup dependency and an
 empty Run ledger. A mixed native selection fails before database startup.
 

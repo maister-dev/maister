@@ -1,21 +1,23 @@
 // ADR-083 social-board happy path: open the task page, post a comment that
 // mentions EAB-42, see the comment with the expanded task link plus the
 // activity rows, and the KEY-N chip on the board card. Fixture: the
-// e2e-acceptance-board project carries the deterministic task key EAB and a
+// e2e-social-board project carries the deterministic task key EAB and a
 // second seeded task (seed-e2e.ts social-board block).
 
 import { expect, test } from "@playwright/test";
 
-const SLUG = "e2e-acceptance-board";
+import { loadSocialBoard } from "./_seed/fixtures";
 
 test("task page posts a comment with an expanded KEY-N mention; board shows the chip", async ({
   page,
 }) => {
-  await page.goto(`/projects/${SLUG}/tasks/1`);
+  const { projectSlug } = loadSocialBoard();
+
+  await page.goto(`/projects/${projectSlug}/tasks/1`);
 
   // Header identity: KEY-N chip + title.
   await expect(
-    page.getByRole("heading", { name: "Acceptance backlog launch" }),
+    page.getByRole("heading", { name: "Social backlog launch" }),
   ).toBeVisible();
   await expect(
     page.getByRole("main").getByText("EAB-1", { exact: true }),
@@ -33,7 +35,7 @@ test("task page posts a comment with an expanded KEY-N mention; board shows the 
   // occurrence stays literal text.
   const mentionLink = page
     .getByRole("main")
-    .locator(`a[href="/projects/${SLUG}/tasks/42"]`, {
+    .locator(`a[href="/projects/${projectSlug}/tasks/42"]`, {
       hasText: "EAB-42",
     });
 
@@ -47,7 +49,7 @@ test("task page posts a comment with an expanded KEY-N mention; board shows the 
   ).toContainText("Blocked until");
 
   // The mentioned task's page received the task_mentioned activity row.
-  await page.goto(`/projects/${SLUG}/tasks/42`);
+  await page.goto(`/projects/${projectSlug}/tasks/42`);
   await expect(
     page.getByRole("heading", { name: "Social mention target" }),
   ).toBeVisible();
@@ -56,7 +58,7 @@ test("task page posts a comment with an expanded KEY-N mention; board shows the 
   ).toBeVisible();
 
   // Board card carries the KEY-N chip linking back to the task page.
-  await page.goto(`/projects/${SLUG}`);
+  await page.goto(`/projects/${projectSlug}`);
   await expect(
     page.getByRole("main").getByText("EAB-1", { exact: true }),
   ).toBeVisible();

@@ -26,7 +26,7 @@ const mocks = vi.hoisted(() => ({
     MAISTER_TEST_PROCESS_PARENT: '{"pid":1}',
   })),
   plannedSelection: vi.fn(async () => ({
-    owners: ["authed/flow-editor.spec.ts"],
+    owners: ["setup/auth.setup.ts", "authed/flow-editor.spec.ts"],
   })),
   prepareE2eDatabase: vi.fn(),
   prepareNativeCompanyBrainDatabase: vi.fn(),
@@ -864,7 +864,8 @@ it("unions the verified browser sets without sharing mutable review data", () =>
   expect(
     selectBrowserSeed([setup, spaces, "authed/i18n-client-messages.spec.ts"]),
   ).toBe("selected");
-  expect(selectBrowserSeed([spaces])).toBe("standard");
+  expect(selectBrowserSeed([setup])).toBe("base");
+  expect(() => selectBrowserSeed([spaces])).toThrow("requires auth setup");
   expect(() =>
     selectBrowserSeed([
       setup,

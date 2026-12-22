@@ -1,9 +1,8 @@
 /* eslint-disable no-console */
 // Standalone e2e fixture seeder. Deliberately uses raw `pg` SQL and avoids
 // importing `@/lib/db/schema` (and anything `server-only`) so it runs in the
-// plain tsx/Playwright context without the register shim. The invocation
-// wrapper runs this file for the standard installation. Smaller selections
-// compose the same writers from seed-selected.ts.
+// plain tsx/Playwright context without the register shim. seed-selected.ts
+// composes writers from the collected Playwright project and spec pairs.
 //
 //   • `e2e-m11a` — a run parked in `NeedsInput` with a graph `human` review
 //     HITL whose schema declares the approve/rework allow-list. The M11a
@@ -18,7 +17,6 @@
 //     in the worktree, returns through the UI, and asserts the staled re-entry
 //     gate reruns to a fresh review — so the return route's
 //     resolveBaseRef/logRange/diffRange operate on real git state.
-import type { BrowserFixtureKey } from "../browser-fixture-profiles";
 import type { AdapterId } from "@/lib/acp-runners/adapter-support";
 import type {
   BrowserBase,
@@ -38,7 +36,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { fileURLToPath } from "node:url";
 
 import { Pool } from "pg";
 
@@ -54,7 +51,7 @@ import {
   FLOW_VIEWER_MANIFEST,
   FLOW_VIEWER_REVIEW_NODE,
 } from "./flow-bundle";
-import { seedM43CutoverFixture } from "./cutover-history";
+import { attachMentionAgents } from "./mentions";
 import { provisionWorktree, resetDir } from "./git-worktree";
 import { M17_MANIFEST } from "./hitl-manifest";
 import {
@@ -65,13 +62,7 @@ import {
 } from "./run-session";
 import { browserStatePath } from "./state";
 import { insertUser } from "./users";
-import {
-  seedActivityFeedFixture,
-  seedWorkTableFixture,
-  seedDeskFixture,
-} from "./work";
 import { seedSpacesFixture } from "./spaces";
-import { createE2EDbPool } from "./db";
 import { DELEGATED_FLOW_RELEASE } from "./delegated-release";
 import { resetFakeGhState } from "./fake-gh";
 import {
@@ -92,8 +83,6 @@ const ADMIN_EMAIL = "e2e-admin@maister.local";
 const ADMIN_PASSWORD = "E2eReview!pass1";
 const MEMBER_EMAIL = "e2e-member@maister.local";
 const MEMBER_PASSWORD = "E2eMember!pass1";
-const MEMBER_CANDIDATE_EMAIL = "e2e-member-candidate@maister.local";
-const MEMBER_CANDIDATE_PASSWORD = "E2eMemberCandidate!pass1";
 
 const BOARD_SLUG = "e2e-acceptance-board";
 const SCRATCH_SLUG = "e2e-acceptance-scratch";
@@ -7200,334 +7189,118 @@ export function reviewWriters(
   };
 }
 
-async function main(): Promise<void> {
-  const url = process.env.DB_URL;
+export function seedProductLaunch(
+  pool: Pool,
+  userId: string,
+): Promise<ProjectFixture> {
+  const slug = "e2e-product-first-send";
 
-  if (!url || !url.startsWith("postgres")) {
-    console.error(`seed-e2e: DB_URL must be a Postgres URL, got: ${url}`);
-    process.exit(1);
-  }
-
-  const pool = createE2EDbPool(url);
-
-  try {
-    await pool.query(`DELETE FROM projects WHERE slug = ANY($1::text[])`, [
-      [
-        M11A_SLUG,
-        M11B_SLUG,
-        M12_SLUG,
-        BOARD_SLUG,
-        SCRATCH_SLUG,
-        REGISTRATION_SLUG,
-        REGISTRATION_DUP_SLUG,
-        E2E_EXECUTION_HOST_SLUG,
-        M11C_VISIBLE_SLUG,
-        M11C_REFUSE_SLUG,
-        M19_SLUG,
-        M15_SLUG,
-        M16_SLUG,
-        M18_SLUG,
-        M27_SLUG,
-        M22_SLUG,
-        RC_SLUG,
-        FLOW_VIEWER_SLUG,
-        M38_ROUTE_SLUG,
-        M38_MISMATCH_SLUG,
-        M38_STUDIO_SLUG,
-      ],
-    ]);
-    await pool.query(`DELETE FROM users WHERE email = ANY($1::text[])`, [
-      [
-        ADMIN_EMAIL,
-        MEMBER_EMAIL,
-        M22_VIEWER_EMAIL,
-        M22_READER_EMAIL,
-        MEMBER_CANDIDATE_EMAIL,
-      ],
-    ]);
-
-    const admin = await seedAdmin(pool);
-    const member = await seedMember(pool);
-    // Active member with no project membership — target for add/re-role/remove tests.
-    const memberCandidate = await insertUser(pool, {
-      email: MEMBER_CANDIDATE_EMAIL,
-      password: MEMBER_CANDIDATE_PASSWORD,
-      name: "E2E Member Candidate",
-      role: "member",
-      accountStatus: "active",
-      mustChangePassword: false,
-    });
-
-    await seedPlatformRuntime(pool);
-
-    const runs = runWriters(pool, admin.id);
-    const reviews = reviewWriters(pool, admin);
-    const m11a = await reviews.m11a();
-    const rework = await reviews.rework();
-    const gateChat = await reviews.gateChat();
-    const m11b = await reviews.m11b();
-    const adr160 = await reviews.adr160();
-    const adr161 = await reviews.adr161();
-    const runSync = await reviews.runSync();
-    const prReopen = await reviews.prReopen();
-    const workbenchGit = await runs.workbenchGit();
-    const m12 = await reviews.m12();
-    const board = await seedBoard(pool, admin.id);
-    const boardDeferralSlug = "e2e-product-board-deferral";
-    const productBoardDeferral = await seedLaunchableProjectFixture(pool, {
-      slug: boardDeferralSlug,
-      projectName: "E2E Product Board Deferral",
-      userId: admin.id,
-      repoPath: path.join(RUNTIME_ROOT, "repos", boardDeferralSlug),
-      task: {
-        title: "Board deferral task",
-        prompt: "Exercise the Product board read budget.",
-        status: "Backlog",
-        stage: "Backlog",
-      },
-      hitl: true,
-    });
-    // The artifact browser scenario archives its source project. Give it a
-    // separate project so concurrent board reads keep their normal authority.
-    const productArtifactSlug = "e2e-product-artifact-review";
-    const productArtifactReview = await seedLaunchableProjectFixture(pool, {
-      slug: productArtifactSlug,
-      projectName: "E2E Product Artifact Review",
-      userId: admin.id,
-      repoPath: path.join(RUNTIME_ROOT, "repos", productArtifactSlug),
-      task: {
-        title: "Artifact review source",
-        prompt: "Exercise product artifact sharing and access.",
-        status: "Backlog",
-        stage: "Backlog",
-      },
-      hitl: true,
-    });
-    const humanAsk = await seedHumanAskFixture(pool, admin.id);
-
-    // ADR-083 social-board e2e fixture: a deterministic task key on the board
-    // project (random elsewhere) plus a SECOND task to mention as EAB-2 from
-    // a comment on EAB-1 (social-board.spec.ts).
-    await pool.query(`UPDATE projects SET task_key = 'EAB' WHERE slug = $1`, [
-      BOARD_SLUG,
-    ]);
-    await pool.query(
-      `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id, status, stage)
-       SELECT $1, p.id, 42,
-              'Social mention target', 'Referenced from EAB-1 comments.', f.id, 'Backlog', 'Backlog'
-       FROM projects p JOIN flows f ON f.project_id = p.id
-       WHERE p.slug = $2`,
-      [randomUUID(), BOARD_SLUG],
-    );
-
-    const scratch = await seedScratchProject(pool, admin.id);
-
-    const registration = await createRegistrationFixture();
-    const m11cVisible = await reviews.m11cVisible();
-    const m11cRefuse = await reviews.m11cRefuse();
-    const m19 = await runs.m19();
-    const m15 = await reviews.m15();
-    const m16 = await seedM16Fixture(pool, admin.id);
-    const m17 = await runs.m17();
-    const budgetFork = await runs.budgetFork();
-    const m18 = await runs.m18();
-    const m27 = await runs.m27();
-    const m22 = await seedReviewProject(pool, admin.id);
-    const m43Cutover = await seedM43CutoverFixture(pool, m22);
-    const scratchDetail = await seedScratchDetailFixture(pool, admin.id);
-    const m23 = await runs.m23();
-    const reviewComments = await reviews.reviewComments();
-    const reviewDiffScopes = await reviews.reviewDiffScopes();
-    const flowViewer = await seedInstalledPackageFixture(pool, admin.id);
-    const platformAgents = await seedPlatformAgentsFixture(pool, admin.id);
-
-    // ADR-151 agent-mention fixture (agent-mentions.spec.ts): TWO agents
-    // attached to the BOARD project — `mention-summoner` carries an enabled
-    // mention binding (so the composer popover offers it) and
-    // `mention-bystander` does not (so a hand-typed handle expands to a chip
-    // AND draws the not-summonable footnote).
-    //
-    // They ship from their OWN package_installs row whose installed_path holds
-    // real `maister-agents/<stem>.md` files. That is load-bearing, not
-    // ceremony: `instrumentation.ts` runs `resyncAgents()` on every Next boot,
-    // and the resync DISABLES every agent it cannot re-register from an
-    // Installed package — a bare catalog row (or one whose package lays its
-    // definitions out the pre-ADR-106 way) comes back `enabled = false` and
-    // silently stops being summonable.
-    const mentionPkgRoot = path.join(RUNTIME_ROOT, "packages", "e2e-mentions");
-
-    mkdirSync(path.join(mentionPkgRoot, "maister-agents"), { recursive: true });
-
-    const mentionPkgInstallId = randomUUID();
-
-    await pool.query(
-      `INSERT INTO package_installs
-         (id, source_url, name, version_label, resolved_revision, manifest,
-          manifest_digest, installed_path, package_status, trust_status)
-       VALUES ($1, 'github.com/maister/e2e-mentions-pkg', 'e2e-mentions-pkg',
-               'v1.0.0', 'rev-e2e-mentions', '{}'::jsonb, 'digest', $2,
-               'Installed', 'trusted')`,
-      [mentionPkgInstallId, mentionPkgRoot],
-    );
-    await pool.query(
-      `INSERT INTO project_package_attachments
-         (id, project_id, package_install_id, package_name)
-       SELECT $1, p.id, $2, 'e2e-mentions-pkg'
-         FROM projects p WHERE p.slug = $3`,
-      [randomUUID(), mentionPkgInstallId, BOARD_SLUG],
-    );
-
-    for (const [stem, summonable] of [
-      ["summoner", true],
-      ["bystander", false],
-    ] as const) {
-      const agentId = `e2e-mentions-pkg:${stem}`;
-      const sourcePath = path.join(
-        mentionPkgRoot,
-        "maister-agents",
-        `${stem}.md`,
-      );
-
-      writeFileSync(
-        sourcePath,
-        `---
-name: ${stem}
-description: e2e mention fixture agent
-workspace: none
-mode: session
-triggers:
-  - domain_event
-risk_tier: read_only
----
-You answer when summoned by an @mention.
-`,
-        "utf8",
-      );
-
-      await pool.query(
-        `INSERT INTO agents
-           (id, package_name, version_label, origin, name, description, workspace,
-            mode, triggers, risk_tier, source_path)
-         VALUES ($1, 'e2e-mentions-pkg', 'v1.0.0', 'git', $2,
-                 'e2e mention fixture agent', 'none', 'session',
-                 '["domain_event"]'::jsonb, 'read_only', $3)
-         ON CONFLICT (id) DO UPDATE
-           SET enabled = true, source_path = EXCLUDED.source_path`,
-        [agentId, stem, sourcePath],
-      );
-      await pool.query(
-        `INSERT INTO agent_project_links (id, agent_id, project_id)
-         SELECT $1, $2, p.id FROM projects p WHERE p.slug = $3`,
-        [randomUUID(), agentId, BOARD_SLUG],
-      );
-      if (summonable) {
-        await pool.query(
-          `INSERT INTO agent_schedules (id, agent_id, project_id, trigger_type)
-           SELECT $1, $2, p.id, 'mention' FROM projects p WHERE p.slug = $3`,
-          [randomUUID(), agentId, BOARD_SLUG],
-        );
-      }
-    }
-
-    const coordinators = orchestratorWriters(pool, admin.id);
-    const orchestrator = await coordinators.orchestrator();
-    const orchestratorFlow = await coordinators.orchestratorFlow();
-    const rah = await coordinators.rah();
-    const executionHost = await seedExecutionHostFixture(pool, admin.id);
-    const m38 = await runs.m38();
-    const workTable = await seedWorkTableFixture(pool, admin.id);
-    const activityFeed = await seedActivityFeedFixture(pool, admin.id);
-    const desk = await seedDeskFixture(pool);
-    const spaces = await seedBrowserSpaces(pool, admin.id);
-    const m40 = await runs.m40();
-    const capabilityEnforcement = await runs.capabilityEnforcement();
-
-    // fixtures.json: shared admin creds + a per-spec record under `byKey`. The
-    // top-level run/hitl/branch fields preserve the M11a spec's existing reads.
-    const fixtures = {
-      adminEmail: ADMIN_EMAIL,
-      adminPassword: ADMIN_PASSWORD,
-      runId: m11a.runId,
-      hitlRequestId: m11a.hitlRequestId,
-      projectSlug: m11a.projectSlug,
-      branch: m11a.branch,
-      users: {
-        admin,
-        member,
-        memberCandidate,
-      },
-      byKey: {
-        m11a,
-        rework,
-        gateChat,
-        m11b,
-        adr160,
-        adr161,
-        runSync,
-        prReopen,
-        workbenchGit,
-        m12,
-        board,
-        productBoardDeferral,
-        productArtifactReview,
-        humanAsk,
-        scratch,
-        registration,
-        m11cVisible,
-        m11cRefuse,
-        m19,
-        m15,
-        m16,
-        m17,
-        budgetFork,
-        m18,
-        m27,
-        m22,
-        m43Cutover,
-        scratchDetail,
-        m23,
-        reviewComments,
-        reviewDiffScopes,
-        flowViewer,
-        platformAgents,
-        orchestrator,
-        orchestratorFlow,
-        rah,
-        executionHost,
-        m38,
-        m40,
-        capabilityEnforcement,
-        workTable,
-        activityFeed,
-        desk,
-        spaces,
-      } satisfies Record<BrowserFixtureKey, object>,
-    };
-
-    await writeSeedFixtures(pool, fixtures);
-    console.log(
-      `seed-e2e: seeded m11a ${m11a.runId}, m11b ${m11b.runId}, m12 ${m12.runId} (${M12_SLUG}), board ${board.projectSlug}, scratch ${scratch.projectSlug}` +
-        `, m11c-visible ${m11cVisible.runId} (${M11C_VISIBLE_SLUG}), m11c-refuse ${m11cRefuse.taskId} (${M11C_REFUSE_SLUG})` +
-        `, m19 crashed ${m19.crashedRunId} (${M19_SLUG})` +
-        `, m15 failed ${m15.failedRunId} overridden ${m15.overriddenRunId} (${M15_SLUG})` +
-        `, m16 run ${m16.runId} gate ${m16.gateId} (${M16_SLUG})` +
-        `, m17 proj1 ${m17.project1RunId} proj2 ${m17.project2RunId} (${M17_PROJECT1_SLUG}, ${M17_PROJECT2_SLUG})` +
-        `, budget-fork ${budgetFork.runId} (${BUDGET_FORK_SLUG})` +
-        `, m18 merge ${m18.mergeRunId} conflict ${m18.conflictRunId} pr ${m18.prRunId} (${M18_SLUG})` +
-        `, m27 flow ${m27.flowRunId} scratch ${m27.scratchRunId} (${M27_SLUG})` +
-        `, m22 run ${m22.runId} (${M22_SLUG})` +
-        `, scratch-detail ${scratchDetail.scratchRunId} (${SCRATCH_DETAIL_SLUG})` +
-        `, m23 project ${m23.projectSlug}` +
-        `, review-comments ${reviewComments.runId} (${RC_SLUG})` +
-        `, flow-viewer ref ${flowViewer.flowRefId} (${FLOW_VIEWER_SLUG})` +
-        `, platform-agents ${platformAgents.helperAgentId}/${platformAgents.auditorAgentId} (${AGENTS_SLUG})`,
-    );
-  } finally {
-    await pool.end();
-  }
+  return seedLaunchableProjectFixture(pool, {
+    slug,
+    projectName: "E2E Product First Send",
+    userId,
+    repoPath: path.join(RUNTIME_ROOT, "repos", slug),
+    defaultRunnerId: CODEX_RUNNER_ID,
+  });
 }
 
-/** Seeds only generated inputs; real native runs must be created through the API. */
+export function seedProductBoardDeferral(
+  pool: Pool,
+  userId: string,
+): Promise<ProjectFixture> {
+  const boardDeferralSlug = "e2e-product-board-deferral";
+
+  return seedLaunchableProjectFixture(pool, {
+    slug: boardDeferralSlug,
+    projectName: "E2E Product Board Deferral",
+    userId,
+    repoPath: path.join(RUNTIME_ROOT, "repos", boardDeferralSlug),
+    task: {
+      title: "Board deferral task",
+      prompt: "Exercise the Product board read budget.",
+      status: "Backlog",
+      stage: "Backlog",
+    },
+    hitl: true,
+  });
+}
+
+export function seedProductArtifactReview(
+  pool: Pool,
+  userId: string,
+): Promise<ProjectFixture> {
+  // The artifact browser scenario archives its source project. Give it a
+  // separate project so concurrent board reads keep their normal authority.
+  const productArtifactSlug = "e2e-product-artifact-review";
+
+  return seedLaunchableProjectFixture(pool, {
+    slug: productArtifactSlug,
+    projectName: "E2E Product Artifact Review",
+    userId,
+    repoPath: path.join(RUNTIME_ROOT, "repos", productArtifactSlug),
+    task: {
+      title: "Artifact review source",
+      prompt: "Exercise product artifact sharing and access.",
+      status: "Backlog",
+      stage: "Backlog",
+    },
+    hitl: true,
+  });
+}
+
+export async function seedSocialBoard(
+  pool: Pool,
+  userId: string,
+): Promise<ProjectFixture> {
+  const slug = "e2e-social-board";
+  const project = await seedLaunchableProjectFixture(pool, {
+    slug,
+    projectName: "E2E Social Board",
+    userId,
+    repoPath: path.join(RUNTIME_ROOT, "repos", slug),
+    task: {
+      title: "Social backlog launch",
+      prompt: "Exercise task comments.",
+      status: "Backlog",
+      stage: "Backlog",
+    },
+  });
+
+  await pool.query("UPDATE projects SET task_key = 'EAB' WHERE id = $1", [
+    project.projectId,
+  ]);
+  await pool.query(
+    `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id, status, stage)
+VALUES ($1, $2, 42, 'Social mention target', 'Referenced from EAB-1 comments.', $3, 'Backlog', 'Backlog')`,
+    [randomUUID(), project.projectId, project.flowId],
+  );
+
+  return project;
+}
+
+export async function seedMentions(
+  pool: Pool,
+  userId: string,
+): Promise<ProjectFixture> {
+  const slug = "e2e-agent-mentions";
+  const project = await seedLaunchableProjectFixture(pool, {
+    slug,
+    projectName: "E2E Agent Mentions",
+    userId,
+    repoPath: path.join(RUNTIME_ROOT, "repos", slug),
+    task: {
+      title: "Agent mention source",
+      prompt: "Exercise task comments.",
+      status: "Backlog",
+      stage: "Backlog",
+    },
+  });
+
+  await attachMentionAgents(pool, project.projectId, RUNTIME_ROOT);
+
+  return project;
+}
+
 export async function seedNativeCompanyBrain(): Promise<void> {
   const url = process.env.DB_URL;
 
@@ -7582,14 +7355,4 @@ export async function seedNativeCompanyBrain(): Promise<void> {
   } finally {
     await pool.end();
   }
-}
-
-if (
-  process.argv[1] &&
-  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
-) {
-  main().catch((err: unknown) => {
-    console.error("seed-e2e failed:", err);
-    process.exit(1);
-  });
 }

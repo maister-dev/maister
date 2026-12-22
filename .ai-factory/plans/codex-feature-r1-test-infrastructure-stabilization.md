@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 scoped browser writers and independent membership checks. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C7 browser qualification and C4 fixture dispositions. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -493,7 +493,8 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Compare the 50 collected Work, Push, task, webhook, board, ACP and automation outcomes against the independent full list. Pass every first attempt on two workers with only board, scratch and workTable beyond the base install.
   - [x] Pass all 29 package, Studio and onboarding titles on two workers using only board, m22 and scratch beyond the base. Move Inbox, Scratch, Clipboard and localization reads to named, validated sets including the real M11a review and the Scratch project skill.
   - [x] Resolve hidden M22 ownership in Memory disclosure and direct default runner use in Studio catalog preparation. Give the browser owner map typed writers and validated records for platform agents, registration and Flow package viewer.
-  - [ ] Complete remaining domain extractions and narrow readbacks.
+  - [x] Resolve the final six aggregate profiles. Rejoin all eleven independent reports, 119 files and 136 distinct pairs (90 selected, 41 base, 2 Spaces, 2 native and one Stage D). Replace the unchecked aggregate reader and reject absent authentication dependencies.
+  - [ ] Verify remaining selected sets under mixed browser execution, including the two Product projects.
 - [x] **T26a M** Resolve the selection/seed dependency before extracting sets. Today `playwright.config.ts` consumes DB configuration, `auth.setup.ts` reads a fixed fixture file and `run.ts` selects native initialization from explicit basenames. Check discovery imports for runtime reads. Compare actual selected project, setup dependencies and cases under exact file, directory, regex, grep, project-only, list, empty and mixed-native arguments. Use the installed Playwright collector as authority, independently verify actual execution matches the provisioned selection, and reject unsupported mixed profiles before DB writes. No second regex grammar. Keep the working seeded list path until a separate discovery-only path passes parity. Record selection and seed-set IDs, never session data.
 - [ ] **T27 M** Provision immutable references once per invocation. Use test-scoped Playwright fixtures built on `isolated-admin.ts` and `withE2EDb` for independent users, writable projects, membership, tasks, runs, uploads, branches, cursors and session state. Key by invocation/project/worker/case. Maintain ADR-135's one DB per invocation. For independent mutating cases use a distinct invocation and database, with a separately verified Web runtime, unless a reviewed isolated clone binding is introduced. A namespace alone cannot isolate global scans, roles, queues or singleton settings. Restrict shared provisioning to immutable input, keep one intentionally dependent journey atomic, and measure the extra cost before rollout. Keep sequential steps when history is the behavior. Test concurrent scenarios with identical display names and distinct owners.
   - [x] Provision a minimal base and Spaces subset. Create separate rework projects, Runs, worktrees and HITL requests for both Flow browsers.
@@ -512,6 +513,8 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Give E2E-CLR-03 a scenario-owned recipient and server-allocated task number. Verify the recipient answers through Inbox, the answer persists, and concurrent Work and Push scopes remain intact.
   - [x] Move password reset, pending and disabled login, assignment actor and admin-account lifecycle rows into their owning cases. Delete five unneeded shared users and the cross-project viewer grant from full setup. Verify type safety on Node 24.
   - [x] Verify the scoped authorization cohort against the original 20 collected cases on two Chromium workers, including OIDC, lifecycle and administration.
+  - [x] Reproduce the missing Scratch dialog in a focused selection, then pass the same 21/21 on two workers at 0cc661b9c, exact original titles including setup, zero retries.
+  - [x] Pass all 49/49 original setup, agent, memory, Company, registration, assignments, membership and administration cases across 12 authed specs on two workers at 0cc661b9c, without retry.
   - [ ] Move remaining mutable scenarios to independent provisioning and verify concurrent writers.
 - [ ] **T28 M** Move auth setup, storageState, all direct fixtures.json readers, .runtime, fake-gh, stub sessions, logs and Git roots together under owned paths. Coordinate E2E_PORT and E2E_SUPERVISOR_PORT, preserve explicit allocation semantics. Use cancellation-aware owned preparation children, with the invocation environment before migration and seed. Keep migrations before server guard and login. Preserve volume-backed `live-company-brain-specialists.spec.ts` and `live-stand-specialists.spec.ts` with native seed and empty Run ledger. Reject incompatible mixed requests. Include `web/e2e/auth.setup.ts`, config-level `storageState`, Librarian runtime directories and `web/e2e/output-repair-rework.spec.ts` direct readers. Avoid copying mutable storage state across users. Cover unauthorized access and mixed project visibility with parallel workers.
   - [x] Move auth and runtime paths in 45 browser/config files to private roots and reject mixed native selections before provisioning.
@@ -1123,6 +1126,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 first typecheck found Studio catalog depended on the platformAgents runner field. Use the same seeded platform default directly. Include M22 for disclosure in both browser engines. Account wrapper 26/26 and task-launch selection 19/19 passed at their respective checkpoints.
 
 - C7 T26/T27. Real focused authorization 20/20 at 149d83a58. Inbox/Scratch 20/21 exposed E2E-UIB-17 opening a different project's dialog. The case now uses the same Scratch project for the dialog, repository and refusal. Typecheck also exposed the foreign-run read in AT-12, now an explicit M11a dependency. Web typecheck, focused ESLint (legacy warnings), wrapper and requirements passed. Browser rerun pending.
+
+- C7 T26–27. Delete the unconditional seed and unchecked whole-file cast. Product first send owns the project whose total Run count it checks. Agent mentions and social board use separate installed data. All eleven original browser lists resolved, Web typecheck, focused ESLint, 26 wrapper tests, inventory, requirements and validate:docs:all passed. Earlier member and Scratch cohorts matched their 49 and 21 original cases on two workers. Mixed Product and full execution still required.
 
 ## Commit Plan
 

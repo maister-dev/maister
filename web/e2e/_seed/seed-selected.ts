@@ -1,6 +1,6 @@
 import type { Pool } from "pg";
 import type { SelectedBrowserSet } from "../browser-fixture-profiles";
-import type { E2EFixtures, E2EM22Fixture, E2EUserFixture } from "./fixtures";
+import type { BrowserRecords, E2EM22Fixture, E2EUserFixture } from "./fixtures";
 
 import { readPlannedSets } from "../browser-selection";
 
@@ -12,6 +12,11 @@ import {
   reviewWriters,
   runWriters,
   seedBoard,
+  seedProductArtifactReview,
+  seedProductBoardDeferral,
+  seedProductLaunch,
+  seedSocialBoard,
+  seedMentions,
   seedBrowserBase,
   seedBrowserSpaces,
   seedExecutionHostFixture,
@@ -33,7 +38,7 @@ import {
 
 type ProjectSet = Exclude<SelectedBrowserSet, "users">;
 type Writers = {
-  [K in ProjectSet]: () => Promise<E2EFixtures["byKey"][K]>;
+  [K in ProjectSet]: () => Promise<BrowserRecords[K]>;
 };
 
 function selectedWriters(pool: Pool, admin: E2EUserFixture): Writers {
@@ -50,6 +55,11 @@ function selectedWriters(pool: Pool, admin: E2EUserFixture): Writers {
     humanAsk: () => seedHumanAskFixture(pool, adminId),
     workTable: () => seedWorkTableFixture(pool, adminId),
     desk: () => seedDeskFixture(pool),
+    socialBoard: () => seedSocialBoard(pool, adminId),
+    mentions: () => seedMentions(pool, adminId),
+    productLaunch: () => seedProductLaunch(pool, adminId),
+    productBoardDeferral: () => seedProductBoardDeferral(pool, adminId),
+    productArtifactReview: () => seedProductArtifactReview(pool, adminId),
     board: () => seedBoard(pool, adminId),
     executionHost: () => seedExecutionHostFixture(pool, adminId),
     m16: () => seedM16Fixture(pool, adminId),
@@ -80,7 +90,7 @@ async function seedSelectedDatabase(): Promise<void> {
       ? { ...base.users, member: await seedMember(pool) }
       : base.users;
     const writers = selectedWriters(pool, base.users.admin);
-    const byKey: Partial<Pick<E2EFixtures["byKey"], ProjectSet>> = {};
+    const byKey: Partial<Pick<BrowserRecords, ProjectSet>> = {};
 
     for (const key of sets) {
       if (key === "users") continue;

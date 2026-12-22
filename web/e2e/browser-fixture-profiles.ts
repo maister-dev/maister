@@ -1,17 +1,6 @@
 // These are collecting projects and files, including specialist browser
 // projects that reuse a spec. Only Playwright decides which cases run.
-// Reads describe known shared data, not permission to shrink the standard
-// install: a test can also depend on seeded SQL, Git or global runtime state.
-// The agent package is shared by the three coordinator writers. M22 owns the cutover Run.
-function standard<const T extends readonly string[]>(
-  ...reads: T
-): {
-  seed: "standard";
-  reads: T;
-} {
-  return { seed: "standard", reads };
-}
-
+// Declare transitive dependencies, including SQL and Git state, before provisioning.
 const profiles = {
   "authed/active-workspaces.spec.ts": { seed: "base", reads: [] },
   "authed/activity-feed.spec.ts": { seed: "selected", reads: ["activityFeed"] },
@@ -26,7 +15,7 @@ const profiles = {
     seed: "selected",
     reads: ["adr161"],
   },
-  "authed/agent-mentions.spec.ts": standard(),
+  "authed/agent-mentions.spec.ts": { seed: "selected", reads: ["mentions"] },
   "authed/auto-promotion.spec.ts": { seed: "selected", reads: ["board"] },
   "authed/budget-breach-fork.spec.ts": {
     seed: "selected",
@@ -161,19 +150,21 @@ const profiles = {
   },
   "authed/portfolio-board.spec.ts": { seed: "selected", reads: ["board"] },
   "authed/pr-reopen.spec.ts": { seed: "selected", reads: ["prReopen"] },
-  "authed/product-artifact-review.spec.ts": standard(
-    "users",
-    "productArtifactReview",
-    "scratchDetail",
-  ),
-  "authed/product-workspace.spec.ts": standard(
-    "users",
-    "board",
-    "desk",
-    "productBoardDeferral",
-    "scratch",
-    "spaces",
-  ),
+  "authed/product-artifact-review.spec.ts": {
+    seed: "selected",
+    reads: ["productArtifactReview", "scratchDetail"],
+  },
+  "authed/product-workspace.spec.ts": {
+    seed: "selected",
+    reads: [
+      "board",
+      "desk",
+      "productBoardDeferral",
+      "productLaunch",
+      "scratch",
+      "spaces",
+    ],
+  },
   "authed/project-automations.spec.ts": { seed: "selected", reads: ["board"] },
   "authed/project-members.spec.ts": { seed: "selected", reads: ["board"] },
   "authed/project-onboarding.spec.ts": { seed: "base", reads: [] },
@@ -205,7 +196,7 @@ const profiles = {
     reads: ["users", "scratch", "scratchDetail"],
   },
   "authed/scratch-launch.spec.ts": { seed: "selected", reads: ["scratch"] },
-  "authed/social-board.spec.ts": standard(),
+  "authed/social-board.spec.ts": { seed: "selected", reads: ["socialBoard"] },
   "authed/spaces-delivery.spec.ts": { seed: "spaces", reads: ["spaces"] },
   "authed/specialist-assignments.spec.ts": {
     seed: "selected",
@@ -298,19 +289,14 @@ const profiles = {
     seed: "native",
     reads: ["scratch"],
   },
-  "product-firefox/product-artifact-review.spec.ts": standard(
-    "users",
-    "productArtifactReview",
-    "scratchDetail",
-  ),
-  "product-firefox/product-workspace.spec.ts": standard(
-    "users",
-    "board",
-    "desk",
-    "productBoardDeferral",
-    "scratch",
-    "spaces",
-  ),
+  "product-firefox/product-artifact-review.spec.ts": {
+    seed: "selected",
+    reads: ["productArtifactReview", "scratchDetail"],
+  },
+  "product-firefox/product-workspace.spec.ts": {
+    seed: "selected",
+    reads: ["board", "desk", "productBoardDeferral", "scratch", "spaces"],
+  },
   "product-firefox/run-transcript-history.spec.ts": {
     seed: "selected",
     reads: ["m22"],
@@ -331,7 +317,6 @@ export type SelectedBrowserSet = Extract<
   Profile,
   { seed: "selected" | "spaces" }
 >["reads"][number];
-export type BrowserFixtureKey = Exclude<Profile["reads"][number], "users">;
 
 const byOwner: ReadonlyMap<string, Profile> = new Map(Object.entries(profiles));
 

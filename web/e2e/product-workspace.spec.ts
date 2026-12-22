@@ -12,7 +12,16 @@ import { invocationFromEnvironment } from "../test-support/process-invocation";
 
 import { browserBaseURL } from "./_seed/browser-address";
 import { countRows, withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { activeMemberForCase } from "./_seed/account";
+import {
+  loadBrowserBase,
+  loadDesk,
+  loadProductBoardDeferral,
+  loadProductLaunch,
+  loadReviewBoard,
+  loadScratchProject,
+  loadSpacesFixtures,
+} from "./_seed/fixtures";
 
 async function holdBoardResponse(page: Page, pathname: string) {
   const release = Promise.withResolvers<void>();
@@ -89,7 +98,7 @@ test("E2E-UIB-06 global header controls share a 36px row and the account popover
 test("PW-01 switches the project presentation and retains the account choice after reload @product-browser", async ({
   page,
 }) => {
-  const { projectSlug } = loadFixtures().byKey.board;
+  const { projectSlug } = loadReviewBoard();
 
   await page.goto(`/projects/${projectSlug}`);
   const mode = page.getByTestId("workspace-mode-desktop");
@@ -202,7 +211,7 @@ test("PW-02 explains when Product has no accessible projects @product-browser", 
 
   try {
     const reader = await context.newPage();
-    const { nobody } = loadFixtures().byKey.desk;
+    const { nobody } = loadDesk();
 
     await reader.goto("/login");
     await reader.locator('input[name="email"]').fill(nobody.email);
@@ -223,7 +232,7 @@ test("PW-03 a keyed first send opens one native scratch Run after repeated deliv
   page,
   request,
 }) => {
-  const { projectId, projectSlug, runnerId } = loadFixtures().byKey.scratch;
+  const { projectId, projectSlug, runnerId } = loadProductLaunch();
   const before = await countRows("scratch_runs", "project_id = $1", [
     projectId,
   ]);
@@ -280,7 +289,7 @@ test("PW-03 a keyed first send opens one native scratch Run after repeated deliv
 test("PW-03 starts a task discussion with its project context and retains the draft after refusal", async ({
   page,
 }) => {
-  const { projectId, projectSlug, runId } = loadFixtures().byKey.board;
+  const { projectId, projectSlug, runId } = loadReviewBoard();
 
   if (!runId) throw new Error("Expected a board Run");
   const {
@@ -351,7 +360,7 @@ test("PW-03 starts a task discussion with its project context and retains the dr
 test("PW-06 defers the native board until explicitly opened @product-browser", async ({
   page,
 }) => {
-  const { projectId, projectSlug } = loadFixtures().byKey.productBoardDeferral;
+  const { projectId, projectSlug } = loadProductBoardDeferral();
   const invocation = invocationFromEnvironment();
 
   if (!invocation)
@@ -431,9 +440,11 @@ test("PW-06 defers the native board until explicitly opened @product-browser", a
   const coldRefresh = page.waitForResponse((response) => {
     const url = new URL(response.url());
 
-    return url.pathname === projectPath &&
+    return (
+      url.pathname === projectPath &&
       response.request().headers().rsc === "1" &&
-      response.request().headers()["next-router-prefetch"] !== "1";
+      response.request().headers()["next-router-prefetch"] !== "1"
+    );
   });
 
   attention.resolve();
@@ -446,9 +457,11 @@ test("PW-06 defers the native board until explicitly opened @product-browser", a
   const opened = page.waitForResponse((response) => {
     const url = new URL(response.url());
 
-    return url.pathname === projectPath &&
+    return (
+      url.pathname === projectPath &&
       url.searchParams.get("board") === "open" &&
-      response.request().method() === "GET";
+      response.request().method() === "GET"
+    );
   });
 
   await disclosure.press("Enter");
@@ -541,7 +554,8 @@ test("PW-06 defers the native board until explicitly opened @product-browser", a
 test("PW-06 discards an open board response after switching projects @product-browser", async ({
   page,
 }) => {
-  const { board, scratch } = loadFixtures().byKey;
+  const board = loadReviewBoard();
+  const scratch = loadScratchProject();
   const boardPath = `/product/projects/${board.projectSlug}`;
   const scratchPath = `/product/projects/${scratch.projectSlug}`;
 
@@ -578,9 +592,8 @@ test("PW-06 rechecks project access before an expanded board loads @product-brow
   browser,
   baseURL,
 }) => {
-  const fixtures = loadFixtures();
-  const { projectId, projectSlug } = fixtures.byKey.scratch;
-  const member = fixtures.users.member;
+  const { projectId, projectSlug } = loadScratchProject();
+  const member = await activeMemberForCase(test.info());
   const grantId = randomUUID();
   const reader = await browser.newContext({
     baseURL,
@@ -643,9 +656,8 @@ test("a teammate's open Product rail updates when a Scratch conversation is hidd
   browser,
   baseURL,
 }) => {
-  const fixtures = loadFixtures();
-  const { projectId, projectSlug } = fixtures.byKey.scratch;
-  const member = fixtures.users.memberCandidate;
+  const { projectId, projectSlug } = loadScratchProject();
+  const member = await activeMemberForCase(test.info());
   const runId = randomUUID();
   const grantId = randomUUID();
   const title = `Conversation visibility ${runId.slice(0, 8)}`;
@@ -663,7 +675,7 @@ test("a teammate's open Product rail updates when a Scratch conversation is hidd
       await seedScratchRun(drizzle(pool), {
         runId,
         projectId,
-        createdByUserId: fixtures.users.admin.id,
+        createdByUserId: loadBrowserBase().users.admin.id,
         visibility: "project",
         status: "Done",
         dialogStatus: "Done",
@@ -721,7 +733,7 @@ test.describe.serial("Working Spaces browser & board-deferral checks", () => {
   test("E2E-SPC-06 SPC-NAV-01 rail grouping, Create space modal, ?fromSpace= origin, chooser, Back and zero board reads @product-browser", async ({
     page,
   }) => {
-    const { projAlpha, spaceA, spaceB } = loadFixtures().byKey.spaces;
+    const { projAlpha, spaceA, spaceB } = loadSpacesFixtures().byKey.spaces;
     const invocation = invocationFromEnvironment();
 
     if (!invocation)
@@ -836,7 +848,7 @@ test.describe.serial("Working Spaces browser & board-deferral checks", () => {
     page,
   }) => {
     const { projAlpha, spaceA, spaceEmpty, spaceRetired } =
-      loadFixtures().byKey.spaces;
+      loadSpacesFixtures().byKey.spaces;
 
     try {
       // Desk strip + zero permanent "Spaces" nav item in Engineering left rail.
@@ -941,7 +953,7 @@ test("SPC-AUTH-01 enforces Space isolation for global admin without membership a
     spaceB,
     restrictedMember,
     globalAdminNoSpace,
-  } = loadFixtures().byKey.spaces;
+  } = loadSpacesFixtures().byKey.spaces;
 
   // 1. Global admin with zero space_members rows gets 404 and zero leakage.
   const adminCtx = await browser.newContext({
@@ -1045,7 +1057,7 @@ test("SPC-I18N-01 renders Space routes cleanly in RU/EN, light/dark themes, and 
   baseURL,
   page,
 }) => {
-  const { spaceA, spaceB } = loadFixtures().byKey.spaces;
+  const { spaceA, spaceB } = loadSpacesFixtures().byKey.spaces;
   const origin = new URL(browserBaseURL(baseURL)).origin;
   const missingHits: string[] = [];
 

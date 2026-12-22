@@ -10,7 +10,6 @@ import pino from "pino";
 import {
   prepareE2eDatabase,
   prepareNativeCompanyBrainDatabase,
-  prepareSelectedDatabase,
 } from "./_seed/prepare-db";
 import {
   plannedSelection,
@@ -476,9 +475,7 @@ export async function runE2eInvocation(
       const prepareDatabase =
         seed === "native"
           ? prepareNativeCompanyBrainDatabase
-          : seed === "standard"
-            ? prepareE2eDatabase
-            : prepareSelectedDatabase;
+          : prepareE2eDatabase;
 
       const migrationEnvironment = buildE2eMigrationEnvironment(
         { ...environment, ...e2eInvocation.environment },

@@ -7,16 +7,9 @@ async function migrateE2eDatabase(run: RunPreparation): Promise<void> {
   }
 }
 
-export async function prepareSelectedDatabase(
-  run: RunPreparation,
-): Promise<void> {
-  await migrateE2eDatabase(run);
-  await run(["e2e/_seed/seed-selected.ts"], "Selected browser sets");
-}
-
 export async function prepareE2eDatabase(run: RunPreparation): Promise<void> {
   await migrateE2eDatabase(run);
-  await run(["e2e/_seed/seed-e2e.ts"], "E2E seed");
+  await run(["e2e/_seed/seed-selected.ts"], "Selected browser sets");
 }
 
 export async function prepareNativeCompanyBrainDatabase(

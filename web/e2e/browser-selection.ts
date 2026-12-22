@@ -14,7 +14,7 @@ const selection = z.object({
 });
 
 type Selection = z.infer<typeof selection>;
-type BrowserSeed = "native" | "selected" | "spaces" | "standard" | "base";
+type BrowserSeed = "native" | "selected" | "spaces" | "base";
 
 const setup = "setup/auth.setup.ts";
 
@@ -41,8 +41,8 @@ export function selectBrowserSeed(owners: readonly string[]): BrowserSeed {
     )
   )
     return "base";
-  if (!owners.includes(setup) || scenarios.length === 0) return "standard";
-  if (sets.includes("standard")) return "standard";
+  if (!owners.includes(setup))
+    throw new Error("Authenticated browser selection requires auth setup");
 
   if (sets.includes("selected")) return "selected";
 
@@ -54,7 +54,7 @@ export function selectedBrowserSets(
 ): SelectedBrowserSet[] {
   const seed = selectBrowserSeed(owners);
 
-  if (seed === "standard" || seed === "native")
+  if (seed === "native")
     throw new Error(`Cannot provision selected sets for ${seed} installation`);
 
   const selected = new Set<SelectedBrowserSet>();
