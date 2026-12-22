@@ -10,6 +10,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { seedScratchRun } from "../test-support/execution-host-seed";
 import { invocationFromEnvironment } from "../test-support/process-invocation";
 
+import { browserBaseURL } from "./_seed/browser-address";
 import { countRows, withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
 
@@ -1045,7 +1046,7 @@ test("SPC-I18N-01 renders Space routes cleanly in RU/EN, light/dark themes, and 
   page,
 }) => {
   const { spaceA, spaceB } = loadFixtures().byKey.spaces;
-  const origin = new URL(baseURL ?? "http://localhost:3100").origin;
+  const origin = new URL(browserBaseURL(baseURL)).origin;
   const missingHits: string[] = [];
 
   page.on("console", (msg) => {

@@ -16,7 +16,7 @@ import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
 import { STUB_SESSIONS_DIR } from "./_seed/stub-supervisor";
 import { readStubSessionRecords } from "./_seed/session-records";
 import { withE2EDb } from "./_seed/db";
-import { E2E_PREWORK_FAILURE_RUNNER, loadFixtures } from "./_seed/fixtures";
+import { E2E_PREWORK_FAILURE_RUNNER, loadBrowserBase } from "./_seed/fixtures";
 
 import { git, initRepo } from "@/test-support/git-fixture";
 
@@ -80,7 +80,7 @@ test.describe("Agent execution visibility and retained history", () => {
       await pool.query(
         `INSERT INTO users(id,email,password_hash,role,account_status,must_change_password)
          SELECT $1,$2,password_hash,'member','active',false FROM users WHERE email=$3`,
-        [viewerId, viewerEmail, loadFixtures().adminEmail],
+        [viewerId, viewerEmail, loadBrowserBase().adminEmail],
       );
       await pool.query(
         "INSERT INTO project_members(id,project_id,user_id,role) VALUES ($1,$2,$3,'viewer')",
@@ -176,7 +176,7 @@ test.describe("Agent execution visibility and retained history", () => {
       await page.locator('input[name="email"]').fill(viewerEmail);
       await page
         .locator('input[name="password"]')
-        .fill(loadFixtures().adminPassword);
+        .fill(loadBrowserBase().adminPassword);
       await page.locator('form button[type="submit"]').click();
       await page.waitForURL((url) => !url.pathname.startsWith("/login"));
       await context.addCookies([
@@ -1300,7 +1300,7 @@ test.describe("Agent execution visibility and retained history", () => {
     await expect(
       page.getByTestId("incoming-request").filter({ visible: true }),
     ).toHaveCount(25);
-    const nextPage = page.getByRole("link", { name: "Page 2", exact: true });
+    const nextPage = page.getByRole("link", { name: "Страница 2", exact: true });
 
     await expect(nextPage).toHaveAttribute("href", /incoming_state=unassessed/);
     await nextPage.click();
@@ -1312,9 +1312,7 @@ test.describe("Agent execution visibility and retained history", () => {
     await expect(
       page.getByTestId("incoming-request").filter({ visible: true }),
     ).toHaveCount(1);
-    await expect(
-      page.getByRole("link", { name: "Страница 2" }),
-    ).toHaveAttribute("aria-current", "page");
+    await expect(nextPage).toHaveAttribute("aria-current", "page");
     await page
       .getByTestId("incoming-requests")
       .getByRole("button", { name: "Сбросить фильтры" })

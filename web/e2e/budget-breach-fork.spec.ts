@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 
+import { browserBaseURL } from "./_seed/browser-address";
 import { loadRunFixture } from "./_seed/run-fixtures";
 
 test.describe.configure({ mode: "serial" });
@@ -32,6 +33,7 @@ test.describe("Budget breach fork HITL surface", () => {
   });
 
   test("run detail mirrors the budget fork controls in Russian locale", async ({
+    baseURL,
     context,
     page,
   }) => {
@@ -41,7 +43,7 @@ test.describe("Budget breach fork HITL surface", () => {
       {
         name: "NEXT_LOCALE",
         value: "ru",
-        url: process.env.E2E_BASE_URL ?? "http://localhost:3100",
+        url: browserBaseURL(baseURL),
       },
     ]);
 
@@ -62,14 +64,18 @@ test.describe("Budget breach fork HITL surface", () => {
     await expect(panel.getByTestId("budget-breach-abandon")).toBeVisible();
   });
 
-  test("raise submits the existing resume path", async ({ context, page }) => {
+  test("raise submits the existing resume path", async ({
+    baseURL,
+    context,
+    page,
+  }) => {
     const fx = loadRunFixture("budgetFork");
 
     await context.addCookies([
       {
         name: "NEXT_LOCALE",
         value: "en",
-        url: process.env.E2E_BASE_URL ?? "http://localhost:3100",
+        url: browserBaseURL(baseURL),
       },
     ]);
 

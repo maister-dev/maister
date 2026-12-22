@@ -1,5 +1,6 @@
 import { expect } from "@playwright/test";
 
+import { browserBaseURL } from "./_seed/browser-address";
 import { test } from "./_seed/consensus";
 
 function payloadPath(runId: string, artifactId: string): string {
@@ -9,6 +10,7 @@ function payloadPath(runId: string, artifactId: string): string {
 test.describe("P0-5 consensus inbox evidence", () => {
   test("English inbox renders slots, causes, technical failures and downloads", async ({
     consensus,
+    baseURL,
     context,
     page,
   }) => {
@@ -16,7 +18,7 @@ test.describe("P0-5 consensus inbox evidence", () => {
       {
         name: "NEXT_LOCALE",
         value: "en",
-        url: process.env.E2E_BASE_URL ?? "http://localhost:3100",
+        url: browserBaseURL(baseURL),
       },
     ]);
     await page.goto("/inbox");
@@ -77,6 +79,7 @@ test.describe("P0-5 consensus inbox evidence", () => {
 
   test("Russian inbox labels the same evidence", async ({
     consensus,
+    baseURL,
     context,
     page,
   }) => {
@@ -84,7 +87,7 @@ test.describe("P0-5 consensus inbox evidence", () => {
       {
         name: "NEXT_LOCALE",
         value: "ru",
-        url: process.env.E2E_BASE_URL ?? "http://localhost:3100",
+        url: browserBaseURL(baseURL),
       },
     ]);
     await page.goto("/inbox");

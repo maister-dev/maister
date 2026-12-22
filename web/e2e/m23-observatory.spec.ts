@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 
+import { browserBaseURL } from "./_seed/browser-address";
 import { chooseSelectOption } from "./_seed/select-field";
 import { loadRunFixture } from "./_seed/run-fixtures";
 
@@ -368,6 +369,7 @@ test.describe("M23 Observatory", () => {
 
   test("RU locale renders Observatory labels per view", async ({
     page,
+    baseURL,
     context,
   }) => {
     const fx = loadRunFixture("m23");
@@ -376,7 +378,7 @@ test.describe("M23 Observatory", () => {
       {
         name: "NEXT_LOCALE",
         value: "ru",
-        url: process.env.E2E_BASE_URL ?? "http://localhost:3100",
+        url: browserBaseURL(baseURL),
       },
     ]);
 

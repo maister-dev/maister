@@ -8,10 +8,18 @@ import { serverShutdown } from "./e2e/shutdown";
 import { browserStatePath } from "./e2e/_seed/state";
 import { resolvePostgresDbUrl } from "./lib/db/postgres-url";
 import { FAKE_GH_BIN_DIR, FAKE_GH_STATE } from "./e2e/_seed/fake-gh";
-import { STUB_SUPERVISOR_URL } from "./e2e/_seed/stub-supervisor";
+import { browserPort } from "./e2e/_seed/browser-address";
+import {
+  STUB_SUPERVISOR_PORT,
+  STUB_SUPERVISOR_URL,
+} from "./e2e/_seed/stub-supervisor";
 import { resolveTestWorktreesRoot } from "./test-support/worktree-test-root";
 
-const PORT = Number(process.env.E2E_PORT ?? 3100);
+const PORT = browserPort("E2E_PORT", process.env.E2E_PORT ?? "3100");
+
+if (PORT === STUB_SUPERVISOR_PORT)
+  throw new RangeError("E2E_PORT and E2E_SUPERVISOR_PORT must be distinct");
+
 const BASE_URL = process.env.E2E_BASE_URL ?? `http://localhost:${PORT}`;
 const AUTH_SECRET =
   process.env.AUTH_SECRET ?? "e2e-insecure-test-secret-change-me";

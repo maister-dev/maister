@@ -61,6 +61,24 @@ describe("E2E Playwright child lifecycle", () => {
   });
 });
 
+it("rejects Web and Supervisor port collisions during Playwright collection", async () => {
+  const root = await mkdtemp(join(tmpdir(), "maister-browser-ports-"));
+
+  try {
+    vi.stubEnv("MAISTER_E2E_STATE_ROOT", root);
+    vi.stubEnv("E2E_PORT", "35201");
+    vi.stubEnv("E2E_SUPERVISOR_PORT", "35201");
+    vi.resetModules();
+    await expect(import("../../playwright.config")).rejects.toThrow(
+      "E2E_PORT and E2E_SUPERVISOR_PORT must be distinct",
+    );
+  } finally {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it("releases the browser Supervisor stream once and preserves a fixed port conflict", async () => {
   const root = await mkdtemp(join(tmpdir(), "maister-browser-server-"));
   const pool = new Pool();

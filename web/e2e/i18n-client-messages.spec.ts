@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import bcrypt from "bcryptjs";
 
+import { browserBaseURL } from "./_seed/browser-address";
 import { withE2EDb } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
 
@@ -80,7 +81,7 @@ test.describe("CMSG-08 root client i18n messages (EN / RU)", () => {
     }, testInfo) => {
       test.setTimeout(120_000);
       const fixtures = loadFixtures();
-      const resolvedBase = baseURL ?? "http://localhost:3100";
+      const resolvedBase = browserBaseURL(baseURL);
       const hits: MissingMessageHit[] = [];
       let routeLabel = "/";
 

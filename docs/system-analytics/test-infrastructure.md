@@ -427,7 +427,10 @@ empty Run ledger. A mixed native selection fails before database startup.
 The wrapper registers a private temporary root for auth, fixture records,
 fake GitHub state, stub sessions and browser runtimes. Use `browserStatePath`
 in readers and writers. Git worktrees use their own cleanup owner.
-Keep distinct `E2E_PORT` and `E2E_SUPERVISOR_PORT` on busy hosts. Serialize
+The default Playwright configuration rejects invalid or equal `E2E_PORT`
+and `E2E_SUPERVISOR_PORT` values during collection. Assign each checkout
+a free pair. Resolve cookies and browser requests from Playwright's
+`baseURL` so they follow the selected origin. Serialize
 production builds and serving in the same checkout because Next shares
 one output directory.
 

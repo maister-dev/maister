@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 port and locale checks, C4 remaining writer provenance and denial controls.. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C7 base-only Agent, Flow and Librarian checks plus localized browser owners in a clean worktree.. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -501,12 +501,14 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Run both Consensus locales and M17 twice on two workers in one database. All 11 outcomes including auth matched the reference with no retries. Preserve the single-card checks and clean sweep.
   - [x] Replay nine Flow editor journeys twice with two Chromium workers. The base-only selection passed all 19 original outcomes including auth at 758952f1a and the final sweep was clean.
   - [x] Run the five package and Studio scenarios with external bootstrap disabled. All 11 collected cases including authentication passed on two Chromium workers. Reproduce Work C1 failing on two DOM copies of the same Page 2 link and select by accessible name in all four numbered pagination specs.
+  - [x] Pass all 33 Work, Desk, Activity and Push titles on two workers, including 52 distinct rows across two pages. Match the Incoming page locator to the explicit Russian locale before validating its href and current state.
   - [ ] Move remaining mutable scenarios to independent provisioning and verify concurrent writers.
 - [ ] **T28 M** Move auth setup, storageState, all direct fixtures.json readers, .runtime, fake-gh, stub sessions, logs and Git roots together under owned paths. Coordinate E2E_PORT and E2E_SUPERVISOR_PORT, preserve explicit allocation semantics. Use cancellation-aware owned preparation children, with the invocation environment before migration and seed. Keep migrations before server guard and login. Preserve volume-backed `live-company-brain-specialists.spec.ts` and `live-stand-specialists.spec.ts` with native seed and empty Run ledger. Reject incompatible mixed requests. Include `web/e2e/auth.setup.ts`, config-level `storageState`, Librarian runtime directories and `web/e2e/output-repair-rework.spec.ts` direct readers. Avoid copying mutable storage state across users. Cover unauthorized access and mixed project visibility with parallel workers.
   - [x] Move auth and runtime paths in 45 browser/config files to private roots and reject mixed native selections before provisioning.
   - [x] Give the Vitest orchestrator its own registered browser state root before loading the shared supervisor. Exercise the complete delegation, park and resume over HTTP and SSE.
   - [x] Interrupt both standard and selected seeds and pre-migration allocation after moving Workbench Git to selected. Confirm exit 143, an empty owner sweep and no residual roots for all three.
   - [x] After reproducing the 5,010 ms Web drain that outlived its controller, verify three consecutive real authenticated interruptions at 62a34f1b5. Each returned 143 with a clean sweep, one DB stop, no surviving owned container or process and removed roots.
+  - [x] Reject equal Web and Supervisor ports and out-of-range values in the real Playwright collection. Bind cookies and request origins to the configured baseURL in five specs. Verify the independent port-owner failure still releases its pool.
   - [ ] Verify parallel visibility, port coordination and volume cleanup in the remaining profiles.
 - [x] **T29 M** Verify selected-only, full, filtered, empty and list collection. Make list metadata-only if selection parity is proven. Compare real journeys across EN/RU, role/name and scoped stable locators, focus/history, denial, SSE replay, recovery, files, Git and actual host interactions. Wait for the precise response or visible result. Exercise one and multiple workers, failing global setup and browser exit. Keep trace-on-failure where allowed and zero retries.
   - [x] Verify metadata-only lists, rejected empty selection, Spaces, Flow in Chromium and Firefox, and six Structured Ask results including RU.
@@ -1096,6 +1098,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 Work pagination RED at c873c7556 (32/33) while package and Studio passed 11/11. Preserve the unique visible page link, URL, current-page and row assertions.
 
 - C4 Portfolio access check denied the previous pending member before projection. Explicit roles, per-project numbering and pinned RAH resolution passed Decisions 17/17, Portfolio 38/38 and specialist assignments 33/33, Web typecheck, requirements, Company Brain and Spaces matrices on Node 24.
+
+- C7 equal ports allowed 7 tests to collect before the guard. Real collection rejects a collision, port 0 and port 65536, distinct values collect 7/7. Wrapper 29/29, Web types and docs green. The Incoming scenario switched to Russian before paging. Run the corrected selector against base-only installation.
 
 ## Commit Plan
 

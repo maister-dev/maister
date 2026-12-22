@@ -59,10 +59,9 @@ test("C2 can continue past the latest hundred rows and C11 applies visible log f
     await page.goto(
       `/projects/${projectSlug}?tab=activity&actor_type=system&page=999`,
     );
-    await expect(page.getByRole("link", { name: "Page 3", exact: true })).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
+    await expect(
+      page.getByRole("link", { name: "Page 3", exact: true }),
+    ).toHaveAttribute("aria-current", "page");
     const activity = page.getByRole("region", { name: "Task log" });
 
     await expect(page.getByRole("table").getByRole("row")).toHaveCount(2);

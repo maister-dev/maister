@@ -277,15 +277,13 @@ tasks:reconcile-merged   # ADR-207: complete InFlight tasks whose newest PR
 maister-web test:e2e` (or `cd web && pnpm test:e2e`) creates one disposable
 > pgvector Postgres Testcontainer, applies main then Brain migrations, seeds
 > fixtures, and tears the database down after Playwright exits. It requires a
-> reachable **Docker runtime**; unit/build commands do not. Playwright's
-> `webServer` boots `next dev` on `E2E_PORT` (3100) against the wrapper-provided
-> `DB_URL`; no fixed `E2E_DB_URL` or manual schema reset exists.
-> The seed `git init`s a real parent repo + `git worktree add`s each authed
-> spec's run branch under `<repo>/.worktrees/`, so the manual-takeover spec
-> (`m11b-takeover.spec.ts`) exercises real `git log`/`git diff`/`merge-base` on
-> return. If a prior run
-> left a prior E2E process running, stop that process and re-run; the wrapper
-> owns a new database for every invocation.
+> reachable **Docker runtime**. The wrapper collects cases, prepares their
+> fixtures and builds production Web. Playwright serves that build on
+> `E2E_PORT` (3100) against the disposable database. The Supervisor stub
+> uses `E2E_SUPERVISOR_PORT` (7788). Choose distinct free ports per checkout.
+> Tests such as `m11b-takeover.spec.ts` use real repositories and worktrees
+> under invocation-owned temporary roots. See the [test infrastructure guide](system-analytics/test-infrastructure.md)
+> for cleanup and parallel runs.
 
 **Workspace contracts (from the repo root):**
 
