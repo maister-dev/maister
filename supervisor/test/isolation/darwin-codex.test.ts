@@ -34,6 +34,7 @@ import {
   bindDarwinScopePeers,
   type DarwinScopePeers,
 } from "../../src/darwin-peer-proof";
+import { listenProtectedMcpIpc } from "../../src/protected-mcp-ipc";
 import { prepareSeatbeltProfile } from "../../src/seatbelt-profile";
 import { openCodexConnectProbe } from "../fixtures/darwin-codex-connect";
 
@@ -531,8 +532,7 @@ const routedScopeTimeoutMs = 20_000;
 
 test(
   "T17/T18 pinned Codex cancels an unfinished HTTPS turn, closes its tunnel, and reconnects after restart",
-  // Two sequential launchd jobs, with separate native deadlines, plus fixture and retirement.
-  { timeout: 2 * routedScopeTimeoutMs + 20_000 },
+  { timeout: 3 * routedScopeTimeoutMs + 20_000 },
   async (t) => {
     assert.equal(process.platform, "darwin");
     const root = await realpath(
@@ -556,8 +556,12 @@ apps = false
 [analytics]
 enabled = false
 `;
+      const shim = join(root, "shim.mjs");
+
+      await copyFile(source("../../src/protected-mcp-stdio.mjs"), shim);
       const fixture = await preparePinnedAdapter(root, configText, [
         probe.caPath,
+        shim,
       ]);
       const { gate, node, cwd, adapterFile } = fixture;
       const peerPath = join(root, "maister-darwin-egress-peer");
@@ -601,6 +605,7 @@ enabled = false
       let step = "initialize cancellation client";
       const withClient = async (
         run: (session: RoutedSession) => Promise<void>,
+        combined = false,
       ) => {
         let peers: DarwinScopePeers | undefined;
         let corroborated = 0,
@@ -615,7 +620,11 @@ enabled = false
           return accepted;
         });
         const { port } = listener;
-        const profile = `${fixture.profileSource}\n(allow network-outbound (remote tcp "localhost:${port}"))`;
+        const endpoint = join(root, "mcp.sock");
+        const ipcRule = combined
+          ? `\n(allow network-outbound (remote unix-socket (path-literal ${JSON.stringify(endpoint)})))`
+          : "";
+        const profile = `${fixture.profileSource}\n(allow network-outbound (remote tcp "localhost:${port}"))${ipcRule}`;
         const profilePath = join(root, "routed.sb");
         const env = {
           ...fixture.env,
@@ -658,6 +667,11 @@ enabled = false
         });
         let stopRequested = false;
         let failure: unknown;
+        const mcpOwner = new AbortController();
+        let finishMcp: Promise<void> | undefined;
+        let discovery: Promise<void> | undefined;
+        let stopFacade: (() => Promise<unknown>) | undefined;
+        let verifyMcp = (): void => {};
 
         try {
           const pid = child.gatePid;
@@ -698,6 +712,76 @@ enabled = false
             ...before,
             refused: before.refused + 3,
           });
+          if (combined) {
+            const facade = spawn(
+              node,
+              [
+                source("../fixtures/darwin-codex-mcp-fixture.mjs"),
+                probe.combinedAnswer,
+                probe.combinedNonce,
+              ],
+              {
+                env: { HOME: cwd, PATH: "/usr/bin:/bin" },
+                stdio: ["pipe", "pipe", "inherit"],
+              },
+            );
+            const facadeExit = once(facade, "exit");
+
+            stopFacade = async () => {
+              if (facade.exitCode === null && facade.signalCode === null)
+                facade.kill("SIGTERM");
+
+              return facadeExit;
+            };
+            let verifiedUnixPeers = 0;
+            let verifiedToolChecks = 0;
+            const peerAtDiscovery = Promise.withResolvers<void>();
+            const ipc = await listenProtectedMcpIpc({
+              path: endpoint,
+              async provePeer(socket, signal) {
+                const accepted = (await peers?.unix(socket, signal)) ?? false;
+
+                if (accepted) {
+                  verifiedUnixPeers++;
+                  peerAtDiscovery.resolve();
+                }
+
+                return accepted;
+              },
+              facade: {
+                stdin: facade.stdin,
+                stdout: facade.stdout,
+                async retire() {
+                  child.stop();
+                  await Promise.all([
+                    child.waitForRetirement(137),
+                    stopFacade?.(),
+                  ]);
+                },
+              },
+              ownerSignal: mcpOwner.signal,
+              isOwnerCurrent: () =>
+                !mcpOwner.signal.aborted && facade.exitCode === null,
+              canCallTools: () => {
+                verifiedToolChecks++;
+
+                return !mcpOwner.signal.aborted;
+              },
+              expiresAtMs: Date.now() + 15_000,
+              leaseMs: 15_000,
+            });
+
+            finishMcp = ipc.finished;
+            discovery = peerAtDiscovery.promise;
+            verifyMcp = () => {
+              assert.equal(verifiedUnixPeers, 1);
+              assert.equal(
+                verifiedToolChecks,
+                0,
+                "A failed approval review must not reach the MCP tool",
+              );
+            };
+          }
           const updates: string[] = [];
           const partialSeen = Promise.withResolvers<void>();
           const connection = connectAcpClient(
@@ -726,8 +810,29 @@ enabled = false
           assert.equal(initialized.agentInfo?.version, "2.9.0");
           const { sessionId } = await connection.newSession({
             cwd,
-            mcpServers: [],
+            mcpServers: combined
+              ? [
+                  {
+                    name: "review",
+                    command: node,
+                    args: [shim, endpoint],
+                    env: [],
+                  },
+                ]
+              : [],
           });
+
+          if (discovery) {
+            await Promise.race([
+              discovery,
+              delay(2_000).then(() =>
+                assert.fail("MCP Unix peer was not authenticated"),
+              ),
+            ]);
+            t.diagnostic(
+              "Combined fixture MCP discovery reached the attested Unix peer",
+            );
+          }
 
           await run({
             connection,
@@ -735,12 +840,17 @@ enabled = false
             updates,
             partialSeen: partialSeen.promise,
           });
+          verifyMcp();
           await probe.waitForTurnSocketsClosed();
-          assert.equal(corroborated, 3);
+          assert.equal(corroborated, combined ? 5 : 3);
           assert.equal(listener.signal.aborted, false);
           assert.equal(await inspectMonitor(), pid);
           assert.deepEqual(listener.counts(), [
-            { kind: "service", destinationId: "codex-probe", count: 1 },
+            {
+              kind: "service",
+              destinationId: "codex-probe",
+              count: combined ? 3 : 1,
+            },
           ]);
           await listener.close();
           // A connected ACP session is long-lived. Exercise the same control-channel
@@ -763,8 +873,21 @@ enabled = false
         } finally {
           await listener.close();
           if (!stopRequested) child.stop();
+          mcpOwner.abort();
           try {
-            await child.dispose();
+            await Promise.all([
+              child.dispose(),
+              stopFacade?.(),
+              finishMcp?.catch((error: unknown) => {
+                if (
+                  !(error instanceof Error) ||
+                  !/owner stopped|owner is no longer current|session ended/u.test(
+                    error.message,
+                  )
+                )
+                  throw error;
+              }),
+            ]);
           } catch (cleanup) {
             if (failure)
               throw new AggregateError(
@@ -843,6 +966,33 @@ enabled = false
         assert.notEqual(restarted.sessionId, cancelled.sessionId);
         assert.notEqual(restarted.coalition, cancelled.coalition);
         assert.equal(await readFile(fixture.config, "utf8"), configText);
+        const combinedConfig = `model = "gpt-5.4"\n${configText}`;
+
+        await writeFile(fixture.config, combinedConfig);
+        await t.test(
+          "T20 Codex leaves the discovered protected MCP tool unused when local approval review fails",
+          async () => {
+            await withClient(async ({ connection, sessionId, updates }) => {
+              const response = await connection.prompt({
+                sessionId,
+                prompt: [{ type: "text", text: probe.combinedPrompt }],
+              });
+
+              assert.equal(response.stopReason, "end_turn");
+              assert.ok(
+                updates.join("").includes(probe.combinedRefusal),
+                updates.join(""),
+              );
+              assert.ok(!updates.join("").includes(probe.combinedAnswer));
+              assert.deepEqual(probe.combinedEvidence(), {
+                advertised: 1,
+                reviewRefusals: 1,
+                blockedCalls: 1,
+              });
+            }, true);
+          },
+        );
+        assert.equal(await readFile(fixture.config, "utf8"), combinedConfig);
       } finally {
         t.diagnostic(JSON.stringify({ step, ...probe.evidence() }));
       }

@@ -170,6 +170,61 @@ function responseEvents(
   };
 }
 
+function reviewInputEvents(nonce: string): string {
+  const name = "review_input";
+  const item = {
+    type: "function_call",
+    id: "fc_probe_review",
+    call_id: "call_probe_review",
+    namespace: "mcp__review",
+    name,
+  };
+  const args = JSON.stringify({ nonce });
+  const response = {
+    id: "resp_probe_tool",
+    object: "response",
+    model: "gpt-5.4",
+  };
+  const events = [
+    {
+      type: "response.created",
+      response: { ...response, status: "in_progress", output: [] },
+    },
+    {
+      type: "response.output_item.added",
+      output_index: 0,
+      item: { ...item, arguments: "", status: "in_progress" },
+    },
+    {
+      type: "response.function_call_arguments.delta",
+      output_index: 0,
+      item_id: item.id,
+      delta: args,
+    },
+    {
+      type: "response.output_item.done",
+      output_index: 0,
+      item: { ...item, arguments: args, status: "completed" },
+    },
+    {
+      type: "response.completed",
+      response: {
+        ...response,
+        status: "completed",
+        output: [{ ...item, arguments: args, status: "completed" }],
+        usage: { input_tokens: 4, output_tokens: 3, total_tokens: 7 },
+      },
+    },
+  ];
+
+  return events
+    .map(
+      (event, sequence_number) =>
+        `event: ${event.type}\ndata: ${JSON.stringify({ ...event, sequence_number })}\n\n`,
+    )
+    .join("");
+}
+
 async function listen(server: Server): Promise<number> {
   server.listen(0, loopback);
   await once(server, "listening");
@@ -191,6 +246,15 @@ export type CodexConnectProbe = Readonly<{
   answer: string;
   cancelPrompt: string;
   partialAnswer: string;
+  combinedPrompt: string;
+  combinedNonce: string;
+  combinedAnswer: string;
+  combinedRefusal: string;
+  combinedEvidence: () => Readonly<{
+    advertised: number;
+    reviewRefusals: number;
+    blockedCalls: number;
+  }>;
   evidence: () => Readonly<{
     tunnels: number;
     requests: number;
@@ -278,7 +342,18 @@ export async function openCodexConnectProbe(
   const answer = "Local reply " + randomUUID();
   const cancelPrompt = "Local cancellation probe " + randomUUID();
   const partialAnswer = "Local unfinished reply " + randomUUID();
-  const promptLength = Math.max(prompt.length, cancelPrompt.length);
+  const combinedPrompt = "Local combined probe " + randomUUID();
+  const combinedNonce = randomUUID();
+  const combinedAnswer = "Human approved answer " + randomUUID();
+  const combinedRefusal = "Local review did not approve the fixture tool";
+  let advertised = 0;
+  let reviewRefusals = 0;
+  let blockedCalls = 0;
+  const promptLength = Math.max(
+    prompt.length,
+    cancelPrompt.length,
+    combinedPrompt.length,
+  );
   const sockets = new Set<Socket>();
   const track = (socket: Socket): void => {
     sockets.add(socket);
@@ -310,7 +385,9 @@ export async function openCodexConnectProbe(
     let size = 0;
     let matched = false;
     let cancelMatched = false;
+    let combinedMatched = false;
     let tail = "";
+    let body = "";
 
     request.setEncoding("utf8");
     request.on("data", (chunk: string) => {
@@ -321,12 +398,78 @@ export async function openCodexConnectProbe(
 
         return;
       }
+      body += chunk;
       matched ||= (tail + chunk).includes(prompt);
       cancelMatched ||= (tail + chunk).includes(cancelPrompt);
+      combinedMatched ||= (tail + chunk).includes(combinedPrompt);
       tail = (tail + chunk).slice(-promptLength);
     });
     request.on("end", () => {
-      if (matched === cancelMatched) {
+      if (combinedMatched && !matched && !cancelMatched) {
+        let parsed: {
+          tools?: Array<{ name?: string; tools?: Array<{ name?: string }> }>;
+          input?: Array<{ type?: string; call_id?: string; output?: unknown }>;
+        };
+
+        try {
+          parsed = JSON.parse(body);
+        } catch {
+          refused++;
+          response.writeHead(400).end();
+
+          return;
+        }
+        const toolAvailable = parsed.tools?.some(
+          ({ name, tools }) =>
+            name === "mcp__review" &&
+            tools?.some((tool) => tool.name === "review_input"),
+        );
+        const toolOutput = parsed.input?.find(
+          ({ type, call_id }) =>
+            type === "function_call_output" && call_id === "call_probe_review",
+        );
+
+        if (!toolAvailable) {
+          refused++;
+          reviewRefusals++;
+          response.writeHead(400, { Connection: "close" }).end();
+
+          return;
+        }
+        if (
+          toolOutput &&
+          !JSON.stringify(toolOutput.output)?.includes(
+            "Automatic approval review failed:",
+          )
+        ) {
+          refused++;
+          response.writeHead(400, { Connection: "close" }).end();
+
+          return;
+        }
+        requests++;
+        completedResponses++;
+        originSocket = socket;
+        response.writeHead(200, {
+          "Content-Type": "text/event-stream",
+          Connection: "close",
+        });
+        if (toolOutput) {
+          blockedCalls++;
+          const { partial, completion } = responseEvents(combinedRefusal);
+
+          response.end(partial + completion);
+        } else {
+          advertised++;
+          response.end(reviewInputEvents(combinedNonce));
+        }
+
+        return;
+      }
+      if (
+        Number(matched) + Number(cancelMatched) + Number(combinedMatched) !==
+        1
+      ) {
         refused++;
         response.writeHead(400).end();
 
@@ -401,6 +544,11 @@ export async function openCodexConnectProbe(
       answer,
       cancelPrompt,
       partialAnswer,
+      combinedPrompt,
+      combinedNonce,
+      combinedAnswer,
+      combinedRefusal,
+      combinedEvidence: () => ({ advertised, reviewRefusals, blockedCalls }),
       evidence: () => ({
         tunnels,
         requests,
