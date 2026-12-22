@@ -180,10 +180,13 @@ export function qualifyProtectedProjectSetup(
       const launchDeadline = launchStartedAt + timeoutMs;
       const signal = AbortSignal.timeout(timeoutMs);
 
+      function launchExpired(): boolean {
+        return signal.aborted || performance.now() >= launchDeadline;
+      }
+
       function assertLaunchAuthority(): void {
         assertAuthority();
-        if (signal.aborted || performance.now() >= launchDeadline)
-          throw unavailable();
+        if (launchExpired()) throw unavailable();
       }
 
       enteringNative();
@@ -227,6 +230,7 @@ export function qualifyProtectedProjectSetup(
 
       return {
         exitCode: result.exitCode,
+        timedOut: launchExpired(),
         completion: {
           application: {
             ...proof,

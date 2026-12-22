@@ -13,6 +13,7 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { release } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -61,6 +62,7 @@ test(
     const forbidden = join(root, "sibling.txt");
     let retirementUncertain = false;
     let delayRelease = false;
+    let delayResult = false;
     let activeClaim: ProjectSetup;
 
     try {
@@ -250,8 +252,7 @@ test(
             executableIdentity: node,
             args: [entry, barrier],
             mode: { kind: "developer" },
-            // The driver signal enforces the policy deadline. Leave time to prove cleanup.
-            timeoutMs: timeoutMs + 1_000,
+            timeoutMs,
           });
 
           const stop = () => probe.stop();
@@ -298,6 +299,12 @@ test(
             const retired = await probe.waitForRetirement();
 
             assert.equal(retired.retired, true);
+            if (delayResult) {
+              signal.removeEventListener("abort", stop);
+              await delay(timeoutMs);
+              assert.equal(signal.aborted, true);
+              assert.equal(retired.exitCode, 0);
+            }
 
             return {
               scopeKey,
@@ -346,70 +353,93 @@ test(
       assert.equal(runs, 1);
       await assert.rejects(readFile(forbidden), { code: "ENOENT" });
 
-      const interruptedId = randomUUID();
-      const interruptedClaim = {
-        ...claim,
-        operationId: interruptedId,
-        installGeneration: 2,
-        projection: { ...claim.projection, objectId: interruptedId },
-      };
-      const nextMaterial = {
-        ...interruptedClaim,
-        materialKey: setupMaterialKey(interruptedClaim),
-      };
-      const nextClaim = {
-        ...nextMaterial,
-        requestDigest: setupOperationDigest(nextMaterial),
-      };
-      const nextIntent: IsolationIntent = {
-        ...intent,
-        owner: {
-          kind: "project_setup",
-          scope: { kind: "project", projectId: claim.projectId },
+      for (const installGeneration of [2, 3]) {
+        const interruptedId = randomUUID();
+        const interruptedClaim = {
+          ...claim,
           operationId: interruptedId,
-        },
-      };
+          installGeneration,
+          projection: { ...claim.projection, objectId: interruptedId },
+        };
+        const nextMaterial = {
+          ...interruptedClaim,
+          materialKey: setupMaterialKey(interruptedClaim),
+        };
+        const nextClaim = {
+          ...nextMaterial,
+          requestDigest: setupOperationDigest(nextMaterial),
+        };
+        const nextIntent: IsolationIntent = {
+          ...intent,
+          owner: {
+            kind: "project_setup",
+            scope: { kind: "project", projectId: claim.projectId },
+            operationId: interruptedId,
+          },
+        };
 
-      await stageProjectInput(
-        state.stateDirReal!,
-        nextClaim.projection,
-        content,
-      );
-      const shortPolicy = {
-        ...policy,
-        limits: { ...policy.limits, timeoutMs: 2_000 },
-      };
-      const shortIntent = {
-        ...nextIntent,
-        policy: shortPolicy,
-        policyDigest: isolationPolicyDigest(shortPolicy),
-      };
-      await writeFile(barrier, "waiting");
-      activeClaim = nextClaim;
-      delayRelease = true;
+        await stageProjectInput(
+          state.stateDirReal!,
+          nextClaim.projection,
+          content,
+        );
+        const shortPolicy = {
+          ...policy,
+          limits: { ...policy.limits, timeoutMs: 2_000 },
+        };
+        const shortIntent = {
+          ...nextIntent,
+          policy: shortPolicy,
+          policyDigest: isolationPolicyDigest(shortPolicy),
+        };
+        await writeFile(barrier, "waiting");
+        activeClaim = nextClaim;
+        delayResult = installGeneration === 2;
+        delayRelease = installGeneration === 3;
 
-      await assert.rejects(
-        applyProtectedProjectSetup(state, nextClaim, shortIntent, driver),
-        /is unavailable/,
-      );
-      assert.equal(state.isolation.getOperation(interruptedId)?.phase, "held");
-      assert.equal(
-        (
-          await applyProtectedProjectSetup(
+        if (delayResult) {
+          const timedOut = await applyProtectedProjectSetup(
             state,
             nextClaim,
             shortIntent,
             driver,
-          )
-        ).phase,
-        "indeterminate",
-      );
-      assert.equal(runs, 2);
-      assert.equal(await readFile(barrier, "utf8"), "waiting");
-      await assert.rejects(
-        readFile(join(materialDirectory, "installed.txt")),
-        { code: "ENOENT" },
-      );
+          );
+          assert.equal(timedOut.phase, "rejected");
+          assert.equal(
+            state.isolation.getOperation(interruptedId)?.retirement_kind,
+            "scope_empty",
+          );
+          assert.deepEqual(
+            await applyProtectedProjectSetup(state, nextClaim, shortIntent, driver),
+            timedOut,
+          );
+          assert.equal(runs, 2);
+          continue;
+        }
+
+        await assert.rejects(
+          applyProtectedProjectSetup(state, nextClaim, shortIntent, driver),
+          /is unavailable/,
+        );
+        assert.equal(state.isolation.getOperation(interruptedId)?.phase, "held");
+        assert.equal(
+          (
+            await applyProtectedProjectSetup(
+              state,
+              nextClaim,
+              shortIntent,
+              driver,
+            )
+          ).phase,
+          "indeterminate",
+        );
+        assert.equal(runs, 3);
+        assert.equal(await readFile(barrier, "utf8"), "waiting");
+        await assert.rejects(
+          readFile(join(materialDirectory, "installed.txt")),
+          { code: "ENOENT" },
+        );
+      }
     } finally {
       state.close();
       if (!retirementUncertain)

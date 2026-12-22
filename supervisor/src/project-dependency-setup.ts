@@ -322,7 +322,7 @@ async function applySetup(
           : undefined;
 
         if (protectedResult) {
-          if (protectedResult.exitCode !== 0) {
+          if (protectedResult.timedOut || protectedResult.exitCode !== 0) {
             state.isolation.retire(protectedResult.completion.retirement);
 
             return rejectSetup(true);
