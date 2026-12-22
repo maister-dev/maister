@@ -1969,9 +1969,16 @@ for the separate production requirements.
 
 ### Command and preview qualification
 
-The Darwin suite also runs a bounded offline Flow check, a project setup
-fixture and a private tool cache fixture. Their [supported scopes](system-analytics/execution-isolation.md#commands-and-independent-authorities)
+The Darwin suite exercises offline Flow commands, addressed receipt replay
+and cancellation, a project setup fixture and a private tool cache fixture.
+Their [supported scopes](system-analytics/execution-isolation.md#commands-and-independent-authorities)
 are independent. Running the suite leaves ordinary protected admission disabled.
+
+To check the SQLite upgrade, set `MAISTER_SQLITE_PREDECESSOR_ROOT` to a
+trusted v31 source checkout with its dependencies installed. From the candidate
+run `pnpm --filter @maister/supervisor test:isolation:upgrade`. The test
+executes code from both checkouts against a disposable store. It verifies
+retained ownership after upgrade and refusal by the older reader.
 
 For the Docker preview lifetime check, set `MAISTER_R3_LIVE_TEST_IMAGE` to a
 trusted local image containing `/usr/bin/node`. Run

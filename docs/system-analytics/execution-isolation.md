@@ -194,11 +194,27 @@ These actions are the examples for
 | Company specialist or coordinator | Require an active company grant and applied binding, current readiness and an acknowledgement on the enrolled host's active delivery lease. Include a personal host owner offer when applicable. Use company `emptyDirectory` and scoped media. When Triager starts a successor Flow it places under that Flow's own authority. A Space source still requires its own read authorization. Stand operations retain their stand connector. |
 | External REST, external MCP and Scratch | Bind isolation to the native Run or command while retaining the external operation identity, including version, issuer, operation kind, canonical target, normalized input and client key. Reauthorize repeat reads. An approved Scratch replacement can republish only its authorized inputs and verify readback under the new epoch. Live processes, ACP handles and operational continuations stay on their original host. Webhook delivery is a Web action with its own authorization. |
 
-**Implemented developer controls.** A [Darwin check](../../supervisor/scripts/isolation/darwin-workspace-command.ts)
-uses an offline worktree, a fixed shell and private output. The monitor records
-the worker exit separately after scope retirement. A failed check publishes no
-artifacts. Gate refusal and unproved retirement retain the owner. A
-[project setup](../../supervisor/src/protected-project-setup.ts) uses an
+**Implemented developer controls.** The [Darwin driver](../../supervisor/scripts/isolation/darwin-workspace-command.ts)
+runs a literal CLI, check, command gate or Bash requirement probe in an
+assigned offline worktree. It requires a host-provided driver and a matching
+current capability. An HTTP caller cannot select the driver. The
+[addressed command test](../../supervisor/test/isolation/darwin-workspace-command.test.ts)
+exercises `stageCRunWorkload` and Stop on the original command. A failed check
+publishes no artifacts. The monitor reports exit and retirement separately.
+
+The host reserves the physical worktree with the accepted receipt. A second
+command on the same path is blocked while the first scope remains unresolved.
+An exact replay returns the original receipt. On completion a single SQLite
+transaction records the application digest, empty scope, sealed output events
+and terminal receipt with its event. If the write fails, the catalogue sees
+no partial output and the accepted owner remains held. An execution that
+never entered the driver can prove `no_start`. A missing observation after
+driver entry cannot prove this. The receipt read projects
+`result.isolationApplied` and `isolationRetirement` independently. An
+indeterminate effect remains indeterminate even if physical retirement is
+confirmed. Protected Flow dispatch from Web remains unavailable.
+
+A [project setup](../../supervisor/src/protected-project-setup.ts) uses an
 independent operation receipt and install generation. Registration and
 permission to start share the policy deadline. Late success is rejected even
 when retirement is provable. A committed operation replays its receipt.
