@@ -20,18 +20,18 @@ import {
   sql,
 } from "drizzle-orm";
 import pino, { type Logger } from "pino";
+import type { z } from "zod";
 import { publishRunIsolationChanged } from "@/lib/execution-isolation/run-projection-events";
-import { z } from "zod";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
 import {
   IsolationCapabilitySchema,
   isolationCapabilityDigest,
-  parseIsolationApplied,
   type IsolationApplied,
 } from "../../../runtime/execution-isolation";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 
+import { OwnedCreateResultSchema } from "./create-session-result";
 import { casTransition } from "./commands";
 import { OPEN_COMMAND_STATES } from "./types";
 import { assertCommandReceipt } from "./command-receipt";
@@ -61,38 +61,6 @@ const log = pino({
   name: "create-ack",
   level: process.env.LOG_LEVEL ?? "info",
 });
-
-const createResultIdentity = {
-  sessionId: z.string().min(1),
-  acpSessionId: z.string().min(1),
-};
-
-export const OwnedCreateResultSchema = z.union([
-  z.object({
-    ...createResultIdentity,
-    pid: z.number().int(),
-    steeringSupported: z.boolean().optional(),
-    isolationApplied: z.never().optional(),
-  }),
-  z.strictObject({
-    sessionId: z.uuid(),
-    acpSessionId: createResultIdentity.acpSessionId.max(128),
-    steeringSupported: z.boolean(),
-    isolationApplied: z.unknown().transform((value, context) => {
-      try {
-        return parseIsolationApplied(value);
-      } catch (error) {
-        if (!(error instanceof z.ZodError)) throw error;
-        context.addIssue({
-          code: "custom",
-          message: "Invalid isolation application evidence",
-        });
-
-        return z.NEVER;
-      }
-    }),
-  }),
-]);
 
 type IsolationAckFailure =
   | "isolation_ack_required"

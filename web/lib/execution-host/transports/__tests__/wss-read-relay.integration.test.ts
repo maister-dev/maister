@@ -1,3 +1,5 @@
+import type { Db } from "../../db";
+
 import { createServer } from "node:http";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -9,7 +11,13 @@ import WebSocket from "ws";
 
 import {
   EXECUTION_HOST_CONTROL_PROTOCOL,
+  readWssCommand,
+  type ExecutionHostControlCommand,
 } from "../../../../../runtime/execution-host-control";
+import { CAPABILITY_PROFILE_V2 } from "../../../../../runtime/execution-host-address";
+import { EXECUTION_ISOLATION } from "../../../../../runtime/execution-host-profile";
+import type { IsolationIntent } from "../../../../../runtime/execution-isolation";
+import { isolationPolicyDigest, type EffectiveIsolationPolicy } from "../../../../../runtime/isolation-access-policy";
 import {
   MAX_LOGICAL_OBJECT_BYTES,
   MAX_OBJECT_RESPONSE_BYTES,
@@ -33,13 +41,21 @@ import {
   executionHostSessionOffers,
   executionHosts,
   executionRuntimeObjects,
+  platformRuntimeSettings,
+  projects,
+  runs,
   users,
   workspaces,
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { mintAssignment } from "@/lib/execution-host/assignments";
+import { storeCreateIntent } from "@/lib/execution-host/create-intent";
+import { redactPayload } from "@/lib/execution-host/redact";
+import { asAssignmentId, asCommandId, asExecutionWorkspaceId } from "@/lib/execution-host/types";
+import { declareCurrentTestDatabaseWriter } from "@/test-support/pg-container";
 import { createExecutionHosts } from "@/lib/execution-host/client";
-import { readTransportCommandReceipt } from "@/lib/execution-host/command-receipt";
+import { createReceiptRequestDigest, readTransportCommandReceipt } from "@/lib/execution-host/command-receipt";
+import { persistSessionIsolation } from "@/lib/execution-host/session-isolation";
 import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
 import { claimAddressedRunStop } from "@/lib/execution-host/workspace-stop";
 import {
@@ -71,6 +87,7 @@ beforeAll(async () => {
   sharedDatabase = await startMainPostgresTestDb({
     databaseName: "wss_read_relay_shared",
   });
+  await declareCurrentTestDatabaseWriter(sharedDatabase);
 }, 180_000);
 
 afterAll(async () => {
@@ -92,7 +109,8 @@ beforeEach(async () => {
       execution_hosts,
       runs,
       projects,
-      users
+      users,
+      platform_runtime_settings
     RESTART IDENTITY CASCADE
   `);
 });
@@ -160,6 +178,8 @@ async function seedOutboundHostWithLease(
     mode?: "wss" | "httpsPoll";
     effectiveOperations?: string[];
     ownerUserId?: string | null;
+    bootId?: string;
+    storeId?: string;
   },
 ): Promise<{
   hostId: string;
@@ -173,8 +193,8 @@ async function seedOutboundHostWithLease(
   const expiresAt = new Date(now.getTime() + 60_000);
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const pubKey = publicKey.export({ format: "der", type: "spki" }).toString("base64url");
-  const bootId = `boot-${hostId.slice(0, 8)}`;
-  const storeId = `store-${hostId.slice(0, 8)}`;
+  const bootId = opts.bootId ?? `boot-${hostId.slice(0, 8)}`;
+  const storeId = opts.storeId ?? `store-${hostId.slice(0, 8)}`;
   const attachmentId = opts.mode === "httpsPoll" ? null : randomUUID();
   const effectiveOperations = opts.effectiveOperations ?? [
     "uploadRuntimeObject",
@@ -191,6 +211,7 @@ async function seedOutboundHostWithLease(
       transport: { kind: "outbound" },
       capabilities: {},
       readiness: "ready",
+      ...(opts.bootId ? { lastBootId: opts.bootId } : {}),
       registeredAt: now,
       updatedAt: now,
     });
@@ -4062,3 +4083,489 @@ it("surfaces runtime_object_integrity_mismatch instead of unknownCommandOutcome 
     await gateway.shutdown();
   }
 });
+
+it.each(["httpsPoll", "wss"] as const)(
+  "IT-EDGE-ISO-16 preserves the protected pid-free create reply over %s",
+  async (mode) => {
+    const db = sharedDatabase.db;
+    const gateway = createExecutionHostWssGateway(db);
+    const bootId = randomUUID();
+    const storeId = randomUUID();
+    const effectiveOperations = [
+      "createSession",
+      "getCommandReceipt",
+      "capabilities",
+      CAPABILITY_PROFILE_V2,
+      EXECUTION_ISOLATION,
+    ];
+    const { hostId, sessionId, privateKey, lease } =
+      await seedOutboundHostWithLease(db, {
+        ownerGatewayId: randomUUID(),
+        mode,
+        effectiveOperations,
+        bootId,
+        storeId,
+      });
+    const [host] = await db
+      .select()
+      .from(executionHosts)
+      .where(eq(executionHosts.id, hostId));
+    const project = await seedProjectRow(db);
+    const commandId = asCommandId(randomUUID());
+    const workspaceId = asExecutionWorkspaceId(
+      `ws_${randomUUID().replaceAll("-", "")}`,
+    );
+    const now = new Date();
+    const policy: EffectiveIsolationPolicy = {
+      version: 1,
+      workspace: "none",
+      network: "none",
+      destinationIds: [],
+      serviceIds: [],
+      toolIds: [],
+      mcpIds: [],
+      readOnlyRootIds: [],
+      writableRootIds: [],
+      hardLimits: [],
+      limits: {
+        timeoutMs: 60_000,
+        memoryBytes: 1_073_741_824,
+        cpuMillicores: 1000,
+        processes: 16,
+      },
+    };
+    const userId = await seedActiveUser(db);
+    await db
+      .insert(platformRuntimeSettings)
+      .values({ id: "singleton" })
+      .onConflictDoNothing();
+    await db
+      .update(platformRuntimeSettings)
+      .set({ isolationAdmissionState: "active" });
+    await db
+      .update(projects)
+      .set({ isolationRevision: 1n, isolationPolicy: { required: true } })
+      .where(eq(projects.id, project.id));
+    const runId = randomUUID();
+    await db.insert(runs).values({
+      id: runId,
+      projectId: project.id,
+      runKind: "scratch",
+      status: "Pending",
+      flowVersion: "scratch",
+      flowRevision: "manual",
+      createdByUserId: userId,
+      isolationCaptureVersion: 1,
+      isolationDecisions: {
+        workspace: null,
+        slots: [
+          {
+            version: 1,
+            slot: "default",
+            runnerId: null,
+            required: true,
+            policy,
+            policyDigest: isolationPolicyDigest(policy),
+            sourceRevisions: {
+              platform: 0,
+              project: { id: project.id, revision: 1 },
+              runner: null,
+              authorityDigest: "b".repeat(64),
+            },
+          },
+        ],
+      },
+    });
+    const assignment = await db.transaction((tx) =>
+      mintAssignment(tx, { runId, hostId, reason: "launch" }),
+    );
+    const assignmentId = asAssignmentId(assignment.id);
+    await db
+      .update(executionAssignments)
+      .set({ executionWorkspaceId: workspaceId })
+      .where(eq(executionAssignments.id, assignmentId));
+    await db.insert(workspaces).values({
+      id: randomUUID(),
+      runId,
+      projectId: project.id,
+      branch: "fixture",
+      ownershipKind: "host_owned",
+      executionHostId: hostId,
+      executionWorkspaceId: workspaceId,
+      workspaceGeneration: 1,
+      preparationAssignmentId: assignmentId,
+      workspaceInputDigest: "b".repeat(64),
+    });
+    await db.insert(executionCommands).values({
+      id: randomUUID(),
+      runId,
+      executionAssignmentId: assignmentId,
+      executionHostId: hostId,
+      assignmentEpoch: assignment.epoch,
+      kind: "workspace.materialize",
+      targetSessionId: workspaceId,
+      state: "succeeded",
+      maxAttempts: 3,
+      completedAt: now,
+      payload: { generation: 1, manifestDigest: "b".repeat(64), objects: [] },
+      result: {
+        generation: 1,
+        inputGeneration: 1,
+        manifestDigest: "b".repeat(64),
+      },
+    });
+    await db
+      .update(workspaces)
+      .set({ workspaceMaterializationGeneration: 1 })
+      .where(eq(workspaces.runId, runId));
+    await db.update(runs).set({ status: "Running" }).where(eq(runs.id, runId));
+    const isolationIntent = {
+      version: 1,
+      owner: {
+        kind: "acp_session",
+        commandId,
+        runId,
+        assignmentId,
+        assignmentEpoch: assignment.epoch,
+        slot: "default",
+      },
+      target: {
+        hostKey: host.hostKey,
+        bootId,
+        storeId,
+        capabilityDigest: "a".repeat(64),
+        workspace: { id: workspaceId, generation: 1 },
+      },
+      policy,
+      policyDigest: isolationPolicyDigest(policy),
+      authorityDigest: "b".repeat(64),
+      expiresAt: new Date(now.getTime() + 60_000).toISOString(),
+    } satisfies IsolationIntent;
+    const envelope = {
+      command: {
+        id: commandId,
+        kind: "session.create",
+        issuedAt: now.toISOString(),
+      },
+      fence: {
+        hostKey: host.hostKey,
+        runId,
+        assignmentId,
+        assignmentEpoch: assignment.epoch,
+      },
+      payload: {
+        stepId: "scratch",
+        sessionName: "default",
+        executionWorkspaceId: workspaceId,
+        executor: { agent: "codex", model: "fixture" },
+        isolationIntent,
+      },
+    } as const;
+    await db.transaction(async (tx) => {
+      const [command] = await tx
+        .insert(executionCommands)
+        .values({
+          id: commandId,
+          runId,
+          executionAssignmentId: assignmentId,
+          executionHostId: hostId,
+          assignmentEpoch: assignment.epoch,
+          kind: "session.create",
+          maxAttempts: 3,
+          createdAt: now,
+          state: "delivering",
+          attempts: 1,
+          payload: redactPayload("session.create", envelope.payload),
+          createIntent: storeCreateIntent({
+            envelope,
+            generation: 0,
+            supersedesCommandId: null,
+            sessionFallback: false,
+            owner: {
+              variant: "scratch",
+              scratchRunId: runId,
+              turnId: assignmentId,
+              promptOrdinal: 0,
+            },
+            continuation: {
+              version: 1,
+              kind: "initial",
+              sourceMessageId: null,
+              payload: null,
+            },
+          }),
+        })
+        .returning();
+      await persistSessionIsolation(tx as unknown as Db, command);
+    });
+
+    const transport = createOutboundExecutionHostTransport(hostId, gateway);
+    const server = createServer((_request, response) =>
+      response.writeHead(404).end(),
+    );
+    let socket: WebSocket | undefined;
+    try {
+      await db
+        .update(executionHostDelivery)
+        .set({ effectiveOperations: ["createSession"] })
+        .where(eq(executionHostDelivery.hostId, hostId));
+      await expect(transport.createSession(envelope)).rejects.toMatchObject({
+        details: {
+          reason: "waiting_for_transport_capability",
+          transport: "not_sent",
+        },
+      });
+      expect(
+        await db
+          .select()
+          .from(executionHostReadRelays)
+          .where(eq(executionHostReadRelays.hostId, hostId)),
+      ).toHaveLength(0);
+      await db
+        .update(executionHostDelivery)
+        .set({ effectiveOperations })
+        .where(eq(executionHostDelivery.hostId, hostId));
+
+      const receivedWss = Promise.withResolvers<ExecutionHostControlCommand>();
+      if (mode === "wss") {
+        const offerId = randomUUID();
+        const attemptId = randomUUID();
+        await db.insert(executionHostSessionOffers).values({
+          id: offerId,
+          hostId,
+          credentialGeneration: 1n,
+          attemptId,
+          mode: "wss",
+          hello: {
+            wireVersion: 1,
+            bootId,
+            storeId,
+            supportedWireVersions: [1],
+            capabilities: effectiveOperations,
+            transportMode: "wss",
+            successorPublicKey: lease.successorPublicKey,
+          } as never,
+          helloDigest: "a".repeat(64),
+          wireVersion: 1,
+          effectiveOperations,
+          expiresAt: new Date(now.getTime() + 60_000),
+        });
+        server.on("upgrade", (request, connection, head) => {
+          void gateway.upgrade(request, connection, head);
+        });
+        await new Promise<void>((resolve) =>
+          server.listen(0, "127.0.0.1", resolve),
+        );
+        const address = server.address();
+        if (!address || typeof address === "string")
+          throw new Error("Missing WSS test port");
+        const client = new WebSocket(
+          `ws://127.0.0.1:${address.port}/api/execution-host/v1/channel`,
+          EXECUTION_HOST_CONTROL_PROTOCOL,
+          { headers: { authorization: `Bearer eho1.${offerId}` } },
+        );
+        socket = client;
+        client.on("message", (raw) => {
+          const frame = readWssCommand(JSON.parse(raw.toString()));
+          if (frame.payload.operation === "createSession")
+            receivedWss.resolve(frame);
+        });
+        await new Promise<void>((resolve, reject) => {
+          client.once("open", resolve);
+          client.once("error", reject);
+        });
+        const [offer] = await db
+          .select()
+          .from(executionHostSessionOffers)
+          .where(eq(executionHostSessionOffers.id, offerId));
+        if (!offer.gatewayId || !offer.attachmentId)
+          throw new Error("Missing WSS attachment");
+        await db
+          .update(executionHostDelivery)
+          .set({
+            gatewayId: offer.gatewayId,
+            attachmentId: offer.attachmentId,
+            attemptId,
+          })
+          .where(eq(executionHostDelivery.hostId, hostId));
+      }
+
+      const result = transport.createSession(envelope);
+      void result.catch(() => undefined);
+      const receive = { sessionId, generation: "1", pollNonce: randomUUID() };
+      const frame = await Promise.race([
+        mode === "wss"
+          ? receivedWss.promise
+          : receiveHttpsFrames(
+              db,
+              deliveryAuthorization(
+                receive,
+                "receive",
+                Date.now(),
+                receive,
+                privateKey,
+              ),
+              receive,
+              AbortSignal.timeout(5_000),
+            ).then(({ frames }) => frames[0]),
+        result.then(() => {
+          throw new Error("Create completed before its relay frame");
+        }),
+      ]);
+      expect(frame).toMatchObject({
+        kind: "command",
+        payload: { operation: "createSession", arguments: [envelope] },
+      });
+
+      const hostSessionId = randomUUID();
+      const body = {
+        sessionId: hostSessionId,
+        acpSessionId: "protected-acp",
+        steeringSupported: true,
+        isolationApplied: {
+          version: 1,
+          owner: isolationIntent.owner,
+          target: isolationIntent.target,
+          policyDigest: isolationIntent.policyDigest,
+          executionId: randomUUID(),
+          hostSessionId,
+          driver: "darwin_seatbelt",
+          class: "isolated",
+          authorityDigest: isolationIntent.authorityDigest,
+          appliedAt: now.toISOString(),
+        },
+      };
+      const send = {
+        sessionId,
+        generation: "1",
+        frames: [
+          {
+            kind: "reply",
+            sessionId,
+            generation: "1",
+            correlationId: frame.correlationId,
+            payload: {
+              operation: "createSession",
+              result: { status: 201, body },
+            },
+          },
+        ],
+      };
+      if (socket) socket.send(JSON.stringify(send.frames[0]));
+      else
+        await acceptHttpsFrames(
+          db,
+          deliveryAuthorization(send, "send", Date.now(), send, privateKey),
+          send,
+        );
+      await expect(result).resolves.toEqual(body);
+
+      if (mode === "httpsPoll") {
+        // Discard the returned reply before it is consumed by the command owner.
+        await db
+          .update(executionCommands)
+          .set({ transportState: "unknown" })
+          .where(eq(executionCommands.id, commandId));
+        const replica = createExecutionHostWssGateway(db);
+        try {
+          const recovery = createOutboundExecutionHostTransport(
+            hostId,
+            replica,
+          ).createSession(envelope);
+          void recovery.catch(() => undefined);
+          const replay = {
+            sessionId,
+            generation: "1",
+            pollNonce: randomUUID(),
+            previousPollNonce: receive.pollNonce,
+          };
+          const [lookup] = (
+            await receiveHttpsFrames(
+              db,
+              deliveryAuthorization(
+                replay,
+                "receive",
+                Date.now(),
+                replay,
+                privateKey,
+              ),
+              replay,
+              AbortSignal.timeout(5_000),
+            )
+          ).frames;
+          expect(lookup).toMatchObject({
+            kind: "command",
+            payload: {
+              operation: "getCommandReceipt",
+              arguments: [commandId],
+            },
+          });
+          const recovered = {
+            sessionId,
+            generation: "1",
+            frames: [
+              {
+                kind: "reply",
+                sessionId,
+                generation: "1",
+                correlationId: lookup.correlationId,
+                payload: {
+                  operation: "getCommandReceipt",
+                  result: {
+                    status: 200,
+                    body: {
+                      receiptVersion: 2,
+                      commandId,
+                      kind: "session.create",
+                      hostKey: host.hostKey,
+                      runId,
+                      assignmentId,
+                      assignmentEpoch: assignment.epoch,
+                      hostSessionId: null,
+                      requestSchema: "maister.command.request.v2",
+                      requestSha256: createReceiptRequestDigest(envelope),
+                      receivedAt: now.toISOString(),
+                      phase: "completed",
+                      httpStatus: 201,
+                      terminal: {
+                        outcomeVersion: 2,
+                        status: "succeeded",
+                        eventId: randomUUID(),
+                        streamId: randomUUID(),
+                        sequence: "1",
+                        result: body,
+                        error: null,
+                      },
+                    },
+                  },
+                },
+              },
+            ],
+          };
+          await acceptHttpsFrames(
+            db,
+            deliveryAuthorization(
+              recovered,
+              "send",
+              Date.now(),
+              recovered,
+              privateKey,
+            ),
+            recovered,
+          );
+          await expect(recovery).resolves.toEqual(body);
+          expect(await db.select().from(executionHostReadRelays)
+          .where(eq(executionHostReadRelays.hostId, hostId))).toHaveLength(0);
+      } finally {
+          await replica.shutdown();
+        }
+      }
+    } finally {
+      socket?.terminate();
+      await gateway.shutdown();
+      if (server.listening)
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  },
+  30_000,
+);
