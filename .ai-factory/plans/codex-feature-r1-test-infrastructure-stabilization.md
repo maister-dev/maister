@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: integration failures and resource qualification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C3 transport pilot and C10 integration diagnostics. Hosted CI is not authorized.
 
 ## Settings
 
@@ -854,6 +854,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C4 · T13. The cast control initially missed two writes. Both Node lines now pass all 67 stage and observer controls. Identical inventory on 24.22.3 and 26.13.1 across 2,281 suites, 36 tracked fixture writer modules and 15 database owner modules. Working tree snapshot including pending fixture edits counted 4,448 Web integration insert candidates, 770 with scoped IDs. All earlier Run leads accounted for including eight casts and two historical comments. Static sites are not execution counts or proof of intent. Documentation checks passed.
 
 - C1 · T03. Existing receipts could not reconstruct memory composition at the peak from individual maxima. Two failing controls then 7/7 on each Node line, including the sum at the peak, process count and missing launch. The generic executable label cannot distinguish every Vitest worker. Keep the worker receipts and the separate VM calibration gate.
+
+- C3 transport pilot precommit. At d4dbd8fed, the first 556 successful main migrations totalled 998 s, median 1775 ms, p05–p95 1666–1962 ms. Adjacent absolute paired median difference 59 ms. The parity control measured 4981 vs 6 submissions. In a private 6d97248de checkout, alternate stock and the existing batch helper, three pairs each without Vitest cache and with primed cache. Keep Darwin arm64, Node 24.22.3, CI, one slot and worker, pg16 image, fresh container per invocation, writer declarations, actual main ledger and administrator readback, pool max three. Require every paired migration improvement to exceed the observed 296 ms span, lower median suite elapsed in both strata, and paired median max RSS growth within the same-stratum stock range. Reject on any parity, writer, rollback or teardown failure. This does not authorize clone expansion.
 
 ## Commit Plan
 
