@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
-import { closeSync, openSync } from "node:fs";
+import { closeSync, fstatSync, openSync } from "node:fs";
 import { createRequire } from "node:module";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -277,6 +277,7 @@ async function startRealSupervisorAttempt(
   delete env.VITEST_WORKER_ID;
 
   const logFd = openSync(logFile, "a");
+  const logStart = fstatSync(logFd).size;
   // The supervisor MUST be the direct child: pnpm's `.bin/tsx` shim and the
   // tsx CLI both put a proxy process in front (SIGKILL is never relayed), so
   // node runs `main.ts` itself with tsx registered as an import hook. It
@@ -302,6 +303,7 @@ async function startRealSupervisorAttempt(
   closeSync(logFd);
 
   const owned = await startOwnedFixture({
+    logStart,
     invocation,
     child,
     role: "supervisor",

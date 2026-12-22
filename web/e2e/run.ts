@@ -406,11 +406,15 @@ export async function runE2eInvocation(
           ),
       );
 
-      if (buildExit !== 0) return buildExit;
+      if (buildExit !== 0) {
+        invocationError = new Error(`Production Web build exited with code ${buildExit}`);
+
+        return buildExit;
+      }
       throwIfE2eInvocationInterrupted(signal);
     }
 
-    return await runE2eChild(
+    const playwrightExit = await runE2eChild(
       {
         program: "pnpm",
         args: ["exec", "playwright", "test", ...arguments_],
@@ -425,6 +429,10 @@ export async function runE2eInvocation(
           child,
         ),
     );
+    if (playwrightExit !== 0)
+      invocationError = new Error(`Playwright exited with code ${playwrightExit}`);
+
+    return playwrightExit;
   } catch (error) {
     invocationError = error;
 

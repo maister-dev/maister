@@ -29,15 +29,38 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   // (=STUB_SUPERVISOR_URL) reaches it unchanged. Returned as the global teardown.
   process.env.MAISTER_TEST_CHILD_AGENT_ID = E2E_WORKER_AGENT;
   const supervisorPool = createE2EDbPool(resolvePostgresDbUrl());
-  const supervisor = await startTestSupervisor({
-    pool: supervisorPool,
-    portHint: STUB_SUPERVISOR_PORT,
-    childCount: 2,
-    stubCompat: { sessionsDir: STUB_SESSIONS_DIR },
-  });
+  const releasePool = async (failures: unknown[]): Promise<void> => {
+    try {
+      await supervisorPool.end();
+    } catch (error) {
+      failures.push(error);
+    }
+    if (failures.length > 1)
+      throw new AggregateError(failures, "E2E Supervisor and pool cleanup failed");
+    if (failures.length) throw failures[0];
+  };
+  let supervisor: Awaited<ReturnType<typeof startTestSupervisor>>;
+
+  try {
+    supervisor = await startTestSupervisor({
+      pool: supervisorPool,
+      portHint: STUB_SUPERVISOR_PORT,
+      childCount: 2,
+      stubCompat: { sessionsDir: STUB_SESSIONS_DIR },
+    });
+  } catch (error) {
+    await releasePool([error]);
+    throw error;
+  }
 
   return async () => {
-    await supervisor.stop();
-    await supervisorPool.end();
+    const failures: unknown[] = [];
+
+    try {
+      await supervisor.stop();
+    } catch (error) {
+      failures.push(error);
+    }
+    await releasePool(failures);
   };
 }

@@ -34,7 +34,10 @@ export type OwnedFixture = {
   logTail(maxBytes: number): Promise<string>;
 };
 
+class RetiredBindFailure extends Error {}
+
 export type OwnedFixtureInput = {
+  logStart?: number;
   invocation: Invocation;
   child: ChildProcess;
   role: "supervisor" | "web";
@@ -111,7 +114,13 @@ export async function startOwnedFixture(
     } catch (archiveError) {
       failures.push(archiveError);
     }
-    throw new Error(`${role} startup failed\n${await readLogTail(logFile)}`, {
+    const tail = await readLogTail(logFile, 16 * 1024, input.logStart);
+    const Failure =
+      failures.length === 1 && pid > 0 && /\bEADDRINUSE\b/.test(tail)
+        ? RetiredBindFailure
+        : Error;
+
+    throw new Failure(`${role} startup failed\n${tail}`, {
       cause: new AggregateError(failures, `${role} startup/cleanup`),
     });
   }
@@ -196,17 +205,7 @@ export async function startOwnedFixture(
 export async function retryFixtureStart<T>(
   start: () => Promise<T>,
 ): Promise<T> {
-  let last: unknown;
-
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    try {
-      return await start();
-    } catch (err) {
-      last = err;
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    }
-  }
-  throw last;
+  return retryFixturePortAllocation(start);
 }
 
 /** Retry an allocated fixture port only after the failed owned start retires. */
@@ -217,16 +216,13 @@ export async function retryFixturePortAllocation<T>(
     try {
       return await start();
     } catch (error) {
-      if (
-        !(error instanceof Error) ||
-        !error.message.includes("EADDRINUSE") ||
-        attempt === 3
-      )
+      if (!(error instanceof RetiredBindFailure) || attempt === 3)
         throw error;
       log.warn(
         { err: error, attempt, maxAttempts: 3 },
         "fixture port allocation raced; retrying after owned cleanup",
       );
+      await new Promise((resolve) => setTimeout(resolve, 250));
     }
   }
   throw new Error("Fixture port allocation exhausted");

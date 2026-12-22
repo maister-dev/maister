@@ -946,6 +946,7 @@ export async function sweepInvocation(
 export async function readLogTail(
   filename: string,
   maxBytes = 16 * 1024,
+  startOffset = 0,
 ): Promise<string> {
   if (
     !Number.isSafeInteger(maxBytes) ||
@@ -959,7 +960,7 @@ export async function readLogTail(
 
   try {
     const info = await handle.stat();
-    const buffer = new Uint8Array(Math.min(info.size, maxBytes));
+    const buffer = new Uint8Array(Math.min(Math.max(0, info.size - startOffset), maxBytes));
     const { bytesRead } = await handle.read(
       buffer,
       0,

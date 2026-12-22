@@ -20,7 +20,7 @@ import {
   invocationFromEnvironment,
   readProcessSnapshot,
 } from "@/test-support/process-invocation";
-import { retryFixturePortAllocation } from "@/test-support/owned-fixture";
+import { retryFixturePortAllocation, retryFixtureStart } from "@/test-support/owned-fixture";
 import {
   startRealSupervisor,
   useRealSupervisorUrl,
@@ -102,6 +102,16 @@ describe("real-supervisor harness", () => {
         }),
       ).rejects.toThrow("supervisor startup failed");
       expect(starts).toBe(1);
+      let restarts = 0;
+
+      await expect(
+        retryFixtureStart(async () => {
+          restarts += 1;
+
+          return startRealSupervisor({ stateDir });
+        }),
+      ).rejects.toThrow("supervisor startup failed");
+      expect(restarts).toBe(1);
       expect(await readFile(stateDir, "utf8")).toBe("retained");
     } finally {
       await rm(root, { recursive: true, force: true });

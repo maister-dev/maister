@@ -37,6 +37,9 @@ if (grep && !scenarios.some((scenario) => grep.includes(scenario)))
     `qualification grep must name one of ${scenarios.join(", ")}`,
   );
 
+if (process.env.TESTCONTAINERS_RYUK_DISABLED === "true")
+  throw new Error("Librarian qualification requires the Testcontainers reaper");
+
 const startedAt = new Date().toISOString();
 const result = spawnSync(
   "pnpm",
@@ -53,8 +56,6 @@ const result = spawnSync(
     env: {
       ...process.env,
       MAISTER_LIBRARIAN_QUALIFY_ADAPTER: adapter,
-      TESTCONTAINERS_RYUK_DISABLED:
-        process.env.TESTCONTAINERS_RYUK_DISABLED ?? "true",
     },
     stdio: "inherit",
   },

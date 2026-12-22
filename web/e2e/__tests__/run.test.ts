@@ -583,6 +583,24 @@ describe("E2E wrapper environment", () => {
     expect(mocks.releaseInvocation).toHaveBeenCalledOnce();
   });
 
+  it("keeps the Playwright exit code ahead of database cleanup errors", async () => {
+    const stop = configureTestDatabase();
+    const child = createChildProcess();
+    const failure = new Error("database cleanup failed");
+
+    stop.mockRejectedValueOnce(failure);
+    mocks.spawn.mockReturnValue(child);
+    const invocation = runE2eInvocation([]);
+
+    await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledOnce());
+    emitChildExit(child, 7, null);
+
+    await expect(invocation).rejects.toMatchObject({
+      errors: [expect.objectContaining({ message: "Playwright exited with code 7" }), failure],
+    });
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
   it("retains the Playwright failure when cleanup also fails", async () => {
     configureTestDatabase();
     const child = createChildProcess();

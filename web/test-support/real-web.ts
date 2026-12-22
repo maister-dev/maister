@@ -4,7 +4,7 @@ import type { LinuxApplicationOutcome } from "./linux-isolation-protocol";
 
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, openSync } from "node:fs";
+import { closeSync, fstatSync, openSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -228,6 +228,7 @@ async function runNextBuild(logFile: string): Promise<string> {
   delete env.VITEST_POOL_ID;
   delete env.VITEST_WORKER_ID;
   const logFd = openSync(logFile, "a");
+  const logStart = fstatSync(logFd).size;
   const child = spawn(
     process.execPath,
     [
@@ -401,6 +402,7 @@ async function startRealWebAttempt(options: RealWebOptions): Promise<RealWeb> {
   const startupDeadline = Date.now() + (options.startTimeoutMs ?? 120_000);
 
   const owned = await startOwnedFixture({
+    logStart,
     invocation,
     child,
     role: "web",

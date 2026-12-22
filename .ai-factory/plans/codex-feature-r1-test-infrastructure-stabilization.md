@@ -5,7 +5,7 @@ Created: 2026-12-21
 Planning branch base: `b0620f5e332acc14872a910993cf18a6d4de6be3` (PR #80 merged)
 Reviewed master: [bac7508790df3c523cfa6633aa66470a0673c980](https://github.com/maister-dev/maister/commit/bac7508790df3c523cfa6633aa66470a0673c980)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
-Status: Local implementation in progress. Current work: C3 pilot under unchanged runner. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C2 lifecycle controls and C3 pilot. Hosted CI is not authorized.
 
 ## Settings
 
@@ -446,6 +446,8 @@ Use workflow job IDs below. Unless specified otherwise, ubuntu-latest, Node 24.2
 - C1 partial. Real template calibration passed 4/4, 14 process samples without loss. Second observation recorded 12 process samples, 1 successful Docker poll and 2 failed polls during short container lifetimes. Container peaks remain incomplete. Six single-worker fresh-process runs on Node 26.13.1, preinstalled Docker image, 6 selected each, elapsed seconds 64.14, 57.54, 57.73, 52.17, 52.66, 55.17. Median 56.355 s, range 11.97 s, maximum individual RSS 520683520 bytes. Freeze the pilot screening rule before the wrapper changes. Require identical six witnesses on every run, 6 → 3 container starts, median time gain larger than this observed range and peak RSS within the observed maximum. No broad adoption from this warm-image screen. Full cold/warm, hosted and other lane measurements remain open.
 
 - C1a. Master’s C-09 repair verified against the UI, service and Web schema. The selected checkout case rejected stale feedback without an answer, applied the refreshed guard triple and restored the captured base. The two rework-session suites passed 13/13 including isolated stale confirmation and same-payload replay. No production edit needed.
+
+- C2 partial. Invalid Supervisor state on restart reproduced 20 attempts instead of one. Restricting both entry points to a retired current-attempt bind error passed all 3 real-supervisor cases, including the competing listener. A numeric Playwright failure was lost on cleanup failure, now preserved first in an aggregate. Wrapper suite RED 1/22 then GREEN 22/22. Global setup releases its pool on startup and stop failure. Librarian no longer opts out of Ryuk. No live provider run.
 
 ## Commit Plan
 
