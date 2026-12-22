@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C1 pinned Web unit reference, Node TAP and C6 prompt verification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C1 pinned Web unit reference, C4 Knowledge consumers and C6 prompt verification. Hosted CI is not authorized.
 
 ## Settings
 
@@ -134,6 +134,7 @@ Commands are run separately from the repository root after `pnpm install --froze
 - [ ] **T01 M** Build an inventory join in `scripts/` using existing selectors, manifests and coverage groups. Map package, file, fully qualified title, parameter, requirement/test ID or explicit unnumbered behavior, domain owner, project, boundary, dependency, transport, platform, profile, gate and reason for repetition. Compare tracked paths with Vitest list/JSON, Playwright project lists/JSON, Node TAP and actual receipts. Include setup files, generated cases, nested commands and existing skips with disposition. Capture both ancestor and leaf titles (IT-ROC-10 is a describe, C-09 names multiple cases). Compare per-project multisets, including repetitions, with independent source expectations. A green nonempty file is insufficient. Enumerate all 23 COVERAGE_GROUPS, including three groups without package aliases listed in C8. Reconcile actual owner commands for QL IDs in ordinary integration or Playwright too. Identify uncollected and stale entries.
   - [x] Reconcile 2,280 tracked files with 2,131 Darwin Vitest entries and identify 15 qualification profiles. Join Web unit, External and Spaces reports. Match Node TAP totals including nested cases.
   - [x] Compare all 300 dynamically registered Company and prompt-owner titles in five files against clean master. Verify real MCP discovery against its 26 executed cases.
+  - [x] Match all 29 Node entry files on Darwin across 24.22.3 and 26.13.1, including nested titles, TAP counts and skip dispositions.
   - [ ] Reconcile the remaining cases, generated titles and skip dispositions on all platforms.
 - [ ] **T02 M** Populate the incident ledger above from run/attempt metadata and first logs. Compare recent completed and cancelled runs by exact SHA, workflow version, runner image and step, with rerun denominator. Reproduce current vs historical selections in separate fixed checkouts. Retain actual outcomes and differentiate incomplete reproduction from clearance.
   - [x] Compare both attempts on 2c128eb92 and the two newer master runs. Record the 20-run denominator and inspect six primary failures on 177e92cda.
@@ -451,6 +452,7 @@ pnpm --filter maister-web test:e2e:librarian
   - [x] Reject empty focused runs under custom reporters and verify project, files, filtered parameters, digest, first-attempt success and invocation identity.
   - [x] Accept runtime Vitest list references and reject materialized parameter, count, skip and flattened hierarchy collisions.
   - [x] Compare retained evidence from different worktree roots with explicit path ownership. Accept 183 exact reference cases, and reject the wrong worktree.
+  - [x] Reconcile the full scripts, runtime and stand connector reports across both Node versions, including 18 nested cases.
   - [ ] Compare the remaining actual lane reports with independent approved inventories.
 
 ```sh
@@ -622,7 +624,7 @@ The implementation advanced with focused reference runs while the complete C1 ba
 
 | Gates | Missing proof or migration |
 |---|---|
-| C1–C2 | Complete local reference partitions and paired observer overhead. Match Node TAP and generated titles. Exercise every resource class through owner death, cancellation, failed setup and sibling worktrees. Prove Web listener identity under both isolation drivers. |
+| C1–C2 | Complete local reference partitions and paired observer overhead. Match remaining generated titles across platforms. Exercise every resource class through owner death, cancellation, failed setup and sibling worktrees. Prove Web listener identity under both isolation drivers. |
 | C3–C4 | Requalify historical, cross-process and lease boundaries. Keep dedicated containers after the unsuccessful pilot. Review remaining direct Run inserts by invariant and finish per-domain constructor and readback migrations. |
 | C5–C6 | Run paired stale and uninterrupted admissions and readiness probes, Intel interruptions and installed controls. Complete prompt and Scratch fixture decomposition and compare fault witnesses and setup counts. Requalify the Company and remote owners on supported platforms. |
 | C7–C8 | Complete the per-spec seed dependency map and independent mutable data beyond the selected pilots. Verify all browser projects, including multilingual, native and parallel selections. Keep outstanding semantic duplicates until equivalent executions are proven. |
@@ -772,6 +774,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C10 · T40. Extend engineering guidance on event stream prefixes, frozen template scope, driver containment, failure tails and worktree comparisons. Refresh the Web support agent instructions for the current helpers.
 
 - C7 · T26. An unknown project/spec previously selected the standard database even in a mixed list. The same inputs now fail during planning. Eleven actual Playwright list reports still select 136 identical owner/profile pairs across 119 specs, including three base, one Spaces, two native, 129 standard and one installed TLS. The standard seed keys are compile checked, including m22 for cutover and the orchestrator package for recursive and delegated Flows. Web typecheck, focused lint and 26/26 wrapper checks passed on 24.22.3. Known reads do not justify removing standard data.
+
+- C1/C8 · T01/T34. All scripts/*.test.mjs, runtime/__tests__/*.test.ts and stand-connector/test/*.integration.test.ts ran serially under the native Node runner on Darwin arm64. Both 24.22.3 and 26.13.1 reported 275/275 (223, 43, 9) from 29 files and 257 top-level tests. Each TAP summary agrees with the same invocation’s case events, zero failures, skips, cancellations or todos. Cross-version title multiset matched 275/275. Node 24.22.3 runtime:check, validate:docs:all, validate:contracts, test:stage-ab-lane and test:external-collection also passed before the C7 map change.
 
 ## Commit Plan
 
