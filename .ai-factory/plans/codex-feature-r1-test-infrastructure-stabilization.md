@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C3 cold and warm isolated pilots and C4 portfolio readbacks. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C3 warm confirmation and C4 read projection verification. Hosted CI is not authorized.
 
 ## Settings
 
@@ -250,6 +250,7 @@ pnpm --filter @maister/supervisor test:integration
   - [x] Verify independent worktrees and owner death on Node 24 and 26. Verify a deliberate SQL migration failure with real PostgreSQL on Node 24.
 - [ ] **T11 M** Run matched original vs suite-template pilots in `web/lib/brain/__tests__/knowledge-review-queue.integration.test.ts` and `web/app/api/v1/ext/inbox/reviews/__tests__/route.integration.test.ts`. Confirm compatible repeated starts first. Isolate the IT-HPL-03 pair in `lib/execution-host/__tests__/selected-host-pair.integration.test.ts` as a multi-client comparison, retain dedicated controls for actual death/transport. Compare each pilot with its own original version under the same case count, seeds and pool cap. Both review suites use main+Brain. The two IT-HPL-03 cases supply the main-only arm. Compare startup, clone, migrations, connections, peak RSS, WAL/disk, elapsed and teardown. Existing triggers, brain-launch-axes and inherited-workspace are regression controls only. Exercise a single-start negative cost control. Avoid changing pool size, domain setup and DB lifecycle in the same experiment.
   - [x] Run six paired samples per arm, 36 selected passes each. Revert the candidate after its time gain missed the frozen limit and RSS rose.
+  - [x] Repeat the single-start negative control with the storage probe on a dedicated client. Verify three starts in each arm and unchanged collection. Measure all three cold pairs, including holder, clone and pool closure.
   - [ ] Complete isolated cold and warm measurements, WAL, disk and single-start controls.
 - [ ] **T12 C** Expand only winning cohorts, first multiple-start main, then compatible main+Brain. Migrate one domain batch at a time. For single-start files compare no change against invocation-local leases only if migration time dominates. Key by invocation, image, storage and ordered lineage hashes. Limit outstanding clones by measured connection/storage headroom. Record a reason for every retained specialized owner.
 
@@ -982,6 +983,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 T27/T29. Combined Chromium RED 40 passed, 2 failed and 5 dependent skips. PW-06 matched a staged hidden React fragment as well as the active board. AV-06 repeated the upload seed's live company binding and grants. Split the installation writer, provision one private clipboard specialist without inbox history and use its label. Keep the original binding and history in AV-06. GREEN 47/47 in 105.59 s after build, zero retries, skips or leaks. Web typecheck and targeted ESLint passed with formatting warnings.
 
 - C4 T13. RED named beforeAll lost the enclosing suite. The direct and named hook controls now retain the parent without absorbing sibling IDs. Both Node lines passed 68/68 and docs passed. With 828 primary test IDs, 1,081/4,424 Web integration inserts (151/669 Run writes) are linked through literal or caller IDs. Eight hook paths now carry IDs. The remainder need case-specific review, including scenarios outside primary matrices.
+
+- C3 T11. Invalid diagnostic run excluded. A pre-migration query on the fixture pool acquired a client before the current writer initializer was attached. Both IT-HPL-03 cases failed on the real task writer guard. Probe postgres with a separate read-only query and disconnect on every sample in both arms. Single-start control 3/3 each, WAL 66516 vs 130207 KiB. Cold 18/18 per arm, median 49.22 vs 41.93 s. C4 portfolio and Inbox require private writable data to replace cross-case state and table deletes. Before qualification require a matching title multiset, one container and one main migration per file, a clean drop per title and zero remaining sessions. Record the isolation cost separately. Do not claim throughput gains from changing a shared-state baseline.
 
 ## Commit Plan
 
