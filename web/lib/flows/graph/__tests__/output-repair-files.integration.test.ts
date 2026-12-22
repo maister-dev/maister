@@ -18,6 +18,7 @@ import { closeDb } from "@/lib/db/client";
 import type { Db } from "@/lib/execution-host/db";
 import { asAssignmentId, asCommandId } from "@/lib/execution-host/types";
 import { MaisterError } from "@/lib/errors";
+import { startFlowContinuationWorker } from "@/lib/flows/graph/continuation-worker";
 import { runFlow } from "@/lib/flows/runner";
 import {
   readWssCommand,
@@ -581,7 +582,26 @@ describe("Phase 4 host-authoritative AI file output repair & promotion", () => {
 
     disconnected = null;
     host.files.delete("report.md");
-    await run();
+    const workerOptions = {
+      db: db as unknown as Db,
+      runtimeRoot: host.runtimeRoot,
+      executionHosts: host.hosts,
+    };
+    const workers = [
+      startFlowContinuationWorker(workerOptions),
+      startFlowContinuationWorker(workerOptions),
+    ];
+
+    try {
+      await vi.waitFor(
+        async () => {
+          expect((await getRun(runId)).status).toBe("Review");
+        },
+        { timeout: 15_000, interval: 100 },
+      );
+    } finally {
+      await Promise.all(workers.map((worker) => worker.stop()));
+    }
     expect((await getRun(runId)).status).toBe("Review");
     expect(host.prompts).toHaveLength(1);
     expect(host.verifyCalls.slice(3)).toEqual([first, first, first]);
