@@ -5,7 +5,7 @@ Created: 2026-12-21
 Planning branch base: `b0620f5e332acc14872a910993cf18a6d4de6be3` (PR #80 merged)
 Reviewed master: [bac7508790df3c523cfa6633aa66470a0673c980](https://github.com/maister-dev/maister/commit/bac7508790df3c523cfa6633aa66470a0673c980)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
-Status: Local implementation in progress. Current work: C6 transport separation. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C7 browser preparation. Hosted CI is not authorized.
 
 ## Settings
 
@@ -456,6 +456,8 @@ Use workflow job IDs below. Unless specified otherwise, ubuntu-latest, Node 24.2
 - C4 partial. Removed the loose graph schema, made case identity immutable in typed task and Run builders, confined generated paths to Vitest ownership and migrated session-less call sites. Typed conversion caught stale fields. Initial eight consumers passed 63/63. Extended cohort 119/120 exposed an invalid unparsed ADR-082 manifest. RED missing workspacePolicies and null transition, GREEN 11/11 in dirty-protocol with schema parsing and explicit keep policy. Broader domain and historical classification remains open.
 
 - C5 partial. Supervisor POST transaction and disconnect controls 2/2. P2-C1 passed on master and with the matching revision predicate. Stage D now resolves binding demand and checks every runner, Scratch compares command IDs, browser continuation requires epoch and owner together. These are stronger observations. No inference about hosted causes. Installed, live browser and physical recovery evidence outstanding.
+
+- C6 partial. Wire refusals, receipt conversion and replay flags now have a dedicated typed owner. Kept existing exports and collection boundaries. Web typecheck passed with the CI typecheck profile. Large scenario splits still need equivalent resource counts.
 
 ## Commit Plan
 
