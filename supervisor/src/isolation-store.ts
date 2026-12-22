@@ -495,6 +495,13 @@ export function createIsolationStore(context: IsolationStoreContext) {
       );
   }
 
+  function hasOtherWorkspaceHold(key: string, executionId: string): boolean {
+    return Boolean(db.prepare(`
+      SELECT 1 FROM isolation_process_scopes
+      WHERE store_id=? AND physical_key=? AND phase<>'retired' AND execution_id<>? LIMIT 1
+    `).get(storeId, key, executionId));
+  }
+
   function reserveInTransaction(
     input: IsolationReservation,
     setupPhysical?: IsolationReservation["physical"],
@@ -590,6 +597,9 @@ export function createIsolationStore(context: IsolationStoreContext) {
 
       return "existing";
     }
+    if (owner.kind === "workspace_command" && request.physical &&
+        hasOtherWorkspaceHold(request.physical.key, request.executionId))
+      conflict("A protected process already holds this physical workspace");
     db.prepare(
       `INSERT INTO isolation_process_scopes (${immutableColumns.join(",")},next_retry_at,acp_slot)
       VALUES (${immutableColumns.map(() => "?").join(",")},?,?)`,
@@ -626,6 +636,9 @@ export function createIsolationStore(context: IsolationStoreContext) {
       return;
     if (scope.phase !== "pending")
       conflict("Isolation owner cannot register or replace its native scope");
+    if (scope.owner_kind === "workspace_command" && scope.physical_key &&
+        hasOtherWorkspaceHold(scope.physical_key, scope.execution_id))
+      conflict("A protected process already holds this physical workspace");
     const command = scope.command_id;
 
     if (
@@ -662,6 +675,7 @@ export function createIsolationStore(context: IsolationStoreContext) {
   function applyInTransaction(
     input: IsolationApplication,
     evidence: unknown,
+    retirement?: IsolationRetirement,
   ): void {
     if (!db.isTransaction)
       conflict(
@@ -671,6 +685,10 @@ export function createIsolationStore(context: IsolationStoreContext) {
     const scope = verify(proof);
     const applied = parseIsolationApplied(evidence);
     const { owner, target } = applied;
+
+    if (retirement && (scope.owner_kind !== "workspace_command" ||
+      retirement.executionId !== scope.execution_id || retirement.kind !== "scope_empty"))
+      conflict("Workspace application requires its own empty-scope retirement");
 
     if (
       applied.executionId !== scope.execution_id ||
@@ -694,6 +712,7 @@ export function createIsolationStore(context: IsolationStoreContext) {
         conflict(
           "Isolation application replay differs from the original proof",
         );
+      if (retirement) retireInTransaction(retirement);
 
       return;
     }
@@ -731,7 +750,8 @@ export function createIsolationStore(context: IsolationStoreContext) {
       );
     }
     requireOriginalBoot(scope);
-    if (scope.phase !== "registered")
+    // Stop may have reached the process before its terminal receipt.
+    if (scope.phase !== "registered" && !(retirement && scope.phase === "retiring" && scope.registered_at))
       conflict("Isolation application requires the original registered owner");
     if (
       scope.command_id &&
@@ -743,13 +763,16 @@ export function createIsolationStore(context: IsolationStoreContext) {
     )
       conflict("Isolation application lost current assignment authority");
     db.prepare(
-      `UPDATE isolation_process_scopes SET phase='applied',applied_at=?,applied_digest=?
-      WHERE execution_id=? AND phase='registered'`,
+      `UPDATE isolation_process_scopes SET phase=?,applied_at=?,applied_digest=?
+      WHERE execution_id=? AND phase=?`,
     ).run(
+      scope.phase === "retiring" ? "retiring" : "applied",
       new Date(applied.appliedAt).toISOString(),
       proof.appliedDigest,
       proof.executionId,
+      scope.phase,
     );
+    if (retirement) retireInTransaction(retirement);
   }
 
   function requestRetirement(input: z.infer<typeof ownerProof>): void {
@@ -880,11 +903,7 @@ export function createIsolationStore(context: IsolationStoreContext) {
           )
           .get(operationId),
       ),
-    hasOtherWorkspaceHold: (key: string, executionId: string): boolean =>
-      Boolean(db.prepare(`
-        SELECT 1 FROM isolation_process_scopes
-        WHERE store_id=? AND physical_key=? AND phase<>'retired' AND execution_id<>? LIMIT 1
-      `).get(storeId, key, executionId)),
+    hasOtherWorkspaceHold,
     hasWorkspaceHold: (key: string): boolean =>
       Boolean(
         db

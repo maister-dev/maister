@@ -289,6 +289,18 @@ it("retains a protected workspace and receipt through reopen until exact native 
       reason: "workspace_workload_active",
     });
     expect(next.releaseWorkspace(workspaceId, stamp)).toBe(false);
+    const other = { ...receipt(next, "workspace.run"), commandId: "52eb2cf1-2301-4d31-b286-374809bd8639" };
+    const otherReservation = {
+      ...reservation(root, "workspace_command"),
+      executionId: "62eb2cf1-2301-4d31-b286-374809bd8639",
+      owner: {
+        kind: "workspace_command" as const, commandId: other.commandId,
+        runId: other.runId, assignmentId, epoch: other.epoch,
+      },
+    };
+    expect(() => next.putReceipt(other, { kind: "new_work" }, otherReservation))
+      .toThrow(/physical workspace/u);
+    expect(next.getReceipt(other.commandId)).toBeNull();
     expect(() =>
       next.insertWorkspace({
         ...workspace(root),
@@ -608,7 +620,8 @@ it("IT-EDGE-ISO-15 publishes one v2 ACP creation for the registered scope, exact
   }
 });
 
-it("binds workspace applied evidence to the typed terminal result digest", () => {
+it.each(["application", "completed", "cancelled", "indeterminate"] as const)(
+  "binds workspace applied evidence to the typed terminal result digest (%s)", (mode) => {
   const root = fixtureRoot();
   const state = openHostState({ stateDir: root });
 
@@ -653,7 +666,11 @@ it("binds workspace applied evidence to the typed terminal result digest", () =>
         workspace: { id: workspaceId, generation: 1 },
       },
     } as const;
-    const result = { exitCode: 0, isolationApplied: applied };
+    const result = {
+      exitCode: mode === "cancelled" ? null : 0,
+      isolationApplied: applied,
+      ...(mode === "application" ? {} : { quiescence: "proved" }),
+    };
     const outcomeSha256 = workspaceEvidenceDigest({ result });
     const payload = {
       commandId,
@@ -690,6 +707,38 @@ it("binds workspace applied evidence to the typed terminal result digest", () =>
       appliedDigest: workspaceEvidenceDigest(applied),
     };
 
+    const retirement = mode === "application" ? undefined : {
+      ...proof,
+      kind: "scope_empty" as const,
+      nativeScopeKey: "12345",
+      retirementDigest: "e".repeat(64),
+    };
+    if (mode === "cancelled") state.isolation.requestRetirement(proof);
+    const initialPhase = mode === "cancelled" ? "retiring" : "registered";
+    const event = { draft: { ...draft, payload } };
+    const streamId = state.getRuntimeEventStreamId();
+    if (mode === "indeterminate") {
+      const condition = "effect_unconfirmed";
+      const digest = workspaceEvidenceDigest({ condition });
+      const rejected = {
+        ...completed, phase: "rejected",
+        body: { condition, workspacePhase: "indeterminate", outcomeSha256: digest },
+      } as const;
+      const uncertain = { ...payload, phase: "indeterminate", outcomeSha256: digest } as const;
+      expect(() => state.putReceiptWithRuntimeEvent(rejected, {
+        draft: { ...draft, payload: { ...uncertain, target: { ...uncertain.target, generation: 2 } } },
+      }, undefined, undefined, retirement)).toThrow(/original terminal event/u);
+      expect(state.isolation.get(executionId)?.phase).toBe("registered");
+      const terminal = state.putReceiptWithRuntimeEvent(rejected, {
+        draft: { ...draft, payload: uncertain },
+      }, undefined, undefined, retirement);
+      expect(state.runtimeEventsAfter(streamId, null)).toEqual([terminal]);
+      expect(state.getReceipt(commandId)?.body).toEqual(rejected.body);
+      expect(state.isolation.get(executionId)).toMatchObject({
+        phase: "retired", applied_digest: null, retirement_digest: retirement?.retirementDigest,
+      });
+      return;
+    }
     expect(() =>
       state.putReceiptWithRuntimeEvent(
         completed,
@@ -701,19 +750,35 @@ it("binds workspace applied evidence to the typed terminal result digest", () =>
         },
         undefined,
         application,
+        retirement,
       ),
     ).toThrow(/event must carry the exact applied isolation evidence/u);
-    expect(state.isolation.get(executionId)?.phase).toBe("registered");
-    state.putReceiptWithRuntimeEvent(
-      completed,
-      { draft: { ...draft, payload } },
-      undefined,
-      application,
-    );
+    if (retirement) {
+      const missing = { ...result, objects: [{ objectId: "not-sealed", sha256: "f".repeat(64) }] };
+      const missingDigest = workspaceEvidenceDigest({ result: missing });
+      expect(() => state.putReceiptWithRuntimeEvent({
+        ...completed, body: { result: missing, outcomeSha256: missingDigest },
+      }, {
+        draft: { ...draft, payload: { ...payload, outcomeSha256: missingDigest } },
+      }, undefined, application, retirement)).toThrow(/sealed output/u);
+      expect(() => state.putReceiptWithRuntimeEvent(completed, event, undefined, application))
+        .toThrow(/retirement/u);
+      expect(() => state.putReceiptWithRuntimeEvent(completed, event, undefined, application,
+        { ...retirement, nativeScopeKey: "12346" }))
+        .toThrow(/original native owner/u);
+    }
     expect(state.isolation.get(executionId)).toMatchObject({
-      phase: "applied",
-      applied_digest: application.appliedDigest,
+      phase: initialPhase, applied_digest: null, retirement_digest: null,
     });
+    expect(state.getReceipt(commandId)?.phase).toBe("accepted");
+    expect(state.runtimeEventsAfter(streamId, null)).toEqual([]);
+    const published = state.putReceiptWithRuntimeEvent(completed, event, undefined, application, retirement);
+    expect(state.isolation.get(executionId)).toMatchObject({
+      phase: retirement ? "retired" : "applied",
+      applied_digest: application.appliedDigest,
+      retirement_digest: retirement?.retirementDigest ?? null,
+    });
+    expect(state.runtimeEventsAfter(streamId, null)).toEqual([published]);
     expect(state.getReceipt(commandId)?.body).toEqual(completed.body);
   } finally {
     state.close();
