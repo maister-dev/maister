@@ -12,7 +12,6 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { and, asc, eq } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/node-postgres";
 import { expect, it, vi } from "vitest";
 
 import {
@@ -25,13 +24,12 @@ import {
 } from "../../../runtime/workspace-output-verification";
 import { withNativeBoardHost } from "./board-host.mts";
 import { readCheckpointSuccessors, runWithCheckpoint } from "./checkpoint.mts";
+import { withRepairWorkerProcesses } from "./repair-worker-process.mts";
 import { verifyNativeRetirement } from "./retirement.mts";
 
 import { GET as options } from "@/app/api/task-launch-intents/options/route";
 import { POST as launch } from "@/app/api/task-launch-intents/route";
 import { flowYamlV1Schema } from "@/lib/config.schema";
-import { closePostgresPool, createPostgresPool } from "@/lib/db/pool-lifecycle";
-import * as schema from "@/lib/db/schema";
 import {
   artifactInstances,
   executionCommands,
@@ -45,13 +43,11 @@ import {
   tasks,
   workspaces,
 } from "@/lib/db/schema";
-import { declareWriterCapability } from "@/lib/db/writer-capability";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { WorkspaceOutputVerificationResponseSchema } from "@/lib/execution-host/workspace-prepare-schema";
 import { outputVerificationCommandId } from "@/lib/execution-host/workspace-output-verification-control";
 import { manifestDigest } from "@/lib/flows/digest";
 import { resolveArtifactContent } from "@/lib/flows/graph/artifact-content";
-import { startFlowContinuationWorker } from "@/lib/flows/graph/continuation-worker";
 import * as supervisor from "@/lib/supervisor-client";
 import {
   TASK_LAUNCH_V2_MEDIA_TYPE,
@@ -485,7 +481,7 @@ async function verifyPreAttemptGitCheckpoint(
 async function runWithLostVerificationReply(
   db: Db,
   host: NativeHost,
-  run: () => Promise<string>,
+  run: (observeReplay: (path: string, body: string, response: unknown) => void) => Promise<string>,
   loss: Readonly<{
     promptOrdinal: number;
     status: "missing" | "sealed";
@@ -551,7 +547,17 @@ async function runWithLostVerificationReply(
     });
 
   try {
-    const completed = await run().then(
+    const completed = await run((path, body, response) => {
+      const match = /^\/v1\/workspaces\/([^/]+)\/output-verifications$/u.exec(path);
+      const request = readWorkspaceOutputVerificationRequest(JSON.parse(body));
+      if (match && request?.payload.mode === "verify" &&
+          request.payload.promptOrdinal === loss.promptOrdinal)
+        observed.push({
+          handle: decodeURIComponent(match[1]),
+          request,
+          response: WorkspaceOutputVerificationResponseSchema.parse(response),
+        });
+    }).then(
       (runId) => ({ runId }),
       (error: unknown) => ({ error }),
     );
@@ -648,7 +654,11 @@ it("T16 recovers a lost sealed verification reply on the same protected Darwin F
 it("T16 resumes verification of an original missing file without retiring the protected session", async () => {
   await withRepairAttempt(deferEdit, async ({ db, host, projectId, root, run }) => {
     const sentPrompts = vi.spyOn(supervisor, "startPromptEnveloped");
-    const resume = async () => {
+    const childPrompts: { workerPid: number; command: [string, string] }[] = [];
+    const replayWorkers: number[] = [];
+    const resume = async (
+      observeReplay: (path: string, body: string, response: unknown) => void,
+    ) => {
       const original = await vi.waitUntil(
         async () => {
           const [row] = await db
@@ -683,20 +693,26 @@ it("T16 resumes verification of an original missing file without retiring the pr
       expect(original.incarnation.acpSessionId).toEqual(expect.any(String));
       expect(host.processPhases(original.run.id)).toEqual(["registered"]);
       expect(sentPrompts.mock.calls).toHaveLength(1);
-      const connectionString = process.env.DB_URL;
-      if (!connectionString)
-        throw new Error("Missing disposable board database URL");
-      const pools = [0, 1].map(() =>
-        createPostgresPool({
-          connectionString,
-          onConnect: declareWriterCapability,
-        }),
-      );
-      const workers = pools.map((pool) =>
-        startFlowContinuationWorker({ db: drizzle(pool, { schema }) }),
-      );
-
-      try {
+      await withRepairWorkerProcesses((traffic, workerPid) => {
+        if (traffic.kind === "verification") {
+          const request = readWorkspaceOutputVerificationRequest(JSON.parse(traffic.body));
+          const response = WorkspaceOutputVerificationResponseSchema.parse(traffic.response);
+          if (
+            request?.commandId ===
+              original.attempt.outputRepairSnapshot?.pendingVerification?.commandId &&
+            response.replayed
+          )
+            replayWorkers.push(workerPid);
+          observeReplay(traffic.path, traffic.body, response);
+        } else {
+          const target = traffic.path.split("/").at(-2);
+          if (!target) throw new Error("Missing host prompt session");
+          childPrompts.push({
+            workerPid,
+            command: [decodeURIComponent(target), JSON.parse(traffic.body).command.id],
+          });
+        }
+      }, async () => {
         await vi.waitFor(
           async () => {
             const [resumed] = await db
@@ -708,35 +724,41 @@ it("T16 resumes verification of an original missing file without retiring the pr
           },
           { timeout: 15_000, interval: 100 },
         );
-      } finally {
-        try {
-          await Promise.all(workers.map((worker) => worker.stop()));
-        } finally {
-          await Promise.all(pools.map(closePostgresPool));
-        }
-      }
+      });
 
       return original;
     };
 
     try {
-      const advance = resume();
+      let original: Awaited<ReturnType<typeof resume>> | undefined;
       const runId = await runWithLostVerificationReply(
         db,
         host,
-        async () => {
-          const [reviewed] = await Promise.all([run(), advance]);
+        async (observeReplay) => {
+          const [reviewed, recovered] = await Promise.allSettled([
+            run(),
+            resume(observeReplay),
+          ]);
 
-          return reviewed;
+          if (reviewed.status === "rejected" && recovered.status === "rejected")
+            throw new AggregateError(
+              [reviewed.reason, recovered.reason],
+              "Run and verification recovery both failed",
+            );
+          if (reviewed.status === "rejected") throw reviewed.reason;
+          if (recovered.status === "rejected") throw recovered.reason;
+          original = recovered.value;
+
+          return reviewed.value;
         },
         { count: 2, promptOrdinal: 0, status: "missing" },
       );
-      const original = await advance;
+      if (!original) throw new Error("Missing recovered attempt");
       const corrected = await verifyCorrection(db, host, runId, projectId, root, {
         sessionMode: "live_reuse",
         promptOrdinal: 1,
       });
-      const owner = original.incarnation;
+      const { incarnation: owner, attempt } = original;
 
       expect(runId).toBe(original.run.id);
       expect(corrected.nodeAttemptId).toBe(original.attempt.id);
@@ -749,7 +771,7 @@ it("T16 resumes verification of an original missing file without retiring the pr
         [0, 1].map((promptOrdinal) => ({
           incarnationId: owner.id,
           runSessionId: owner.runSessionId,
-          nodeAttemptId: original.attempt.id,
+          nodeAttemptId: attempt.id,
           promptOrdinal,
         })),
       );
@@ -757,8 +779,17 @@ it("T16 resumes verification of an original missing file without retiring the pr
         original.attempt.actionCompletion?.commandId,
       );
       expect(
-        sentPrompts.mock.calls.map(([target, envelope]) => [target, envelope.command.id]),
+        [
+          ...sentPrompts.mock.calls.map(([target, envelope]) => [target, envelope.command.id]),
+          ...childPrompts.map(({ command }) => command),
+        ],
       ).toEqual(corrected.commands.map(({ id }) => [owner.hostSessionId, id]));
+      expect(childPrompts).toHaveLength(1);
+      expect(childPrompts[0].command).toEqual([
+        owner.hostSessionId,
+        corrected.commands[1].id,
+      ]);
+      expect(replayWorkers).toEqual([childPrompts[0].workerPid]);
       await verifyNativeRetirement(db, host, runId);
     } finally {
       sentPrompts.mockRestore();

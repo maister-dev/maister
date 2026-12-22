@@ -6,5 +6,5 @@
     "types": ["node"],
     "paths": { "@/*": ["../../*"], "#darwin-host": ["./host-contract.d.mts"] }
   },
-  "include": ["vitest.config.mts", "*.native.mts", "../../types/**/*.d.ts"]
+  "include": ["vitest.config.mts", "*.native.mts", "repair-worker.mts", "../../types/**/*.d.ts"]
 }
