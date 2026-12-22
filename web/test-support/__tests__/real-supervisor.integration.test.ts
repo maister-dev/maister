@@ -20,7 +20,10 @@ import {
   invocationFromEnvironment,
   readProcessSnapshot,
 } from "@/test-support/process-invocation";
-import { retryFixturePortAllocation, retryFixtureStart } from "@/test-support/owned-fixture";
+import {
+  retryFixturePortAllocation,
+  retryFixtureStart,
+} from "@/test-support/owned-fixture";
 import {
   startRealSupervisor,
   useRealSupervisorUrl,

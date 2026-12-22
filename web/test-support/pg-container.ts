@@ -148,7 +148,9 @@ function asSafeCause(cause: unknown): string {
   return "container runtime is unavailable";
 }
 
-export function createTestPool(options: PoolConfig): ReturnType<typeof createPostgresPool> {
+export function createTestPool(
+  options: PoolConfig,
+): ReturnType<typeof createPostgresPool> {
   const pool = createPostgresPool(options);
 
   if (process.env.MAISTER_TEST_RESOURCE_METRICS === "1") {
@@ -156,18 +158,26 @@ export function createTestPool(options: PoolConfig): ReturnType<typeof createPos
     let peakClients = 0;
     let peakWaiting = 0;
 
-    pool.on("connect", () => { connects++; });
+    pool.on("connect", () => {
+      connects++;
+    });
     pool.on("acquire", () => {
       peakClients = Math.max(peakClients, pool.totalCount);
       peakWaiting = Math.max(peakWaiting, pool.waitingCount);
     });
     pool.on("remove", () => {
       if (pool.totalCount !== 0) return;
-      logger.info({
-        phase: "pool-drained", connects, peakClients, peakWaiting,
-        heapUsed: process.memoryUsage().heapUsed,
-        invocationId: process.env.MAISTER_TEST_WORKTREE_INVOCATION_ID,
-      }, "PostgreSQL fixture pool drained");
+      logger.info(
+        {
+          phase: "pool-drained",
+          connects,
+          peakClients,
+          peakWaiting,
+          heapUsed: process.memoryUsage().heapUsed,
+          invocationId: process.env.MAISTER_TEST_WORKTREE_INVOCATION_ID,
+        },
+        "PostgreSQL fixture pool drained",
+      );
     });
   }
   // pg-pool has already removed the idle client when it reports this event.
@@ -344,6 +354,7 @@ async function allocatePostgresContainer(
 
   try {
     const postgres = new PostgreSqlContainer(PGVECTOR_IMAGE);
+
     if (process.env.MAISTER_TEST_POSTGRES_CORES_DIR) {
       const coreLimit = 512 * 1024 * 1024;
 
@@ -386,7 +397,10 @@ async function allocatePostgresContainer(
       .withLabels({
         [DATABASE_ALLOCATION_LABEL]: allocationId,
         ...(process.env.MAISTER_TEST_OBSERVATION_ID
-          ? { "maister.test.observation": process.env.MAISTER_TEST_OBSERVATION_ID }
+          ? {
+              "maister.test.observation":
+                process.env.MAISTER_TEST_OBSERVATION_ID,
+            }
           : {}),
         ...(invocation ? { [INVOCATION_CONTAINER_LABEL]: invocation.id } : {}),
       })
@@ -841,6 +855,7 @@ export async function startMainAndBrainPostgresTestDb(
       migrationsFolder: join(schemaDirectory, "brain-migrations"),
       migrationsTable: "__drizzle_brain_migrations",
     });
+
     await declareCurrentTestDatabaseWriter(database);
     logger.info(
       {

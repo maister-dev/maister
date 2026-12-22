@@ -216,8 +216,7 @@ export async function retryFixturePortAllocation<T>(
     try {
       return await start();
     } catch (error) {
-      if (!(error instanceof RetiredBindFailure) || attempt === 3)
-        throw error;
+      if (!(error instanceof RetiredBindFailure) || attempt === 3) throw error;
       log.warn(
         { err: error, attempt, maxAttempts: 3 },
         "fixture port allocation raced; retrying after owned cleanup",

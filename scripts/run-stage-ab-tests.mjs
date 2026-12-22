@@ -367,6 +367,41 @@ export function validateLaneReport(report, files, platform = process.platform) {
 }
 
 export async function runStageAbLane({ slice, files = slice === "isolation" ? isolationFiles() : laneSuites[slice], workspace, evidenceDirectory = process.env.MAISTER_TEST_EVIDENCE_DIR, owningInvocation }) {
+  return runOwnedVitest({
+    slice, files, evidenceDirectory, owningInvocation,
+    buildWeb: slice === "isolation" && files.some(file => laneSuites.isolation.includes(file)),
+    command(reportPath, concurrency) {
+      const args = vitestArgs({ files, reportPath, concurrency });
+      if (workspace) args.push("--config", workspace);
+      return args;
+    },
+    validate: validateLaneReport,
+  });
+}
+
+export async function runStandaloneWeb(project, filters) {
+  assert(["integration", "qualification"].includes(project), "Unknown Web project");
+  const files = filters.filter(value => value.endsWith("." + project + ".test.ts") && !value.startsWith("-"));
+  const customReport = filters.some(value => /^--(?:reporter|outputFile)(?:[.=]|$)/.test(value));
+  return runOwnedVitest({
+    slice: "web", files, project, evidenceDirectory: process.env.MAISTER_TEST_EVIDENCE_DIR,
+    command(reportPath) {
+      return ["node_modules/vitest/vitest.mjs", "run", "--project", project, ...filters,
+        ...(customReport ? [] : ["--reporter=default", "--reporter=json", "--outputFile=" + reportPath])];
+    },
+    validate: customReport ? undefined : (report) => {
+      assert(report.success && report.numPassedTests > 0, "Empty or failed standalone Web selection");
+      for (const file of files) {
+        const matches = report.testResults.filter(suite => suite.name.endsWith("/" + file.replace(/^\.\//, "")));
+        assert.equal(matches.length, 1, "Missing or ambiguous Web selection: " + file);
+      }
+      console.log(JSON.stringify({ event: "standalone-selection", project, selected: report.numPassedTests,
+        filteredOrPending: report.numPendingTests, fullLane: false }));
+    },
+  });
+}
+
+async function runOwnedVitest({ slice, files, evidenceDirectory, owningInvocation, buildWeb, command, validate, project }) {
   const startedAt = Date.now();
   const defaultConcurrency = laneConcurrency(availableParallelism(), slice);
   const concurrency = Math.min(defaultConcurrency, testMaxWorkers(process.env) ?? defaultConcurrency);
@@ -387,12 +422,10 @@ export async function runStageAbLane({ slice, files = slice === "isolation" ? is
   // The outer lane owns the cold build budget. Real-Web suites must not
   // spend an individual case or hook timeout compiling the shared artifact.
   delete env.MAISTER_ISOLATION_WEB_BUILD_LOG;
-  if (slice === "isolation" && files.some((file) => laneSuites.isolation.includes(file))) {
+  if (buildWeb) {
     env.MAISTER_ISOLATION_WEB_BUILD_LOG = join(directory, "next-build.log");
   }
-  const args = ["--import", FIXTURE_WATCHDOG, ...vitestArgs({ files, reportPath, concurrency })];
-
-  if (workspace) args.push("--config", workspace);
+  const args = ["--import", FIXTURE_WATCHDOG, ...command(reportPath, concurrency)];
   let child;
   let escalation;
   let caughtSignal;
@@ -439,7 +472,7 @@ export async function runStageAbLane({ slice, files = slice === "isolation" ? is
       platform: process.platform, slice, files, concurrency,
       requiredCases: files.flatMap((file) => isolationCaseTitles(file)),
     });
-    if (slice === "web") {
+    if (slice === "web" && project !== "qualification") {
       const build = await runChild("pnpm", ["--filter", "@maister/mcp", "--fail-if-no-match", "build"], "build");
 
       assert.equal(build.code, 0, `Web integration MCP build failed (exit ${build.code ?? build.signal})`);
@@ -454,10 +487,12 @@ export async function runStageAbLane({ slice, files = slice === "isolation" ? is
     console.log(JSON.stringify({ slice, files, invocationId: invocation.id, ledger: invocation.directory, node: process.versions.node, bundledUndici: process.versions.undici, concurrency, reportPath, ...status }));
     assert.equal(caughtSignal, undefined, `A/B runner interrupted by ${caughtSignal}`);
     assert.equal(status.code, 0, "A/B integration runner failed");
-    const report = JSON.parse(await readFile(reportPath, "utf8"));
+    if (validate) {
+      const report = JSON.parse(await readFile(reportPath, "utf8"));
 
-    validateLaneReport(report, files);
-    console.log(JSON.stringify({ slice, passed: report.numPassedTests, suites: files.length, concurrency, reportPath }));
+      validate(report, files);
+      console.log(JSON.stringify({ slice, passed: report.numPassedTests, suites: report.testResults.length, concurrency, reportPath }));
+    }
   } catch (error) {
     failure = failure ? new AggregateError([failure, error], "A/B execution and signal failed") : error;
   } finally {
