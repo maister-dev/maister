@@ -592,6 +592,7 @@ export async function spawnSession(
           runId: workspace.runId,
           sessionId,
           stage: "process_exit",
+          failureStage: "spawn",
           killGraceMs: opts.killGraceMs,
           cause,
           retainedSession,
@@ -1101,6 +1102,7 @@ export async function spawnSession(
       cause = new AggregateError(
         [error, cleanup],
         "Session preparation and output cleanup failed",
+        { cause: error },
       );
     }
     if (nativeScope && opts.hostState) {

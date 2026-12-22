@@ -204,6 +204,7 @@ export async function rejectProtectedSpawn(input: {
       : new AggregateError(
           failures,
           "Protected session startup and cleanup failed",
+          { cause: input.cause },
         );
 
   if (current?.phase === "retired") {
@@ -237,6 +238,7 @@ export async function rejectProtectedSpawn(input: {
     runId: input.runId,
     sessionId: input.sessionId,
     stage: "process_exit",
+    failureStage: "spawn",
     killGraceMs: input.killGraceMs,
     retainedSession: input.retainedSession,
     cause:
@@ -245,6 +247,7 @@ export async function rejectProtectedSpawn(input: {
         : new AggregateError(
             failures,
             "Protected session startup or hold failed",
+            { cause: input.cause },
           ),
   });
 }

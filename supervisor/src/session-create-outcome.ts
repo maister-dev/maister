@@ -21,6 +21,7 @@ export class UnsettledSessionCreateError extends SupervisorError {
       runId: string;
       sessionId: string;
       stage: NonNullable<SupervisorErrorDetails["stage"]>;
+      failureStage?: SessionCreateFailure["stage"];
       killGraceMs: number;
       cause: unknown;
       retainedSession: RegistryEntry | null;
@@ -41,7 +42,7 @@ export class UnsettledSessionCreateError extends SupervisorError {
             ? input.cause.details?.sessionCreateFailure
             : undefined) ?? {
             version: 1,
-            stage: "acp_handshake",
+            stage: input.failureStage ?? "acp_handshake",
             causeChain: safeErrorCauseChain(input.cause),
           },
         },

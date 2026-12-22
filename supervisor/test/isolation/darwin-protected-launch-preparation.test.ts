@@ -606,8 +606,16 @@ for (const outcome of [
         ...args,
         async startProtected() {
           starts += 1;
-          if (outcome === "unknown startup outcome")
-            throw new Error("lost native startup reply");
+          if (outcome === "unknown startup outcome") {
+            const startup = Object.assign(new Error("lost native startup reply"), {
+              code: "ETIMEDOUT",
+            });
+            throw new AggregateError(
+              [startup, new Error("retirement remains unconfirmed")],
+              "native startup and cleanup failed",
+              { cause: startup },
+            );
+          }
           if (outcome === "superseded while starting") {
             state.registerSessionProcess({
               ...reservation.owner,
@@ -645,9 +653,17 @@ for (const outcome of [
           };
         },
       }),
-      (error: unknown) =>
-        error instanceof SupervisorError &&
-        error.details?.reason === "session_create_exit_unconfirmed",
+      (error: unknown) => {
+        assert.ok(error instanceof SupervisorError);
+        assert.equal(error.details?.reason, "session_create_exit_unconfirmed");
+        assert.equal(error.details?.sessionCreateFailure?.stage, "spawn");
+        if (outcome === "unknown startup outcome")
+          assert.deepEqual(error.details?.sessionCreateFailure?.causeChain, [
+            { name: "AggregateError" },
+            { name: "Error", code: "ETIMEDOUT" },
+          ]);
+        return true;
+      },
     );
     assert.equal(starts, 1);
     assert.equal(stops, outcome === "superseded while starting" ? 1 : 0);

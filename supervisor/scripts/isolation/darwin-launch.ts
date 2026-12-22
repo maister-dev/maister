@@ -1194,6 +1194,7 @@ async function startProbe(
       throw new AggregateError(
         [cause, cleanup],
         `Darwin probe startup and cleanup failed for ${label}`,
+        { cause },
       );
     }
     throw cause;
