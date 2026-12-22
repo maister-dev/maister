@@ -1,3 +1,4 @@
+import type { IsolationApplied, IsolationIntent } from "./execution-isolation.ts";
 import type {
   RecoveryCheckpointPayload,
   RecoveryRestorePayload,
@@ -229,6 +230,7 @@ export type WorkspaceWorkloadRequest = Readonly<{
     declarationId: string;
     inputGeneration: number;
     inputDigest: string;
+    isolationIntent?: IsolationIntent;
     templateContext?: WorkspaceInputObject;
     answerFiles?: readonly WorkspaceAnswerFile[];
     artifactKeys?: readonly string[];
@@ -244,6 +246,7 @@ export type WorkspaceWorkloadResult = Readonly<{
   outputState: "sealed" | "truncated" | "unavailable";
   objects: readonly WorkspaceInputObject[];
   quiescence: "proved" | "uncertain";
+  isolationApplied?: IsolationApplied;
   setupReused?: true;
 }>;
 export type WorkspaceCancelWorkloadRequest = Readonly<{

@@ -509,12 +509,9 @@ type MaterializeWorkspaceControl = Readonly<{
   operation: "sendWorkspaceMaterialization";
   arguments: [handle: string, request: WorkspaceMaterializeRequest];
 }>;
-type WorkspaceWorkloadControlRequest = WorkspaceWorkloadRequest & Readonly<{
-  payload: Readonly<{ isolationIntent?: IsolationIntent }>;
-}>;
 type RunWorkspaceControl = Readonly<{
   operation: "sendWorkspaceWorkload";
-  arguments: [handle: string, request: WorkspaceWorkloadControlRequest];
+  arguments: [handle: string, request: WorkspaceWorkloadRequest];
 }>;
 type RetainedWorkspaceControl = Readonly<{
   operation: "sendRetainedWorkspaceCommand";
@@ -675,7 +672,10 @@ function readWorkspaceAnswers(value: unknown, workload: string): WorkspaceAnswer
   });
 }
 
-function readWorkspaceWorkload(input: unknown, handle: string): WorkspaceWorkloadControlRequest {
+/** The direct route and enrolled transports must retain the same frozen intent and digest. */
+export function parseWorkspaceWorkloadControlRequest(input: unknown, handle: string): WorkspaceWorkloadRequest {
+  if (!/^ws_[0-9a-f]{32}$/u.test(handle))
+    throw new Error("Invalid execution-host workspace workload handle");
   const request = parseWorkspaceCommand(input, "workspace.run");
   const payload = request.payload;
   const workload = WORKSPACE_WORKLOAD_KINDS.find(
@@ -1374,8 +1374,7 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
     if (
       !Array.isArray(args) ||
       args.length !== 2 ||
-      typeof args[0] !== "string" ||
-      !/^ws_[0-9a-f]{32}$/u.test(args[0])
+      typeof args[0] !== "string"
     )
       throw new Error("Invalid execution-host workspace workload arguments");
     return {
@@ -1383,7 +1382,7 @@ export function readWssCommand(value: unknown): ExecutionHostControlCommand {
       kind: "command",
       payload: {
         operation: payload.operation,
-        arguments: [args[0], readWorkspaceWorkload(args[1], args[0])],
+        arguments: [args[0], parseWorkspaceWorkloadControlRequest(args[1], args[0])],
       },
     };
   }

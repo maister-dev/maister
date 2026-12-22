@@ -8,6 +8,7 @@ import { parseCommandEventPayloadV2, parseCommandReceiptV2, type CommandReceiptV
 import { CAPABILITY_PROFILE_V2 } from "../execution-host-address.ts";
 import {
   effectiveExecutionHostOperations,
+  parseWorkspaceWorkloadControlRequest,
   permitsExecutionHostControl,
   readWssCommand,
 } from "../execution-host-control.ts";
@@ -27,6 +28,7 @@ import {
   EXECUTION_HOST_DATA_PLANE_VERSION,
   parseExecutionHostCapabilities,
 } from "../structured-ask-capability.ts";
+import { WORKSPACE_RUN_OPERATION, workspaceCommandRequestDigest } from "../workspace-prepare.ts";
 
 type Fixture = {
   "x-negotiation": { token: string; optionalMethods: string[] };
@@ -220,6 +222,24 @@ test("bound follow-ups and workspace commands compose with the existing per-meth
   const frame = { operation: "sendWorkspaceWorkload", arguments: [payload.executionWorkspaceId, workload] };
   const parsed = readWssCommand({ ...wssCommand, payload: frame }).payload;
   assert.deepEqual(parsed, frame);
+  const handle = payload.executionWorkspaceId;
+  const direct = parseWorkspaceWorkloadControlRequest(workload, handle);
+  assert.deepEqual(direct, workload);
+  const binding = {
+    operationId: WORKSPACE_RUN_OPERATION,
+    target: { kind: "workspace", handle, generation: 1 },
+  } as const;
+  const { isolationIntent, ...unprotectedPayload } = direct.payload;
+  assert.ok(isolationIntent);
+  assert.notEqual(
+    workspaceCommandRequestDigest(direct, binding),
+    workspaceCommandRequestDigest({ ...direct, payload: unprotectedPayload }, binding),
+  );
+  assert.throws(() => parseWorkspaceWorkloadControlRequest(workload, "ws_" + "f".repeat(32)), /ownership/);
+  assert.throws(() => parseWorkspaceWorkloadControlRequest({
+    ...workload,
+    owner: { ...workload.owner, assignmentEpoch: workload.owner.assignmentEpoch + 1 },
+  }, handle), /ownership/);
   const old = [frame.operation, "capabilities", CAPABILITY_PROFILE_V2];
   assert.equal(permitsExecutionHostControl(old, parsed), false);
   assert.equal(permitsExecutionHostControl([...old, token], parsed), true);
