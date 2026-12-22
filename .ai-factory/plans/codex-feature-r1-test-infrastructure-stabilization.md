@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C1 paired Web unit and C6 unfiltered prompt verification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C1 Web unit, C5 process inspection and C6 full prompt verification. Hosted CI is not authorized.
 
 ## Settings
 
@@ -347,6 +347,7 @@ The Supervisor control requires the reviewed master base. Run the shuffle diagno
   - [x] Isolate all 36 Scratch lifecycle cases and factor their project, membership, runner and tool-free setup. Verify normal and shuffled orders against the same title inventory.
   - [x] Share projection startup and teardown for Agent, Flow and consensus. Compare all 183 real outcomes with the dynamic title inventory.
   - [x] Reuse complete adapter records. Match session and incarnation to the active assignment before signalling the owned process. Observe Scratch command state separately from completion.
+  - [x] Reproduce the seven Flow context drivers still running after state transition. Await their successful physical exit and verify all seven outcomes.
   - [ ] Verify the final shared prompt driver and setup counts through the full three-suite run.
 - [x] **T25 M** Separate fake host wire errors, replay/command receipts, stream queues, canonical event sink and memory clients behind existing exports. Compare equivalent observable outcomes against real Supervisor controls. Do not migrate transport tests to the fake. Apply proven extractions to remaining high-cost files in reviewed batches, or document why atomic. E2E seed decomposition belongs to C7.
   - [x] Extract wire refusals, replay and receipts, event sink and memory client behind existing exports.
@@ -782,6 +783,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C4 · T14/T15. K02/K04 and K10–12 retained the four original cases with the same titles, one build, four main plus Brain migration passes, four successful starts and clean final sweeps. Both consumers use the same proposal input builder, a supplied database and an explicit tie time. The 27th proposal starts with the inaccessible project restriction, eliminating the unauthorized intermediate state. The original control also recorded a healthy PG with one requested binding and zero published. The existing pre-SQL cleanup reclaimed it. No timing comparison. Pinned typecheck and both runs passed.
 
 - C2 · T06. A disposable injected exception after the K11/K12 auth stub and before queue setup left both Pool.ended and the original-environment comparison false. The outer probe released the retained database. Registering disposers on acquisition now reports true for both with the identical injected error still first and exit 1. Removed the probe. Both Knowledge suites pass 4/4 with the same selection digest and clean sweep. Web typecheck passed.
+
+- C6 · T24. The new process guard rejected 7/80 Flow cases after run.failed. The focused original failed 7/7 with a live flow-prompt-owner-process.ts. Keep every durable domain assertion and additionally await exit 0 before completing. Focused 7/7 passed with clean sweep, 73 filtered. The unfiltered three-owner gate remains open.
 
 ## Commit Plan
 

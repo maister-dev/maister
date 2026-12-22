@@ -3141,7 +3141,8 @@ describe("Flow prompt owners through the production graph driver", () => {
       );
       const { runId } = seed;
 
-      startDriver(runId);
+      const driver = startDriver(runId);
+
       await expect
         .poll(
           async () => {
@@ -3155,6 +3156,8 @@ describe("Flow prompt owners through the production graph driver", () => {
           { timeout: 30_000 },
         )
         .toBe("Failed");
+      // A terminal Run precedes projector shutdown and physical driver exit.
+      await expect(driver.exited).resolves.toBe(0);
       const attempts = await database.db
         .select()
         .from(nodeAttempts)
