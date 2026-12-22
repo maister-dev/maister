@@ -7,7 +7,7 @@ Planning review master: [bac7508790df3c523cfa6633aa66470a0673c980](https://githu
 Implementation base: [177e92cda01b66ce0c01026589dc09595b0497ed](https://github.com/maister-dev/maister/commit/177e92cda01b66ce0c01026589dc09595b0497ed)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
 
-**Progress** — 11 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
+**Progress** — 12 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
 
 | Phase | Complete | In progress | Conditional, waiting for evidence | Other open |
 | --- | --- | --- | --- | --- |
@@ -16,13 +16,13 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 3 — PostgreSQL lifecycle and pilot | T10 | T09, T11 | T12 | — |
 | 4 — Typed domain fixtures | — | T13, T14, T15, T16 | — | — |
 | 5 — Systemic instability and incident closure | — | T17, T18, T19, T20, T21 | — | — |
-| 6 — Large integration suites and support | T25 | T22, T23, T24 | — | — |
+| 6 — Large integration suites and support | T22, T25 | T23, T24 | — | — |
 | 7 — E2E fixture architecture | T26a | T26, T27, T28, T29 | T30 | — |
 | 8 — Semantic deduplication and coverage preservation | T32 | T31, T34 | T33 | — |
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C6 execution-host, Agent and prompt-owner validation, C7 combined seed acceptance. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C6 case isolation and remote transport controls, C7 minimal browser sets. Hosted CI is not authorized.
 
 ## Settings
 
@@ -284,6 +284,7 @@ pnpm validate:spaces-coverage
 
 - [ ] **T17 M** Classify timer, timeout, polling and cleanup sites from C1 by observable completion. Trace env mutations, singleton caches, timers, listeners, shared project/user IDs, global paths and background tasks through teardown. Run permuted orders, tied timestamps and second pages. Verify stable tie-breakers, explicit pagination and scoped reset. Test `remote-company` around line 2769 for a swallowed media-session error racing a 10 s timer. Preserve actual parked-session behavior.
   - [x] Index timer and environment sites. Reproduce the IT-ROC-09 held driver and late handoff and the IT-RPW-04 restart socket failure.
+  - [ ] Resolve the IT-CBA-05 normal interruption. Capture the exact turn at yield, check session incarnation and projector retry against redrive after a delayed create. One successful rerun cannot establish stability.
   - [ ] Finish order, pagination, cache and teardown classification for the other owners.
 - [ ] **T18 M** Extend existing wait helpers with separate typed receipt, durable state, readiness, stream and physical-exit predicates. Subscribe before triggering or replay from a cursor. Use read-only bounded DB observations when no event exists. Fail immediately on terminal mismatch or owner death. On deadline retain last safe value, sequence, expected identity and pending owners. Cancel and await losers, remove listeners and drain timers. No test poll drives product progress.
   - [x] Wait for the exact assignment, epoch and checkpoint on IT-ROC-09. Verify the complete remote-company file 16/16.
@@ -321,12 +322,12 @@ The Supervisor control requires the reviewed master base. Run the shuffle diagno
 
 **Objective and owners.** After C3–C5 reduce coupling without multiplying collection-time work. Scope `web/lib/**/__tests__/` and `web/test-support/fake-execution-host.ts`. Rank all 45 files by repeated SQL, acquired resources, shared state, historical guarantees and change frequency. File length alone cannot justify a split.
 
-- [ ] **T22 M** Map each title and setup/cleanup span in `agents/company-agent-context` and `company-flow-context` to authorization, context selection, capability disclosure, launch, continuation or upgrade. Extract named arrange/action/assert steps for IT-CBA-02. Split only independently constructible histories. Keep company-flow's 0247 predecessor, early 0360, 0248–54 row snapshots and remaining journal order as one dedicated proof.
+- [x] **T22 M** Map each title and setup/cleanup span in `agents/company-agent-context` and `company-flow-context` to authorization, context selection, capability disclosure, launch, continuation or upgrade. Extract named arrange/action/assert steps for IT-CBA-02. Split only independently constructible histories. Keep company-flow's 0247 predecessor, early 0360, 0248–54 row snapshots and remaining journal order as one dedicated proof.
   - [x] Extract four coordinator operations without splitting the IT-CBA-02 sequence. Verify the selected title.
   - [x] Map all 69 Agent and 48 Flow titles with their setup and teardown intervals. Compare dynamic title multisets against master.
   - [x] Retain the stale coordinator refusal at the reservation race and run all 48 Flow cases. Verify the 0247 database boundary and match the runtime list.
   - [x] Replace pre-admission host pressure with a real occupied scheduler slot. Preserve the pressure refusal and make cron dispatch explicit.
-  - [ ] Confirm the Agent execution report and setup counts. Track the separate clarification interruption in C5.
+  - [x] Confirm the Agent execution report and setup counts. Track the separate clarification interruption in C5.
 - [ ] **T23 M** Separate `agents/remote-operational` and `specialist-assignments/remote-company` by profile, transport, grant, refusal, recovery and governance. Replace suite-wide mutable DB/cache and default-runner coupling with case-owned state. Keep real probe cases distinct from synthetic preconditions. Extract setup for `execution-host/selected-host-pair` and `command-recovery` without losing host identity, physical death or receipt ordering.
   - [x] Isolate the remote-company parked driver and scheduler handoff while preserving IT-ROC-07 traversal.
   - [ ] Complete transport-specific separation and compare both full remote owner inventories.
@@ -728,6 +729,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 T26 — RED standard seed for Spaces plus a per-case review. The verified owner map selects Spaces for either order and retains standard for a broader selection. RED default inventory attributed memory disclosure to a helper. Playwright file suites now own cases in both reporters. The focused discovery receipt has auth and the collecting spec, 10 titles. Nine configurations plus R3 and Librarian live metadata list 1,387 entries including repeats and setup, 16 helper declarations, no missing spec. The live metadata did not execute providers. Node 24 browser and fixture controls 35/35, Web typecheck and changed browser lint passed.
 
 - C9 T39 — local simulated job metadata only, Node 24 Supervisor 21/21 files and 240/240 cases under observation. Node 26 recorded all 240 in its bounded diagnostic. External 39/39, 550/550 and matching production build with zero cleanup errors, 692 process samples, 214 Docker samples and 16 failed Docker probes. Do not count this concurrent development run as a timing comparison or final SHA evidence. Mutation checks rejected a peer build, wrong SHA/attempt/Node, wrong shard, missing receipt, unexpected skip and partial or empty selection. Local Stage A/B 64/64, Stage D evidence 13/13, External validator, docs, contracts and requirements passed. Hosted upload and measurement impact remain open.
+
+- C6 T22 — independent runtime list vs execution joins now 69/69 Agent and 48/48 Flow, one container and one initial migration phase per file, 34 and 30 Supervisor registrations, both terminal sweeps clean. No new collection file. The comparison with 177e92cda covers 300/300 titles across Company and prompt owners. IT-CBA-05 normal passed with the expanded exact predicate, and yields also occurred during successful progress. That observation does not explain the interrupted handoff or establish stability. T17 retains this incident.
 
 ## Commit Plan
 
