@@ -5,7 +5,7 @@ Created: 2026-12-21
 Planning branch base: `b0620f5e332acc14872a910993cf18a6d4de6be3` (PR #80 merged)
 Reviewed master: [bac7508790df3c523cfa6633aa66470a0673c980](https://github.com/maister-dev/maister/commit/bac7508790df3c523cfa6633aa66470a0673c980)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
-Status: Local implementation in progress. Current work: C7 pilot and C9 validation. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C9 owned External execution and additional controls. Hosted CI is not authorized.
 
 ## Settings
 
@@ -333,7 +333,7 @@ pnpm test:runtime:compatibility
 
 **Objective and owners.** After C9 freeze one candidate. C1 provides the baseline, C8 the equivalence record, C9 the exact lane contracts. Local success does not establish hosted acceptance.
 
-- [ ] **T40 M** Reconcile the current analytics and contributor guide with actual owners, cold/warm protocol, incident reproduction, supported runtimes, platform counts and resource controls. Preserve historical snapshots, resolve stale current guidance and include new commands in existing validation. Commit documentation and acceptance wiring before final SHA qualification.
+- [x] **T40 M** Reconcile the current analytics and contributor guide with actual owners, cold/warm protocol, incident reproduction, supported runtimes, platform counts and resource controls. Preserve historical snapshots, resolve stale current guidance and include new commands in existing validation. Commit documentation and acceptance wiring before final SHA qualification.
 - [ ] **T41 M** Run the complete local matrix below from clean pinned sources, with the final partition and all changed specialized profiles. Verify actual collection and stable counts against the mapping, inventory after teardown, RED witnesses and incremental upgrade plus clean bootstrap. Recheck exact host, Node, DB, browser and role identity. Keep a failed attempt visible.
 - [ ] **T42 M** Compare full candidate vs C1 using the frozen paired protocol. For each cohort record base and final SHA, samples, cache state, baseline, candidate, absolute/relative delta, uncertainty, threshold, disposition, known missing observations and evidence link for every metric. Include failed and cancelled work. Require meaningful improvement in elapsed feedback, full regression cost and peak resource usage plus lower repeated migration, build and seed counts on equivalent scope. Compare ordinary, labelled and master profiles separately. Report any conditional trial declined, the reason and its effect on the overall target. A rejected trial never authorizes a riskier implementation to hit a quota. A neutral or worse result requires further bounded work or an explicit unresolved gate.
 - [ ] **T43 M** After independent owner authorization, verify all hosted jobs and artifacts below on the same final tested SHA. Inspect run ID, attempt, conclusion, platform, evidence and job steps. Re-run affected qualification after any fix, then qualify the complete new final SHA. Keep final receipts outside the frozen checkout. If authorization or infrastructure is absent leave hosted acceptance open.
@@ -470,6 +470,8 @@ Use workflow job IDs below. Unless specified otherwise, ubuntu-latest, Node 24.2
 - C9 local partition. Old YAML captured 39 suites and 550 case titles. 36 suites passed, one case failed and nine were skipped during port publication failures. Diagnostics on retry-batch, migration-personal-destinations and public-credentials passed all 13 and matched the original titles exactly. This did not turn the original run green. Frozen title counts and digests derived from the original collection, cross-checked with passing witnesses. Partition control RED two failures then GREEN 52/52. Inventory 84 A/B + 10 Linux isolation + 1 preflight + 39 External + 742 remainder. Same mandatory job, one selection and both validators. Full execution on the new owner pending.
 
 - C6. Extracted four coordinator operations within IT-CBA-02. The same title passed on the real isolated fixture (68 siblings explicitly filtered). Factored the canonical event sink and memory client without extra setup. Web typecheck passed after extraction. Full suite equivalence and counters remain open.
+
+- C7 and C10. Focused SPC-08 plus auth passed with full and selected seeds on separate cold builds, 294.57 s and 391.56 s respectively. Second build alone took 355.01 s under concurrent validation. No speed claim. Node 24.24.0 Web unit 10,705/10,705 across 1,106 files with External unit report accepted. Updated current analytics and CONTRIBUTING, added short agent instructions to seven support directories. pnpm validate:docs:all passed. These checks predate final acceptance.
 
 ## Commit Plan
 

@@ -34,6 +34,31 @@ failed samples as incomplete evidence. Correlate with pool and migration logs,
 compare against uninstrumented timings and keep raw logs local. Remove private
 evidence after review. The observation label never authorizes cleanup.
 
+### Diagnosing a failed lane
+
+Record SHA, attempt, platform, Node, cache profile, invocation ID and the
+first failing operation. Correlate the process ledger, build stamp and
+database phases before attributing subsequent termination or cleanup errors.
+For a Docker port timeout compare requested versus published bindings,
+container state, health and OOM status at `container-start-inspection`.
+A healthy container may have no host binding. Keep the failed receipt when a
+focused rerun succeeds. Use `pnpm test:stage-ab-lane` and
+`pnpm test:external-collection` to check the owners and rejection controls.
+
+The Linux inventory has 84 Web A/B files, 39 External, 742 remainder,
+ten isolation and one preflight. Darwin omits the Linux driver. Recompute
+these numbers with `pnpm --silent test:inventory` when adding suites.
+Use `pnpm validate:requirements` for all registered groups, including groups
+outside the two umbrella validation scripts.
+
+Browser discovery with `--list` runs without PostgreSQL, seeding or a Next
+build. The focused `e2e/spaces-delivery.spec.ts` command, optionally with
+`--grep <pattern>`, verifies its setup and authenticated project selection
+with Playwright before provisioning admin, platform and Spaces records.
+Other standard selections still receive the full seed. Keep distinct
+`E2E_PORT` and `E2E_SUPERVISOR_PORT` on busy hosts. Serialize runs sharing
+a checkout because the build, runtime and auth files are still shared.
+
 ## Domain entities
 
 - **Test database helper** — owner of a Testcontainers lifecycle.
@@ -193,9 +218,12 @@ CI passes its worker setting through this argument as well.
 export MAISTER_TEST_MAX_WORKERS=1
 export MAISTER_BUILD_MAX_WORKERS=1
 export NODE_OPTIONS=--max-old-space-size=4096
+pnpm validate:requirements
+pnpm --silent test:inventory
 pnpm --filter maister-web test:integration:ab
 pnpm --filter maister-web test:integration:external
 pnpm --filter maister-web test:integration:remainder
+node --input-type=module -e 'import {runStageAbLane} from "./scripts/run-stage-ab-tests.mjs"; import {isolationPreflightFiles} from "./scripts/isolation-ci-evidence.mjs"; await runStageAbLane({slice:"isolation",files:isolationPreflightFiles})'
 pnpm --filter maister-web test:integration:isolation
 pnpm --filter @maister/supervisor test:integration
 pnpm --filter @maister/mcp test:integration
@@ -654,16 +682,16 @@ claim acquisition; it does not extend shutdown or lease timeouts.
 
 ### S5.2 hosted CI repair contract (Implemented; hosted qualification pending)
 
-The mandatory push workflow runs the expensive web A/B inventory once on Node
-24.22.3, in two deterministic, disjoint file lists with a 60-minute limit per
-job. Their union is exactly `laneSuites.web`; the runner tests check complete,
-disjoint ownership. Runtime and supervisor A/B checks run on Node 24.22.3 and
-26.13.1. These four Linux legs run `runtime:check`, keep unique artifacts and
+The mandatory workflow runs the Web A/B inventory on Node 24.22.3 in
+three shards with a 75-minute limit each. The selector assigns files by
+manifest index modulo three. Runner tests check the disjoint union against
+`laneSuites.web`. Runtime and supervisor A/B checks run on Node 24.22.3 and
+26.13.1. These five Linux legs run `runtime:check`, keep unique artifacts and
 upload their actual JSON reporter with `if-no-files-found: error`.
 
-The separate Node 26 compatibility job runs all web unit tests, four integration
-owners (host registration, event ingestion, production boot and real supervisor
-lifecycle), then the complete execution A/B browser lane. It has one test/build
+Node 26.13.1 has a separate Web unit job. Its compatibility job runs four
+integration owners (host registration, event ingestion, production boot and
+real supervisor lifecycle), then the complete execution A/B browser lane. It has one test/build
 worker and a 4 GiB Node heap. This exercises the newer LTS without repeating the
 entire expensive web A/B inventory. The deployment image remains on Node 24;
 local results do not constitute hosted or image qualification.
@@ -1136,7 +1164,7 @@ runner uses Vitest project `integration`; no placeholder/todo cases are active.
 All five Linux controls are implemented and pass their native owning suite,
 including nested mounts, invalid restart, acquisition cancellation and process
 lifecycle cuts. The full selector requires 61 Linux cases and 57 Darwin cases,
-each with a separate preflight. Darwin CI runs parts of 25, 8, 14 and 10 cases. Linux parts
+each with a separate preflight. Darwin CI runs parts of 15, 8, 14, 10, 5 and 5 cases. Linux parts
 and unknown platforms refuse selection. The
 [final native qualification](../../.ai-factory/plans/s53a-linux-isolation.md#final-native-qualification)
 binds the corrective code to its whole-code SHA256 and exact reports. Native

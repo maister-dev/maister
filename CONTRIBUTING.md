@@ -98,6 +98,11 @@ isolation, preflight and the remainder. Serialize Web production builds in
 one checkout. Use `pnpm --filter maister-web test:integration <file> -t <title>`
 for a focused check. Keep explicit filters out of acceptance commands.
 
+Check suite ownership with `pnpm --silent test:inventory` and requirement
+references with `pnpm validate:requirements`. For selector changes, run
+`pnpm test:stage-ab-lane` and `pnpm test:external-collection`. Verify the
+actual reports from the affected lanes before accepting a change.
+
 Run the full Supervisor integration suite with
 `pnpm --filter @maister/supervisor test:integration`. It inventories every
 integration file and uses the existing invocation runner to own processes,
