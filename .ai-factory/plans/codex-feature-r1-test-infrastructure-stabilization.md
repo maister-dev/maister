@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C3 exception receipts and C4 domain readbacks. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C3 retirement evidence and C5 owner checks. Hosted CI is not authorized.
 
 ## Settings
 
@@ -264,6 +264,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Index raw Run inserts in 153 integration files, typed inserts in 230 and direct parent inserts in 254.
   - [x] Classify the 13 current Scratch ledger inserts in the event ingestion, batch and walk suites. Keep the distinct Flow crash reconciliation witness, migration replay and assignment epochs local.
   - [x] Trace 18 Run and related tables to SQL and Drizzle sites, hooks, shared writers and enclosing case IDs. Verify both Node lines including casts and comments.
+  - [x] Classify the six External delegation consumers as pre-existing caller and ancestry rows, including explicit non-child state. Keep child admission in the production route.
   - [ ] Assign intent and requirements to each site and compare valid readback against admission.
 - [ ] **T14 M** Separate readonly scenario definitions, pure typed builders using schema insert types, transaction-bound persistence, real provisioning, owned disposal and outcome assertions. Pass explicit database/client, clock and namespace derived from invocation, worker, case and semantic label. Stable labels support replay, unique physical IDs prevent collision. Return narrow readonly handles. Separate functions for predecessor writers and invalid states, each naming the broken invariant. No arbitrary override bags or flag-driven universal builder.
   - [x] Separate typed graph task and Run definitions from persistence and isolate generated paths.
@@ -277,6 +278,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [ ] Complete remaining domain rows and their vertical readbacks.
 - [ ] **T16 M** Move remaining repeated current-state SQL in audited cohorts to the proven helpers. Prove same scenario in two namespaces, order reversal, denied/mixed scope and stale fence refusals. Simulate one mandatory-field change in a disposable type/fixture control, identify affected definitions and callers without modifying production schema. Require explicit review of new raw exceptions.
   - [x] Simulate a mandatory GraphRun field in memory and typecheck the builder and 78 consumer files before and after changing one definition.
+  - [x] Replace 17 delegation SQL sites with typed coordinator and agent positions. Confirm all 65 cases including routing, promotion, messaging and child ID contracts.
   - [ ] Complete current-state migrations, two-namespace and denial controls and review raw exceptions.
 
 | Existing seam | Explicit composition and witnesses |
@@ -866,6 +868,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T34/T41. Darwin arm64 24.22.3, CI, one worker, 4096 MiB old space, invocation 745a2c92-50bd-4083-b5cc-954b9ed952e1. Wall 7458.161 s, peak reported by time -l 25220612096 bytes (not simultaneous tree RSS). 724/742 files green, 5946 passed, 52 failed, orchestrator setup prevented one case. Expanded title multiset matches exactly, including failures. First failures: Scratch authz mock (idle, redrive, pressure, five unhandled redrive rejections), workbench authz, ownership roots (permission, two pressure consumers and context mounts), project registration 422 in two suites, task number collision, two cutoff schema expectations, Run preparation stage, three cost reconciliation checks, Attention disconnect, two Scratch visibility assertions and browser state ownership in orchestrator. 780 bare receipts, 583 main, 93 cutoff and 79 dual lineage migrations. Eight startup cleanup observations, seven pre-query retries. Do not use receipt count differences alone as a leak verdict or count this failed execution as an acceptance pass.
 
 - T14. The remainder reached tasks_project_number_uq before the deleted sibling scenario. The typed project-local allocation now assigns 2 alongside the graph task at 1 and deliberately retains number 1 in the separate project. Wait resolver and HITL host pressure passed 10/10 on Node 24.22.3.
+
+- T13/T16. Moved 12 agent and five coordinator row definitions into the delegation layer. The six collected owners (delegate, delegate-agent-compat, message, promote-rework, star-routing and child-run-id-contract) keep their original IDs, stimuli and assertions. Explicit parent, root, project, agent and nullable task keep negative relationships local. Real PostgreSQL 65/65 at Node 24.22.3. No changes to route admission or credentials.
 
 ## Commit Plan
 

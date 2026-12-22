@@ -16,6 +16,10 @@ import {
   vi,
 } from "vitest";
 
+import {
+  delegationAgent,
+  insertDelegationMember,
+} from "@/test-support/delegation-tree";
 import { bindQueuedDelegationResponse } from "@/test-support/queued-delegation";
 import {
   countRows,
@@ -219,10 +223,15 @@ describe("run_delegate — agent-target compatibility replay (ADR-163 REQ-02)", 
       const worker = await seedAgent(ctx, { id: "worker" });
       const rootRunId = randomUUID();
 
-      await pool.query(
-        `INSERT INTO "runs" ("id", "run_kind", "agent_id", "project_id", "status", "flow_version", "flow_revision")
-         VALUES ($1, 'agent', $2, $3, 'Running', 'agent', 'manual')`,
-        [rootRunId, orchestrator, ctx.projectId],
+      await insertDelegationMember(
+        db,
+        delegationAgent({
+          id: rootRunId,
+          projectId: ctx.projectId,
+          agentId: orchestrator,
+          parentRunId: null,
+          rootRunId: null,
+        }),
       );
 
       const { secret } = await seedOrchestratorRun(ctx, {
@@ -395,10 +404,15 @@ describe("run_delegate — agent-target compatibility replay (ADR-163 REQ-02)", 
           [r0, null],
           [r1, r0],
         ] as [string, string | null][]) {
-          await pool.query(
-            `INSERT INTO "runs" ("id", "run_kind", "agent_id", "project_id", "status", "flow_version", "flow_revision", "parent_run_id", "root_run_id")
-             VALUES ($1, 'agent', $2, $3, 'Running', 'agent', 'manual', $4, $5)`,
-            [id, orchestrator, ctx.projectId, parent, parent],
+          await insertDelegationMember(
+            db,
+            delegationAgent({
+              id,
+              projectId: ctx.projectId,
+              agentId: orchestrator,
+              parentRunId: parent,
+              rootRunId: parent,
+            }),
           );
           await pool.query(
             `INSERT INTO "run_sessions" ("id", "run_id", "session_name", "runner_id")

@@ -23,6 +23,10 @@ import {
   vi,
 } from "vitest";
 
+import {
+  delegationCoordinator,
+  insertDelegationMember,
+} from "@/test-support/delegation-tree";
 import { bindQueuedDelegationResponse } from "@/test-support/queued-delegation";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import * as schemaModule from "@/lib/db/schema";
@@ -257,11 +261,15 @@ async function seedOrchestratorRun(
 ): Promise<{ runId: string; secret: string }> {
   const runId = randomUUID();
 
-  await pool.query(
-    `INSERT INTO "runs" ("id", "run_kind", "project_id",
-       "status", "flow_version", "flow_revision", "root_run_id")
-     VALUES ($1, 'flow', $2, 'Running', 'v1', 'manual', $1)`,
-    [runId, projectId],
+  await insertDelegationMember(
+    db,
+    delegationCoordinator({
+      id: runId,
+      projectId,
+      taskId: null,
+      parentRunId: null,
+      rootRunId: runId,
+    }),
   );
 
   await pool.query(
