@@ -735,6 +735,13 @@ it("unions the verified browser sets without sharing mutable review data", () =>
   const review = "flow-firefox/output-repair-rework.spec.ts";
   const spaces = "authed/spaces-delivery.spec.ts";
 
+  const admin = "authed/admin-users.spec.ts";
+
+  expect(selectBrowserSeed([setup, admin])).toBe("base");
+  expect(selectBrowserSeed([setup, admin, spaces])).toBe("spaces");
+  expect(
+    selectBrowserSeed([setup, admin, "authed/m13-assignments.spec.ts"]),
+  ).toBe("standard");
   expect(selectBrowserSeed([setup, review])).toBe("base");
   expect(selectBrowserSeed([setup, spaces, review])).toBe("spaces");
   expect(selectBrowserSeed([setup, review, spaces])).toBe("spaces");

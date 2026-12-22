@@ -17,7 +17,7 @@ const profiles = {
   "authed/activity-feed.spec.ts": standard("activityFeed"),
   "authed/admin-execution-host.spec.ts": standard("users", "scratch"),
   "authed/admin-scheduler.spec.ts": standard(),
-  "authed/admin-users.spec.ts": standard("users"),
+  "authed/admin-users.spec.ts": { seed: "base", reads: [] },
   "authed/adr160-rework-claim.spec.ts": standard("adr160"),
   "authed/adr161-node-interrupt.spec.ts": standard("adr161"),
   "authed/agent-mentions.spec.ts": standard(),

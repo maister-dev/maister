@@ -74,8 +74,6 @@ const MEMBER_EMAIL = "e2e-member@maister.local";
 const MEMBER_PASSWORD = "E2eMember!pass1";
 const EDIT_TARGET_EMAIL = "e2e-edit-target@maister.local";
 const EDIT_TARGET_PASSWORD = "E2eEditTarget!pass1";
-const DELETABLE_EMAIL = "e2e-deletable@maister.local";
-const DELETABLE_PASSWORD = "E2eDeletable!pass1";
 const MEMBER_CANDIDATE_EMAIL = "e2e-member-candidate@maister.local";
 const MEMBER_CANDIDATE_PASSWORD = "E2eMemberCandidate!pass1";
 
@@ -8565,7 +8563,6 @@ async function main(): Promise<void> {
         EDIT_TARGET_EMAIL,
         M22_VIEWER_EMAIL,
         M22_READER_EMAIL,
-        DELETABLE_EMAIL,
         MEMBER_CANDIDATE_EMAIL,
       ],
     ]);
@@ -8617,15 +8614,6 @@ async function main(): Promise<void> {
       name: "E2E Edit Target",
       role: "member",
       accountStatus: "active",
-      mustChangePassword: false,
-    });
-    // Unused pending account — no project_members rows → hard-delete eligible.
-    const deletable = await insertUser(pool, {
-      email: DELETABLE_EMAIL,
-      password: DELETABLE_PASSWORD,
-      name: "E2E Deletable",
-      role: "member",
-      accountStatus: "pending",
       mustChangePassword: false,
     });
     // Active member with no project membership — target for add/re-role/remove tests.
@@ -8928,7 +8916,6 @@ You answer when summoned by an @mention.
         disabled,
         member,
         editTarget,
-        deletable,
         memberCandidate,
       },
       byKey: {

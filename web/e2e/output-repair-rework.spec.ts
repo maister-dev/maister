@@ -2,28 +2,18 @@
 // rework workspace/session pickers, confirmationFingerprint-bound submission,
 // full rework (fresh-attempt) session lock, and Run UI output-repair visibility
 // without leaking private snapshots or raw acpSessionId values.
-import { createHash } from "node:crypto";
-
 import { expect, test } from "@playwright/test";
 
 import { withE2EDb } from "./_seed/db";
 import { loadBrowserBase } from "./_seed/fixtures";
 import { seedOutputRepairReworkFixture } from "./_seed/output-repair";
+import { scenarioNamespace } from "./_seed/scenario-namespace";
 
 test("E2E-RWS-06 @flow-controls Human Gate rework workspace/session pickers, full rework lock, fingerprint submission, and repair summary visibility", async ({
   page,
   context,
 }, testInfo) => {
-  const namespace = createHash("sha256")
-    .update(
-      JSON.stringify([
-        testInfo.project.name,
-        testInfo.testId,
-        testInfo.repeatEachIndex,
-      ]),
-    )
-    .digest("hex")
-    .slice(0, 20);
+  const namespace = scenarioNamespace(testInfo);
   const fx = await withE2EDb((pool) =>
     seedOutputRepairReworkFixture(
       pool,
