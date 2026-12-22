@@ -1,10 +1,12 @@
 import type { BootedHost } from "../src/__tests__/_fixtures/boot-host";
 
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, readdir, readFile } from "node:fs/promises";
 import { cpus, release, tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
+import { setTimeout as delay } from "node:timers/promises";
 
 import {
   bootHost,
@@ -14,11 +16,10 @@ import {
   fenceFor,
   postJson,
 } from "../src/__tests__/_fixtures/boot-host";
+import { ProtectedSessionCreateResultSchema } from "../src/runtime-events";
 import { isSupervisorError } from "../src/types";
 
-const fixture = "mock-acp-lifecycle.mjs";
-const freshCount = 20;
-const reusedCount = 30;
+import { bootDarwinBenchmarkHost } from "./isolation/darwin-benchmark-host";
 
 type Limits = Readonly<{ p50Ms: number; p95Ms: number }>;
 type Distribution = Readonly<{
@@ -34,6 +35,7 @@ type Failure = Readonly<{
   outcome: "refused" | "timeout" | "failed";
   status?: number;
   reason: string;
+  retainedRuntimeRoot?: string;
 }>;
 
 class BenchmarkError extends Error {}
@@ -55,7 +57,27 @@ function responseFailure(body: unknown): BenchmarkError {
   )
     return new BenchmarkError("operation_timeout");
 
+  if (
+    body &&
+    typeof body === "object" &&
+    "code" in body &&
+    typeof body.code === "string"
+  )
+    return new BenchmarkError(body.code);
+
   return new BenchmarkError("unexpected_http_status");
+}
+
+async function awaitNativeCleanup(root: string): Promise<void> {
+  const deadline = performance.now() + 5000;
+
+  while ((await readdir(root)).some((name) => name.startsWith("owned."))) {
+    requireEvidence(
+      performance.now() < deadline,
+      "unconfirmed_native_retirement",
+    );
+    await delay(25);
+  }
 }
 
 async function limitsForHost(): Promise<Limits | null> {
@@ -93,6 +115,21 @@ function summarize(
 
 /** From supervisor/ run env -i PATH="$PATH" HOME="$emptyDir" node --import tsx scripts/benchmark-acp-startup.ts. */
 async function benchmark(): Promise<void> {
+  const args = process.argv.slice(2);
+
+  requireEvidence(
+    args.every((arg) => arg === "--darwin-offline" || arg === "--smoke") &&
+      new Set(args).size === args.length,
+    "unsupported_benchmark_arguments",
+  );
+  const offline = args.includes("--darwin-offline");
+  const smoke = args.includes("--smoke");
+
+  requireEvidence(!offline || process.platform === "darwin", "darwin_required");
+  const fixture = offline ? "darwin-offline-acp.c" : "mock-acp-lifecycle.mjs";
+  const freshCount = smoke ? 1 : 20;
+  const reusedCount = smoke ? 1 : 30;
+
   requireEvidence(process.env.HOME, "temporary_home_required");
   requireEvidence(
     (await readdir(process.env.HOME)).length === 0,
@@ -107,7 +144,7 @@ async function benchmark(): Promise<void> {
   const revision = execFileSync("git", ["rev-parse", "HEAD"], {
     encoding: "utf8",
   }).trim();
-  const limits = await limitsForHost();
+  const limits = offline || smoke ? null : await limitsForHost();
   const failures: Failure[] = [];
   const fresh: number[] = [];
   const reused: number[] = [];
@@ -141,17 +178,40 @@ async function benchmark(): Promise<void> {
             ? "refused"
             : "failed";
 
-      failures.push({ runId, stage, outcome, status, reason });
+      failures.push({
+        runId,
+        stage,
+        outcome,
+        status,
+        reason,
+        ...(stage === "cleanup" && runtimeRoot
+          ? { retainedRuntimeRoot: runtimeRoot }
+          : {}),
+      });
     }
 
     try {
-      runtimeRoot = await mkdtemp(join(tmpdir(), "maister-acp-startup-"));
-      host = await bootHost({ fixture, runtimeRoot });
+      runtimeRoot = await mkdtemp(
+        offline ? "/tmp/ms-b." : join(tmpdir(), "maister-acp-startup-"),
+      );
+      const enforced = offline
+        ? await bootDarwinBenchmarkHost(runtimeRoot)
+        : null;
+
+      host = enforced?.host ?? (await bootHost({ fixture, runtimeRoot }));
       for (runId of runIds) {
         stage = "prepare";
         status = undefined;
-        const fence = fenceFor(host, runId);
-        const request = await createEnvelope(host, fence);
+        const nativeFence = {
+          runId: randomUUID(),
+          hostKey: host.hostState.hostKey,
+          assignmentId: randomUUID(),
+          assignmentEpoch: 1,
+        };
+        const fence = enforced ? nativeFence : fenceFor(host, runId);
+        const request = enforced
+          ? await enforced.prepare(nativeFence)
+          : await createEnvelope(host, fence);
 
         stage = "create";
         attempted++;
@@ -187,6 +247,17 @@ async function benchmark(): Promise<void> {
           live.record.createdByCommandId === request.command.id,
           "command_mismatch",
         );
+        const applied = enforced
+          ? ProtectedSessionCreateResultSchema.parse(launched.body)
+              .isolationApplied
+          : null;
+
+        if (applied)
+          requireEvidence(
+            host.hostState.isolation.get(applied.executionId)?.phase ===
+              "applied",
+            "missing_isolation_application",
+          );
         if (runId === "warmup") warmupMs = elapsed;
         else if (runId.startsWith("fresh-")) fresh.push(elapsed);
         else reused.push(elapsed);
@@ -201,7 +272,9 @@ async function benchmark(): Promise<void> {
 
         status = stopped.status;
         if (status !== 204) throw responseFailure(stopped.body);
-        const [processRecord] = host.hostState.sessionProcessesForRun(runId);
+        const [processRecord] = host.hostState.sessionProcessesForRun(
+          fence.runId,
+        );
 
         requireEvidence(
           processRecord?.commandId === request.command.id,
@@ -211,6 +284,12 @@ async function benchmark(): Promise<void> {
           processRecord.phase === "released",
           "process_not_released",
         );
+        if (applied)
+          requireEvidence(
+            host.hostState.isolation.get(applied.executionId)
+              ?.retirement_kind === "scope_empty",
+            "isolation_scope_not_retired",
+          );
         deleted++;
       }
     } catch (error) {
@@ -229,6 +308,7 @@ async function benchmark(): Promise<void> {
       if (runtimeRoot) {
         stage = "cleanup";
         try {
+          if (offline) await awaitNativeCleanup(runtimeRoot);
           await cleanupRuntimeRoot(runtimeRoot);
           rootsRemoved++;
         } catch (error) {
@@ -266,7 +346,10 @@ async function benchmark(): Promise<void> {
     cpu: cpus()[0].model,
     uid: process.geteuid?.(),
     fixture,
-    topology: "synthetic-direct-adopted-directory",
+    topology: offline
+      ? "synthetic-darwin-developer-launchd-worktree"
+      : "synthetic-direct-adopted-directory",
+    mode: smoke ? "smoke" : "benchmark",
     valid,
     attempted,
     deleted,
