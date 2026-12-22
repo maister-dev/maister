@@ -23,6 +23,7 @@ import {
 
 import { objectDigest } from "../../../../runtime/object-integrity";
 
+import { insertActivePrincipal } from "@/test-support/active-principal";
 import { createDirectKnowledgeRecord } from "@/lib/brain/knowledge-direct";
 import { captureKnowledgeSource } from "@/lib/brain/knowledge-source-capture";
 import {
@@ -48,7 +49,7 @@ import {
 import { seedProjectRow, seedRun, seedWorkspace } from "@/test-support/execution-host-seed";
 import { git, initRepoWithWorktree } from "@/test-support/git-fixture";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
-import { seedLibrarianPlatform } from "@/test-support/librarian-seed";
+import { addProjectMember, seedLibrarianPlatform } from "@/test-support/librarian-seed";
 import {
   startMainAndBrainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -112,36 +113,7 @@ async function insertUser(
   role: "admin" | "member" | "viewer" = "member",
   name?: string,
 ): Promise<SessionUser> {
-  const id = randomUUID();
-  const email = `${id}@example.test`;
-  const displayName = name ?? `User ${id.slice(0, 6)}`;
-
-  await database.pool.query(
-    `INSERT INTO users (id, email, name, role, account_status, must_change_password)
-     VALUES ($1, $2, $3, $4, 'active', false)`,
-    [id, email, displayName, role],
-  );
-
-  return {
-    id,
-    role,
-    accountStatus: "active",
-    mustChangePassword: false,
-    email,
-    name: displayName,
-  };
-}
-
-async function addProjectMember(
-  projectId: string,
-  userId: string,
-  role: "owner" | "admin" | "member" | "viewer" = "member",
-): Promise<void> {
-  await database.pool.query(
-    `INSERT INTO project_members (id, project_id, user_id, role)
-     VALUES ($1, $2, $3, $4)`,
-    [randomUUID(), projectId, userId, role],
-  );
+  return insertActivePrincipal(database.db, { role, name });
 }
 
 async function removeProjectMember(
@@ -456,9 +428,21 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
       slug: "secret-gamma",
     });
 
-    await addProjectMember(projA.id, owner.id, "owner");
-    await addProjectMember(projB.id, owner.id, "owner");
-    await addProjectMember(projC.id, owner.id, "owner");
+    await addProjectMember(database.db, {
+      projectId: projA.id,
+      userId: owner.id,
+      role: "owner",
+    });
+    await addProjectMember(database.db, {
+      projectId: projB.id,
+      userId: owner.id,
+      role: "owner",
+    });
+    await addProjectMember(database.db, {
+      projectId: projC.id,
+      userId: owner.id,
+      role: "owner",
+    });
 
     await insertTask(projA.id, 1, "Alpha API schema");
     await insertTask(projB.id, 2, "Beta consumer retry");
@@ -483,8 +467,16 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
       space.revision,
       { role: "reader" },
     );
-    await addProjectMember(projA.id, otherUser.id, "viewer");
-    await addProjectMember(projB.id, otherUser.id, "viewer");
+    await addProjectMember(database.db, {
+      projectId: projA.id,
+      userId: otherUser.id,
+      role: "viewer",
+    });
+    await addProjectMember(database.db, {
+      projectId: projB.id,
+      userId: otherUser.id,
+      role: "viewer",
+    });
 
     const { discussionId, turnId } = await seedSpaceDiscussionWithTurn({
       spaceId: space.id,
@@ -897,9 +889,21 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
       slug: "tok-proj-c",
     });
 
-    await addProjectMember(projA.id, owner.id, "owner");
-    await addProjectMember(projB.id, owner.id, "owner");
-    await addProjectMember(projC.id, owner.id, "owner");
+    await addProjectMember(database.db, {
+      projectId: projA.id,
+      userId: owner.id,
+      role: "owner",
+    });
+    await addProjectMember(database.db, {
+      projectId: projB.id,
+      userId: owner.id,
+      role: "owner",
+    });
+    await addProjectMember(database.db, {
+      projectId: projC.id,
+      userId: owner.id,
+      role: "owner",
+    });
 
     const space = await createSpace(
       database.db as unknown as SpaceDb,
@@ -1499,7 +1503,11 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
     const actor = await insertUser();
     const project = await seedProjectRow(database.db);
 
-    await addProjectMember(project.id, actor.id, "owner");
+    await addProjectMember(database.db, {
+      projectId: project.id,
+      userId: actor.id,
+      role: "owner",
+    });
     await database.pool.query(
       "UPDATE projects SET brain_enabled=true WHERE id=$1",
       [project.id],
@@ -1585,8 +1593,16 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
       slug: "fence-proj-a",
     });
 
-    await addProjectMember(projA.id, owner.id, "owner");
-    await addProjectMember(projA.id, coOwner.id, "owner");
+    await addProjectMember(database.db, {
+      projectId: projA.id,
+      userId: owner.id,
+      role: "owner",
+    });
+    await addProjectMember(database.db, {
+      projectId: projA.id,
+      userId: coOwner.id,
+      role: "owner",
+    });
 
     const space = await createSpace(
       database.db as unknown as SpaceDb,
@@ -1701,7 +1717,11 @@ describe("Scoped space_librarian turns, token isolation, and /api/runs guards (T
       slug: "act-proj-a",
     });
 
-    await addProjectMember(projA.id, owner.id, "owner");
+    await addProjectMember(database.db, {
+      projectId: projA.id,
+      userId: owner.id,
+      role: "owner",
+    });
 
     const space = await createSpace(
       database.db as unknown as SpaceDb,

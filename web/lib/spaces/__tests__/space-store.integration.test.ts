@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { addProjectMember } from "@/test-support/librarian-seed";
 import { hashPassword } from "@/lib/password";
 import {
   seedProject,
@@ -61,18 +62,6 @@ async function insertUser(
     email,
     name,
   };
-}
-
-async function addProjectMember(
-  projectId: string,
-  userId: string,
-  role: "owner" | "admin" | "member" | "viewer",
-): Promise<void> {
-  await database.pool.query(
-    `INSERT INTO project_members (id, project_id, user_id, role)
-     VALUES ($1, $2, $3, $4)`,
-    [randomUUID(), projectId, userId, role],
-  );
 }
 
 beforeAll(async () => {
@@ -157,7 +146,11 @@ describe("Space aggregate store & authority (V01 / SPC-01..05, SPC-09)", () => {
     const member = await insertUser("member");
     const projectId = await seedProject(database.db, { slug: "idem-proj" });
 
-    await addProjectMember(projectId, member.id, "admin");
+    await addProjectMember(database.db, {
+      projectId,
+      userId: member.id,
+      role: "admin",
+    });
 
     const key = "idem-create-key-01";
     const first = await createSpace(database.db, member, key, {
@@ -324,7 +317,11 @@ describe("Space aggregate store & authority (V01 / SPC-01..05, SPC-09)", () => {
     });
     const projectId = await seedProject(database.db, { slug: "orphan-proj" });
 
-    await addProjectMember(projectId, owner.id, "owner");
+    await addProjectMember(database.db, {
+      projectId,
+      userId: owner.id,
+      role: "owner",
+    });
 
     const space1 = await createSpace(database.db, owner, "orphan-space-1", {
       slug: "orphan-space-one",
@@ -460,9 +457,21 @@ describe("Space aggregate store & authority (V01 / SPC-01..05, SPC-09)", () => {
     const projectA = await seedProject(database.db, { slug: "dual-a" });
     const projectB = await seedProject(database.db, { slug: "dual-b" });
 
-    await addProjectMember(projectA, owner.id, "admin");
-    await addProjectMember(projectB, owner.id, "member"); // lacks manageMembers!
-    await addProjectMember(projectA, contrib.id, "owner");
+    await addProjectMember(database.db, {
+      projectId: projectA,
+      userId: owner.id,
+      role: "admin",
+    });
+    await addProjectMember(database.db, {
+      projectId: projectB,
+      userId: owner.id,
+      role: "member",
+    }); // lacks manageMembers!
+    await addProjectMember(database.db, {
+      projectId: projectA,
+      userId: contrib.id,
+      role: "owner",
+    });
 
     const space1 = await createSpace(database.db, owner, "dual-space-1", {
       slug: "dual-space-one",
@@ -539,7 +548,11 @@ describe("Space aggregate store & authority (V01 / SPC-01..05, SPC-09)", () => {
     // Concurrent enroll race on projectC -> deterministic 409 (not 500).
     const projectC = await seedProject(database.db, { slug: "race-c" });
 
-    await addProjectMember(projectC, owner.id, "owner");
+    await addProjectMember(database.db, {
+      projectId: projectC,
+      userId: owner.id,
+      role: "owner",
+    });
     const [e1, e2] = await Promise.allSettled([
       enrollSpaceProject(
         database.db,
@@ -627,7 +640,11 @@ describe("Space aggregate store & authority (V01 / SPC-01..05, SPC-09)", () => {
         slug: `cap-proj-${i}-${randomUUID().slice(0, 6)}`,
       });
 
-      await addProjectMember(pid, owner.id, "owner");
+      await addProjectMember(database.db, {
+        projectId: pid,
+        userId: owner.id,
+        role: "owner",
+      });
       batchProjects.push(pid);
     }
 
@@ -643,7 +660,11 @@ describe("Space aggregate store & authority (V01 / SPC-01..05, SPC-09)", () => {
       slug: "cap-proj-51",
     });
 
-    await addProjectMember(extraProject, owner.id, "owner");
+    await addProjectMember(database.db, {
+      projectId: extraProject,
+      userId: owner.id,
+      role: "owner",
+    });
 
     await expect(
       enrollSpaceProject(
@@ -664,7 +685,11 @@ describe("Space aggregate store & authority (V01 / SPC-01..05, SPC-09)", () => {
     const readerNoProj = await insertUser("member");
     const projectId = await seedProject(database.db, { slug: "ref-proj" });
 
-    await addProjectMember(projectId, owner.id, "owner");
+    await addProjectMember(database.db, {
+      projectId,
+      userId: owner.id,
+      role: "owner",
+    });
     const { runId } = await seedScratchRun(database.db, {
       projectId,
       createdByUserId: owner.id,

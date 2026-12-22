@@ -18,6 +18,8 @@ import {
   vi,
 } from "vitest";
 
+import { insertActivePrincipal } from "@/test-support/active-principal";
+import { addProjectMember } from "@/test-support/librarian-seed";
 import { spaceDiscussionEvents, spaceDiscussions } from "@/lib/db/schema";
 import * as schema from "@/lib/db/schema";
 import { seedProjectRow } from "@/test-support/execution-host-seed";
@@ -65,24 +67,7 @@ async function insertUser(
   role: "admin" | "member" | "viewer" = "member",
   name?: string,
 ): Promise<SessionUser> {
-  const id = randomUUID();
-  const email = `${id}@example.test`;
-  const displayName = name ?? `User ${id.slice(0, 6)}`;
-
-  await database.pool.query(
-    `INSERT INTO users (id, email, name, role, account_status, must_change_password)
-     VALUES ($1, $2, $3, $4, 'active', false)`,
-    [id, email, displayName, role],
-  );
-
-  return {
-    id,
-    role,
-    accountStatus: "active",
-    mustChangePassword: false,
-    email,
-    name: displayName,
-  };
+  return insertActivePrincipal(database.db, { role, name });
 }
 
 function parseSseFrame(raw: string): {
@@ -461,11 +446,11 @@ describe("Space discussion pointer-only SSE stream (T10 / SDS-09, SDS-10, EDGE-S
       slug: "stream-rev-proj",
     });
 
-    await database.pool.query(
-      `INSERT INTO project_members (id, project_id, user_id, role)
-       VALUES ($1, $2, $3, 'owner')`,
-      [randomUUID(), proj.id, owner.id],
-    );
+    await addProjectMember(database.db, {
+      projectId: proj.id,
+      userId: owner.id,
+      role: "owner",
+    });
 
     const space = await createSpace(
       database.db as unknown as SpaceDb,
@@ -532,10 +517,11 @@ describe("Space discussion pointer-only SSE stream (T10 / SDS-09, SDS-10, EDGE-S
       );
       expect(queryTracker.count()).toBe(idleQueryCount);
 
-      await database.pool.query(
-        "INSERT INTO project_members (id, project_id, user_id, role) VALUES ($1, $2, $3, 'viewer')",
-        [randomUUID(), unrelatedProject.id, reader.id],
-      );
+      await addProjectMember(database.db, {
+        projectId: unrelatedProject.id,
+        userId: reader.id,
+        role: "viewer",
+      });
       const afterUnrelatedGrant = await stream.next();
 
       expect(parseSseFrame(afterUnrelatedGrant.value!).data.type).toBe(

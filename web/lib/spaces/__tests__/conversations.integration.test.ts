@@ -5,6 +5,8 @@ import { randomUUID } from "node:crypto";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { insertActivePrincipal } from "@/test-support/active-principal";
+import { addProjectMember } from "@/test-support/librarian-seed";
 import { seedProject } from "@/test-support/execution-host-seed";
 import {
   startMainAndBrainPostgresTestDb,
@@ -59,36 +61,7 @@ async function insertUser(
   role: "admin" | "member" | "viewer" = "member",
   opts: { name?: string } = {},
 ): Promise<SessionUser> {
-  const id = randomUUID();
-  const email = `${id}@example.test`;
-  const name = opts.name ?? `User ${id.slice(0, 6)}`;
-
-  await database.pool.query(
-    `INSERT INTO users (id, email, name, role, account_status, must_change_password)
-     VALUES ($1, $2, $3, $4, 'active', false)`,
-    [id, email, name, role],
-  );
-
-  return {
-    id,
-    role,
-    accountStatus: "active",
-    mustChangePassword: false,
-    email,
-    name,
-  };
-}
-
-async function addProjectMember(
-  projectId: string,
-  userId: string,
-  role: "owner" | "admin" | "member" | "viewer",
-): Promise<void> {
-  await database.pool.query(
-    `INSERT INTO project_members (id, project_id, user_id, role)
-     VALUES ($1, $2, $3, $4)`,
-    [randomUUID(), projectId, userId, role],
-  );
+  return insertActivePrincipal(database.db, { role, name: opts.name });
 }
 
 async function insertTask(projectId: string, title: string): Promise<string> {
@@ -153,8 +126,16 @@ describe("Space discussions store, binding & source-filtered reads (T07 / SDS-01
 
     const projectId = await seedProject(database.db, { slug: "disc-proj-a" });
 
-    await addProjectMember(projectId, owner.id, "admin");
-    await addProjectMember(projectId, projectViewer.id, "viewer");
+    await addProjectMember(database.db, {
+      projectId,
+      userId: owner.id,
+      role: "admin",
+    });
+    await addProjectMember(database.db, {
+      projectId,
+      userId: projectViewer.id,
+      role: "viewer",
+    });
 
     const space = await createSpace(database.db, owner, "key-space-disc-01", {
       slug: "disc-space-one",
@@ -334,9 +315,21 @@ describe("Space discussions store, binding & source-filtered reads (T07 / SDS-01
       slug: "bind-private-proj",
     });
 
-    await addProjectMember(sharedProjectId, owner.id, "admin");
-    await addProjectMember(sharedProjectId, reader.id, "viewer");
-    await addProjectMember(privateProjectId, owner.id, "admin");
+    await addProjectMember(database.db, {
+      projectId: sharedProjectId,
+      userId: owner.id,
+      role: "admin",
+    });
+    await addProjectMember(database.db, {
+      projectId: sharedProjectId,
+      userId: reader.id,
+      role: "viewer",
+    });
+    await addProjectMember(database.db, {
+      projectId: privateProjectId,
+      userId: owner.id,
+      role: "admin",
+    });
     // Notice: reader is NOT a member of privateProjectId!
 
     const targetSpace = await createSpace(
@@ -540,7 +533,11 @@ describe("Space discussions store, binding & source-filtered reads (T07 / SDS-01
       slug: "bind-space-hidden-proj",
     });
 
-    await addProjectMember(restrictedEnrolledProject, owner.id, "admin");
+    await addProjectMember(database.db, {
+      projectId: restrictedEnrolledProject,
+      userId: owner.id,
+      role: "admin",
+    });
     await database.pool.query(
       `INSERT INTO space_projects (id, space_id, project_id, status, added_in_generation)
        VALUES ($1, $2, $3, 'active', 2)`,
@@ -835,8 +832,16 @@ describe("Space discussions store, binding & source-filtered reads (T07 / SDS-01
       slug: "msg-excluded-proj",
     });
 
-    await addProjectMember(enrolledProjectId, owner.id, "admin");
-    await addProjectMember(excludedProjectId, owner.id, "admin");
+    await addProjectMember(database.db, {
+      projectId: enrolledProjectId,
+      userId: owner.id,
+      role: "admin",
+    });
+    await addProjectMember(database.db, {
+      projectId: excludedProjectId,
+      userId: owner.id,
+      role: "admin",
+    });
 
     const excludedTaskId = await insertTask(
       excludedProjectId,

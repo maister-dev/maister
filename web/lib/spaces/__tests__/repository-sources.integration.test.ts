@@ -7,6 +7,8 @@ import path from "node:path";
 
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
+import { projectMembers } from "@/lib/db/schema";
+import { insertActivePrincipal } from "@/test-support/active-principal";
 import { seedProjectRow } from "@/test-support/execution-host-seed";
 import { git, initRepo } from "@/test-support/git-fixture";
 import { startMainPostgresTestDb } from "@/test-support/pg-container";
@@ -43,20 +45,20 @@ it("IT-SDS-REPO-01 records tracked file provenance at the turn-pinned revision",
     const revision = await git(repoPath, "rev-parse", "HEAD");
     const product = await seedProjectRow(database.db, { repoPath });
     const excluded = await seedProjectRow(database.db);
-    const userId = randomUUID();
+    const { id: userId } = await insertActivePrincipal(database.db, {
+      role: "member",
+      name: "Owner",
+    });
     const spaceId = randomUUID();
     const discussionId = randomUUID();
     const turnId = randomUUID();
     const triggerId = randomUUID();
 
-    await database.pool.query(
-      "INSERT INTO users (id, email, name, role, account_status) VALUES ($1, $2, 'Owner', 'member', 'active')",
-      [userId, `${userId}@example.test`],
-    );
-    await database.pool.query(
-      "INSERT INTO project_members (id, project_id, user_id, role) VALUES ($1, $2, $3, 'member'), ($4, $5, $3, 'member')",
-      [randomUUID(), product.id, userId, randomUUID(), excluded.id],
-    );
+    // Both grants exist. Only the turn's pinned selection excludes the second repository.
+    await database.db.insert(projectMembers).values([
+      { projectId: product.id, userId, role: "member" },
+      { projectId: excluded.id, userId, role: "member" },
+    ]);
     await database.pool.query(
       "INSERT INTO spaces (id, name, slug, created_by_user_id) VALUES ($1, 'Platform', 'repo-sources', $2)",
       [spaceId, userId],

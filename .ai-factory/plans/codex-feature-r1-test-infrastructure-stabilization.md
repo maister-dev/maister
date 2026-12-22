@@ -7,14 +7,14 @@ Planning review master: [bac7508790df3c523cfa6633aa66470a0673c980](https://githu
 Implementation base: [177e92cda01b66ce0c01026589dc09595b0497ed](https://github.com/maister-dev/maister/commit/177e92cda01b66ce0c01026589dc09595b0497ed)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
 
-**Progress** — 19 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
+**Progress** — 20 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
 
 | Phase | Complete | In progress | Conditional, waiting for evidence | Other open |
 | --- | --- | --- | --- | --- |
 | 1 — Inventory, failure classification and baseline | T04a | T01, T02, T03, T04 | — | — |
 | 2 — Observability and resource lifecycle | T05, T06, T07, T08a | T08 | — | — |
 | 3 — PostgreSQL lifecycle and pilot | T10, T11, T12 | T09 | — | — |
-| 4 — Typed domain fixtures | — | T13, T14, T15, T16 | — | — |
+| 4 — Typed domain fixtures | T15 | T13, T14, T16 | — | — |
 | 5 — Systemic instability and incident closure | — | T17, T18, T19, T20, T21 | — | — |
 | 6 — Large integration suites and support | T22, T23, T24, T25 | — | — | — |
 | 7 — E2E fixture architecture | T26a, T29 | T26, T27, T28 | T30 | — |
@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C5 combined recovery experiment and C7/C9 broad runs. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C5 turn recovery and browser timestamp collisions. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -290,7 +290,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Verify the graph storage correction across the 26 permission deadline, host pressure, context mount and worktree cases.
   - [x] Validate typed recovery, delegation, host and Workbench definitions against Drizzle. Require Scratch inputs before writes and use a common clock for Run status and workspace fields.
   - [ ] Verify named invalid states and explicit clock and namespace handling across domains.
-- [ ] **T15 M** Migrate one complete vertical path per row below, then repeat by consumer group. Use production creation, review, grant and admission services for ordinary scenarios where feasible. For a costly precondition use a minimal typed writer with differential readback through the production consumer. Preserve authoritative pins and separate permission checks. Log creation counts/IDs and lineage, never secret material.
+- [x] **T15 M** Migrate one complete vertical path per row below, then repeat by consumer group. Use production creation, review, grant and admission services for ordinary scenarios where feasible. For a costly precondition use a minimal typed writer with differential readback through the production consumer. Preserve authoritative pins and separate permission checks. Log creation counts/IDs and lineage, never secret material.
   - [x] Migrate 14 graph seed consumers and repair the invalid ADR-082 manifest. Recheck the affected suite 11/11.
   - [x] Reuse the typed event Run shape in all three suites, including the independent transaction. Verify consumer readback, stale epochs, duplicate refusal, receipts and recovery.
   - [x] Pass the private source to the Brain proposal writer at admission and keep the tied timestamp explicit. Compare authorized pagination, the denied detail, External routes and the installed personal MCP client.
@@ -301,7 +301,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Verify deferred R18 acceptance reaches first attempt 1 with an advanced project counter and exactly one create and prompt after a real Web death.
   - [x] Compose Portfolio and Inbox users, memberships, runner sessions, installed Flow references and production task creation. Verify the six previous fixture-only readbacks through getPortfolio for actual members, excluded projects, roles and counts.
   - [x] Resolve both native RAH and operational definitions through the trusted install, check the installed revision, and read the pinned Flow schema. Verify mixed project and company decisions with explicit active accounts, scoped memberships and production access checks.
-  - [ ] Complete remaining domain rows and their vertical readbacks.
+  - [x] Complete the fourth vertical with real repository provenance and per-source denial. Six Spaces owners passed 29/29 including scoped turns, membership revocation, SSE, conversations, overview and the excluded repository. Match this to the private Brain proposal and Company grant controls. Keep the local-password state matrix and historical upgrade SQL separate.
 - [ ] **T16 M** Move remaining repeated current-state SQL in audited cohorts to the proven helpers. Prove same scenario in two namespaces, order reversal, denied/mixed scope and stale fence refusals. Simulate one mandatory-field change in a disposable type/fixture control, identify affected definitions and callers without modifying production schema. Require explicit review of new raw exceptions.
   - [x] Simulate a mandatory GraphRun field in memory and typecheck the builder and 78 consumer files before and after changing one definition.
   - [x] Replace 17 delegation SQL sites with typed coordinator and agent positions. Confirm all 65 cases including routing, promotion, messaging and child ID contracts.
@@ -1138,6 +1138,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C4/C8/C10. Seven changed event owners passed 40/40, clean sweep, Web typecheck, focused ESLint and requirements passed. Independently on detached 7ea4b170e, 38f2d96f-ad49-4f09-ae71-3f8ae4b77be4 passed 6,002/6,002 remainder cases, 6,348.69 s elapsed and time -l maximum RSS 18,672,877,568 bytes. Concurrent development load excludes a paired performance claim. C7 Chromium/Firefox Product set on 70c60cb80 matched 30/30 original occurrences.
 
 - C4 T13. RED missing fixtureWriteLinks, then 42/42 selector checks and 75/75 Stage A/B controls on Node 24.22.3 and 26.13.1. Inventory counted 4,596 suite writes and 445 helper writes. A shared unnumbered hook stays visible even when another consumer has a matrix link. No inferred sibling requirement. The local socket suite required running outside the filesystem sandbox.
+
+- C4 T15. Same six files, 29/29 on Node 24.22.3, typecheck and both CB and Spaces coverage passed. Five owners use insertActivePrincipal with RETURNING. Four local wrappers and two single-row writes now call addProjectMember. The pinned repository pair remains one statement. IT-ROC-01 in the 17/17 A/B Company file covers grant and credential generation. Graph admission and trusted RAH pins, event ledger and checkpoint recovery, Brain private-source disclosure and Spaces access supply the four verticals. Broader SQL exception review stays in T13/T16.
 
 ## Commit Plan
 
