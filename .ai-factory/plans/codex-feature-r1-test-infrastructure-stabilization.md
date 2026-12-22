@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C6 complete prompt verification, remaining C1, C5 and C10 gates. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C1 pinned reference and C6 unfiltered prompt verification. Hosted CI is not authorized.
 
 ## Settings
 
@@ -253,12 +253,14 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
 
 - [ ] **T13 M** Trace all direct Run inserts and repeated parent inserts to current-valid, historical, intentionally invalid, recovery cut or performance seed. Compare a valid example to production admission and readback. Flag missing sessions, pins, assignment fences, disabled or stale readiness, role/grant drift and fake credentials. Index remaining direct SQL by purpose and affected requirement.
   - [x] Index raw Run inserts in 153 integration files, typed inserts in 230 and direct parent inserts in 254.
+  - [x] Classify the 13 current Scratch ledger inserts in the event ingestion, batch and walk suites. Keep the distinct Flow crash reconciliation witness, migration replay and assignment epochs local.
   - [ ] Assign intent and requirements to each site and compare valid readback against admission.
 - [ ] **T14 M** Separate readonly scenario definitions, pure typed builders using schema insert types, transaction-bound persistence, real provisioning, owned disposal and outcome assertions. Pass explicit database/client, clock and namespace derived from invocation, worker, case and semantic label. Stable labels support replay, unique physical IDs prevent collision. Return narrow readonly handles. Separate functions for predecessor writers and invalid states, each naming the broken invariant. No arbitrary override bags or flag-driven universal builder.
   - [x] Separate typed graph task and Run definitions from persistence and isolate generated paths.
   - [ ] Prove named invalid states and explicit clock and namespace handling across domains.
 - [ ] **T15 M** Migrate one complete vertical path per row below, then repeat by consumer group. Use production creation, review, grant and admission services for ordinary scenarios where feasible. For a costly precondition use a minimal typed writer with differential readback through the production consumer. Preserve authoritative pins and separate permission checks. Log creation counts/IDs and lineage, never secret material.
   - [x] Migrate 14 graph seed consumers and repair the invalid ADR-082 manifest. Recheck the affected suite 11/11.
+  - [x] Reuse the typed event Run shape in all three suites, including the independent transaction. Verify consumer readback, stale epochs, duplicate refusal, receipts and recovery.
   - [ ] Complete the other domain rows and their vertical readbacks.
 - [ ] **T16 M** Move remaining repeated current-state SQL in audited cohorts to the proven helpers. Prove same scenario in two namespaces, order reversal, denied/mixed scope and stale fence refusals. Simulate one mandatory-field change in a disposable type/fixture control, identify affected definitions and callers without modifying production schema. Require explicit review of new raw exceptions.
   - [x] Simulate a mandatory GraphRun field in memory and typecheck the builder and 78 consumer files before and after changing one definition.
@@ -287,6 +289,7 @@ pnpm validate:spaces-coverage
 
 - [ ] **T17 M** Classify timer, timeout, polling and cleanup sites from C1 by observable completion. Trace env mutations, singleton caches, timers, listeners, shared project/user IDs, global paths and background tasks through teardown. Run permuted orders, tied timestamps and second pages. Verify stable tie-breakers, explicit pagination and scoped reset. Test `remote-company` around line 2769 for a swallowed media-session error racing a 10 s timer. Preserve actual parked-session behavior.
   - [x] Index timer and environment sites. Reproduce the IT-ROC-09 held driver and late handoff and the IT-RPW-04 restart socket failure.
+  - [x] Reproduce three filtered event failures, give each case its own database and seed its stream frontier. Pass ten focused and three owner runs on Node 24.22.3.
   - [ ] Resolve the IT-CBA-05 normal interruption. Capture the exact turn at yield, check session incarnation and projector retry against redrive after a delayed create. One successful rerun cannot establish stability.
   - [ ] Finish order, pagination, cache and teardown classification for the other owners.
 - [ ] **T18 M** Extend existing wait helpers with separate typed receipt, durable state, readiness, stream and physical-exit predicates. Subscribe before triggering or replay from a cursor. Use read-only bounded DB observations when no event exists. Fail immediately on terminal mismatch or owner death. On deadline retain last safe value, sequence, expected identity and pending owners. Cancel and await losers, remove listeners and drain timers. No test poll drives product progress.
@@ -759,6 +762,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C5/C6 · T21/T24. Darwin arm64 Node 24.24.0, dry preflight 1/1 and real `test:integration:isolation --part 4/6` 10/10 including S1 D-A8 and S3 against independent titles. 186.926 s for cases after one production build. One migrated template, ten clones opened and dropped, 17 Web and 20 Supervisor registrations, clean sweep. All seven recovered commands reached applied in 501–1506 ms from the completion wait. This sample does not explain Intel.
 
 - C6 · T24. Share the real fork, IPC and 16 KiB output capture across Agent, Flow and consensus. Keep target IDs, recovery steps, gate predicates and launcher acknowledgments in the owner. Stop retaining completed Agent handles. Four selected drivers passed, including physical death and native recovery. Flow's Pino interception hid the migration event. Forward fixture observations while retaining privacy assertions and clearing captured fields per case. Both request-bearing refusal cases and the live driver passed 3/3 with a visible migration. Web types passed. Repeat the unfiltered set before closure.
+
+- C4/C5 · T13/T15/T17. Original 29/29 concealed 3/4 failures on `ingest.integration.test.ts -t 'advances stale epochs|ACKs only after commit|degrades a host|steps over an event'`. The missing contiguous prefix changed stale classification, ACK count and skip count. Recreate the prefix through the real ingestor with epoch 2 released. Node 24.24.0 selected 4/4, standard and shuffled 29/29. Node 24.22.3 arm64 then passed ten focused runs (seeds 7130–7139), and 29/29 each ordinary, 1729 shuffled and 1779 shuffled with two workers. Each full manifest matched its independently collected pre-change reference. Three containers and migration passes, 28 clones dropped and the single 10,000-row walk kept dedicated. All sweeps clean. This corrects fixture coupling without any throughput claim.
 
 ## Commit Plan
 
