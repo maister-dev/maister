@@ -21,20 +21,26 @@ import { withNativeBoardHost } from "./board-host.mts";
 import { verifyNativeRetirement } from "./retirement.mts";
 
 import { POST as archiveWorkbench } from "@/app/api/runs/[runId]/archive/route";
+import { POST as dropRunRoute } from "@/app/api/runs/[runId]/drop/route";
 import { POST as promoteRun } from "@/app/api/runs/[runId]/promote/route";
+import { POST as stopRunRoute } from "@/app/api/runs/[runId]/stop/route";
 import { GET as options } from "@/app/api/task-launch-intents/options/route";
 import { POST as launch } from "@/app/api/task-launch-intents/route";
 import {
-  executionAssignments, executionCommands, executionHosts, projects, runs,
-  taskLaunchRequests, tasks, workspaces,
+  executionAssignments, executionCommands, executionHosts,
+  executionIsolationBindings, projects, runs, runSessionIncarnations,
+  taskLaunchIntents, taskLaunchRequests, tasks, workspaces,
 } from "@/lib/db/schema";
 import {
   ensureAdditionalExecutionDataPlane,
   ensurePrimaryExecutionDataPlane,
 } from "@/lib/execution-host/event-plane";
 import { pinnedExecutionHostTransport, transportForExecutionHost } from "@/lib/execution-host/default-transport";
+import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
 import { reserveWorkspaceGitOperation } from "@/lib/execution-host/workspace-checkpoint";
 import { readAddressedWorkspaceReviewSnapshot } from "@/lib/execution-host/workspace-review";
+import { dispatchTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
+import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
 import {
   TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE,
   TASK_LAUNCH_V2_MEDIA_TYPE,
@@ -541,7 +547,23 @@ it("T16 publishes reviewed protected source to one approved local branch", async
   );
 }, 180_000);
 
-it("T23 applies one protected Board edit on Darwin peer B with independent A and C controls", async () => {
+async function withThreeHostNativeBoard(
+  databaseName: string,
+  verify: (
+    input: Readonly<{
+      db: Db;
+      project: Awaited<ReturnType<typeof seedOfflineAgentProject>>;
+      host: NativeHost;
+      executionHostId: string;
+      runUntilReview: (requestId: string) => Promise<string>;
+      controls: readonly NativeHost[];
+      workerIds: readonly number[];
+      connections: () => number;
+      base: string;
+    }>,
+  ) => Promise<void>,
+  onWorkerStarted?: (pid: number) => Promise<void>,
+): Promise<void> {
   const controls: NativeHost[] = [];
   const workerIds: number[] = [];
   let connections = 0;
@@ -550,22 +572,25 @@ it("T23 applies one protected Board edit on Darwin peer B with independent A and
     socket.destroy();
   });
   const controlRoot = await realpath(await mkdtemp("/tmp/ms-controls."));
+
   try {
     await new Promise<void>((resolve, reject) => {
       listener.once("error", reject);
       listener.listen(0, "127.0.0.1", resolve);
     });
     const address = listener.address();
+
     if (!address || typeof address === "string")
       throw new Error("Missing loopback probe port");
     const observeProcess = promisify(execFile);
 
     await withNativeBoardHost(
-      "darwin_assigned_board",
+      databaseName,
       seedOfflineAgentProject,
       async ({ db, project, host, executionHostId, runUntilReview }) => {
         session.userId = project.userId;
         const [primary, ineligible] = controls;
+
         expect(
           new Set(
             [host, primary, ineligible].map(
@@ -595,6 +620,7 @@ it("T23 applies one protected Board edit on Darwin peer B with independent A and
             url: control.url,
             hostKey: control.capability.hostKey,
           });
+
           if (!transport.resolveWorkspaceRevision)
             throw new Error("The fixture transport lacks source verification");
           await expect(
@@ -610,90 +636,30 @@ it("T23 applies one protected Board edit on Darwin peer B with independent A and
 
         // The Board's configured local path has no checkout. Only B can
         // resolve the project ID to an actual repository.
-        const managerCheckout = join(controlRoot, "manager-checkout-unavailable");
-        await db.update(projects).set({
-          repoPath: managerCheckout, maisterYamlPath: null,
-        }).where(eq(projects.id, project.projectId));
-        await expect(lstat(managerCheckout)).rejects.toMatchObject({ code: "ENOENT" });
+        const managerCheckout = join(
+          controlRoot,
+          "manager-checkout-unavailable",
+        );
 
-        const submit = await prepareBoardLaunch(project, executionHostId);
-        const requestId = await submit();
-        expect(await submit()).toBe(requestId);
-        const runId = await runUntilReview(requestId);
-        expect(await submit()).toBe(requestId);
-        const [workspace] = await db
-          .select()
-          .from(workspaces)
-          .where(eq(workspaces.runId, runId));
-
-        if (!workspace?.executionWorkspaceId)
-          throw new Error("Missing assigned workspace");
-        expect(workspace.executionHostId).toBe(executionHostId);
-        const checkout = host.checkoutPath(workspace.executionWorkspaceId);
-        expect(
-          await readFile(join(checkout, host.offlineEditPath), "utf8"),
-        ).toBe(host.offlineEdit);
-        expect(
-          await readFile(join(project.repo, host.offlineEditPath), "utf8"),
-        ).toBe("original\n");
-        const review = await readAddressedWorkspaceReviewSnapshot({
-          db,
-          workspace,
-          range: { base },
-          signal: AbortSignal.timeout(10_000),
+        await db
+          .update(projects)
+          .set({ repoPath: managerCheckout, maisterYamlPath: null })
+          .where(eq(projects.id, project.projectId));
+        await expect(lstat(managerCheckout)).rejects.toMatchObject({
+          code: "ENOENT",
         });
-        expect(review.files.map(({ path }) => path)).toEqual([
-          host.offlineEditPath,
-        ]);
-        expect(review.patch).toMatch(/^\+Darwin offline ACP edit$/mu);
 
-        expect(
-          await db
-            .select()
-            .from(taskLaunchRequests)
-            .where(eq(taskLaunchRequests.projectId, project.projectId)),
-        ).toMatchObject([{ id: requestId, state: "accepted" }]);
-        expect(
-          await db
-            .select()
-            .from(runs)
-            .where(eq(runs.projectId, project.projectId)),
-        ).toMatchObject([{ id: runId }]);
-        const assignments = await db
-          .select()
-          .from(executionAssignments)
-          .where(eq(executionAssignments.runId, runId));
-
-        expect(assignments).toMatchObject([{ executionHostId }]);
-        const [assignment] = assignments;
-        const commands = await db
-          .select()
-          .from(executionCommands)
-          .where(eq(executionCommands.runId, runId));
-        expect(
-          new Set(commands.map(({ executionHostId }) => executionHostId)),
-        ).toEqual(new Set([executionHostId]));
-        expect(
-          commands.filter(({ kind }) => kind === "session.prompt"),
-        ).toMatchObject([{ state: "succeeded", applicationState: "applied" }]);
-        expect(host.launches()).toBe(1);
-        expect(workerIds).toEqual([process.getuid?.()]);
-        expect(connections).toBe(0);
-        for (const control of controls) {
-          expect(control.launches()).toBe(0);
-          expect(control.processPhases(runId)).toEqual([]);
-          expect(await readFile(control.outsideFile, "utf8")).toBe(
-            "parent only\n",
-          );
-        }
-
-        expect(
-          commands.filter(({ kind }) => kind === "workspace.release"),
-        ).toEqual([]);
-        await verifyNativeRetirement(db, host, runId);
-        await archiveReviewedCheckout(runId);
-        await verifyArchiveSettlement(db, workspace, assignment.id);
-        await expect(lstat(checkout)).rejects.toMatchObject({ code: "ENOENT" });
+        await verify({
+          db,
+          project,
+          host,
+          executionHostId,
+          runUntilReview,
+          controls,
+          workerIds,
+          connections: () => connections,
+          base,
+        });
       },
       {
         observe: {
@@ -708,20 +674,25 @@ it("T23 applies one protected Board edit on Darwin peer B with independent A and
 
             expect(stdout.trim()).toMatch(/^\d+$/u);
             workerIds.push(Number(stdout.trim()));
+            if (onWorkerStarted) await onWorkerStarted(pid);
           },
         },
         async register(db, project, host) {
           const bootControl = async (name: string): Promise<NativeHost> => {
             const directory = join(controlRoot, name);
+
             await mkdir(directory, { mode: 0o700 });
             const control = await bootNativeHost(directory, project.runnerId);
+
             controls.push(control);
 
             return control;
           };
+
           vi.stubEnv("MAISTER_WORKSPACE_REPOSITORIES", "{}");
           const primary = await bootControl("control-a");
           const ineligible = await bootControl("control-c");
+
           vi.stubEnv(
             "MAISTER_WORKSPACE_REPOSITORIES",
             JSON.stringify({ [project.projectId]: project.repo }),
@@ -735,6 +706,7 @@ it("T23 applies one protected Board edit on Darwin peer B with independent A and
             db,
             refreshDirectRunners: false,
           });
+
           expect(registeredPrimary.status).toBe("registered");
 
           const c = {
@@ -748,6 +720,7 @@ it("T23 applies one protected Board edit on Darwin peer B with independent A and
             c,
             { db, refreshDirectRunners: false },
           );
+
           expect(registeredControl).toMatchObject({
             status: "unavailable",
             reason: "workspace_protocol_unsupported",
@@ -760,6 +733,7 @@ it("T23 applies one protected Board edit on Darwin peer B with independent A and
             projectIds: [project.projectId],
             maxConcurrentRuns: 1,
           };
+
           vi.stubEnv("MAISTER_ADDITIONAL_EXECUTION_HOSTS", JSON.stringify([b]));
 
           return ensureAdditionalExecutionDataPlane(b, {
@@ -774,5 +748,474 @@ it("T23 applies one protected Board edit on Darwin peer B with independent A and
       await new Promise<void>((resolve) => listener.close(() => resolve()));
     await Promise.all(controls.map((control) => control.stop()));
     await rm(controlRoot, { recursive: true });
+  }
+}
+
+it("T23 applies one protected Board edit on Darwin peer B with independent A and C controls", async () => {
+  await withThreeHostNativeBoard(
+    "darwin_assigned_board",
+    async ({
+      db,
+      project,
+      host,
+      executionHostId,
+      runUntilReview,
+      controls,
+      workerIds,
+      connections,
+      base,
+    }) => {
+      const submit = await prepareBoardLaunch(project, executionHostId);
+      const requestId = await submit();
+
+      expect(await submit()).toBe(requestId);
+      const runId = await runUntilReview(requestId);
+
+      expect(await submit()).toBe(requestId);
+      const [workspace] = await db
+        .select()
+        .from(workspaces)
+        .where(eq(workspaces.runId, runId));
+
+      if (!workspace?.executionWorkspaceId)
+        throw new Error("Missing assigned workspace");
+      expect(workspace.executionHostId).toBe(executionHostId);
+      const checkout = host.checkoutPath(workspace.executionWorkspaceId);
+
+      expect(
+        await readFile(join(checkout, host.offlineEditPath), "utf8"),
+      ).toBe(host.offlineEdit);
+      expect(
+        await readFile(join(project.repo, host.offlineEditPath), "utf8"),
+      ).toBe("original\n");
+      const review = await readAddressedWorkspaceReviewSnapshot({
+        db,
+        workspace,
+        range: { base },
+        signal: AbortSignal.timeout(10_000),
+      });
+
+      expect(review.files.map(({ path }) => path)).toEqual([
+        host.offlineEditPath,
+      ]);
+      expect(review.patch).toMatch(/^\+Darwin offline ACP edit$/mu);
+
+      expect(
+        await db
+          .select()
+          .from(taskLaunchRequests)
+          .where(eq(taskLaunchRequests.projectId, project.projectId)),
+      ).toMatchObject([{ id: requestId, state: "accepted" }]);
+      expect(
+        await db
+          .select()
+          .from(runs)
+          .where(eq(runs.projectId, project.projectId)),
+      ).toMatchObject([{ id: runId }]);
+      const assignments = await db
+        .select()
+        .from(executionAssignments)
+        .where(eq(executionAssignments.runId, runId));
+
+      expect(assignments).toMatchObject([{ executionHostId }]);
+      const [assignment] = assignments;
+      const commands = await db
+        .select()
+        .from(executionCommands)
+        .where(eq(executionCommands.runId, runId));
+
+      expect(
+        new Set(commands.map(({ executionHostId }) => executionHostId)),
+      ).toEqual(new Set([executionHostId]));
+      expect(
+        commands.filter(({ kind }) => kind === "session.prompt"),
+      ).toMatchObject([{ state: "succeeded", applicationState: "applied" }]);
+      expect(host.launches()).toBe(1);
+      expect(workerIds).toEqual([process.getuid?.()]);
+      expect(connections()).toBe(0);
+      for (const control of controls) {
+        expect(control.launches()).toBe(0);
+        expect(control.processPhases(runId)).toEqual([]);
+        expect(await readFile(control.outsideFile, "utf8")).toBe(
+          "parent only\n",
+        );
+      }
+
+      expect(
+        commands.filter(({ kind }) => kind === "workspace.release"),
+      ).toEqual([]);
+      await verifyNativeRetirement(db, host, runId);
+      await archiveReviewedCheckout(runId);
+      await verifyArchiveSettlement(db, workspace, assignment.id);
+      await expect(lstat(checkout)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+}, 180_000);
+
+it("T24 cancels an active Board Run on Darwin peer B and holds its workspace until recovered scope_empty retirement", async () => {
+  const workerLive = Promise.withResolvers<number>();
+  const releaseWorker = Promise.withResolvers<void>();
+
+  try {
+    await withThreeHostNativeBoard(
+      "darwin_assigned_board_stop",
+      async ({
+        db,
+        project,
+        host,
+        executionHostId,
+        controls,
+        workerIds,
+        connections,
+      }) => {
+        const submit = await prepareBoardLaunch(project, executionHostId);
+        const requestId = await submit();
+
+        expect(await submit()).toBe(requestId);
+        await reconcilePendingTaskLaunchSources(db);
+        const prepared = await dispatchTaskLaunchIntent(db, requestId);
+
+        expect(prepared).toMatchObject({
+          state: "run_bound",
+          runId: expect.any(String),
+        });
+        const [intent] = await db
+          .select()
+          .from(taskLaunchIntents)
+          .where(eq(taskLaunchIntents.id, requestId));
+
+        if (!intent.runId) throw new Error("Missing bound Run");
+        const runId = intent.runId;
+        let workerPid: number | undefined;
+        const waitWorker = workerLive.promise.then((pid) => {
+          workerPid = pid;
+        });
+
+        await vi.waitUntil(
+          async () => {
+            if (workerPid !== undefined) return true;
+            const recovery = await recoverExecutionCommands({ db, graceMs: 0 });
+
+            expect(recovery.errors).toEqual([]);
+            await dispatchTaskLaunchIntent(db, requestId);
+
+            return workerPid !== undefined;
+          },
+          { timeout: 20_000, interval: 150 },
+        );
+        await waitWorker;
+        if (workerPid === undefined) throw new Error("Missing worker PID");
+        const livePid = workerPid;
+
+        const [workspace] = await db
+          .select()
+          .from(workspaces)
+          .where(eq(workspaces.runId, runId));
+
+        if (!workspace?.executionWorkspaceId)
+          throw new Error("Missing assigned workspace");
+        expect(workspace.executionHostId).toBe(executionHostId);
+        const checkout = host.checkoutPath(workspace.executionWorkspaceId);
+
+        expect((await lstat(checkout)).isDirectory()).toBe(true);
+        expect(host.launches()).toBe(1);
+        expect(workerIds).toEqual([process.getuid?.()]);
+        expect(connections()).toBe(0);
+        for (const control of controls) {
+          expect(control.launches()).toBe(0);
+          expect(control.processPhases(runId)).toEqual([]);
+          expect(await readFile(control.outsideFile, "utf8")).toBe(
+            "parent only\n",
+          );
+        }
+        expect(
+          await db
+            .select()
+            .from(executionIsolationBindings)
+            .where(eq(executionIsolationBindings.runId, runId)),
+        ).toMatchObject([{ state: "pending", physicalRetiredAt: null }]);
+
+        const firstStop = await stopRunRoute(
+          new Request(`http://localhost/api/runs/${runId}/stop`, {
+            method: "POST",
+          }),
+          { params: Promise.resolve({ runId }) },
+        );
+
+        expect(firstStop.status).toBe(503);
+        expect(await firstStop.json()).toMatchObject({
+          code: "EXECUTOR_UNAVAILABLE",
+          details: { reason: "addressed_stop_pending" },
+        });
+        expect(
+          await db
+            .select()
+            .from(executionAssignments)
+            .where(eq(executionAssignments.runId, runId)),
+        ).toMatchObject([
+          {
+            executionHostId,
+            state: "active",
+            addressedStopRequestedAt: expect.any(Date),
+          },
+        ]);
+
+        const blockedDrop = await dropRunRoute(
+          new Request(`http://localhost/api/runs/${runId}/drop`, {
+            method: "POST",
+          }),
+          { params: Promise.resolve({ runId }) },
+        );
+
+        expect(blockedDrop.status).toBe(409);
+        expect((await lstat(checkout)).isDirectory()).toBe(true);
+
+        releaseWorker.resolve();
+
+        await vi.waitUntil(
+          async () => {
+            const [binding] = await db
+              .select()
+              .from(executionIsolationBindings)
+              .where(eq(executionIsolationBindings.runId, runId));
+            const [incarnation] = await db
+              .select()
+              .from(runSessionIncarnations)
+              .where(eq(runSessionIncarnations.runId, runId));
+
+            return Boolean(
+              binding?.state === "applied" &&
+                binding.executionId &&
+                (incarnation?.state === "active" ||
+                  incarnation?.state === "created"),
+            );
+          },
+          { timeout: 15_000, interval: 100 },
+        );
+
+        const [appliedBinding] = await db
+          .select()
+          .from(executionIsolationBindings)
+          .where(eq(executionIsolationBindings.runId, runId));
+
+        if (!appliedBinding?.executionId)
+          throw new Error("Missing applied isolation binding");
+        expect(host.phase(appliedBinding.executionId)).toBe("applied");
+        expect(
+          await readFile(join(checkout, host.offlineEditPath), "utf8"),
+        ).toBe("original\n");
+        const midRunCommands = await db
+          .select()
+          .from(executionCommands)
+          .where(eq(executionCommands.runId, runId));
+
+        expect(
+          midRunCommands.filter(
+            ({ kind, attempts }) => kind === "session.prompt" && attempts > 0,
+          ),
+        ).toEqual([]);
+
+        const dropBeforeRetirement = await dropRunRoute(
+          new Request(`http://localhost/api/runs/${runId}/drop`, {
+            method: "POST",
+          }),
+          { params: Promise.resolve({ runId }) },
+        );
+
+        expect(dropBeforeRetirement.status).toBe(409);
+        expect((await lstat(checkout)).isDirectory()).toBe(true);
+
+        const secondStop = await stopRunRoute(
+          new Request(`http://localhost/api/runs/${runId}/stop`, {
+            method: "POST",
+          }),
+          { params: Promise.resolve({ runId }) },
+        );
+
+        expect({
+          status: secondStop.status,
+          body: await secondStop.json(),
+        }).toMatchObject({
+          status: 200,
+          body: {
+            ok: true,
+            runId,
+            runStatus: "Abandoned",
+            supervisorStopped: true,
+          },
+        });
+        expect(() => process.kill(livePid, 0)).toThrow(
+          expect.objectContaining({ code: "ESRCH" }),
+        );
+        await expect
+          .poll(() => host.processPhases(runId), { timeout: 8_000 })
+          .toEqual(["released"]);
+        expect(host.retirementKind(appliedBinding.executionId)).toBe(
+          "scope_empty",
+        );
+
+        const [createCommand] = await db
+          .select()
+          .from(executionCommands)
+          .where(eq(executionCommands.id, appliedBinding.commandId!));
+
+        if (!createCommand) throw new Error("Missing session.create command");
+        const fetchOriginal = globalThis.fetch;
+        let withholdProof = true;
+        const receiptSpy = vi
+          .spyOn(globalThis, "fetch")
+          .mockImplementation(async (input, init) => {
+            const response = await fetchOriginal(input, init);
+            const url = new URL(input instanceof Request ? input.url : input);
+
+            if (
+              !withholdProof ||
+              url.origin !== new URL(host.url).origin ||
+              url.pathname !== `/commands/${createCommand.id}` ||
+              !response.ok
+            )
+              return response;
+            const body: unknown = await response.clone().json();
+
+            if (
+              !body ||
+              typeof body !== "object" ||
+              !("isolationRetirement" in body)
+            )
+              return response;
+            const { isolationRetirement: _omitted, ...withoutProof } =
+              body as Record<string, unknown>;
+
+            return Response.json(withoutProof, { status: response.status });
+          });
+
+        let nextRetryAt: Date | null = null;
+        try {
+          await recoverExecutionCommands({ db });
+          const [heldBinding] = await db
+            .select()
+            .from(executionIsolationBindings)
+            .where(eq(executionIsolationBindings.id, appliedBinding.id));
+
+          expect(heldBinding).toMatchObject({
+            state: "held",
+            holdReason: "scope_unverified",
+            physicalRetiredAt: null,
+            retirementDigest: null,
+          });
+          expect((await lstat(checkout)).isDirectory()).toBe(true);
+          nextRetryAt = heldBinding.nextRetryAt;
+
+          withholdProof = false;
+        } finally {
+          receiptSpy.mockRestore();
+        }
+
+        const retryAt = nextRetryAt ?? new Date(Date.now() + 6_000);
+
+        expect(
+          await recoverExecutionCommands({ db, now: () => retryAt }),
+        ).toMatchObject({
+          folded: 1,
+          redelivered: 0,
+          errors: [],
+        });
+        expect(
+          await recoverExecutionCommands({ db, now: () => retryAt }),
+        ).toMatchObject({
+          folded: 0,
+          redelivered: 0,
+          errors: [],
+        });
+
+        const [retiredBinding] = await db
+          .select()
+          .from(executionIsolationBindings)
+          .where(eq(executionIsolationBindings.id, appliedBinding.id));
+
+        expect(retiredBinding).toMatchObject({
+          state: "retired",
+          executionId: appliedBinding.executionId,
+          retirementKind: "scope_empty",
+          retirementDigest: expect.stringMatching(/^[a-f0-9]{64}$/u),
+          physicalRetiredAt: expect.any(Date),
+          holdReason: null,
+          nextRetryAt: null,
+        });
+        expect(host.phase(appliedBinding.executionId)).toBe("retired");
+
+        const dropAfterRetirement = await dropRunRoute(
+          new Request(`http://localhost/api/runs/${runId}/drop`, {
+            method: "POST",
+          }),
+          { params: Promise.resolve({ runId }) },
+        );
+
+        expect({
+          status: dropAfterRetirement.status,
+          body: await dropAfterRetirement.json(),
+        }).toMatchObject({
+          status: 200,
+          body: {
+            ok: true,
+            runId,
+            operation: "drop",
+            runStatus: "Abandoned",
+            workspaceRemoved: true,
+            idempotent: false,
+          },
+        });
+        const replayDrop = await dropRunRoute(
+          new Request(`http://localhost/api/runs/${runId}/drop`, {
+            method: "POST",
+          }),
+          { params: Promise.resolve({ runId }) },
+        );
+
+        expect({
+          status: replayDrop.status,
+          body: await replayDrop.json(),
+        }).toMatchObject({
+          status: 200,
+          body: { workspaceRemoved: true, idempotent: true },
+        });
+        await expect(lstat(checkout)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(
+          await db
+            .select()
+            .from(workspaces)
+            .where(eq(workspaces.id, workspace.id)),
+        ).toMatchObject([
+          {
+            removalKind: "drop",
+            removedAt: expect.any(Date),
+          },
+        ]);
+        expect(
+          (await git(project.repo, "worktree", "list", "--porcelain"))
+            .split("\n")
+            .filter((line) => line.startsWith("worktree ")),
+        ).toEqual(["worktree " + project.repo]);
+        expect(
+          await readFile(join(project.repo, host.offlineEditPath), "utf8"),
+        ).toBe("original\n");
+        expect(await readFile(host.outsideFile, "utf8")).toBe("parent only\n");
+        expect(host.launches()).toBe(1);
+        expect(connections()).toBe(0);
+        for (const control of controls) {
+          expect(control.launches()).toBe(0);
+          expect(control.processPhases(runId)).toEqual([]);
+          expect(await readFile(control.outsideFile, "utf8")).toBe(
+            "parent only\n",
+          );
+        }
+      },
+      async (pid) => {
+        workerLive.resolve(pid);
+        await releaseWorker.promise;
+      },
+    );
+  } finally {
+    releaseWorker.resolve();
   }
 }, 180_000);

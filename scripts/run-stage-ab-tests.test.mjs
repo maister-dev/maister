@@ -698,11 +698,11 @@ test("every lane still declares its owning suites and package", () => {
     "isolation-upgrade", "protected-create-admission", "protected-session-created",
     "session-isolation-authority", "session-process-isolation",
   ]) assert.ok(laneSuites.supervisor.includes(`src/__tests__/${owner}.integration.test.ts`));
-  assert.equal(laneSuites.web.length, 94);
+  assert.equal(laneSuites.web.length, 95);
   assert.equal(laneSuites.supervisor.length, 26);
   assert.deepEqual(
     [1, 2, 3].map((i) => webShardFiles(laneSuites.web, i, 3).length),
-    [32, 31, 31],
+    [32, 32, 31],
   );
   const restartControl = "lib/scratch-runs/__tests__/dispatch-window.integration.test.ts";
   assert.ok(laneSuites.isolation.includes(restartControl));
