@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { validateStandaloneReceipt, assertCurrentReport, laneFailure, isolationCaseTitles, laneConcurrency, lanePackages, laneSuites, vitestArgs, validateLaneReport, requiredIsolationCases, webShardFiles, webRemainderFiles, parseLaneInvocation } from "./run-stage-ab-tests.mjs";
 import { compareWebShards } from "./compare-web-shards.mjs";
 import { ciTestReceipt } from "./ci-test-receipt.mjs";
-import { databaseSites, databaseWrapperCalls, fixtureWrites } from "./test-database-sites.mjs";
+import { databaseSites, databaseWrapperCalls, fixtureWriterImports, fixtureWrites } from "./test-database-sites.mjs";
 import { compareTestCases, compareVitestList } from "./compare-test-cases.mjs";
 import { COVERAGE_GROUPS } from "./validate-requirement-coverage.mjs";
 import { externalIntegrationFiles } from "./validate-external-collection.mjs";
@@ -150,6 +150,31 @@ test("fixture writes keep case and shared setup separate without logging SQL or 
     ["runs", "drizzle", 9, "case", ["IT-DB-01"]],
   ]);
   assert(!JSON.stringify(writes).includes("secret"));
+});
+
+test("fixture consumers resolve only exported writers through named imports and local aliases", () => {
+  const owner = "web/test-support/run.ts";
+  const pattern = /IT-DB-\d+/g;
+  const writes = fixtureWrites(owner, [
+    'function persist() { return db.insert(schema.runs).values(secret); }',
+    'export function seed() { return persist(); }',
+    'export const second = () => seed();',
+    'function local() { return persist(); }',
+  ].join("\n"), pattern);
+  assert.deepEqual(writes[0].exports, ["second", "seed"]);
+  const readers = fixtureWriterImports("web/lib/case.ts", [
+    'import { seed as insert, unused } from "@/test-support/run";',
+    'import { second } from "../test-support/run.ts";',
+    'import { seed } from "@/unrelated";',
+    'function prepare() { insert(); }',
+    'beforeEach(prepare);',
+    'it("IT-DB-01 private", () => second());',
+    'it("IT-DB-02", (insert) => { insert(); seed(); });',
+  ].join("\n"), pattern, new Map([[owner, new Set(writes[0].exports)]]));
+  assert.deepEqual(readers, [
+    { owner, helper: "seed", callers: [{ line: 5, scope: "beforeEach", ids: [] }] },
+    { owner, helper: "second", callers: [{ line: 6, scope: "case", ids: ["IT-DB-01"] }] },
+  ]);
 });
 
 test("shared fixture writes resolve only bound local callers through recursion and shadowing", () => {

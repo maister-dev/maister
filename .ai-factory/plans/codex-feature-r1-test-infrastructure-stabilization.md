@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 M11c and C4 typed fixtures. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C4 Workbench and C10 remainder. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -277,6 +277,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Classify the six External delegation consumers as pre-existing caller and ancestry rows, including explicit non-child state. Keep child admission in the production route.
   - [x] Trace local callers and named hook or test callbacks for 1,760 of 1,770 shared Web integration inserts. Review the ten remaining indirect sites separately.
   - [x] Recover enclosing suite IDs for hooks and join literal test and caller IDs to primary requirement entries. Verify identical counts on both Node lines and classify the ten indirect sites in the C4 evidence.
+  - [x] Resolve 60 exported writers through named imports in 508 consuming test files. Check exact bindings, shadowing, aliases, local wrappers and named hooks on both Node lines. Keep unresolved dispatch outside automatic attribution.
   - [ ] Assign intent and requirements to each site and compare valid readback against admission.
 - [ ] **T14 M** Separate readonly scenario definitions, pure typed builders using schema insert types, transaction-bound persistence, real provisioning, owned disposal and outcome assertions. Pass explicit database/client, clock and namespace derived from invocation, worker, case and semantic label. Stable labels support replay, unique physical IDs prevent collision. Return narrow readonly handles. Separate functions for predecessor writers and invalid states, each naming the broken invariant. No arbitrary override bags or flag-driven universal builder.
   - [x] Separate typed graph task and Run definitions from persistence and isolate generated paths.
@@ -470,7 +471,8 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Verify the three coordinator writers independently and together with execution host placement against actual Chromium collection.
   - [x] Replay all 37 Workbench, cutover, task context and transcript cases together and both cutover cases alone with exact collection, M22 and history only.
   - [x] Wire twelve review and worktree owners to their selected writers and validate record shapes by key. Exclude placeholder HITL IDs from Sync, Reopen and ADR-160.
-  - [ ] Verify selected review and Git owners in real browsers. Complete remaining domain extractions and narrow readbacks.
+  - [x] Replay the twelve selected review and Git owners 20/20. Compare both M11c cases across three consecutive repeats plus auth, including scope visibility and strict refusal with zero side effects.
+  - [ ] Complete remaining domain extractions and narrow readbacks.
 - [x] **T26a M** Resolve the selection/seed dependency before extracting sets. Today `playwright.config.ts` consumes DB configuration, `auth.setup.ts` reads a fixed fixture file and `run.ts` selects native initialization from explicit basenames. Check discovery imports for runtime reads. Compare actual selected project, setup dependencies and cases under exact file, directory, regex, grep, project-only, list, empty and mixed-native arguments. Use the installed Playwright collector as authority, independently verify actual execution matches the provisioned selection, and reject unsupported mixed profiles before DB writes. No second regex grammar. Keep the working seeded list path until a separate discovery-only path passes parity. Record selection and seed-set IDs, never session data.
 - [ ] **T27 M** Provision immutable references once per invocation. Use test-scoped Playwright fixtures built on `isolated-admin.ts` and `withE2EDb` for independent users, writable projects, membership, tasks, runs, uploads, branches, cursors and session state. Key by invocation/project/worker/case. Maintain ADR-135's one DB per invocation. For independent mutating cases use a distinct invocation and database, with a separately verified Web runtime, unless a reviewed isolated clone binding is introduced. A namespace alone cannot isolate global scans, roles, queues or singleton settings. Restrict shared provisioning to immutable input, keep one intentionally dependent journey atomic, and measure the extra cost before rollout. Keep sequential steps when history is the behavior. Test concurrent scenarios with identical display names and distinct owners.
   - [x] Provision a minimal base and Spaces subset. Create separate rework projects, Runs, worktrees and HITL requests for both Flow browsers.
@@ -1039,6 +1041,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 T26/T27. At 077bab770 the rework and peek owners intersected on m11a, Gate Chat and comment submission on reviewComments. Both intersections are empty after separating project and Run owners. Wrapper 28/28, focused ESLint, Web types after fixing the generic key lookup, requirements and docs pass. Real browsers pending.
 
 - C7. b9df29d59 five-owner standard install 36/36 with setup exact title match, no leaks. Selected review profile 19/20, M11c strict summary locator saw two elements, one in the accessible Run inspector. Scope the summary and heading to that named region. Rerun outstanding.
+
+- C4 T13. Node 24/26 selector tests 40/40 each. Inventory with current working writers agrees on 1,080 imports, 4,373 reachable caller records and 997 with primary IDs. Static leads only. C7 c7d0a8185 selected review 20/20, M11c setup plus three pairs 7/7. Both exact project/title multisets with first attempts only, clean sweeps and zero leaks.
 
 ## Commit Plan
 

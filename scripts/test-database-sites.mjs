@@ -89,7 +89,8 @@ function enclosingWriter(node) {
 function localCallIndex(tree, checker) {
   const calls = new Map();
   function add(identifier, site) {
-    const declaration = checker.getSymbolAtLocation(identifier)?.valueDeclaration;
+    const symbol = checker.getSymbolAtLocation(identifier);
+    const declaration = symbol?.valueDeclaration ?? symbol?.declarations?.[0];
     if (!declaration) return;
     if (!calls.has(declaration)) calls.set(declaration, []);
     calls.get(declaration).push(site);
@@ -116,7 +117,7 @@ function localCallIndex(tree, checker) {
   return calls;
 }
 
-function writerCallers(tree, writer, index, idPattern) {
+function traceWriter(tree, writer, index, idPattern) {
   const pending = new Set([writer]);
   const rows = new Map();
   for (const declaration of pending) {
@@ -132,7 +133,45 @@ function writerCallers(tree, writer, index, idPattern) {
       rows.set(JSON.stringify(row), row);
     }
   }
-  return [...rows.values()].sort((a, b) => a.line - b.line);
+  const names = [];
+  for (const declaration of pending) {
+    const statement = ts.isVariableDeclaration(declaration) ? declaration.parent.parent : declaration;
+    if (statement.parent === tree && statement.modifiers?.some(item => item.kind === ts.SyntaxKind.ExportKeyword)
+        && declaration.name && ts.isIdentifier(declaration.name)) names.push(declaration.name.text);
+  }
+  return {
+    callers: [...rows.values()].sort((a, b) => a.line - b.line),
+    ...(names.length ? { exports: names.sort() } : {}),
+  };
+}
+
+// Use the declaration, not the local spelling. Only the exported names of
+// known writers can join across files. Re-exports and dynamic imports remain
+// unassigned rather than borrowing IDs from an unrelated same-named helper.
+export function fixtureWriterImports(file, source, idPattern, writers) {
+  if (!file.startsWith("web/") || !source.includes("import")) return [];
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const consumers = [];
+  let index;
+  for (const statement of tree.statements) {
+    if (!ts.isImportDeclaration(statement) || statement.importClause?.isTypeOnly) continue;
+    const bindings = statement.importClause?.namedBindings;
+    if (!bindings || !ts.isNamedImports(bindings)) continue;
+    const specifier = statement.moduleSpecifier.text;
+    if (!specifier.startsWith("@/") && !specifier.startsWith(".")) continue;
+    const path = specifier.startsWith("@/") ? "web/" + specifier.slice(2) : posix.join(posix.dirname(file), specifier);
+    const owner = path.endsWith(".ts") ? path : path + ".ts";
+    const names = writers.get(owner);
+    if (!names) continue;
+    for (const binding of bindings.elements) {
+      const helper = (binding.propertyName ?? binding.name).text;
+      if (binding.isTypeOnly || !names.has(helper)) continue;
+      index ??= localCallIndex(tree, localChecker(tree));
+      const { callers } = traceWriter(tree, binding, index, idPattern);
+      if (callers.length) consumers.push({ owner, helper, callers });
+    }
+  }
+  return consumers;
 }
 
 export function fixtureWrites(file, source, idPattern) {
@@ -151,9 +190,9 @@ export function fixtureWrites(file, source, idPattern) {
     if (writer) {
       if (!callers.has(writer)) {
         index ??= localCallIndex(tree, checker ??= localChecker(tree));
-        callers.set(writer, writerCallers(tree, writer, index, idPattern));
+        callers.set(writer, traceWriter(tree, writer, index, idPattern));
       }
-      owner.callers = callers.get(writer);
+      Object.assign(owner, callers.get(writer));
     }
     writes.push({ table, syntax, line, ...owner });
   }

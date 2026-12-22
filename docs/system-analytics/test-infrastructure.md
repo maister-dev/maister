@@ -28,8 +28,11 @@ requirements to every write. Absence of a primary link leaves the intent
 for manual review.
 For shared local functions, `callers` follows direct calls and named test
 or hook registrations to their source lines. An empty list gives no
-evidence of a local caller. Review callbacks passed through data, imports,
-dynamic dispatch and indirect SQL separately. A static path does not
+evidence of a local caller. For shared writers, join the module path and
+`exports` to a suite's `fixtureImports`. Named imports and local aliases
+retain the called helper, hook or case and its own IDs. One export may
+reach several writes, including conditional branches. Review re-exports,
+callbacks passed through data, dynamic dispatch and indirect SQL separately. A static path does not
 establish that a particular parameter row ran. Check the migration cutoff
 and the intended state before converting a writer. The inventory omits statement text and values.
 For direct PostgreSQL helpers, `databaseSites` records the migration

@@ -9,7 +9,7 @@ import YAML from "yaml";
 
 import { browserFixtureProfile } from "../web/e2e/browser-fixture-profiles.ts";
 import { selectBrowserSeed } from "../web/e2e/browser-selection.ts";
-import { databaseSites, databaseWrapperCalls, fixtureWrites } from "./test-database-sites.mjs";
+import { databaseSites, databaseWrapperCalls, fixtureWriterImports, fixtureWrites } from "./test-database-sites.mjs";
 import { compareTestCases, compareVitestList } from "./compare-test-cases.mjs";
 import { isolationFiles, laneSuites, webRemainderFiles, webShardFiles } from "./run-stage-ab-tests.mjs";
 import { COVERAGE_GROUPS, matrixRows, testIdPattern, testIdsInSource } from "./validate-requirement-coverage.mjs";
@@ -150,6 +150,8 @@ const fixtureOwners = git("ls-files", "-z", "--", "web/test-support/", "web/e2e/
     return writes.length ? [{ path, writes }] : [];
   });
 
+const writers = new Map(fixtureOwners.map(({ path, writes }) =>
+  [path, new Set(writes.flatMap(write => write.exports ?? []))]).filter(([, names]) => names.size));
 const rows = tracked.map(path => {
   const source = read(path);
   const project = path.endsWith(".spec.ts") ? "browser"
@@ -163,6 +165,7 @@ const rows = tracked.map(path => {
     path, project, platform, owners: selected, ids, primaryFor: ids.flatMap(id => requirements.get(id) ?? []),
     qualification: project === "qualification" ? qualification(path, source) : undefined,
     writes: fixtureWrites(path, source, testIdPattern(prefixes)),
+    fixtureImports: fixtureWriterImports(path, source, testIdPattern(prefixes), writers),
     sites: fixtureSites(source), databaseSites: databaseSites(path, source),
     databaseWrappers: databaseWrapperCalls(path, source), databaseChild: databaseChildren.get(path),
     setup: [...new Set(source.match(/\b(?:start\w*PostgresTestDb\w*|startProductionFaultSuite|startRealSupervisor|startRealWeb|buildProductionWeb)(?=\s*\()/g) ?? [])],
