@@ -1908,6 +1908,66 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
     expect(comments.rows).toEqual([{ id: accepted.comment.id, body }]);
   }, 60000);
 
+  it("IT-EDGE-ISO-21 refuses a preflighted agent selection after the binding changes", async () => {
+    const { slug, id: projectId } = await project();
+    const { agentId } = await seedAgentDefinition(stack.database.db, {
+      projectId,
+      installedPath: path.join(stack.root, "stale-agent-" + randomUUID()),
+      terminalDelayMs: 0,
+    });
+    const actor = await credential("P", ["agents:read", "agents:launch"]);
+    const client = await connect(actor.secret);
+    const target = { slug, agentId };
+    const readRevision = async () => z
+      .object({ effectiveRevision: z.string() })
+      .parse(await call(client, "agent_get", target)).effectiveRevision;
+    const effectiveRevision = await readRevision();
+    const selection = { ...target, effectiveRevision };
+
+    await call(client, "agent_preflight", selection);
+    const changed = await stack.database.pool.query(
+      "UPDATE agent_project_links SET link_revision=link_revision+1 WHERE project_id=$1 AND agent_id=$2",
+      [projectId, agentId],
+    );
+
+    expect(changed.rowCount).toBe(1);
+    expect(await readRevision()).not.toBe(effectiveRevision);
+
+    const operationKey = randomUUID();
+    const attempt = await invoke(client, "agent_launch", { ...selection, operationKey });
+
+    expect(attempt).toMatchObject({ error: true, status: 409 });
+    expect(attempt.operationId).toBeUndefined();
+
+    const address = `/api/v1/ext/projects/${encodeURIComponent(slug)}/agents/${encodeURIComponent(agentId)}/launches`;
+    const replay = await fetch(stack.web.url + address, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${actor.secret}`,
+        "Content-Type": "application/json",
+        "Idempotency-Key": operationKey,
+      },
+      body: JSON.stringify({ effectiveRevision }),
+    });
+
+    expect(replay.status).toBe(409);
+    expect(await replay.json()).toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "agent_binding_changed" },
+    });
+    expect(replay.headers.get("x-maister-operation-id")).toBeNull();
+    const [receipts, runs] = await Promise.all([
+      stack.database.pool.query(
+        "SELECT id FROM external_operations WHERE integration_scope_key=$1 AND operation_kind='externalAgentLaunch'",
+        ["token:" + actor.tokenId],
+      ),
+      stack.database.pool.query("SELECT id FROM runs WHERE agent_id=$1", [agentId]),
+    ]);
+
+    expect(receipts.rowCount).toBe(0);
+    expect(runs.rowCount).toBe(0);
+  }, 60000);
+
   it("IT-EDGE-EXTM-04 restores a lost Space receipt by key, verifies the conditional binding and reads with a fresh PAT", async () => {
     const writer = await personal("spaces:manage");
     const key = randomUUID();

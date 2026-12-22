@@ -8,7 +8,7 @@ const required = ["IT-EDGE-EXTM-04"];
 const suite = {
   name: "/web/app/api/v1/ext/__tests__/mcp-packaged.integration.test.ts",
   assertionResults: ["stdio", "http"].flatMap((transport) =>
-    Array.from({ length: 13 }, (_, index) => ({
+    Array.from({ length: 15 }, (_, index) => ({
       title: `IT-EDGE-EXTM-04 example ${index}`,
       ancestorTitles: [`packaged ${transport}`],
       status: "passed",

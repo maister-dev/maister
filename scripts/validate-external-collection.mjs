@@ -111,8 +111,8 @@ export function assertExternalCollection(lane, report, required = requiredIds(la
           item.ancestorTitles.includes(name)) ?? [];
         const titles = cases.map((item) => item.title).sort();
 
-        assert.equal(titles.length, 13, `Incomplete ${name} journeys`);
-        assert.equal(new Set(titles).size, 13, `Duplicate ${name} journeys`);
+        assert.equal(titles.length, 15, `Incomplete ${name} journeys`);
+        assert.equal(new Set(titles).size, 15, `Duplicate ${name} journeys`);
         assert(cases.every((item) => item.status === "passed"), `Skipped ${name} journeys`);
         if (expected) assert.deepEqual(titles, expected, "Transport journeys differ");
         expected = titles;
