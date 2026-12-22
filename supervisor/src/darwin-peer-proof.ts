@@ -1,0 +1,128 @@
+import type { Socket } from "node:net";
+
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import { promisify } from "node:util";
+
+import {
+  type DarwinExecutableIdentity,
+  verifyExecutableIdentity,
+} from "./darwin-executable-identity";
+import { SupervisorError } from "./types";
+
+const execute = promisify(execFile);
+const proofBudgetMs = 1500;
+
+export type DarwinPeerProof = (
+  socket: Socket,
+  signal: AbortSignal,
+) => Promise<boolean>;
+
+export type DarwinScopePeers = Readonly<{
+  tcp: DarwinPeerProof;
+  unix: DarwinPeerProof;
+  coalitionId: string;
+}>;
+
+function unavailable(): SupervisorError {
+  return new SupervisorError(
+    "PRECONDITION",
+    "Cannot confirm the native workload scope",
+    {
+      details: { reason: "isolation_unavailable", field: "peer_identity" },
+    },
+  );
+}
+
+/** The caller supplies the verified package executable and the inspector of one registered launchd job. */
+export async function bindDarwinScopePeers(
+  input: Readonly<{
+    verifier: DarwinExecutableIdentity;
+    monitorPid: number;
+    inspectMonitor: () => Promise<number | null>;
+    signal: AbortSignal;
+  }>,
+): Promise<DarwinScopePeers> {
+  const { verifier, monitorPid, inspectMonitor, signal } = input;
+  const binding = AbortSignal.any([signal, AbortSignal.timeout(proofBudgetMs)]);
+
+  binding.throwIfAborted();
+  if (
+    process.platform !== "darwin" ||
+    !Number.isSafeInteger(monitorPid) ||
+    monitorPid <= 1 ||
+    (await inspect(binding)) !== monitorPid
+  )
+    throw unavailable();
+  const binary = await verifyExecutableIdentity(verifier.path, verifier);
+  const { stdout } = await execute(binary, ["monitor", String(monitorPid)], {
+    env: {},
+    timeout: proofBudgetMs,
+    signal: binding,
+    maxBuffer: 64,
+  });
+  const identity = /^([1-9][0-9]{0,9}) ([1-9][0-9]{0,19})\n$/u.exec(stdout);
+
+  if (!identity || (await inspect(binding)) !== monitorPid) throw unavailable();
+  signal.throwIfAborted();
+  const [, generation, coalition] = identity;
+
+  async function inspect(lifetime: AbortSignal): Promise<number | null> {
+    lifetime.throwIfAborted();
+    let cancel: () => void;
+    const aborted = new Promise<never>((_, reject) => {
+      cancel = () => reject(unavailable());
+      lifetime.addEventListener("abort", cancel, { once: true });
+    });
+
+    try {
+      return await Promise.race([inspectMonitor(), aborted]);
+    } finally {
+      lifetime.removeEventListener("abort", cancel!);
+    }
+  }
+
+  const args = [String(monitorPid), generation!, coalition!];
+
+  function proofFor(prefix: readonly string[]): DarwinPeerProof {
+    return async (socket, request) => {
+      const lifetime = AbortSignal.any([
+        signal,
+        request,
+        AbortSignal.timeout(proofBudgetMs),
+      ]);
+
+      if (
+        lifetime.aborted ||
+        socket.destroyed ||
+        (await inspect(lifetime)) !== monitorPid
+      )
+        return false;
+      await verifyExecutableIdentity(binary, verifier);
+      lifetime.throwIfAborted();
+      // Pass only the accepted stream. Never trust a PID or socket address from the client.
+      const child = spawn(binary, [...prefix, ...args], {
+        stdio: ["ignore", "ignore", "ignore", socket],
+        env: {},
+        signal: lifetime,
+        killSignal: "SIGKILL",
+      });
+      const [code] = await once(child, "close");
+
+      if (code === 1) return false;
+      if (code !== 0) throw unavailable();
+
+      return (
+        (await inspect(lifetime)) === monitorPid &&
+        !lifetime.aborted &&
+        !socket.destroyed
+      );
+    };
+  }
+
+  return Object.freeze({
+    tcp: proofFor([]),
+    unix: proofFor(["unix"]),
+    coalitionId: coalition!,
+  });
+}

@@ -31,6 +31,10 @@ import {
   type DarwinOwnedScopeRegistration,
   type DarwinVerifiedScopeRetirement,
 } from "../../src/darwin-owned-scope.ts";
+import {
+  type DarwinExecutableIdentity,
+  verifyExecutableIdentity,
+} from "../../src/darwin-executable-identity.ts";
 import { prepareSeatbeltProfile } from "../../src/seatbelt-profile.ts";
 import { validateProtectedCodexEnvironment } from "../../src/workspace-adapter-environment.ts";
 
@@ -47,6 +51,10 @@ import {
   retainDeveloperDarwinOwnedRecovery,
 } from "./darwin-owned-recovery.ts";
 
+export {
+  captureDarwinExecutableIdentity,
+  type DarwinExecutableIdentity,
+} from "../../src/darwin-executable-identity.ts";
 export type {
   DarwinFixtureJob,
   DarwinFixtureState,
@@ -61,14 +69,6 @@ type LaunchMode =
       user: string;
       launchControl: InstalledDarwinLaunchControl;
     }>;
-
-export type DarwinExecutableIdentity = Readonly<{
-  path: string;
-  device: bigint;
-  inode: bigint;
-  size: bigint;
-  changeNs: bigint;
-}>;
 
 export type DarwinIsolationProbeInput = Readonly<{
   gatePath: string;
@@ -119,46 +119,6 @@ const execute = promisify(execFile);
 const startBudgetMs = 2500;
 const retirementBudgetMs = 3500;
 const maxCaptureBytes = 262144;
-
-export async function captureDarwinExecutableIdentity(
-  executable: string,
-): Promise<DarwinExecutableIdentity> {
-  const path = await realpath(executable);
-  const stat = await lstat(path, { bigint: true });
-
-  if (!stat.isFile() || (stat.mode & 0o111n) === 0n)
-    throw new Error(
-      "Darwin fixture executable must be an executable regular file",
-    );
-
-  return {
-    path,
-    device: stat.dev,
-    inode: stat.ino,
-    size: stat.size,
-    changeNs: stat.ctimeNs,
-  };
-}
-
-async function verifyExecutableIdentity(
-  executable: string,
-  expected: DarwinExecutableIdentity,
-): Promise<string> {
-  const actual = await captureDarwinExecutableIdentity(executable);
-
-  if (
-    actual.path !== expected.path ||
-    actual.device !== expected.device ||
-    actual.inode !== expected.inode ||
-    actual.size !== expected.size ||
-    actual.changeNs !== expected.changeNs
-  )
-    throw new Error(
-      `Darwin fixture executable identity changed before launch: ${executable}`,
-    );
-
-  return actual.path;
-}
 
 function assertExpectedRetirementExit(
   state: DarwinFixtureState,
