@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 browser replay and C4 specialist assignment pins. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C7 replay the four pagination owners, C4 active query and specialist principals.. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -498,6 +498,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Prove rework and comment submission have no shared mutable gate with child navigation and Gate Chat. Replay all five consumers together, 36 first-attempt passes including setup.
   - [x] Run both Consensus locales and M17 twice on two workers in one database. All 11 outcomes including auth matched the reference with no retries. Preserve the single-card checks and clean sweep.
   - [x] Replay nine Flow editor journeys twice with two Chromium workers. The base-only selection passed all 19 original outcomes including auth at 758952f1a and the final sweep was clean.
+  - [x] Run the five package and Studio scenarios with external bootstrap disabled. All 11 collected cases including authentication passed on two Chromium workers. Reproduce Work C1 failing on two DOM copies of the same Page 2 link and select by accessible name in all four numbered pagination specs.
   - [ ] Move remaining mutable scenarios to independent provisioning and verify concurrent writers.
 - [ ] **T28 M** Move auth setup, storageState, all direct fixtures.json readers, .runtime, fake-gh, stub sessions, logs and Git roots together under owned paths. Coordinate E2E_PORT and E2E_SUPERVISOR_PORT, preserve explicit allocation semantics. Use cancellation-aware owned preparation children, with the invocation environment before migration and seed. Keep migrations before server guard and login. Preserve volume-backed `live-company-brain-specialists.spec.ts` and `live-stand-specialists.spec.ts` with native seed and empty Run ledger. Reject incompatible mixed requests. Include `web/e2e/auth.setup.ts`, config-level `storageState`, Librarian runtime directories and `web/e2e/output-repair-rework.spec.ts` direct readers. Avoid copying mutable storage state across users. Cover unauthorized access and mixed project visibility with parallel workers.
   - [x] Move auth and runtime paths in 45 browser/config files to private roots and reject mixed native selections before provisioning.
@@ -1089,6 +1090,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C2 T08a and C7 T28 regression. The 758952f1a authenticated cancellation stopped its database but recorded leak-reaped. Web logged shutdown at +5,010 ms during boot discovery. Both signal controls reproduced the premature group SIGKILL and a third control detected inherited remote discovery. The controller now honors the already configured 35 s shutdown in addition to 5 s child grace. Other child budgets are unchanged. Unit controls 65/65, real package catalog 8/8, Web typecheck and docs passed. Require another real cancellation before accepting the fix.
 
 - C7 T26–28. Three real cancellation passes after 758952f1a RED. Extract narrow Work and Activity sets, allocate task numbers and counters together and stop sharing the Activity cursor owner with Push. Require a positive second-account subscription before the negative ownership check. Typecheck, focused lint, 28 wrapper controls, docs and requirement validation passed. Real browser replay pending.
+
+- C7 Work pagination RED at c873c7556 (32/33) while package and Studio passed 11/11. Preserve the unique visible page link, URL, current-page and row assertions.
 
 ## Commit Plan
 

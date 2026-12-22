@@ -1300,7 +1300,7 @@ test.describe("Agent execution visibility and retained history", () => {
     await expect(
       page.getByTestId("incoming-request").filter({ visible: true }),
     ).toHaveCount(25);
-    const nextPage = page.getByTestId("pagination-page-2");
+    const nextPage = page.getByRole("link", { name: "Page 2", exact: true });
 
     await expect(nextPage).toHaveAttribute("href", /incoming_state=unassessed/);
     await nextPage.click();

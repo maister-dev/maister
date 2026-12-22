@@ -152,7 +152,7 @@ test("C1 reaches every row of a group across numbered pages", async ({
       .getByRole("link", { name: /^PAGE-\d+$/ })
       .allTextContents();
 
-    await page.getByTestId("pagination-page-2").click();
+    await page.getByRole("link", { name: "Page 2", exact: true }).click();
     await expect(rows).toHaveCount(2);
     const second = await rows
       .getByRole("link", { name: /^PAGE-\d+$/ })

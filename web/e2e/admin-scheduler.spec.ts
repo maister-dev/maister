@@ -109,7 +109,7 @@ test("C17 pages the filtered engine jobs and clears to the first page", async ({
     const filters = page.getByRole("region", {
       name: "Schedules & engine jobs",
     });
-    const next = page.getByTestId("pagination-page-2");
+    const next = page.getByRole("link", { name: "Page 2", exact: true });
 
     await next.click();
     await expect(
