@@ -5,7 +5,7 @@ Created: 2026-12-21
 Planning branch base: `b0620f5e332acc14872a910993cf18a6d4de6be3` (PR #80 merged)
 Reviewed master: [bac7508790df3c523cfa6633aa66470a0673c980](https://github.com/maister-dev/maister/commit/bac7508790df3c523cfa6633aa66470a0673c980)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
-Status: Local implementation in progress. Current work: Flow acceptance and remaining local coverage. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: CI matrix gates and Flow project separation. Hosted CI is not authorized.
 
 ## Settings
 
@@ -486,6 +486,8 @@ Use workflow job IDs below. Unless specified otherwise, ubuntu-latest, Node 24.2
 - T17–18 IT-ROC-09. Original timer passed while its hung adapter still ran. A strict join reproduced the unsettled session past 10 seconds. Verified actual prompt, assignment, epoch, checkpoint release and NeedsInputIdle before aborting the held driver and joining it with event drain errors preserved. Focused 1/1 plus 16/16 remote-company passed. Scheduler still logged missing DB_URL after queued Flow promotion on the original focused run. Follow up separately on background ownership.
 
 - T01/T09/T13/T17. Actual reports joined 10,705 unit, 550 External and five Spaces cases separately. All five browser cases passed on one private invocation with matching collection and execution. Static Web integration review leads across 876 files include 153 files with raw Run inserts, 230 typed, 254 direct parent inserts, 102 timer and 301 environment markers. File sets overlap. Line markers are candidates, not verified dispositions. UI compliance retains its dedicated evidence validator.
+
+- T17 IT-ROC-09. Subsequent runs reproduced DB_URL missing in isolation and inactive delivery transport in-suite from an unobserved Flow launch after recovery. Scoped the existing scheduler dispatch option to record exact handoff, retained real promotion, persisted state and the separate IT-ROC-07 traversal. No production changes. Focused and full 16/16 passed without dispatch errors.
 
 ## Commit Plan
 

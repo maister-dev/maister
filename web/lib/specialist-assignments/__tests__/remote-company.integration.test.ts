@@ -165,7 +165,7 @@ import {
 import { releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { MaisterError } from "@/lib/errors";
 import { startAgentSession } from "@/lib/agents/launch";
-import { promoteNextPending } from "@/lib/scheduler";
+import * as scheduler from "@/lib/scheduler";
 import {
   resolveStandTargetTransport,
   saveStandTarget,
@@ -2684,7 +2684,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
             sql`${runs.status} IN ('Pending', 'Running')`,
           ),
         );
-      const promoted = await promoteNextPending({
+      const promoted = await scheduler.promoteNextPending({
         db: db as never,
         pool: "agent",
         startAgentRun: async () => {},
@@ -3048,12 +3048,29 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       );
       await driveCompanyWorkspaceToReady(db as never, pair, queuedFlowRun.runId);
 
-      const recovered = await recoverPendingAgentQuestions({
-        db: db as never,
-        sessions: [],
-        executionHosts: hosts,
-      });
-      expect(recovered).toBeGreaterThanOrEqual(1);
+      // This witness ends at scheduler handoff. Record the real promotion's
+      // dispatch before closing the host. IT-ROC-07 owns Flow traversal.
+      const dispatched: string[] = [];
+      const promote = scheduler.promoteNextPending;
+      const promotion = vi.spyOn(scheduler, "promoteNextPending").mockImplementationOnce(
+        (options) => promote({
+          ...options,
+          runFlow: (id) => { dispatched.push(id); },
+        }),
+      );
+
+      try {
+        const recovered = await recoverPendingAgentQuestions({
+          db: db as never,
+          sessions: [],
+          executionHosts: hosts,
+        });
+
+        expect(recovered).toBeGreaterThanOrEqual(1);
+        expect(dispatched).toEqual([queuedFlowRun.runId]);
+      } finally {
+        promotion.mockRestore();
+      }
       const [activatedHitl] = await db
         .select({ activationState: hitlRequests.activationState })
         .from(hitlRequests)
@@ -3335,7 +3352,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
                 sql`${runs.status} IN ('Pending', 'Running')`,
               ),
             );
-          const promotedSpec = await promoteNextPending({
+          const promotedSpec = await scheduler.promoteNextPending({
             db: db as never,
             pool: "agent",
             startAgentRun: async () => {},
