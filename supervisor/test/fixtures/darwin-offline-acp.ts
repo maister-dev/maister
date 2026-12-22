@@ -74,6 +74,7 @@ type OfflineFixtureLaunch = Readonly<{
   launch: ProtectedCodexSessionLaunch;
   signal: AbortSignal;
   loopbackPort?: number;
+  workloadSocket?: string;
 }>;
 
 type CompanionProbe = Readonly<{
@@ -129,7 +130,14 @@ export async function createDarwinOfflineAcpFixture(
     executable,
     executableIdentity,
     outsideFile,
-    async start({ owner, intent, launch, signal, loopbackPort }) {
+    async start({
+      owner,
+      intent,
+      launch,
+      signal,
+      loopbackPort,
+      workloadSocket,
+    }) {
       const workingDirectory = owner.workspace.realPath;
       const git = join(workingDirectory, ".git");
       const metadata = await lstat(git).catch(
@@ -173,6 +181,7 @@ export async function createDarwinOfflineAcpFixture(
                 companionProbe.siblingPath,
               ]
             : []),
+          ...(workloadSocket ? [workloadSocket] : []),
         ],
         mode: { kind: "developer" },
         timeoutMs: 15_000,

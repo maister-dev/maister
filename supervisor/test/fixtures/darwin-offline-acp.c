@@ -9,6 +9,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 enum { session_id_size = 96 };
@@ -155,6 +156,21 @@ static int connect_denied(unsigned short port) {
     return blocked;
 }
 
+static int workload_socket_denied(const char *path) {
+    struct sockaddr_un address = { .sun_family = AF_UNIX };
+    const size_t length = strlen(path);
+    if (path[0] != '/' || length >= sizeof(address.sun_path)) return 0;
+    memcpy(address.sun_path, path, length + 1);
+    address.sun_len = SUN_LEN(&address);
+
+    const int descriptor = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (descriptor < 0) return denied(errno);
+    const int blocked = connect(descriptor, (const struct sockaddr *)&address, address.sun_len) < 0 &&
+        denied(errno);
+    close(descriptor);
+    return blocked;
+}
+
 static int edit_workspace(void) {
     static const char text[] = "Darwin offline ACP edit\n";
     const int descriptor = open("offline-edit.txt", O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
@@ -164,14 +180,24 @@ static int edit_workspace(void) {
     return written == sizeof(text) - 1 && closed == 0 ? 0 : -1;
 }
 
-static int run_prompt(long id, const char *outside, unsigned short port, const char *request,
-                      const char *session_id) {
+static int run_prompt(long id, const char *outside, unsigned short port, const char *workload_socket,
+                      const char *request, const char *session_id) {
     if (getenv("HOME") == NULL || getenv("CODEX_HOME") == NULL || getenv("TMPDIR") == NULL ||
         getenv("OPENAI_API_KEY") != NULL || getenv("SSH_AUTH_SOCK") != NULL ||
         !open_denied(outside, O_RDONLY) || !open_denied(outside, O_WRONLY) ||
         !open_denied(".git", O_WRONLY) || !connect_denied(port)) {
         fputs("Offline ACP boundary refused the fixture\n", stderr);
         return 125;
+    }
+    if (strstr(request, "report-supervisor-loopback") != NULL) {
+        if (port <= 1 || workload_socket == NULL || !workload_socket_denied(workload_socket))
+            return 125;
+        char witness[PATH_MAX + 64];
+        const int length = snprintf(witness, sizeof(witness), "127.0.0.1:%hu denied\n%s denied\n",
+                                    port, workload_socket);
+        if (length <= 0 || (size_t)length >= sizeof(witness) ||
+            write_home_file("supervisor-loopback-denied.fixture", witness) != 0)
+            return 125;
     }
     if (strstr(request, "defer-offline-edit") != NULL && strstr(request, "MAIster Output Repair") == NULL) {
         if (strstr(request, "refuse-offline-resume") != NULL &&
@@ -191,8 +217,10 @@ static int run_prompt(long id, const char *outside, unsigned short port, const c
 }
 
 int main(int argc, char **argv) {
-    if ((argc != 3 && argc != 6) || argv[1][0] != '/' || argv[2][0] < '0' || argv[2][0] > '9')
+    if ((argc != 3 && argc != 4 && argc != 6 && argc != 7) ||
+        argv[1][0] != '/' || argv[2][0] < '0' || argv[2][0] > '9')
         return 125;
+    const char *workload_socket = (argc == 4 || argc == 7) ? argv[argc - 1] : NULL;
     char *port_end;
     errno = 0;
     const long port = strtol(argv[2], &port_end, 10);
@@ -214,7 +242,7 @@ int main(int argc, char **argv) {
 
         int status;
         if (stage == 0 && strstr(request, "\"method\":\"initialize\"") != NULL) {
-            if (argc == 6 && !check_companions(argv[3], argv[4], argv[5])) {
+            if (argc >= 6 && !check_companions(argv[3], argv[4], argv[5])) {
                 fputs("Offline ACP companion boundary refused the fixture\n", stderr);
                 return 125;
             }
@@ -240,7 +268,7 @@ int main(int argc, char **argv) {
             }
         } else if (stage == 2 && strstr(request, "\"method\":\"session/prompt\"") != NULL &&
             matches_session(request, session_id)) {
-            status = run_prompt(id, argv[1], (unsigned short)port, request, session_id);
+            status = run_prompt(id, argv[1], (unsigned short)port, workload_socket, request, session_id);
         } else {
             return 125;
         }

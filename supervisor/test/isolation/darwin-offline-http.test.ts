@@ -3,6 +3,7 @@ import type { StartSessionRequest } from "../../src/types";
 
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
 import {
   mkdir,
@@ -12,6 +13,7 @@ import {
   realpath,
   rm,
 } from "node:fs/promises";
+import { createServer } from "node:net";
 import { release } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -34,6 +36,7 @@ import {
 } from "../../src/__tests__/_fixtures/boot-host";
 import { materializeEmptyInputs } from "../fixtures/darwin-offline-workspace";
 import { REPLAYED_HEADER } from "../../src/command-receipts";
+import { executeWorkloadControl } from "../../src/connector/read-dispatch";
 import { openHostState } from "../../src/host-state";
 import { ProtectedSessionCreateResultSchema } from "../../src/runtime-events";
 import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root";
@@ -123,9 +126,13 @@ for (const scenario of [
       const root = await realpath(await mkdtemp("/tmp/ms-http."));
       const homeRoot = join(root, "homes");
       const stateDir = join(root, "db");
+      const workloadSocket = join(root, "workload.sock");
+      let ipc: ReturnType<typeof createServer> | undefined;
+      let ipcConnections = 0;
       let state = openHostState({ stateDir });
       let host: BootedHost | undefined;
       let gateReachedAuthorization = false;
+      let controlDenialPath: string | undefined;
       let releaseGate: () => void = () => {};
       const gateBarrier = new Promise<void>((resolve) => {
         releaseGate = resolve;
@@ -197,12 +204,41 @@ for (const scenario of [
                   },
                 });
 
+              if (scenario === "apply and replay") {
+                assert.ok(host);
+                const listener = host.app.server.address();
+
+                assert.ok(listener && typeof listener !== "string");
+                assert.equal(listener.address, "127.0.0.1");
+                assert.equal(String(listener.port), new URL(host.url).port);
+                controlDenialPath = join(
+                  input.launch.childEnv.CODEX_HOME,
+                  "supervisor-loopback-denied.fixture",
+                );
+
+                return fixture.start({
+                  ...input,
+                  loopbackPort: listener.port,
+                  workloadSocket,
+                });
+              }
+
               return fixture.start(input);
             },
           },
         };
 
         host = await bootHost(options);
+        if (scenario === "apply and replay") {
+          const supervisor = host.app.server;
+
+          ipc = createServer((socket) => {
+            ipcConnections++;
+            supervisor.emit("connection", socket);
+          });
+          ipc.listen(workloadSocket);
+          await once(ipc, "listening");
+        }
         const fence = {
           hostKey: state.hostKey,
           runId: randomUUID(),
@@ -746,16 +782,54 @@ for (const scenario of [
           await readFile(join(worktree.checkout, offlineEditPath), "utf8"),
           "original\n",
         );
-        const completed = await completePrompt(
-          host,
-          result.sessionId,
-          envelope("session.prompt", fence, {
-            ...prompt,
-            isolationBinding,
-          }),
-        );
+        const edited = envelope("session.prompt", fence, {
+          ...prompt,
+          prompt: "report-supervisor-loopback",
+          isolationBinding,
+        });
+        const completed = await completePrompt(host, result.sessionId, edited);
 
         assert.equal(completed.status, 200, JSON.stringify(completed.body));
+        const receiptResponse = await fetch(
+          `${host.url}/commands/${edited.command.id}`,
+        );
+
+        assert.equal(receiptResponse.status, 200);
+        const receipt = (await receiptResponse.json()) as {
+          commandId?: string;
+          phase?: string;
+          runId?: string;
+          assignmentEpoch?: number;
+        };
+
+        assert.equal(receipt.commandId, edited.command.id);
+        assert.equal(receipt.phase, "completed");
+        assert.equal(receipt.runId, fence.runId);
+        assert.equal(receipt.assignmentEpoch, fence.assignmentEpoch);
+        assert.equal(ipcConnections, 0);
+        const previousWorkloadSocket = process.env.MAISTER_WORKLOAD_SOCKET;
+
+        try {
+          process.env.MAISTER_WORKLOAD_SOCKET = workloadSocket;
+          const connectorReceipt = await executeWorkloadControl(
+            { operation: "getCommandReceipt", arguments: [edited.command.id] },
+            AbortSignal.timeout(3000),
+            fence.hostKey,
+          );
+
+          assert.equal(connectorReceipt.status, 200);
+          assert.deepEqual(connectorReceipt.body, receipt);
+          assert.equal(ipcConnections, 1);
+        } finally {
+          if (previousWorkloadSocket === undefined)
+            delete process.env.MAISTER_WORKLOAD_SOCKET;
+          else process.env.MAISTER_WORKLOAD_SOCKET = previousWorkloadSocket;
+        }
+        assert.ok(controlDenialPath);
+        assert.equal(
+          await readFile(controlDenialPath, "utf8"),
+          `127.0.0.1:${new URL(host.url).port} denied\n${workloadSocket} denied\n`,
+        );
         assert.equal(
           await readFile(join(worktree.checkout, offlineEditPath), "utf8"),
           offlineEdit,
@@ -789,6 +863,12 @@ for (const scenario of [
           releaseGate();
           if (creating) await Promise.allSettled([creating]);
           await host?.stop();
+          if (ipc?.listening) {
+            const closed = once(ipc, "close");
+
+            ipc.close();
+            await closed;
+          }
         } finally {
           state.close();
           if (!(await readdir(root)).some((name) => name.startsWith("owned.")))
