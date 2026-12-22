@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C4 durable task admission, C5 activation retry and C7 broad Chromium.. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C4 first-attempt admission and fixed task IDs, C7 browser acceptance.. Hosted CI is not authorized.
 
 ## Settings
 
@@ -320,7 +320,8 @@ pnpm validate:spaces-coverage
   - [x] Reproduce the Darwin inspector deadline before the first counter write. Verify physical attempts and release the successful read on the timeout receipt on both Node lines.
   - [x] Compare the failed run with two successful 32-answer paths. All three observed a launch yield. The single unsuccessful handoff included a projection failure.
   - [x] Trace IT-CBA-05 ordinals 2 through 32 across claim, current incarnation and accepted prompt on the real 32-answer path.
-  - [ ] Isolate the IT-CBA-05 interruption under delayed create and projector retry. Confirm the stability streak.
+  - [x] Hold the turn 24 incarnation activation until the real lifecycle projection is retrying, confirm accepted prompts on turns 2–32 and prove the retried event binds to the active turn.
+  - [ ] Compare the combined delayed-create and projection deadline schedule with the original IT-CBA-05 interruption. Complete the stability streak.
   - [ ] Finish order, pagination, cache and teardown classification for the other owners.
 - [ ] **T18 M** Extend existing wait helpers with separate typed receipt, durable state, readiness, stream and physical-exit predicates. Subscribe before triggering or replay from a cursor. Use read-only bounded DB observations when no event exists. Fail immediately on terminal mismatch or owner death. On deadline retain last safe value, sequence, expected identity and pending owners. Cancel and await losers, remove listeners and drain timers. No test poll drives product progress.
   - [x] Wait for the exact assignment, epoch and checkpoint on IT-ROC-09. Verify the complete remote-company file 16/16.
@@ -938,6 +939,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C5 T18. Clean detached 248c5d4ee, macOS arm64 Node 24.22.3. Preflight 1/1, part 3/6 passed 14/14 across boot (10), concurrency (3) and capability finalization (1). One shared production build ID and a clean checkout after the invocation. Does not cover Intel, Linux or hosted acceptance.
 
 - C3 T09/T42. Paired 6d97248de main-only pilot on macOS arm64, Node 24.22.3, fresh PG16, same 541 files and readbacks. Three cold stock→file pairs gained 700, 924 and 735 ms. Cold migration median 1724.2→970.8 ms, lane 5004→4041 ms. After priming, warm gains 824, 794 and 730 ms. Warm migration median 1729.2→935.3 ms, lane 4838→4067 ms. Median paired native process max RSS deltas +425984 / −1818624 bytes within stock spans 35979264 / 44138496. All exceed the 296 ms timing guard. This is a focused transport result, not a process-tree or suite-wide claim. Keep historical SQL, paired lineage, production and clone scope unchanged. Current main-only submissions 4981→546, with a separate writable database for parity. Inherited workspace, triggers, Brain launch, mounts, wait resolver and three query owners 131/131, 55/55 pool retirements, 45 clone allocations, peak three checked-out clients under the default ten. No change to caps. PostgreSQL owners 21/21, 38/38 retirements including two deliberate close failures, zero remaining clients and waiters. All ten clones dropped including one close error. Both rollback paths retained 22012 and rolled back the first file and ledger. Docs, lint and Web typecheck passed.
+
+- C5 T17. Historical IT-CBA-05 had a transaction deadline, a yielded create and a subsequent activated incarnation before cancellation. A delayed activation alone reached PostgreSQL cancellation 57014 and resumed correctly. In the strengthened test the prompt deadline starts concurrently with the fault, the original session.created event binds to the active incarnation and all 31 resumed prompts were accepted. 1/1 focused normal case, 228.933 s on Node 24.22.3. Other cases excluded by selection. No evidence yet that this retry alone caused the historical timeout. No production change or larger deadline.
 
 ## Commit Plan
 

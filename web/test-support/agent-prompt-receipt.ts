@@ -1,12 +1,16 @@
+import type { DatabaseFaultBarrier } from "./fault-barriers";
 import type { Db } from "@/lib/execution-host/db";
 
 import { and, eq } from "drizzle-orm";
 import { expect } from "vitest";
 
+import { poll } from "./durable-workers-ledger";
+
 import {
   agentTurns,
   executionCommands,
   executionEventConsumers,
+  executionEvents,
   runSessionIncarnations,
   runs,
 } from "@/lib/db/schema";
@@ -126,4 +130,109 @@ export async function expectAcceptedAgentResume(
         owner: "agent_turn",
       }),
     ]);
+}
+
+// Keep the original prompt deadline running during the induced projection
+// failure. The host may already accept the prompt in the "created" state.
+async function retryBlockedActivation(
+  db: Db,
+  runId: string,
+  activation: DatabaseFaultBarrier,
+): Promise<string> {
+  await activation.awaitReached();
+  const eventId = await poll(
+    async () => {
+      const [consumer] = await db
+        .select({
+          state: executionEventConsumers.state,
+          attempts: executionEventConsumers.attempts,
+          failure: executionEventConsumers.lastError,
+        })
+        .from(executionEventConsumers)
+        .where(
+          and(
+            eq(executionEventConsumers.runId, runId),
+            eq(
+              executionEventConsumers.consumerName,
+              CANONICAL_PROJECTION_CONSUMERS.lifecycle,
+            ),
+          ),
+        );
+
+      if (consumer?.state === "ready") return null;
+      expect(consumer).toMatchObject({
+        state: "retrying",
+        attempts: 1,
+        failure: { reason: "projection_failure", eventId: expect.any(String) },
+      });
+      const id = consumer.failure?.eventId;
+
+      if (typeof id !== "string")
+        throw new Error("Missing lifecycle retry event");
+
+      return id;
+    },
+    30000,
+    "blocked session activation retry",
+    25,
+  );
+
+  await activation.release();
+  await activation.close();
+
+  return eventId;
+}
+
+export async function expectRetriedAgentResume(
+  db: Db,
+  runId: string,
+  ordinal: number,
+  activation: DatabaseFaultBarrier,
+): Promise<void> {
+  const [retry, accepted] = await Promise.allSettled([
+    retryBlockedActivation(db, runId, activation),
+    expectAcceptedAgentResume(db, runId, ordinal),
+  ]);
+
+  if (retry.status === "rejected" && accepted.status === "rejected") {
+    throw new AggregateError(
+      [retry.reason, accepted.reason],
+      "Activation retry and prompt acceptance both failed",
+    );
+  }
+  if (retry.status === "rejected") throw retry.reason;
+  if (accepted.status === "rejected") throw accepted.reason;
+
+  await expect
+    .poll(
+      () =>
+        db
+          .select({
+            event: executionEvents.eventType,
+            incarnation: runSessionIncarnations.state,
+            ordinal: agentTurns.ordinal,
+          })
+          .from(executionEvents)
+          .innerJoin(
+            runSessionIncarnations,
+            eq(
+              executionEvents.runSessionIncarnationId,
+              runSessionIncarnations.id,
+            ),
+          )
+          .innerJoin(
+            agentTurns,
+            eq(agentTurns.incarnationId, runSessionIncarnations.id),
+          )
+          .where(
+            and(
+              eq(executionEvents.runId, runId),
+              eq(executionEvents.id, retry.value),
+              eq(agentTurns.runId, runId),
+              eq(agentTurns.ordinal, ordinal),
+            ),
+          ),
+      { timeout: 30000, interval: 25 },
+    )
+    .toEqual([{ event: "session.created", incarnation: "active", ordinal }]);
 }

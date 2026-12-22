@@ -108,7 +108,11 @@ import { validateOperationalEvidenceReferences } from "@/lib/run-results/operati
 import { decideAgentResult } from "@/lib/run-results/agent-result";
 import * as flowRunner from "@/lib/flows/runner";
 import { poll } from "@/test-support/durable-workers-ledger";
-import { expectAcceptedAgentResume } from "@/test-support/agent-prompt-receipt";
+import {
+  expectAcceptedAgentResume,
+  expectRetriedAgentResume,
+} from "@/test-support/agent-prompt-receipt";
+import { holdDatabaseWrite } from "@/test-support/fault-barriers";
 import { answerAssignmentQuestion } from "@/lib/services/assignment-question-response";
 import { assignmentQuestionReceiptSchema } from "@/lib/specialist-assignments/question-types";
 import { retainDelegatedWorkInTransaction } from "@/lib/specialist-assignments/delegated-intake";
@@ -4067,12 +4071,12 @@ describe("company and project intake through the real supervisor and ACP", () =>
             ).rows,
           ).toEqual([{ count: 1 }]);
 
+          await expectAcceptedAgentResume(db, receipt.runId, 2);
           for (
             let completedAnswers = 2;
             completedAnswers < 32;
             completedAnswers += 1
           ) {
-            await expectAcceptedAgentResume(db, receipt.runId, completedAnswers);
             const boundedQuestion = await createOrActivateAssignmentQuestion(
               db,
               { kind: "user", userId },
@@ -4088,6 +4092,20 @@ describe("company and project intake through the real supervisor and ACP", () =>
               { executionHosts: hosts },
             );
 
+            // Reproduce the interrupted activation at turn 24. Let the real
+            // projector hit its deadline and retry the retained creation event.
+            const activation =
+              completedAnswers === 23
+                ? await holdDatabaseWrite({
+                    pool: database.pool,
+                    caseId: "IT-CBA-05-activation",
+                    table: "run_session_incarnations",
+                    matches: { run_id: receipt.runId, state: "active" },
+                  })
+                : undefined;
+
+            if (activation) onTestFinished(() => activation.close());
+
             await answerAssignmentQuestion(
               db,
               userId,
@@ -4100,8 +4118,22 @@ describe("company and project intake through the real supervisor and ACP", () =>
                 idempotencyKey: randomUUID(),
               },
             );
+
+            if (activation) {
+              await expectRetriedAgentResume(
+                db,
+                receipt.runId,
+                completedAnswers + 1,
+                activation,
+              );
+            } else {
+              await expectAcceptedAgentResume(
+                db,
+                receipt.runId,
+                completedAnswers + 1,
+              );
+            }
           }
-          await expectAcceptedAgentResume(db, receipt.runId, 32);
           const beforeLimit = (
             await database.pool.query(
               "SELECT count(*)::int AS count FROM execution_commands WHERE run_id=$1 AND kind='session.checkpoint'",
