@@ -40,6 +40,7 @@ const runDir = join(fixture, "run");
 const databasePath = join(stateDir, HOST_STATE_FILE);
 const evidencePath = join(fixture, "predecessor-evidence.json");
 const candidateBootPath = join(fixture, "candidate-boot");
+const reservationPath = join(fixture, "candidate-reservation.json");
 const options = { stateDir, now: () => new Date(stamp) };
 const sidecars = [
   "isolation_mcp_facades",
@@ -47,7 +48,7 @@ const sidecars = [
   "protected_session_homes",
 ] as const;
 
-function checkClosedDatabase(version: 31 | 34): void {
+function checkClosedDatabase(version: 31 | 34, pendingReservations = 0): void {
   using db = new DatabaseSync(databasePath);
 
   assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, version);
@@ -71,7 +72,7 @@ function checkClosedDatabase(version: 31 | 34): void {
     for (const table of sidecars)
       assert.equal(
         db.prepare(`SELECT count(*) AS count FROM ${table}`).get()?.count,
-        0,
+        table === "isolation_process_scopes" ? pendingReservations : 0,
       );
   }
   assert.equal(db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()?.busy, 0);
@@ -317,7 +318,96 @@ async function seed(): Promise<void> {
   );
 }
 
+function readPendingReservation(
+  state: HostState,
+  commandId: string,
+  physicalKey: string,
+) {
+  const scope = state.isolation.getCommand(commandId);
+  const receipt = state.getReceipt(commandId);
+
+  assert.ok(scope);
+  assert.equal(scope.phase, "pending");
+  assert.equal(scope.native_scope_key, null);
+  assert.equal(receipt?.phase, "accepted");
+  assert.equal(state.isolation.hasCommandHold(commandId), true);
+  assert.equal(state.isolation.hasWorkspaceHold(physicalKey), true);
+
+  return { commandId, physicalKey, scope: { ...scope }, receipt };
+}
+
+async function retainCandidateReservation(): Promise<void> {
+  assert.equal(HOST_STATE_SCHEMA_VERSION, 34);
+  const { workspaceIsolationKey } = (await import(
+    pathToFileURL(join(checkout, "supervisor/src/isolation-store.ts")).href
+  )) as typeof import("../../src/isolation-store");
+  const { witness } = JSON.parse(
+    await readFile(evidencePath, "utf8"),
+  ) as Evidence;
+  const state = openHostState(options);
+
+  try {
+    const { workspaceId, runId } = witness;
+    const commandId = randomUUID();
+    const fence = state.getFence(runId);
+    const workspace = state.getWorkspace(workspaceId);
+    assert.ok(fence && workspace);
+    const { assignmentId, epoch } = fence;
+    const physicalKey = workspaceIsolationKey(workspace.realPath);
+    const executionId = randomUUID();
+
+    state.putReceipt(
+      {
+        commandId,
+        runId,
+        assignmentId,
+        epoch,
+        kind: "workspace.run",
+        hostKey: state.hostKey,
+        hostSessionId: null,
+        phase: "accepted",
+        requestDigest: digest,
+        eventId: null,
+        httpStatus: 202,
+        body: {},
+        receivedAt: stamp,
+        completedAt: null,
+      },
+      { kind: "new_work" },
+      {
+        executionId,
+        owner: {
+          kind: "workspace_command",
+          commandId,
+          runId,
+          assignmentId,
+          epoch,
+        },
+        workspace: { handle: workspaceId, generation: 1 },
+        physical: { key: physicalKey, generation: 1 },
+        driver:
+          process.platform === "linux" ? "linux_bwrap" : "darwin_seatbelt",
+        capabilityDigest: "b".repeat(64),
+        authorityDigest: "c".repeat(64),
+        policyDigest: "d".repeat(64),
+        requestDigest: digest,
+        nextRetryAt: stamp,
+      },
+    );
+    const retained = readPendingReservation(state, commandId, physicalKey);
+    assert.equal(retained.scope.execution_id, executionId);
+    await writeFile(reservationPath, JSON.stringify(retained), { flag: "wx" });
+  } finally {
+    state.close();
+  }
+  checkClosedDatabase(34, 1);
+  process.stdout.write(
+    "v34 candidate retained a pending native reservation with its workspace hold\n",
+  );
+}
+
 async function openCandidate(oldBootId: string): Promise<void> {
+  const reopening = phase === "reopen";
   assert.equal(HOST_STATE_SCHEMA_VERSION, 34);
   const evidence = JSON.parse(await readFile(evidencePath, "utf8")) as Evidence;
   const state = openHostState(options);
@@ -358,13 +448,25 @@ async function openCandidate(oldBootId: string): Promise<void> {
       ).toString("base64"),
       evidence.blobBase64,
     );
-    await writeFile(candidateBootPath, state.bootId);
+    if (reopening) {
+      const retained = JSON.parse(
+        await readFile(reservationPath, "utf8"),
+      ) as ReturnType<typeof readPendingReservation>;
+      assert.deepEqual(
+        readPendingReservation(state, retained.commandId, retained.physicalKey),
+        retained,
+      );
+    } else {
+      await writeFile(candidateBootPath, state.bootId);
+    }
   } finally {
     state.close();
   }
-  checkClosedDatabase(34);
+  checkClosedDatabase(34, reopening ? 1 : 0);
   process.stdout.write(
-    "v34 candidate preserves the predecessor evidence, and has no new isolation claims\n",
+    reopening
+      ? "v34 candidate reopens with predecessor evidence and the original pending reservation\n"
+      : "v34 candidate preserves the predecessor evidence, and has no new isolation claims\n",
   );
 }
 
@@ -376,6 +478,8 @@ if (phase === "seed") {
   ) as Evidence;
 
   await openCandidate(bootId);
+} else if (phase === "reserve") {
+  await retainCandidateReservation();
 } else if (phase === "refuse") {
   assert.equal(HOST_STATE_SCHEMA_VERSION, 31);
   assert.throws(
@@ -393,5 +497,5 @@ if (phase === "seed") {
 } else if (phase === "reopen") {
   await openCandidate(await readFile(candidateBootPath, "utf8"));
 } else {
-  throw new Error("Expected seed, upgrade, refuse, or reopen phase");
+  throw new Error("Expected seed, upgrade, reserve, refuse, or reopen phase");
 }

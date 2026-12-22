@@ -33,7 +33,7 @@ async function fingerprint(root: string): Promise<Record<string, string>> {
 }
 
 test(
-  "IT-ISO-03 the v31 predecessor preserves retained evidence through v34 and refuses the upgraded store without writes",
+  "IT-ISO-03 v34 retains predecessor evidence and preserves a new pending hold across v31 refusal",
   { timeout: 45_000 },
   async (t) => {
     const supplied = process.env.MAISTER_SQLITE_PREDECESSOR_ROOT;
@@ -58,7 +58,7 @@ test(
 
     try {
       const run = async (
-        phase: "seed" | "upgrade" | "refuse" | "reopen",
+        phase: "seed" | "upgrade" | "reserve" | "refuse" | "reopen",
         checkout: string,
       ) => {
         const { stdout } = await execute(
@@ -83,9 +83,11 @@ test(
 
       await run("seed", predecessor);
       await run("upgrade", candidate);
+      await run("reserve", candidate);
       const frozen = await fingerprint(fixture);
 
       assert.ok(frozen["state/state.sqlite"]);
+      assert.ok(frozen["candidate-reservation.json"]);
       assert.ok(
         Object.keys(frozen).some((name) =>
           name.startsWith("state/operational-integrity/"),
