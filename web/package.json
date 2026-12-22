@@ -18,7 +18,7 @@
     "test:integration:remainder": "sh ../scripts/heavy-check.sh node ../scripts/run-web-integration-remainder.mjs",
     "test:integration:ab": "sh ../scripts/heavy-check.sh node ../scripts/run-stage-ab-tests.mjs web",
     "test:integration:isolation": "sh ../scripts/heavy-check.sh node ../scripts/run-stage-ab-tests.mjs isolation",
-    "test:isolation:darwin": "sh ../scripts/heavy-check.sh vitest run --config test-support/darwin-isolation/vitest.config.mts",
+    "test:isolation:darwin": "pnpm --filter @maister/mcp build && sh ../scripts/heavy-check.sh vitest run --config test-support/darwin-isolation/vitest.config.mts",
     "typecheck:isolation:darwin": "tsc -p test-support/darwin-isolation/tsconfig.host.json && tsc -p test-support/darwin-isolation/tsconfig.json",
     "test:qualification": "sh ../scripts/heavy-check.sh node ../scripts/run-web-tests.mjs qualification",
     "test:watch": "vitest --project unit",
