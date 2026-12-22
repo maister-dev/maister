@@ -7,7 +7,7 @@ Planning review master: [bac7508790df3c523cfa6633aa66470a0673c980](https://githu
 Implementation base: [177e92cda01b66ce0c01026589dc09595b0497ed](https://github.com/maister-dev/maister/commit/177e92cda01b66ce0c01026589dc09595b0497ed)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
 
-**Progress** — 22 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
+**Progress** — 23 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
 
 | Phase | Complete | In progress | Conditional, waiting for evidence | Other open |
 | --- | --- | --- | --- | --- |
@@ -17,12 +17,12 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 4 — Typed domain fixtures | T15 | T13, T14, T16 | — | — |
 | 5 — Systemic instability and incident closure | — | T17, T18, T19, T20, T21 | — | — |
 | 6 — Large integration suites and support | T22, T23, T24, T25 | — | — | — |
-| 7 — E2E fixture architecture | T26a, T29 | T26, T27, T28, T30 | — | — |
+| 7 — E2E fixture architecture | T26a, T29, T30 | T26, T27, T28 | — | — |
 | 8 — Semantic deduplication and coverage preservation | T31, T32, T33 | T34 | — | — |
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T38, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C4 shared graph numbering and operational history, C5 streaks and C7 browser runs. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C4 graph number check, C5 Scratch and Company repetitions, C7 persona mutation and specialist profiles. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -285,7 +285,8 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Join literal IDs, distinct requirement rows and helpers to each write. On both Node lines link 704/709 in-suite Run writes and 12/56 shared Run writes to bound consumers. Preserve evidence gaps in dynamic dispatch, hook-only and unnumbered cases.
   - [x] Link all 709 in-suite Run writes to bound consumers. Verify Playwright destructuring, aliases, fixture shadowing and injected launch/spawn factories. Preserve the distinction between provisioning and observed execution.
   - [x] Trace the indirect browser and consensus writers by key, conditional, dynamic import and consumer. Distinguish unpinned read history, crash/GC positions, the cutover predecessor, scoped disclosure, paged history and the graph-only carrier. Verify the same 709 suite and 42 support Run sites on Node 24 and 26.
-  - [ ] Assign intent and requirements to each site and compare valid readback against admission.
+  - [x] Partition all 751 Run sites by owner and purpose at 2269c446f, with 348 SQL and 403 Drizzle writes. Link exact requirements at the write where present. Verify the Workbench counter and next production task, Portfolio readback, installed revision and rejected source grants. Retain a separate check for the shared graph counter.
+  - [ ] Verify next-task allocation and readback for the shared graph writer in independent projects.
 - [ ] **T14 M** Separate readonly scenario definitions, pure typed builders using schema insert types, transaction-bound persistence, real provisioning, owned disposal and outcome assertions. Pass explicit database/client, clock and namespace derived from invocation, worker, case and semantic label. Stable labels support replay, unique physical IDs prevent collision. Return narrow readonly handles. Separate functions for predecessor writers and invalid states, each naming the broken invariant. No arbitrary override bags or flag-driven universal builder.
   - [x] Separate typed graph task and Run definitions from persistence and isolate generated paths.
   - [x] Separate graph runtime and worktree allocations from the production scan root and Supervisor redirects. Check both Node lines for ledger ownership and retirement without touching the foreign directory.
@@ -335,6 +336,29 @@ pnpm --filter maister-web test:integration lib/specialist-assignments/__tests__/
 pnpm validate:cb-coverage
 pnpm validate:spaces-coverage
 ```
+
+#### Run writer review at 2269c446f
+
+Use the Node 24 or 26 inventory at this revision. Select `table === "runs"` in `rows` and `fixtureOwners`. The key is the file and line. The owner column uses the first directory below `web/lib`, bare `lib` for its direct tests, otherwise the first directory below `web` with `seed` denoting `e2e/_seed`. This partitions all 402 files. SQL is a subset of sites. Linked counts sites with at least one bound primary requirement. Inspect `evidence.testIds` and `evidence.primaryFor` at each site for the exact links. The other 576 sites have no such primary mapping. Use their consumer and title or the documented indirect seed mapping. Preserve their behavior even without a requirement number.
+
+| Owners | Sites | SQL | Linked | Purpose and retention decision |
+| --- | ---: | ---: | ---: | --- |
+| `db`, `scripts` | 96 | 75 | 20 | Historical schema and import. Keep predecessor columns at the journal cut and the original legacy payload. Keep the current schema and webhook constraints under direct insert. Hot path indexes require the distribution and bulk execution. |
+| `app` | 67 | 22 | 12 | Route preconditions. Keep caller ancestry, promotion and recoverable failure state, viewer and actor visibility and private HITL data. The mutation must cross the real route. Never infer a session grant from a Run. |
+| `e2e`, `seed` | 78 | 78 | 16 | Browser read history. Preserve pre-existing siblings, legacy versions, missing pins, revoked placement, cleanup and retained outcomes. Keep paged and cost populations as sets. Verify actual launch, grant or retry through the UI. The separate seed mapping lists indirect consumers. |
+| `test-support` | 12 | 6 | 8 | Prepared placement and delegation. Retain partial-schema host SQL, historical admission, original parent identity and the original claim in recovery. Current event and graph writers use typed inputs. A pre-assignment event row cannot authorize a new launch. |
+| `agents`, `specialist-assignments` | 83 | 56 | 42 | Pinned launch, existing parent or recovery position. Keep missed triggers, rejected context, role and scope mismatches, exhausted retry and ownership controls isolated. Remote operational integrity and cleanup receipts belong to their recorded assignment. |
+| `brain`, `librarian`, `spaces` | 11 | 6 | 2 | Retained input or disclosure subject. Separate source grants from project and Space membership. Do not manufacture a current positive authorization from the snapshot. |
+| `execution-host`, `scratch-runs` | 71 | 8 | 25 | Event ledger before claim, at handoff or at recovery. Keep epoch, missing session, revision, pre-create state and protocol cut explicit. Retain the bulk ingest set and the interrupted prompt receipt. |
+| `flows`, `orchestrator`, `services` | 52 | 11 | 9 | Node, session, delegation or human decision already in progress. Preserve stale incarnations, budget exhaustion, terminal rejection and interrupted re-entry as non-admissible setup. Verify transitions through the owner. |
+| `lib`, `scheduler`, `scheduled-launches`, `run-schedules` | 41 | 13 | 3 | Admission competitors, pending work or sweep recovery. Keep occupied capacity, stale claims and orphaned worktrees. Only the next production decision proves admission. |
+| `runs`, `domain-events`, `workbench-lifecycle`, `workbench-git`, `gc` | 106 | 49 | 19 | Existing aggregate or recovery boundary. Preserve terminal and duplicate events, incarnation, PR and worktree owners, expiration clocks, legacy backfill and batched cost inputs. Keep the stale or crashed predecessor distinct from a live Run. |
+| `queries`, `ext-activity`, `product-workspace`, `run-results`, `projector`, `notifications` | 76 | 20 | 11 | Read model or projection input. Keep denied subjects, stale rows, boundary timestamps, scan limits, paging ties and durable results. A projection-only row is never evidence of successful execution. |
+| `tasks`, `assignments`, `review-comments`, `auto-promotion`, `evaluations` | 33 | 3 | 3 | Existing attempt, eligible source, reviewer or capacity occupant. Preserve unqualified and stale alternatives, malformed lineage and saturated dispatch. Compare admission, claim and publication to the real owner. |
+| `capabilities`, `local-packages`, `mcp`, `packages`, `tokens`, `webhooks` | 25 | 1 | 5 | Access, dependency or delivery subject. Preserve scope, trust, revision and negative membership and replay state. Use real enforcement or publication for the observable result. No live credential material. |
+| Total | 751 | 348 | 175 | Includes 709 in collecting files and 42 in shared modules. |
+
+This is a disposition by boundary. It does not certify that every existing row is valid for new admission. For a new direct insert, name the invariant, cutoff or cost that requires it, identify the consumer and verify its observable result. Recheck the assignment and live readiness separately from the Run. Compare a current positive path to production creation and a persisted read before widening any writer.
 
 **Gate C4.** Every audited direct insert has a disposition. Migrated ordinary cases use a shared typed owner and reproduce production-visible relationships. Invalid and historical cases still fail or upgrade for the specified reason. Modified field knowledge is localized and setup counts do not regress. Risk is valid-looking synthetic state that conceals a product defect. Roll back one domain consumer group at a time and retain parity controls.
 
@@ -506,7 +530,8 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Resolve hidden M22 ownership in Memory disclosure and direct default runner use in Studio catalog preparation. Give the browser owner map typed writers and validated records for platform agents, registration and Flow package viewer.
   - [x] Resolve the final six aggregate profiles. Rejoin all eleven independent reports, 119 files and 136 distinct pairs (90 selected, 41 base, 2 Spaces, 2 native and one Stage D). Replace the unchecked aggregate reader and reject absent authentication dependencies.
   - [x] Pass the mixed Product and comment journeys at 70c60cb80, Chromium and Firefox. The independent product collection matched all 30 title occurrences on attempt zero.
-  - [ ] Verify the default collection and remaining specialist profiles after aggregate seed removal.
+  - [x] Pass the complete default collection after aggregate seed removal at 2269c446f. Match all 421 setup, file, project and title occurrences with zero retries or skipped cases.
+  - [ ] Verify remaining specialist profiles after aggregate seed removal.
 - [x] **T26a M** Resolve the selection/seed dependency before extracting sets. Today `playwright.config.ts` consumes DB configuration, `auth.setup.ts` reads a fixed fixture file and `run.ts` selects native initialization from explicit basenames. Check discovery imports for runtime reads. Compare actual selected project, setup dependencies and cases under exact file, directory, regex, grep, project-only, list, empty and mixed-native arguments. Use the installed Playwright collector as authority, independently verify actual execution matches the provisioned selection, and reject unsupported mixed profiles before DB writes. No second regex grammar. Keep the working seeded list path until a separate discovery-only path passes parity. Record selection and seed-set IDs, never session data.
 - [ ] **T27 M** Provision immutable references once per invocation. Use test-scoped Playwright fixtures built on `isolated-admin.ts` and `withE2EDb` for independent users, writable projects, membership, tasks, runs, uploads, branches, cursors and session state. Key by invocation/project/worker/case. Maintain ADR-135's one DB per invocation. For independent mutating cases use a distinct invocation and database, with a separately verified Web runtime, unless a reviewed isolated clone binding is introduced. A namespace alone cannot isolate global scans, roles, queues or singleton settings. Restrict shared provisioning to immutable input, keep one intentionally dependent journey atomic, and measure the extra cost before rollout. Keep sequential steps when history is the behavior. Test concurrent scenarios with identical display names and distinct owners.
   - [x] Provision a minimal base and Spaces subset. Create separate rework projects, Runs, worktrees and HITL requests for both Flow browsers.
@@ -548,9 +573,9 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Check active-board emptiness and focus through rapid close after delayed RSC delivery. Preserve the global absence assertion for revoked access. Replay the 11 affected specs together, 47/47 without retries or skips.
   - [x] Run all 421 default Chromium results on ee52c770a, including the seven earlier failures and five previously blocked cases. Match the independent project and full-title multiset with zero retries, skips, flaky outcomes or process leaks.
   - [x] Verify the real fixed-port failure in global setup, the earlier interrupted browser’s 143 and clean sweep, and the selected base and Spaces paths with two workers. Match 15/15 and 12/12 including setup to the independent list, with zero retries, skips or leaks.
-- [ ] **T30 C** If repeated builds dominate, pilot one parent-owned verified build for compatible sequential browser groups. Extend `real-web.ts` build handle and `e2e/build-web.ts` checks, matching source/dependency fingerprint, Node, platform, profile, build-time env, route set and BUILD_ID. Separate runtime roots and mutable caches. Reject dirty, replaced or stale artifacts and concurrent writers. Preserve cold build, install, image and signed checks. Never bypass the invocation stamp.
+- [x] **T30 C** If repeated builds dominate, pilot one parent-owned verified build for compatible sequential browser groups. Extend `real-web.ts` build handle and `e2e/build-web.ts` checks, matching source/dependency fingerprint, Node, platform, profile, build-time env, route set and BUILD_ID. Separate runtime roots and mutable caches. Reject dirty, replaced or stale artifacts and concurrent writers. Preserve cold build, install, image and signed checks. Never bypass the invocation stamp.
   - [x] Attribute 37 successful local browser invocations by build receipt and Playwright report. Identify hosted sequential pairs and their ownership boundaries. Record setup, selection, build, execution and cleanup spans separately for hosted comparison.
-  - [ ] Measure matched sequential groups and decide whether any is compatible and build-dominated. Preserve the invocation stamp and independent databases.
+  - [x] Measure the Structured Ask and Artifact groups at cef87ff1c and reject cross-invocation reuse. Both are build-dominated locally. The wrapper passes a different live DB_URL, worktree root, state root and invocation into each compile. Neither group has equal build inputs or a common owner. Verify the first invocation rejects the replacement and the second reads its own BUILD_ID. Keep fresh builds with independent caches and databases. No hosted or build-count saving claimed.
 
 ```sh
 pnpm --filter maister-web test:unit e2e/__tests__/run.test.ts
@@ -592,6 +617,7 @@ pnpm --filter maister-web test:e2e:librarian
   - [x] Compare the complete d4dbd8fed and 7ea4b170e remainder tuples by relative path, ancestors, title and multiplicity. All 5,999 survive. The three additions check real Supervisor pre-spawn log cleanup, archive failure precedence and unverified process-group refusal.
   - [x] Match all 421 project and title tuples on 89e8a76dd. All task-detail and admission paths passed, including the previously blocked successors. Keep the one Librarian B3 failure in the denominator.
   - [x] Reject quoted, commented and condition-only IDs. Resolve chained conditional tables and conditional title text. Confirm 139 report links across two independent Playwright lists, including the personal token case only for E2E-EXTH-05. Pass 24/24 validator controls and 23 groups on both Node lines.
+  - [x] Compare all 421 first-attempt passes from the post-Librarian Chromium run at 2269c446f to independent discovery. Verify the sweep, owned root removals and database stop.
   - [ ] Compare the remaining actual lane reports with independent approved inventories.
 
 ```sh
@@ -638,6 +664,7 @@ node scripts/validate-requirement-coverage.mjs --group operational-preparation-r
 - [ ] **T38 C** Attribute install/build/download costs and memory by lane. Trial reuse of matching pnpm store and browser binaries by OS, architecture, runtime, version and lockfile. Keep frozen install and native dependency verification. Use C7 build proof only for compatible owners. Compare worker ceilings against aggregate CPU, RSS, VM and PG headroom. Separate queue time from work. `scripts/heavy-check.py` holds an inherited descriptor through exec. Never nest another lock-taking command in the same one-slot owner. Count child jobs launched outside that guard, including MCP prebuilds and direct Node invocations. Verify lock release after child termination across two worktrees. Preserve heavy-check locking, serial production work and Intel compile cache, Colima profile, private daemon cleanup and projection concurrency. No reuse of mutable databases, node_modules or running daemons across jobs.
   - [x] Attribute successful setup, frozen dependency and Playwright install steps across three first attempts. Exclude queue time, skipped work, failures and inherited outcomes from cost totals. Confirm the existing pnpm store cache and lockfile key.
   - [x] Verify receipt creation before dependencies exist in a clean detached checkout with an offline frozen install. Observe zero Docker samples with the unreachable endpoint.
+  - [x] Attribute the shared-slot waits of 958,724 and 252,666 ms separately from browser phase spans. Check both completed receipts with zero cleanup errors and retain the one container departure during sampling as incomplete memory evidence.
   - [ ] Compare matching install, browser provisioning, resource headroom and cross-worktree lock release before any further cache or worker changes.
 - [ ] **T39 M** Integrate the C1 sampler and inventory receipts per job/attempt including selection, source SHA, build identity, first failure, exit and cleanup even after cancellation where possible. Test wrong SHA, partial uploads, mixed attempts, unexpected skips and empty selection. Separate diagnostic retention from required signed evidence. Write sidecar receipts outside existing strict isolation and Stage D payloads, upload even on failure where possible, and test name/path changes against `scripts/isolation-ci-workflow.test.mjs`, `scripts/isolation-ci-evidence.test.mjs` and `scripts/stage-d-qualification.test.mjs`. Do not upload unreviewed auth state, raw cores, environment, private logs or per-sample traces. Keep a sanitized, bounded summary on unexpected interruption. Update `CONTRIBUTING.md` and the analytics with exact partition commands and current budgets.
   - [x] Capture local resource and selection receipts with revision, job and attempt fields. Verify the peer and lane refusal tests.
@@ -1193,6 +1220,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C8. The old matcher counted three source examples in the validator itself and missed the chained IT-EDGE-HBA-01 table. The negative control exposed all three false forms. Both runtimes agree on the corrected owners and 139 indexed case links. validate:docs:all passed. Source discovery and list reports carry no execution credit.
 
 - C9 T39. Both workflow controls failed on missing measurements. Confirm 76/76 Stage and resource tests on both Node versions plus validate:docs:all. Retain the existing cold profiles and all release evidence checks. Hosted receipts remain pending.
+
+- C4, C7 and C8. Freeze the review of 751 Run writers at 2269c446f. On Darwin arm64 under local diagnostic load the two groups at cef87ff1c passed 6/6 and 5/5. Setup, collection, build, execution and cleanup took 9,590/507/106,387/27,044/287 and 6,814/361/67,228/27,724/295 ms. Separate build digests and the real handle check prove replacement refusal. No evidence of compatibility with a shared build, or of hosted resource savings.
 
 ## Commit Plan
 
