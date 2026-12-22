@@ -11,9 +11,11 @@
 // The test supervisor answers the fixture project's first prompt with a
 // permission request, exits with reason "checkpoint" when the sweeper
 // checkpoints it, and re-issues the request on the resumed session.
+import { randomUUID } from "node:crypto";
+
 import { test, expect } from "@playwright/test";
 
-import { singleValue, withE2EDb } from "./_seed/db";
+import { retireFixtureRuns, singleValue, withE2EDb } from "./_seed/db";
 import { withSystemSweep } from "./_seed/system-sweep";
 import { loadExecutionProject } from "./_seed/fixtures";
 import {
@@ -400,4 +402,102 @@ test("execution-host contract: board launch places the run; checkpoint + resume 
       timeout: 30_000,
     })
     .toEqual(["released", "released"]);
+});
+
+test("E2E-ISO-11 Run inspector reloads and refreshes retained isolation evidence", async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  const fixture = loadFixtures();
+  const runId = randomUUID();
+  const secretSession = "/private/test-isolation-host-session";
+  const runPath = `/runs/${runId}?inspector=open`;
+  const evidencePath = `/api/runs/${runId}/isolation`;
+
+  try {
+    await withE2EDb(async (pool) => {
+      const created = await pool.query(
+        `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id,
+                           flow_version, started_at, ended_at)
+         SELECT $1, task_id, project_id, flow_id, 'Done', current_step_id,
+                flow_version, now(), now() FROM runs WHERE id = $2`,
+        [runId, fixture.runId],
+      );
+
+      expect(created.rowCount).toBe(1);
+      await pool.query(
+        `INSERT INTO run_sessions (id, run_id, session_name, host_session_id)
+         VALUES ($1, $2, 'default', $3)`,
+        [randomUUID(), runId, secretSession],
+      );
+    });
+
+    await page
+      .context()
+      .addCookies([{ name: "NEXT_LOCALE", value: "en", url: baseURL! }]);
+    const initial = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === evidencePath && response.ok(),
+    );
+
+    await page.goto(runPath);
+    const evidence = page.getByRole("region", { name: "Execution isolation" });
+
+    await expect(
+      evidence.getByText("Legacy execution · Unverified"),
+    ).toHaveCount(1);
+    const response = await initial;
+
+    expect(await response.text()).not.toContain(secretSession);
+    await expect(evidence.getByText("Applied and verified")).toHaveCount(0);
+
+    await withE2EDb(async (pool) => {
+      await pool.query(
+        `INSERT INTO run_sessions (id, run_id, session_name)
+         VALUES ($1, $2, 'second-retained-session')`,
+        [randomUUID(), runId],
+      );
+      await pool.query(
+        `SELECT pg_notify('maister_run_inspector',
+             jsonb_build_object('kind', 'isolation', 'runId', $1::text, 'sharedRoot', NULL)::text)`,
+        [runId],
+      );
+    });
+    await expect(
+      evidence.getByText("Legacy execution · Unverified"),
+    ).toHaveCount(2);
+    await expect(evidence).not.toContainText("second-retained-session");
+
+    await page
+      .context()
+      .addCookies([{ name: "NEXT_LOCALE", value: "ru", url: baseURL! }]);
+    await page.reload();
+    await expect(
+      page
+        .getByRole("region", { name: "Изоляция выполнения" })
+        .getByText("Выполнение в прежнем режиме · Не подтверждена"),
+    ).toHaveCount(2);
+
+    const anonymous = await browser.newContext({
+      storageState: { cookies: [], origins: [] },
+    });
+
+    try {
+      const rejected = await anonymous.request.get(evidencePath);
+
+      expect(rejected.status()).toBe(401);
+      expect(await rejected.text()).not.toContain("slots");
+    } finally {
+      await anonymous.close();
+    }
+  } finally {
+    await page.close();
+    await retireFixtureRuns([runId], (description) =>
+      test.info().annotations.push({
+        type: "retry",
+        description,
+      }),
+    );
+  }
 });
