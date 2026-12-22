@@ -89,6 +89,38 @@ function owners(path, project) {
   return [path.split("/")[0] + ":" + project];
 }
 
+// These are provisioned profiles. Never set a gate, contact a provider or
+// launch a load profile as a side effect of inventory discovery.
+const profiles = new Map([
+  ["agents/workspace-integrity", ["WI-08 pinned local Git checkout", "cd9e37f071f7d29e6fbc03d36e1e83c8a0ffdb5f"]],
+  ["attention/stream-load", ["Cross-process attention SSE load", "viewerCount"]],
+  ["execution-host/assigned-host-mcp", ["Assigned hosts B/C and packaged MCP", "E2E-HST-01"]],
+  ["execution-host/event-plane-load", ["Ingest and catch-up load", "MAISTER_EVENT_PLANE_LOAD"]],
+  ["execution-host/host-span-load", ["Host span load", "MAISTER_HOST_SPAN_LOAD"]],
+  ["execution-host/recording-mp4", ["Bounded AVC playback and seeking", "MAISTER_R3_MP4_RECORDING"]],
+  ["execution-host/chunked-recording", ["Finalized WebM, S3 for shared storage", "MAISTER_R3_LARGE_RECORDING", "MAISTER_R3_S3_QUALIFICATION_URL"]],
+  ["execution-host/shared-media", ["Shared S3 migration and failover", "MAISTER_R3_S3_QUALIFICATION_URL"]],
+  ["local-packages/catalog-sources", ["External catalog, Git and registry access", "skills.sh"]],
+  ["media-review/pdf-page", ["Linux PDF isolation", "MAISTER_QUALIFY_PDF_REVIEW"]],
+  ["packages/flow-waits-reference", ["Remote CI reference package checkout", "MAISTER_FLOW_WAIT_REFERENCE_REPO"]],
+  ["packages/native-stand-package", ["Pinned stand package", "STAND_PACKAGE_CANDIDATE", "STAND_PACKAGE_REVISION"]],
+  ["product-workspace/live-preview", ["Provisioned live preview", "MAISTER_R3_LIVE_TEST_NETWORK", "MAISTER_R3_LIVE_TEST_IMAGE", "MAISTER_R3_LIVE_DEPLOYED"]],
+  ["scratch-runs/context-provider", ["Authenticated Claude and Codex adapters", "MAISTER_CONTEXT_PROVIDER_FIXTURE"]],
+  ["spaces/spaces-compatibility", ["Two exact platform SHAs, dependency trees and peeled package tags", "MAISTER_SPACE_PLATFORM_BASELINE", "MAISTER_SPACE_PLATFORM_CANDIDATE", "MAISTER_SPACE_PACKAGE_REPO", "MAISTER_SPACE_QUALIFICATION_REPORT"]],
+]);
+
+function qualification(path, source) {
+  const key = path.slice("web/lib/".length, -".qualification.test.ts".length).replace("/__tests__/", "/");
+  assert(profiles.has(key), "Unclassified qualification profile: " + path);
+  const [purpose, ...anchors] = profiles.get(key);
+  for (const anchor of anchors) assert(source.includes(anchor), "Review changed qualification prerequisite in " + path);
+  return {
+    key, purpose, anchors,
+    gate: key === "execution-host/assigned-host-mcp" ? "execution-image" : "specialized",
+    command: "pnpm --filter maister-web test:qualification " + path.slice(4),
+  };
+}
+
 const rows = tracked.map(path => {
   const source = read(path);
   const project = path.endsWith(".spec.ts") ? "browser"
@@ -100,11 +132,14 @@ const rows = tracked.map(path => {
   assert.ok(selected.length, "No package script owns " + path);
   return {
     path, project, platform, owners: selected, ids, primaryFor: ids.flatMap(id => requirements.get(id) ?? []),
+    qualification: project === "qualification" ? qualification(path, source) : undefined,
     sites: fixtureSites(source), databaseSites: databaseSites(path, source),
     setup: [...new Set(source.match(/\b(?:start\w*PostgresTestDb\w*|startProductionFaultSuite|startRealSupervisor|startRealWeb|buildProductionWeb)(?=\s*\()/g) ?? [])],
     directRunInsert: /insert\s+into\s+"?runs"?\b/i.test(source),
   };
 });
+assert.deepEqual(rows.flatMap(row => row.qualification ? [row.qualification.key] : []).sort(),
+  [...profiles.keys()].sort(), "Stale or duplicated qualification owner");
 const expected = rows.filter(row => /^(?:web|supervisor|mcp)\//.test(row.path) &&
   row.project !== "browser" && (row.platform === "all" || row.platform === process.platform));
 const keys = list => list.map(row => row.project + ":" + row.path).sort();
@@ -129,6 +164,10 @@ function workflowInventory() {
   const modes = ["master", "pull-request", "integration-labelled"];
   const instances = [];
 
+  for (const row of rows) {
+    const gate = row.qualification?.gate;
+    if (gate && gate !== "specialized") assert(Object.hasOwn(jobs, gate), "Missing qualification job: " + gate);
+  }
   for (const [job, config] of Object.entries(jobs)) {
     assert([undefined, labels, "${{ !cancelled() }}"].includes(config.if), "Unclassified job condition: " + job);
     const matrix = config.strategy?.matrix;
@@ -151,6 +190,10 @@ function workflowInventory() {
       if (job === "execution-data-plane")
         entry.paths = webShardFiles(laneSuites.web, variant.shard, matrix.shard.length);
       if (job === "external-api-integration") entry.paths = partitions.external;
+      const profilesInJob = rows.filter(row => row.qualification?.gate === job);
+      for (const row of profilesInJob)
+        assert(commands.includes(row.qualification.command), "Missing mandatory qualification command in " + job);
+      if (profilesInJob.length) entry.qualification = profilesInJob.map(row => row.path);
       if (job === "integration") entry.paths = partitions.remainder;
       if (job === "execution-runtime-supervisor") entry.paths = laneSuites.supervisor;
       instances.push(entry);

@@ -92,6 +92,35 @@ test("unset bypasses coordination, invalid budgets refuse to execute", () => {
   }
 });
 
+test("short-lived registered resources remain countable without publishing paths or failure payloads", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "maister-observe-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const observer = fileURLToPath(new URL("./observe-tests.mjs", import.meta.url));
+  const ledger = new URL("../web/test-support/process-invocation.ts", import.meta.url);
+  const child = `
+    import { createInvocation, registerContainerAllocation, registerContainer, registerProcess } from "${ledger}";
+    const owner = await createInvocation(process.env.MAISTER_TEST_EVIDENCE_DIR + "/maister-e2e");
+    await registerProcess(owner, {
+      role: "runner", caseName: "Bearer private-value", rootRole: "invocation",
+      root: null, logFile: null, bootId: "private-value",
+    }, process.pid);
+    await registerContainerAllocation(owner);
+    await registerContainer(owner, "b".repeat(64));
+  `;
+  const result = spawnSync(process.execPath, [observer, "warm", process.execPath, "--input-type=module", "-e", child], {
+    encoding: "utf8",
+    env: { ...process.env, MAISTER_TEST_EVIDENCE_DIR: directory },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const start = JSON.parse(result.stderr.split("\n")[0]);
+  const contents = await readFile(path.join(start.directory, "resources.json"), "utf8");
+  assert.doesNotMatch(contents, /private-value|b{64}/);
+  const report = JSON.parse(contents);
+  assert.equal(report.ledgers.length, 1);
+  assert.deepEqual(report.ledgers[0].roles, { runner: 1 });
+  assert.equal(report.ledgers[0].containers, 1);
+});
+
 test("resource observations preserve the failed launch without leaking command arguments", async (t) => {
   const directory = await mkdtemp(path.join(tmpdir(), "maister-observe-"));
   t.after(() => rm(directory, { recursive: true, force: true }));

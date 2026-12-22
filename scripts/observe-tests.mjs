@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, rename, writeFile } from "node:fs/promises";
+import { glob, mkdtemp, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+
+import { invocationRecords } from "../web/test-support/process-invocation.ts";
 
 const run = promisify(execFile);
 const [profile, command, ...args] = process.argv.slice(2);
@@ -13,7 +15,7 @@ assert(["cold", "warm"].includes(profile) && command, "Usage: node scripts/obser
 const directory = await mkdtemp(join(process.env.MAISTER_TEST_EVIDENCE_DIR ?? tmpdir(), "test-resources-"));
 const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 const identity = {
-  schema: 2, observation: randomUUID(), profile, revision, platform: process.platform, arch: process.arch,
+  schema: 3, observation: randomUUID(), profile, revision, platform: process.platform, arch: process.arch,
   node: process.versions.node, run: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT,
   job: process.env.GITHUB_JOB, workers: process.env.MAISTER_TEST_MAX_WORKERS,
 };
@@ -81,7 +83,7 @@ async function sample(root) {
   let rss = 0;
   for (const [, id, parent, group, kib, cpu, start, commandName] of queue) {
     const pid = Number(id);
-    const role = /playwright|chromium|firefox|chrome|vitest|next-server|node|git|postgres|docker/i.exec(commandName.split("/").at(-1))?.[0].toLowerCase() ?? "other";
+    const role = /playwright|chromium|firefox|chrome|vitest|next-server|next-build|supervisor|node|git|postgres|docker/i.exec(commandName.split("/").at(-1))?.[0].toLowerCase() ?? "other";
     const key = id + "/" + start;
     const previous = observed.get(key);
     if (!previous && observed.size >= maxRecords) truncated = true;
@@ -95,6 +97,35 @@ async function sample(root) {
   peakTreeKiB = Math.max(peakTreeKiB, rss);
   peakProcesses = Math.max(peakProcesses, queue.length);
   samples++;
+}
+
+// Registrations include short-lived clients that sampling can miss. Never
+// infer an exit or the absence of a leak from these acquisition counts.
+async function registeredResources() {
+  const ledgers = [];
+  const roles = new Set(["runner", "vitest", "playwright", "supervisor", "web", "build", "fixture"]);
+  for await (const path of glob("maister-*/processes/*", { cwd: directory, withFileTypes: true })) {
+    if (!path.isDirectory()) continue;
+    if (ledgers.length >= 64) {
+      truncated = true;
+      break;
+    }
+    assert(/^[a-f0-9-]{36}$/u.test(path.name), "Invalid invocation ID");
+    const records = await invocationRecords({ id: path.name, directory: join(path.parentPath, path.name) });
+    const counts = {};
+    let containers = 0;
+    let roots = 0;
+    for (const record of records) {
+      if (record.kind === "process") {
+        assert(roles.has(record.role), "Unknown process role");
+        counts[record.role] = (counts[record.role] ?? 0) + 1;
+      }
+      if (record.kind === "container" && record.id !== null) containers++;
+      if (record.kind === "root") roots++;
+    }
+    ledgers.push({ invocation: path.name, roles: counts, roots, containers });
+  }
+  return ledgers;
 }
 
 function snapshot() {
@@ -167,7 +198,11 @@ try {
 const [code, signal] = status;
 const elapsedMs = Math.round(performance.now() - started);
 await Promise.all([pending, dockerPending]);
-const summary = { ...snapshot(), complete: true, code, signal, launchError, elapsedMs };
+const ledgers = await registeredResources().catch(() => {
+  console.error(JSON.stringify({ event: "test-ledger-sample-failed", observation: identity.observation }));
+  return null;
+});
+const summary = { ...snapshot(), complete: true, code, signal, launchError, elapsedMs, ledgers };
 console.error(JSON.stringify({ event: "test-observation-end", ...summary }));
 await persist(summary);
 process.exitCode = code ?? (signal === "SIGINT" ? 130 : signal === "SIGTERM" ? 143 : 1);

@@ -6,7 +6,7 @@ Planning branch base: `b0620f5e332acc14872a910993cf18a6d4de6be3` (PR #80 merged)
 Planning review master: [bac7508790df3c523cfa6633aa66470a0673c980](https://github.com/maister-dev/maister/commit/bac7508790df3c523cfa6633aa66470a0673c980)
 Implementation base: [177e92cda01b66ce0c01026589dc09595b0497ed](https://github.com/maister-dev/maister/commit/177e92cda01b66ce0c01026589dc09595b0497ed)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
-Status: Local implementation in progress. Current work: Flow case isolation and remaining qualification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: Flow browser and Structured Ask checks. Hosted CI is not authorized.
 
 ## Settings
 
@@ -58,7 +58,18 @@ Direct call pattern per Web integration file (identifier plus optional whitespac
 
 [Run 50830484116](https://github.com/maister-dev/maister/actions/runs/50830484116) was a master push at `2c128eb92d45e66e290c7467e042baf93669ab01`. Reviewed both attempt job lists, failed job logs and both Stage D transcripts. [Current tree run](https://github.com/maister-dev/maister/actions/runs/50886488239) was cancelled. Several adjacent runs were cancelled, including 50880884035. Neither cancellation nor a rerun pass proves a repair. The merge added output repair cases, migration and fixtures. Recheck current HEAD. Attribution of each hosted failure remains open.
 
-#### Current master evidence
+#### Rebased master at implementation start
+
+[Run 51013149111, attempt 1](https://github.com/maister-dev/maister/actions/runs/51013149111) tested `177e92cda01b66ce0c01026589dc09595b0497ed` by push. Of 34 job instances, 24 passed, seven failed, native darwin-arm64 installation was cancelled and the two integration-label jobs were skipped. A read-only sample of the latest 20 CI runs ending with this run included 13 cancellations, six failures and one success by final conclusion. Two runs had a second attempt. Do not infer flake frequency from those aggregate counts.
+
+| First observed boundary | Evidence, classification and required control |
+|---|---|
+| Intel parts 1, 2 and 5, jobs 157494238467, 157494238712 and 157494238709 | Each serial step returned 124 with SIGTERM. First recorded production builds took 1,437,259 ms, 1,428,011 ms and 1,589,895 ms respectively. Owners were process cleanup, process death and partitions. Last Web-ready cases on 2 and 5 were D2b and P2. Reconstruct remaining time and the active operation at interruption on Intel. These are censored runs. Do not attribute the timeout to the last named test or its teardown. |
+| Intel part 3 and aggregate, jobs 157494238689 and 157531273279 | The installer logged GitHub DNS failure and registry connect timeouts before PNPM_META_FETCH_FAIL. Environment/setup failure before tests. The aggregate had incomplete artifacts and failed validation. Keep its refusal mandatory. |
+| Structured Ask, job 157494239154 | Artifact 17528738358 shows a selected task chip with Related task expanded, suggestions list visible and reorder controls outside the accessible lookup. R1-10/R1-11 RU timed out at promote.focus(). Exercise both lookups by keyboard through popup closure and focus departure. Keep the exact translated button, answer and transcript assertions. Run all three cases in the owning command. |
+| Signed Stage D, job 157494238946 | Artifact 17533849286, `https-controls.log`, run 8060a4e0-9d24-47e7-8527-f0c98c0d0ad9. The 105 s permission poll in `stage-d-control-qualification.ts` expired after accepted workspace.materialize, one attempt, reconciliation_required, application pending, effect_unconfirmed, open httpsPoll generation 3. One streamRuntimeEvents relay was running. Reproduce with installed peers. Correlate delivery timestamp, retry eligibility, requestRecovery calls, supervisor receipt, outbox and lease generation through projection. Distinguish unconfirmed execution from a lost result. Preserve the 50-control budget and never replay a side effect for diagnostics. This failure is distinct from the earlier remote-operational case. |
+
+#### Earlier master evidence
 
 [Run 50889339433, attempt 1](https://github.com/maister-dev/maister/actions/runs/50889339433) on the reviewed master failed. Of 34 job instances, 28 passed, four failed and two were label-gated. Treat the three primary failures separately from the downstream aggregate. Preserve these controls **before** refactoring their owners.
 
@@ -523,6 +534,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C1–C3. MAISTER_TEST_RESOURCE_METRICS=1 now pairs pool creation and retirement including failed closure, and records worker CPU and sampled memory. The first observed run timed out in the fifth case with five process sample failures and 44 missed ticks. Docker listed no remaining containers under its label. Second warm run on Darwin arm64 Node 24.24.0 passed 5/5 at the same timeout with 17 creations and 17 retirements, including the expected double-close refusal. Two process ticks missed and one Docker poll failed, so this cannot establish a clean resource baseline.
 
 - C2. A competing HTTP listener with a valid host and boot identity made the old guard report success on the first launch instead of reallocating. Require the current child PID and port from a real net.server.listen event in this launch segment. Same entire real-supervisor file passed 3/3 on each of Node 24.24.0 and 26.13.1. Web readiness and broader signal controls remain open.
+
+- C1 and C10. Reconciled the historical ledger with 20 run summaries and examined the six original failed jobs of the rebased master. Schema 3 adds bounded terminal registration counts. Real observed dual-clone selection passed with 33 process samples, ten Docker samples, one container, one root and three registered processes. No sampler failures or missed ticks on this invocation. All 15 qualification profiles now carry prerequisites, gate and command. Standalone WI-08 passed against its pinned checkout. Latest stage lane controls 59/59, External collection, validate:docs:all and 23 requirement groups passed.
 
 ## Commit Plan
 
