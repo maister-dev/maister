@@ -22,6 +22,7 @@ import {
 } from "@/lib/execution-host/operation-demand";
 import { directRunnersAreReady } from "@/lib/execution-host/project-run-readiness";
 import { projectNeedsDependencySetup } from "@/lib/execution-host/project-setup-demand";
+import { protectedFacadeOrigin } from "./project-facade";
 import { capabilityBearingSettings } from "@/lib/flows/enforcement";
 import { compileManifest } from "@/lib/flows/graph/compile";
 import { flowTraversalRequirements } from "@/lib/flows/graph/traversal-requirements";
@@ -37,7 +38,7 @@ const offlineCompanions = z.strictObject({
   flow_setup: z.enum(["not_required", "protected_workspace"]),
   requirement_probe: z.enum(["not_required", "protected_workspace"]),
   flow_command: z.enum(["not_required", "protected_workspace"]),
-  platform_mcp: z.literal("disabled"),
+  platform_mcp: z.enum(["disabled", "protected_project_run"]),
   selected_mcp: notRequired,
   package_code: notRequired,
 });
@@ -133,10 +134,16 @@ export async function assertProtectedWorkspacePreflight(
   if (workspace && (run.runKind !== "flow" || input.mode !== "ownWorktree"))
     refuseUnqualifiedCompanion("flow_command");
   let commandCount = 0;
+  const [slot] = demand.isolation.slots;
+  const paired = demand.isolation.slots.length === 1 && slot.required &&
+    slot.policy.mcpIds.length === 1 && slot.policy.mcpIds[0] === "maister";
   if (run.runKind === "flow") {
+    if (paired) refuseUnqualifiedCompanion("platform_mcp");
     commandCount = await assertOfflineFlowCompanions(db, run, probeCount, workspace, input.flowSetupRevisionId);
   } else {
-    if (!input.agentCompanions || input.agentCompanions.platformMcp)
+    if (!input.agentCompanions || input.agentCompanions.platformMcp !== paired ||
+        (paired && (input.mode !== "ownWorktree" || !protectedFacadeOrigin() ||
+          !run.projectId || slot.sourceRevisions.project?.id !== run.projectId)))
       refuseUnqualifiedCompanion("platform_mcp");
     if (input.agentCompanions.selectedMcp)
       refuseUnqualifiedCompanion("selected_mcp");
@@ -173,7 +180,7 @@ export async function assertProtectedWorkspacePreflight(
     flow_setup: input.flowSetupRevisionId ? "protected_workspace" : "not_required",
     requirement_probe: probeCount ? "protected_workspace" : "not_required",
     flow_command: commandCount ? "protected_workspace" : "not_required",
-    platform_mcp: "disabled",
+    platform_mcp: paired ? "protected_project_run" : "disabled",
     selected_mcp: "not_required",
     package_code: "not_required",
   });

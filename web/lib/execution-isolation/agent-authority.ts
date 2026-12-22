@@ -57,8 +57,29 @@ export function isOfflineCodexRunner(runner: RunnerSnapshot): boolean {
 export function resolveOfflineAgentAuthority(
   input: OfflineAgentInputs,
 ): OfflineAgentAuthority | null {
+  if (input.effective.parsed.kind !== "code_delivery" || input.workspace !== "worktree")
+    return null;
+  return resolveOfflineAuthority(input);
+}
+
+/** Project operational runs bind the same package provenance under their own admission. */
+export function resolveOfflineOperationalAgentAuthority(
+  input: OfflineAgentInputs,
+): OfflineAgentAuthority | null {
+  if (
+    input.effective.parsed.kind !== "operational" ||
+    (input.workspace !== "none" && input.workspace !== "worktree")
+  )
+    return null;
+  return resolveOfflineAuthority(input);
+}
+
+function resolveOfflineAuthority(
+  input: OfflineAgentInputs,
+): OfflineAgentAuthority | null {
   const { effective, projectId, agentId, runner, workspace } = input;
   const { parsed, manifest, packageInstallId, resolvedRevision } = effective;
+  const paired = parsed.kind === "code_delivery" && parsed.platformMcp && effective.requestedPlatformMcp === true;
 
   if (
     !projectId ||
@@ -66,18 +87,16 @@ export function resolveOfflineAgentAuthority(
     !resolvedRevision ||
     effective.execTrust !== "trusted" ||
     parsed.id !== agentId ||
-    parsed.kind !== "code_delivery" ||
     parsed.flow !== null ||
     parsed.mode !== "session" ||
     !parsed.triggers.includes("manual") ||
-    parsed.platformMcp !== false ||
+    (parsed.platformMcp !== false && !paired) ||
     parsed.capabilityProfile !== null ||
     parsed.hooks !== null ||
     parsed.specialist !== undefined ||
     parsed.taskQualification !== null ||
     parsed.riskTier === "destructive" ||
     Boolean(manifest?.spec?.capabilities?.length) ||
-    workspace !== "worktree" ||
     parsed.workspace !== workspace ||
     !isOfflineCodexRunner(runner) ||
     ![
@@ -128,9 +147,15 @@ export function resolveOfflineAgentAuthority(
       kind: "project",
       ownerId: projectId,
       authorityDigest,
-      grants: {},
+      grants: paired ? { mcpIds: ["maister"] } : {},
     },
-    workload: { demand: { workspace, network: "none" } },
+    workload: {
+      ...(paired && { approvedMcpIds: ["maister"] }),
+      demand: {
+        workspace, network: "none",
+        ...(paired && { requiredGrants: { mcpIds: ["maister"] } }),
+      },
+    },
   };
 }
 

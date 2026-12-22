@@ -83,6 +83,13 @@ export async function seedOfflineAgentProject(
   };
 }
 
+export async function seedProjectFacadeAgentProject(database: StartedPostgresTestDb, root: string) {
+  const fixture = await seedOfflineAgentProject(database, root);
+  const definition = fixture.definition.replace("platform_mcp: false", "platform_mcp: true");
+  await writeFile(fixture.source, definition);
+  return { ...fixture, definition };
+}
+
 type OfflineAgentProject = Awaited<ReturnType<typeof seedOfflineAgentProject>>;
 
 /** Retain the real resolved authorization and policy on the task owner, without starting a host. */

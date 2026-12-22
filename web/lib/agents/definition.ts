@@ -465,6 +465,14 @@ export function parseAgentDefinition(
   id: string,
   content: string,
 ): ParsedAgentDefinition {
+  return parseAgentDefinitionSource(id, content).parsed;
+}
+
+/** Retain explicit opt-in separately from the legacy default and snapshot format. */
+export function parseAgentDefinitionSource(
+  id: string,
+  content: string,
+): Readonly<{ parsed: ParsedAgentDefinition; requestedPlatformMcp?: true }> {
   assertAgentId(id);
 
   const split = splitFrontmatter(content);
@@ -503,8 +511,7 @@ export function parseAgentDefinition(
   }
 
   const fm = parsed.data;
-
-  return {
+  const definition: ParsedAgentDefinition = {
     id,
     name: fm.name,
     description: fm.description,
@@ -530,6 +537,7 @@ export function parseAgentDefinition(
     memory: fm.memory ?? "none",
     prompt: split.body,
   };
+  return { parsed: definition, ...(fm.platform_mcp === true && { requestedPlatformMcp: true }) };
 }
 
 export type AgentDefinitionInput = {

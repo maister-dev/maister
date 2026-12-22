@@ -4,6 +4,8 @@ import { eq } from "drizzle-orm";
 import { expect, it } from "vitest";
 
 import { platformRuntimeSettings, projects } from "@/lib/db/schema";
+import { issueAgentRunToken, revokeAgentRunToken } from "@/lib/agents/tokens";
+import { ownsProjectFacadeToken } from "@/lib/execution-isolation/project-facade";
 import { rereadTaskAgentIsolationAuthority } from "@/lib/execution-isolation/agent-authority";
 import { previewTaskIsolation } from "@/lib/tasks/launch-isolation";
 import { taskLaunchPolicyRawMetadataToken } from "@/lib/tasks/launch-resolution";
@@ -132,6 +134,13 @@ it("captures the current trusted offline agent and refuses authority after a com
       },
     ]);
     const { runId } = await seedOfflineAgentRun(database, fixture, captured);
+    const owner = { runId, projectId, agentId };
+    const issued = await issueAgentRunToken({ db, ...owner });
+    expect(await ownsProjectFacadeToken(db, owner, issued.secret)).toBe(true);
+    for (const changed of [{ runId: "different" }, { projectId: "different" }, { agentId: "different" }])
+      expect(await ownsProjectFacadeToken(db, { ...owner, ...changed }, issued.secret)).toBe(false);
+    await revokeAgentRunToken(issued.tokenId, db);
+    expect(await ownsProjectFacadeToken(db, owner, issued.secret)).toBe(false);
     const read = () =>
       rereadTaskAgentIsolationAuthority(db, { kind: "run", id: runId });
 
@@ -162,6 +171,22 @@ it("captures the current trusted offline agent and refuses authority after a com
 
     expect((await preview()).isolationCapture).toBeNull();
     expect(await read()).toBeNull();
+    const facadeSource = definition.replace("platform_mcp: false", "platform_mcp: true");
+    await writeFile(source, facadeSource);
+    await expect(preview()).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "launch_isolation_access_exceeds_ceiling", field: "mcpIds", limitingLayer: "platform" },
+    });
+    await db.update(platformRuntimeSettings)
+      .set({ isolationRevision: 1n, isolationPolicy: { mcpIds: ["maister"] } })
+      .where(eq(platformRuntimeSettings.id, "singleton"));
+    const facade = await preview();
+    expect(facade.isolationCapture?.slots[0]).toMatchObject({
+      required: true,
+      policy: { workspace: "worktree", network: "none", mcpIds: ["maister"] },
+    });
+    await writeFile(source, definition.replace("platform_mcp: false\n", ""));
+    expect((await preview()).isolationCapture).toBeNull();
     await db
       .update(projects)
       .set({ isolationRevision: 2n, isolationPolicy: null })

@@ -54,6 +54,30 @@ describe("protected session.create private journal", () => {
     expect(buildOfflineSessionIntent(input)).toEqual({
       ...frozen, policy, policyDigest: slot.policyDigest,
     });
+    const facadePolicy = { ...policy, mcpIds: ["maister"] };
+    const descriptor = {
+      name: "maister", platformOrigin: "maister_facade", transport: "stdio",
+      env: { MAISTER_API_BASE_URL: "https://board.example", MAISTER_MCP_TOOLSET: "project-run",
+        MAISTER_PROJECT_TOKEN: "fixture-run-token" },
+    } as const;
+    const paired = {
+      ...input,
+      webOrigin: descriptor.env.MAISTER_API_BASE_URL,
+      slot: { ...slot, policy: facadePolicy, policyDigest: isolationPolicyDigest(facadePolicy) },
+      request: { ...request, mcpServers: [descriptor] },
+    };
+    expect(buildOfflineSessionIntent(paired).policy.mcpIds).toEqual(["maister"]);
+    for (const invalid of [
+      { ...paired, request },
+      { ...paired, slot },
+      { ...paired, webOrigin: "https://other.example" },
+      { ...paired, request: { ...request, mcpServers: [descriptor, descriptor] } },
+      { ...paired, request: { ...request, mcpServers: [{ ...descriptor, command: "/unreviewed" }] } },
+      { ...paired, request: { ...request, mcpServers: [{ ...descriptor,
+        env: { ...descriptor.env, MAISTER_MCP_TOOLSET: "company" } }] } },
+    ]) expect(() => buildOfflineSessionIntent(invalid)).toThrow(
+      expect.objectContaining({ details: { reason: "isolation_unavailable" } }),
+    );
     const nodeAttemptId = "1c4df80d-67ac-4cd2-9eed-fe62e07bf297";
     const flow = {
       ...input,
@@ -91,6 +115,37 @@ describe("protected session.create private journal", () => {
       expect(() => buildOfflineSessionIntent(stale)).toThrow(
         expect.objectContaining({ code: "PRECONDITION", details: { reason: "isolation_unavailable" } }),
       );
+    }
+  });
+
+  it.each([
+    ["none", true],
+    ["worktree", false],
+  ] as const)("T35 preserves ACP permission arbitration for a protected %s operational agent", (workspace, readOnlySession) => {
+    const policy = { ...frozen.policy, workspace, toolIds: [] } as const;
+    const policyDigest = isolationPolicyDigest(policy);
+    const { isolationIntent: _protection, ...request } = payload;
+    const input = {
+      source: { kind: "agent", operational: workspace } as const,
+      owner: { variant: "agent", turnId: "turn-1", promptOrdinal: 0 } as const,
+      runner: { ...testRunnerSnapshot(payload.runner!.runnerId, "codex"), model: payload.runner!.model },
+      slot: {
+        version: 1, slot: "default", required: true, runnerId: payload.runner!.runnerId,
+        policy, policyDigest,
+        sourceRevisions: {
+          platform: 1, project: { id: "project", revision: 1 },
+          runner: null, authorityDigest: frozen.authorityDigest,
+        },
+      } as const,
+      target: frozen.target, authorityDigest: frozen.authorityDigest,
+      issuedAt: new Date(command.issuedAt), commandId: command.id, fence,
+      request: { ...request, stepId: "agent", agentKind: "operational", readOnlySession } as const,
+    };
+    expect(buildOfflineSessionIntent(input)).toMatchObject({ policy, policyDigest });
+    for (const invalid of readOnlySession ? [false, undefined] : [true]) {
+      expect(() => buildOfflineSessionIntent({
+        ...input, request: { ...input.request, readOnlySession: invalid },
+      })).toThrow(expect.objectContaining({ details: { reason: "isolation_unavailable" } }));
     }
   });
 

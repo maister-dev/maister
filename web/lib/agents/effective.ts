@@ -11,7 +11,7 @@ import { z } from "zod";
 import { maisterPackageManifestSchema } from "@/lib/config.schema";
 import {
   assertAgentId,
-  parseAgentDefinition,
+  parseAgentDefinitionSource,
   type ParsedAgentDefinition,
 } from "@/lib/agents/definition";
 import { getDb } from "@/lib/db/client";
@@ -46,6 +46,7 @@ export function splitQualifiedAgentId(agentId: string): {
 
 export type EffectiveAgentDefinition = {
   parsed: ParsedAgentDefinition;
+  requestedPlatformMcp?: true;
   sourcePath: string;
   packageName: string;
   packageInstallId: string;
@@ -201,15 +202,15 @@ async function readInstalledAgentDefinition(
     );
   }
 
-  const parsed = parseAgentDefinition(agentId, content);
+  const source = parseAgentDefinitionSource(agentId, content);
 
   assertOperationalAgentCompatibility(
-    parsed,
+    source.parsed,
     (install.manifest as PackageInstallManifest | null)?.spec?.compat,
   );
 
   return {
-    parsed,
+    ...source,
     sourcePath,
     packageName,
     packageInstallId: install.packageInstallId,

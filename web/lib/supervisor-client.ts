@@ -75,6 +75,7 @@ import {
   WORKSPACE_OUTPUT_VERIFICATION_HEADER,
   EXECUTION_HOST_KEY_HEADER,
   EXECUTION_HOST_KEY_PATTERN,
+  WORKLOAD_WEB_ORIGIN_HEADER,
 } from "../../runtime/execution-host-address";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 import type {
@@ -3141,11 +3142,12 @@ export async function prepareMcpEnveloped(
 
 export async function createSessionEnveloped(
   envelope: WireEnvelope,
-  opts: CommandWireOptions = {},
+  opts: CommandWireOptions & { protectedWebOrigin?: string } = {},
 ): Promise<CreateSessionResult> {
   const res = await request<CreateSessionResult>({
     method: "POST",
     path: "/sessions",
+    headers: opts.protectedWebOrigin ? { [WORKLOAD_WEB_ORIGIN_HEADER]: opts.protectedWebOrigin } : undefined,
     body: envelope,
     ctx: "createSession",
     fallbackCode: "ACP_PROTOCOL",

@@ -1,3 +1,4 @@
+import { protectedFacadeOrigin } from "@/lib/execution-isolation/project-facade";
 import type {
   AdoptWorkspaceResult,
   AdoptWorkspaceWire,
@@ -494,6 +495,11 @@ export function createLocalDirectTransport(
         throw error;
       }
 
+      if (envelope.payload.isolationIntent?.policy.mcpIds.length) {
+        return call(wire.createSessionEnveloped, envelope, {
+          ...opts, protectedWebOrigin: protectedFacadeOrigin(),
+        });
+      }
       return call(wire.createSessionEnveloped, envelope, opts);
     },
     startPrompt(sessionId, envelope, opts) {

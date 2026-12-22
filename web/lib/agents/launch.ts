@@ -4,6 +4,7 @@ import { requiresIsolation, taskIsolationCapture } from "@/lib/execution-host/op
 import {
   assertLaunchIsolationBeforePreparation,
   requireProtectedRunnerReadiness,
+  refuseUnqualifiedCompanion,
 } from "@/lib/execution-isolation/preflight";
 import {
   captureStandaloneAgentIsolation,
@@ -29,6 +30,423 @@ import {
   type AgentFinalizeOptions,
   type AgentTerminalOutcome,
 } from "./finalization";
+import {
+  agentReadOnlyWorkdirPath,
+  agentWorkdirPath,
+  sharedAgentWorktreePath,
+  sharedAgentWorktreesDirectory,
+  operationalAgentRuntimePath,
+} from "./workspace-paths";
+
+import { requireDelegatedChildInput } from "@/lib/orchestrator/native-child-input";
+import {
+  taskLaunchInputForRun,
+  taskLaunchClarificationsForRun,
+} from "@/lib/tasks/launch-execution-input";
+import {
+  activateInitialSpecialistAssignmentRunInTransaction,
+  linkSpecialistAssignmentRunInTransaction,
+} from "@/lib/specialist-assignments/store";
+import {
+  bindDelegatedWorkRunInTransaction,
+  retainDelegatedWorkInTransaction,
+} from "@/lib/specialist-assignments/delegated-intake";
+import { contentDigest } from "@/lib/evaluations/digest";
+import {
+  assertProjectAutomationSourceAvailable,
+  lockProjectAutomationSource,
+  scratchAutomationTriggerRunId,
+} from "@/lib/domain-events/project-automation";
+import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
+import { materializeSpecialistInputAttachments } from "@/lib/specialist-assignments/attachments";
+import {
+  assertAgentQuestionMedia,
+  prepareAgentQuestionMedia,
+} from "@/lib/services/agent-question-media";
+import { appendSpecialistAssignmentContextPrompt } from "@/lib/specialist-assignments/projection";
+import { withSpecialistExecutor } from "@/lib/specialist-assignments/executor-lease";
+import {
+  prepareProjectAssignmentAdmission,
+  loadProjectAssignmentExecutionInput,
+  projectAssignmentInputPrompt,
+} from "@/lib/specialist-assignments/project-admission";
+import { resolveScheduledRequestFlowRevision } from "@/lib/agents/scheduled-request-flow";
+import { loadAgentBudgetRestartRequest } from "@/lib/agents/scheduled-request-lineage";
+import { assertScheduledRequestMatches } from "@/lib/agents/scheduled-request-store";
+import {
+  loadCronLaunchEvidence,
+  liveAgentScheduleId,
+} from "@/lib/agents/scheduled-request-store";
+import {
+  parseScheduledRequestSnapshot,
+  scheduledRequestBlock,
+} from "@/lib/agents/scheduled-request";
+import {
+  assertAgentRetryClaim,
+  recordAgentRetrySuccessor,
+  frozenRetryRecipe,
+} from "@/lib/agents/retry-ownership";
+import { allocateAgentRetryWorktree } from "@/lib/agents/retry-allocation";
+import { retryRecipeStrategy } from "@/lib/agents/retry-types";
+import {
+  concurrentQualificationReason,
+  retryRefusal,
+} from "@/lib/agents/retry-guards";
+import {
+  prepareTaskDeliveryAdmission,
+  assertTaskAdmissionForDispatch,
+} from "@/lib/tasks/qualification-admission";
+import {
+  loadTaskQualificationInput,
+  effectiveTaskQualificationPolicy,
+} from "@/lib/tasks/qualification";
+import {
+  buildAgentActivitySnapshot,
+  withAgentComparisonScopes,
+} from "@/lib/agents/activity-snapshot";
+import { isHostPressuredError } from "@/lib/execution-host/host-pressure";
+import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
+import {
+  assertOperationalDispatchIntegrity,
+  operationalWorkspace,
+  operationalResourceKind,
+  captureOperationalContextMounts,
+  inspectOperationalRun,
+  inspectOperationalContexts,
+} from "@/lib/agents/operational-context";
+import {
+  claimAgentContinuation,
+  assertAgentCreateNotRefused,
+  hasAgentContinuationSettlement,
+  recordAgentDispatchIntegrityFailure,
+  recordAgentContinuationFailure,
+  recoverAgentContinuationSettlement,
+  requireOperationalContinuationWitness,
+  settleAgentContinuation,
+} from "@/lib/agents/continuation-episode";
+import {
+  captureOperationalBaseline,
+  captureOperationalGeneration,
+} from "@/lib/agents/operational-integrity";
+import { operationalFailureDiagnostic } from "@/lib/agents/operational-diagnostics";
+import { lockOperationalIsolation, preflightOperationalIsolation } from "./operational-isolation";
+import {
+  openAgentPreparation,
+  recordAgentPreparationFailure,
+  releaseAgentPreparationAfterFailure,
+} from "@/lib/agents/preparation-workspace";
+import {
+  assertAcceptedTaskAgentLaunchExecution,
+  assertTaskAgentPreparationSource,
+  taskAgentPreparationWorkspace,
+} from "@/lib/tasks/launch-agent-execution";
+import {
+  frozenTaskAgentDefinition,
+  captureTaskAgentPackage,
+  captureTaskAgentDefinition,
+  releaseTaskAgentCaptureAfterFailure,
+} from "@/lib/tasks/launch-agent-definition";
+import {
+  commitAddressedTaskAgentLaunchFirstDispatch,
+  commitTaskAgentLaunchFirstDispatch,
+} from "@/lib/tasks/launch-first-dispatch";
+import { isTaskLaunchContention } from "@/lib/tasks/launch-contention";
+import {
+  assertPreparedConsensusDraftAdmission,
+  assertConsensusDraftAdmission,
+} from "@/lib/flows/graph/consensus/admission";
+import { nodeAttempts } from "@/lib/db/schema";
+import { eligibleProjectImport } from "@/lib/project-dependencies/eligible-imports";
+import { assertPreparationCommit } from "@/lib/agents/preparation-ownership";
+import { isPreparationIdentityRefusal } from "@/lib/agents/preparation-resource";
+import {
+  executeRepositoryGit,
+  withoutGitOwnership,
+} from "@/lib/project-config-persistence/git-process";
+import {
+  buildOperationalContract,
+  frozenOperationalDefinition,
+  operationalCompletionPrompt,
+} from "@/lib/agents/launch-contract";
+import { ADMISSIBLE_PROMPT_INCARNATION_STATES } from "@/lib/execution-host/session-binding";
+import { evaluateAssignmentCapability } from "@/lib/execution-host/capability-decision";
+import { assertAddressedWorkspaceSessionAuthority } from "@/lib/execution-host/workspace-input-authority";
+import { createHitlRequest } from "@/lib/runs/hitl-create";
+import {
+  PromptIncarnationPending,
+  waitForPromptIncarnation,
+} from "@/lib/execution-host/prompt-incarnation";
+import { latestOwnedCreate } from "@/lib/execution-host/create-intent";
+import { SessionCreatePending } from "@/lib/execution-host/owned-session-create";
+import {
+  mergeRunnerAdapterLaunch,
+  runnerExecutorInput,
+  runnerSupervisorInput,
+} from "@/lib/acp-runners/spawn-intent";
+import {
+  defaultRunSessionValues,
+  resolveAgentRunner,
+  type RunnerCatalogEntry,
+  type RunnerResolution,
+  type RunnerSnapshot,
+} from "@/lib/acp-runners/resolve";
+import { loadAddressedRunnerCatalog } from "@/lib/acp-runners/catalog";
+import {
+  type AdapterId,
+  getAdapterSupportById,
+} from "@/lib/acp-runners/adapter-support";
+import { resolveAgentConfig } from "@/lib/agents/config";
+import {
+  type AgentCapabilityProfile,
+  type ParsedAgentDefinition,
+} from "@/lib/agents/definition";
+import { materializeAgentReadOnlySettings } from "@/lib/agents/dirty-watchdog";
+import {
+  claimAgentSessionObserver,
+  recordAgentObserverFailure,
+  releaseAgentSessionObserver,
+} from "@/lib/agents/session-observer-registry";
+import {
+  resolveEffectiveAgentDefinition,
+  resolveCapturedProjectAgentDefinition,
+  type EffectiveAgentDefinition,
+} from "@/lib/agents/effective";
+import { resolveFacadeLaunch } from "@/lib/agents/facade-launch";
+import { readAgentMemory } from "@/lib/agents/memory-store";
+import { lockVaultCutover } from "@/lib/agent-memory-vault/cutover";
+import {
+  assertMemorySessionSources,
+  stageInstallationAgentMemory,
+  stageProjectAgentMemory,
+} from "@/lib/agent-memory-vault/injection";
+import {
+  withAgentMaterializationLock,
+  agentMaterializationWitnessPathsForRun,
+  assertSafeAgentMaterializationPath,
+} from "@/lib/agents/materialization-manifest";
+import {
+  prepareContextMounts,
+  prepareOperationalContextMounts,
+} from "@/lib/context-mounts/launch";
+import { atomicWriteText } from "@/lib/atomic";
+import { runDirPath } from "@/lib/flows/graph/mutation-check";
+import { runtimeRoot } from "@/lib/runtime-root";
+import { hookEnvDefaults, resolveHooksConfig } from "@/lib/flows/hooks-config";
+import { resolveAgentLaunchExecutionPolicy } from "@/lib/agents/execution-policy";
+import { runnerCatalogEntry } from "@/lib/agents/runner-catalog";
+import { assertReadOnlySessionEvidence } from "@/lib/agents/runner-readonly-evidence";
+export { runnerCatalogEntry } from "@/lib/agents/runner-catalog";
+import {
+  issueAgentRunToken,
+  retainCompanyAgentSessionCredential,
+} from "@/lib/agents/tokens";
+import { nativeFindingsCompletionPrompt } from "@/lib/run-results/findings-prompt";
+import { nativeKnowledgeCaptureAtLaunch } from "@/lib/brain/knowledge-launch-capture";
+import {
+  assertLegacySharedWorkspace,
+  assertNativeWorkspaceMode,
+} from "@/lib/brain/knowledge-workspace-policy";
+import {
+  assertNativeAgentInputBinding,
+  nativeDelegationExecutionInput,
+} from "@/lib/orchestrator/native-input";
+import {
+  flowDelegationSnapshot,
+  resolveDelegatableFlow,
+} from "@/lib/flows/delegatable-flow";
+import {
+  resolveAmbientMemoryEnabled,
+  resolveLaunchBrainContext,
+} from "@/lib/brain/ambient-config";
+import { bindAmbientSnapshotToDispatch } from "@/lib/brain/snapshot-dispatch";
+import {
+  assembleAmbientMemoryContext,
+  assertAmbientDeliveryCanBeOmitted,
+  type AmbientMemoryBundle,
+} from "@/lib/brain/ambient-context";
+import {
+  assertNativeRunKnowledgeInputs,
+  assertNativeRunKnowledgeInputsInTransaction,
+  recordNativeRunSources,
+} from "@/lib/brain/knowledge-execution-access";
+import { usesStructuredKnowledgeContext } from "@/lib/run-results/contract";
+import {
+  retainRunMemoryAuthoring,
+  recordRunMemoryAuthoringDelivery,
+} from "@/lib/memory-authoring/run-context";
+import { formatMemoryAuthoringContext } from "@/lib/memory-authoring/settings";
+import { OPERATIONAL_EVIDENCE_CONTRACT } from "@/lib/agents/kind";
+import { type AgentMcpServer } from "@/lib/capabilities/agent-map";
+import {
+  materializeAdapterCapabilityHome,
+  materializeOperationalAdapterCapabilityHome,
+} from "@/lib/capabilities/adapter-home";
+import { workspacePackageSkillsPrompt } from "@/lib/capabilities/package-skills";
+import { getDb } from "@/lib/db/client";
+import { startAllocatedRun } from "@/lib/scheduler/start-allocated-run";
+import { currentBudgetTermination } from "@/lib/runs/budget-termination";
+import * as schemaModule from "@/lib/db/schema";
+import {
+  type AgentExecutionPolicyRecommendation,
+  type DelegationSnapshot,
+  type ExecutionHost,
+  agentTurns,
+  runResults,
+  executionAssignments,
+  executionCommands,
+  operationalWorkspaceResources,
+  specialistRunLinks,
+  executionHostEnrollments,
+  executionHostInstances,
+  runSessionIncarnations,
+} from "@/lib/db/schema";
+import { agentMessageText } from "@/lib/run-transcript/agent-text";
+import { appendCapped } from "@/lib/flows/capped-text";
+import {
+  isMaisterError,
+  MaisterError,
+  type MaisterErrorCode,
+} from "@/lib/errors";
+import {
+  settleSteerCommand,
+  steerRefusalReason,
+  steerRequeueKey,
+  type SteerSettlement,
+} from "@/lib/execution-host/steer-settlement";
+import { cancelOpenAgentQuestionsForTaskInTransaction } from "@/lib/services/agent-question";
+import { readMediaQuestionVersion } from "@/lib/services/structured-ask-media";
+import {
+  resolveAgentChainDepth,
+  resolveProjectEventChainDepth,
+} from "@/lib/agents/chain-depth";
+import { maxAgentChainDepth } from "@/lib/instance-config";
+import { draftRoundIdentity } from "@/lib/execution-host/consensus-command-admission";
+import {
+  admitDelegatedChild,
+  lockDelegationParent,
+} from "@/lib/orchestrator/admission";
+import { loadActiveRunSession } from "@/lib/runs/active-run-session";
+import {
+  permissionsFromSnapshot,
+  type ExecutionPolicy,
+} from "@/lib/runs/execution-policy";
+import { nextKeepaliveAt } from "@/lib/runs/keepalive-config";
+import { assertRunKindInvariant } from "@/lib/runs/run-kind-invariants";
+import {
+  findSharedTreeWorkspace,
+  resolveSharedTreeWorkspaceForUpdate,
+} from "@/lib/runs/shared-tree";
+import {
+  markReworkFromReview,
+  type StateTransitionResult,
+} from "@/lib/runs/state-transitions";
+import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence";
+import {
+  takeSchedulerLock,
+  countLiveRuns,
+  effectivePoolCap,
+  type PoolCapFence,
+} from "@/lib/scheduler";
+import {
+  createExecutionHosts,
+  errorRecord,
+  isFencedError,
+  localHost,
+  mintPlacement,
+  type BoundClient,
+  type ExecutionHosts,
+  type HostAdminClient,
+  type SupervisorEvent,
+} from "@/lib/execution-host";
+import { executionDataPlaneModeForHost } from "@/lib/execution-host/data-plane-capabilities";
+import {
+  configuredSelectedExecutionEndpoint,
+  selectedEndpointAllowsProject,
+} from "@/lib/execution-host/selected-endpoint";
+import { captureAddressedAgentPackages } from "@/lib/execution-host/workspace-input-capture";
+import { taskAgentPackageContentDigest } from "@/lib/tasks/launch-agent-resolution";
+import { assertLocalContextSources } from "@/lib/context-mounts/service";
+import {
+  captureAddressedAgentContexts,
+  parseWorkspaceContextInputFiles,
+} from "@/lib/context-mounts/addressed-capture";
+import {
+  observeSelectedWorkspaceRevision,
+  readAddressedSharedRoot,
+  reserveHostWorkspace,
+  usesHostWorkspacePreparation,
+} from "@/lib/execution-host/workspace-preparation";
+import {
+  lockDraftSource,
+  readDraftSource,
+} from "@/lib/execution-host/consensus-draft-workspace";
+import { assertBoundTaskLaunchHost } from "@/lib/execution-host/project-preference";
+import {
+  hostForSelection,
+  resolveRunPlacementHost,
+} from "@/lib/execution-host/resolver";
+import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
+import {
+  assertChildPlacement,
+  assertInteractiveProjectPlacement,
+  effectiveTaskLaunchHostId,
+  interactiveProjectPlacementPolicy,
+  prepareInteractiveProjectPlacement,
+} from "@/lib/execution-host/project-placement";
+import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
+import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
+import { assertOperationalWorkloadReadiness } from "@/lib/execution-host/project-run-readiness";
+import {
+  launchSourceHostIds,
+  readLaunchSourceHost,
+} from "@/lib/tasks/launch-source-authority";
+import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
+import {
+  assertAddressedPackageSkillsSupported,
+  assertOperationalAdapterResumeSupported,
+  assertRemoteOperationalHostCapable,
+  assertRemoteOperationalProfileSupported,
+  allowsOperationalAutoPlacement,
+  compileOperationalPlacementDemand,
+  operationalLaunchLog,
+  operationalRequiresSessionResume,
+  operationalResourceKindForWorkspace,
+  resolveHostStoreIdInTx,
+} from "@/lib/agents/operational-remote-launch";
+import { qualificationSource } from "@/lib/tasks/qualification-source";
+import {
+  asLocalOperationalBaseline,
+  isOperationalHostBaselineV3,
+  readOperationalBaselineGeneration,
+} from "@/lib/agents/operational-baseline";
+import { escalateHookTrip } from "@/lib/runs/hook-trip";
+import { haltRuleFromEvent } from "@/lib/runs/hook-trip-rule";
+import { emitWebhookEvent } from "@/lib/webhooks/outbox";
+import {
+  listVisibleProjectBranches,
+  resolveVisibleProjectBase,
+} from "@/lib/scratch-runs/project-git-visibility";
+import {
+  addDetachedWorktree,
+  addWorktree,
+  listWorktrees,
+  removeWorktree,
+  resolveBaseCommit,
+  statusPorcelain,
+} from "@/lib/worktree";
+import {
+  ensureWorktreeProvenance,
+  readWorktreeProvenanceMetadata,
+} from "@/lib/worktree-provenance";
+import {
+  admitConsensusDraftPrompt,
+  waitForConsensusDraftPrompt,
+} from "@/lib/flows/graph/consensus/draft-prompt-owner";
+import {
+  pgErrorOf,
+  queryErrorDiagnostics,
+  redactQueryError,
+} from "@/lib/db/pg-error";
 
 export { runnerCatalogEntry } from "./runner-catalog";
 export {
@@ -1357,14 +1775,12 @@ async function launchAgentRunWithAdmission(
 
   if (eventClaim?.runId && !replacementEvent) return eventWinner(eventClaim);
 
-  const acceptedIsolation = acceptedExecution
+  const taskLaunchIsolation = acceptedExecution
     ? taskIsolationCapture(
         acceptedExecution.intent.isolationCaptureVersion,
         acceptedExecution.intent.settingsSnapshot,
       )
     : undefined;
-  const protectedLaunch = requiresIsolation(acceptedIsolation);
-  const hostObservation = protectedLaunch ? { refreshDirectRunners: false } : {};
 
   // M39 (ADR-106): branch on the flow_ref discriminant BEFORE the standalone
   // routing — an agent that declares a same-package flow drives that flow
@@ -1372,7 +1788,7 @@ async function launchAgentRunWithAdmission(
   if (ctx.effective.parsed.flow) {
     await assertLaunchIsolationBeforePreparation(_db, {
       projectId: input.projectId,
-      capture: acceptedIsolation,
+      capture: taskLaunchIsolation,
     });
     if (input.consensusDispatchDb)
       throw new MaisterError(
@@ -1545,6 +1961,27 @@ async function launchAgentRunWithAdmission(
           }),
         }
       : null;
+  const operationalIsolation =
+    ctx.effective.parsed.kind === "operational" &&
+    (workspace === "none" || workspace === "worktree") &&
+    ctx.effective.parsed.workspace === workspace &&
+    input.trigger.source === "manual" && input.trigger.eventId == null &&
+    !input.trigger.issuer && !input.trigger.payload && input.userId &&
+    !input.externalAdmission && !input.agentTriggerReservation &&
+    !input.taskId && !acceptedExecution && !input.parentRunId && !input.rootRunId &&
+    !nativeInput && !input.delegatedWork && !input.consensusAdmission &&
+    !specialistAssignment && !retryIntent && !draftSource &&
+    !input.persistent && !input.workspaceMode && !input.brainContext
+      ? await preflightOperationalIsolation(hostDb, {
+          context: ctx,
+          runner: resolution.runnerSnapshot,
+          executionPolicy: resolveAgentContextExecutionPolicy(ctx),
+          workspace,
+        })
+      : null;
+  const acceptedIsolation = operationalIsolation?.capture ?? taskLaunchIsolation;
+  const protectedLaunch = requiresIsolation(acceptedIsolation);
+  const hostObservation = protectedLaunch ? { refreshDirectRunners: false } : {};
   const standaloneSettings = standaloneOwner
     ? await preflightStandaloneAgentIsolation(hostDb, standaloneOwner)
     : null;
@@ -1705,6 +2142,7 @@ async function launchAgentRunWithAdmission(
           agentId: input.agentId,
           workspace,
           requireSessionResume: requireOperationalSessionResume,
+          isolation: acceptedIsolation,
         })
       : { agentId: input.agentId, readOnlyCheckout: workspace === "repo_read" };
   if (
@@ -1829,6 +2267,8 @@ async function launchAgentRunWithAdmission(
   const hostPreparesWorkspace =
     selectedHost !== null && usesHostWorkspacePreparation(selectedHost);
 
+  if (operationalIsolation && (!hostPreparesWorkspace || selectedHost?.kind !== "local_direct"))
+    refuseUnqualifiedCompanion("runner_smoke");
   if (!hostPreparesWorkspace) {
     localRepoPath();
     await assertLocalContextSources(hostDb, ctx.link.contextRepos);
@@ -2675,6 +3115,9 @@ async function launchAgentRunWithAdmission(
                 standaloneSettings,
               )
             : null;
+        const operationalCapture = operationalIsolation
+          ? await lockOperationalIsolation(tx, operationalIsolation)
+          : null;
         const work = input.delegatedWork
           ? (await retainDelegatedWorkInTransaction(tx, input.delegatedWork))
               .work
@@ -2881,10 +3324,10 @@ async function launchAgentRunWithAdmission(
           .insert(runs)
           .values({
             ...runRow,
-            ...(standaloneCapture
+            ...(standaloneCapture || operationalCapture
               ? {
                   isolationCaptureVersion: 1,
-                  isolationDecisions: standaloneCapture,
+                  isolationDecisions: standaloneCapture ?? operationalCapture,
                 }
               : {}),
             projectAgentProfile:

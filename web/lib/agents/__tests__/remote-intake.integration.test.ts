@@ -563,6 +563,82 @@ ${body}
     ].join("\n");
   }
 
+  it("T35 admits repository-free, exclusive worktree and pinned read-only policies to the protected host gate", async () => {
+    const db = database.db as unknown as Db;
+    const { runnerId, row } = await seedRunner(db, "codex");
+    const projectId = randomUUID();
+    const origin = await createBareOrigin(tmpRoot, "protected-worktree");
+    const pair = await startRemoteOperationalHostPair({
+      db,
+      pool: database.pool,
+      databaseUrl: database.databaseUrl,
+      actorId: adminId,
+      mode: "direct",
+      ownerSlots: 4,
+      fixtureAdapters: ["codex"],
+      workspaceRepositories: { [projectId]: origin.barePath },
+    });
+    activePairs.push(pair);
+    const project = await seedRemoteProject(db, {
+      id: projectId,
+      sourceKind: "local",
+      defaultExecutionHostId: pair.hostId,
+    });
+    await bindProjectAndRunnerOnHost({ db, pair, project, runner: row, bareRepoPath: origin.barePath });
+    const agent = await seedOperationalAgent(db, {
+      projectId, runnerId, slug: "protected-plain", workspace: "none", triggers: ["manual"],
+    });
+    const worktree = await seedOperationalAgent(db, {
+      projectId, runnerId, slug: "protected-worktree", workspace: "worktree", triggers: ["manual"],
+    });
+    const readOnly = await seedOperationalAgent(db, {
+      projectId, runnerId, slug: "protected-read", workspace: "repo_read",
+      workspaceRef: "main", triggers: ["manual"],
+    });
+    const unpinned = await seedOperationalAgent(db, {
+      projectId, runnerId, slug: "protected-read-unpinned", workspace: "repo_read",
+      triggers: ["manual"],
+    });
+    const rollback = new Error("Discard fixture activation");
+    await expect(db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL maister.isolation_writer='v1'`);
+      await tx.update(platformRuntimeSettings).set({ isolationAdmissionState: "active" })
+        .where(eq(platformRuntimeSettings.id, "singleton"));
+      await tx.update(projects).set({
+        isolationRevision: 1n,
+        isolationPolicy: { required: true, workspace: "worktree", network: "none" },
+      }).where(eq(projects.id, projectId));
+
+      const launch = {
+        agentId: agent.agentId, projectId, userId: adminId, db: tx,
+        trigger: { source: "manual" as const },
+      };
+      await expect(launchAgentRun(launch)).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "isolation_unavailable", companion: "runner_smoke" },
+      });
+      await expect(launchAgentRun({ ...launch, agentId: worktree.agentId })).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "isolation_unavailable", companion: "runner_smoke" },
+      });
+      await expect(launchAgentRun({ ...launch, agentId: readOnly.agentId })).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "isolation_unavailable", companion: "runner_smoke" },
+      });
+      await expect(launchAgentRun({ ...launch, agentId: unpinned.agentId })).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "operational_workspace_ref_required" },
+      });
+      await expect(launchAgentRun({ ...launch, workspace: "repo_read" })).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "launch_isolation_unavailable" },
+      });
+      expect(await tx.select({ id: runs.id }).from(runs).where(eq(runs.projectId, projectId))).toEqual([]);
+      expect(await tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.projectId, projectId))).toEqual([]);
+      throw rollback;
+    })).rejects.toBe(rollback);
+  });
+
   describe("IT-ROI-12 dedicated host-private operational worktree branch, sibling Flow isolation, full Git diagnostic archive, and expected-old branch deletion across direct, WSS, and HTTPS", () => {
     it.each(REMOTE_OPERATIONAL_TRANSPORT_MODES)(
       "executes clean and dirty operational worktree runs over %s with sibling Flow isolation and full Git evidence preservation",
