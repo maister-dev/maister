@@ -3,7 +3,7 @@ import "server-only";
 import type { Db } from "./db";
 import type { RuntimeObjectWithRun } from "@/lib/execution-host/runtime-objects";
 
-import { and, eq, inArray, or } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, or } from "drizzle-orm";
 
 import { WORKSPACE_CAPTURE_OBJECT_NAME, WORKSPACE_MEDIA_OBJECT_NAME } from "../../../runtime/workspace-change-preview";
 import { STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../../../runtime/object-integrity";
@@ -62,16 +62,20 @@ export function authorizeProjectObjectRead(
   };
 }
 
-async function assertNotProvisionalScratchObject(
+async function authorizeScratchObject(
   loaded: RuntimeObjectWithRun,
+  userId: string,
 ): Promise<void> {
   if (loaded.runKind !== "scratch") return;
 
   const db = getDb();
 
   if (loaded.object.kind === "attachment") {
+    // Capture provenance belongs to the committed attachment. A filename
+    // alone cannot distinguish a retained frame from an ordinary upload.
+    const capture = isNotNull(scratchAttachments.sourceProvenance);
     const [committed] = await db
-      .select({ id: scratchAttachments.id })
+      .select({ capture })
       .from(scratchAttachments)
       .where(
         and(
@@ -83,9 +87,11 @@ async function assertNotProvisionalScratchObject(
           ),
         ),
       )
+      .orderBy(desc(capture))
       .limit(1);
 
     if (!committed) throw runtimeObjectNotFound();
+    if (committed.capture) await authorizeCapturedObject(loaded, userId);
 
     return;
   }
@@ -144,7 +150,7 @@ export async function authorizeRuntimeObjectActor(
       }
       throw error;
     }
-    await assertNotProvisionalScratchObject(loaded);
+    await authorizeScratchObject(loaded, userId);
 
     return;
   }
@@ -164,7 +170,7 @@ export async function authorizeRuntimeObjectActor(
       { kind: "user", userId },
       loaded.object.runId,
     );
-    await assertNotProvisionalScratchObject(loaded);
+    await authorizeScratchObject(loaded, userId);
 
     return;
   }
@@ -187,7 +193,7 @@ export async function authorizeRuntimeObjectActor(
     }
     throw runtimeObjectNotFound();
   }
-  await assertNotProvisionalScratchObject(loaded);
+  await authorizeScratchObject(loaded, userId);
 }
 
 /** Repository-derived bytes require a content grant in addition to metadata access. */
@@ -218,7 +224,7 @@ export async function authorizeRuntimeObjectContentActor(
       { kind: "user", userId },
       loaded.object.runId,
     );
-    await assertNotProvisionalScratchObject(loaded);
+    await authorizeScratchObject(loaded, userId);
 
     return;
   }

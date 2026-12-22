@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C3 paired main transport and C7 Chromium validation. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C3 transport pilot, C7 Chromium and local type validation. Hosted CI is not authorized.
 
 ## Settings
 
@@ -142,6 +142,7 @@ Commands are run separately from the repository root after `pnpm install --froze
   - [ ] Reconcile the remaining cases, generated titles and skip dispositions on all platforms.
 - [ ] **T02 M** Populate the incident ledger above from run/attempt metadata and first logs. Compare recent completed and cancelled runs by exact SHA, workflow version, runner image and step, with rerun denominator. Reproduce current vs historical selections in separate fixed checkouts. Retain actual outcomes and differentiate incomplete reproduction from clearance.
   - [x] Compare both attempts on 2c128eb92 and the two newer master runs. Record the 20-run denominator and inspect six primary failures on 177e92cda.
+  - [x] Reproduce Scratch metadata, Workbench authorization and admission failures at 177e92cda. Separate the capture read defect from two fixture errors. Record the successful isolated budget control.
   - [ ] Replay historical selections on fixed comparison checkouts and complete per-job attribution.
 - [ ] **T03 M** Add a passive opt-in sampler in `scripts/` at existing command boundaries. Join report timings, invocation ledger, build and PG logs to OS and Docker samples. Implement the metric table below. Measure observer-on vs off, record sampling interval, dropped samples and overhead, and run a short-lived child and known clone as calibration. No scheduling, setup or cleanup changes. Keep a durable first-error record outside disposable roots and flush progress before a timeout. Exercise sampler loss, report truncation, cancelled jobs and partial artifacts. Never infer zero usage from a missing process. Define byte and retention bounds at C1. Test redaction on URLs, headers, SQL parameters and trace attachments before enabling uploads.
   - [x] Verify bounded process, Docker, CPU, heap and pool observations, short-lived registrations and failed-launch redaction.
@@ -918,6 +919,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T07 complete. Local Linux arm64 container, no external network, read-only listener preload and verified Node 24.22.3. Four real loopback controls passed, including occupied ports for both roles. Normal binds produced the exact Web boot ID or Supervisor PID. EADDRINUSE emitted no listener receipt and the unrelated peer remained reachable. Combined with the two Node-line Darwin harness, retirement refusal and bounded diagnostic controls. This is not native Linux isolation or hosted evidence.
 
 - T39 and T37 prerequisite. Vitest JSON start/end omits suite hooks. New receipt control failed before wiring, then both Node lines passed 67/67 and validate:docs:all passed. Real local A/B supervisor-client-binary 20/20 with moduleMs [759] agreeing with the module reporter. Only approved scalar milliseconds leave the private directory. No shard reassignment or hosted run.
+
+- C5 bounded product correction. The same two Scratch media read assertions returned 200 instead of 404 on untouched 177e92cda and d4dbd8fed. Retained frames use committed attachment provenance, separate from diagnostic object publication. Apply the existing media authorization to these rows per preview-environments.md. Existing visibility, Scratch security and runtime-object lifecycle controls passed 57/57. No API changes. The reference also reproduced the Workbench authz double and admission header failures. Budget control passed 68/68 in isolation on master, so the three lost spy observations in the remainder are not classified as a confirmed product defect.
 
 ## Commit Plan
 
