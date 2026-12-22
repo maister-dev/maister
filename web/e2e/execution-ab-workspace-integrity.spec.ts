@@ -93,6 +93,11 @@ test("WI-03 WI-07 saves, diagnoses, and resets workspace limits without restarti
     page.getByLabel("Total size (MiB)", { exact: true }),
   ).toHaveValue("1");
 
+  const runner = page.getByRole("row").filter({
+    has: page.getByRole("cell", { name: fixture.runnerId, exact: true }),
+  });
+
+  await expect(runner.getByRole("img", { name: /^Available\b/ })).toBeVisible();
   const failed = await launch();
   await expect
     .poll(

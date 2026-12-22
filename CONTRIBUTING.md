@@ -119,7 +119,15 @@ For a focused technical check, use
 a focused check does not qualify the full suite.
 
 For concurrent E2E invocations in separate checkouts, choose free `E2E_PORT`
-and `E2E_SUPERVISOR_PORT` values. The existing E2E wrapper owns its Postgres
+and `E2E_SUPERVISOR_PORT` values. Execution A/B uses a dedicated pair,
+`E2E_AB_WEB_PORT` and `E2E_AB_SUPERVISOR_PORT` (3102 and 7797 by default).
+Studio and live profiles use `E2E_LIVE_WEB_PORT` and
+`MAISTER_SUPERVISOR_PORT` (3101 and 7777). Librarian needs four distinct
+ports. Set `E2E_LIBRARIAN_WEB_PORT`, `E2E_LIBRARIAN_WEB_CONTROL_PORT`,
+`E2E_LIBRARIAN_SUPERVISOR_PORT` and `E2E_LIBRARIAN_SUPERVISOR_CONTROL_PORT`
+(defaults 3103, 3104, 7798 and 7799 respectively).
+
+The existing E2E wrapper owns its Postgres
 container and places seeded fixture files under its invocation's test-worktree
 root, so independent invocations do not overwrite each other's Flow fixtures.
 

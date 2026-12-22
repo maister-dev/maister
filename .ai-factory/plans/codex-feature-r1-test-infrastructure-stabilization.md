@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T38, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: recheck shuffled cohorts and specialist browsers. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: specialist browser reruns and operational teardown. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -533,6 +533,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Resolve the final six aggregate profiles. Rejoin all eleven independent reports, 119 files and 136 distinct pairs (90 selected, 41 base, 2 Spaces, 2 native and one Stage D). Replace the unchecked aggregate reader and reject absent authentication dependencies.
   - [x] Pass the mixed Product and comment journeys at 70c60cb80, Chromium and Firefox. The independent product collection matched all 30 title occurrences on attempt zero.
   - [x] Pass the complete default collection after aggregate seed removal at 2269c446f. Match all 421 setup, file, project and title occurrences with zero retries or skipped cases.
+  - [x] Run both Flow browsers including E2E-RWS-06 (11/11). Diagnose the Settings reconciliation of e2e-codex-sol against a Claude-only Supervisor in WI-03. Configure both local fixture adapters and check the exact runner in the UI.
   - [ ] Verify remaining specialist profiles after aggregate seed removal.
 - [x] **T26a M** Resolve the selection/seed dependency before extracting sets. Today `playwright.config.ts` consumes DB configuration, `auth.setup.ts` reads a fixed fixture file and `run.ts` selects native initialization from explicit basenames. Check discovery imports for runtime reads. Compare actual selected project, setup dependencies and cases under exact file, directory, regex, grep, project-only, list, empty and mixed-native arguments. Use the installed Playwright collector as authority, independently verify actual execution matches the provisioned selection, and reject unsupported mixed profiles before DB writes. No second regex grammar. Keep the working seeded list path until a separate discovery-only path passes parity. Record selection and seed-set IDs, never session data.
 - [ ] **T27 M** Provision immutable references once per invocation. Use test-scoped Playwright fixtures built on `isolated-admin.ts` and `withE2EDb` for independent users, writable projects, membership, tasks, runs, uploads, branches, cursors and session state. Key by invocation/project/worker/case. Maintain ADR-135's one DB per invocation. For independent mutating cases use a distinct invocation and database, with a separately verified Web runtime, unless a reviewed isolated clone binding is introduced. A namespace alone cannot isolate global scans, roles, queues or singleton settings. Restrict shared provisioning to immutable input, keep one intentionally dependent journey atomic, and measure the extra cost before rollout. Keep sequential steps when history is the behavior. Test concurrent scenarios with identical display names and distinct owners.
@@ -563,6 +564,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] After reproducing the 5,010 ms Web drain that outlived its controller, verify three consecutive real authenticated interruptions at 62a34f1b5. Each returned 143 with a clean sweep, one DB stop, no surviving owned container or process and removed roots.
   - [x] Reject equal Web and Supervisor ports and out-of-range values in the real Playwright collection. Bind cookies and request origins to the configured baseURL in five specs. Verify the independent port-owner failure still releases its pool.
   - [x] Verify 31/31 budget, Consensus, Observatory, Product and localization titles on a non-default port pair with two Chromium workers.
+  - [x] Validate distinct Execution A/B, Studio/live and Librarian endpoints, including both Librarian control servers. Probe equal pairs, out-of-range values and the real TSX import used by the Librarian Web child.
   - [ ] Verify parallel visibility, port coordination and volume cleanup in the remaining profiles.
 - [x] **T29 M** Verify selected-only, full, filtered, empty and list collection. Make list metadata-only if selection parity is proven. Compare real journeys across EN/RU, role/name and scoped stable locators, focus/history, denial, SSE replay, recovery, files, Git and actual host interactions. Wait for the precise response or visible result. Exercise one and multiple workers, failing global setup and browser exit. Keep trace-on-failure where allowed and zero retries.
   - [x] Verify metadata-only lists, rejected empty selection, Spaces, Flow in Chromium and Firefox, and six Structured Ask results including RU.
@@ -1232,6 +1234,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C9 T38/T39. The workflow contract found no runtime preflight groups. Both Node versions now pass all 76 checks including the native profile variants and runtime uploads. Confirmed cross-worktree release after holder death using private temporary lock directories. Hosted Windows, macOS and Linux execution and actual uploads remain open.
 
 - C5 T17. One of 51 failed in the nine-file historical and denial cohort. The first attach inherited a link and correctly failed the production impact guard. The shuffled owner now passes with one migration, independent writable clones, scoped package trees and explicit schedule setup. Typecheck and ESLint passed. Inherited workspace and launch paths separately passed 55/55.
+
+- C7 T26/T28. Settings reported the missing Codex executable and WI-03 received 503 instead of 202. Keep production reconciliation and verify the requested ambient runner before launch. Both shared port settings and browser assertions typecheck. Recheck specialist profiles on distinct assigned ports before closing.
 
 ## Commit Plan
 

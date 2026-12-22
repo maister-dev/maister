@@ -6,11 +6,10 @@ import { resolvePostgresDbUrl } from "./lib/db/postgres-url";
 import {
   LIBRARIAN_SUPERVISOR_URL,
   LIBRARIAN_WEB_CONTROL_PORT,
-  LIBRARIAN_WEB_PORT,
+  LIBRARIAN_WEB_PORT as port,
 } from "./e2e/_seed/librarian-lane";
 import { resolveTestWorktreesRoot } from "./test-support/worktree-test-root";
 
-const port = Number(process.env.E2E_LIBRARIAN_WEB_PORT ?? LIBRARIAN_WEB_PORT);
 const baseURL = `http://localhost:${port}`;
 const worktreesRoot = resolveTestWorktreesRoot("e2e", process.env);
 const liveAdapter = process.env.MAISTER_LIBRARIAN_QUALIFY_ADAPTER;

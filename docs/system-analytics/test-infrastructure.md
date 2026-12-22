@@ -233,6 +233,13 @@ workflow checkout. Both predecessor commands target the detached worktree
 at `MAISTER_BROWSER_AUTH_PREDECESSOR_REVISION`. Its invitation-only profile
 and the candidate's installed smoke require distinct builds.
 
+The runtime and Supervisor matrix separates installation, runtime tests
+and lane contracts from the Supervisor A/B integration receipt. Compare
+only matching Node versions. The native install job records dependencies,
+platform tests and the signed install separately. It also records the
+Windows service tests, macOS onboarding and POSIX browser handoff on
+their respective targets. Windows observations report elapsed time only.
+
 The Docker-free job measures its frozen install, lint, type checks,
 onboarding, Supervisor, MCP and stand connector commands in separate
 groups. The observer needs only Node built-ins and the checkout for the
@@ -493,7 +500,10 @@ fake GitHub state, stub sessions and browser runtimes. Use `browserStatePath`
 in readers and writers. Git worktrees use their own cleanup owner.
 The default Playwright configuration rejects invalid or equal `E2E_PORT`
 and `E2E_SUPERVISOR_PORT` values during collection. Assign each checkout
-a free pair. Resolve cookies and browser requests from Playwright's
+a free pair. Execution A/B validates its own Web and real Supervisor pair
+at the same boundary. Studio and live validate their own pair. Librarian
+also checks both restart control ports. See [port configuration](../../CONTRIBUTING.md).
+Resolve cookies and browser requests from Playwright's
 `baseURL` so they follow the selected origin. Serialize
 production builds and serving in the same checkout because Next shares
 one output directory.

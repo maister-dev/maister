@@ -14,7 +14,7 @@ import { resolveTestWorktreesRoot } from "./test-support/worktree-test-root";
 // `e2e/execution-ab-global-setup.ts` (production boot + mock ACP adapter), not
 // the e2e test supervisor of the default lane. Serial, no retries: every case
 // is a release-gate observation and a flaky pass is not evidence.
-const PORT = Number(process.env.E2E_AB_WEB_PORT ?? EXECUTION_AB_WEB_PORT);
+const PORT = EXECUTION_AB_WEB_PORT;
 const BASE_URL = `http://localhost:${PORT}`;
 const AUTH_SECRET =
   process.env.AUTH_SECRET ?? "e2e-insecure-test-secret-change-me";
