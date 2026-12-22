@@ -9,6 +9,7 @@ import type { FlowDriverClaim } from "./graph/driver-claim";
 import type { StepResult } from "./types";
 
 import pino from "pino";
+import { ZodError } from "zod";
 
 import {
   workspaceArtifactKey,
@@ -20,6 +21,7 @@ import {
 import { MAX_LOGICAL_OBJECT_BYTES } from "../../../runtime/object-integrity";
 import { retainedArtifactTextType } from "../../../runtime/workspace-change-preview";
 import { canonicalCommandJson } from "../../../runtime/command-json";
+import { parseIsolationRetirement } from "../../../runtime/execution-isolation";
 
 import { readSealedCliOutput } from "./graph/node-output";
 import {
@@ -93,6 +95,24 @@ export class FlowWorkloadContinuationPending extends MaisterError {
     super("PRECONDITION", "Flow workload awaits durable host evidence", {
       details: { reason: "flow_workload_continuation_pending", commandId },
     });
+  }
+}
+
+/** A retired refusal cannot resume or retry the refused Flow action. */
+export class ProtectedFlowWorkloadRefused extends MaisterError {
+  constructor(commandId: string, reason: string) {
+    super("PRECONDITION", "The protected Flow workload was refused", {
+      details: { reason, commandId },
+    });
+  }
+}
+
+function readWorkloadRetirement(value: unknown): ReturnType<typeof parseIsolationRetirement> | null {
+  try {
+    return parseIsolationRetirement(value);
+  } catch (error) {
+    if (!(error instanceof ZodError)) throw error;
+    return null;
   }
 }
 
@@ -215,7 +235,7 @@ async function readWorkloadOutputs(
   references: readonly WorkspaceInputObject[],
   artifacts: readonly WorkspaceArtifact[],
   signal: AbortSignal,
-): Promise<CliOutput | null> {
+): Promise<(CliOutput & { hasSealedStreams: boolean }) | null> {
   const { runId } = command;
   const records = new Map<string, WorkspaceInputObject>();
   const declared = new Map(artifacts.map((artifact) =>
@@ -285,7 +305,13 @@ async function readWorkloadOutputs(
     ? await readSealedCliOutput({ db, runId, ...structured, signal })
     : undefined;
 
-  return { stdout, stderr, originalOutput, ...(artifacts.length ? { sealedArtifacts } : {}) };
+  return {
+    stdout,
+    stderr,
+    originalOutput,
+    hasSealedStreams: records.has("workload-stdout.txt") && records.has("workload-stderr.txt"),
+    ...(artifacts.length ? { sealedArtifacts } : {}),
+  };
 }
 
 /** Run a previously sealed declaration using only host ledger and object receipts. */
@@ -359,13 +385,15 @@ export async function runAddressedCliWorkload(
   }
   while (!signal.aborted) {
     const settled = await getCommand(db, admitted.id);
+    if (signal.aborted) break;
     const refusal = settled?.lastError?.details;
+    const reason = typeof refusal === "object" && refusal !== null &&
+      "reason" in refusal && typeof refusal.reason === "string"
+      ? refusal.reason
+      : undefined;
     if (
       settled?.state === "failed" &&
-      typeof refusal === "object" &&
-      refusal !== null &&
-      "reason" in refusal &&
-      refusal.reason === "workspace_template_context_invalid"
+      reason === "workspace_template_context_invalid"
     )
       throw new MaisterError(
         "CONFIG",
@@ -374,6 +402,17 @@ export async function runAddressedCliWorkload(
           details: { reason: "workspace_template_context_invalid" },
         },
       );
+    if (
+      settled?.state === "failed" &&
+      settled.payload.isolationIntent !== undefined &&
+      (settled.transportState === "not_sent" || settled.transportState === "acknowledged") &&
+      reason !== "addressed_stop_before_workspace_delivery" &&
+      reason !== "workspace_workload_cancelled"
+    ) {
+      const retirement = readWorkloadRetirement(settled.lastError?.isolationRetirement);
+      if (retirement && (settled.transportState === "acknowledged" || retirement.reason === "no_start"))
+        throw new ProtectedFlowWorkloadRefused(admitted.id, reason ?? "isolation_unavailable");
+    }
     if (
       !settled ||
       settled.state === "failed" ||
@@ -384,10 +423,17 @@ export async function runAddressedCliWorkload(
       const {
         eventId: _eventId,
         outcomeSha256: _outcomeSha256,
+        isolationRetirement,
         ...stored
       } = settled.result ?? {};
       const result = WorkspaceWorkloadResultSchema.safeParse(stored);
       if (!result.success || result.data.quiescence !== "proved")
+        throw new FlowWorkloadContinuationPending(admitted.id);
+      const protectedWorkload =
+        settled.payload?.isolationIntent !== undefined ||
+        result.data.isolationApplied !== undefined ||
+        isolationRetirement !== undefined;
+      if (protectedWorkload && !readWorkloadRetirement(isolationRetirement))
         throw new FlowWorkloadContinuationPending(admitted.id);
       const output = await readWorkloadOutputs(
         db,
@@ -421,11 +467,16 @@ export async function runAddressedCliWorkload(
         throw error;
       });
       if (output && !signal.aborted) {
+        const { hasSealedStreams, ...resultOutput } = output;
         const ok =
-          result.data.processOutcome === "exited" && result.data.exitCode === 0;
+          result.data.processOutcome === "exited" && result.data.exitCode === 0 &&
+          (!protectedWorkload || (
+            result.data.isolationApplied !== undefined &&
+            result.data.outputState === "sealed" && hasSealedStreams
+          ));
 
         return {
-          ...output,
+          ...resultOutput,
           ok,
           exitCode: result.data.exitCode ?? undefined,
           ...(ok

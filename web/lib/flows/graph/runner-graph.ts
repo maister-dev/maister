@@ -22,6 +22,8 @@ import { bindExecution, releaseKeptSession, runAgentStep } from "../runner-agent
 import { runCliStep } from "../runner-cli";
 import type { NodeOutput } from "@/lib/config.schema";
 import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
+import { readRetainedIsolationDemand, requiresIsolation } from "@/lib/execution-host/operation-demand";
+import { refuseUnqualifiedCompanion } from "@/lib/execution-isolation/preflight";
 import { declaredWorkloadArtifacts, nodeWorkloadDeclarationId } from "../addressed-workload-input";
 import { retainAddressedVisualOutput } from "./visual-output";
 import {
@@ -103,6 +105,7 @@ import { runNodeGates } from "./gates-exec";
 import { FlowPromptContinuationPending } from "./prompt-owner";
 import {
   FlowWorkloadContinuationPending,
+  ProtectedFlowWorkloadRefused,
   flowWorkloadTarget,
   runAddressedGitOperation,
 } from "../addressed-workload";
@@ -1785,6 +1788,11 @@ async function executeNodeAction(
     case "check": {
       const project = requireRepositoryFlowRun(loaded);
       const bindings = def.input?.form_answers;
+      if (ctx.worktreePath && project.run.isolationCaptureVersion != null) {
+        const { isolation } = await readRetainedIsolationDemand(ctx.db, project.run.id);
+        if (isolation === undefined || requiresIsolation(isolation))
+          refuseUnqualifiedCompanion("flow_command");
+      }
       if (bindings && ctx.worktreePath)
         throw new MaisterError("CONFIG", "Form answer files require a configured addressed workload host");
       return runCliStep(
@@ -3720,6 +3728,7 @@ export async function runGraph(
               }
               keptSession = result.keptSession ?? null;
             } catch (err) {
+              if (err instanceof ProtectedFlowWorkloadRefused) throw err;
               if (
                 repairPendingResume?.dispatchMode === "live_reuse" &&
                 isPreAcceptSessionLossError(err)
