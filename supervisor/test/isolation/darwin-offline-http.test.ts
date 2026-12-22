@@ -1,3 +1,4 @@
+import type { LightMyRequestResponse } from "fastify";
 import type { IsolationIntent } from "../../../runtime/execution-isolation";
 import type { StartSessionRequest } from "../../src/types";
 
@@ -18,7 +19,7 @@ import { release } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { EXECUTION_HOST_KEY_HEADER } from "../../../runtime/execution-host-address";
+import { EXECUTION_HOST_KEY_HEADER, WORKLOAD_WEB_ORIGIN_HEADER } from "../../../runtime/execution-host-address";
 import { parseCommandReceiptV2 } from "../../../runtime/command-evidence";
 import {
   isolationCapabilityDigest,
@@ -39,6 +40,7 @@ import {
 import { materializeEmptyInputs } from "../fixtures/darwin-offline-workspace";
 import { REPLAYED_HEADER } from "../../src/command-receipts";
 import { executeWorkloadControl } from "../../src/connector/read-dispatch";
+import { captureDarwinExecutableIdentity } from "../../src/darwin-executable-identity";
 import { openHostState } from "../../src/host-state";
 import { ProtectedSessionCreateResultSchema } from "../../src/runtime-events";
 import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root";
@@ -1158,6 +1160,137 @@ test(`protected operational HTTP create uses a prepared ${workspaceMode} workspa
   } finally {
     if (originalRepositories === undefined) delete process.env.MAISTER_WORKSPACE_REPOSITORIES;
     else process.env.MAISTER_WORKSPACE_REPOSITORIES = originalRepositories;
+    await host?.stop();
+    state.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+
+test("T19 project MCP refuses non-agent owners and alternative descriptors before admission", { timeout: 15_000 }, async () => {
+  const root = await realpath(await mkdtemp("/tmp/ms-mcp-refuse."));
+  const homeRoot = join(root, "homes");
+  const state = openHostState({ stateDir: join(root, "db") });
+  let host: BootedHost | undefined;
+
+  try {
+    await mkdir(homeRoot, { mode: 0o700 });
+    const [checkout, fixture, installedRelease, homeParent, node] = await Promise.all([
+      createDarwinOfflineWorktree(root),
+      createDarwinOfflineAcpFixture(root),
+      fixtureSupervisorRelease(root),
+      assertCanonicalDirectoryNoFollow(homeRoot),
+      captureDarwinExecutableIdentity(process.execPath),
+    ]);
+    const workspace = await assertCanonicalDirectoryNoFollow(checkout.checkout);
+    const capability = {
+      ...fixtureIsolationCapability(state),
+      profiles: [{
+        workloadClass: "acp_session", workspace: "worktree", network: "none",
+        hardLimits: [], projectRunMcp: true,
+      }] as const,
+    };
+    const webOrigin = "https://web.example.invalid";
+    let runnerChecks = 0;
+    let adapterStarts = 0;
+    let facadeStarts = 0;
+    host = await bootHost({
+      runtimeRoot: root,
+      hostState: state,
+      installedRelease,
+      verifiedIsolation: () => capability,
+      offlineIsolation: {
+        homeParent,
+        assertRunnerReady() { runnerChecks++; },
+        async start() {
+          adapterStarts++;
+          throw new Error("A refused ACP owner reached native launch");
+        },
+        mcp: {
+          webOrigin, privateRoot: homeParent,
+          shim: fixture.executableIdentity, node, verifier: fixture.gateIdentity,
+          installedFacade: { command: node.path, entry: fixture.executable },
+          startFacade() {
+            facadeStarts++;
+            throw new Error("A refused ACP owner reached native facade launch");
+          },
+        },
+      },
+    });
+    const fence = {
+      hostKey: state.hostKey, runId: randomUUID(), assignmentId: randomUUID(), assignmentEpoch: 1,
+    };
+    const handle = `ws_${randomUUID().replaceAll("-", "")}`;
+    state.setFence(fence.runId, fence.assignmentId, fence.assignmentEpoch);
+    state.insertWorkspace({
+      id: handle, runId: fence.runId, projectSlug: "fixture", kind: "git_worktree",
+      path: checkout.checkout, realPath: workspace.realPath, fileRoots: { workspace },
+      repoPath: checkout.repo, runDir: join(root, ".maister", "fixture", "runs", fence.runId),
+      adoptedAt: new Date().toISOString(), releasedAt: null, contextMounts: null,
+    });
+    await materializeEmptyInputs(host, { kind: "assignment", ...fence }, handle);
+    const resolved = resolveIsolationPolicy({
+      platform: { required: true, workspace: "worktree", network: "none", mcpIds: ["maister"] },
+      restrictions: [],
+      assignedGrants: { mcpIds: ["maister"] },
+      demand: { required: true, workspace: "worktree", network: "none", requiredGrants: { mcpIds: ["maister"] } },
+    });
+    assert.ok(resolved.allowed);
+    const projectFacade = {
+      transport: "stdio", name: "maister", platformOrigin: "maister_facade",
+      env: {
+        MAISTER_MCP_TOOLSET: "project-run",
+        MAISTER_API_BASE_URL: webOrigin,
+        MAISTER_PROJECT_TOKEN: "mai_" + "z".repeat(43),
+      },
+    } as const;
+    for (const [name, override] of [
+      ["Flow attempt with the project descriptor", { nodeAttemptId: randomUUID() }],
+      ["Flow step with the project descriptor", { stepId: "author" }],
+      ["non-code-delivery owner with the project descriptor", { agentKind: "operational" }],
+      ["Flow toolset", { mcpServers: [{
+        ...projectFacade, env: { ...projectFacade.env, MAISTER_MCP_TOOLSET: "flow-node" },
+      }] }],
+      ["company toolset", { mcpServers: [{
+        ...projectFacade, env: { ...projectFacade.env, MAISTER_MCP_TOOLSET: "company" },
+      }] }],
+      ["arbitrary HTTP MCP", { mcpServers: [{
+        name: "maister", transport: "http", url: "https://mcp.example.invalid/mcp",
+      }] }],
+    ] as const) {
+      const commandId = randomUUID();
+      const intent = parseIsolationIntent({
+        version: 1,
+        owner: { kind: "acp_session", commandId, runId: fence.runId,
+          assignmentId: fence.assignmentId, assignmentEpoch: 1, slot: "default" },
+        target: { hostKey: state.hostKey, storeId: state.storeId, bootId: state.bootId,
+          workspace: { id: handle, generation: 1 }, capabilityDigest: isolationCapabilityDigest(capability) },
+        policy: resolved.policy, policyDigest: resolved.policyDigest,
+        authorityDigest: "b".repeat(64), expiresAt: new Date(Date.now() + 10_000).toISOString(),
+      });
+      const refused: LightMyRequestResponse = await host.app.inject({
+        method: "POST",
+        url: "/sessions",
+        headers: { [WORKLOAD_WEB_ORIGIN_HEADER]: webOrigin },
+        payload: envelope("session.create", fence, {
+          executionWorkspaceId: handle, sessionName: "default", stepId: "agent",
+          agentKind: "code_delivery",
+          executor: { agent: "codex", model: "fixture" },
+          runner: { version: 1, runnerId: "codex-default", adapter: "codex", capabilityAgent: "codex",
+            model: "fixture", provider: { kind: "openai" }, permissionPolicy: "default" },
+          mcpServers: [projectFacade], isolationIntent: intent,
+          ...override,
+        }, commandId),
+      });
+      assert.equal(refused.statusCode, 409, `${name}: ${refused.body}`);
+      assert.equal(refused.json().details.reason, "isolation_unavailable", name);
+      assert.equal(runnerChecks, 0, name);
+      assert.equal(state.getReceipt(commandId), null, name);
+      assert.equal(state.isolation.getCommand(commandId), null, name);
+      assert.equal(adapterStarts, 0, name);
+      assert.equal(facadeStarts, 0, name);
+    }
+  } finally {
     await host?.stop();
     state.close();
     await rm(root, { recursive: true, force: true });

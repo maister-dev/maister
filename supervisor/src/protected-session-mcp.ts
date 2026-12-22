@@ -42,6 +42,9 @@ export function requireProtectedMcpSelection(
   if (
     !driver ||
     !facade ||
+    request.agentKind !== "code_delivery" ||
+    request.stepId !== "agent" ||
+    request.nodeAttemptId !== undefined ||
     intent.policy.mcpIds.length !== 1 || intent.policy.mcpIds[0] !== "maister" ||
     request.mcpServers?.length !== 1 ||
     facade.name !== "maister" || facade.platformOrigin !== "maister_facade" ||
