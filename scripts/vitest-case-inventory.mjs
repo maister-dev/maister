@@ -13,7 +13,10 @@ export function caseInventory(report, root, project) {
   for (const suite of report.testResults) {
     assert(isAbsolute(suite.name), "Expected an absolute Vitest suite path");
     const file = relative(root, suite.name).replaceAll("\\", "/");
-    assert(!file.startsWith("../") && file.endsWith("." + project + ".test.ts"),
+    const matches = project === "unit"
+      ? file.endsWith(".test.ts") && !/\.(integration|qualification)\.test\.ts$/.test(file)
+      : file.endsWith("." + project + ".test.ts");
+    assert(!file.startsWith("../") && matches,
       "Unexpected Vitest project or root: " + file);
     assert(!rows.has(file), "Duplicate suite: " + file);
     assert(suite.assertionResults.length, "Empty suite: " + file);

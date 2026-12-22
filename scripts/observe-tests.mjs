@@ -15,7 +15,7 @@ assert(["cold", "warm"].includes(profile) && command, "Usage: node scripts/obser
 const directory = await mkdtemp(join(process.env.MAISTER_TEST_EVIDENCE_DIR ?? tmpdir(), "test-resources-"));
 const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 const identity = {
-  schema: 4, observation: randomUUID(), profile, revision, platform: process.platform, arch: process.arch,
+  schema: 4, observation: randomUUID(), startedAt: Date.now(), profile, revision, platform: process.platform, arch: process.arch,
   node: process.versions.node, run: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT,
   job: process.env.GITHUB_JOB, group: process.env.MAISTER_TEST_GROUP, workers: process.env.MAISTER_TEST_MAX_WORKERS,
 };
@@ -279,7 +279,8 @@ process.on("SIGTERM", terminate);
 process.on("SIGINT", interrupt);
 let pending;
 let dockerPending;
-const dockerInterval = setInterval(() => {
+// The Web unit lane must work without a daemon, including on hosts with no Docker CLI.
+const dockerInterval = identity.group === "webUnit" ? undefined : setInterval(() => {
   if (dockerPending) {
     missedDockerTicks++;
     return;

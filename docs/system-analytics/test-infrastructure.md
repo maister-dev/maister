@@ -164,6 +164,11 @@ includes both individual migration timings.
 
 ### CI attempt diagnostics
 
+Both Web unit jobs compare the Vitest JSON report with tracked unit files
+and retain a digest of the complete title multiset. The observer skips
+Docker sampling in the `webUnit` group. A null cleanup count means the
+unit owner uses Vitest hooks without a separate process sweep.
+
 The Node 26 compatibility job records its four Vitest suites under
 `runtime` and the real Supervisor browser cases under `transport`. Keep
 both summaries separate even when they run on the same checkout.

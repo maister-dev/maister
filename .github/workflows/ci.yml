@@ -72,9 +72,26 @@ jobs:
         run: pnpm --filter maister-web typecheck
 
       - name: Unit tests (web)
+        id: measured_web_units
+        env:
+          MAISTER_TEST_GROUP: webUnit
+          MAISTER_TEST_EVIDENCE_DIR: ${{ runner.temp }}/maister-observation-webUnit
         run: |
-          pnpm --filter maister-web test:unit --reporter=json --reporter=default --outputFile="$RUNNER_TEMP/external-unit.json"
-          node scripts/validate-external-collection.mjs unit "$RUNNER_TEMP/external-unit.json"
+          mkdir -m 700 "$MAISTER_TEST_EVIDENCE_DIR"
+          node scripts/observe-tests.mjs cold pnpm --filter maister-web test:unit --reporter=json --reporter=default --outputFile="$MAISTER_TEST_EVIDENCE_DIR/vitest.json"
+          node scripts/validate-external-collection.mjs unit "$MAISTER_TEST_EVIDENCE_DIR/vitest.json"
+      - name: Summarize Web unit attempt
+        if: always() && steps.measured_web_units.outcome != 'skipped'
+        env:
+          MAISTER_TEST_GROUP: webUnit
+        run: node scripts/ci-test-receipt.mjs
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-diagnostic-webUnit.json
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Lint (supervisor)
         run: pnpm --filter @maister/supervisor exec eslint .
@@ -611,7 +628,26 @@ jobs:
           cache: true
           cache_dependency_path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter maister-web test:unit
+      - name: Unit tests (web)
+        id: measured_web_units
+        env:
+          MAISTER_TEST_GROUP: webUnit
+          MAISTER_TEST_EVIDENCE_DIR: ${{ runner.temp }}/maister-observation-webUnit
+        run: |
+          mkdir -m 700 "$MAISTER_TEST_EVIDENCE_DIR"
+          node scripts/observe-tests.mjs cold pnpm --filter maister-web test:unit --reporter=json --reporter=default --outputFile="$MAISTER_TEST_EVIDENCE_DIR/vitest.json"
+      - name: Summarize Web unit attempt
+        if: always() && steps.measured_web_units.outcome != 'skipped'
+        env:
+          MAISTER_TEST_GROUP: webUnit
+        run: node scripts/ci-test-receipt.mjs
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-diagnostic-webUnit.json
+          if-no-files-found: warn
+          retention-days: 7
 
   node26-compatibility:
     name: Node 26 web compatibility

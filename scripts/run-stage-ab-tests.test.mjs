@@ -737,6 +737,38 @@ test("isolation reporters reject an unexpected passing case as inventory drift",
   }
 });
 
+test("both Web unit lanes require a fresh Docker-free report for every tracked unit owner", () => {
+  const { jobs } = YAML.parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
+  const name = fileURLToPath(new URL("../web/lib/a.test.ts", import.meta.url));
+  const row = { ancestorTitles: ["private"], title: "private", status: "passed" };
+  const report = {
+    success: true, startTime: 123, numTotalTests: 1, numPassedTests: 1,
+    testResults: [{ name, assertionResults: [row] }],
+  };
+  for (const job of ["lint-typecheck-unit", "node26-web-unit"]) {
+    const { steps } = jobs[job];
+    const units = steps.find(step => step.id === "measured_web_units");
+    assert.equal(units.env.MAISTER_TEST_GROUP, "webUnit");
+    assert.match(units.run, /observe-tests.mjs cold pnpm --filter maister-web test:unit --reporter=json --reporter=default/);
+    assert.equal(steps.find(step => step.run === "node scripts/ci-test-receipt.mjs").env.MAISTER_TEST_GROUP, "webUnit");
+    assert.equal(steps.find(step => step.with?.name?.startsWith("test-diagnostics-")).with.path,
+      "${{ runner.temp }}/maister-diagnostic-webUnit.json");
+    const context = { job, revision: "a".repeat(40), run: "123", attempt: "2", node: process.versions.node, group: "webUnit" };
+    const sample = {
+      ...context, schema: 4, observation: "11111111-2222-3333-4444-555555555555", startedAt: 122, complete: true, exitCode: 0,
+    };
+    const verify = data => ciTestReceipt(context, sample, null, undefined, data);
+    assert.throws(() => verify(report), /Lane selection mismatch/);
+    assert.throws(() => verify({ ...report, startTime: 121 }), /stale/);
+    assert.throws(() => verify({ ...report, numTotalTests: 2 }), /partial/);
+    assert.throws(() => verify({ ...report, testResults: [{ name: name.replace("a.test.ts", "a.integration.test.ts"), assertionResults: [row] }] }), /Unexpected Vitest/);
+    const interrupted = ciTestReceipt(context, { ...sample, exitCode: 143 }, null);
+    assert(interrupted.expectedSuites > 0);
+    assert.equal(interrupted.passed, null);
+    assert.equal(interrupted.cleanupErrors, null);
+  }
+});
+
 test("CI diagnostics bind the whole attempt, reject partial success and discard private fields", () => {
   const context = { job: "execution-runtime-supervisor", revision: "a".repeat(40), run: "123", attempt: "2", node: process.versions.node };
   const observation = "11111111-2222-3333-4444-555555555555";

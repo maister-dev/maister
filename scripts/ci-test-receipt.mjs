@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { defaultBrowserOwners } from "../web/e2e/browser-fixture-profiles.ts";
-import { laneSuites, webRemainderFiles, webShardFiles } from "./run-stage-ab-tests.mjs";
+import { caseInventory } from "./vitest-case-inventory.mjs";
+import { assertCurrentReport, laneSuites, webRemainderFiles, webShardFiles } from "./run-stage-ab-tests.mjs";
 import { assertExternalCollection, externalIntegrationFiles } from "./validate-external-collection.mjs";
 
 function counter(value) {
@@ -38,11 +39,34 @@ const browserGroups = new Map([
   }],
 ]);
 
+const unitJobs = new Set(["node26-web-unit", "lint-typecheck-unit"]);
+
+function trackedWebFiles(pattern) {
+  return execFileSync("git", ["ls-files", "-z", "--", pattern], {
+    cwd: new URL("../web/", import.meta.url), encoding: "utf8",
+  }).split("\0").filter(Boolean);
+}
+
+function webUnitLane(sample, report) {
+  assertCurrentReport(report, sample.startedAt);
+  const inventory = caseInventory(report, fileURLToPath(new URL("../web/", import.meta.url)), "unit");
+  return {
+    observation: sample.observation, phase: "complete", files: Object.keys(inventory),
+    digest: createHash("sha256").update(JSON.stringify(inventory)).digest("hex"),
+    passed: report.numPassedTests,
+  };
+}
+
 function browserAttempt(job, group) {
   return browserGroups.has(job) && !(job === "node26-compatibility" && group === "runtime");
 }
 
 function selection(job, shard, group) {
+  if (unitJobs.has(job)) {
+    assert.equal(group, "webUnit");
+    assert.equal(shard, undefined);
+    return trackedWebFiles("*.test.ts").filter(file => !/\.(integration|qualification)\.test\.ts$/.test(file)).sort();
+  }
   if (job === "node26-compatibility" && group === "runtime") {
     assert.equal(shard, undefined);
     return [
@@ -65,10 +89,7 @@ function selection(job, shard, group) {
   if (job === "external-api-integration") return externalIntegrationFiles();
   if (job === "integration") {
     // Compare the runner's filesystem discovery with tracked sources independently.
-    const tracked = execFileSync("git", ["ls-files", "-z", "--", "*.integration.test.ts"], {
-      cwd: new URL("../web/", import.meta.url), encoding: "utf8",
-    });
-    const files = webRemainderFiles(tracked.split("\0").filter(Boolean));
+    const files = webRemainderFiles(trackedWebFiles("*.integration.test.ts"));
     assert(files.length > 0, "Empty tracked Web remainder");
     return files;
   }
@@ -110,7 +131,7 @@ function browserPasses(lane, report) {
 
 // Build the public diagnostic from scalars only. Never export a runner object,
 // invocation record, error text, title, command, path or environment.
-export function ciTestReceipt(context, sample, lane, build, report) {
+export function ciTestReceipt(context, sample, recordedLane, build, report) {
   const { job, revision, run, attempt, node, shard } = context;
   const { group } = context;
   const files = selection(job, shard, group);
@@ -124,6 +145,8 @@ export function ciTestReceipt(context, sample, lane, build, report) {
   assert.match(sample.observation, /^[a-f0-9-]{36}$/u);
   assert.equal(typeof sample.complete, "boolean");
   const exitCode = counter(sample.exitCode);
+  const unit = unitJobs.has(job);
+  const lane = unit && exitCode === 0 ? webUnitLane(sample, report) : recordedLane;
   const phase = lane?.phase ?? "incomplete";
   const cleanupErrors = counter(lane?.cleanupErrors);
   const browser = browserAttempt(job, group);
@@ -143,7 +166,8 @@ export function ciTestReceipt(context, sample, lane, build, report) {
     assert.notEqual(exitCode, null);
     if (exitCode === 0) {
       assert.equal(phase, "complete");
-      assert.equal(cleanupErrors, 0);
+      // Unit fixtures run cleanup as Vitest hooks. They have no outer ledger sweep.
+      assert.equal(cleanupErrors, unit ? null : 0);
       assert(passed >= files.length && digest !== null);
     }
   } else assert.equal(exitCode, null);
@@ -205,8 +229,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const browser = browserAttempt(env.GITHUB_JOB, group);
   const lane = await readOne(root, browser ? "test-resources-*/maister-e2e/processes/*/browser.json"
     : "test-resources-*/maister-ab-*/lane.json");
-  const report = browser && sample?.exitCode === 0
-    ? JSON.parse(await readFile(join(env.RUNNER_TEMP, "external-browser" + suffix + ".json"), "utf8")) : undefined;
+  const unit = unitJobs.has(env.GITHUB_JOB);
+  const reportFile = unit ? join(root, "vitest.json") : join(env.RUNNER_TEMP, "external-browser" + suffix + ".json");
+  const report = (unit || browser) && sample?.exitCode === 0
+    ? JSON.parse(await readFile(reportFile, "utf8")) : undefined;
   if (report && ["external-browser-acceptance", "browser-acceptance"].includes(env.GITHUB_JOB))
     assertExternalCollection("browser", report);
   let build;

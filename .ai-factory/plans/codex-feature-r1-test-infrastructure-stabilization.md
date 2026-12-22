@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 browser replay, C9 unit diagnostics and C10 remainder. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C7 browser validation, C9 real Web unit summary and C10 remainder. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -581,6 +581,7 @@ node scripts/validate-requirement-coverage.mjs --group operational-preparation-r
   - [x] Exercise the summary on the complete real 22-case External browser owner in a clean detached checkout with local attempt metadata. Validate the three required External IDs, five collecting owners, selection and build ID, zero cleanup errors and an observed container departure.
   - [x] Join default Chromium, Librarian, Company, remote project and review, Studio and Structured Ask browser reports to their verified build before another group can replace it. Publish only exact named summary files and check the 107-owner digest against an actual 421-pass report.
   - [x] Separate Node 26 compatibility into runtime and transport observations. Reject partial runtime membership and mixed groups, verify both execution-ab owners and retain the original Vitest and Playwright artifacts.
+  - [x] Add Docker-free Web unit summaries on both Node lines. Check the reporter start time, all tracked files, per-case success, title digests and run counts, retaining the original External validation.
   - [ ] Verify actual uploads, cancellation and measurement cost for these jobs. Cover the remaining owners, keeping diagnostics outside the strict isolation and Stage D payloads.
 
 ```sh
@@ -1056,6 +1057,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7. The 28 selection and lifecycle controls, Web types and scoped lint pass. The default Child Run Peek selection requests M11a for the pending draft and M22 for parent navigation. Flow grep excludes the draft. Real browser verification follows on the clean peer.
 
 - C5 RED. With a later refusal stored, a delayed success returned ok:true from selectCompanyExecutionHost. GREEN on Darwin arm64 Node 24.22.3 with pnpm --filter maister-web test:integration lib/specialist-assignments/__tests__/remote-company.integration.test.ts -t 'keeps the latest observation', then 17/17 in the full owner. The reverse order preserves readiness, the old grant cannot satisfy renewed demand. Types and requirements passed. This is a controlled production defect, with no attribution to a specific hosted failure.
+
+- C9. Stage and isolation controls passed 73/73 on Node 24 and lane checks 41/41 on Node 26. The cold and warm historical reports both join all 1,107 tracked owners, 10,710 cases with the same title digest after checkout path normalization. No new timing claims.
 
 ## Commit Plan
 
