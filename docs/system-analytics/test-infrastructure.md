@@ -161,6 +161,12 @@ Only a digest of the build ID leaves the checkout in this summary. Look for the 
 with the matching matrix and attempt. It contains a single JSON summary,
 retained for seven days. Paths, test names, logs and process samples stay
 out of this summary. Existing Vitest and failure artifacts remain separate.
+For successful Web A/B shards, `moduleMs` contains one positive integer
+per file in that revision's selected manifest order. These are Vitest
+module durations rounded up to milliseconds, including test hooks and
+excluding imports. The JSON reporter's first-to-last case span omits file
+hooks. Keep setup, build and runner overhead separate when evaluating
+shards. Failed or incomplete attempts have no usable module timings.
 A killed job can leave only a progress sample or no upload. Check both
 `complete` and `exitCode` and require a verified lane report. Never combine
 attempts. Isolation and Stage D retain their own evidence protocols.

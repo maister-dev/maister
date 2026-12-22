@@ -66,6 +66,14 @@ export function ciTestReceipt(context, sample, lane, build) {
     }
   } else assert.equal(exitCode, null);
 
+  let moduleMs = null;
+  if (job === "execution-data-plane" && sample.complete && exitCode === 0) {
+    assert(Array.isArray(lane.moduleMs) && lane.moduleMs.length === files.length, "Missing Web A/B timings");
+    moduleMs = Array.from(lane.moduleMs, value => {
+      assert(Number.isSafeInteger(value) && value > 0, "Invalid Web A/B timing");
+      return value;
+    });
+  }
   let buildDigest = null;
   if (job === "external-api-integration" && exitCode === 0) {
     assert(build && build.revision === revision, "External production build revision mismatch");
@@ -84,7 +92,7 @@ export function ciTestReceipt(context, sample, lane, build) {
 
   return {
     schema: 1, job, revision, run, attempt, node, shard, observation: sample.observation,
-    expectedSuites: files.length, passed, digest, buildDigest, phase, cleanupErrors, exitCode,
+    expectedSuites: files.length, passed, digest, buildDigest, phase, cleanupErrors, exitCode, moduleMs,
     complete: sample.complete, truncated: sample.truncated === true, metrics,
   };
 }

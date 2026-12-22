@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C3 paired pilot and C9 hook timing. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C3 paired main transport and C7 Chromium validation. Hosted CI is not authorized.
 
 ## Settings
 
@@ -525,6 +525,7 @@ node scripts/validate-requirement-coverage.mjs --group operational-preparation-r
   - [x] Capture local resource and selection receipts with revision, job and attempt fields. Verify the peer and lane refusal tests.
   - [x] Wire bounded diagnostics for External and A/B Web and Supervisor. Exercise the External and Supervisor report join locally and reject identity, selection and build drift.
   - [x] Bind the labelled Web remainder to tracked sources and the private attempt summary. Reject missing, foreign and duplicate suites and impossible pass totals.
+  - [x] Record hook-inclusive module durations for successful Web A/B shards in selection order. Reject incomplete or malformed timing vectors without publishing module paths.
   - [ ] Verify actual uploads, cancellation and measurement cost for these jobs. Cover the remaining owners, keeping diagnostics outside the strict isolation and Stage D payloads.
 
 ```sh
@@ -915,6 +916,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T15/T18. Incomplete authorization doubles caused launch failures, hidden behind row polling, unreached barriers and five unhandled rejections. Real membership exposed prompt_owner_superseded on the old driver after permission park. The pressure arm reports ACP_PROTOCOL with session_checkpointed and outbox_pressure. Preserve dialog, answer, FIFO and EN/RU checks. Exclude the interrupted Mac sleep attempt from stability evidence. Subsequent 16/16 idle, 5/5 redrive, then 6/6 pressure and redrive on Node 24.22.3. One transient projector failure in the final redrive log merits repeated qualification.
 
 - T07 complete. Local Linux arm64 container, no external network, read-only listener preload and verified Node 24.22.3. Four real loopback controls passed, including occupied ports for both roles. Normal binds produced the exact Web boot ID or Supervisor PID. EADDRINUSE emitted no listener receipt and the unrelated peer remained reachable. Combined with the two Node-line Darwin harness, retirement refusal and bounded diagnostic controls. This is not native Linux isolation or hosted evidence.
+
+- T39 and T37 prerequisite. Vitest JSON start/end omits suite hooks. New receipt control failed before wiring, then both Node lines passed 67/67 and validate:docs:all passed. Real local A/B supervisor-client-binary 20/20 with moduleMs [759] agreeing with the module reporter. Only approved scalar milliseconds leave the private directory. No shard reassignment or hosted run.
 
 ## Commit Plan
 

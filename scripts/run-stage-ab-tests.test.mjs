@@ -609,6 +609,18 @@ test("CI diagnostics bind the whole attempt, reject partial success and discard 
   const partition = { ...lane, files: webShardFiles(laneSuites.web, 2, 3) };
 
   assert.throws(() => ciTestReceipt(web, { ...sample, job: web.job }, partition), /selection mismatch/u);
+  const selected = webShardFiles(laneSuites.web, 1, 3);
+  const moduleMs = selected.map((_, index) => 100 + index);
+  const observed = { ...sample, job: web.job };
+  const timed = { ...lane, files: selected, moduleMs };
+
+  assert.deepEqual(ciTestReceipt(web, observed, timed).moduleMs, moduleMs);
+  for (const invalid of [null, [], moduleMs.slice(1), [...moduleMs, 1],
+    moduleMs.with(0, -2), moduleMs.with(0, "private"), moduleMs.with(0, null)])
+    assert.throws(() => ciTestReceipt(web, observed, { ...timed, moduleMs: invalid }));
+  assert.equal(ciTestReceipt(web, { ...observed, exitCode: 1 },
+    { ...timed, phase: "cleanup", cleanupErrors: 1 }).moduleMs, null);
+
   const external = { ...context, job: "external-api-integration" };
   const recorded = { ...sample, job: external.job, ledgers: [{ invocation: observation, roles: { runner: 1 } }] };
   const build = { invocationId: observation, revision: context.revision, buildId: "private", actual: "private" };

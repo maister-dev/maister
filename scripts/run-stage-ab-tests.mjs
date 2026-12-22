@@ -478,11 +478,14 @@ async function runOwnedVitest({ slice, files, evidenceDirectory, owningInvocatio
   let caughtSignal;
   const observation = process.env.MAISTER_TEST_OBSERVATION_ID;
   const recordLane = process.env.MAISTER_TEST_CI_RECEIPT === "1" && observation && !project && slice !== "isolation";
+  const timeModules = recordLane && slice === "web" && files.every(file => laneSuites.web.includes(file));
+  if (timeModules) args.push("--reporter=" + fileURLToPath(new URL("./web-module-timing-reporter.mjs", import.meta.url)));
   // Nested Vitest helpers cannot publish evidence for their outer lane.
   delete env.MAISTER_TEST_CI_RECEIPT;
   let phase = "setup";
   let passed = null;
   let digest = null;
+  let moduleMs = null;
   let failure;
   let status;
   const signalDeliveries = [];
@@ -562,6 +565,14 @@ async function runOwnedVitest({ slice, files, evidenceDirectory, owningInvocatio
 
         digest = createHash("sha256").update(JSON.stringify(inventory)).digest("hex");
         passed = report.numPassedTests;
+        if (timeModules) {
+          const rows = JSON.parse(await readFile(join(invocation.directory, "module-times.json"), "utf8"));
+          const durations = new Map(rows);
+          assert.equal(rows.length, files.length, "Wrong Web A/B timing count");
+          assert.equal(durations.size, files.length, "Duplicate Web A/B timings");
+          moduleMs = files.map(file => durations.get(resolve(cwd, file)));
+          assert(moduleMs.every(ms => Number.isSafeInteger(ms) && ms > 0), "Invalid Web A/B timing");
+        }
       }
       console.log(JSON.stringify({ slice, passed: report.numPassedTests, suites: report.testResults.length, concurrency, reportPath }));
     }
@@ -578,7 +589,7 @@ async function runOwnedVitest({ slice, files, evidenceDirectory, owningInvocatio
     failure = laneFailure(failure, cleanupErrors, caughtSignal);
     if (recordLane) {
       try {
-        const receipt = { observation, phase, files, passed, digest, cleanupErrors: cleanupErrors.length };
+        const receipt = { observation, phase, files, passed, digest, moduleMs, cleanupErrors: cleanupErrors.length };
 
         await writeFile(join(directory, "lane.json"), JSON.stringify(receipt), { flag: "wx", mode: 0o600 });
       } catch (error) {
