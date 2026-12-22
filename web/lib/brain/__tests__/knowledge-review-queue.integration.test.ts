@@ -23,15 +23,12 @@ import {
 } from "@/test-support/librarian-seed";
 import { seedProjectReviewQueue } from "@/test-support/knowledge-review-seed";
 import { seedProjectRow } from "@/test-support/execution-host-seed";
-import { startMainAndBrainPostgresTestDbTemplate } from "@/test-support/pg-container";
-import { suiteDatabase } from "@/test-support/suite-database";
-
-const createCaseDatabase = suiteDatabase(() =>
-  startMainAndBrainPostgresTestDbTemplate({ databaseName: "knowledge_review_queue" }),
-);
+import { startMainAndBrainPostgresTestDb } from "@/test-support/pg-container";
 
 it("K02, K04 count and page the same authorized selection and permit an off-page lookup", async () => {
-  const fixture = await createCaseDatabase();
+  const fixture = await startMainAndBrainPostgresTestDb({
+    databaseName: "knowledge_review_queue",
+  });
 
   vi.stubEnv("AUTH_SECRET", "knowledge-review-queue-test");
 
@@ -184,7 +181,9 @@ it("K02, K04 count and page the same authorized selection and permit an off-page
 }, 180_000);
 
 it("K04 removes correction acceptance when the record review grant is revoked and preserves rejection", async () => {
-  const fixture = await createCaseDatabase();
+  const fixture = await startMainAndBrainPostgresTestDb({
+    databaseName: "restricted_correction_authority",
+  });
 
   try {
     const project = await seedProjectRow(fixture.db);

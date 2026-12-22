@@ -43,12 +43,7 @@ import { issueToken, issueUserAccessToken } from "@/lib/tokens/issue";
 import { seedProjectRow } from "@/test-support/execution-host-seed";
 import { seedActiveUser } from "@/test-support/librarian-seed";
 import { seedProjectReviewQueue } from "@/test-support/knowledge-review-seed";
-import { startMainAndBrainPostgresTestDbTemplate } from "@/test-support/pg-container";
-import { suiteDatabase } from "@/test-support/suite-database";
-
-const createCaseDatabase = suiteDatabase(() =>
-  startMainAndBrainPostgresTestDbTemplate({ databaseName: "personal_reviews" }),
-);
+import { startMainAndBrainPostgresTestDb } from "@/test-support/pg-container";
 
 let fixture: StartedPostgresTestDb;
 
@@ -57,7 +52,9 @@ vi.mock("@/lib/db/client", () => ({ getDb: () => fixture.db }));
 const endpoint = "/api/v1/ext/inbox/reviews";
 
 it("K11 K12 binds browser-compatible review results to global PAT scopes and the installed personal MCP profile", async () => {
-  fixture = await createCaseDatabase();
+  fixture = await startMainAndBrainPostgresTestDb({
+    databaseName: "personal_review_routes",
+  });
   vi.stubEnv("AUTH_SECRET", "personal-review-qualification");
   const { userId, project, expectedIds } =
     await seedProjectReviewQueue(fixture);
@@ -269,7 +266,9 @@ it("K11 K12 binds browser-compatible review results to global PAT scopes and the
 }, 180_000);
 
 it("K10 K11 exposes exact vault revisions and pages every authorized review result", async () => {
-  fixture = await createCaseDatabase();
+  fixture = await startMainAndBrainPostgresTestDb({
+    databaseName: "personal_vault_routes",
+  });
   vi.stubEnv("AUTH_SECRET", "personal-vault-result-qualification");
   const endpoint = "/api/v1/ext/knowledge/vaults";
 
