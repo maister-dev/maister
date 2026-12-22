@@ -15,6 +15,7 @@ import {
   realpath,
   rename,
   rm,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
@@ -29,6 +30,7 @@ import pino from "pino";
 import { parseIsolationIntent } from "../../../runtime/execution-isolation";
 import { resolveIsolationPolicy } from "../../../runtime/isolation-access-policy";
 import { packageSkillManifestDigest } from "../../../runtime/package-skill-tree";
+import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import {
   captureDarwinExecutableIdentity,
   startOwnedDarwinIsolationProbe,
@@ -41,6 +43,10 @@ import {
 import { openHostState } from "../../src/host-state";
 import { createDurableDarwinScopeOwner } from "../../src/isolation-darwin-bridge";
 import { workspaceIsolationKey } from "../../src/isolation-store";
+import {
+  resolveProtectedSessionHome,
+  retainProtectedSessionHome,
+} from "../../src/protected-session-home";
 import { prepareSeatbeltProfile } from "../../src/seatbelt-profile";
 import {
   prepareProtectedCodexSessionLaunch,
@@ -503,6 +509,766 @@ test(
       },
     },
   }),
+);
+
+test(
+  "Darwin refuses a nested symlink inside CODEX_HOME pointing into global state at the release barrier",
+  { timeout: 20_000 },
+  exerciseOwnedEnvironment({
+    refusal: {
+      expected: {
+        code: "PRECONDITION",
+        details: { reason: "package_skill_view_integrity" },
+      },
+      async afterAuthorityCheck({ skillsRoot }) {
+        const codexHome = dirname(skillsRoot);
+        const globalTarget = join(
+          dirname(dirname(dirname(codexHome))),
+          "global-codex-state.json",
+        );
+        const nested = join(codexHome, "nested");
+
+        await writeFile(globalTarget, '{"global":true}\n', { mode: 0o600 });
+        await mkdir(nested, { mode: 0o700 });
+        await symlink(globalTarget, join(nested, "auth.json"));
+      },
+    },
+  }),
+);
+
+test(
+  "Darwin refuses a nested symlink inside skills/ pointing into global state at the release barrier",
+  { timeout: 20_000 },
+  exerciseOwnedEnvironment({
+    refusal: {
+      expected: {
+        code: "PRECONDITION",
+        details: { reason: "package_skill_view_integrity" },
+      },
+      async afterAuthorityCheck({ skillPath, skillsRoot }) {
+        const codexHome = dirname(skillsRoot);
+        const globalSkill = join(
+          dirname(dirname(dirname(codexHome))),
+          "global-skill.md",
+        );
+        const nested = join(dirname(skillPath), "nested");
+
+        await writeFile(globalSkill, "global skill leak\n", { mode: 0o600 });
+        await mkdir(nested, { mode: 0o700 });
+        await symlink(globalSkill, join(nested, "EXTRA.md"));
+      },
+    },
+  }),
+);
+
+test(
+  "Darwin confined child excludes personal SSH_AUTH_SOCK and connector environment variables",
+  { timeout: 20_000 },
+  async (t) => {
+    assert.equal(process.platform, "darwin");
+    const root = await realpath(await mkdtemp("/tmp/ms-env-clean."));
+    const worktree = join(root, "checkout");
+    const runtime = join(root, "private");
+
+    await Promise.all(
+      [worktree, runtime].map((path) => mkdir(path, { mode: 0o700 })),
+    );
+    const stateDir = await mkdtemp(join(root, "db."));
+    const state = openHostState({ stateDir });
+    let probe: DarwinIsolationProbe | undefined;
+
+    const ambientEntries: ReadonlyArray<readonly [string, string]> = [
+      ["SSH_AUTH_SOCK", "/tmp/personal-ssh-agent.sock"],
+      ["SSH_AGENT_PID", "424242"],
+      ["MAISTER_T14_AMBIENT", "ambient-leak"],
+      ["MAISTER_CONNECTOR_TOKEN", "connector-secret-token"],
+      ["MAISTER_WORKLOAD_CREDENTIAL_ROOT", "/tmp/connector-creds"],
+      ["EXECUTION_HOST_KEY", "host-secret-key"],
+      ["OPENAI_API_KEY", "sk-ambient-leak"],
+      ["USER", "personal-user"],
+      ["LOGNAME", "personal-logname"],
+    ];
+    const previousEnv = new Map<string, string | undefined>(
+      ambientEntries.map(([name]) => [name, process.env[name]]),
+    );
+
+    for (const [name, value] of ambientEntries) process.env[name] = value;
+    t.after(() => {
+      for (const [name, prev] of previousEnv) {
+        if (prev === undefined) delete process.env[name];
+        else process.env[name] = prev;
+      }
+    });
+
+    try {
+      const gate = join(root, "gate");
+      const dumpSource = join(root, "env-dump.c");
+      const executable = join(root, "env-dump");
+
+      await writeFile(
+        dumpSource,
+        `#include <stdio.h>
+extern char **environ;
+int main(void) {
+  for (char **p = environ; *p != NULL; p++) {
+    if (puts(*p) == EOF) return 1;
+  }
+  return fflush(stdout) == 0 ? 0 : 1;
+}
+`,
+        { mode: 0o600 },
+      );
+      await Promise.all([
+        execute("/usr/bin/clang", [
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          source("../../native/maister-seatbelt-exec.c"),
+          "-o",
+          gate,
+        ]),
+        execute("/usr/bin/clang", [
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          dumpSource,
+          "-o",
+          executable,
+        ]),
+      ]);
+      const policy = resolveIsolationPolicy({
+        platform: { required: true, workspace: "worktree", network: "none" },
+        restrictions: [],
+        assignedGrants: {},
+        demand: { required: true, workspace: "worktree", network: "none" },
+      });
+
+      assert.ok(policy.allowed);
+      const request = {
+        ...reservation(worktree),
+        policyDigest: policy.policyDigest,
+      };
+      const { owner, workspace, authorityDigest, capabilityDigest } = request;
+      const stamp = new Date().toISOString();
+      const hostSessionId = randomUUID();
+      const physical = await assertCanonicalDirectoryNoFollow(worktree);
+      const parent = await assertCanonicalDirectoryNoFollow(runtime);
+      const intent = parseIsolationIntent({
+        version: 1,
+        owner: {
+          kind: owner.kind,
+          runId: owner.runId,
+          commandId: owner.commandId,
+          assignmentId: owner.assignmentId,
+          assignmentEpoch: owner.epoch,
+          slot: "default",
+        },
+        target: {
+          hostKey: state.hostKey,
+          storeId: state.storeId,
+          bootId: state.bootId,
+          capabilityDigest,
+          workspace: { id: workspace.handle, generation: workspace.generation },
+        },
+        authorityDigest,
+        policy: policy.policy,
+        policyDigest: policy.policyDigest,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      });
+
+      state.setFence(owner.runId, owner.assignmentId, owner.epoch);
+      state.insertWorkspace({
+        id: workspace.handle,
+        runId: owner.runId,
+        projectSlug: "fixture",
+        kind: "directory",
+        path: worktree,
+        realPath: worktree,
+        runDir: worktree,
+        repoPath: worktree,
+        adoptedAt: stamp,
+        releasedAt: null,
+        contextMounts: null,
+      });
+      state.putReceipt(
+        {
+          commandId: owner.commandId,
+          runId: owner.runId,
+          assignmentId: owner.assignmentId,
+          epoch: owner.epoch,
+          kind: "session.create",
+          requestDigest: request.requestDigest,
+          hostSessionId: null,
+          hostKey: state.hostKey,
+          eventId: null,
+          phase: "accepted",
+          httpStatus: 202,
+          body: {},
+          receivedAt: stamp,
+          completedAt: null,
+        },
+        { kind: "producer", outputBindingCount: 0 },
+        request,
+      );
+
+      const opts: SpawnSessionOptions = {
+        sessionId: hostSessionId,
+        request: {
+          executionWorkspaceId: workspace.handle,
+          stepId: "fixture",
+          executor: {
+            agent: "codex",
+            model: "fixture",
+            env: { OFFLINE_PROVIDER: "approved=fixture" },
+          },
+          addressedPackageSkills: [skill],
+        },
+        workspace: {
+          executionWorkspaceId: workspace.handle,
+          runId: owner.runId,
+          projectSlug: "fixture",
+          cwd: worktree,
+          repoPath: worktree,
+          runDir: worktree,
+          logPath: join(worktree, "log"),
+          ownershipKind: "host_owned",
+          addressedPackageSkills: [
+            {
+              ...skill,
+              instructionPath: "skills/reviewed/SKILL.md",
+              async *readFiles() {
+                yield { path: "SKILL.md", bytes: skillBytes };
+              },
+            },
+          ],
+        },
+        createdBy: {
+          commandId: owner.commandId,
+          assignmentId: owner.assignmentId,
+          assignmentEpoch: owner.epoch,
+        },
+        logger,
+      };
+      const launch = await prepareProtectedCodexSessionLaunch(opts, {
+        intent,
+        workspaceGeneration: workspace.generation,
+        approvedAdapterEnvironment: { OFFLINE_PROVIDER: "approved=fixture" },
+        home: {
+          kind: "fresh",
+          owner: { originCommandId: owner.commandId, parent },
+        },
+      });
+      const env = launch.childEnv;
+      const gitPointer = join(worktree, ".git");
+      const config = join(env.CODEX_HOME, "config.toml");
+      const skillsRoot = join(env.CODEX_HOME, "skills");
+
+      await Promise.all([
+        writeFile(gitPointer, "gitdir: fixture\n", { mode: 0o600 }),
+        writeFile(config, "fixture config\n", { mode: 0o600 }),
+      ]);
+      const profile = await prepareSeatbeltProfile({
+        executables: [executable],
+        readFiles: [config],
+        readOnlyRoots: [skillsRoot],
+        writableRoots: [worktree, env.HOME, dirname(env.TMPDIR)],
+        protectedFiles: [gitPointer],
+      });
+      const profilePath = join(root, "profile.sb");
+
+      await writeFile(profilePath, profile.source, { flag: "wx", mode: 0o600 });
+      const durable = createDurableDarwinScopeOwner(state, {
+        reservation: request,
+        workspace: physical,
+        hostSessionId,
+        async assertCurrent() {},
+      });
+
+      probe = await startOwnedDarwinIsolationProbe({
+        mode: { kind: "developer" },
+        gatePath: gate,
+        gateIdentity: await captureDarwinExecutableIdentity(gate),
+        fixtureRoot: root,
+        workingDirectory: worktree,
+        profilePath,
+        profileSha256: profile.sha256,
+        executable,
+        executableIdentity: await captureDarwinExecutableIdentity(executable),
+        args: [],
+        timeoutMs: 5000,
+        signal: t.signal,
+        owner: durable,
+        protectedEnvironment: { intent, launch },
+      });
+      const retired = await probe.waitForRetirement();
+
+      assert.equal(retired.exitCode, 0);
+      const childEnviron = Object.fromEntries(
+        retired.stdout
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => {
+            const idx = line.indexOf("=");
+
+            assert.ok(idx > 0);
+
+            return [line.slice(0, idx), line.slice(idx + 1)];
+          }),
+      );
+
+      for (const [name] of ambientEntries) {
+        assert.equal(
+          Object.hasOwn(childEnviron, name),
+          false,
+          `Unexpected ambient env variable in confined child: ${name}`,
+        );
+      }
+      assert.deepEqual(childEnviron, {
+        OFFLINE_PROVIDER: "approved=fixture",
+        PATH: "/usr/bin:/bin",
+        LANG: "C",
+        HOME: env.HOME,
+        CODEX_HOME: env.CODEX_HOME,
+        CODEX_SQLITE_HOME: env.CODEX_SQLITE_HOME,
+        XDG_CONFIG_HOME: env.XDG_CONFIG_HOME,
+        XDG_CACHE_HOME: env.XDG_CACHE_HOME,
+        TMPDIR: env.TMPDIR,
+        SQLITE_TMPDIR: env.TMPDIR,
+      });
+    } finally {
+      try {
+        await probe?.dispose();
+      } finally {
+        state.close();
+        if (!(await readdir(root)).some((name) => name.startsWith("owned.")))
+          await rm(root, { recursive: true });
+      }
+    }
+  },
+);
+
+test(
+  "Darwin confined child preserves sentinel across supported resume and omits it on fresh fallback in the same attempt",
+  { timeout: 20_000 },
+  async (t) => {
+    assert.equal(process.platform, "darwin");
+    const root = await realpath(await mkdtemp("/tmp/ms-env-sentinel."));
+    const worktree = join(root, "checkout");
+    const runtime = join(root, "private");
+
+    await Promise.all(
+      [worktree, runtime].map((path) => mkdir(path, { mode: 0o700 })),
+    );
+    const stateDir = await mkdtemp(join(root, "db."));
+    const state = openHostState({ stateDir });
+    const probes: DarwinIsolationProbe[] = [];
+
+    try {
+      const gate = join(root, "gate");
+      const sentinelProbeSource = join(root, "sentinel-probe.c");
+      const executable = join(root, "sentinel-probe");
+
+      await writeFile(
+        sentinelProbeSource,
+        `#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+  if (argc != 3) return 12;
+  const char *codex_home = getenv("CODEX_HOME");
+  if (!codex_home) return 13;
+  char path[4096];
+  if (snprintf(path, sizeof(path), "%s/sentinel", codex_home) >= (int)sizeof(path)) return 14;
+  if (strcmp(argv[1], "write") == 0) {
+    const int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (fd < 0) return 15;
+    if (write(fd, argv[2], strlen(argv[2])) != (ssize_t)strlen(argv[2])) return 16;
+    return close(fd) == 0 ? 0 : 17;
+  }
+  if (strcmp(argv[1], "read") == 0) {
+    const int fd = open(path, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) {
+      if (errno != ENOENT) return 18;
+      return fputs("ABSENT", stdout) != EOF && fflush(stdout) == 0 ? 0 : 20;
+    }
+    char buf[128];
+    const ssize_t got = read(fd, buf, sizeof(buf));
+    if (got <= 0 || close(fd) != 0) return 19;
+    return fwrite(buf, 1, (size_t)got, stdout) == (size_t)got && fflush(stdout) == 0 ? 0 : 20;
+  }
+  return 21;
+}
+`,
+        { mode: 0o600 },
+      );
+      await Promise.all([
+        execute("/usr/bin/clang", [
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          source("../../native/maister-seatbelt-exec.c"),
+          "-o",
+          gate,
+        ]),
+        execute("/usr/bin/clang", [
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          sentinelProbeSource,
+          "-o",
+          executable,
+        ]),
+      ]);
+      const policy = resolveIsolationPolicy({
+        platform: { required: true, workspace: "worktree", network: "none" },
+        restrictions: [],
+        assignedGrants: {},
+        demand: { required: true, workspace: "worktree", network: "none" },
+      });
+
+      assert.ok(policy.allowed);
+      const runId = randomUUID();
+      const assignmentId = randomUUID();
+      const epoch = 1;
+      const wsHandle = "ws_" + "b".repeat(32);
+      const capabilityDigest = "a".repeat(64);
+      const authorityDigest = "c".repeat(64);
+      const stamp = new Date().toISOString();
+      const physical = await assertCanonicalDirectoryNoFollow(worktree);
+      const parent = await assertCanonicalDirectoryNoFollow(runtime);
+      const gateIdentity = await captureDarwinExecutableIdentity(gate);
+      const executableIdentity =
+        await captureDarwinExecutableIdentity(executable);
+      const gitPointer = join(worktree, ".git");
+
+      await writeFile(gitPointer, "gitdir: fixture\n", { mode: 0o600 });
+      state.setFence(runId, assignmentId, epoch);
+      state.insertWorkspace({
+        id: wsHandle,
+        runId,
+        projectSlug: "fixture",
+        kind: "directory",
+        path: worktree,
+        realPath: worktree,
+        runDir: worktree,
+        repoPath: worktree,
+        adoptedAt: stamp,
+        releasedAt: null,
+        contextMounts: null,
+      });
+      state.recordWorkspaceInput(wsHandle, 1, "e".repeat(64), "ownWorktree");
+      state.recordWorkspaceMaterialization(wsHandle, 1, "f".repeat(64));
+
+      const runTurn = async (input: {
+        commandId: string;
+        resumeSessionId?: string;
+        args: [string, string];
+        onStarted?: (ctx: {
+          executionId: string;
+          hostSessionId: string;
+          resv: { requestDigest: string };
+          intent: ReturnType<typeof parseIsolationIntent>;
+        }) => void;
+      }) => {
+        const executionId = randomUUID();
+        const hostSessionId = randomUUID();
+        const resv = {
+          driver: "darwin_seatbelt" as const,
+          executionId,
+          owner: {
+            kind: "acp_session" as const,
+            commandId: input.commandId,
+            runId,
+            assignmentId,
+            epoch,
+          },
+          workspace: { handle: wsHandle, generation: 1 },
+          physical: { key: workspaceIsolationKey(worktree), generation: 1 },
+          capabilityDigest,
+          policyDigest: policy.policyDigest,
+          authorityDigest,
+          requestDigest: createHash("sha256")
+            .update(input.commandId)
+            .digest("hex"),
+          nextRetryAt: stamp,
+        };
+        const intent = parseIsolationIntent({
+          version: 1,
+          owner: {
+            kind: "acp_session",
+            runId,
+            commandId: input.commandId,
+            assignmentId,
+            assignmentEpoch: epoch,
+            slot: "default",
+          },
+          target: {
+            hostKey: state.hostKey,
+            storeId: state.storeId,
+            bootId: state.bootId,
+            capabilityDigest,
+            workspace: { id: wsHandle, generation: 1 },
+          },
+          authorityDigest,
+          policy: policy.policy,
+          policyDigest: policy.policyDigest,
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        });
+        const req = {
+          executionWorkspaceId: wsHandle,
+          stepId: "fixture",
+          ...(input.resumeSessionId
+            ? { resumeSessionId: input.resumeSessionId }
+            : {}),
+          executor: { agent: "codex" as const, model: "fixture" },
+          runner: {
+            version: 1 as const,
+            runnerId: "fixture",
+            adapter: "codex" as const,
+            capabilityAgent: "codex" as const,
+            model: "fixture",
+            provider: { kind: "openai" as const },
+            permissionPolicy: "default" as const,
+          },
+        };
+
+        state.putReceipt(
+          {
+            commandId: input.commandId,
+            runId,
+            assignmentId,
+            epoch,
+            kind: "session.create",
+            requestDigest: resv.requestDigest,
+            hostSessionId: null,
+            hostKey: state.hostKey,
+            eventId: null,
+            phase: "accepted",
+            httpStatus: 202,
+            body: {},
+            receivedAt: stamp,
+            completedAt: null,
+          },
+          { kind: "producer", outputBindingCount: 0 },
+          resv,
+        );
+        state.bindProducerSession(input.commandId, hostSessionId);
+        const home = await resolveProtectedSessionHome(state, {
+          intent,
+          request: req,
+          homeParent: parent,
+          approvedAdapterEnvironment: {},
+        });
+        const launch = await prepareProtectedCodexSessionLaunch(
+          {
+            request: req,
+            workspace: {
+              executionWorkspaceId: wsHandle,
+              runId,
+              projectSlug: "fixture",
+              cwd: worktree,
+              repoPath: worktree,
+              runDir: worktree,
+              logPath: join(worktree, `${input.commandId}.log`),
+              ownershipKind: "host_owned",
+            },
+            createdBy: {
+              commandId: input.commandId,
+              assignmentId,
+              assignmentEpoch: epoch,
+            },
+            logger,
+          },
+          {
+            intent,
+            workspaceGeneration: 1,
+            approvedAdapterEnvironment: {},
+            home,
+          },
+        );
+
+        await retainProtectedSessionHome(state, {
+          intent,
+          launch,
+          selection: home,
+        });
+        const env = launch.childEnv;
+        const profile = await prepareSeatbeltProfile({
+          executables: [executable],
+          readFiles: [],
+          readOnlyRoots: [],
+          writableRoots: [worktree, env.HOME, dirname(env.TMPDIR)],
+          protectedFiles: [gitPointer],
+        });
+        const profilePath = join(root, `${executionId}.sb`);
+
+        await writeFile(profilePath, profile.source, {
+          flag: "wx",
+          mode: 0o600,
+        });
+        const durable = createDurableDarwinScopeOwner(state, {
+          reservation: resv,
+          workspace: physical,
+          hostSessionId,
+          async assertCurrent() {},
+        });
+        const scopeOwner =
+          home.kind === "resume" ? { ...durable, resume: home } : durable;
+        const p = await startOwnedDarwinIsolationProbe({
+          mode: { kind: "developer" },
+          gatePath: gate,
+          gateIdentity,
+          fixtureRoot: root,
+          workingDirectory: worktree,
+          profilePath,
+          profileSha256: profile.sha256,
+          executable,
+          executableIdentity,
+          args: input.args,
+          timeoutMs: 5000,
+          signal: t.signal,
+          owner: scopeOwner,
+          protectedEnvironment: { intent, launch },
+        });
+
+        probes.push(p);
+        input.onStarted?.({ executionId, hostSessionId, resv, intent });
+        const retired = await p.waitForRetirement();
+
+        return { executionId, hostSessionId, resv, intent, launch, retired };
+      };
+
+      const cmd1 = randomUUID();
+      const first = await runTurn({
+        commandId: cmd1,
+        args: ["write", "sentinel-survives"],
+        onStarted({ executionId, hostSessionId, resv, intent }) {
+          const isolationApplied = {
+            version: 1 as const,
+            driver: "darwin_seatbelt" as const,
+            class: "isolated" as const,
+            appliedAt: stamp,
+            executionId,
+            hostSessionId,
+            owner: intent.owner,
+            target: intent.target,
+            policyDigest: policy.policyDigest,
+            authorityDigest,
+          };
+
+          state.putReceiptWithRuntimeEvent(
+            {
+              commandId: cmd1,
+              runId,
+              assignmentId,
+              epoch,
+              kind: "session.create",
+              requestDigest: resv.requestDigest,
+              hostSessionId: null,
+              hostKey: state.hostKey,
+              eventId: null,
+              phase: "completed",
+              httpStatus: 201,
+              body: {
+                sessionId: hostSessionId,
+                acpSessionId: "acp-1",
+                steeringSupported: false,
+                isolationApplied,
+              },
+              receivedAt: stamp,
+              completedAt: stamp,
+            },
+            {
+              draft: {
+                runId,
+                assignmentId,
+                assignmentEpoch: epoch,
+                hostSessionId,
+                occurredAt: stamp,
+                eventType: "session.created",
+                payload: {
+                  createdByCommandId: cmd1,
+                  adapter: "codex",
+                  sessionName: "default",
+                  acpSessionId: "acp-1",
+                  steeringSupported: false,
+                  isolationApplied,
+                },
+              },
+            },
+            undefined,
+            {
+              executionId,
+              capabilityDigest,
+              policyDigest: policy.policyDigest,
+              requestDigest: resv.requestDigest,
+              appliedDigest: workspaceEvidenceDigest(isolationApplied),
+            },
+          );
+        },
+      });
+
+      assert.equal(first.retired.exitCode, 0);
+      state.appendRuntimeEvent({
+        draft: {
+          runId,
+          assignmentId,
+          assignmentEpoch: epoch,
+          hostSessionId: first.hostSessionId,
+          occurredAt: stamp,
+          eventType: "session.exited",
+          payload: {
+            createdByCommandId: cmd1,
+            acpSessionId: "acp-1",
+            exitCode: 0,
+            sessionName: "default",
+            reason: "checkpoint",
+          },
+        },
+        funding: { partition: "control", walletId: cmd1 },
+      });
+
+      const cmd2 = randomUUID();
+      const resumed = await runTurn({
+        commandId: cmd2,
+        resumeSessionId: "acp-1",
+        args: ["read", "unused"],
+      });
+
+      assert.equal(resumed.retired.exitCode, 0);
+      assert.equal(resumed.retired.stdout, "sentinel-survives");
+      assert.equal(
+        resumed.launch.childEnv.CODEX_HOME,
+        first.launch.childEnv.CODEX_HOME,
+      );
+
+      const cmd3 = randomUUID();
+      const freshFallback = await runTurn({
+        commandId: cmd3,
+        args: ["read", "unused"],
+      });
+
+      assert.equal(freshFallback.retired.exitCode, 0);
+      assert.equal(freshFallback.retired.stdout, "ABSENT");
+      assert.notEqual(
+        freshFallback.launch.childEnv.CODEX_HOME,
+        first.launch.childEnv.CODEX_HOME,
+      );
+    } finally {
+      try {
+        await Promise.allSettled(probes.map((p) => p.dispose()));
+      } finally {
+        state.close();
+        if (!(await readdir(root)).some((name) => name.startsWith("owned.")))
+          await rm(root, { recursive: true });
+      }
+    }
+  },
 );
 
 test(

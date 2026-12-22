@@ -676,10 +676,13 @@ static int attach_coalition_channels(const char *root) {
     char resolved[PATH_MAX];
     if (realpath(root, resolved) == NULL || strcmp(root, resolved) != 0) return -1;
     const int directory = open(root, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (directory < 0) return -1;
     struct stat metadata;
-    if (directory < 0 || fstat(directory, &metadata) != 0 ||
-        metadata.st_uid != geteuid() || (metadata.st_mode & 0777) != 0700)
+    if (fstat(directory, &metadata) != 0 ||
+        metadata.st_uid != geteuid() || (metadata.st_mode & 0777) != 0700) {
+        close(directory);
         return -1;
+    }
 
     const int retirement = move_scope_descriptor(openat(directory, "retired",
         O_WRONLY | O_NOFOLLOW | O_CLOEXEC));
@@ -691,12 +694,39 @@ static int attach_coalition_channels(const char *root) {
     if (io < 0 || errors < 0 || control < 0 ||
         dup2(io, STDIN_FILENO) < 0 || dup2(io, STDOUT_FILENO) < 0 ||
         dup2(errors, STDERR_FILENO) < 0 || dup2(control, LEASE_FD) < 0 ||
-        dup2(control, APPLIED_FD) < 0 || dup2(retirement, RETIRED_FD) < 0)
+        dup2(control, APPLIED_FD) < 0 || dup2(retirement, RETIRED_FD) < 0) {
+        if (io >= 0) close(io);
+        if (errors >= 0) close(errors);
+        if (control >= 0) close(control);
+        close(retirement);
         return -1;
+    }
     close(io);
     close(errors);
     close(control);
     close(retirement);
+    return 0;
+}
+
+static int close_extra_descriptors(int min_fd) {
+    const int needed = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, NULL, 0);
+    if (needed < 0) return -1;
+    if (needed == 0) return 0;
+    const size_t capacity = (size_t)needed + sizeof(struct proc_fdinfo) * 16;
+    struct proc_fdinfo *fds = malloc(capacity);
+    if (fds == NULL) return -1;
+    const int bytes = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, fds, (int)capacity);
+    if (bytes < 0) {
+        free(fds);
+        return -1;
+    }
+    const size_t count = (size_t)bytes / sizeof(struct proc_fdinfo);
+    for (size_t index = 0; index < count; index++) {
+        if (fds[index].proc_fd >= min_fd) {
+            (void)close(fds[index].proc_fd);
+        }
+    }
+    free(fds);
     return 0;
 }
 
@@ -708,6 +738,9 @@ int main(int argc, char **argv, char **environment) {
     const int cohort = owned || (argc > 1 && strcmp(argv[1], "supervise-coalition") == 0);
     const int supervised = probe || cohort ||
         (argc > 1 && strcmp(argv[1], "supervise") == 0);
+    const int min_extra_fd = (supervised && !cohort) ? RETIRED_FD + 1 : STDERR_FILENO + 1;
+    if (close_extra_descriptors(min_extra_fd) != 0)
+        return refuse("descriptors");
     int first = cohort ? 5 : probe ? 4 : supervised ? 3 : 1;
     rlim_t deadline_ms = 0;
     bool command_exit_proof = false;

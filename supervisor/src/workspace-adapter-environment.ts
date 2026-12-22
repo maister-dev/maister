@@ -2,8 +2,8 @@ import type { ExecutorAgent } from "./types";
 import type { ProtectedCapabilityCompanions } from "./protected-capability-companions";
 import type { WorkspaceFileRoot } from "./workspace-file-root";
 
-import { lstat, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, mkdir, mkdtemp, readdir, rename, rm } from "node:fs/promises";
+import { basename, join } from "node:path";
 
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 
@@ -119,6 +119,8 @@ const protectedStartupVariables = new Set([
   "BASHOPTS",
   "CDPATH",
   "ENV",
+  "EXECUTION_HOST_KEY",
+  "IFS",
   "NODE_OPTIONS",
   "NODE_PATH",
   "NODE_EXTRA_CA_CERTS",
@@ -153,7 +155,9 @@ function validateApprovedVariables(
       );
     if (
       protectedStartupVariables.has(key) ||
-      /^(?:LC_|XDG_|SSH_|LD_|DYLD_|GIT_|MAISTER_|CODEX_)/u.test(key) ||
+      /^(?:LC_|XDG_|SSH_|LD_|DYLD_|GIT_|MAISTER_|CODEX_|EXECUTION_HOST_|CONNECTOR_|SUPERVISOR_)/u.test(
+        key,
+      ) ||
       /(?:^|_)PROXY$/u.test(key) ||
       typeof value !== "string" ||
       value.includes("\0") ||
@@ -383,6 +387,85 @@ export function assertProtectedCodexEnvironmentVariables(
   }
 }
 
+async function assertPrivateEnvironmentTree(
+  rootPath: string,
+  codexHomePath: string,
+): Promise<void> {
+  const uid = process.geteuid?.();
+
+  if (uid === undefined)
+    throw protectedEnvironmentError(
+      "Protected environment requires a POSIX owner",
+    );
+  const expectedUid = BigInt(uid);
+  const skillsRoot = join(codexHomePath, "skills");
+  const configFiles = new Set([
+    join(codexHomePath, "config.toml"),
+    join(codexHomePath, "auth.json"),
+  ]);
+
+  async function visit(entry: string): Promise<void> {
+    let stat: Awaited<ReturnType<typeof lstat>>;
+
+    try {
+      stat = await lstat(entry, { bigint: true });
+    } catch (cause) {
+      throw protectedEnvironmentError(
+        "Protected environment entry could not be inspected",
+        {
+          cause,
+          ...(configFiles.has(entry) ? { field: basename(entry) } : {}),
+        },
+      );
+    }
+
+    if (stat.uid !== expectedUid)
+      throw protectedEnvironmentError(
+        "Protected environment entry must belong to the workload owner",
+      );
+    if (configFiles.has(entry)) {
+      if (stat.isSymbolicLink() || !stat.isFile() || stat.nlink !== 1n)
+        throw protectedEnvironmentError(
+          "Protected Codex settings must be private regular files",
+          { field: basename(entry) },
+        );
+
+      return;
+    }
+    if (stat.isSymbolicLink())
+      throw protectedEnvironmentError(
+        "Protected environment cannot contain symbolic links",
+      );
+    if (entry === skillsRoot) {
+      if (stat.isDirectory()) return;
+      throw protectedEnvironmentError(
+        "Protected Codex skills view must be a private directory",
+      );
+    }
+    if (stat.isDirectory()) {
+      let names: string[];
+
+      try {
+        names = await readdir(entry);
+      } catch (cause) {
+        throw protectedEnvironmentError(
+          "Protected environment directory could not be read",
+          { cause },
+        );
+      }
+      for (const name of names) await visit(join(entry, name));
+
+      return;
+    }
+    if (!stat.isFile() || stat.nlink !== 1n)
+      throw protectedEnvironmentError(
+        "Protected environment must contain only private regular files",
+      );
+  }
+
+  await visit(rootPath);
+}
+
 /** Run after all runner, adapter and package-skill environment layers. */
 export async function validateProtectedCodexEnvironment(
   prepared: PreparedProtectedCodexEnvironment,
@@ -401,5 +484,9 @@ export async function validateProtectedCodexEnvironment(
         prepared.owner.parent.realPath,
       );
     }),
+  );
+  await assertPrivateEnvironmentTree(
+    prepared.directories[0].realPath,
+    prepared.environment.CODEX_HOME,
   );
 }

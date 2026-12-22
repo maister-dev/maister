@@ -269,7 +269,16 @@ async function prepareSkillHome(
       await cp(path.join(source, "package-skills"), stagedSkills, {
         recursive: true,
       });
-    else if (addressed) await copyAddressedSkills(stagedSkills, addressed);
+    else if (addressed) {
+      if (
+        addressed.some(({ slug }) => !ADDRESSED_PACKAGE_SKILL_SLUG.test(slug))
+      )
+        throw skillViewIntegrityFailure();
+      await copyAddressedSkills(
+        stagedSkills,
+        addressed.map(reviewedSkillFiles),
+      );
+    }
     await verifySkills(stagedSkills);
     const globalHome = process.env[adapter.key]
       ? path.join(process.env[adapter.key]!, adapter.suffix)
@@ -331,15 +340,32 @@ function reviewedSkillFiles(
   };
 }
 
-async function assertPrivateSkillFiles(entry: string): Promise<void> {
-  const metadata = await lstat(entry);
+async function assertPrivateTreeEntries(
+  root: string,
+  skipPath?: string,
+): Promise<void> {
+  const uid = process.geteuid?.();
 
-  if (metadata.isDirectory()) {
-    for (const name of await readdir(entry))
-      await assertPrivateSkillFiles(path.join(entry, name));
-  } else if (!metadata.isFile() || metadata.nlink !== 1) {
-    throw skillViewIntegrityFailure();
+  async function visit(entry: string): Promise<void> {
+    const metadata = await lstat(entry);
+
+    if (uid !== undefined && metadata.uid !== uid)
+      throw skillViewIntegrityFailure();
+    if (metadata.isSymbolicLink()) throw skillViewIntegrityFailure();
+    if (metadata.isDirectory()) {
+      if (skipPath !== undefined && entry === skipPath) return;
+      for (const name of await readdir(entry))
+        await visit(path.join(entry, name));
+    } else if (!metadata.isFile() || metadata.nlink !== 1) {
+      throw skillViewIntegrityFailure();
+    }
   }
+
+  await visit(root);
+}
+
+async function assertPrivateSkillFiles(entry: string): Promise<void> {
+  await assertPrivateTreeEntries(entry);
 }
 
 async function verifyPublishedSkillView(
@@ -365,6 +391,10 @@ export async function assertProtectedCodexSkillView(
 ): Promise<void> {
   try {
     await verifyWorkspaceFileRoot(home);
+    await assertPrivateTreeEntries(
+      home.realPath,
+      path.join(home.realPath, "skills"),
+    );
     if (!(await verifyPublishedSkillView(home, skills)) && skills.length > 0)
       throw skillViewIntegrityFailure();
   } catch (cause) {
@@ -406,33 +436,61 @@ export async function prepareProtectedCodexSkills(
   )
     throw skillViewIntegrityFailure();
 
-  await verifyWorkspaceFileRoot(home);
-  for (const name of ["config.toml", "auth.json"]) {
-    const metadata = await ownedPathMetadata(path.join(home.realPath, name));
-
-    if (metadata && (!metadata.isFile() || metadata.nlink !== 1))
-      throw new SupervisorError(
-        "PRECONDITION",
-        "Protected Codex settings must be private regular files",
-        {
-          details: { reason: "isolation_unavailable", field: name },
-        },
-      );
-  }
-
-  if (await verifyPublishedSkillView(home, skills)) return;
-  if (skills.length === 0) return;
-
-  const target = path.join(home.realPath, "skills");
-  const stage = await mkdtemp(path.join(home.realPath, ".skills-"));
-  const prepared = path.join(stage, "skills");
-
   try {
-    await copyAddressedSkills(prepared, skills.map(reviewedSkillFiles));
-    await verifyAddressedSkillDirectory(prepared, skills);
     await verifyWorkspaceFileRoot(home);
-    await rename(prepared, target);
-  } finally {
-    await rm(stage, { recursive: true, force: true });
+    for (const name of ["config.toml", "auth.json"]) {
+      const metadata = await ownedPathMetadata(path.join(home.realPath, name));
+
+      if (metadata && (!metadata.isFile() || metadata.nlink !== 1))
+        throw new SupervisorError(
+          "PRECONDITION",
+          "Protected Codex settings must be private regular files",
+          {
+            details: { reason: "isolation_unavailable", field: name },
+          },
+        );
+    }
+    await assertPrivateTreeEntries(
+      home.realPath,
+      path.join(home.realPath, "skills"),
+    );
+
+    if (await verifyPublishedSkillView(home, skills)) return;
+    if (skills.length === 0) return;
+
+    const target = path.join(home.realPath, "skills");
+    const stage = await mkdtemp(path.join(home.realPath, ".skills-"));
+    const prepared = path.join(stage, "skills");
+
+    try {
+      await copyAddressedSkills(prepared, skills.map(reviewedSkillFiles));
+      await verifyAddressedSkillDirectory(prepared, skills);
+      await verifyWorkspaceFileRoot(home);
+      await rename(prepared, target);
+    } finally {
+      await rm(stage, { recursive: true, force: true });
+    }
+  } catch (error) {
+    if (
+      error instanceof SupervisorError &&
+      (error.details?.reason === "isolation_unavailable" ||
+        error.details?.reason === "package_skill_view_integrity")
+    )
+      throw error;
+    const code = error instanceof Error && "code" in error ? error.code : null;
+
+    if (
+      code === "ENOENT" ||
+      code === "ENOTDIR" ||
+      code === "EISDIR" ||
+      code === "ELOOP" ||
+      code === "EEXIST" ||
+      code === "ENOTEMPTY" ||
+      code === "EACCES" ||
+      error instanceof SupervisorError ||
+      (isMaisterError(error) && error.code === "CONFIG")
+    )
+      throw skillViewIntegrityFailure(error);
+    throw error;
   }
 }

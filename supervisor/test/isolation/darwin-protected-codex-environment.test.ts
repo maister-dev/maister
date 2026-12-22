@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { constants } from "node:fs";
 import {
   access,
+  chmod,
+  link,
   lstat,
   mkdir,
   mkdtemp,
@@ -66,11 +68,23 @@ test("keeps an approved Codex environment across resume and allocates fresh stat
       await readFile(join(CODEX_HOME, "sentinel"), "utf8"),
       "retained",
     );
+    const reopened = await reopenProtectedCodexEnvironment(
+      owner,
+      { OPENAI_BASE_URL: "http://127.0.0.1:1/v1" },
+      protectedCodexHomeEvidence(prepared),
+    );
+
+    assert.equal(reopened.environment.CODEX_HOME, CODEX_HOME);
+    assert.equal(
+      await readFile(join(reopened.environment.CODEX_HOME, "sentinel"), "utf8"),
+      "retained",
+    );
     const fresh = await prepareProtectedCodexEnvironment(
       { ...owner, originCommandId: nextCommandId },
       configured,
     );
 
+    assert.notEqual(fresh.environment.CODEX_HOME, CODEX_HOME);
     await assert.rejects(
       access(join(fresh.environment.CODEX_HOME, "sentinel")),
       { code: "ENOENT" },
@@ -92,6 +106,12 @@ test("refuses ambient grants, post-assembly replacements and physical directory 
       "CODEX_HOME",
       "SQLITE_TMPDIR",
       "SSH_AUTH_SOCK",
+      "SSH_AGENT_PID",
+      "MAISTER_CONNECTOR_TOKEN",
+      "MAISTER_WORKLOAD_CREDENTIAL_ROOT",
+      "EXECUTION_HOST_KEY",
+      "CONNECTOR_TOKEN",
+      "SUPERVISOR_TOKEN",
     ]) {
       await assert.rejects(
         prepareProtectedCodexEnvironment(owner, { [name]: foreign }),
@@ -106,7 +126,14 @@ test("refuses ambient grants, post-assembly replacements and physical directory 
     });
     const prepared = await prepareProtectedCodexEnvironment(owner, {});
 
-    for (const name of ["CODEX_HOME", "SQLITE_TMPDIR", "SSH_AUTH_SOCK"]) {
+    for (const name of [
+      "CODEX_HOME",
+      "SQLITE_TMPDIR",
+      "SSH_AUTH_SOCK",
+      "SSH_AGENT_PID",
+      "MAISTER_CONNECTOR_TOKEN",
+      "EXECUTION_HOST_KEY",
+    ]) {
       await assert.rejects(
         validateProtectedCodexEnvironment(prepared, {
           ...prepared.environment,
@@ -217,6 +244,110 @@ test("reopens the exact private Codex home using retained filesystem evidence", 
       },
     );
   } finally {
+    await rm(root, { recursive: true });
+  }
+});
+
+test("refuses nested symlinks and hardlinks inside CODEX_HOME and private HOME", async () => {
+  const { root, owner } = await ownerFixture();
+  const globalDir = join(root, "global-state");
+  const globalSecret = join(globalDir, "auth.json");
+
+  try {
+    await mkdir(globalDir, { mode: 0o700 });
+    await writeFile(globalSecret, '{"token":"global"}\n', { mode: 0o600 });
+    const prepared = await prepareProtectedCodexEnvironment(owner, {});
+    const { HOME, CODEX_HOME } = prepared.environment;
+
+    const nestedCodex = join(CODEX_HOME, "nested");
+    const nestedCodexLink = join(nestedCodex, "auth.json");
+
+    await mkdir(nestedCodex, { mode: 0o700 });
+    await symlink(globalSecret, nestedCodexLink);
+    await assert.rejects(
+      validateProtectedCodexEnvironment(prepared, prepared.environment),
+      {
+        code: "PRECONDITION",
+        details: { reason: "isolation_unavailable" },
+      },
+    );
+    await rm(nestedCodexLink);
+
+    const nestedHardlink = join(nestedCodex, "hardlink.json");
+
+    await link(globalSecret, nestedHardlink);
+    await assert.rejects(
+      validateProtectedCodexEnvironment(prepared, prepared.environment),
+      {
+        code: "PRECONDITION",
+        details: { reason: "isolation_unavailable" },
+      },
+    );
+    await rm(nestedHardlink);
+
+    const nestedConfigDir = join(HOME, ".config", "codex");
+    const nestedHomeLink = join(nestedConfigDir, "global-link");
+
+    await mkdir(nestedConfigDir, { mode: 0o700 });
+    await symlink(globalDir, nestedHomeLink, "dir");
+    await assert.rejects(
+      validateProtectedCodexEnvironment(prepared, prepared.environment),
+      {
+        code: "PRECONDITION",
+        details: { reason: "isolation_unavailable" },
+      },
+    );
+  } finally {
+    await rm(root, { recursive: true });
+  }
+});
+
+test("refuses directory config.toml, unreadable nested directories and non-directory skills", async () => {
+  const { root, owner } = await ownerFixture();
+  const unreadableDirs: string[] = [];
+
+  try {
+    const prepared = await prepareProtectedCodexEnvironment(owner, {});
+    const { HOME, CODEX_HOME } = prepared.environment;
+    const configDir = join(CODEX_HOME, "config.toml");
+
+    await mkdir(configDir, { mode: 0o700 });
+    await assert.rejects(
+      validateProtectedCodexEnvironment(prepared, prepared.environment),
+      {
+        code: "PRECONDITION",
+        details: { reason: "isolation_unavailable", field: "config.toml" },
+      },
+    );
+    await rm(configDir, { recursive: true });
+
+    const skillsFile = join(CODEX_HOME, "skills");
+
+    await writeFile(skillsFile, "not a directory\n", { mode: 0o600 });
+    await assert.rejects(
+      validateProtectedCodexEnvironment(prepared, prepared.environment),
+      {
+        code: "PRECONDITION",
+        details: { reason: "isolation_unavailable" },
+      },
+    );
+    await rm(skillsFile);
+
+    const unreadable = join(HOME, ".config", "locked");
+
+    await mkdir(unreadable, { mode: 0o700 });
+    await chmod(unreadable, 0o000);
+    unreadableDirs.push(unreadable);
+    await assert.rejects(
+      validateProtectedCodexEnvironment(prepared, prepared.environment),
+      {
+        code: "PRECONDITION",
+        details: { reason: "isolation_unavailable" },
+      },
+    );
+  } finally {
+    for (const dir of unreadableDirs)
+      await chmod(dir, 0o700).catch(() => undefined);
     await rm(root, { recursive: true });
   }
 });
