@@ -212,12 +212,33 @@ never entered the driver can prove `no_start`. A missing observation after
 driver entry cannot prove this. The receipt read projects
 `result.isolationApplied` and `isolationRetirement` independently. An
 indeterminate effect remains indeterminate even if physical retirement is
-confirmed. Protected Flow dispatch from Web remains unavailable.
+confirmed.
+
+Web can admit the offline Darwin developer profile for literal requirement
+probes and a linear prefix of CLI and check nodes before one coding node.
+The [Flow authority](../../web/lib/execution-isolation/flow-authority.ts)
+checks every declaration before the first effect. Both the ACP session
+and workspace command profiles are required. The command has a separate
+project decision with no runner grants. It runs only on the selected direct
+host in its own worktree. Templates, executable assets, form answers,
+command gates and arbitrary branches stay outside this Web path.
+
+The [command owner](../../web/lib/execution-host/workspace-isolation.ts)
+matches the Pending probe or current Running attempt, freezes the original
+deadline, and commits the command and pending binding together. A protected
+CLI or check needs an applied receipt, sealed stdout and stderr and a
+successful exit. Each command uses a fresh private cache. Losing the owner
+stops the command, and cleanup waits for retirement. Unknown delivery
+requires reconciliation of the original receipt. An unsent command can
+record local refusal only while its original delivery claim still matches.
 
 A [project setup](../../supervisor/src/protected-project-setup.ts) uses an
 independent operation receipt and install generation. Registration and
 permission to start share the policy deadline. Late success is rejected even
-when retirement is provable. A committed operation replays its receipt.
+when retirement is provable. The protected request digest covers the
+normalized isolation intent. It remains distinct from the installation
+material key and the ordinary request digest. Replaying an exact committed
+operation returns its retained receipt through the Supervisor route.
 Both controls require a trusted developer driver. Other command classes,
 unqualified probes and general protected setup remain unavailable.
 

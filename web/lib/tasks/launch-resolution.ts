@@ -44,7 +44,8 @@ import {
 import { assertProjectFlowCapabilities } from "@/lib/flows/project-capability-refs";
 import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
 import { offlineAgentIsolationDecision } from "@/lib/execution-isolation/agent-authority";
-import { resolveOfflineFlowAuthority } from "@/lib/execution-isolation/flow-authority";
+import { hasWorkspaceCommands } from "@/lib/execution-isolation/offline-commands";
+import { offlineWorkspaceDecision, resolveOfflineFlowAuthority } from "@/lib/execution-isolation/flow-authority";
 import { projectNeedsDependencySetup } from "@/lib/execution-host/project-setup-demand";
 import { eligibleProjectImport } from "@/lib/project-dependencies/eligible-imports";
 import {
@@ -456,7 +457,11 @@ async function taskFlowIsolationPreview(
         : null;
 
     return {
-      slots: capture ? [{ ...slots[0], decision: capture.slots[0] }] : slots,
+      slots: capture ? [{
+        ...slots[0],
+        decision: capture.slots[0],
+        workspaceDecision: capture.workspace,
+      }] : slots,
       capture,
     };
   }
@@ -569,7 +574,10 @@ async function offlineFlowIsolationCapture(
       executionPolicy: input.executionPolicy,
     });
 
-    return decision ? { slots: [decision], workspace: null } : null;
+    if (!decision) return null;
+    const workspace = offlineWorkspaceDecision(settings, decision, input.manifest);
+    if (hasWorkspaceCommands(input.manifest) && !workspace) return null;
+    return { slots: [decision], workspace };
   } catch (error) {
     if (
       isMaisterError(error) &&
@@ -952,7 +960,7 @@ async function resolveFlowLaunchSettingsForSource(
     sessions: isolationCapture
       ? [{ ...sessions[0], isolationDecision: isolationCapture.slots[0] }]
       : [...sessions, ...consensus],
-    ...(isolationCapture ? { isolationWorkspaceDecision: null } : {}),
+    ...(isolationCapture ? { isolationWorkspaceDecision: isolationCapture.workspace } : {}),
     baseBranch,
     targetBranch,
     deliveryPolicy,

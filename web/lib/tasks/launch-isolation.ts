@@ -26,6 +26,7 @@ import {
 import { projectRunnerIsolation } from "@/lib/acp-runners/isolation-policy";
 import { executionHosts, platformAcpRunners } from "@/lib/db/schema";
 import { readQualifiedIsolationCapability } from "@/lib/execution-host/capability-evidence";
+import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-preparation";
 import { evaluateOperationDemand } from "@/lib/execution-host/operation-demand";
 import { flowCompanionRefusal, requireProtectedRunnerReadiness, type ProtectedCompanionInventory } from "@/lib/execution-isolation/preflight";
 import { isMaisterError, MaisterError } from "@/lib/errors";
@@ -109,6 +110,7 @@ export type TaskIsolationPreviewSlot = Readonly<{
   runner: Readonly<{ id: string; capabilityAgent: string }> | null;
   workspace: IsolationWorkspace;
   decision?: StoredIsolationDecision;
+  workspaceDecision?: StoredIsolationDecision | null;
   flowWorkspaceAccess?: FlowWorkspaceAccess;
   unqualifiedCompanion?: keyof ProtectedCompanionInventory;
   authorization?: Readonly<{
@@ -272,7 +274,10 @@ export async function previewTaskIsolation(
     if (
       settings.admissionState !== "active" ||
       !slot.runner ||
-      slot.unqualifiedCompanion !== undefined
+      (slot.unqualifiedCompanion !== undefined &&
+        !((slot.unqualifiedCompanion === "requirement_probe" || slot.unqualifiedCompanion === "flow_command") &&
+          hasSlotDecision &&
+          captured.required && slot.workspaceDecision?.required))
     )
       return unavailable;
     if (hasSlotDecision && captured.required) {
@@ -338,6 +343,7 @@ export async function previewTaskIsolation(
       flowRevisionId: input.flowRevisionId,
       agentId: input.agentId,
       slots: protectedDecisions,
+      workspace: slots[0]?.workspaceDecision,
       sessionRunners: Object.fromEntries(
         slots.flatMap(({ slotKey, runner }) =>
           runner ? [[slotKey, runner.id] as const] : [],
@@ -367,6 +373,7 @@ export async function previewTaskIsolation(
 type IsolationHostDemand = Readonly<{
   projectId: string;
   slots: readonly StoredIsolationDecision[];
+  workspace?: StoredIsolationDecision | null;
   flowRevisionId?: string;
   agentId?: string;
   sessionRunners: Readonly<Record<string, string>>;
@@ -411,6 +418,7 @@ export async function qualifiesTaskLaunchIsolationHost(
   {
     projectId,
     slots,
+    workspace = null,
     flowRevisionId,
     agentId,
     sessionRunners,
@@ -423,13 +431,14 @@ export async function qualifiesTaskLaunchIsolationHost(
   if (
     !host ||
     host.kind !== "local_direct" ||
+    (workspace?.required && !usesHostWorkspacePreparation(host)) ||
     readQualifiedIsolationCapability(host, null)?.capability.driver !==
       "darwin_seatbelt"
   )
     return false;
 
   const runnerIds = [...new Set(Object.values(sessionRunners))];
-  const isolation = { slots, workspace: null };
+  const isolation = { slots, workspace };
   const result = await evaluateOperationDemand(db, host, null, {
     projectId,
     runnerIds,

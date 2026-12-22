@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { StoredIsolationDecision } from "@/lib/db/isolation-storage-types";
 import type { ExecutionHost, Run } from "@/lib/db/schema";
 import type { FlowYamlV1 } from "@/lib/config.schema";
 import type { Db } from "@/lib/execution-host/db";
@@ -9,6 +10,7 @@ import type { WorkspacePrepareInput } from "../../../runtime/workspace-prepare";
 import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 
+import { offlineCommandPrefix } from "./offline-commands";
 import { normalizeNodeMcps } from "@/lib/config.schema";
 import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
 import { capabilityRecords, flowRevisions } from "@/lib/db/schema";
@@ -33,8 +35,8 @@ const offlineCompanions = z.strictObject({
   runner_smoke: z.literal("current_trusted_evidence"),
   git_preparation: z.enum(["not_required", "trusted_without_project_code"]),
   flow_setup: notRequired,
-  requirement_probe: notRequired,
-  flow_command: notRequired,
+  requirement_probe: z.enum(["not_required", "protected_workspace"]),
+  flow_command: z.enum(["not_required", "protected_workspace"]),
   platform_mcp: z.literal("disabled"),
   selected_mcp: notRequired,
   package_code: notRequired,
@@ -119,14 +121,19 @@ export async function assertProtectedWorkspacePreflight(
     refuseUnqualifiedCompanion("dependency_setup");
   }
   if (input.flowSetupRevisionId) refuseUnqualifiedCompanion("flow_setup");
-  if ((input.requirementProbeCount ?? 0) > 0)
+  const probeCount = input.requirementProbeCount ?? 0;
+  if (probeCount && (run.runKind !== "flow" || input.mode !== "ownWorktree" || !demand.isolation.workspace?.required))
     refuseUnqualifiedCompanion("requirement_probe");
   if (input.mode === "sharedWorktree")
     refuseUnqualifiedCompanion("git_preparation");
   if (input.executableAssets) refuseUnqualifiedCompanion("package_code");
 
+  const workspace = demand.isolation.workspace;
+  if (workspace && (run.runKind !== "flow" || input.mode !== "ownWorktree"))
+    refuseUnqualifiedCompanion("flow_command");
+  let commandCount = 0;
   if (run.runKind === "flow") {
-    await assertOfflineFlowCompanions(db, run);
+    commandCount = await assertOfflineFlowCompanions(db, run, probeCount, workspace);
   } else {
     if (!input.agentCompanions || input.agentCompanions.platformMcp)
       refuseUnqualifiedCompanion("platform_mcp");
@@ -163,8 +170,8 @@ export async function assertProtectedWorkspacePreflight(
         ? "not_required"
         : "trusted_without_project_code",
     flow_setup: "not_required",
-    requirement_probe: "not_required",
-    flow_command: "not_required",
+    requirement_probe: probeCount ? "protected_workspace" : "not_required",
+    flow_command: commandCount ? "protected_workspace" : "not_required",
     platform_mcp: "disabled",
     selected_mcp: "not_required",
     package_code: "not_required",
@@ -228,7 +235,9 @@ export async function assertLaunchIsolationBeforePreparation(
 async function assertOfflineFlowCompanions(
   db: Pick<Db, "select">,
   run: Pick<Run, "flowRevisionId" | "resultContract" | "knowledgeAccess">,
-): Promise<void> {
+  probeCount: number,
+  workspace: StoredIsolationDecision | null,
+): Promise<number> {
   if (!run.flowRevisionId) refuseUnqualifiedCompanion("inventory");
   const [flow] = await db
     .select({ manifest: flowRevisions.manifest })
@@ -241,27 +250,34 @@ async function assertOfflineFlowCompanions(
     surface: "launch-service",
     manifestLabel: "protected Flow revision",
   });
+  if ((manifest.requirements?.length ?? 0) !== probeCount) refuseUnqualifiedCompanion("requirement_probe");
   const companion = flowCompanionRefusal(
     manifest,
     usesStructuredKnowledgeContext(run),
+    workspace,
   );
 
   if (companion) refuseUnqualifiedCompanion(companion);
+  return workspace ? manifest.nodes.length - 1 : 0;
 }
 
 /** Conservative classification from the exact compiled Flow that owns the workload. */
 export function flowCompanionRefusal(
   manifest: FlowYamlV1,
   structuredKnowledge: boolean,
+  workspace?: StoredIsolationDecision | null,
 ): keyof ProtectedCompanionInventory | null {
   if (manifest.setup) return "flow_setup";
-  if (manifest.requirements?.length) return "requirement_probe";
+  const commands = workspace?.required && workspace.slot === "workspace_command"
+    ? offlineCommandPrefix(manifest)
+    : null;
+  if (manifest.requirements?.length && !commands) return "requirement_probe";
 
   const graph = compileManifest(manifest);
   const nodes = [...graph.nodes.values()];
 
   if (
-    flowTraversalRequirements(graph).cliActions ||
+    (flowTraversalRequirements(graph).cliActions && !commands?.length) ||
     nodes.some(({ nodeType }) => nodeType === "wait")
   ) {
     return "flow_command";

@@ -217,6 +217,7 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
           projectId: row.projectId,
           flowRevisionId: preview.isolationFlowRevisionId,
           slots: protectedFlowSlots,
+          workspace: preview.isolationCapture?.workspace,
           sessionRunners: Object.fromEntries(
             preview.isolationSlots.flatMap(({ slotKey, runner }) =>
               runner ? [[slotKey, runner.id] as const] : [],

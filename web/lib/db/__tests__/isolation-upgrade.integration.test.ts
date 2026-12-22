@@ -28,14 +28,17 @@ import * as dbSchema from "@/lib/db/schema";
 import { executionIsolationBindings } from "@/lib/db/schema";
 import {
   getCommand,
+  claimDelivering,
   markFailed,
   markSucceeded,
 } from "@/lib/execution-host/commands";
 import { applyWorkspaceEvidence } from "@/lib/execution-host/events/workspace-prepare-projector";
 import { ExecutionEventProjectionError } from "@/lib/execution-host/events/projector";
+import { holdOutboundCommandForReceipt } from "@/lib/execution-host/outbound-command-continuity";
 import { assertExecutionHostReadOwner } from "@/lib/execution-host/transports/read-authority";
 import {
   foldUnsentWorkspaceIsolationRetirement,
+  refuseUnsentWorkspaceDispatch,
   foldWorkspaceIsolationRetirement,
   WorkspaceIsolationSettlementError,
 } from "@/lib/execution-host/workspace-isolation-retirement";
@@ -697,6 +700,27 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
 
       const workloadDb = drizzle(database.pool, { schema: dbSchema });
       const rollback = new Error("roll back the original terminal transaction");
+
+      await expect(
+        workloadDb.transaction(async (tx) => {
+          const queued = await getCommand(tx, workloadCommandId);
+          if (!queued) throw new Error("Missing fixture workload");
+          const delivery = await claimDelivering(tx, queued.id, 0);
+          if (!delivery.row) throw new Error("Missing first delivery");
+          // A losing worker must not retire another worker's outstanding delivery.
+          await refuseUnsentWorkspaceDispatch(tx, queued, host.hostKey);
+          expect((await getCommand(tx, queued.id))?.state).toBe("delivering");
+          // Stop can observe the claimed row before its only dispatcher sends.
+          await holdOutboundCommandForReceipt(tx, delivery.row, new Date());
+          expect((await getCommand(tx, queued.id))?.transportState).toBe("reconciliation_required");
+          await refuseUnsentWorkspaceDispatch(tx, delivery.row, host.hostKey);
+          expect(await getCommand(tx, queued.id)).toMatchObject({
+            state: "failed", transportState: "not_sent",
+            lastError: { isolationRetirement: { reason: "no_start", owner: workloadIntent.owner } },
+          });
+          throw rollback;
+        }),
+      ).rejects.toBe(rollback);
 
       await expect(
         workloadDb.transaction(async (tx) => {

@@ -112,8 +112,25 @@ it("IT-EDGE-ISO-19 binds the offline correction to its exact Flow, assets and ru
 it.each([
   ["setup", { setup: "setup.sh" }],
   [
-    "requirement probe",
-    { requirements: [{ name: "preflight", probe: "check" }] },
+    "a templated probe following a literal requirement",
+    { requirements: [
+      { name: "preflight", probe: "check" },
+      { name: "templated", probe: "echo {{parameter}}" },
+    ] },
+  ],
+  [
+    "a package command before the offline author",
+    { nodes: [
+      { id: "prepare", type: "cli", action: { command: "echo $MAISTER_FLOW_DIR" }, transitions: { success: "repair" } },
+      ...definition.nodes,
+    ] },
+  ],
+  [
+    "a command with a dynamic route before the author",
+    { nodes: [
+      { id: "verify", type: "check", action: { command: "true" }, transitions: { success: "repair", failure: "verify" } },
+      ...definition.nodes,
+    ] },
   ],
   ["unknown top-level helper", { launch_helper: "setup.sh" }],
   [

@@ -17,15 +17,16 @@ import {
 } from "../../../runtime/workspace-prepare";
 import { parseIsolationRetirement } from "../../../runtime/execution-isolation";
 
+import { casTransition, markFailed } from "./commands";
 import { matchesStoredIsolationRetirement } from "./isolation-retirement";
-import { wasProvenUnsent } from "./outbound-command-continuity";
+import { OUTBOUND_RECEIPT_UNPROVEN, wasProvenUnsent } from "./outbound-command-continuity";
 import {
   assertWorkspaceIsolationReceiptPeer,
   assertWorkspaceReceipt,
   retainedWorkspaceWorkloadRequest,
 } from "./workspace-prepare-delivery";
 
-import { executionHosts, executionIsolationBindings as bindings } from "@/lib/db/schema";
+import { executionCommands, executionHosts, executionIsolationBindings as bindings } from "@/lib/db/schema";
 import { publishRunIsolationChanged } from "@/lib/execution-isolation/run-projection-events";
 
 type TerminalWorkloadReceipt = Extract<
@@ -223,6 +224,43 @@ export async function foldWorkspaceIsolationRetirement(
   }
 
   await storeWorkspaceIsolationRetirement(tx, command, binding, proof);
+}
+
+/** Called only by the first dispatcher before it enters the transport.
+ * A queued observer cannot certify another worker's in-flight attempt. */
+export async function refuseUnsentWorkspaceDispatch(
+  db: Db,
+  command: ExecutionCommand,
+  hostKey: string,
+): Promise<void> {
+  if (!((command.state === "queued" && command.attempts === 0) ||
+        (command.state === "delivering" && command.attempts === 1)))
+    throw new WorkspaceIsolationSettlementError(command.id);
+  await db.transaction(async (tx) => {
+    const error = {
+      code: "PRECONDITION",
+      reason: "isolation_unavailable",
+      details: { reason: "isolation_unavailable", transport: "not_sent" },
+    };
+    // A Stop observer may request reconciliation while this first dispatcher
+    // still owns the unsent command. No observer may clear a delivery receipt.
+    const observerHold = command.state === "delivering"
+      ? sql`${executionCommands.transportState} = 'reconciliation_required' AND
+          ${executionCommands.lastError} #>> '{details,reason}' = ${OUTBOUND_RECEIPT_UNPROVEN}`
+      : sql`false`;
+    const locked = await casTransition(tx, command.id, [command.state], command.attempts, {
+      transportState: "not_sent", lastError: error,
+    }, {
+      where: sql`${executionCommands.acceptedAt} IS NULL AND
+        (${executionCommands.transportState} = 'not_sent' OR (${observerHold}))`,
+    });
+    if (!locked.changed || !locked.row) return;
+    const isolationRetirement = await foldUnsentWorkspaceIsolationRetirement(tx, locked.row, hostKey);
+    const failed = await markFailed(tx, command.id, command.attempts, {
+      ...error, isolationRetirement,
+    }, { transportState: "not_sent" });
+    if (!failed.changed) throw new WorkspaceIsolationSettlementError(command.id);
+  });
 }
 
 /** Retire a pending binding when the locked command proves delivery never began. */

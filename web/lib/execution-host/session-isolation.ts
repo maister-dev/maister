@@ -183,7 +183,7 @@ export async function readOfflineAdmission(
 ): Promise<OfflineAdmission | null> {
   const demand = await readRetainedIsolationDemand(db, assignment.runId);
   if (!requiresIsolation(demand.isolation)) return null;
-  if (!demand.isolation || demand.isolation.slots.length !== 1 || demand.isolation.workspace)
+  if (!demand.isolation || demand.isolation.slots.length !== 1)
     isolationCreateUnavailable();
   const [slot] = demand.isolation.slots;
   const [run] = await db.select({
@@ -193,6 +193,7 @@ export async function readOfflineAdmission(
   ));
   if (!run || !run.projectId || run.projectId !== slot.sourceRevisions.project?.id)
     isolationCreateUnavailable();
+  if (demand.isolation.workspace && run.kind !== "flow") isolationCreateUnavailable();
   const source = run.kind === "agent" ? { kind: "agent" } as const
     : run.kind === "flow" && run.stepId ? { kind: "flow", stepId: run.stepId } as const
       : isolationCreateUnavailable();
@@ -200,6 +201,8 @@ export async function readOfflineAdmission(
   const authority = source.kind === "agent"
     ? await rereadTaskAgentIsolationAuthority(db, owner)
     : await rereadTaskFlowIsolationAuthority(db, owner);
+  if (source.kind === "flow" && (!authority || !("authorId" in authority) || authority.authorId !== source.stepId))
+    isolationCreateUnavailable();
   if (!authority || authority.authority.authorityDigest !== slot.sourceRevisions.authorityDigest ||
       authority.authority.ownerId !== slot.sourceRevisions.project?.id) isolationCreateUnavailable();
   const [host] = await db.select().from(executionHosts)

@@ -340,7 +340,7 @@ async function assertProtectedTaskLaunchPlacement(
   projectId: string,
   settings: Pick<
     TaskLaunchSettingsV2Snapshot,
-    "kind" | "flowRevisionId" | "agentId" | "sessions" | "workspace"
+    "kind" | "flowRevisionId" | "agentId" | "sessions" | "workspace" | "isolationWorkspaceDecision"
   >,
   source: VerifiedTaskLaunchSource,
 ): Promise<void> {
@@ -359,6 +359,7 @@ async function assertProtectedTaskLaunchPlacement(
         runner: runnerSnapshot,
         workspace: settings.workspace,
         decision: isolationDecision,
+        workspaceDecision: settings.isolationWorkspaceDecision,
       }),
     ),
   });

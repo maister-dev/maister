@@ -12,6 +12,8 @@ import {
   fixtureIsolationCapability,
   fixtureSupervisorRelease,
 } from "../../../supervisor/src/__tests__/_fixtures/boot-host";
+import { qualifyDarwinWorkspaceCommand } from "../../../supervisor/scripts/isolation/darwin-workspace-command";
+import { captureDarwinExecutableIdentity } from "../../../supervisor/src/darwin-executable-identity";
 import { openHostState } from "../../../supervisor/src/host-state";
 import { assertCanonicalDirectoryNoFollow } from "../../../supervisor/src/workspace-file-root";
 import {
@@ -20,13 +22,26 @@ import {
   offlineEditPath,
 } from "../../../supervisor/test/fixtures/darwin-offline-acp";
 
+function offlineCapability(state: ReturnType<typeof openHostState>): ReturnType<typeof fixtureIsolationCapability> {
+  assert.ok(process.arch === "arm64" || process.arch === "x64");
+  const base = fixtureIsolationCapability(state);
+  return {
+    ...base,
+    osVersion: release(),
+    arch: process.arch,
+    profiles: [
+      ...base.profiles,
+      ...base.profiles.map((profile) => ({ ...profile, workloadClass: "workspace_command" as const })),
+    ],
+  };
+}
+
 export const bootNativeHost: typeof NativeEntry = async (
   root,
   runnerId,
   observation,
 ) => {
   assert.equal(process.platform, "darwin");
-  assert.ok(process.arch === "arm64" || process.arch === "x64");
   const homeRoot = join(root, "homes");
 
   await mkdir(homeRoot, { mode: 0o700 });
@@ -38,11 +53,8 @@ export const bootNativeHost: typeof NativeEntry = async (
   const state = openHostState({ stateDir: join(root, "db") });
 
   try {
-    const capability = {
-      ...fixtureIsolationCapability(state),
-      osVersion: release(),
-      arch: process.arch,
-    };
+    const capability = offlineCapability(state);
+    const shell = await captureDarwinExecutableIdentity("/bin/bash");
     const capabilityDigest = isolationCapabilityDigest(capability);
     let approvedRunner = runnerId;
     let launches = 0;
@@ -52,6 +64,11 @@ export const bootNativeHost: typeof NativeEntry = async (
       spawnOverrides: {},
       installedRelease,
       verifiedIsolation: () => capability,
+      offlineWorkspaceCommand: {
+        createCommand(input) {
+          return qualifyDarwinWorkspaceCommand({ root, gate: acp.gateIdentity, shell, ...input });
+        },
+      },
       offlineIsolation: {
         homeParent,
         assertRunnerReady(request, intent) {
@@ -161,16 +178,11 @@ export const bootNativeHost: typeof NativeEntry = async (
 export const reopenNativeReceiptHost: typeof import("./host-contract.d.mts").reopenNativeReceiptHost =
   async (root) => {
     assert.equal(process.platform, "darwin");
-    assert.ok(process.arch === "arm64" || process.arch === "x64");
     const installedRelease = await fixtureSupervisorRelease(root);
     const state = openHostState({ stateDir: join(root, "db") });
 
     try {
-      const capability = {
-        ...fixtureIsolationCapability(state),
-        osVersion: release(),
-        arch: process.arch,
-      };
+      const capability = offlineCapability(state);
       const supervisor = await bootHost({
         runtimeRoot: root,
         hostState: state,

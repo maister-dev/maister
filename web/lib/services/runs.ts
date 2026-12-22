@@ -1033,6 +1033,7 @@ async function* executeFlowLaunch(
   }
   const hostPreparesWorkspace =
     !initialPlacementHost || usesHostWorkspacePreparation(initialPlacementHost);
+  if (protectedLaunch && !hostPreparesWorkspace) refuseUnqualifiedCompanion("git_preparation");
 
   // ADR-132 §a: validate the ephemeral per-run package pin as a cheap
   // deterministic precondition, hoisted BEFORE applyPackageVersionChoices so a
@@ -1551,7 +1552,9 @@ async function* executeFlowLaunch(
       });
     }
     if (protectedLaunch) {
-      const companion = flowCompanionRefusal(manifest, false);
+      const companion = flowCompanionRefusal(
+        manifest, false, acceptedIsolation?.workspace,
+      );
       if (companion) refuseUnqualifiedCompanion(companion);
     }
     const workspaceDemand = {

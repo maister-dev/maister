@@ -60,6 +60,8 @@ import {
 } from "./outbound-command-continuity";
 import { hostForAssignment } from "./resolver";
 import { runEventWakeBus } from "./events/run-wake";
+import { refuseUnsentWorkspaceDispatch } from "./workspace-isolation-retirement";
+import { assertWorkspaceDispatch } from "./workspace-isolation";
 import { assertWorkspaceRunAuthority } from "./workspace-input-authority";
 import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
 import {
@@ -750,6 +752,10 @@ export async function recoverWorkspacePreparation(
       ))
     ) {
       const fenced = workspaceAssignmentFenced(current.id);
+      if (protectedRequest) {
+        await refuseUnsentWorkspaceDispatch(db, current, host.hostKey);
+        throw fenced;
+      }
       if (unsentBeforeClaim) {
         await db.transaction(async (tx) => {
           const transitioned = await markFenced(
@@ -792,7 +798,7 @@ export async function recoverWorkspacePreparation(
         "CONFLICT",
         "Workspace command no longer owns its prepared target",
       );
-    if (command.kind === "workspace.run")
+    if (command.kind === "workspace.run" && !protectedWorkload)
       await assertNoUnqualifiedCompanionEffect(db, command.runId, "flow_command");
     if (isAddressedRetainedWorkspaceCommand(command) && transport.sendRetainedWorkspaceCommand)
       return transport.sendRetainedWorkspaceCommand(retainedWorkspaceOperationRequest(command, host.hostKey));
@@ -807,7 +813,7 @@ export async function recoverWorkspacePreparation(
     if (command.kind === "workspace.run" && transport.sendWorkspaceWorkload)
       return transport.sendWorkspaceWorkload(
         handle,
-        dispatchableWorkspaceWorkloadRequest(command, host.hostKey),
+        protectedRequest ?? dispatchableWorkspaceWorkloadRequest(command, host.hostKey),
       );
     if ((command.kind === "workspace.checkpoint" || command.kind === "workspace.restore") && transport.sendWorkspaceGitCommand)
       return transport.sendWorkspaceGitCommand(handle, retainedWorkspaceGitRequest(command, host.hostKey));
@@ -857,7 +863,19 @@ export async function recoverWorkspacePreparation(
     await assertLegacyWorkspaceCancellation(db, targetCommandId);
   }
   const protectedWorkload = command.kind === "workspace.run" && command.payload.isolationIntent !== undefined;
-  if (protectedWorkload && wasProvenUnsent(command)) return false;
+  const firstDelivery = command.state === "queued" && command.attempts === 0 && host.kind === "local_direct";
+  const protectedRequest = protectedWorkload && firstDelivery
+    ? retainedWorkspaceWorkloadRequest(command, host.hostKey)
+    : undefined;
+  if (protectedRequest) {
+    try {
+      await assertWorkspaceDispatch(db, command, protectedRequest, assignment, host);
+    } catch (error) {
+      if (!isMaisterError(error) || error.details?.reason !== "isolation_unavailable") throw error;
+      await refuseUnsentWorkspaceDispatch(db, command, host.hostKey);
+      return false;
+    }
+  } else if (protectedWorkload && wasProvenUnsent(command)) return false;
   const readReceipt = async () => {
     const receipt =
       command.state === "queued" && (host.kind !== "outbound" || wasProvenUnsent(command))
@@ -866,7 +884,7 @@ export async function recoverWorkspacePreparation(
     if (receipt) assertWorkspaceReceipt(command, host.hostKey, receipt);
     return receipt;
   };
-  if (protectedWorkload) {
+  if (protectedWorkload && !protectedRequest) {
     let terminal = false;
     try {
       const receipt = await readReceipt();

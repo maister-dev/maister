@@ -34,6 +34,7 @@ import {
   artifactInstances,
   executionCommands,
   executionHosts,
+  executionIsolationBindings,
   flowRevisions,
   flowRunnerRemaps,
   flows,
@@ -66,6 +67,13 @@ type RepairRequest = Readonly<{
   prompt: string;
   onSessionUnavailable: "fail" | "new_session";
   requiresRepositoryChange?: true;
+  requirements?: readonly { name: string; probe: string }[];
+  prefix?: readonly {
+    id: string;
+    type: "cli" | "check";
+    action: { command: string };
+    transitions: { success: string };
+  }[];
 }>;
 const deferEdit: RepairRequest = {
   prompt: "defer-offline-edit. Create offline-edit.txt.",
@@ -89,8 +97,10 @@ async function installRepairFlow(
     name: "Darwin offline repair",
     compat: { engine_min: "3.18.0" },
     ambient_memory_enabled: false,
+    requirements: request.requirements,
     sessions: { default: { runner: { capability_agent: "codex" } } },
     nodes: [
+      ...(request.prefix ?? []),
       {
         id: "author",
         type: "ai_coding",
@@ -399,6 +409,59 @@ async function withRepairAttempt(
     },
   );
 }
+
+it("T29 retires the Bash requirement and literal CLI and check before the Darwin Flow session", async () => {
+  await withRepairAttempt({
+    prompt: "Create offline-edit.txt.",
+    onSessionUnavailable: "fail",
+    requirements: [{ name: "Offline Bash", probe: "test -n \"$BASH_VERSION\"" }],
+    prefix: [
+      {
+        id: "generate", type: "cli",
+        action: { command: "printf generated > command-output && printf 'prepared'" },
+        transitions: { success: "verify" },
+      },
+      {
+        id: "verify", type: "check",
+        action: { command: 'test "$( < command-output )" = generated && printf verified' },
+        transitions: { success: "author" },
+      },
+    ],
+  }, async ({ db, host, run }) => {
+    const runId = await run();
+    const commands = await db.select().from(executionCommands)
+      .where(and(eq(executionCommands.runId, runId), eq(executionCommands.kind, "workspace.run")))
+      .orderBy(asc(executionCommands.createdAt));
+    expect(commands.map(({ payload }) => payload.workload)).toEqual(["requirementProbe", "cli", "check"]);
+    const bindings = await db.select().from(executionIsolationBindings)
+      .where(eq(executionIsolationBindings.runId, runId));
+    expect(bindings).toHaveLength(4);
+    const sessionBinding = bindings.find((row) => row.ownerKind === "acp_session");
+    if (!sessionBinding?.appliedAt) throw new Error("Missing applied author session");
+    for (const command of commands) {
+      expect(command).toMatchObject({
+        state: "succeeded",
+        result: { exitCode: 0, outputState: "sealed" },
+        payload: { isolationIntent: {
+          owner: { kind: "workspace_command", commandId: command.id, runId },
+        } },
+      });
+      const binding = bindings.find((row) => row.commandId === command.id);
+      expect(binding).toMatchObject({
+        ownerKind: "workspace_command",
+        state: "retired",
+        appliedAt: expect.any(Date),
+        retirementKind: "scope_empty",
+        workspaceHandle: sessionBinding.workspaceHandle,
+      });
+      if (!binding?.executionId || !binding.physicalRetiredAt)
+        throw new Error("Missing physical workspace command retirement");
+      expect(host.retirementKind(binding.executionId)).toBe("scope_empty");
+      expect(binding.physicalRetiredAt.getTime()).toBeLessThanOrEqual(sessionBinding.appliedAt.getTime());
+    }
+    expect(host.launches()).toBe(1);
+  });
+});
 
 async function verifyPreAttemptGitCheckpoint(
   db: Db,
