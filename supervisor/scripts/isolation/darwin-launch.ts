@@ -469,7 +469,7 @@ export async function prepareDarwinWorkspaceCommandProfile(
   environment: DarwinOwnedCommandEnvironment,
 ): Promise<Awaited<ReturnType<typeof prepareSeatbeltProfile>>> {
   const { home, temp, cache, output } = environment;
-  const roots = [workspace, home, temp, cache, ...(output ? [output] : [])];
+  const roots = [environment.setupDirectory ?? workspace, home, temp, cache, ...(output ? [output] : [])];
 
   await Promise.all(roots.map((root) => verifyWorkspaceFileRoot(root)));
 
@@ -617,7 +617,8 @@ async function startProbe(
       owned.profileSha256
   )
     throw new Error("Darwin fixture profile digest changed before launch");
-  if (owned && workingDirectory !== owned.owner.workspace.realPath)
+  if (owned && workingDirectory !==
+    (owned.commandEnvironment?.setupDirectory ?? owned.owner.workspace).realPath)
     throw new Error(
       "Darwin scope workspace differs from its admitted physical root",
     );

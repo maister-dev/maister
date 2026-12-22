@@ -1,3 +1,4 @@
+import type { ProtectedFlowSetupIdentity } from "./workspace-flow-setup";
 import type { WorkspaceWorkloadKind, WorkspaceWorkloadRequest } from "../../runtime/workspace-prepare";
 
 import { spawn } from "node:child_process";
@@ -27,7 +28,7 @@ export type WorkloadProcessResult = Readonly<{
 }>;
 
 export function supportsQualifiedOfflineWorkload(workload: WorkspaceWorkloadKind): boolean {
-  return workload === "cli" || workload === "check" || workload === "requirementProbe";
+  return workload === "cli" || workload === "check" || workload === "requirementProbe" || workload === "setup";
 }
 
 export type QualifiedWorkspaceCommand = (
@@ -38,6 +39,7 @@ export type QualifiedWorkspaceCommand = (
     timeoutMs: number;
     signal: AbortSignal;
     outputRoot?: string;
+    flowSetup?: ProtectedFlowSetupIdentity;
     register: (group: number) => void;
   }>,
 ) => Promise<WorkloadProcessResult>;

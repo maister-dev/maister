@@ -33,7 +33,9 @@ export async function materializeEmptyInputs(
   const sha256 = createHash("sha256").update(content).digest("hex");
   const objectId = randomUUID();
 
-  host.hostState.recordWorkspaceInput(handle, 1, inputDigest, "ownWorktree");
+  const retainedInput = host.hostState.getWorkspaceExecutionState(handle)?.inputDigest;
+  if (retainedInput) assert.equal(retainedInput, inputDigest);
+  else host.hostState.recordWorkspaceInput(handle, 1, inputDigest, "ownWorktree");
   const reserve = await postJson(
     host.url + "/runtime-objects",
     envelope("runtime_object.reserve", owner, {

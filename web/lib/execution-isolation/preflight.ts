@@ -34,7 +34,7 @@ const offlineCompanions = z.strictObject({
   dependency_setup: z.enum(["not_required", "reviewed_preprovisioned"]),
   runner_smoke: z.literal("current_trusted_evidence"),
   git_preparation: z.enum(["not_required", "trusted_without_project_code"]),
-  flow_setup: notRequired,
+  flow_setup: z.enum(["not_required", "protected_workspace"]),
   requirement_probe: z.enum(["not_required", "protected_workspace"]),
   flow_command: z.enum(["not_required", "protected_workspace"]),
   platform_mcp: z.literal("disabled"),
@@ -120,7 +120,8 @@ export async function assertProtectedWorkspacePreflight(
     // This offline slice admits only projects whose dependencies need no script.
     refuseUnqualifiedCompanion("dependency_setup");
   }
-  if (input.flowSetupRevisionId) refuseUnqualifiedCompanion("flow_setup");
+  if (input.flowSetupRevisionId && (run.runKind !== "flow" || input.flowSetupRevisionId !== run.flowRevisionId))
+    refuseUnqualifiedCompanion("flow_setup");
   const probeCount = input.requirementProbeCount ?? 0;
   if (probeCount && (run.runKind !== "flow" || input.mode !== "ownWorktree" || !demand.isolation.workspace?.required))
     refuseUnqualifiedCompanion("requirement_probe");
@@ -133,7 +134,7 @@ export async function assertProtectedWorkspacePreflight(
     refuseUnqualifiedCompanion("flow_command");
   let commandCount = 0;
   if (run.runKind === "flow") {
-    commandCount = await assertOfflineFlowCompanions(db, run, probeCount, workspace);
+    commandCount = await assertOfflineFlowCompanions(db, run, probeCount, workspace, input.flowSetupRevisionId);
   } else {
     if (!input.agentCompanions || input.agentCompanions.platformMcp)
       refuseUnqualifiedCompanion("platform_mcp");
@@ -169,7 +170,7 @@ export async function assertProtectedWorkspacePreflight(
       input.mode === "emptyDirectory"
         ? "not_required"
         : "trusted_without_project_code",
-    flow_setup: "not_required",
+    flow_setup: input.flowSetupRevisionId ? "protected_workspace" : "not_required",
     requirement_probe: probeCount ? "protected_workspace" : "not_required",
     flow_command: commandCount ? "protected_workspace" : "not_required",
     platform_mcp: "disabled",
@@ -237,10 +238,11 @@ async function assertOfflineFlowCompanions(
   run: Pick<Run, "flowRevisionId" | "resultContract" | "knowledgeAccess">,
   probeCount: number,
   workspace: StoredIsolationDecision | null,
+  setupRevisionId?: string,
 ): Promise<number> {
   if (!run.flowRevisionId) refuseUnqualifiedCompanion("inventory");
   const [flow] = await db
-    .select({ manifest: flowRevisions.manifest })
+    .select({ manifest: flowRevisions.manifest, setupStatus: flowRevisions.setupStatus, execTrust: flowRevisions.execTrust })
     .from(flowRevisions)
     .where(eq(flowRevisions.id, run.flowRevisionId));
 
@@ -250,6 +252,9 @@ async function assertOfflineFlowCompanions(
     surface: "launch-service",
     manifestLabel: "protected Flow revision",
   });
+  if (Boolean(manifest.setup) !== Boolean(setupRevisionId) ||
+      (setupRevisionId && (flow.setupStatus !== "done" || flow.execTrust !== "trusted")))
+    refuseUnqualifiedCompanion("flow_setup");
   if ((manifest.requirements?.length ?? 0) !== probeCount) refuseUnqualifiedCompanion("requirement_probe");
   const companion = flowCompanionRefusal(
     manifest,
@@ -267,10 +272,10 @@ export function flowCompanionRefusal(
   structuredKnowledge: boolean,
   workspace?: StoredIsolationDecision | null,
 ): keyof ProtectedCompanionInventory | null {
-  if (manifest.setup) return "flow_setup";
   const commands = workspace?.required && workspace.slot === "workspace_command"
     ? offlineCommandPrefix(manifest)
     : null;
+  if (manifest.setup && (manifest.setup !== "setup.sh" || !commands)) return "flow_setup";
   if (manifest.requirements?.length && !commands) return "requirement_probe";
 
   const graph = compileManifest(manifest);

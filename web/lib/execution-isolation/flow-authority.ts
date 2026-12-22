@@ -93,6 +93,7 @@ const manifestKeys = [
   "external_ops",
   "mcps",
   "requirements",
+  "setup",
 ] as const;
 const nodeKeys = [
   "id",
@@ -253,7 +254,9 @@ export function resolveOfflineFlowAuthority(
     !revision.flowRefId ||
     !revision.resolvedRevision ||
     revision.packageStatus !== "Installed" ||
-    revision.setupStatus !== "not_required" ||
+    (manifest.setup === undefined
+      ? revision.setupStatus !== "not_required"
+      : manifest.setup !== "setup.sh" || revision.setupStatus !== "done") ||
     revision.execTrust !== "trusted" ||
     input.sessionName !== "default" ||
     !isOfflineCodexRunner(runner) ||
@@ -335,6 +338,7 @@ export async function rereadTaskFlowIsolationAuthority(
   (OfflineFlowAuthority & Readonly<{
     runner: RunnerSnapshot;
     probeCount: number;
+    setupRevisionId?: string;
     commands: readonly OfflineCommand[];
     authorId: string;
     workspace: StoredIsolationDecision | null;
@@ -552,5 +556,6 @@ export async function rereadTaskFlowIsolationAuthority(
     authorId: manifest.manifest.nodes[commands.length].id,
     workspace: settings.isolationWorkspaceDecision,
     probeCount: manifest.manifest.requirements?.length ?? 0,
+    ...(manifest.manifest.setup ? { setupRevisionId: revision.id } : {}),
   };
 }

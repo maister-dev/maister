@@ -23,6 +23,8 @@ import {
 } from "../../runtime/workspace-input-policy";
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 
+import { privateDirectory } from "./prepare-owned-workspace";
+import { assertCanonicalDirectoryNoFollow } from "./workspace-file-root";
 import { withSqliteFileLock } from "./sqlite-file-lock";
 import { SupervisorError } from "./types";
 import {
@@ -228,6 +230,68 @@ export async function runFlowSetup(
     }
 
     return { kind: "executed", result };
+  });
+}
+
+export type ProtectedFlowSetupIdentity = Readonly<{
+  projectSlug: string;
+  revision: string;
+  assetDigest: string;
+}>;
+
+export function protectedFlowSetupRoot(
+  stateDir: string,
+  identity: ProtectedFlowSetupIdentity,
+): string {
+  return join(stateDir, "protected-flow-setup", workspaceEvidenceDigest(identity));
+}
+
+export async function runProtectedFlowSetup(
+  source: SetupSource,
+  stateDir: string,
+  effect: (cwd: string, identity: ProtectedFlowSetupIdentity) => Promise<ProcessResult>,
+  assertOwner: () => void,
+): Promise<ProcessResult> {
+  const identity = {
+    projectSlug: source.projectSlug,
+    revision: source.revision,
+    assetDigest: await workspaceFlowAssetDigest(source.inputDirectory, source.manifestDigest),
+  };
+  const root = protectedFlowSetupRoot(stateDir, identity);
+  await privateDirectory(stateDir, "protected-flow-setup");
+
+  return withSqliteFileLock(root, async () => {
+    assertOwner();
+    try {
+      await mkdir(root, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      // Only the original durable command may replay its result. An existing
+      // directory alone cannot authorize an install or attest to its success.
+      throw unavailable("The protected Flow setup revision already has an install owner", error);
+    }
+    const cwd = await materializeWorkspaceFlowAssets({
+      ...source,
+      commandDirectory: root,
+    });
+    await assertCanonicalDirectoryNoFollow(cwd, root);
+
+    const script = await lstat(join(cwd, "setup.sh"));
+    if (!script.isFile() || script.nlink !== 1)
+      throw unavailable("Protected Flow setup requires a sealed setup.sh");
+
+    assertOwner();
+    const result = await effect(cwd, identity);
+    if (result.retired && result.processOutcome === "exited" &&
+        result.exitCode === 0 && !result.truncated) {
+      const { fingerprint } = await inspectSetupFiles(cwd);
+
+      assertOwner();
+      await writeFile(join(root, "complete"), fingerprint, {
+        flag: "wx", mode: 0o400, flush: true,
+      });
+    }
+    return result;
   });
 }
 

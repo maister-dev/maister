@@ -17,6 +17,7 @@ import { and, desc, eq, isNull, sql } from "drizzle-orm";
 
 import { parseIsolationIntent } from "../../../runtime/execution-isolation";
 import {
+  WORKSPACE_FLOW_SETUP_ID,
   workspaceCommandRequestDigest,
   workspaceEvidenceDigest,
 } from "../../../runtime/workspace-prepare";
@@ -46,6 +47,7 @@ import { publishRunIsolationChanged } from "@/lib/execution-isolation/run-projec
 type Admission = Readonly<{
   decision: StoredIsolationDecision;
   probeCount: number;
+  setupRevisionId?: string;
   commands: readonly OfflineCommand[];
 }>;
 
@@ -72,6 +74,7 @@ export async function readWorkspaceAdmission(
   return {
     decision,
     probeCount: authority.probeCount,
+    setupRevisionId: authority.setupRevisionId,
     commands: authority.commands,
   };
 }
@@ -143,6 +146,11 @@ async function operationKey(
   admission: Admission,
   payload: CommandInput,
 ): Promise<string> {
+  if (payload.workload === "setup") {
+    if (!admission.setupRevisionId || payload.declarationId !== WORKSPACE_FLOW_SETUP_ID)
+      refuseUnqualifiedCompanion("flow_setup");
+    return `preflight:${WORKSPACE_FLOW_SETUP_ID}`;
+  }
   if (payload.workload === "requirementProbe") {
     const index = Number(payload.declarationId.slice("probe:".length));
     if (

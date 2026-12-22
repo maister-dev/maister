@@ -73,6 +73,7 @@ type RepairRequest = Readonly<{
   prompt: string;
   onSessionUnavailable: "fail" | "new_session";
   requiresRepositoryChange?: true;
+  setupScript?: string;
   requirements?: readonly { name: string; probe: string }[];
   prefix?: readonly {
     id: string;
@@ -107,6 +108,7 @@ async function installRepairFlow(
     compat: { engine_min: "3.18.0" },
     ambient_memory_enabled: false,
     requirements: request.requirements,
+    ...(request.setupScript ? { setup: "setup.sh" } : {}),
     sessions: { default: { runner: { capability_agent: "codex" } } },
     nodes: [
       ...(request.prefix ?? []),
@@ -148,6 +150,8 @@ async function installRepairFlow(
   };
 
   await mkdir(installedPath, { mode: 0o700 });
+  if (request.setupScript)
+    await writeFile(join(installedPath, "setup.sh"), request.setupScript, { flag: "wx", mode: 0o700 });
   await writeFile(join(installedPath, "flow.yaml"), JSON.stringify(manifest), {
     flag: "wx",
   });
@@ -158,7 +162,7 @@ async function installRepairFlow(
     resolvedRevision: digest,
     manifestDigest: digest,
     engineMin: "3.18.0",
-    setupStatus: "not_required",
+    setupStatus: request.setupScript ? "done" : "not_required",
     packageStatus: "Installed",
     execTrust: "trusted",
   });
@@ -485,6 +489,31 @@ async function withRepairAttempt(
     },
   );
 }
+
+it("T30 retires sealed Flow setup before author admission without exporting setup files", async () => {
+  await withRepairAttempt({
+    prompt: "Create offline-edit.txt.",
+    onSessionUnavailable: "fail",
+    setupScript: "set -eu\ntest -f flow.yaml\nprintf protected > private-install\n",
+  }, async ({ db, root, run }) => {
+    const runId = await run();
+    const commands = await db.select().from(executionCommands)
+      .where(and(eq(executionCommands.runId, runId), eq(executionCommands.kind, "workspace.run")));
+    expect(commands).toMatchObject([{
+      state: "succeeded",
+      payload: { workload: "setup", declarationId: "flow:setup" },
+      result: { exitCode: 0, outputState: "sealed", objects: [] },
+    }]);
+    const bindings = await db.select().from(executionIsolationBindings)
+      .where(eq(executionIsolationBindings.runId, runId));
+    const setup = bindings.find(row => row.commandId === commands[0].id);
+    const author = bindings.find(row => row.ownerKind === "acp_session");
+    expect(setup).toMatchObject({ ownerKind: "workspace_command", state: "retired" });
+    if (!author?.appliedAt || !setup?.physicalRetiredAt) throw new Error("Missing ordered setup evidence");
+    expect(setup.physicalRetiredAt.getTime()).toBeLessThanOrEqual(author.appliedAt.getTime());
+    await expect(readFile(join(root, "repair", "private-install"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+});
 
 it("IT-ISO-09 T29 retires the probe, CLI, check and project gate before the Darwin Flow session", async () => {
   await withRepairAttempt({

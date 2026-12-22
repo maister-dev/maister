@@ -37,7 +37,7 @@ import { IsolationCapabilitySchema, isOfflineWorktreeCommandPolicy } from "../..
 import { readIsolationReceiptStore } from "./isolation-retirement";
 import { parseWorkspaceWorkloadControlRequest } from "../../../runtime/execution-host-control";
 import { UNKNOWN_OUTCOME_DETAIL } from "./contracts";
-import { canReconcileWorkspaceCommand, workspaceCommandRequestDigest, workspacePrepareRequestDigest, workspaceEvidenceDigest, workspaceTerminalOutcome } from "../../../runtime/workspace-prepare";
+import { canReconcileWorkspaceCommand, workspaceCommandRequestDigest, workspacePrepareRequestDigest, workspaceEvidenceDigest, workspaceTerminalOutcome, WORKSPACE_FLOW_SETUP_ID } from "../../../runtime/workspace-prepare";
 
 import {
   admitsCommandEffect,
@@ -342,11 +342,21 @@ function assertWorkspaceIsolationEvidence(
   ) throw invalid();
   if (receipt.phase !== "completed") return;
 
+  if (request.payload.workload === "setup") {
+    const result = receipt.result;
+    const success = result.processOutcome === "exited" && result.exitCode === 0;
+    if (request.payload.declarationId !== WORKSPACE_FLOW_SETUP_ID ||
+        result.objects.length ||
+        (success
+          ? result.signal !== null || result.outputState !== "sealed" || result.checkValidity !== "notRequested"
+          : result.outputState === "sealed" || result.checkValidity !== "unavailable"))
+      throw invalid();
+  }
   if (
     !applied ||
     receipt.result.generation !== receipt.target.generation ||
     receipt.result.quiescence !== "proved" ||
-    receipt.result.setupReused || request.payload.workload === "setup" ||
+    receipt.result.setupReused ||
     request.payload.templateContext || request.payload.answerFiles?.length ||
     !isOfflineWorktreeCommandPolicy(intent.policy) ||
     applied.driver !== "darwin_seatbelt" ||

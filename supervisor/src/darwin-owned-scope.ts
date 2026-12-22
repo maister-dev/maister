@@ -83,6 +83,7 @@ export type DarwinOwnedCommandEnvironment = Readonly<{
   home: WorkspaceFileRoot;
   temp: WorkspaceFileRoot;
   output?: WorkspaceFileRoot;
+  setupDirectory?: WorkspaceFileRoot;
 }>;
 
 export type DarwinOwnedScopeDeadline = Readonly<{
@@ -315,6 +316,8 @@ export function assertDarwinOwnedCommandEnvironment(
     reservation.policyDigest !== intent.policyDigest ||
     reservation.authorityDigest !== intent.authorityDigest ||
     !isOfflineWorktreeCommandPolicy(policy) ||
+    (environment.setupDirectory !== undefined &&
+      (environment.output !== undefined || environment.setupDirectory.realPath === owner.workspace.realPath)) ||
     owner.hostSessionId !== undefined ||
     owner.resume !== undefined ||
     !owner.lifecycle ||
@@ -499,6 +502,7 @@ export async function authorizeDarwinOwnedScope(
             command.temp,
             command.cache,
             ...(command.output ? [command.output] : []),
+            ...(command.setupDirectory ? [command.setupDirectory] : []),
           ].map((root) => verifyWorkspaceFileRoot(root)),
         ),
         cancelled,

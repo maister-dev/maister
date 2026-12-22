@@ -59,7 +59,7 @@ import {
 import { protectWorkspaceProcess } from "./workspace-read-only-process";
 import { loadWorkspaceContextMounts, parseWorkspaceContextInputs } from "./workspace-context-inputs";
 import { sealWorkspaceOutput, stageWorkspaceOutput } from "./workspace-output-object";
-import { copyPreparedFlowAssets, runFlowSetup } from "./workspace-flow-setup";
+import { copyPreparedFlowAssets, runFlowSetup, runProtectedFlowSetup, type ProtectedFlowSetupIdentity } from "./workspace-flow-setup";
 
 const declarationsSchema = z
   .array(
@@ -396,7 +396,7 @@ export async function runWorkspaceWorkload(
     qualifiedCommand &&
     (!supportsQualifiedOfflineWorkload(declaration.workload) ||
       (declaration.workload === "requirementProbe" && declaration.structuredOutput) ||
-      declaration.flowAssets ||
+      (declaration.flowAssets && !isSetup) ||
       declaration.answerAliases?.length ||
       payload.templateContext ||
       payload.answerFiles?.length ||
@@ -522,7 +522,11 @@ export async function runWorkspaceWorkload(
     };
   }
 
-  const execute = async (cwd: string, flowInstallPath?: string) => {
+  const execute = async (
+    cwd: string,
+    flowInstallPath?: string,
+    flowSetup?: ProtectedFlowSetupIdentity,
+  ) => {
     function register(pid: number, ownerToken?: string): void {
       assertOwner();
       const physicalKey = createHash("sha256")
@@ -558,6 +562,7 @@ export async function runWorkspaceWorkload(
           command,
           request,
           outputRoot: artifactRoot ?? outputDirectory,
+          flowSetup,
         })
       : await executeWorkspaceWorkloadProcess({
           ...common,
@@ -585,6 +590,17 @@ export async function runWorkspaceWorkload(
   };
 
   try {
+    if (isSetup && setupSource && qualifiedCommand) {
+      const stateDir = state.stateDirReal;
+      if (!stateDir) isolationUnavailable();
+      result = await runProtectedFlowSetup(setupSource, stateDir,
+        (cwd, identity) => execute(cwd, undefined, identity), assertOwner);
+      assertOwner();
+      if (result.retired && result.processOutcome === "exited" &&
+          result.exitCode === 0 && !result.truncated)
+        return { ...unavailableOutput(result), checkValidity: "notRequested", outputState: "sealed" };
+      return unavailableOutput(result);
+    }
     if (isSetup && setupSource) {
       const setup = await runFlowSetup(setupSource, (cwd) => execute(cwd, cwd), assertOwner);
       if (setup.kind === "reused") {

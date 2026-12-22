@@ -61,5 +61,5 @@ export function offlineCommandPrefix(
 }
 
 export function hasWorkspaceCommands(manifest: FlowYamlV1): boolean {
-  return Boolean(manifest.requirements?.length || manifest.nodes.length > 1);
+  return Boolean(manifest.setup || manifest.requirements?.length || manifest.nodes.length > 1);
 }

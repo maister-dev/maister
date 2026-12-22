@@ -60,6 +60,25 @@ function fixture(commandPayload: Record<string, unknown>, result: Record<string,
 }
 
 describe("workspace workload receipt isolation", () => {
+  it("authenticates fresh Flow setup results without exporting private setup outputs", () => {
+    const setup = { ...payload, workload: "setup", declarationId: "flow:setup", isolationIntent: intent };
+    const success = { ...legacyResult, isolationApplied: applied };
+    const verify = (request: Record<string, unknown>, result: Record<string, unknown>) => {
+      const { command, receipt } = fixture(request, result);
+      assertWorkspaceReceipt(command, owner.hostKey,
+        WorkspaceCommandReceiptSchema.parse({ ...receipt, isolationRetirement: retirement }));
+    };
+    verify(setup, success);
+    verify(setup, { ...success, exitCode: 2, checkValidity: "unavailable", outputState: "unavailable" });
+    verify(setup, { ...success, processOutcome: "signalled", exitCode: null, signal: "SIGTERM",
+      checkValidity: "unavailable", outputState: "truncated" });
+    expect(() => verify(setup, { ...success, checkValidity: "unavailable", outputState: "unavailable" })).toThrow(/isolation/i);
+    expect(() => verify(setup, { ...success, setupReused: true })).toThrow(/isolation/i);
+    expect(() => verify(setup, { ...success, exitCode: 2 })).toThrow(/isolation/i);
+    expect(() => verify({ ...setup, declarationId: "probe:0" }, success)).toThrow(/isolation/i);
+    expect(() => verify({ ...setup, artifactKeys: ["a".repeat(64)] }, success)).toThrow(/Invalid execution-host workspace workload/);
+  });
+
   it("round-trips strict public evidence and authenticates it against retained request data", () => {
     const { command, receipt } = fixture({ ...payload, isolationIntent: intent }, { ...legacyResult, isolationApplied: applied });
 

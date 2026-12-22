@@ -9,10 +9,12 @@ import type { QualifiedWorkspaceCommand } from "../../src/workspace-workload-pro
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare.ts";
+import { WORKSPACE_FLOW_SETUP_COMMAND, WORKSPACE_FLOW_SETUP_ID, workspaceEvidenceDigest } from "../../../runtime/workspace-prepare.ts";
 import { prepareDarwinCommandLocalGrants } from "../../src/darwin-command-local-grants.ts";
 import { supportsQualifiedOfflineWorkload } from "../../src/workspace-workload-process.ts";
 import { workspaceIsolationKey } from "../../src/isolation-store.ts";
+import { WORKSPACE_FLOW_ASSET_DIRECTORY } from "../../../runtime/workspace-input-policy.ts";
+import { protectedFlowSetupRoot } from "../../src/workspace-flow-setup.ts";
 import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root.ts";
 
 import {
@@ -50,6 +52,7 @@ export function qualifyDarwinWorkspaceCommand(
     cwd,
     timeoutMs,
     outputRoot,
+    flowSetup,
     register,
     signal,
   }) => {
@@ -62,7 +65,10 @@ export function qualifyDarwinWorkspaceCommand(
       request.owner.assignmentEpoch !== owner.epoch ||
       request.owner.hostKey !== state.hostKey ||
       intent.policy.toolIds.length !== 0 ||
-      !supportsQualifiedOfflineWorkload(request.payload.workload)
+      !supportsQualifiedOfflineWorkload(request.payload.workload) ||
+      ((request.payload.workload === "setup") !== Boolean(flowSetup)) ||
+      (flowSetup && (request.payload.declarationId !== WORKSPACE_FLOW_SETUP_ID ||
+        command !== WORKSPACE_FLOW_SETUP_COMMAND || outputRoot !== undefined))
     )
       throw new Error(
         "The Darwin workspace command does not match its qualified owner and executable",
@@ -70,7 +76,11 @@ export function qualifyDarwinWorkspaceCommand(
 
     const { commandId, runId, assignmentId, epoch } = owner;
     const workspace = await assertCanonicalDirectoryNoFollow(cwd);
-    const physicalKey = workspaceIsolationKey(workspace.realPath);
+    const address = reservation.workspace;
+    const original = address && state.getWorkspace(address.handle);
+    if (!original) throw new Error("Darwin workspace command has no original checkout");
+    const checkout = flowSetup ? await assertCanonicalDirectoryNoFollow(original.realPath) : workspace;
+    const physicalKey = workspaceIsolationKey(checkout.realPath);
     const target = {
       hostKey: state.hostKey,
       storeId: state.storeId,
@@ -83,7 +93,6 @@ export function qualifyDarwinWorkspaceCommand(
       const retained = state.isolation.getCommand(commandId);
       const receipt = state.getReceipt(commandId);
       const fence = state.getFence(runId);
-      const address = reservation.workspace;
       const adopted = address && state.getWorkspace(address.handle);
       const execution =
         address && state.getWorkspaceExecutionState(address.handle);
@@ -110,7 +119,10 @@ export function qualifyDarwinWorkspaceCommand(
         fence.epoch !== epoch ||
         adopted?.runId !== runId ||
         adopted.releasedAt !== null ||
-        adopted.realPath !== cwd ||
+        adopted.realPath !== checkout.realPath ||
+        (flowSetup && (!state.stateDirReal ||
+          flowSetup.projectSlug !== adopted.projectSlug ||
+          cwd !== join(protectedFlowSetupRoot(state.stateDirReal, flowSetup), WORKSPACE_FLOW_ASSET_DIRECTORY))) ||
         execution?.generation !== request.payload.generation ||
         execution.operationClaimId !== null ||
         execution.materializationGeneration !==
@@ -157,12 +169,13 @@ export function qualifyDarwinWorkspaceCommand(
         commandIntent: intent,
         home: await assertCanonicalDirectoryNoFollow(join(privateRoot, "home")),
         temp: await assertCanonicalDirectoryNoFollow(join(privateRoot, "temp")),
+        ...(flowSetup ? { setupDirectory: workspace } : {}),
         ...(outputRoot
           ? { output: await assertCanonicalDirectoryNoFollow(outputRoot) }
           : {}),
       };
       const profile = await prepareDarwinWorkspaceCommandProfile(
-        workspace,
+        checkout,
         shell.path,
         environment,
       );
@@ -171,7 +184,7 @@ export function qualifyDarwinWorkspaceCommand(
       await writeFile(profilePath, profile.source, { flag: "wx", mode: 0o600 });
       const nativeOwner: DarwinOwnedScopeOwner = {
         reservation,
-        workspace,
+        workspace: checkout,
         target,
         async registerScope({ registration, workerPid }) {
           assertOwner("pending");
@@ -244,7 +257,7 @@ export function qualifyDarwinWorkspaceCommand(
         executableIdentity: shell,
         profilePath,
         profileSha256: profile.sha256,
-        args: ["--noprofile", "--norc", "-c", command],
+        args: flowSetup ? ["--noprofile", "--norc", "./setup.sh"] : ["--noprofile", "--norc", "-c", command],
         owner: nativeOwner,
         commandEnvironment: environment,
         mode: { kind: "developer" },

@@ -275,7 +275,8 @@ export async function previewTaskIsolation(
       settings.admissionState !== "active" ||
       !slot.runner ||
       (slot.unqualifiedCompanion !== undefined &&
-        !((slot.unqualifiedCompanion === "requirement_probe" || slot.unqualifiedCompanion === "flow_command") &&
+        !((slot.unqualifiedCompanion === "requirement_probe" || slot.unqualifiedCompanion === "flow_command" ||
+            slot.unqualifiedCompanion === "flow_setup") &&
           hasSlotDecision &&
           captured.required && slot.workspaceDecision?.required))
     )

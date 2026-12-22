@@ -28,6 +28,7 @@ import type { ExecutionAssignment, ExecutionHost } from "@/lib/db/schema";
 import type { WorkspaceInputFile } from "./workspace-inputs";
 import type { RetainedWorkspaceRead, WorkspaceRead } from "./workspace-read-authority";
 import type { ProtectedAgentCompanions } from "@/lib/execution-isolation/preflight";
+import { WORKSPACE_FLOW_ASSET_DIRECTORY } from "../../../runtime/workspace-input-policy";
 
 import { randomUUID } from "node:crypto";
 
@@ -680,7 +681,9 @@ export async function reserveHostWorkspace(
       mode: payload.mode,
       ...workspacePreflight,
       agentCompanions,
-      executableAssets: files.some(({ executable }) => executable === true),
+      executableAssets: files.some(({ executable, path }) =>
+        executable === true &&
+        !(workspacePreflight.flowSetupRevisionId && path === WORKSPACE_FLOW_ASSET_DIRECTORY + "/setup.sh")),
     });
   }
 

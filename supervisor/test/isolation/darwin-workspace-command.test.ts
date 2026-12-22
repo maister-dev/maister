@@ -9,6 +9,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
   realpath,
   rename,
   rm,
@@ -24,9 +25,11 @@ import pino from "pino";
 
 import { isolationCapabilityDigest, parseIsolationIntent, parseIsolationRetirement } from "../../../runtime/execution-isolation";
 import { resolveIsolationPolicy } from "../../../runtime/isolation-access-policy";
-import { WORKSPACE_INPUT_MANIFEST_NAME } from "../../../runtime/workspace-input-policy";
+import { WORKSPACE_FLOW_ASSET_DIRECTORY, WORKSPACE_INPUT_MANIFEST_NAME } from "../../../runtime/workspace-input-policy";
 import {
   WORKSPACE_WORKLOAD_FILE,
+  WORKSPACE_FLOW_SETUP_COMMAND,
+  WORKSPACE_FLOW_SETUP_ID,
   WORKSPACE_RUN_OPERATION,
   workspaceCommandRequestDigest,
   workspaceEvidenceDigest,
@@ -70,6 +73,9 @@ for (const fixture of [
   "unqualified_assets",
   "stream_overrun",
   "addressed_cli",
+  "addressed_setup",
+  "addressed_setup_failed",
+  "addressed_setup_tampered",
   "addressed_missing_artifact",
   "addressed_cancel",
   "addressed_unavailable",
@@ -85,7 +91,8 @@ for (const fixture of [
     { timeout: 15_000 },
     async () => {
       const root = await realpath(await mkdtemp("/tmp/ms-command."));
-      const state = openHostState({ stateDir: join(root, "db") });
+      const stateDir = join(root, "db");
+      let state = openHostState({ stateDir });
 
       let host: BootedHost | undefined;
 
@@ -134,10 +141,11 @@ for (const fixture of [
         const assets = fixture === "unqualified_assets" || fixture === "addressed_assets";
         const slow = fixture === "timeout" || fixture === "cancelled" ||
           fixture === "addressed_cancel" || fixture === "owner_revoked";
+        const flowSetup = fixture.startsWith("addressed_setup");
         const plain =
-          fixture === "offline_gate" || fixture === "offline_requirement";
+          flowSetup || fixture === "offline_gate" || fixture === "offline_requirement";
         const workload =
-          fixture === "offline_requirement"
+          flowSetup ? "setup" : fixture === "offline_requirement"
             ? "requirementProbe"
             : fixture === "offline_cli" ||
               fixture === "addressed_cli" ||
@@ -146,7 +154,7 @@ for (const fixture of [
               ? "cli"
               : "check";
         const declarationId =
-          fixture === "offline_requirement"
+          flowSetup ? WORKSPACE_FLOW_SETUP_ID : fixture === "offline_requirement"
             ? "probe:0"
             : fixture === "offline_gate"
               ? `gate:${workspaceEvidenceDigest(["fixture", "offline"])}`
@@ -183,20 +191,30 @@ for (const fixture of [
             : []),
           ...(fixture === "failed_check" ? ["exit 1"] : []),
         ].join("\n");
+        const script = [
+          '#!/bin/bash',
+          `if { read -r value < ${JSON.stringify(sibling)}; }; then exit 91; fi`,
+          `if { printf escaped > ${JSON.stringify(started)}; } 2>/dev/null; then exit 92; fi`,
+          "printf installed >> install-witness.txt",
+          ...(fixture === "addressed_setup_failed" ? ["exit 23"] : []),
+        ].join("\n");
+        const asset = `${WORKSPACE_FLOW_ASSET_DIRECTORY}/setup.sh`;
         const declarations = JSON.stringify([
           {
             id: declarationId,
             workload,
-            command,
+            command: flowSetup ? WORKSPACE_FLOW_SETUP_COMMAND : command,
             timeoutMs: fixture === "timeout" ? 2000 : 5000,
             ...(!plain && { structuredOutput: "jsonFile", artifacts }),
-            ...(assets && { flowAssets: true }),
+            ...((assets || flowSetup) && { flowAssets: true }),
+            ...(flowSetup && { flowSetup: "sealed-revision" }),
           },
         ]);
         const manifest = JSON.stringify({
           version: 1,
           workspaceInputDigest: digest,
           files: [
+            ...(flowSetup ? [{ path: asset, sha256: sha256(script), objectId: randomUUID() }] : []),
             {
               path: WORKSPACE_WORKLOAD_FILE,
               sha256: sha256(declarations),
@@ -229,6 +247,12 @@ for (const fixture of [
             { mode: 0o400 },
           ),
         ]);
+        if (flowSetup) {
+          await mkdir(join(inputDirectory, WORKSPACE_FLOW_ASSET_DIRECTORY), { mode: 0o700 });
+          await writeFile(join(inputDirectory, asset),
+            fixture === "addressed_setup_tampered" ? "exit 0" : script,
+            { mode: 0o400 });
+        }
         state.recordWorkspaceInput(handle, 1, digest, "ownWorktree");
         state.recordWorkspaceMaterialization(handle, 1, inputDigest);
         const capability = fixtureIsolationCapability(state);
@@ -482,6 +506,73 @@ for (const fixture of [
             return;
           }
           assert.equal(accepted.statusCode, 202, accepted.body);
+          if (flowSetup) {
+            const tampered = fixture === "addressed_setup_tampered";
+            await waitFor(() => state.getReceipt(commandId)?.eventId !== null, 3000);
+            const response = await send(commandPath);
+            const settled = response.json();
+            assert.equal(settled.phase, tampered ? "rejected" : "completed", response.body);
+            assert.equal(parseIsolationRetirement(settled.isolationRetirement).reason, tampered ? "no_start" : "scope_empty");
+            assert.equal(launches, tampered ? 0 : 1);
+            assert.equal(existsSync(started), false);
+            if (tampered) return;
+
+            const failed = fixture === "addressed_setup_failed";
+            assert.equal(settled.result.exitCode, failed ? 23 : 0);
+            assert.equal(settled.result.outputState, failed ? "unavailable" : "sealed");
+            assert.equal(settled.result.setupReused, undefined);
+            assert.deepEqual(settled.result.objects, []);
+            assert.ok(state.stateDirReal);
+            const installs = join(state.stateDirReal, "protected-flow-setup");
+            const revisions = (await readdir(installs, { withFileTypes: true })).filter(({ name }) => /^[a-f0-9]{64}$/u.test(name));
+            assert.equal(revisions.length, 1);
+            assert.equal(revisions[0].isDirectory(), true);
+            const installation = join(installs, revisions[0].name);
+            const witness = join(installation, WORKSPACE_FLOW_ASSET_DIRECTORY, "install-witness.txt");
+            assert.equal(await readFile(witness, "utf8"), "installed");
+            assert.equal(existsSync(join(installation, "complete")), !failed);
+            assert.equal(existsSync(join(root, ".maister", "flow-setup")), false);
+
+            assert.equal((await send(route, request)).headers["x-maister-command-replayed"], "true");
+            assert.deepEqual((await send(commandPath)).json(), settled);
+            const duplicateId = randomUUID();
+            const duplicate = await send(route, {
+              ...request,
+              command: { ...request.command, id: duplicateId },
+              payload: {
+                ...request.payload,
+                isolationIntent: { ...intent, owner: { ...intent.owner, commandId: duplicateId } },
+              },
+            });
+            assert.equal(duplicate.statusCode, 202, duplicate.body);
+            await waitFor(() => state.getReceipt(duplicateId)?.phase === "rejected", 3000);
+            const duplicateReceipt = (await send(`/v1/commands/${duplicateId}`)).json();
+            assert.equal(duplicateReceipt.refusal.details.reason, "workspace_setup_unavailable");
+            assert.equal(parseIsolationRetirement(duplicateReceipt.isolationRetirement).reason, "no_start");
+            assert.equal(await readFile(witness, "utf8"), "installed");
+            assert.equal(launches, 1);
+
+            if (!failed) {
+              await addressedHost.stop();
+              host = undefined;
+              const originalBoot = state.bootId;
+              state.close();
+              state = openHostState({ stateDir });
+              assert.notEqual(state.bootId, originalBoot);
+              host = await bootHost({
+                hostState: state,
+                runtimeRoot: root,
+                workspaceRoots: [root],
+                installedRelease: await fixtureSupervisorRelease(root),
+              });
+              const replay = await host.app.inject({ method: "POST", url: route, headers, payload: request });
+              assert.equal(replay.headers["x-maister-command-replayed"], "true");
+              const stored = await host.app.inject({ method: "GET", url: commandPath, headers });
+              assert.deepEqual(stored.json(), settled);
+              assert.equal(await readFile(witness, "utf8"), "installed");
+            }
+            return;
+          }
           if (fixture === "addressed_output_rollback") {
             await waitFor(() => state.isolation.getCommand(commandId)?.phase === "held", 3000);
             assert.equal(state.getReceipt(commandId)?.phase, "accepted");
