@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C6 prompt and production Scratch dispatch verification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C6 real Scratch restart and C10 local checks. Hosted CI is not authorized.
 
 ## Settings
 
@@ -335,7 +335,8 @@ The Supervisor control requires the reviewed master base. Run the shuffle diagno
 - [ ] **T24 M** Factor shared intent/session constructors from Agent and Flow `prompt-owners`, consensus, Scratch `scratch-phase5-lifecycle` and `dispatch-window`. Keep graph revision, node attempts, turn, permission incarnation and crash windows visible at each call. Preserve long real-adapter sequences and fixed isolation titles. Use the single collecting file with imported helpers first. Keep traceability IDs discoverable in the files scanned by the validator.
   - [x] Move compatible graph consumers to typed Run and task creation.
   - [x] Isolate all 36 Scratch lifecycle cases and factor their project, membership, runner and tool-free setup. Verify normal and shuffled orders against the same title inventory.
-  - [ ] Complete prompt ownership, consensus and Scratch dispatch fixture decomposition and cost checks.
+  - [x] Share projection startup and teardown for Agent, Flow and consensus. Compare all 183 real outcomes with the dynamic title inventory.
+  - [ ] Complete Scratch dispatch, review remaining prompt intent and session setup, and verify full setup counts.
 - [x] **T25 M** Separate fake host wire errors, replay/command receipts, stream queues, canonical event sink and memory clients behind existing exports. Compare equivalent observable outcomes against real Supervisor controls. Do not migrate transport tests to the fake. Apply proven extractions to remaining high-cost files in reviewed batches, or document why atomic. E2E seed decomposition belongs to C7.
   - [x] Extract wire refusals, replay and receipts, event sink and memory client behind existing exports.
   - [x] Verify stream queues and parity with real Supervisor controls.
@@ -740,6 +741,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C6 · T23. Before the change, IT-EDGE-ROE-01 inherited the preceding IT-ROE-01 default runner. The new precondition failed against shared state. Node 24.24.0 arm64 matched clean master for 63/63 expanded names and passed 31 host cases, 16 operational, 16 company and separately five upgrade cases. Repeated both remote files with `--sequence.shuffle --sequence.seed=1729`, matching 32/32, 32 clone creations and drops, two container starts and migration sequences, 42 Supervisor registrations, clean sweep. The two suite-local templates replace shared mutable databases solely for isolation. The throughput pilot remains rejected.
 
 - C4/C6 · T15/T24. Original 36/36 in 16.473 s masked inherited Runs. The new empty-ledger check failed in the second of the first two cases. Isolated cases pass 36/36 in 23.432 s and 36/36 shuffled (1729) in 58.504 s with clean sweeps, 36 clone pairs, one migrated template and one migration sequence each. The shuffled run includes a 32.407 s port-binding failure, verified removal of the unbound container, then a successful fresh allocation before SQL. Count both attempts. Retain the extra isolation cost, with no speed claim.
+
+- C6 · T24. All 183/183 declared prompt cases passed on Node 24 arm64. Flow 80 in 1,603.448 s, Agent 76 in 979.766 s, consensus 27 in 323.346 s. One invocation, clean sweep. Only two of the three expected migration sequences are visible in the retained log. Leave resource equivalence unproven. Preserve separate drivers and fault boundaries.
 
 ## Commit Plan
 

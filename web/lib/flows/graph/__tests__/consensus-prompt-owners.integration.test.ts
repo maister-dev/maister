@@ -1,6 +1,5 @@
 import type { Db } from "@/lib/execution-host/db";
 import type { RealSupervisor } from "@/test-support/real-supervisor";
-import type { ProjectionWorker } from "@/lib/execution-host/events/projection-worker";
 import type { FlowYamlV1 } from "@/lib/config.schema";
 import type { TaskLaunchReceipt } from "@/lib/tasks/launch-types";
 
@@ -60,11 +59,7 @@ import { startFlowContinuationWorker } from "@/lib/flows/graph/continuation-work
 import { resumeCrashedRun } from "@/lib/runs/recover";
 import { runReconcileSweep } from "@/lib/reconcile";
 import { createExecutionHosts } from "@/lib/execution-host/client";
-import { canonicalProjectors } from "@/lib/execution-host/events/projection-runtime";
-import { startProjectionWorker } from "@/lib/execution-host/events/projection-worker";
-import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
-import { resetRegistrarStateForTests } from "@/lib/execution-host/registrar";
-import { resetResolverForTests } from "@/lib/execution-host/resolver";
+import { startPromptOwnerProjection } from "@/test-support/prompt-owner-projection";
 import {
   seedTaskLaunchFixture,
   type TaskLaunchFixture,
@@ -218,10 +213,7 @@ vi.mock("@/lib/agents/launch", async (importOriginal) => {
 
 let database: StartedPostgresTestDb;
 let supervisor: RealSupervisor;
-let worker: ProjectionWorker;
-let restoreUrl: () => void = () => {};
-let originalFlowCap: string | undefined;
-let originalAgentCap: string | undefined;
+const resources = new AsyncDisposableStack();
 let activeUserId: string;
 let taskSequence = 0;
 
@@ -236,13 +228,15 @@ beforeAll(async () => {
   // flow cap is not under test here and would defer later cases' wakes. The
   // agent cap likewise: the yield cases leave their draft children Running, and
   // a later case's drafts would queue behind them.
-  originalFlowCap = process.env.MAISTER_MAX_CONCURRENT_RUNS;
-  process.env.MAISTER_MAX_CONCURRENT_RUNS = "64";
-  originalAgentCap = process.env.MAISTER_MAX_CONCURRENT_AGENTS;
-  process.env.MAISTER_MAX_CONCURRENT_AGENTS = "64";
+  resources.defer(() => {
+    vi.unstubAllEnvs();
+  });
+  vi.stubEnv("MAISTER_MAX_CONCURRENT_RUNS", "64");
+  vi.stubEnv("MAISTER_MAX_CONCURRENT_AGENTS", "64");
   database = await startMainPostgresTestDb({
     databaseName: "consensus_prompt_owners",
   });
+  resources.defer(() => database.stop());
   const supervisorRoot = await mkdtempReal("consensus-owner-supervisor-");
 
   supervisor = await startRealSupervisor({
@@ -253,28 +247,16 @@ beforeAll(async () => {
     ],
     fixtureArgs: ["--hang", "--lines", "0", "--supports-resume"],
   });
-  restoreUrl = useRealSupervisorUrl(supervisor.url);
-  resetRegistrarStateForTests();
-  resetResolverForTests();
-  worker = startProjectionWorker({
-    db: database.db as unknown as Db,
-    projectors: canonicalProjectors,
-  });
+  resources.defer(() => supervisor.kill());
+
+  startPromptOwnerProjection(
+    resources,
+    database.db as unknown as Db,
+    supervisor.url,
+  );
 }, 180_000);
 
-afterAll(async () => {
-  await stopRuntimeEventConsumers();
-  restoreUrl();
-  await worker?.stop();
-  await supervisor?.kill();
-  await database?.stop();
-  if (originalFlowCap === undefined)
-    delete process.env.MAISTER_MAX_CONCURRENT_RUNS;
-  else process.env.MAISTER_MAX_CONCURRENT_RUNS = originalFlowCap;
-  if (originalAgentCap === undefined)
-    delete process.env.MAISTER_MAX_CONCURRENT_AGENTS;
-  else process.env.MAISTER_MAX_CONCURRENT_AGENTS = originalAgentCap;
-});
+afterAll(() => resources.disposeAsync());
 
 const AXES = ["scope", "risk"] as const;
 

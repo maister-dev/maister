@@ -1,7 +1,6 @@
 import type { Db } from "@/lib/execution-host/db";
 import type { RunResultContract } from "@/lib/run-results/types";
 import type { RealSupervisor } from "@/test-support/real-supervisor";
-import type { ProjectionWorker } from "@/lib/execution-host/events/projection-worker";
 import type { Invocation } from "@/test-support/process-invocation";
 
 import { fork, type ChildProcess } from "node:child_process";
@@ -77,10 +76,8 @@ import {
   resetResolverForTests,
 } from "@/lib/execution-host/resolver";
 import { resetRegistrarStateForTests } from "@/lib/execution-host/registrar";
-import { canonicalProjectors } from "@/lib/execution-host/events/projection-runtime";
+import { startPromptOwnerProjection } from "@/test-support/prompt-owner-projection";
 import { appendRunMessage, lockTranscriptState } from "@/lib/execution-host/events/run-message-store";
-import { startProjectionWorker } from "@/lib/execution-host/events/projection-worker";
-import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
 import { interruptPermissionInputAcknowledgement } from "@/test-support/permission-ack-fault";
 import { countLiveRuns, promoteNextPending } from "@/lib/scheduler";
 import {
@@ -94,18 +91,14 @@ import {
   invocationFromEnvironment,
   signalInvocationProcess,
 } from "@/test-support/process-invocation";
-import {
-  startRealSupervisor,
-  useRealSupervisorUrl,
-} from "@/test-support/real-supervisor";
+import { startRealSupervisor } from "@/test-support/real-supervisor";
 
 let database: StartedPostgresTestDb;
 let db: Db;
 let supervisor: RealSupervisor;
-let worker: ProjectionWorker;
+const resources = new AsyncDisposableStack();
 let invocation: Invocation;
 let adapterLog: string;
-let restoreUrl: () => void = () => {};
 const oldWorktreesRoot = process.env.MAISTER_WORKTREES_ROOT;
 const oldRuntimeRoot = process.env.MAISTER_RUNTIME_ROOT;
 const drivers: ChildProcess[] = [];
@@ -189,6 +182,7 @@ beforeAll(async () => {
   database = await startMainPostgresTestDb({
     databaseName: "agent_prompt_owners",
   });
+  resources.defer(() => database.stop());
   db = database.db as unknown as Db;
   await db.insert(users).values({
     id: "agent-permission-user",
@@ -208,7 +202,14 @@ beforeAll(async () => {
       adapterLog,
     ],
   });
-  restoreUrl = useRealSupervisorUrl(supervisor.url);
+  resources.defer(() => supervisor.kill());
+  resources.defer(() => {
+    if (oldWorktreesRoot === undefined)
+      delete process.env.MAISTER_WORKTREES_ROOT;
+    else process.env.MAISTER_WORKTREES_ROOT = oldWorktreesRoot;
+    if (oldRuntimeRoot === undefined) delete process.env.MAISTER_RUNTIME_ROOT;
+    else process.env.MAISTER_RUNTIME_ROOT = oldRuntimeRoot;
+  });
   process.env.MAISTER_WORKTREES_ROOT = path.join(
     supervisor.runtimeRoot,
     "worktrees",
@@ -217,28 +218,11 @@ beforeAll(async () => {
     supervisor.runtimeRoot,
     "manager",
   );
-  resetRegistrarStateForTests();
-  resetResolverForTests();
-  worker = startProjectionWorker({ db, projectors: canonicalProjectors });
+
+  startPromptOwnerProjection(resources, db, supervisor.url);
 }, 180_000);
 
-afterAll(async () => {
-  for (const child of drivers) {
-    if (child.exitCode === null && child.signalCode === null) {
-      child.kill("SIGKILL");
-      await new Promise<void>((resolve) => child.once("exit", () => resolve()));
-    }
-  }
-  await stopRuntimeEventConsumers();
-  await worker?.stop();
-  restoreUrl();
-  if (oldWorktreesRoot === undefined) delete process.env.MAISTER_WORKTREES_ROOT;
-  else process.env.MAISTER_WORKTREES_ROOT = oldWorktreesRoot;
-  if (oldRuntimeRoot === undefined) delete process.env.MAISTER_RUNTIME_ROOT;
-  else process.env.MAISTER_RUNTIME_ROOT = oldRuntimeRoot;
-  await supervisor?.kill();
-  await database?.stop();
-});
+afterAll(() => resources.disposeAsync());
 
 afterEach(async () => {
   // Each completed launcher owns background consumers and a DB pool. Release
@@ -383,6 +367,11 @@ function startFixture(
   });
 
   drivers.push(child);
+  resources.defer(async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    child.kill("SIGKILL");
+    await exited;
+  });
 
   return { child, exited, output: () => output, returned: () => returned };
 }

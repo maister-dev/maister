@@ -1,6 +1,5 @@
 import type { Db } from "@/lib/execution-host/db";
 import type { RealSupervisor } from "@/test-support/real-supervisor";
-import type { ProjectionWorker } from "@/lib/execution-host/events/projection-worker";
 import type { FlowYamlV1 } from "@/lib/config.schema";
 import type { ExecutionCommand } from "@/lib/db/schema";
 import type { ProcessIdentity } from "@/test-support/process-invocation";
@@ -79,8 +78,7 @@ import { defaultTransport } from "@/lib/execution-host/default-transport";
 import { UNKNOWN_OUTCOME_DETAIL } from "@/lib/execution-host/contracts";
 import { MaisterError } from "@/lib/errors";
 import { mintAssignment } from "@/lib/execution-host/assignments";
-import { canonicalProjectors } from "@/lib/execution-host/events/projection-runtime";
-import { startProjectionWorker } from "@/lib/execution-host/events/projection-worker";
+import { startPromptOwnerProjection } from "@/test-support/prompt-owner-projection";
 import {
   startRuntimeEventConsumer,
   stopRuntimeEventConsumers,
@@ -117,9 +115,7 @@ import {
 
 let database: StartedPostgresTestDb;
 let supervisor: RealSupervisor;
-let worker: ProjectionWorker;
-let restoreUrl: () => void = () => {};
-let priorRuntimeRoot: string | undefined;
+const resources = new AsyncDisposableStack();
 let mediaFixtureDb: Db | undefined;
 
 vi.mock("@/lib/db/client", async (original) => {
@@ -164,6 +160,7 @@ beforeAll(async () => {
   database = await startMainPostgresTestDb({
     databaseName: "flow_prompt_owners",
   });
+  resources.defer(() => database.stop());
   supervisor = await startRealSupervisor({
     fixtureArgs: ["--hang", "--lines", "0", "--supports-resume"],
     fixtureAdapters: ["claude", "codex"],
@@ -172,30 +169,27 @@ beforeAll(async () => {
         "claude:claude-sonnet-4-6,codex:gpt-5-codex",
     },
   });
-  restoreUrl = useRealSupervisorUrl(supervisor.url);
-  resetRegistrarStateForTests();
-  resetResolverForTests();
-  worker = startProjectionWorker({
-    db: database.db as unknown as Db,
-    projectors: canonicalProjectors,
-  });
+  resources.defer(() => supervisor.kill());
+
   // The crash-recover arm re-enters through production `runFlow`, which takes
   // no runtimeRoot from its caller — it resolves the configured one. Point that
   // at the supervisor's root so the recovered dispatch adopts the same
   // workspace the driver did.
-  priorRuntimeRoot = process.env.MAISTER_RUNTIME_ROOT;
+  const priorRuntimeRoot = process.env.MAISTER_RUNTIME_ROOT;
+
+  resources.defer(() => {
+    if (priorRuntimeRoot === undefined) delete process.env.MAISTER_RUNTIME_ROOT;
+    else process.env.MAISTER_RUNTIME_ROOT = priorRuntimeRoot;
+  });
   process.env.MAISTER_RUNTIME_ROOT = supervisor.runtimeRoot;
+  startPromptOwnerProjection(
+    resources,
+    database.db as unknown as Db,
+    supervisor.url,
+  );
 }, 180_000);
 
-afterAll(async () => {
-  await stopRuntimeEventConsumers();
-  if (priorRuntimeRoot === undefined) delete process.env.MAISTER_RUNTIME_ROOT;
-  else process.env.MAISTER_RUNTIME_ROOT = priorRuntimeRoot;
-  restoreUrl();
-  await worker?.stop();
-  await supervisor?.kill();
-  await database?.stop();
-});
+afterAll(() => resources.disposeAsync());
 
 async function seedOwnerFlow(
   nodes: FlowYamlV1["nodes"],
