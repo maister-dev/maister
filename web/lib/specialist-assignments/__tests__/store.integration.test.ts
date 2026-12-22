@@ -77,7 +77,9 @@ import { resumeCrashedRun } from "@/lib/runs/recover";
 import { recoverHttpResponse } from "@/lib/runs/recover-http";
 import { retrySafetyReason } from "@/lib/agents/retry-guards";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
-import { runs } from "@/lib/db/schema";
+import { activePrincipal } from "@/test-support/active-principal";
+import { addProjectMember } from "@/test-support/librarian-seed";
+import { runs, users } from "@/lib/db/schema";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import {
   mintAssignment,
@@ -121,15 +123,20 @@ beforeAll(async () => {
   });
   root = await mkdtemp(join(os.tmpdir(), "specialist-assignment-store-"));
   vi.spyOn(os, "homedir").mockReturnValue(root);
-  await database.pool.query(
-    "INSERT INTO users(id,email,role,account_status) VALUES($1,$2,'admin','active'),($3,$4,'member','active')",
-    [
-      administratorId,
-      `${administratorId}@example.test`,
-      requesterId,
-      `${requesterId}@example.test`,
-    ],
-  );
+  await database.db.insert(users).values([
+    activePrincipal({
+      id: administratorId,
+      email: `${administratorId}@example.test`,
+      name: null,
+      role: "admin",
+    }),
+    activePrincipal({
+      id: requesterId,
+      email: `${requesterId}@example.test`,
+      name: null,
+      role: "member",
+    }),
+  ]);
   prepared = await prepareCompanySpecialistAssignment(database.db, {
     administratorId,
     requesterId,
@@ -148,14 +155,14 @@ afterAll(async () => {
 
 it("IT-CBC-01 retains and replays immutable work through the current executing professional", async () => {
   const project = await seedProjectRow(database.db);
-  const membershipId = randomUUID();
   const attachmentId = randomUUID();
   const parentRunId = randomUUID();
 
-  await database.pool.query(
-    "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'owner')",
-    [membershipId, project.id, requesterId],
-  );
+  await addProjectMember(database.db, {
+    projectId: project.id,
+    userId: requesterId,
+    role: "owner",
+  });
   await database.pool.query(
     "INSERT INTO project_package_attachments(id,project_id,package_install_id,package_name) VALUES($1,$2,$3,$4)",
     [
@@ -2489,6 +2496,7 @@ it("IT-CBA-04 shows a linked Run's real launch time and keeps missing historical
     { id: runId, status: "Running", runKind: "flow", launchedAt: null },
   ]);
   const launchedAt = new Date("2026-11-04T10:30:00Z");
+
   await database.pool.query("UPDATE runs SET launched_at=$2 WHERE id=$1", [
     runId,
     launchedAt,
@@ -2513,9 +2521,13 @@ it("IT-CBA-04 returns no pagination continuation through a wholly unreadable pro
     throw new Error("Expected a project assignment");
   const outsiderId = randomUUID();
 
-  await database.pool.query(
-    "INSERT INTO users(id,email,role,account_status) VALUES($1,$2,'member','active')",
-    [outsiderId, `${outsiderId}@example.test`],
+  await database.db.insert(users).values(
+    activePrincipal({
+      id: outsiderId,
+      email: `${outsiderId}@example.test`,
+      name: null,
+      role: "member",
+    }),
   );
 
   for (let index = 0; index < 5; index++) {
@@ -2659,9 +2671,13 @@ it("IT-CBA-04 hides an unreadable assignment behind the missing-reference refusa
     await seedLinkedProjectAssignment("control-outsider");
   const outsiderId = randomUUID();
 
-  await database.pool.query(
-    "INSERT INTO users(id,email,role,account_status) VALUES($1,$2,'member','active')",
-    [outsiderId, `${outsiderId}@example.test`],
+  await database.db.insert(users).values(
+    activePrincipal({
+      id: outsiderId,
+      email: `${outsiderId}@example.test`,
+      name: null,
+      role: "member",
+    }),
   );
   const unavailable = {
     code: "PRECONDITION",

@@ -11,6 +11,7 @@ import {
   vi,
 } from "vitest";
 
+import { requireActiveUserById } from "@/lib/authz";
 import * as schema from "@/lib/db/schema";
 import { gcAgeDays } from "@/lib/instance-config";
 import { addProjectMember } from "@/test-support/librarian-seed";
@@ -79,7 +80,10 @@ describe("portfolio queries (integration)", () => {
 
     expect(projectIds).toContain(memberProj);
     expect(projectIds).not.toContain(otherProj);
-    const portfolio = await getPortfolio(user, "member");
+    const viewer = await requireActiveUserById(user, db);
+
+    expect(viewer.role).toBe("member");
+    const portfolio = await getPortfolio(viewer.id, viewer.role);
 
     expect(portfolio.projects.map((p) => p.id)).toEqual([memberProj]);
   });

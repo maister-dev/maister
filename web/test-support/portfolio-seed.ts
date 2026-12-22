@@ -3,6 +3,8 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
 import { randomUUID } from "node:crypto";
 
+import { activePrincipal } from "./active-principal";
+
 import {
   testPlatformRunnerRow,
   testRunnerSnapshot,
@@ -31,13 +33,14 @@ export async function createPortfolioUser(
 ): Promise<string> {
   const id = randomUUID();
 
-  await db.insert(schema.users).values({
-    id,
-    name: `${role === "admin" ? "Admin" : "User"} ${email}`,
-    email,
-    passwordHash: null,
-    role,
-  });
+  await db.insert(schema.users).values(
+    activePrincipal({
+      id,
+      name: `${role === "admin" ? "Admin" : "User"} ${email}`,
+      email,
+      role,
+    }),
+  );
 
   return id;
 }

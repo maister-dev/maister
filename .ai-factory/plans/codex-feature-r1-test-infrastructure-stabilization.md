@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 replay the four pagination owners, C4 active query and specialist principals.. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C7 port and locale checks, C4 remaining writer provenance and denial controls.. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -299,6 +299,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Create durable Flow tasks through production admission. Verify two concurrent creations allocate 1 and 2, advance the counter to 3 and have zero attempts before dispatch.
   - [x] Verify deferred R18 acceptance reaches first attempt 1 with an advanced project counter and exactly one create and prompt after a real Web death.
   - [x] Compose Portfolio and Inbox users, memberships, runner sessions, installed Flow references and production task creation. Verify the six previous fixture-only readbacks through getPortfolio for actual members, excluded projects, roles and counts.
+  - [x] Resolve both native RAH and operational definitions through the trusted install, check the installed revision, and read the pinned Flow schema. Verify mixed project and company decisions with explicit active accounts, scoped memberships and production access checks.
   - [ ] Complete remaining domain rows and their vertical readbacks.
 - [ ] **T16 M** Move remaining repeated current-state SQL in audited cohorts to the proven helpers. Prove same scenario in two namespaces, order reversal, denied/mixed scope and stale fence refusals. Simulate one mandatory-field change in a disposable type/fixture control, identify affected definitions and callers without modifying production schema. Require explicit review of new raw exceptions.
   - [x] Simulate a mandatory GraphRun field in memory and typecheck the builder and 78 consumer files before and after changing one definition.
@@ -308,6 +309,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Retire untyped schema casts, invalid node kind, random task numbers and bulk deletion in the two Portfolio owners. Compare all 49 original titles and check distinct databases, pool closure and the real Inbox denial on both Node lines.
   - [x] Route numbered Workbench tasks through insertExistingTask. Read back the counter before production admission, create task 13 after task 12 and check the published branch for the original task.
   - [x] Use one typed Pending Scratch builder across ten input delivery sites. Keep placement, claim epochs, explicit clocks and adverse pre-create states visible. Pass all 18 input delivery and 36 lifecycle cases.
+  - [x] Prove the active-account precondition was missing from Portfolio. Compose active principals in Portfolio, Decisions and specialist assignments, keep the two predecessor schemas separate and remove the order-dependent account activation.
   - [ ] Complete current-state migrations, two-namespace and denial controls and review raw exceptions.
 
 | Existing seam | Explicit composition and witnesses |
@@ -1092,6 +1094,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 T26–28. Three real cancellation passes after 758952f1a RED. Extract narrow Work and Activity sets, allocate task numbers and counters together and stop sharing the Activity cursor owner with Push. Require a positive second-account subscription before the negative ownership check. Typecheck, focused lint, 28 wrapper controls, docs and requirement validation passed. Real browser replay pending.
 
 - C7 Work pagination RED at c873c7556 (32/33) while package and Studio passed 11/11. Preserve the unique visible page link, URL, current-page and row assertions.
+
+- C4 Portfolio access check denied the previous pending member before projection. Explicit roles, per-project numbering and pinned RAH resolution passed Decisions 17/17, Portfolio 38/38 and specialist assignments 33/33, Web typecheck, requirements, Company Brain and Spaces matrices on Node 24.
 
 ## Commit Plan
 
