@@ -110,7 +110,7 @@ async function verifiedSettings(file: string, digest: string): Promise<Buffer> {
 
 async function verifyAddressedSkillDirectory(
   directory: string,
-  skills: readonly AddressedPackageSkillSource[],
+  skills: readonly AddressedPackageSkill[],
 ): Promise<void> {
   const expected = new Set(skills.map(({ slug }) => slug));
   const entries = await readdir(directory);
@@ -342,6 +342,41 @@ async function assertPrivateSkillFiles(entry: string): Promise<void> {
   }
 }
 
+async function verifyPublishedSkillView(
+  home: WorkspaceFileRoot,
+  skills: readonly AddressedPackageSkill[],
+): Promise<boolean> {
+  const target = path.join(home.realPath, "skills");
+
+  if (!(await ownedPathMetadata(target))) return false;
+  const root = await assertCanonicalDirectoryNoFollow(target, home.realPath);
+
+  await assertPrivateSkillFiles(root.realPath);
+  await verifyAddressedSkillDirectory(root.realPath, skills);
+  await verifyWorkspaceFileRoot(root);
+
+  return true;
+}
+
+/** Recheck the materialized view at release without creating or changing any files. */
+export async function assertProtectedCodexSkillView(
+  home: WorkspaceFileRoot,
+  skills: readonly AddressedPackageSkill[],
+): Promise<void> {
+  try {
+    await verifyWorkspaceFileRoot(home);
+    if (!(await verifyPublishedSkillView(home, skills)) && skills.length > 0)
+      throw skillViewIntegrityFailure();
+  } catch (cause) {
+    if (
+      isMaisterError(cause) &&
+      cause.details?.reason === "package_skill_view_integrity"
+    )
+      throw cause;
+    throw skillViewIntegrityFailure(cause);
+  }
+}
+
 /** A protected home discovers only the skill files verified by its assigned workspace owner. */
 export async function prepareProtectedCodexSkills(
   request: Pick<
@@ -385,17 +420,10 @@ export async function prepareProtectedCodexSkills(
       );
   }
 
-  const target = path.join(home.realPath, "skills");
-
-  if (await ownedPathMetadata(target)) {
-    await assertCanonicalDirectoryNoFollow(target, home.realPath);
-    await assertPrivateSkillFiles(target);
-    await verifyAddressedSkillDirectory(target, skills);
-
-    return;
-  }
+  if (await verifyPublishedSkillView(home, skills)) return;
   if (skills.length === 0) return;
 
+  const target = path.join(home.realPath, "skills");
   const stage = await mkdtemp(path.join(home.realPath, ".skills-"));
   const prepared = path.join(stage, "skills");
 

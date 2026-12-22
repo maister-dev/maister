@@ -17,6 +17,7 @@ type DurableDarwinOwnerInput = Readonly<{
   workspace: WorkspaceFileRoot;
   hostSessionId: string;
   assertCurrent: () => Promise<void>;
+  assertAdmission?: () => void;
 }>;
 
 function refuse(message: string): never {
@@ -142,6 +143,14 @@ export function createDurableDarwinScopeOwner(
     }
   }
 
+  function assertReleaseAuthority(): void {
+    input.assertAdmission?.();
+    if (assertAcceptedOwner().phase !== "registered")
+      refuse(
+        "Darwin scope registration was not committed before authorization",
+      );
+  }
+
   function recordVerifiedRetirement(
     evidence: DarwinVerifiedScopeRetirement,
   ): void {
@@ -218,11 +227,9 @@ export function createDurableDarwinScopeOwner(
     },
     async assertCurrent() {
       await input.assertCurrent();
-      if (assertAcceptedOwner().phase !== "registered")
-        refuse(
-          "Darwin scope registration was not committed before authorization",
-        );
+      assertReleaseAuthority();
     },
+    assertReleaseAuthority,
     lifecycle: {
       requestRetirement: () => state.isolation.requestRetirement(proof),
       recordVerifiedRetirement,

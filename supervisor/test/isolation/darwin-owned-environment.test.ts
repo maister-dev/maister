@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { promises as fs } from "node:fs";
 import {
   access,
   mkdir,
@@ -12,9 +13,11 @@ import {
   readFile,
   readdir,
   realpath,
+  rename,
   rm,
   writeFile,
 } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { createConnection, createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -25,6 +28,7 @@ import pino from "pino";
 
 import { parseIsolationIntent } from "../../../runtime/execution-isolation";
 import { resolveIsolationPolicy } from "../../../runtime/isolation-access-policy";
+import { packageSkillManifestDigest } from "../../../runtime/package-skill-tree";
 import {
   captureDarwinExecutableIdentity,
   startOwnedDarwinIsolationProbe,
@@ -48,6 +52,16 @@ const execute = promisify(execFile);
 const logger = pino({ level: "silent" });
 const source = (relative: string): string =>
   fileURLToPath(new URL(relative, import.meta.url));
+const skillBytes = Buffer.from("Read only the assigned checkout.\n");
+const skill = {
+  slug: "reviewed",
+  treeDigest: packageSkillManifestDigest([
+    {
+      path: "SKILL.md",
+      sha256: createHash("sha256").update(skillBytes).digest("hex"),
+    },
+  ]),
+};
 
 function reservation(workspace: string) {
   return {
@@ -70,7 +84,22 @@ function reservation(workspace: string) {
   } as const satisfies DarwinOwnedScopeOwner["reservation"];
 }
 
-function exerciseOwnedEnvironment(deadline: "none" | "intent" | "policy") {
+function exerciseOwnedEnvironment(
+  input: Readonly<{
+    deadline?: "intent" | "policy";
+    refusal?: Readonly<{
+      expected: RegExp | { code: string; details: { reason: string } };
+      afterAuthorityCheck: (fixture: {
+        skillPath: string;
+        skillsRoot: string;
+        revoke: () => void;
+        t: TestContext;
+      }) => Promise<void> | void;
+    }>;
+  }> = {},
+) {
+  const { deadline, refusal } = input;
+
   return async (t: TestContext) => {
     assert.equal(process.platform, "darwin");
     const root = await realpath(await mkdtemp("/tmp/ms-env."));
@@ -201,6 +230,7 @@ function exerciseOwnedEnvironment(deadline: "none" | "intent" | "policy") {
             model: "fixture",
             env: { OFFLINE_PROVIDER: "approved=fixture" },
           },
+          addressedPackageSkills: [skill],
         },
         workspace: {
           executionWorkspaceId: workspace.handle,
@@ -211,6 +241,15 @@ function exerciseOwnedEnvironment(deadline: "none" | "intent" | "policy") {
           runDir: worktree,
           logPath: join(worktree, "log"),
           ownershipKind: "host_owned",
+          addressedPackageSkills: [
+            {
+              ...skill,
+              instructionPath: "skills/reviewed/SKILL.md",
+              async *readFiles() {
+                yield { path: "SKILL.md", bytes: skillBytes };
+              },
+            },
+          ],
         },
         createdBy: {
           commandId: owner.commandId,
@@ -236,6 +275,8 @@ function exerciseOwnedEnvironment(deadline: "none" | "intent" | "policy") {
       const env = launch.childEnv;
       const gitPointer = join(worktree, ".git");
       const config = join(env.CODEX_HOME, "config.toml");
+      const skillsRoot = join(env.CODEX_HOME, "skills");
+      const approvedSkill = join(skillsRoot, skill.slug, "SKILL.md");
 
       await Promise.all([
         writeFile(sibling, "parent only", { mode: 0o600 }),
@@ -245,7 +286,7 @@ function exerciseOwnedEnvironment(deadline: "none" | "intent" | "policy") {
       const profile = await prepareSeatbeltProfile({
         executables: [executable],
         readFiles: [config],
-        readOnlyRoots: [],
+        readOnlyRoots: [skillsRoot],
         writableRoots: [worktree, env.HOME, dirname(env.TMPDIR)],
         protectedFiles: [gitPointer],
       });
@@ -270,7 +311,14 @@ function exerciseOwnedEnvironment(deadline: "none" | "intent" | "policy") {
           assert.equal(processOwner?.phase, "registered");
           await assert.rejects(access(effect), { code: "ENOENT" });
           checked = true;
-          if (deadline !== "none") {
+          await refusal?.afterAuthorityCheck({
+            skillPath: approvedSkill,
+            skillsRoot,
+            revoke: () =>
+              state.setFence(owner.runId, randomUUID(), owner.epoch + 1),
+            t,
+          });
+          if (deadline) {
             const { processGroup } = processOwner;
 
             assert.ok(processGroup);
@@ -311,7 +359,7 @@ function exerciseOwnedEnvironment(deadline: "none" | "intent" | "policy") {
         protectedEnvironment: { intent, launch },
       } satisfies Parameters<typeof startOwnedDarwinIsolationProbe>[0];
 
-      if (deadline !== "none") {
+      if (deadline) {
         await assert.rejects(
           startOwnedDarwinIsolationProbe(input),
           /deadline|aborted/i,
@@ -374,11 +422,30 @@ function exerciseOwnedEnvironment(deadline: "none" | "intent" | "policy") {
       assert.equal(state.isolation.get(request.executionId)?.phase, "pending");
       await assert.rejects(access(effect), { code: "ENOENT" });
 
+      if (refusal) {
+        await assert.rejects(async () => {
+          probe = await startOwnedDarwinIsolationProbe(input);
+          await probe.waitForRetirement();
+        }, refusal.expected);
+        assert.equal(checked, true);
+        await assert.rejects(access(effect), { code: "ENOENT" });
+        const retained = state.isolation.get(request.executionId);
+
+        assert.equal(retained?.phase, "retired");
+        assert.equal(retained.applied_at, null);
+        assert.equal(
+          state.sessionProcessesForRun(owner.runId)[0]?.phase,
+          "released",
+        );
+
+        return;
+      }
       probe = await startOwnedDarwinIsolationProbe(input);
       const retired = await probe.waitForRetirement();
 
       assert.equal(checked, true);
       assert.equal(retired.exitCode, 0);
+      assert.equal(retired.stdout, skillBytes.toString("utf8"));
       assert.equal(await readFile(effect, "utf8"), "observed\n");
       assert.equal(
         await readFile(join(env.TMPDIR, "scratch-witness"), "utf8"),
@@ -413,14 +480,69 @@ function exerciseOwnedEnvironment(deadline: "none" | "intent" | "policy") {
 test(
   "Darwin owned child sees only the prepared HOME after durable scope registration",
   { timeout: 20_000 },
-  exerciseOwnedEnvironment("none"),
+  exerciseOwnedEnvironment(),
+);
+
+test(
+  "Darwin refuses changed approved skill bytes at the release barrier",
+  { timeout: 20_000 },
+  exerciseOwnedEnvironment({
+    refusal: {
+      expected: {
+        code: "PRECONDITION",
+        details: { reason: "package_skill_view_integrity" },
+      },
+      async afterAuthorityCheck({ skillPath }) {
+        const changed = join(dirname(skillPath), "fixture-replacement");
+
+        await writeFile(changed, "Changed fixture bytes.\n", {
+          flag: "wx",
+          mode: 0o444,
+        });
+        await rename(changed, skillPath);
+      },
+    },
+  }),
+);
+
+test(
+  "Darwin refuses a fence revoked during the final skill view read",
+  { timeout: 20_000 },
+  exerciseOwnedEnvironment({
+    refusal: {
+      expected:
+        /lost its accepted command, assignment, or physical workspace generation/u,
+      afterAuthorityCheck({ skillsRoot, revoke, t }) {
+        const inspect = fs.lstat;
+        const hook = t.mock.method(
+          fs,
+          "lstat",
+          async (...args: Parameters<typeof fs.lstat>) => {
+            if (args[0] === skillsRoot) {
+              hook.mock.restore();
+              syncBuiltinESMExports();
+              revoke();
+            }
+
+            return inspect(...args);
+          },
+        );
+
+        syncBuiltinESMExports();
+        t.after(() => {
+          hook.mock.restore();
+          syncBuiltinESMExports();
+        });
+      },
+    },
+  }),
 );
 
 for (const deadline of ["intent", "policy"] as const) {
   test(
     `Darwin owned monitor stops before release when the ${deadline} deadline elapses during registration`,
     { timeout: 20_000 },
-    exerciseOwnedEnvironment(deadline),
+    exerciseOwnedEnvironment({ deadline }),
   );
 }
 

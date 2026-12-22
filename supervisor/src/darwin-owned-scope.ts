@@ -14,6 +14,10 @@ import { once } from "node:events";
 import { parseIsolationIntent } from "../../runtime/execution-isolation";
 
 import { workspaceIsolationKey } from "./isolation-store";
+import {
+  assertProtectedCodexSkillView,
+  skillViewIntegrityFailure,
+} from "./package-skill-home";
 import { assertProtectedCapabilityCompanions } from "./protected-capability-companions";
 import {
   assertProtectedCodexEnvironmentVariables,
@@ -45,6 +49,7 @@ export type DarwinOwnedScopeOwner = Readonly<{
   workspace: WorkspaceFileRoot;
   registerScope: (scope: DarwinOwnedScopeRegistration) => Promise<void>;
   assertCurrent: () => Promise<void>;
+  assertReleaseAuthority?: () => void;
   lifecycle?: DarwinOwnedScopeLifecycle;
 }>;
 
@@ -114,6 +119,7 @@ export function assertDarwinOwnedProtectedEnvironment(
     admitted.kind !== "acp_session" ||
     !("commandId" in admitted) ||
     claimed.kind !== "acp_session" ||
+    typeof owner.assertReleaseAuthority !== "function" ||
     claimed.commandId !== admitted.commandId ||
     claimed.runId !== admitted.runId ||
     claimed.assignmentId !== admitted.assignmentId ||
@@ -353,6 +359,24 @@ export async function authorizeDarwinOwnedScope(
       ]);
     }
     await Promise.race([owner.assertCurrent(), cancelled]);
+    if (environment) {
+      const { launch } = environment;
+      const configRoot = launch.home.directories.find(
+        (root) => root.path === launch.childEnv.CODEX_HOME,
+      );
+
+      if (!configRoot) throw skillViewIntegrityFailure();
+      await Promise.race([
+        assertProtectedCodexSkillView(
+          configRoot,
+          launch.request.addressedPackageSkills ?? [],
+        ),
+        cancelled,
+      ]);
+    }
+    // The filesystem checks can yield. Read the durable authority once more
+    // on the same thread immediately before releasing the registered worker.
+    owner.assertReleaseAuthority?.();
     if (environment) assertDarwinOwnedProtectedEnvironment(owner, environment);
     deadline.remainingMs();
     signal.throwIfAborted();

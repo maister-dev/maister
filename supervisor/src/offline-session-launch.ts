@@ -75,8 +75,8 @@ export function assertOfflineReady(
     request.readOnlySession ||
     request.packageSkillView ||
     request.addressedPackageSkills?.length ||
-    ((request.capabilityInstructionsObjectId !== undefined) !==
-      (request.capabilityProfileObjectId !== undefined)) ||
+    (request.capabilityInstructionsObjectId !== undefined) !==
+      (request.capabilityProfileObjectId !== undefined) ||
     request.outputObjects?.length ||
     request.mcpServers?.length ||
     request.claudePermissions
@@ -140,11 +140,24 @@ export async function offlineSessionOptions(
     homeParent: driver.homeParent,
     approvedAdapterEnvironment,
   });
+
   assertCurrent();
   const durable = createDurableDarwinScopeOwner(state, {
     reservation,
     hostSessionId,
     workspace: root,
+    assertAdmission() {
+      const current = state.getWorkspaceExecutionState(address.id);
+
+      if (
+        current?.materializationGeneration !==
+          retained.materializationGeneration ||
+        current.materializationDigest !== retained.materializationDigest ||
+        current.inputDigest !== retained.inputDigest
+      )
+        unavailable();
+      assertCurrent();
+    },
     async assertCurrent() {
       const inputs = await verifyWorkspaceSessionInputs(
         state,
@@ -153,20 +166,11 @@ export async function offlineSessionOptions(
         request.stepId,
         request.addressedPackageSkills,
       );
-      const current = state.getWorkspaceExecutionState(address.id);
-      if (
-        !inputs ||
-        inputs.contextMounts?.length ||
-        inputs.claudeSubagent ||
-        current?.materializationGeneration !==
-          retained.materializationGeneration ||
-        current.materializationDigest !== retained.materializationDigest ||
-        current.inputDigest !== retained.inputDigest
-      )
+
+      if (!inputs || inputs.contextMounts?.length || inputs.claudeSubagent)
         unavailable();
       if (companions)
         await recheckProtectedCapabilityCompanions(companionInput, companions);
-      assertCurrent();
     },
   });
   const owner: DarwinOwnedScopeOwner =
@@ -202,6 +206,7 @@ export function offlineApplication(
   const { intent, hostSessionId, reservation } = admission;
 
   admission.assertCurrent();
+
   return {
     version: 1,
     executionId: reservation.executionId,

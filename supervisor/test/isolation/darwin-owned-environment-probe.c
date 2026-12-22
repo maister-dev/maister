@@ -42,6 +42,16 @@ int main(int argc, char **argv) {
     const int settings = open(config, O_RDONLY);
     if (settings < 0 || close(settings) != 0) return 17;
 
+    char skill_path[4096], skill[128];
+    const int skill_length = snprintf(skill_path, sizeof(skill_path), "%s/skills/reviewed/SKILL.md", argv[2]);
+    if (skill_length <= 0 || (size_t)skill_length >= sizeof(skill_path)) return 20;
+    const int skill_fd = open(skill_path, O_RDONLY | O_NOFOLLOW);
+    if (skill_fd < 0) return 21;
+    const ssize_t skill_bytes = read(skill_fd, skill, sizeof(skill));
+    if (close(skill_fd) != 0 || skill_bytes <= 0 || (size_t)skill_bytes >= sizeof(skill)) return 22;
+    if (fwrite(skill, 1, (size_t)skill_bytes, stdout) != (size_t)skill_bytes || fflush(stdout) != 0)
+        return 23;
+
     char scratch[4096];
     const int length = snprintf(scratch, sizeof(scratch), "%s/scratch-witness", argv[3]);
     if (length <= 0 || (size_t)length >= sizeof(scratch) || write_witness(scratch) != 0)
