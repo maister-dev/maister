@@ -69,6 +69,7 @@ class EgressLeaseError extends SupervisorError {
 
 export type HostEgressLease = Readonly<{
   signal: AbortSignal;
+  assertCurrent: () => void;
   connect: (input: Attach) => Promise<void>;
   revoke: () => void;
   counts: () => readonly DestinationCount[];
@@ -173,17 +174,22 @@ export function createHostEgressLease(
       retire("expired");
   }
 
-  function checkIdleDeadline(): void {
-    enforceDeadline();
-    if (controller.signal.aborted) return;
-
+  function scheduleIdleOwnerCheck(): void {
     const remaining = Math.min(
       wallDeadline - Date.now(),
       Math.ceil(monotonicDeadline - performance.now()),
     );
 
     timer = setTimeout(
-      checkIdleDeadline,
+      () => {
+        try {
+          assertCurrent();
+        } catch {
+          // assertCurrent retires the lease before reporting the refusal.
+          return;
+        }
+        scheduleIdleOwnerCheck();
+      },
       Math.max(1, Math.min(remaining, idleDeadlineCheckMs)),
     ).unref();
   }
@@ -367,10 +373,11 @@ export function createHostEgressLease(
   }
 
   ownerSignal.addEventListener("abort", ownerLost, { once: true });
-  checkIdleDeadline();
+  scheduleIdleOwnerCheck();
 
   return Object.freeze({
     signal: controller.signal,
+    assertCurrent,
     connect,
     revoke: () => retire("revoked"),
     counts: () =>
