@@ -42,6 +42,8 @@ import {
   users,
   workspaces,
 } from "@/lib/db/schema";
+import { readRunIsolationProjection } from "@/lib/execution-isolation/run-projection";
+import { RUN_ISOLATION_CHANGED } from "@/lib/execution-isolation/run-projection-contract";
 import { mintAssignment } from "@/lib/execution-host/assignments";
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import { markFailed } from "@/lib/execution-host/commands";
@@ -762,6 +764,13 @@ it.each([
       createIntent,
     } = await seedProtectedCreate();
 
+    expect(await readRunIsolationProjection(db, runId)).toEqual({
+      version: 1,
+      slots: [{
+        slotKey: expect.stringMatching(/^slot-[a-f0-9]{64}$/u), class: "isolated", os: null, workspace: "none",
+        status: "requested", retirement: "pending", limitingLayer: null, action: null,
+      }],
+    });
     expect(readCreateIntent(command, host.hostKey).envelope).toEqual(envelope);
     const sessionId = randomUUID();
     const proof: IsolationApplied = {
@@ -993,6 +1002,9 @@ it.each([
       const successor = await db.transaction((tx) =>
         mintAssignment(tx, { runId, hostId: host.id, reason: "launch" }),
       );
+      expect((await readRunIsolationProjection(db, runId)).slots[0]).toMatchObject({
+        status: "requested", retirement: "held", action: "retry_verification",
+      });
       const [logical] = await db
         .insert(runSessions)
         .values({
@@ -1180,7 +1192,7 @@ it.each([
         });
       }
       await ingestRuntimeEvent(input);
-      await expect(projectCanonicalSessionLifecycle({ db, runId })).resolves.toMatchObject({ poisoned: false, projected: 0 });
+      await expect(projectCanonicalSessionLifecycle({ db, runId })).resolves.toMatchObject({ poisoned: false });
       expect(await readCommand()).toMatchObject({
         state: "failed",
         lastError: error,
@@ -1195,6 +1207,10 @@ it.each([
         executionId: null,
         incarnationId: null,
       });
+      expect((await readRunIsolationProjection(db, runId)).slots).toEqual([{
+        slotKey: expect.stringMatching(/^slot-[a-f0-9]{64}$/u), class: "isolated", os: null, workspace: "none",
+        status: "unavailable", retirement: "verified", limitingLayer: "host", action: "choose_host",
+      }]);
       expect(await incarnation(sessionId)).toBeUndefined();
       expect(await db.select().from(executionCommands).where(and(
         eq(executionCommands.runId, runId),
@@ -1415,6 +1431,34 @@ it.each([
     ).rejects.toMatchObject({
       details: { invariant: "isolation_ack_mismatch" },
     });
+    expect((await readRunIsolationProjection(db, runId)).slots).toEqual([{
+      slotKey: expect.stringMatching(/^slot-[a-f0-9]{64}$/u), class: "isolated", os: "darwin", workspace: "none",
+      status: "verified", retirement: "active", limitingLayer: null, action: null,
+    }]);
+    const [protectedSlot] = (await readRunIsolationProjection(db, runId)).slots;
+    await db.insert(runSessions).values({
+      id: randomUUID(), runId, sessionName: "legacy-slot", hostSessionId: "/private/host-session",
+    });
+    expect((await readRunIsolationProjection(db, runId)).slots).toEqual([
+      protectedSlot,
+      {
+        slotKey: expect.stringMatching(/^slot-[a-f0-9]{64}$/u),
+        class: "legacy", status: "unverified", os: null, workspace: null,
+        retirement: "unknown", action: null, limitingLayer: null,
+      },
+    ]);
+    const pointers = await db.select({
+      payload: executionEvents.payload,
+      hostSessionId: executionEvents.hostSessionId,
+      runSequence: executionEvents.runSequence,
+    }).from(executionEvents).where(and(
+      eq(executionEvents.runId, runId),
+      eq(executionEvents.eventType, RUN_ISOLATION_CHANGED),
+    ));
+    expect(pointers).toEqual([
+      { payload: {}, hostSessionId: null, runSequence: expect.any(BigInt) },
+      { payload: {}, hostSessionId: null, runSequence: expect.any(BigInt) },
+    ]);
     expect((await incarnation(sessionId)).id).toBe(active.id);
     expect(await incarnation(wrongSessionId)).toBeUndefined();
     if (first === "terminal retirement SQL locks") {
@@ -1728,6 +1772,9 @@ it.each([
         }))).resolves.toBe("held");
         expect(await readBinding()).toMatchObject({
           state: "held", holdReason: "proof_mismatch", physicalRetiredAt: null,
+        });
+        expect((await readRunIsolationProjection(db, runId)).slots[0]).toMatchObject({
+          status: "verified", retirement: "held", action: "retry_verification",
         });
         expect(await readCommand()).toEqual(completedCommand);
 

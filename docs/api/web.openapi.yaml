@@ -99,7 +99,7 @@ x-execution-isolation-v1:
               message: The selected executor is temporarily unavailable
               details: { reason: launch_isolation_executor_unavailable }
   projection:
-    x-implementation-status: Designed
+    x-implementation-status: Implemented
     description: |
       The authorized Run page and snapshot read share the existing Run identity,
       current source and knowledge disclosure checks. readRepoFiles still gates
@@ -17520,6 +17520,44 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+  /api/runs/{runId}/isolation:
+    get:
+      tags: [runs]
+      security:
+        - sessionCookie: []
+      summary: Read the authorized Run isolation snapshot
+      operationId: getRunIsolationSnapshot
+      description: |
+        Recheck the current Run owner and source disclosure before responding.
+        Project Runs require current board visibility, company Runs require
+        current assignment and source authority, and private local package
+        Runs require their owner. The snapshot omits private policy and host
+        evidence. Reconnect or use the Run stream isolation invalidation to
+        refresh it. Responses use private, no-store caching.
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Current Run slot evidence
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [isolation]
+                properties:
+                  isolation: { $ref: "#/components/schemas/ExecutionIsolationRunProjection" }
+        "400":
+          description: Invalid Run identifier
+        "401":
+          description: Active browser session required
+        "404":
+          description: Run unavailable to the current reader
+        "409":
+          description: Current knowledge source unavailable
   /api/runs/{runId}/stream:
     get:
       tags: [runs]
@@ -17573,7 +17611,7 @@ paths:
         See `async/web-runs.asyncapi.yaml`.
       operationId: streamRunEvents
       x-execution-isolation-v1:
-        x-implementation-status: Designed
+        x-implementation-status: Implemented
         projection: { $ref: "#/x-execution-isolation-v1/projection" }
         eventType: execution.isolation_changed
         asyncapi: async/web-runs.asyncapi.yaml
@@ -17616,6 +17654,11 @@ paths:
           in: query
           required: false
           description: Opt in to id-less context snapshots and the usage-only canonical frame hint with value 1.
+          schema: { type: string, enum: ["1"] }
+        - name: isolation
+          in: query
+          required: false
+          description: Include canonical Run isolation invalidations and follow unsettled terminal retirement.
           schema: { type: string, enum: ["1"] }
         - name: inspector
           in: query
@@ -24065,6 +24108,11 @@ paths:
           in: query
           required: false
           description: Include content-free workspace and billed-usage invalidations for the Run inspector.
+          schema: { type: string, enum: ["1"] }
+        - name: isolation
+          in: query
+          required: false
+          description: Include content-free isolation invalidations for the authorized anchor Run. Refresh the Run isolation snapshot on reconnect.
           schema: { type: string, enum: ["1"] }
         - name: graph
           in: query
@@ -41589,7 +41637,7 @@ components:
             reason: null
             action: null
     ExecutionIsolationRunProjection:
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       type: object
       additionalProperties: false
       required: [version, slots]
@@ -41604,7 +41652,7 @@ components:
       example:
         version: 1
         slots:
-          - slotKey: default
+          - slotKey: slot-8ef706004f62839dfe7068f403d791bfb16a6a677fbf2d0d0b44091a6d24ac1b
             class: isolated
             os: darwin
             workspace: worktree
@@ -41613,17 +41661,17 @@ components:
             limitingLayer: project
             action: null
     ExecutionIsolationRunSlot:
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       type: object
       additionalProperties: false
       required: [slotKey, class, os, workspace, status, retirement, limitingLayer, action]
       properties:
         slotKey:
           type: string
-          minLength: 1
-          maxLength: 256
-          pattern: '^[^\x00-\x1f\x7f]+$'
-          description: Existing scoped launch slot key. Private addressed host session names are separate.
+          minLength: 69
+          maxLength: 69
+          pattern: '^slot-[a-f0-9]{64}$'
+          description: Stable Run-scoped alias for the logical slot. Private slot and addressed session names are excluded.
         class: { type: string, enum: [isolated, legacy] }
         os: { type: string, nullable: true, enum: [darwin, linux, win32, null] }
         workspace: { type: string, nullable: true, enum: [none, repo_read, worktree, null] }

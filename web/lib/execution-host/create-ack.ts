@@ -20,6 +20,7 @@ import {
   sql,
 } from "drizzle-orm";
 import pino, { type Logger } from "pino";
+import { publishRunIsolationChanged } from "@/lib/execution-isolation/run-projection-events";
 import { z } from "zod";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
@@ -614,6 +615,9 @@ export async function applyCreateAck(
         claimExpiresAt: null,
       })
       .where(eq(executionIsolationBindings.id, evidence.binding.id));
+
+  if (evidence)
+    await publishRunIsolationChanged(tx, input.runId, evidence.binding.id, "applied");
 
   return "applied";
 }

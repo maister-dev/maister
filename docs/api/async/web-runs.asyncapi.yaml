@@ -139,18 +139,19 @@ channels:
     subscribe:
       operationId: subscribeRunEvents
       x-execution-isolation-v1:
-        x-implementation-status: Designed
+        x-implementation-status: Implemented
         message: { $ref: "#/components/messages/RunIsolationChanged" }
         query:
           type: object
           properties:
             isolation: { type: string, enum: ["1"] }
         description: |
-          Commit the redacted snapshot and its canonical invalidation under
-          the original Run owner. The existing durable Run sequence advances
-          once for each committed projection change. RunStreamProvider reloads
-          the authorized snapshot on invalidation or reconnect. Recheck the
-          current Run reader and complete source and knowledge disclosure
+          The original Run owner's create and receipt transactions write
+          canonical invalidations into the existing Run sequence. The inspector
+          also receives a content-free notification when recovery records a hold
+          under binding-only locks. Reload the authorized GET /api/runs/{runId}/isolation
+          snapshot on invalidation or reconnect. Recheck the current Run reader
+          and complete source and knowledge disclosure
           after asynchronous reads and before enqueueing each isolation wake.
           Close on revocation without emitting more protected frames. The
           wake carries no isolation outcome or private execution identity.
@@ -238,6 +239,10 @@ channels:
         bursts coalesce auth rechecks to 2,500 ms (Implemented).
         With `?inspector=1` the anchor also receives `inspector.changed` for its workspace
         or billed usage. Shared workspace updates use the anchor identity.
+        With `?isolation=1`, the anchor also receives `inspector.changed` ticks
+        with kind `isolation`. Each tick rechecks current Run and source
+        visibility. Refresh the authorized isolation snapshot on ready and
+        after each tick. The tick carries only the authorized anchor identity.
         *(Implemented — ADR-233)* Project-scoped `private` scratch runs restrict
         peek subscription and `authorizePeekRun` to `created_by_user_id` (even vs
         global admins, failing closed with `404 run_unavailable`), and close /
@@ -289,7 +294,7 @@ channels:
 components:
   messages:
     RunIsolationChanged:
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       name: execution.isolation_changed
       summary: Canonical pointer to an authorized Run isolation projection
       payload:
@@ -549,7 +554,7 @@ components:
         runId:
           type: string
         kind:
-          enum: [workspace, usage]
+          enum: [workspace, usage, isolation]
     RunGraphChanged:
       type: object
       additionalProperties: false

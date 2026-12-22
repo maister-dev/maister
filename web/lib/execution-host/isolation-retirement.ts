@@ -7,6 +7,7 @@ import type { Db } from "./db";
 
 import { and, eq, gt, ne, sql } from "drizzle-orm";
 
+import { publishRunIsolationChanged } from "@/lib/execution-isolation/run-projection-events";
 import {
   CommandEvidenceError,
   parseCommandReceiptV2,
@@ -19,6 +20,7 @@ import { executionCommands, executionIsolationBindings } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { createReceiptRequestDigest } from "./command-receipt";
 import { readCreateIntent } from "./create-intent";
+import { notifyRunIsolationChanged } from "@/lib/runs/peek-wake";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
 
 type Binding = typeof executionIsolationBindings.$inferSelect;
@@ -61,7 +63,7 @@ export async function holdClaimedIsolationRetirement(
 ): Promise<void> {
   await db.transaction(async (tx) => {
     await boundClaimedIsolationRetirementLocks(tx);
-    await tx
+    const [held] = await tx
       .update(executionIsolationBindings)
       .set({
         state: "held",
@@ -77,7 +79,11 @@ export async function holdClaimedIsolationRetirement(
           gt(executionIsolationBindings.claimExpiresAt, sql`clock_timestamp()`),
           ne(executionIsolationBindings.state, "retired"),
         ),
-      );
+      ).returning({ runId: executionIsolationBindings.runId });
+
+    // This recovery path is also called when the Run row is locked. Use the
+    // existing transactional inspector wake without trying to acquire that row.
+    if (held?.runId) await notifyRunIsolationChanged(tx, held.runId);
   });
 }
 
@@ -254,6 +260,7 @@ export async function foldSessionIsolationRetirement(
         claimExpiresAt: null,
       })
       .where(eq(executionIsolationBindings.id, binding.id));
+    await publishRunIsolationChanged(tx, command.runId, binding.id, "retired");
     return "retired";
   }
 
@@ -271,5 +278,6 @@ export async function foldSessionIsolationRetirement(
       claimExpiresAt: null,
     })
     .where(eq(executionIsolationBindings.id, binding.id));
+  await publishRunIsolationChanged(tx, command.runId, binding.id, "held");
   return "held";
 }

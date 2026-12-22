@@ -13,6 +13,7 @@ import { randomUUID } from "node:crypto";
 
 import { and, eq, isNull, ne } from "drizzle-orm";
 
+import { publishRunIsolationChanged } from "@/lib/execution-isolation/run-projection-events";
 import { parseIsolationIntent } from "../../../runtime/execution-isolation";
 import { canonicalCommandJson } from "../../../runtime/command-json";
 
@@ -315,5 +316,6 @@ export async function persistSessionIsolation(
     state: "pending",
     retryDeadlineAt: new Date(protection.expiresAt),
   });
+  await publishRunIsolationChanged(tx, command.runId, id, "pending");
   return id;
 }

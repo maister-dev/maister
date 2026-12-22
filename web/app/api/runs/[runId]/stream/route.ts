@@ -16,6 +16,9 @@ import {
   requireProjectRoleForUser,
 } from "@/lib/authz";
 import { streamAbortSignal } from "@/lib/api/stream-abort-signal";
+import { readRunIsolationProjection } from "@/lib/execution-isolation/run-projection";
+import { RUN_ISOLATION_CHANGED } from "@/lib/execution-isolation/run-projection-contract";
+import { authorizePeekRun } from "@/lib/runs/peek-read-model";
 import { getDb } from "@/lib/db/client";
 import { assertCompanyRunReadAccess } from "@/lib/agents/company-run-read-access";
 import {
@@ -212,7 +215,7 @@ async function latestCanonicalRunSequence(runId: string): Promise<bigint> {
 
 type CanonicalRunEvent = Pick<
   ExecutionEvent,
-  "id" | "runSequence" | "eventType" | "occurredAt" | "hostSessionId"
+  "id" | "runSequence" | "eventType" | "occurredAt" | "hostSessionId" | "source"
 > & {
   payloadIsNull: boolean;
   contextUsageOnly?: boolean;
@@ -231,6 +234,7 @@ async function readCanonicalRunEvents(
     eventType: executionEvents.eventType,
     occurredAt: executionEvents.occurredAt,
     hostSessionId: executionEvents.hostSessionId,
+    source: executionEvents.source,
     payloadIsNull: sql<boolean>`${executionEvents.payload} IS NULL`,
   };
   const columns = options.context
@@ -268,7 +272,9 @@ function buildCanonicalBrowserEvent(
   event: CanonicalRunEvent,
   context: boolean,
 ): Record<string, unknown> {
-  const contextUsageOnly = context && event.contextUsageOnly === true;
+  const isolation = event.eventType === RUN_ISOLATION_CHANGED;
+  const contextUsageOnly =
+    !isolation && context && event.contextUsageOnly === true;
 
   return {
     type: event.eventType,
@@ -278,9 +284,9 @@ function buildCanonicalBrowserEvent(
       event.occurredAt instanceof Date
         ? event.occurredAt.toISOString()
         : String(event.occurredAt),
-    hostSessionId: event.hostSessionId ?? null,
+    hostSessionId: isolation ? null : (event.hostSessionId ?? null),
     ...(contextUsageOnly ? { contextUsageOnly: true } : {}),
-    ...(event.inspector ? { inspector: event.inspector } : {}),
+    ...(!isolation && event.inspector ? { inspector: event.inspector } : {}),
   };
 }
 
@@ -305,6 +311,7 @@ function canonicalRunEventStream(input: {
   startedAt: number;
   context: boolean;
   inspector: boolean;
+  isolation: boolean;
 }): Response {
   const cancellation = new AbortController();
   const signal = streamAbortSignal(input.req, cancellation.signal);
@@ -328,6 +335,7 @@ function canonicalRunEventStream(input: {
       let lastContext = "";
       let lastAttemptContext = "";
       let terminalDeadline: number | null = null;
+      let followsIsolationRetirement: boolean | undefined;
       let terminalProjectionCursor: bigint | null = null;
       const close = (): void => {
         try {
@@ -526,6 +534,36 @@ function canonicalRunEventStream(input: {
             lastEventAt = Date.now();
           }
 
+          const isolationChanged =
+            input.isolation &&
+            events.some(
+              ({ eventType, source }) =>
+                eventType === RUN_ISOLATION_CHANGED && source === "manager",
+            );
+
+          if (
+            input.isolation &&
+            ((checkedStatus &&
+              isTerminal &&
+              followsIsolationRetirement === undefined) ||
+              (followsIsolationRetirement && isolationChanged))
+          ) {
+            const isolation = await readRunIsolationProjection(
+              getDb(),
+              input.run.id,
+            );
+
+            followsIsolationRetirement = isolation.slots.some(
+              ({ retirement }) =>
+                retirement === "active" ||
+                retirement === "pending" ||
+                retirement === "held",
+            );
+          }
+          if (isolationChanged)
+            await authorizePeekRun(input.userId, input.run.id);
+          if (signal.aborted) break;
+
           for (const event of events) {
             const sequence = event.runSequence;
 
@@ -535,6 +573,11 @@ function canonicalRunEventStream(input: {
               );
             }
             cursor = sequence;
+            if (
+              event.eventType === RUN_ISOLATION_CHANGED &&
+              (!input.isolation || event.source !== "manager")
+            )
+              continue;
             if (input.run.runKind === "librarian" && event.payloadIsNull)
               continue;
             controller.enqueue(
@@ -551,7 +594,7 @@ function canonicalRunEventStream(input: {
             lastEventAt = Date.now();
           }
 
-          if (checkedStatus && isTerminal) {
+          if (checkedStatus && isTerminal && !followsIsolationRetirement) {
             if (!trackContext) {
               if (!verifiedThisIteration) await verifyStreamAuth();
               break;
@@ -768,5 +811,6 @@ export async function GET(
     startedAt,
     context: req.nextUrl.searchParams.get("context") === "1",
     inspector: req.nextUrl.searchParams.get("inspector") === "1",
+    isolation: req.nextUrl.searchParams.get("isolation") === "1",
   });
 }
