@@ -147,6 +147,46 @@ describe("real-supervisor harness", () => {
     }
   });
 
+  it("retains the application status failure when archiving also fails after stop", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "lost-log-"));
+    const invocation = await createInvocation(root);
+    const status = new Error("status channel closed");
+
+    try {
+      const child = spawn(
+        process.execPath,
+        ["-e", "setInterval(() => {}, 1000)"],
+        {
+          detached: true,
+          env: {
+            ...process.env,
+            ...(await fixtureProcessEnvironment(invocation)),
+          },
+          stdio: "ignore",
+        },
+      );
+      const fixture = await startOwnedFixture({
+        child,
+        invocation,
+        role: "web",
+        root,
+        logFile: path.join(root, "missing.log"),
+        bootId: "status",
+        killGraceMs: 5_000,
+        ready: async () => undefined,
+        outcome: Promise.reject(status),
+      });
+
+      await expect(fixture.kill("SIGTERM")).rejects.toMatchObject({
+        errors: [status, { code: "ENOENT" }],
+      });
+      expect(child.signalCode).toBe("SIGTERM");
+    } finally {
+      await sweepInvocation(invocation);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("refuses a bind retry when an unverified group member prevents retirement", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "failed-retirement-"));
     const invocation = await createInvocation(root);

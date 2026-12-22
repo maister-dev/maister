@@ -170,12 +170,18 @@ export async function startOwnedFixture(
           await signalInvocationProcess(invocation, capturedIdentity, signal);
         // Closure and namespace status are separate: a rejected status frame
         // must still contain the captured child and preserve its log.
-        await Promise.race([
-          nativeOutcome,
-          new Promise<void>((resolve) => {
-            setTimeout(resolve, input.killGraceMs).unref();
-          }),
-        ]);
+        let grace: NodeJS.Timeout | undefined;
+
+        try {
+          await Promise.race([
+            nativeOutcome,
+            new Promise<void>((resolve) => {
+              grace = setTimeout(resolve, input.killGraceMs).unref();
+            }),
+          ]);
+        } finally {
+          clearTimeout(grace);
+        }
         if (!leaderGone()) {
           await signalInvocationGroup(invocation, pid, "SIGKILL");
           await nativeOutcome;
@@ -192,8 +198,11 @@ export async function startOwnedFixture(
         await assertInvocationGroupEmpty(invocation, pid);
       } catch (error) {
         failures.push(error);
-      } finally {
+      }
+      try {
         await preserveFixtureLog(invocation, logFile);
+      } catch (error) {
+        failures.push(error);
       }
       if (failures.length)
         throw new AggregateError(failures, `${role} status/cleanup failed`);
