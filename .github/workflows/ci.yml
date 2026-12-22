@@ -1104,7 +1104,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: darwin-arm64, runner: macos-15 }
+          - { target: darwin-arm64, runner: macos-15, qualification_mode: --isolation }
           - { target: darwin-x64, runner: macos-15-intel }
           - { target: linux-x64, runner: ubuntu-24.04 }
           - { target: linux-arm64, runner: ubuntu-24.04-arm }
@@ -1151,14 +1151,21 @@ jobs:
         run: node scripts/observe-tests.mjs cold --qualification native-handoff node --test scripts/supervisor-browser-handoff-probe.mjs
       - name: Verify signed native artifact and installed service boundary
         shell: bash
+        env:
+          MAISTER_NATIVE_QUALIFICATION_MODE: ${{ matrix.qualification_mode }}
         run: |
           set -o pipefail
-          node scripts/observe-tests.mjs cold --qualification native-${{ matrix.target }} bash -c 'exec pnpm qualify:supervisor:native-install "$@"' -- "$GITHUB_SHA" "${{ matrix.target }}" | tee native-install.jsonl
+          args=("$GITHUB_SHA" "${{ matrix.target }}")
+          if [[ -n "$MAISTER_NATIVE_QUALIFICATION_MODE" ]]; then
+            args+=("$MAISTER_NATIVE_QUALIFICATION_MODE")
+          fi
+          # Installed isolation verifies the candidate checkout is clean.
+          node scripts/observe-tests.mjs cold --qualification native-${{ matrix.target }} bash -c 'exec pnpm qualify:supervisor:native-install "$@"' -- "${args[@]}" | tee "$RUNNER_TEMP/native-install.jsonl"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: supervisor-native-install-${{ matrix.target }}
-          path: native-install.jsonl
+          path: ${{ runner.temp }}/native-install.jsonl
       - name: Preserve qualification resource observations
         if: always()
         uses: actions/upload-artifact@v7.0.2

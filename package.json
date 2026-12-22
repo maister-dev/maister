@@ -27,7 +27,7 @@
 
     "validate:host-browser-auth-coverage": "node scripts/validate-requirement-coverage.mjs --group host-browser-authorization",
     "validate:supervisor-onboarding-coverage": "node scripts/validate-requirement-coverage.mjs --group supervisor-onboarding",
-    "test:supervisor-onboarding": "node --test scripts/supervisor-native-launchers.test.mjs scripts/supervisor-onboarding-console.test.mjs scripts/supervisor-onboarding-controller.test.mjs",
+    "test:supervisor-onboarding": "node --test scripts/supervisor-native-launchers.test.mjs scripts/supervisor-native-install-workflow.test.mjs scripts/supervisor-onboarding-console.test.mjs scripts/supervisor-onboarding-controller.test.mjs",
     "test:stage-d-evidence": "node --test scripts/stage-d-qualification.test.mjs",
     "validate:ui-compliance-coverage": "node scripts/validate-requirement-coverage.mjs --group ui-compliance",
     "validate:studio-catalog-coverage": "node scripts/validate-requirement-coverage.mjs --group studio-catalog",
