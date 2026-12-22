@@ -1886,7 +1886,7 @@ it("projects required isolation as unavailable during drain on the board and V2 
   expect(await denied.json()).toMatchObject({ details: { reason: "launch_isolation_unavailable" } });
 });
 
-it("IT-ISO-04 promotes the original agent decisions once and loses to an in-flight settings edit", async () => {
+it("IT-ISO-02 and IT-ISO-04 promote the original agent decisions once and refuse stale or over-ceiling admission", async () => {
   const { db, pool } = database;
   const { projectId, runnerId } = fixture;
   const agentId = "offline:delivery";
@@ -1909,7 +1909,13 @@ it("IT-ISO-04 promotes the original agent decisions once and loses to an in-flig
     [agentId, source],
   );
   await pool.query("INSERT INTO agent_project_links(id,agent_id,project_id) VALUES($1,$2,$3)", [randomUUID(), agentId, projectId]);
-  await db.update(platformRuntimeSettings).set({ isolationAdmissionState: "active" }).where(eq(platformRuntimeSettings.id, "singleton"));
+  const [previousPlatform] = await db.select().from(platformRuntimeSettings)
+    .where(eq(platformRuntimeSettings.id, "singleton"));
+  await editIsolationForTest((tx) => tx.update(platformRuntimeSettings).set({
+    isolationAdmissionState: "active",
+    isolationRevision: sql`${platformRuntimeSettings.isolationRevision} + 1`,
+    isolationPolicy: { toolIds: ["codex"], limits: { timeoutMs: 120_000 } },
+  }).where(eq(platformRuntimeSettings.id, "singleton")));
   await db.update(projects).set({
     isolationRevision: sql`${projects.isolationRevision} + 1`, isolationPolicy: null,
   }).where(eq(projects.id, projectId));
@@ -1991,7 +1997,10 @@ it("IT-ISO-04 promotes the original agent decisions once and loses to an in-flig
     const accepted = await first.read();
     expect(accepted).toMatchObject({
       state: "accepted", capture: 1, witness: first.pending.witness, workspace: null,
-      decision: { version: 1, runnerId, required: false, policy: { network: "none", workspace: "worktree" } },
+      decision: {
+        version: 1, runnerId, required: false,
+        policy: { network: "none", workspace: "worktree", toolIds: [], limits: { timeoutMs: 120_000 } },
+      },
     });
     expect(accepted.witness.slots).toEqual([{
       slot: accepted.decision.slot, sourceRevisions: accepted.decision.sourceRevisions, decisionDigest: accepted.digest,
@@ -2024,6 +2033,25 @@ it("IT-ISO-04 promotes the original agent decisions once and loses to an in-flig
     expect(await stale.submit()).toEqual(stale.receipt);
     expect(await first.read()).toEqual(accepted);
 
+    await db.update(projects).set({
+      isolationRevision: sql`${projects.isolationRevision} + 1`,
+      isolationPolicy: { toolIds: [], limits: { timeoutMs: 60_000 } },
+    }).where(eq(projects.id, projectId));
+    const tighter = await reserve();
+    await reconcilePendingTaskLaunchSources(db);
+    const narrowed = await tighter.read();
+    expect(narrowed).toMatchObject({
+      state: "accepted",
+      capture: 1,
+      witness: tighter.pending.witness,
+      decision: {
+        version: 1, runnerId, required: false,
+        policy: { network: "none", workspace: "worktree", toolIds: [], limits: { timeoutMs: 60_000 } },
+      },
+    });
+    expect(narrowed.decision.policyDigest).not.toBe(accepted.decision.policyDigest);
+    expect(await first.read()).toEqual(accepted);
+
     const taskId = randomUUID();
     const query = new URLSearchParams({ taskId, agentId, runnerId, workspace: "worktree" });
     const agentOptions = () => TASK_OPTIONS(new Request(`http://localhost/api/task-launch-intents/options?${query}`, {
@@ -2040,6 +2068,37 @@ it("IT-ISO-04 promotes the original agent decisions once and loses to an in-flig
     } finally {
       vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
     }
+    const target = { taskId, agentId, runnerId, workspace: "worktree", ...selection } as const;
+    const beforeCeiling = await taskLaunchV2Preview(db, taskId, target);
+    const effects = async () => (await db.execute(sql`SELECT
+      (SELECT count(*) FROM task_launch_requests) AS requests,
+      (SELECT count(*) FROM task_launch_intents) AS intents,
+      (SELECT count(*) FROM execution_host_slot_reservations) AS slots,
+      (SELECT count(*) FROM runs) AS runs,
+      (SELECT count(*) FROM execution_assignments) AS assignments,
+      (SELECT count(*) FROM workspaces) AS workspaces,
+      (SELECT count(*) FROM execution_commands) AS commands`)).rows;
+    const beforeRefusal = await effects();
+    await db.update(projects).set({
+      isolationRevision: sql`${projects.isolationRevision} + 1`,
+      isolationPolicy: { required: true, workspace: "repo_read" },
+    }).where(eq(projects.id, projectId));
+    const ceiling = {
+      code: "PRECONDITION",
+      details: {
+        reason: "launch_isolation_access_exceeds_ceiling",
+        field: "workspace",
+        limitingLayer: "project",
+      },
+    };
+    await expect(taskLaunchV2Preview(db, taskId, target)).rejects.toMatchObject(ceiling);
+    await expect(acceptVersionedInteractiveTaskLaunch(db, actor, {
+      ...target,
+      expectedTaskRevision: beforeCeiling.taskRevision,
+      expectedSettingsToken: beforeCeiling.settingsToken,
+    }, randomUUID())).rejects.toMatchObject(ceiling);
+    expect(await effects()).toEqual(beforeRefusal);
+
     await db.update(projects).set({
       isolationRevision: sql`${projects.isolationRevision} + 1`,
       isolationPolicy: { required: true, network: "none" },
@@ -2074,6 +2133,10 @@ it("IT-ISO-04 promotes the original agent decisions once and loses to an in-flig
     expect((await pool.query("SELECT id FROM task_launch_requests WHERE task_id=$1", [taskId])).rowCount).toBe(0);
   } finally {
     setDefaultTransportForTests(fixtureTransport);
+    await editIsolationForTest((tx) => tx.update(platformRuntimeSettings).set({
+      isolationRevision: sql`${platformRuntimeSettings.isolationRevision} + 1`,
+      isolationPolicy: previousPlatform.isolationPolicy,
+    }).where(eq(platformRuntimeSettings.id, "singleton")));
   }
 });
 
