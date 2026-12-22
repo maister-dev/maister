@@ -15,6 +15,10 @@ import { and, asc, eq } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 
 import {
+  WORKSPACE_CHECKPOINT_OPERATION,
+  WORKSPACE_GIT_CHECKPOINT_PREFIX,
+} from "../../../runtime/workspace-prepare";
+import {
   readWorkspaceOutputVerificationRequest,
   workspaceOutputVerificationRequestDigest,
 } from "../../../runtime/workspace-output-verification";
@@ -28,6 +32,7 @@ import { flowYamlV1Schema } from "@/lib/config.schema";
 import {
   artifactInstances,
   executionCommands,
+  executionHosts,
   flowRevisions,
   flowRunnerRemaps,
   flows,
@@ -35,7 +40,9 @@ import {
   runs,
   runSessionIncarnations,
   tasks,
+  workspaces,
 } from "@/lib/db/schema";
+import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { WorkspaceOutputVerificationResponseSchema } from "@/lib/execution-host/workspace-prepare-schema";
 import { outputVerificationCommandId } from "@/lib/execution-host/workspace-output-verification-control";
 import { manifestDigest } from "@/lib/flows/digest";
@@ -46,6 +53,7 @@ import {
   TASK_LAUNCH_V2_MEDIA_TYPE,
   taskLaunchV2ReceiptSchema,
 } from "@/lib/tasks/launch-v2-receipt";
+import { git } from "@/test-support/git-fixture";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
 
 const session = vi.hoisted(() => ({ userId: "" }));
@@ -57,6 +65,7 @@ vi.mock("@/auth", () => ({
 type RepairRequest = Readonly<{
   prompt: string;
   onSessionUnavailable: "fail" | "new_session";
+  requiresRepositoryChange?: true;
 }>;
 const deferEdit: RepairRequest = {
   prompt: "defer-offline-edit. Create offline-edit.txt.",
@@ -89,6 +98,9 @@ async function installRepairFlow(
         settings: { workspaceAccess: "write", mcps: [] },
         action: { prompt: request.prompt },
         output: {
+          ...(request.requiresRepositoryChange
+            ? { changes: { required: true, paths: [path] } }
+            : {}),
           produces: [
             {
               id: "offline-edit",
@@ -225,6 +237,7 @@ async function verifyCorrection(
   expected: Readonly<{
     sessionMode: "live_reuse" | "session_resume" | "fresh_fallback";
     promptOrdinal: number;
+    originalChangeMissing?: true;
   }>,
 ): Promise<{
   first: string | null;
@@ -244,12 +257,16 @@ async function verifyCorrection(
     status: "repaired",
     usedTurns: 1,
     originalFailure: {
-      deficiencies: [{ code: "file_missing", artifactId: "offline-edit" }],
+      deficiencies: [
+        ...(expected.originalChangeMissing ? [{ code: "changes_missing" }] : []),
+        { code: "file_missing", artifactId: "offline-edit" },
+      ],
     },
     rounds: [
       {
         round: 1,
-        ...expected,
+        sessionMode: expected.sessionMode,
+        promptOrdinal: expected.promptOrdinal,
         outcome: "repaired",
       },
     ],
@@ -381,6 +398,84 @@ async function withRepairAttempt(
       });
     },
   );
+}
+
+async function verifyPreAttemptGitCheckpoint(
+  db: Db,
+  host: NativeHost,
+  nodeAttemptId: string,
+): Promise<void> {
+  const [attempt] = await db
+    .select({ runId: nodeAttempts.runId, assignmentId: nodeAttempts.executionAssignmentId,
+      checkpointRef: nodeAttempts.checkpointRef })
+    .from(nodeAttempts)
+    .where(eq(nodeAttempts.id, nodeAttemptId));
+  const { runId } = attempt;
+  const [workspace] = await db.select({
+    handle: workspaces.executionWorkspaceId,
+    generation: workspaces.workspaceGeneration,
+    hostId: workspaces.executionHostId,
+    baseCommit: workspaces.baseCommit,
+  }).from(workspaces)
+    .where(eq(workspaces.runId, runId));
+  const commands = await db.select().from(executionCommands)
+    .where(eq(executionCommands.runId, runId))
+    .orderBy(asc(executionCommands.createdAt));
+  const { handle, generation, baseCommit } = workspace;
+
+  if (!handle || !generation || !baseCommit) throw new Error("Missing prepared checkout");
+  const checkpoints = commands.filter(({ kind }) => kind === "workspace.checkpoint");
+
+  expect(checkpoints).toHaveLength(1);
+  const [checkpoint] = checkpoints;
+  const create = commands.find(({ kind }) => kind === "session.create");
+
+  if (!create || !checkpoint.completedAt) throw new Error("Missing settled checkpoint or initial create");
+  expect(checkpoint).toMatchObject({
+    state: "succeeded",
+    executionAssignmentId: attempt.assignmentId,
+    executionHostId: workspace.hostId,
+    assignmentEpoch: create.assignmentEpoch,
+    targetSessionId: handle,
+  });
+  expect(checkpoint.completedAt.getTime()).toBeLessThanOrEqual(create.createdAt.getTime());
+  expect(attempt.checkpointRef).toBe(WORKSPACE_GIT_CHECKPOINT_PREFIX + checkpoint.id);
+  expect(commands.filter(({ kind }) => kind === "workspace.restore")).toEqual([]);
+  const [selectedHost] = await db.select().from(executionHosts)
+    .where(eq(executionHosts.id, checkpoint.executionHostId));
+
+  expect(selectedHost.hostKey).toBe(host.capability.hostKey);
+  const { getWorkspaceCommandReceipt } = transportForExecutionHost(selectedHost);
+
+  if (!getWorkspaceCommandReceipt) throw new Error("Missing workspace receipt transport");
+  const receipt = await getWorkspaceCommandReceipt(checkpoint.id);
+  const checkout = host.checkoutPath(handle);
+  const tree = await git(checkout, "rev-parse", baseCommit + "^{tree}");
+  const result = { generation, checkpointId: checkpoint.id, tree, baseTree: tree };
+
+  expect(checkpoint.result).toMatchObject(result);
+  expect(receipt).toMatchObject({
+    phase: "completed",
+    commandId: checkpoint.id,
+    operationId: WORKSPACE_CHECKPOINT_OPERATION,
+    target: { kind: "workspace", handle, generation },
+    eventId: checkpoint.result?.eventId,
+    outcomeSha256: checkpoint.result?.outcomeSha256,
+    owner: {
+      runId,
+      hostKey: selectedHost.hostKey,
+      assignmentId: checkpoint.executionAssignmentId,
+      assignmentEpoch: checkpoint.assignmentEpoch,
+    },
+    result,
+  });
+  const prefix = `refs/maister/owned-checkpoints/${handle}/${generation}`;
+  const snapshot = `${prefix}/${checkpoint.id}`;
+
+  expect(await git(checkout, "for-each-ref", "--format=%(refname)", prefix)).toBe(snapshot);
+  expect(await git(checkout, "rev-parse", snapshot + "^1")).toBe(baseCommit);
+  expect(await git(checkout, "rev-parse", snapshot + "^{tree}")).toBe(tree);
+  expect(await git(checkout, "rev-parse", "HEAD")).toBe(baseCommit);
 }
 
 async function runWithLostVerificationReply(
@@ -638,12 +733,16 @@ it("T16 resumes verification of an original missing file without retiring the pr
 
 it("T16 resumes a checkpointed protected Darwin Flow to repair its missing file", async () => {
   await withRepairAttempt(
-    deferEdit,
+    {
+      ...deferEdit,
+      requiresRepositoryChange: true,
+    },
     async ({ db, host, projectId, root, run }) => {
       const runId = await runWithCheckpoint(db, host, run);
       const prompts = await verifyCorrection(db, host, runId, projectId, root, {
         sessionMode: "session_resume",
         promptOrdinal: 1,
+        originalChangeMissing: true,
       });
 
       expect(prompts.second).not.toBe(prompts.first);
@@ -669,6 +768,7 @@ it("T16 resumes a checkpointed protected Darwin Flow to repair its missing file"
           resume: first.acpId,
         },
       ]);
+      await verifyPreAttemptGitCheckpoint(db, host, prompts.nodeAttemptId);
       await verifyNativeRetirement(db, host, runId, [creates[0].id]);
     },
   );
