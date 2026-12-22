@@ -7,13 +7,13 @@ Planning review master: [bac7508790df3c523cfa6633aa66470a0673c980](https://githu
 Implementation base: [177e92cda01b66ce0c01026589dc09595b0497ed](https://github.com/maister-dev/maister/commit/177e92cda01b66ce0c01026589dc09595b0497ed)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
 
-**Progress** — 15 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
+**Progress** — 16 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
 
 | Phase | Complete | In progress | Conditional, waiting for evidence | Other open |
 | --- | --- | --- | --- | --- |
 | 1 — Inventory, failure classification and baseline | T04a | T01, T02, T03, T04 | — | — |
 | 2 — Observability and resource lifecycle | T05, T07, T08a | T06, T08 | — | — |
-| 3 — PostgreSQL lifecycle and pilot | T10 | T09, T11 | T12 | — |
+| 3 — PostgreSQL lifecycle and pilot | T10, T11 | T09 | T12 | — |
 | 4 — Typed domain fixtures | — | T13, T14, T15, T16 | — | — |
 | 5 — Systemic instability and incident closure | — | T17, T18, T19, T20, T21 | — | — |
 | 6 — Large integration suites and support | T22, T23, T24, T25 | — | — | — |
@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C3 warm confirmation and C4 read projection verification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C4 portfolio and Inbox readbacks, C2 startup failures and C1 sampler loss. Hosted CI is not authorized.
 
 ## Settings
 
@@ -248,10 +248,10 @@ pnpm --filter @maister/supervisor test:integration
 - [x] **T10 M** Exercise the existing main and main+Brain template contracts. Verify frozen source, independent writes of identical keys, clone URL propagation, committed visibility on a second connection, two workers/worktrees, template shutdown during allocation, connection leak refusal, failed migration and death. Close every pool before ordinary DROP, keep leak evidence and explicit errors. No FORCE drops or reuse of a failed template. Keep prepared data immutable, deterministic and independent of paths, clocks, authority or live sessions.
   - [x] Pass all five real template controls including concurrent private writes with identical keys and second-connection readback.
   - [x] Verify independent worktrees and owner death on Node 24 and 26. Verify a deliberate SQL migration failure with real PostgreSQL on Node 24.
-- [ ] **T11 M** Run matched original vs suite-template pilots in `web/lib/brain/__tests__/knowledge-review-queue.integration.test.ts` and `web/app/api/v1/ext/inbox/reviews/__tests__/route.integration.test.ts`. Confirm compatible repeated starts first. Isolate the IT-HPL-03 pair in `lib/execution-host/__tests__/selected-host-pair.integration.test.ts` as a multi-client comparison, retain dedicated controls for actual death/transport. Compare each pilot with its own original version under the same case count, seeds and pool cap. Both review suites use main+Brain. The two IT-HPL-03 cases supply the main-only arm. Compare startup, clone, migrations, connections, peak RSS, WAL/disk, elapsed and teardown. Existing triggers, brain-launch-axes and inherited-workspace are regression controls only. Exercise a single-start negative cost control. Avoid changing pool size, domain setup and DB lifecycle in the same experiment.
+- [x] **T11 M** Run matched original vs suite-template pilots in `web/lib/brain/__tests__/knowledge-review-queue.integration.test.ts` and `web/app/api/v1/ext/inbox/reviews/__tests__/route.integration.test.ts`. Confirm compatible repeated starts first. Isolate the IT-HPL-03 pair in `lib/execution-host/__tests__/selected-host-pair.integration.test.ts` as a multi-client comparison, retain dedicated controls for actual death/transport. Compare each pilot with its own original version under the same case count, seeds and pool cap. Both review suites use main+Brain. The two IT-HPL-03 cases supply the main-only arm. Compare startup, clone, migrations, connections, peak RSS, WAL/disk, elapsed and teardown. Existing triggers, brain-launch-axes and inherited-workspace are regression controls only. Exercise a single-start negative cost control. Avoid changing pool size, domain setup and DB lifecycle in the same experiment.
   - [x] Run six paired samples per arm, 36 selected passes each. Revert the candidate after its time gain missed the frozen limit and RSS rose.
   - [x] Repeat the single-start negative control with the storage probe on a dedicated client. Verify three starts in each arm and unchanged collection. Measure all three cold pairs, including holder, clone and pool closure.
-  - [ ] Complete isolated cold and warm measurements, WAL, disk and single-start controls.
+  - [x] Complete the isolated paired pilot with identical collection digest, lifecycle, connection, storage and time receipts. Reject throughput rollout after both cold and warm gains missed the frozen bound.
 - [ ] **T12 C** Expand only winning cohorts, first multiple-start main, then compatible main+Brain. Migrate one domain batch at a time. For single-start files compare no change against invocation-local leases only if migration time dominates. Key by invocation, image, storage and ordered lineage hashes. Limit outstanding clones by measured connection/storage headroom. Record a reason for every retained specialized owner.
 
 ```sh
@@ -985,6 +985,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C4 T13. RED named beforeAll lost the enclosing suite. The direct and named hook controls now retain the parent without absorbing sibling IDs. Both Node lines passed 68/68 and docs passed. With 828 primary test IDs, 1,081/4,424 Web integration inserts (151/669 Run writes) are linked through literal or caller IDs. Eight hook paths now carry IDs. The remainder need case-specific review, including scenarios outside primary matrices.
 
 - C3 T11. Invalid diagnostic run excluded. A pre-migration query on the fixture pool acquired a client before the current writer initializer was attached. Both IT-HPL-03 cases failed on the real task writer guard. Probe postgres with a separate read-only query and disconnect on every sample in both arms. Single-start control 3/3 each, WAL 66516 vs 130207 KiB. Cold 18/18 per arm, median 49.22 vs 41.93 s. C4 portfolio and Inbox require private writable data to replace cross-case state and table deletes. Before qualification require a matching title multiset, one container and one main migration per file, a clean drop per title and zero remaining sessions. Record the isolation cost separately. Do not claim throughput gains from changing a shared-state baseline.
+
+- C3 T11. Node 26.13.1 Darwin arm64 71ea88d61, digest ade6197e9705, 36/36 per arm, plus priming 6/6 each. Cold stock [48.15,49.22,49.31] vs template [41.64,41.93,43.37] s, warm [47.67,47.53,49.48] vs [40.12,40.33,40.74]. Median savings 7.29 and 7.34 s < 11.97. Cold/warm file medians stock→template ms K02/K04 5542→3489 and 5543→3380, K10/K11 9181→6924 and 8846→6723, IT-HPL-03 28686→26566 and 28356→25302. Six vs three starts and main migrations (541 files), four vs two Brain (19), six clean clone drops, 6→12 closed pools and median 13→20 connections excluding probes, all sweeps clean. Cold/warm totals in median ms ready 7529→3910/7441→3676, migrate 5696→2743/5446→2732, clone 0→265/0→246, stop 1194→746/1205→708. Max individual RSS 519716864→517783552 bytes passes, peak sampled tree 2444064→2532688 KiB. Cold/warm median WAL 132036→173881/132039→173883 KiB, max sampled DB 57351→91533 KiB and WAL segments 32768→65536 KiB. Six stock and five candidate Docker polls lost. Exclude container memory conclusions. T12 has no winning cohort.
 
 ## Commit Plan
 
