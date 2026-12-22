@@ -5,6 +5,7 @@ import {
   closeTestPool,
   createTestPool,
   startMainAndBrainPostgresTestDbTemplate,
+  startMainPostgresTestDbTemplate,
 } from "../pg-container";
 
 it("clones the migrated schema without sharing case writes or rebuilding containers", async () => {
@@ -171,4 +172,64 @@ it("settles a pending allocation before stopping its template", async () => {
       ],
     }),
   ]);
+});
+
+it("keeps identical keys private across main clones and exposes committed writes on each second connection", async () => {
+  const template = await startMainPostgresTestDbTemplate({
+    databaseName: "main_clone_visibility",
+    poolMax: 2,
+  });
+
+  onTestFinished(() => template.stop());
+
+  async function verifyClone(marker: string): Promise<string> {
+    const database = await template.createDatabase();
+
+    try {
+      const name = new URL(database.databaseUrl).pathname.slice(1);
+      const writer = await database.pool.connect();
+
+      try {
+        await writer.query(
+          "CREATE TABLE private_key (id integer PRIMARY KEY, value text)",
+        );
+        await writer.query("INSERT INTO private_key VALUES (1, $1)", [marker]);
+        const result = await database.pool.query<{
+          name: string;
+          writer: string;
+          value: string;
+          brain: string | null;
+        }>(`SELECT current_database() AS name,
+          current_setting('maister.task_launch_writer') AS writer,
+          value, to_regclass('drizzle.__drizzle_brain_migrations') AS brain
+          FROM private_key WHERE id = 1`);
+
+        expect(result.rows).toEqual([
+          { name, writer: "v3", value: marker, brain: null },
+        ]);
+      } finally {
+        writer.release();
+      }
+
+      return name;
+    } finally {
+      await database.stop();
+    }
+  }
+
+  const clones = await Promise.allSettled([
+    verifyClone("first"),
+    verifyClone("second"),
+  ]);
+  const errors = clones.flatMap((clone) =>
+    clone.status === "rejected" ? [clone.reason] : [],
+  );
+
+  if (errors.length)
+    throw new AggregateError(errors, "Main clone visibility failed");
+  const names = clones.flatMap((clone) =>
+    clone.status === "fulfilled" ? [clone.value] : [],
+  );
+
+  expect(new Set(names).size).toBe(2);
 });

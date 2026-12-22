@@ -5,7 +5,7 @@ Created: 2026-12-21
 Planning branch base: `b0620f5e332acc14872a910993cf18a6d4de6be3` (PR #80 merged)
 Reviewed master: [bac7508790df3c523cfa6633aa66470a0673c980](https://github.com/maister-dev/maister/commit/bac7508790df3c523cfa6633aa66470a0673c980)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
-Status: Local implementation in progress. Current work: C7 and C10 candidate controls. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: remote-company and browser gates. Hosted CI is not authorized.
 
 ## Settings
 
@@ -480,6 +480,8 @@ Use workflow job IDs below. Unless specified otherwise, ubuntu-latest, Node 24.2
 - T26a/T28 partial. 45 config and browser files now derive auth and runtime state from a registered temporary owner. Nine actual lists returned the prior counts and root removal receipts. Discovery dispatches by collected project and file, comparing test IDs and repeat indexes at execution. Real mixed native grep rejected before PostgreSQL and removed the private root. 28 E2E unit checks passed including interruption during allocation after a causal barrier. Web typecheck passed. Real selection parity and parallel journeys remain to qualify.
 
 - T35. The mandatory owner passed 39/39 suites, all 550 cases and 53 required IDs in one invocation at 95479264a, 604.51 s wall, one cold build and matching packaged reuse. Compared with old 947.23 s failed sample, no savings inference. Reviewed file/ancestor/title multiplicities retained in scripts/external-integration-titles.json, IDs and paths in scripts/external-case-inventory.json. The only removed execution is the second identical invocation of each of these cases on labelled PRs. Original titles, paths, owner and behavior survive at the mandatory Web integration boundary. Same-SHA candidate validation remains. Missing External or routine file, stale and partial receipts, interrupted completion and cleanup controls passed in 55/55. Stricter build stamp check added after that run. T35a still needs physical prebuild interruption and candidate verification.
+
+- T10. Five real template controls passed. Added two concurrent main clones writing the same table/key and reading the distinct committed value through a second physical connection with current writer capability, URL and main-only migration assertions. Existing main+Brain, freeze, leak and interrupted-allocation witnesses remain. Cross-worktree and forced termination checks remain.
 
 ## Commit Plan
 
