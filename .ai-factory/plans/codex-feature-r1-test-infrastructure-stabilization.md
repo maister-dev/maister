@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C2 and C5 targeted regression checks. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C5 Scratch owner handoff and C4 query fixtures. Hosted CI is not authorized.
 
 ## Settings
 
@@ -198,6 +198,7 @@ pnpm validate:ai-output-repair-coverage
 - [ ] **T06 M** Register each acquired disposer immediately, including setup children. Stop intake, abort workers and timers, drain SSE/HTTP/WebSocket/ACP, close browser contexts, browser and servers, verify process groups, close pools before DB/container, detach Git worktrees before roots. Continue independent cleanup after errors, aggregate in causal order. Preserve numeric child failure when cleanup also fails. Test failed Web/Supervisor startup and `web/e2e/global-setup.ts` pool release.
   - [x] Preserve child exit 7 on database cleanup failure and close the global setup pool on startup error.
   - [x] Inject an early failure in K11/K12 before seeding. Prove pool shutdown and environment restoration independently of the original failure and preserve HTTP listener disposal.
+  - [x] Register both ACP journals before Supervisor startup in permission deadline and host-pressure park. Dispose continuation, event and projection workers before their transport and DB.
   - [ ] Complete the shutdown matrix for live clients, failed servers and partially initialized fixtures.
 - [ ] **T07 M** Exercise `retryFixtureStart` (currently broad restart retries) against non-bind failures and failed retirement. Restrict retries to proven transient bind races after retirement, preserve fixed ports, explicit 3-attempt allocation policy and original causes. Correlate /login and /health with boot identity and early exit. Keep watchdog, reaper and verified signal checks. Record 16 KiB fixture tails and existing PG 200-line/64 KiB/3 s bounds, cap total diagnostic bytes and record truncation without losing the first failure.
   - [x] Reproduce 20 non-bind retries and a competing valid health response. Pass the three real Supervisor cases on both Node versions.
@@ -900,6 +901,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T28. Initial collection skipped the only case after shared stub import rejected a missing state owner. Private registered state and ordered teardown now allow the original real HTTP/SSE loop to complete 1/1 through Review on Node 24.22.3. No shared browser directory.
 
 - T18. The complete remainder failed three E11 and ADR-165 expectations. Check initial zero, projected spend and first-sweep notification. Restrict the stale-read barrier to the selected Run after observing the real spend. Keep the concurrent stop and warning assertions. Budget watchdog passed 68/68 on Node 24.22.3.
+
+- T06. Found two private adapter journal directories created with no matching removal. Both pass through the registered canonical root helper now. Reused the projection worker scope and registered the continuation when acquired. Original repaired owners 26/26 and revised lifetime owners 26/26 on Node 24.22.3, including registry expiry, pressure and worktree isolation.
 
 ## Commit Plan
 

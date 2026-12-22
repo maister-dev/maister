@@ -28,8 +28,6 @@ import type { RealSupervisor } from "@/test-support/real-supervisor";
 import type { SupervisorFaultProxy } from "@/test-support/supervisor-fault-proxy";
 
 import { randomUUID } from "node:crypto";
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { and, asc, eq } from "drizzle-orm";
@@ -38,18 +36,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as fullSchema from "@/lib/db/schema";
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import { setDefaultTransportForTests } from "@/lib/execution-host/default-transport";
-import { canonicalProjectors } from "@/lib/execution-host/events/projection-runtime";
-import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
-import {
-  startProjectionWorker,
-  type ProjectionWorker,
-} from "@/lib/execution-host/events/projection-worker";
 import { mintPlacement } from "@/lib/execution-host/placement";
-import { resetRegistrarStateForTests } from "@/lib/execution-host/registrar";
-import {
-  localHost,
-  resetResolverForTests,
-} from "@/lib/execution-host/resolver";
+import { localHost } from "@/lib/execution-host/resolver";
 import { startFlowContinuationWorker } from "@/lib/flows/graph/continuation-worker";
 import { runFlow } from "@/lib/flows/runner";
 import { createHitlRequest } from "@/lib/runs/hitl-create";
@@ -63,16 +51,15 @@ import {
 import { applyHostPressureSample } from "@/lib/scheduler/system-sweeps";
 import { runSchedulerTick } from "@/lib/scheduler/tick-service";
 import { resumeHostPausedInterrupts, respondToHitl } from "@/lib/services/hitl";
+import { ownedTempDirectory } from "@/test-support/worktree-test-root";
+import { startPromptOwnerProjection } from "@/test-support/prompt-owner-projection";
 import { addWorktree, initRepo } from "@/test-support/git-fixture";
 import { seedGraphRun } from "@/test-support/graph-run-seed";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
-import {
-  startRealSupervisor,
-  useRealSupervisorUrl,
-} from "@/test-support/real-supervisor";
+import { startRealSupervisor } from "@/test-support/real-supervisor";
 import { startSupervisorFaultProxy } from "@/test-support/supervisor-fault-proxy";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
@@ -82,12 +69,8 @@ let testDatabase: StartedPostgresTestDb;
 let db: Db;
 let sup: RealSupervisor;
 let proxy: SupervisorFaultProxy;
-let projectionWorker: ProjectionWorker;
-let continuationWorker: { stop: () => Promise<void> } | null = null;
-let restoreUrl: () => void = () => {};
+const resources = new AsyncDisposableStack();
 let hosts: ExecutionHosts;
-const previousWorktreesRoot = process.env.MAISTER_WORKTREES_ROOT;
-const previousRuntimeRoot = process.env.MAISTER_RUNTIME_ROOT;
 
 // W2: the first park of the named run throws inside the driver.
 const parkFault = vi.hoisted(() => ({ runId: null as string | null }));
@@ -244,8 +227,12 @@ beforeAll(async () => {
   testDatabase = await startMainPostgresTestDb({
     databaseName: "adr183_host_pressure_park",
   });
+  resources.defer(() => testDatabase.stop());
   db = testDatabase.db as unknown as Db;
-  const journalDir = await mkdtemp(join(tmpdir(), "adr183-park-journal-"));
+  const journalDir = await ownedTempDirectory(
+    resources,
+    "adr183-park-journal-",
+  );
 
   sup = await startRealSupervisor({
     fixture: "mock-acp-adapter-resumable.mjs",
@@ -269,36 +256,21 @@ beforeAll(async () => {
       MOCK_ACP_HOLD_AFTER_FLOOD: "1",
     },
   });
+  resources.defer(() => sup.kill());
   proxy = await startSupervisorFaultProxy(sup.url);
-  restoreUrl = useRealSupervisorUrl(proxy.url);
-  process.env.MAISTER_WORKTREES_ROOT = join(sup.runtimeRoot, "worktrees");
-  process.env.MAISTER_RUNTIME_ROOT = join(sup.runtimeRoot, "manager");
+  resources.defer(() => proxy.close());
+  resources.defer(() => {
+    vi.unstubAllEnvs();
+  });
+  vi.stubEnv("MAISTER_WORKTREES_ROOT", join(sup.runtimeRoot, "worktrees"));
+  vi.stubEnv("MAISTER_RUNTIME_ROOT", join(sup.runtimeRoot, "manager"));
   setDefaultTransportForTests(null);
-  resetRegistrarStateForTests();
-  resetResolverForTests();
+  startPromptOwnerProjection(resources, db, proxy.url);
   await db.insert(schema.users).values({ id: "u-1", email: "u-1@test.local" });
   hosts = createExecutionHosts({ db });
-  projectionWorker = startProjectionWorker({
-    db,
-    projectors: canonicalProjectors,
-  });
 }, 180_000);
 
-afterAll(async () => {
-  restoreUrl();
-  if (previousWorktreesRoot === undefined)
-    delete process.env.MAISTER_WORKTREES_ROOT;
-  else process.env.MAISTER_WORKTREES_ROOT = previousWorktreesRoot;
-  if (previousRuntimeRoot === undefined)
-    delete process.env.MAISTER_RUNTIME_ROOT;
-  else process.env.MAISTER_RUNTIME_ROOT = previousRuntimeRoot;
-  await continuationWorker?.stop();
-  await stopRuntimeEventConsumers();
-  await projectionWorker?.stop();
-  await proxy?.close();
-  await sup?.kill();
-  await testDatabase?.stop();
-});
+afterAll(() => resources.disposeAsync());
 
 describe("ADR-183 D3-flow — host-pressure park and auto-resume", () => {
   it("parks a flooding node and a node refused at start; the sweep resumes the first WITH its context and the second fresh, both on attempt 1", async () => {
@@ -357,11 +329,13 @@ describe("ADR-183 D3-flow — host-pressure park and auto-resume", () => {
     // The live driver yields (W2); the continuation worker replays the stored
     // completion into the park.
     await flowA;
-    continuationWorker = startFlowContinuationWorker({
+    const continuationWorker = startFlowContinuationWorker({
       db,
       runtimeRoot,
       executionHosts: hosts,
     });
+
+    resources.defer(() => continuationWorker.stop());
     const parkedA = await waitFor(
       async () => interruptOf(a.runId),
       "A's host-paused interrupt (after the W2 replay)",
