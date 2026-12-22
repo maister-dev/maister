@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C4 evidence join and C7 default execution. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C5 combined recovery experiment and C7/C9 broad runs. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -280,6 +280,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Recover enclosing suite IDs for hooks and join literal test and caller IDs to primary requirement entries. Verify identical counts on both Node lines and classify the ten indirect sites in the C4 evidence.
   - [x] Resolve 60 exported writers through named imports in 508 consuming test files. Check exact bindings, shadowing, aliases, local wrappers and named hooks on both Node lines. Keep unresolved dispatch outside automatic attribution.
   - [x] Trace the ten Pending Scratch Run writes and eight default sessions in input delivery to the production Scratch step and runner snapshot. Preserve explicit private completion, rebind and local package exceptions.
+  - [x] Join literal IDs, distinct requirement rows and helpers to each write. On both Node lines link 704/709 in-suite Run writes and 12/56 shared Run writes to bound consumers. Preserve evidence gaps in dynamic dispatch, hook-only and unnumbered cases.
   - [ ] Assign intent and requirements to each site and compare valid readback against admission.
 - [ ] **T14 M** Separate readonly scenario definitions, pure typed builders using schema insert types, transaction-bound persistence, real provisioning, owned disposal and outcome assertions. Pass explicit database/client, clock and namespace derived from invocation, worker, case and semantic label. Stable labels support replay, unique physical IDs prevent collision. Return narrow readonly handles. Separate functions for predecessor writers and invalid states, each naming the broken invariant. No arbitrary override bags or flag-driven universal builder.
   - [x] Separate typed graph task and Run definitions from persistence and isolate generated paths.
@@ -1135,6 +1136,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 T26–27. Delete the unconditional seed and unchecked whole-file cast. Product first send owns the project whose total Run count it checks. Agent mentions and social board use separate installed data. All eleven original browser lists resolved, Web typecheck, focused ESLint, 26 wrapper tests, inventory, requirements and validate:docs:all passed. Earlier member and Scratch cohorts matched their 49 and 21 original cases on two workers. Mixed Product and full execution still required.
 
 - C4/C8/C10. Seven changed event owners passed 40/40, clean sweep, Web typecheck, focused ESLint and requirements passed. Independently on detached 7ea4b170e, 38f2d96f-ad49-4f09-ae71-3f8ae4b77be4 passed 6,002/6,002 remainder cases, 6,348.69 s elapsed and time -l maximum RSS 18,672,877,568 bytes. Concurrent development load excludes a paired performance claim. C7 Chromium/Firefox Product set on 70c60cb80 matched 30/30 original occurrences.
+
+- C4 T13. RED missing fixtureWriteLinks, then 42/42 selector checks and 75/75 Stage A/B controls on Node 24.22.3 and 26.13.1. Inventory counted 4,596 suite writes and 445 helper writes. A shared unnumbered hook stays visible even when another consumer has a matrix link. No inferred sibling requirement. The local socket suite required running outside the filesystem sandbox.
 
 ## Commit Plan
 

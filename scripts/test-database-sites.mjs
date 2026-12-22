@@ -174,6 +174,45 @@ export function fixtureWriterImports(file, source, idPattern, writers) {
   return consumers;
 }
 
+// Link only the enclosing case or a bound call. A shared helper can serve an
+// unnumbered hook as well as a numbered test. Keep both facts visible.
+export function fixtureWriteLinks(rows, requirements) {
+  const imported = new Map();
+  for (const row of rows) {
+    for (const { owner, helper, callers } of row.fixtureImports) {
+      const key = owner + "\0" + helper;
+      const entries = imported.get(key) ?? [];
+      entries.push({ path: row.path, callers });
+      imported.set(key, entries);
+    }
+  }
+
+  return (path, write) => {
+    const consumers = new Set();
+    const testIds = new Set();
+    let unnumbered = false;
+    function collect(file, callers) {
+      for (const { ids } of callers) {
+        consumers.add(file);
+        if (!ids.length) unnumbered = true;
+        for (const id of ids) testIds.add(id);
+      }
+    }
+    collect(path, write.scope === "shared" ? write.callers ?? [] : [write]);
+    for (const name of write.exports ?? []) {
+      for (const entry of imported.get(path + "\0" + name) ?? [])
+        collect(entry.path, entry.callers);
+    }
+    const ids = [...testIds].sort();
+    const primary = new Map();
+    for (const id of ids) {
+      for (const ref of requirements.get(id) ?? [])
+        primary.set(ref.group + "\0" + ref.id, ref);
+    }
+    return { consumers: [...consumers].sort(), testIds: ids, primaryFor: [...primary.values()], unnumbered };
+  };
+}
+
 export function fixtureWrites(file, source, idPattern) {
   if (!/\binsert\s*(?:\(|into\b)/i.test(source)) return [];
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);

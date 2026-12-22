@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { validateStandaloneReceipt, assertCurrentReport, laneFailure, isolationCaseTitles, laneConcurrency, lanePackages, laneSuites, vitestArgs, validateLaneReport, requiredIsolationCases, webShardFiles, webRemainderFiles, parseLaneInvocation } from "./run-stage-ab-tests.mjs";
 import { compareWebShards } from "./compare-web-shards.mjs";
 import { ciTestReceipt } from "./ci-test-receipt.mjs";
-import { databaseRetention, databaseSites, databaseWrapperCalls, fixtureWriterImports, fixtureWrites } from "./test-database-sites.mjs";
+import { databaseRetention, databaseSites, databaseWrapperCalls, fixtureWriterImports, fixtureWrites, fixtureWriteLinks } from "./test-database-sites.mjs";
 import { compareTestCases, compareVitestList } from "./compare-test-cases.mjs";
 import { COVERAGE_GROUPS } from "./validate-requirement-coverage.mjs";
 import { externalIntegrationFiles } from "./validate-external-collection.mjs";
@@ -176,6 +176,23 @@ test("fixture consumers resolve only exported writers through named imports and 
     { owner, helper: "seed", callers: [{ line: 5, scope: "beforeEach", ids: [] }] },
     { owner, helper: "second", callers: [{ line: 6, scope: "case", ids: ["IT-DB-01"] }] },
   ]);
+  const runner = { path: "web/lib/case.ts", fixtureImports: readers, ids: ["IT-DB-02"] };
+  const requirements = new Map([["IT-DB-01", [{ group: "storage", id: "DB-01" }]]]);
+  const link = fixtureWriteLinks([runner], requirements);
+  assert.deepEqual(link(owner, writes[0]), {
+    consumers: ["web/lib/case.ts"],
+    testIds: ["IT-DB-01"],
+    primaryFor: [{ group: "storage", id: "DB-01" }],
+    unnumbered: true,
+  });
+  assert.deepEqual(link("other.ts", writes[0]), {
+    consumers: [], testIds: [], primaryFor: [], unnumbered: false,
+  });
+  assert.deepEqual(link(runner.path, { scope: "shared", ids: [], callers: [
+    { scope: "case", ids: ["IT-DB-02"] }, { scope: "case", ids: ["IT-DB-02"] },
+  ] }), {
+    consumers: ["web/lib/case.ts"], testIds: ["IT-DB-02"], primaryFor: [], unnumbered: false,
+  });
 });
 
 test("shared fixture writes resolve only bound local callers through recursion and shadowing", () => {

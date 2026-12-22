@@ -9,7 +9,7 @@ import YAML from "yaml";
 
 import { browserFixtureProfile } from "../web/e2e/browser-fixture-profiles.ts";
 import { selectBrowserSeed } from "../web/e2e/browser-selection.ts";
-import { databaseRetention, databaseSites, databaseWrapperCalls, fixtureWriterImports, fixtureWrites } from "./test-database-sites.mjs";
+import { databaseRetention, databaseSites, databaseWrapperCalls, fixtureWriterImports, fixtureWrites, fixtureWriteLinks } from "./test-database-sites.mjs";
 import { compareTestCases, compareVitestList } from "./compare-test-cases.mjs";
 import { isolationFiles, laneSuites, webRemainderFiles, webShardFiles } from "./run-stage-ab-tests.mjs";
 import { COVERAGE_GROUPS, matrixRows, testIdPattern, testIdsInSource } from "./validate-requirement-coverage.mjs";
@@ -367,8 +367,15 @@ const comparisons = references.map((file, i) => {
   });
   return compareVitestList(discovery, reports[i]);
 });
+const linkWrite = fixtureWriteLinks(rows, requirements);
+function withFixtureLinks(row) {
+  if (!row.writes.length) return row;
+  const writes = row.writes.map(write => ({ ...write, evidence: linkWrite(row.path, write) }));
+  return { ...row, writes };
+}
 console.log(JSON.stringify({
   revision: git("rev-parse", "HEAD").trim(), platform: process.platform, node: process.version,
   primaryByTestId: Object.fromEntries(requirements),
-  files: rows.length, vitestFiles: collected.length, groups: Object.keys(COVERAGE_GROUPS), workflow: workflowInventory(), databaseOwners, fixtureOwners, rows, reports, browserProfiles, comparisons,
+  files: rows.length, vitestFiles: collected.length, groups: Object.keys(COVERAGE_GROUPS), workflow: workflowInventory(), databaseOwners,
+  fixtureOwners: fixtureOwners.map(withFixtureLinks), rows: rows.map(withFixtureLinks), reports, browserProfiles, comparisons,
 }));

@@ -23,7 +23,10 @@ The scope distinguishes hooks, individual cases and shared helpers. IDs
 come from enclosing literal titles or the literal prefix of a template.
 A hook inherits IDs from its enclosing suite. Join each title ID to
 `primaryByTestId` for matrix requirements, including IDs on local callers.
-A file's `primaryFor` includes other scenarios. Never assign all those
+Each write's `evidence` lists `consumers`, `testIds` and distinct `primaryFor`
+entries reached through these bindings. `unnumbered` records a case or hook
+without a literal ID, even when another consumer has one. Empty consumers
+require manual tracing. A file's `primaryFor` includes other scenarios. Never assign all those
 requirements to every write. Absence of a primary link leaves the intent
 for manual review.
 For shared local functions, `callers` follows direct calls and named test
