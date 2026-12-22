@@ -29,7 +29,10 @@ test("scenario A — node settings are visible on the run-detail panel", async (
 
   await page.goto(`/runs/${fx.runId}?inspector=open`);
 
-  const inspector = page.getByTestId("run-inspector");
+  const inspector = page.getByRole("region", {
+    name: "Run inspector",
+    exact: true,
+  });
   const flow = inspector.getByRole("tab", { name: "Flow", exact: true });
 
   await flow.click();
@@ -39,7 +42,7 @@ test("scenario A — node settings are visible on the run-detail panel", async (
     .locator("summary", { hasText: "Node settings" })
     .click();
 
-  const panel = page.getByRole("heading", {
+  const panel = inspector.getByRole("heading", {
     name: "Node settings",
     exact: true,
   });

@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 browser worktree isolation and C10 remainder replay. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C7 M11c and C4 typed fixtures. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -481,6 +481,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Give each Plan Review its own project, parent and children with a validated PlanReviewV1 question and option set. Verify reverse insertion, per-answer receipts and parent chat across three repetitions with two workers.
   - [x] Give the clipboard assignment its own principal, trusted installation, agent stem and grants. Prove its image survives a 201 and detail reload, then run all six assignment cases in the same Chromium database.
   - [x] Use atomic project-local task numbers, named default sessions, per-case Run provisioning and disposal for task context and transcript. Verify both in the two-worker history group.
+  - [x] Prove rework and comment submission have no shared mutable gate with child navigation and Gate Chat. Replay all five consumers together, 36 first-attempt passes including setup.
   - [ ] Move remaining mutable scenarios to independent provisioning and verify concurrent writers.
 - [ ] **T28 M** Move auth setup, storageState, all direct fixtures.json readers, .runtime, fake-gh, stub sessions, logs and Git roots together under owned paths. Coordinate E2E_PORT and E2E_SUPERVISOR_PORT, preserve explicit allocation semantics. Use cancellation-aware owned preparation children, with the invocation environment before migration and seed. Keep migrations before server guard and login. Preserve volume-backed `live-company-brain-specialists.spec.ts` and `live-stand-specialists.spec.ts` with native seed and empty Run ledger. Reject incompatible mixed requests. Include `web/e2e/auth.setup.ts`, config-level `storageState`, Librarian runtime directories and `web/e2e/output-repair-rework.spec.ts` direct readers. Avoid copying mutable storage state across users. Cover unauthorized access and mixed project visibility with parallel workers.
   - [x] Move auth and runtime paths in 45 browser/config files to private roots and reject mixed native selections before provisioning.
@@ -1036,6 +1037,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7/C9. 7ea4b170e two-worker history group 37/37, standalone cutover 2/2 matching complete Chromium titles with clean sweeps. Librarian receipt RED before wiring. Stage A/B controls 70/70 then targeted workflow tests 39/39 on 24.22.3 and 26.13.1. Real prior Chromium report and discovery digest match (107 owners, 421 results) with synthetic CI metadata only. Requirements and docs green. Actual uploads pending.
 
 - C7 T26/T27. At 077bab770 the rework and peek owners intersected on m11a, Gate Chat and comment submission on reviewComments. Both intersections are empty after separating project and Run owners. Wrapper 28/28, focused ESLint, Web types after fixing the generic key lookup, requirements and docs pass. Real browsers pending.
+
+- C7. b9df29d59 five-owner standard install 36/36 with setup exact title match, no leaks. Selected review profile 19/20, M11c strict summary locator saw two elements, one in the accessible Run inspector. Scope the summary and heading to that named region. Rerun outstanding.
 
 ## Commit Plan
 
