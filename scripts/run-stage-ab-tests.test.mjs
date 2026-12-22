@@ -391,24 +391,26 @@ test("qualification observations have unique groups and stay outside mandatory a
       "dependencies", "onboarding", "web-lint", "web-check", "host-lint", "host-check", "host-unit", "host-integration",
       "mcp-check", "mcp-build", "mcp-stdio", "mcp-unit", "mcp-wire", "stand-check", "stand-integration",
     ]],
+    ["execution-runtime-supervisor", ["dependencies", "runtime", "lane-contracts"]],
     ["execution-isolation", ["preflight-1", "part-1"]],
     ["execution-isolation-complete", ["combined"]],
     ["execution-image", ["image-build", "image-mcp", "image-binary", "image-http", "image-users", "image-addressed", "image-assigned"]],
     ["execution-stage-d-replicas", ["replica-host", "replica-web", "replica-build", "replicas"]],
-    ["execution-supervisor-native-install", ["native-linux-x64"]],
+    ["execution-supervisor-native-install", ["native-dependencies", "native-service", "native-platform", "native-onboarding", "native-handoff", "native-linux-x64"]],
     ["execution-stage-d-artifacts", ["predecessor-install", "predecessor-build", "enrollment", "candidate-build", "evidence", "scratch", "proxy"]],
   ]);
   for (const [job, groups] of owners) {
     const { steps } = workflow.jobs[job];
     const commands = steps.flatMap(step => Array.from((step.run ?? "")
       .replaceAll("${{ matrix.part }}", "1").replaceAll("${{ matrix.target }}", "linux-x64")
-      .matchAll(/node (?:\.\.\/)?scripts\/observe-tests\.mjs cold --qualification ([\w-]+) /gu), match => match[1]));
+      .matchAll(/node (?:\.\.\/)*scripts\/observe-tests\.mjs cold --qualification ([\w-]+) /gu), match => match[1]));
     assert.deepEqual(commands, groups, job);
     const uploads = steps.filter(step => step.with?.path === "${{ runner.temp }}/maister-qualification/*.json");
     assert.equal(uploads.length, 1, job);
     assert.equal(uploads[0].if, "always()");
     const suffix = job === "execution-isolation" ? "-${{ matrix.part }}" :
-      job === "execution-supervisor-native-install" ? "-${{ matrix.target }}" : "";
+      job === "execution-supervisor-native-install" ? "-${{ matrix.target }}" :
+      job === "execution-runtime-supervisor" ? "-${{ matrix.node }}" : "";
     assert.equal(uploads[0].with.name, "resources-" + job + suffix + "-attempt-${{ github.run_attempt }}");
   }
 });

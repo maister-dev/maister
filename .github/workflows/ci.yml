@@ -587,10 +587,10 @@ jobs:
           version: 11.3.0
           cache: true
           cache_dependency_path: pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
+      - run: node scripts/observe-tests.mjs cold --qualification dependencies pnpm install --frozen-lockfile
       - run: pnpm runtime:check
-      - run: pnpm test:runtime
-      - run: pnpm test:stage-ab-lane
+      - run: node scripts/observe-tests.mjs cold --qualification runtime pnpm test:runtime
+      - run: node scripts/observe-tests.mjs cold --qualification lane-contracts pnpm test:stage-ab-lane
       - name: Run Supervisor A/B integration
         id: measured_integration
         env:
@@ -616,6 +616,14 @@ jobs:
           name: execution-runtime-supervisor-node-${{ matrix.node }}
           path: ${{ runner.temp }}/maister-observation/test-resources-*/maister-ab-supervisor-*/vitest.json
           if-no-files-found: error
+      - name: Preserve runtime and lane resource observations
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: resources-execution-runtime-supervisor-${{ matrix.node }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-qualification/*.json
+          retention-days: 7
+          if-no-files-found: warn
 
   node26-web-unit:
     name: Node 26 Web unit tests
@@ -1111,15 +1119,17 @@ jobs:
           version: 11.3.0
           cache: true
           cache_dependency_path: pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
+      - shell: bash
+        run: node scripts/observe-tests.mjs cold --qualification native-dependencies bash -c 'exec pnpm install --frozen-lockfile'
       - name: Test Windows service startup and peer refusal
         if: runner.os == 'Windows'
-        run: go test -mod=readonly ./...
+        run: node ../../scripts/observe-tests.mjs cold --qualification native-service go test -mod=readonly ./...
         working-directory: deploy/windows
-      - run: pnpm --filter @maister/supervisor test:unit src/__tests__/workspace-platform.test.ts
+      - shell: bash
+        run: node scripts/observe-tests.mjs cold --qualification native-platform bash -c 'exec pnpm --filter @maister/supervisor test:unit src/__tests__/workspace-platform.test.ts'
       - name: Validate launchd definitions and terminal input
         if: runner.os == 'macOS'
-        run: pnpm test:supervisor-onboarding
+        run: node scripts/observe-tests.mjs cold --qualification native-onboarding pnpm test:supervisor-onboarding
       - name: Install Chromium for the POSIX socket and browser handoff fixture
         if: runner.os != 'Windows'
         shell: bash
@@ -1131,7 +1141,7 @@ jobs:
           fi
       - name: Exercise the POSIX browser handoff on accepted sockets
         if: runner.os != 'Windows'
-        run: node --test scripts/supervisor-browser-handoff-probe.mjs
+        run: node scripts/observe-tests.mjs cold --qualification native-handoff node --test scripts/supervisor-browser-handoff-probe.mjs
       - name: Verify signed native artifact and installed service boundary
         shell: bash
         run: |

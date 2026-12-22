@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T38, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C4 historical and scoped cohorts, C5 streaks and C7 persona and specialist verification. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: browser profile isolation and shuffled project links. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -666,7 +666,8 @@ node scripts/validate-requirement-coverage.mjs --group operational-preparation-r
   - [x] Attribute successful setup, frozen dependency and Playwright install steps across three first attempts. Exclude queue time, skipped work, failures and inherited outcomes from cost totals. Confirm the existing pnpm store cache and lockfile key.
   - [x] Verify receipt creation before dependencies exist in a clean detached checkout with an offline frozen install. Observe zero Docker samples with the unreachable endpoint.
   - [x] Attribute the shared-slot waits of 958,724 and 252,666 ms separately from browser phase spans. Check both completed receipts with zero cleanup errors and retain the one container departure during sampling as incomplete memory evidence.
-  - [ ] Compare matching install, browser provisioning, resource headroom and cross-worktree lock release before any further cache or worker changes.
+  - [x] Verify one-slot ownership between the untouched 177e92cda worktree and the candidate on both local Node versions. After a confirmed waiter and SIGKILL of the holder, observe acquisition in 252 ms and 250 ms respectively, then a clean exit.
+  - [ ] Compare matching install, browser provisioning and resource headroom before any further cache or worker changes.
 - [ ] **T39 M** Integrate the C1 sampler and inventory receipts per job/attempt including selection, source SHA, build identity, first failure, exit and cleanup even after cancellation where possible. Test wrong SHA, partial uploads, mixed attempts, unexpected skips and empty selection. Separate diagnostic retention from required signed evidence. Write sidecar receipts outside existing strict isolation and Stage D payloads, upload even on failure where possible, and test name/path changes against `scripts/isolation-ci-workflow.test.mjs`, `scripts/isolation-ci-evidence.test.mjs` and `scripts/stage-d-qualification.test.mjs`. Do not upload unreviewed auth state, raw cores, environment, private logs or per-sample traces. Keep a sanitized, bounded summary on unexpected interruption. Update `CONTRIBUTING.md` and the analytics with exact partition commands and current budgets.
   - [x] Capture local resource and selection receipts with revision, job and attempt fields. Verify the peer and lane refusal tests.
   - [x] Wire bounded diagnostics for External and A/B Web and Supervisor. Exercise the External and Supervisor report join locally and reject identity, selection and build drift.
@@ -680,7 +681,8 @@ node scripts/validate-requirement-coverage.mjs --group operational-preparation-r
   - [x] Wire separate resource files for isolation, combined gate, image, replicas, native targets and installed Stage D. Verify 75/75 on Node 24 and 26 and recheck foreign SHA and repeat-write refusal on Node 24. Preserve raw owner directories and exit codes.
   - [x] Instrument the Docker-free job's frozen install, onboarding, lint, checks and package test commands in 15 disjoint groups. Require the separate always-upload artifact and preserve the Web unit and MCP report validators.
   - [x] Separate replica-build, predecessor-install, predecessor-build and candidate-build under the existing resource uploads. Keep invocation revision, pinned predecessor and original smoke evidence distinct. Require both ordered builds before the signed Scratch witness.
-  - [ ] Verify actual uploads, cancellation and measurement cost for these jobs. Cover the remaining owners, keeping diagnostics outside the strict isolation and Stage D payloads.
+  - [x] Extend the existing runtime matrix and native sidecars to the previously uncovered package, lane, OS service and browser handoff checks. Require unique per-Node attempt names and preserve native qualification arguments.
+  - [ ] Verify actual uploads, cancellation and measurement cost for these jobs. Keep diagnostics outside strict owner payloads.
 
 ```sh
 pnpm test:stage-ab-lane
@@ -1225,6 +1227,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C4, C7 and C8. Freeze the review of 751 Run writers at 2269c446f. On Darwin arm64 under local diagnostic load the two groups at cef87ff1c passed 6/6 and 5/5. Setup, collection, build, execution and cleanup took 9,590/507/106,387/27,044/287 and 6,814/361/67,228/27,724/295 ms. Separate build digests and the real handle check prove replacement refusal. No evidence of compatibility with a shared build, or of hosted resource savings.
 
 - C4 T13/T16 real PostgreSQL on Node 24.22.3. Two graph subjects in a single invocation, same title, different project, task and Run keys. Pre-admission counters [1,1] became [2,2]. Real createTask allocated [2,2] in both arms because the service can repair a stale counter. Preserve production recovery and avoid an extra UPDATE.
+
+- C9 T38/T39. The workflow contract found no runtime preflight groups. Both Node versions now pass all 76 checks including the native profile variants and runtime uploads. Confirmed cross-worktree release after holder death using private temporary lock directories. Hosted Windows, macOS and Linux execution and actual uploads remain open.
 
 ## Commit Plan
 
