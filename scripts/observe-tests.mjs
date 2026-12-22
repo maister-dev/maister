@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -13,13 +13,17 @@ assert(["cold", "warm"].includes(profile) && command, "Usage: node scripts/obser
 const directory = await mkdtemp(join(process.env.MAISTER_TEST_EVIDENCE_DIR ?? tmpdir(), "test-resources-"));
 const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 const identity = {
-  schema: 1, observation: randomUUID(), profile, revision, platform: process.platform, arch: process.arch,
+  schema: 2, observation: randomUUID(), profile, revision, platform: process.platform, arch: process.arch,
   node: process.versions.node, run: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT,
   job: process.env.GITHUB_JOB, workers: process.env.MAISTER_TEST_MAX_WORKERS,
 };
 const started = performance.now();
 const observed = new Map();
 const containers = new Map();
+const maxRecords = 4096;
+let truncated = false;
+let missedTicks = 0;
+let missedDockerTicks = 0;
 let dockerSamples = 0;
 let dockerFailures = 0;
 let peakContainers = 0;
@@ -40,6 +44,10 @@ async function sampleContainers() {
       assert.ok(match && ids.includes(match[1]), "Incomplete Docker stats");
       const [, id, value, unit] = match;
       const bytes = Number(value) * 1024 ** ["B", "KiB", "MiB", "GiB"].indexOf(unit);
+      if (!containers.has(id) && containers.size >= maxRecords) {
+        truncated = true;
+        continue;
+      }
       containers.set(id, Math.max(containers.get(id) ?? 0, Math.round(bytes)));
     }
   }
@@ -51,29 +59,34 @@ let peakProcesses = 0;
 
 // Never persist command lines, credentials or unrelated process identities.
 async function sample(root) {
-  const { stdout } = await run("ps", ["-axo", "pid=,ppid=,rss=,time=,comm="], {
-    timeout: 2000, maxBuffer: 8 * 1024 * 1024,
+  const { stdout } = await run("ps", ["-axo", "pid=,ppid=,pgid=,rss=,time=,lstart=,comm="], {
+    env: { ...process.env, LC_ALL: "C" }, timeout: 2000, maxBuffer: 8 * 1024 * 1024,
   });
   const children = new Map();
   let first;
   for (const line of stdout.split("\n")) {
-    const row = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/.exec(line);
+    const row = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+\s+\S+\s+\d+\s+\S+\s+\d+)\s+(.+)$/.exec(line);
     if (!row) continue;
     if (Number(row[1]) === root) first = row;
     const parent = Number(row[2]);
     if (!children.has(parent)) children.set(parent, []);
     children.get(parent).push(row);
   }
-  if (!first) return;
+  if (!first) {
+    missedTicks++;
+    return;
+  }
   const now = Math.round(performance.now() - started);
   const queue = [first];
   let rss = 0;
-  for (const [, id, , kib, cpu, commandName] of queue) {
+  for (const [, id, parent, group, kib, cpu, start, commandName] of queue) {
     const pid = Number(id);
     const role = /playwright|chromium|firefox|chrome|vitest|next-server|node|git|postgres|docker/i.exec(commandName.split("/").at(-1))?.[0].toLowerCase() ?? "other";
-    const previous = observed.get(pid);
-    observed.set(pid, {
-      pid, role, firstMs: previous?.firstMs ?? now, lastMs: now, cpu,
+    const key = id + "/" + start;
+    const previous = observed.get(key);
+    if (!previous && observed.size >= maxRecords) truncated = true;
+    else observed.set(key, {
+      pid, parent: Number(parent), group: Number(group), start, role, firstMs: previous?.firstMs ?? now, lastMs: now, cpu,
       peakKiB: Math.max(previous?.peakKiB ?? 0, Number(kib)),
     });
     rss += Number(kib);
@@ -84,6 +97,24 @@ async function sample(root) {
   samples++;
 }
 
+function snapshot() {
+  return {
+    ...identity, samples, failedSamples, missedTicks, missedDockerTicks, truncated,
+    peakTreeKiB: samples ? peakTreeKiB : null, peakProcesses: samples ? peakProcesses : null,
+    dockerSamples, dockerFailures, peakContainers: dockerSamples ? peakContainers : null,
+    observedProcesses: observed.size, elapsedMs: Math.round(performance.now() - started),
+  };
+}
+
+async function persist(summary) {
+  const staging = join(directory, "resources.tmp");
+  await writeFile(staging, JSON.stringify({
+    ...summary, containerPeaksBytes: [...containers.values()], processes: [...observed.values()],
+  }), { mode: 0o600 });
+  await rename(staging, join(directory, "resources.json"));
+}
+
+await persist({ ...snapshot(), complete: false });
 console.error(JSON.stringify({ event: "test-observation-start", directory, ...identity }));
 const child = spawn(command, args, {
   stdio: "inherit",
@@ -97,15 +128,23 @@ process.on("SIGINT", interrupt);
 let pending;
 let dockerPending;
 const dockerInterval = setInterval(() => {
-  if (dockerPending) return;
+  if (dockerPending) {
+    missedDockerTicks++;
+    return;
+  }
   dockerPending = sampleContainers().catch(error => {
     dockerFailures++;
     if (dockerFailures === 1) console.error(JSON.stringify({ event: "docker-sample-failed", code: error.code }));
   }).finally(() => { dockerPending = undefined; });
 }, 3000);
 function tick() {
-  if (pending || !child.pid) return;
-  pending = sample(child.pid).catch(error => {
+  if (pending || !child.pid) {
+    missedTicks++;
+    return;
+  }
+  pending = sample(child.pid).then(() => {
+    if (samples === 1 || samples % 10 === 0) return persist({ ...snapshot(), complete: false });
+  }).catch(error => {
     failedSamples++;
     if (failedSamples === 1) console.error(JSON.stringify({ event: "test-sample-failed", code: error.code }));
   }).finally(() => { pending = undefined; });
@@ -113,8 +152,12 @@ function tick() {
 tick();
 const interval = setInterval(tick, 1000);
 let status;
+let launchError;
 try {
   status = await completed;
+} catch (error) {
+  launchError = error.code ?? "UNKNOWN";
+  status = [null, null];
 } finally {
   clearInterval(interval);
   clearInterval(dockerInterval);
@@ -124,14 +167,7 @@ try {
 const [code, signal] = status;
 const elapsedMs = Math.round(performance.now() - started);
 await Promise.all([pending, dockerPending]);
-const summary = {
-  ...identity, code, signal, elapsedMs, samples, failedSamples,
-  peakTreeKiB: samples ? peakTreeKiB : null, peakProcesses: samples ? peakProcesses : null,
-  dockerSamples, dockerFailures, peakContainers: dockerSamples ? peakContainers : null,
-  observedProcesses: observed.size, truncated: observed.size > 4096,
-};
+const summary = { ...snapshot(), complete: true, code, signal, launchError, elapsedMs };
 console.error(JSON.stringify({ event: "test-observation-end", ...summary }));
-await writeFile(join(directory, "resources.json"), JSON.stringify({
-  ...summary, containerPeaksBytes: [...containers.values()].slice(0, 4096), processes: [...observed.values()].slice(0, 4096),
-}), { flag: "wx", mode: 0o600 });
+await persist(summary);
 process.exitCode = code ?? (signal === "SIGINT" ? 130 : signal === "SIGTERM" ? 143 : 1);

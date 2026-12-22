@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -90,4 +90,25 @@ test("unset bypasses coordination, invalid budgets refuse to execute", () => {
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /must be a positive integer/);
   }
+});
+
+test("resource observations preserve the failed launch without leaking command arguments", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "maister-observe-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const observer = fileURLToPath(new URL("./observe-tests.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [
+    observer, "cold", path.join(directory, "missing"), "Bearer private-argument",
+  ], {
+    encoding: "utf8",
+    env: { ...process.env, MAISTER_TEST_EVIDENCE_DIR: directory },
+  });
+
+  assert.equal(result.status, 1);
+  assert.doesNotMatch(result.stderr, /private-argument/);
+  const start = JSON.parse(result.stderr.split("\n")[0]);
+  const report = JSON.parse(await readFile(path.join(start.directory, "resources.json"), "utf8"));
+  assert.equal(report.launchError, "ENOENT");
+  assert.equal(report.peakTreeKiB, null);
+  assert.equal(report.code, null);
+  assert.equal(report.complete, true);
 });
