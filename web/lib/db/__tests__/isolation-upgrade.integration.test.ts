@@ -13,6 +13,8 @@ import {
   type EffectiveIsolationPolicy,
 } from "../../../../runtime/isolation-access-policy";
 
+import { seedInFlightIsolationUpgrade } from "./isolation-upgrade-fixture";
+
 import { testRunnerSnapshot } from "@/lib/__tests__/runner-fixtures";
 import {
   seedLocalHost,
@@ -275,9 +277,15 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
       await database.pool.query("RESET maister.isolation_writer");
       const project = await seedProjectRow(database.db);
       const runId = await seedRun(database.db, { projectId: project.id });
+      const verifyInFlight = await seedInFlightIsolationUpgrade(
+        database,
+        project,
+        runId,
+      );
 
       await upgradeMainTestDb(database, predecessor);
       await declareCurrentTestDatabaseWriter(database);
+      await verifyInFlight();
       const {
         rows: [row],
       } = await database.pool.query(
@@ -362,11 +370,15 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
       } finally {
         oldWriter.release();
       }
+      await database.pool.query(
+        "UPDATE platform_runtime_settings SET isolation_admission_state='drain' WHERE id='singleton'",
+      );
+      await verifyInFlight();
     } finally {
       await database.stop();
     }
   });
-  it("installs cleanly and fences applied evidence, expired session commands and compaction by the original assignment", async () => {
+  it("IT-EDGE-ISO-24 fences applied evidence, expired session commands and interrupted compaction through drain", async () => {
     const database = await startMainPostgresTestDb({
       databaseName: "execution_isolation_clean",
     });
@@ -914,6 +926,20 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
           retired_at=date_trunc('milliseconds',statement_timestamp()),updated_at=date_trunc('milliseconds',statement_timestamp())
           WHERE id=$1 RETURNING retired_at`;
 
+        // Rolling back admission retains this live owner's obligations and writer floor.
+        await connection.query(
+          "UPDATE platform_runtime_settings SET isolation_admission_state='drain' WHERE id='singleton'",
+        );
+        await expect(
+          connection.query(insertRun, [
+            randomUUID(),
+            project.id,
+            {
+              slots: [decision],
+              workspace: { ...decision, slot: "workspace_command" },
+            },
+          ]),
+        ).rejects.toMatchObject({ constraint: "isolation_admission_disabled" });
         await expect(
           connection.query(compactCommand, [command]),
         ).rejects.toMatchObject({
@@ -943,6 +969,34 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
           ),
         ).rejects.toMatchObject({ constraint: "isolation_binding_immutable" });
 
+        const interrupted = await database.pool.connect();
+
+        try {
+          await interrupted.query("BEGIN");
+          expect(
+            (await interrupted.query(compactCommand, [command])).rowCount,
+          ).toBe(1);
+        } finally {
+          // Simulate worker loss between the two compaction writes.
+          interrupted.release(true);
+        }
+        const retained = await connection.query(
+          `SELECT b.state, b.retirement_digest, b.isolation_intent IS NOT NULL AS intent,
+             c.create_intent IS NOT NULL AS original, c.retired_at
+           FROM execution_isolation_bindings b JOIN execution_commands c ON c.id=b.command_id
+           WHERE b.id=$1 FOR UPDATE`,
+          [binding],
+        );
+
+        expect(retained.rows).toEqual([
+          {
+            state: "retired",
+            retirement_digest: retirementDigest,
+            intent: true,
+            original: true,
+            retired_at: null,
+          },
+        ]);
         await connection.query("BEGIN");
         const retired = await connection.query<{ retired_at: Date }>(
           compactCommand,
@@ -973,6 +1027,9 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
         connection.release();
       }
 
+      await database.pool.query(
+        "UPDATE platform_runtime_settings SET isolation_admission_state='active' WHERE id='singleton'",
+      );
       await proveTaskCapture(database, host.id, runtime);
       await proveSettingEditLedger(database);
       await database.pool.query(updateSettings, [project.id, null, 2]);
