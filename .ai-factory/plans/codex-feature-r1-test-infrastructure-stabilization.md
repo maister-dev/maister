@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C4 Workbench and C10 remainder. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C5 runner readiness and C10 remainder. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -285,6 +285,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Keep sibling task numbers unique within one project and explicitly reuse across projects. Pass all nine wait-resolver cases and the real HITL host-pressure owner.
   - [x] Isolate 0406 HITL and attempt writes from the current Drizzle model and assert the exact 0544 null defaults after the Company upgrade.
   - [x] Verify the graph storage correction across the 26 permission deadline, host pressure, context mount and worktree cases.
+  - [x] Validate typed recovery, delegation, host and Workbench definitions against Drizzle. Require Scratch inputs before writes and use a common clock for Run status and workspace fields.
   - [ ] Verify named invalid states and explicit clock and namespace handling across domains.
 - [ ] **T15 M** Migrate one complete vertical path per row below, then repeat by consumer group. Use production creation, review, grant and admission services for ordinary scenarios where feasible. For a costly precondition use a minimal typed writer with differential readback through the production consumer. Preserve authoritative pins and separate permission checks. Log creation counts/IDs and lineage, never secret material.
   - [x] Migrate 14 graph seed consumers and repair the invalid ADR-082 manifest. Recheck the affected suite 11/11.
@@ -303,6 +304,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Reuse the graph writer in node status, timeline and evidence projections. Keep graph relationships and explicit state, exclude workspaces and sessions, and verify the one-query guard.
   - [x] Replace eight random task number writes across six Run route owners. Verify five sibling numbers and cross-project reuse in 45 cases, retaining legacy attempt baselines.
   - [x] Retire untyped schema casts, invalid node kind, random task numbers and bulk deletion in the two Portfolio owners. Compare all 49 original titles and check distinct databases, pool closure and the real Inbox denial on both Node lines.
+  - [x] Route numbered Workbench tasks through insertExistingTask. Read back the counter before production admission, create task 13 after task 12 and check the published branch for the original task.
   - [ ] Complete current-state migrations, two-namespace and denial controls and review raw exceptions.
 
 | Existing seam | Explicit composition and witnesses |
@@ -1043,6 +1045,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7. b9df29d59 five-owner standard install 36/36 with setup exact title match, no leaks. Selected review profile 19/20, M11c strict summary locator saw two elements, one in the accessible Run inspector. Scope the summary and heading to that named region. Rerun outstanding.
 
 - C4 T13. Node 24/26 selector tests 40/40 each. Inventory with current working writers agrees on 1,080 imports, 4,373 reachable caller records and 997 with primary IDs. Static leads only. C7 c7d0a8185 selected review 20/20, M11c setup plus three pairs 7/7. Both exact project/title multisets with first attempts only, clean sweeps and zero leaks.
+
+- C4. Workbench persisted nextTaskNumber 1 instead of 13. createTask repaired the stale fixture in production. Verify 13 before creation and retain the publication witness. Passed 307 cases in 25 owners, 165 in 54 historical suites, 28 wrapper cases, Web types after correcting caller types, lint, documentation and requirements. PostgreSQL reclaimed a port binding timeout before SQL in the historical group.
 
 ## Commit Plan
 

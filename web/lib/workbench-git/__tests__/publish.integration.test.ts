@@ -11,7 +11,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { eq } from "drizzle-orm";
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import {
   afterAll,
   afterEach,
@@ -23,6 +22,7 @@ import {
   vi,
 } from "vitest";
 
+import { createTask } from "@/lib/services/tasks";
 import { MaisterError } from "@/lib/errors";
 import {
   artifactInstances,
@@ -52,6 +52,7 @@ import {
 import {
   clearWorkbenchGitTables,
   seedWorkbenchRun,
+  type WorkbenchRunSeed,
   workspaceRow,
 } from "@/test-support/workbench-git-seed";
 
@@ -61,7 +62,7 @@ vi.mock("@/lib/worktree", async (orig) => {
   return { ...actual, remoteBranchHead: vi.fn(actual.remoteBranchHead) };
 });
 
-let db: NodePgDatabase<typeof import("@/lib/db/schema")>;
+let db: StartedPostgresTestDb["db"];
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 vi.mock("@/lib/authz", () => ({
@@ -104,7 +105,9 @@ afterEach(async () => {
   });
 });
 
-async function seeded(opts: { taskTitle?: string; status?: string } = {}) {
+async function seeded(
+  opts: { taskTitle?: string; status?: WorkbenchRunSeed["status"] } = {},
+) {
   const branch = `maister/task-${Math.random().toString(36).slice(2)}/attempt-2`;
   const worktree = await addRunWorktree(root, repo.parent, branch);
   const seed = await seedWorkbenchRun(db, {
@@ -809,6 +812,19 @@ describe("publish under a public branch name", () => {
   it("renders the template, pushes internal:public with an upstream, and records the publication after the push", async () => {
     const run = await seeded();
     const head = await gitIn(run.worktree, ["rev-parse", "HEAD"]);
+    const [owner] = await db
+      .select({ next: projects.nextTaskNumber })
+      .from(projects)
+      .where(eq(projects.id, run.projectId));
+
+    expect(owner.next).toBe(13);
+    const followUp = await createTask(
+      { title: "Follow up", prompt: "Check the redirect" },
+      { projectId: run.projectId },
+      db,
+    );
+
+    expect(followUp).toMatchObject({ taskKey: "ABC", number: 13 });
 
     const result = await publish(run.runId);
 

@@ -20,14 +20,9 @@ vi.mock("next/server", async (original) => ({
 import { awaitTokenAuditWrites } from "@/test-support/token-audit-quiescence";
 import { historicalChildFixtureAdmission } from "@/test-support/queued-delegation";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
-import * as fullSchema from "@/lib/db/schema";
+import * as schema from "@/lib/db/schema";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
-
-// FIXME(any): the delegation suites write seed rows through an untyped schema
-// view because the typed insert builders reject the loose fixture literals.
-// This mirrors test-support/graph-run-seed.ts's single shared cast.
-const schema = fullSchema as unknown as Record<string, any>;
 
 export type DelegationSeedCtx = {
   pool: Pool;
@@ -154,7 +149,7 @@ export async function resetDelegationFixture(args: {
     ],
   );
 
-  await (db as any)
+  await db
     .insert(schema.platformAcpRunners)
     .values(testPlatformRunnerRow(executorId, "claude"));
   await pool.query(
