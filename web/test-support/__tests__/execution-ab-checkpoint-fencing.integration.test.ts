@@ -440,8 +440,16 @@ it("P4: delayed checkpoint ACK reaches its original handler after successor epoc
     expect(audit.rows[0]!.count).toBe("1");
     stack.proxy.assertDrained();
   } catch (error) {
-    // eslint-disable-next-line no-console
-    console.error(JSON.stringify(await stack.tails()));
+    try {
+      // eslint-disable-next-line no-console
+      console.error(JSON.stringify(await stack.tails()));
+    } catch (diagnosticError) {
+      throw new AggregateError(
+        [error, diagnosticError],
+        "Checkpoint fencing and diagnostic capture failed",
+        { cause: error },
+      );
+    }
     throw error;
   }
 }, 240_000);

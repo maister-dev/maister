@@ -5,7 +5,7 @@ vi.mock("testcontainers", () => ({
   getContainerRuntimeClient: vi.fn(),
 }));
 
-import { postgresCrashPid } from "../production-fault-fixture";
+import { boundedFaultLogs, postgresCrashPid } from "../production-fault-fixture";
 
 describe("production fault fixture PostgreSQL crash PID extraction", () => {
   it("extracts the latest backend PID terminated by SIGSEGV or SIGABRT", () => {
@@ -37,5 +37,22 @@ describe("production fault fixture PostgreSQL crash PID extraction", () => {
         ].join("\n"),
       ),
     ).toBeUndefined();
+  });
+});
+
+describe("production fault diagnostic limits", () => {
+  it("accounts for JSON escaping and keeps the newest complete characters in every tail", () => {
+    const large = "\0\n🧪".repeat(16 * 1024);
+    const logs = boundedFaultLogs(large + "web", large + "host", large + "pg");
+
+    expect(Buffer.byteLength(JSON.stringify(logs))).toBeLessThan(100 * 1024);
+    expect(logs.web.truncated).toBe(true);
+    expect(logs.supervisor.truncated).toBe(true);
+    expect(logs.postgres.truncated).toBe(true);
+    expect(logs.web.tail.endsWith("web")).toBe(true);
+    expect(logs.supervisor.tail.endsWith("host")).toBe(true);
+    expect(logs.postgres.tail.endsWith("pg")).toBe(true);
+    expect(logs.web.tail.isWellFormed()).toBe(true);
+    expect(boundedFaultLogs("first", "", "").web).toEqual({ tail: "first", truncated: false });
   });
 });

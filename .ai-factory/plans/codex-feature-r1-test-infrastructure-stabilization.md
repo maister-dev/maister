@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C2 diagnostic limits, C6 Scratch and prompt drivers. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C6 Scratch restart and driver evidence, C10 acceptance tracking. Hosted CI is not authorized.
 
 ## Settings
 
@@ -194,7 +194,8 @@ pnpm validate:ai-output-repair-coverage
   - [x] Reproduce 20 non-bind retries and a competing valid health response. Pass the three real Supervisor cases on both Node versions.
   - [x] Reject a foreign login page, a stale bind receipt and the wrong boot ID on both Node lines.
   - [x] Preserve the primary readiness error when log archival and the final tail read both fail. Verify no restart with incomplete evidence on Node 24 and 26.
-  - [ ] Verify positive Web listener identity under both isolation drivers, failed retirement and aggregate diagnostic limits.
+  - [x] Bound Web, Supervisor and PostgreSQL log strings to 96 KiB in aggregate including JSON escaping and report truncation. Confirm the real Darwin listener across the Scratch restart lane.
+  - [ ] Verify Linux listener identity, failed process retirement and limits on remaining diagnostic metadata.
 - [ ] **T08 M** Extend existing lifecycle controls with success, failed assertion, failed/partial setup, timeout, cancellation, child death, worker death, parent death and interrupted cleanup. Test concurrent sibling worktree and unrelated sentinel PID, directory and container. Verify external guardian/terminal finalizer with the owner dead. Log registrations, survivor snapshots, reclamation and failed inspections. Use existing fault barriers, no blanket signals or Docker prune.
   - [x] Run the real Darwin arm64 isolation preflight and the process and reaper controls.
   - [ ] Verify sibling and parent-death cleanup on each required kernel.
@@ -750,6 +751,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C2 · T07. A missing log masked the real child startup failure with ENOENT. Both diagnostic failures now follow the first cause. The first post-fix run expired acquiring the testcontainers reaper before collection. An observed Ryuk container had no published port. Separate diagnostics on Node 24.24.0 and 26.13.1 each passed 5/5. Keep the acquisition interruption open. Web unit checkpoint 10,709/10,709, docs, requirements and contract checks passed before this change.
 
 - C1/C3 · T01/T09. Node 24.24.0 and 26.13.1 Darwin discovered identical rows and database owners, 2,281 files and 2,132 Vitest entries. At this checkpoint 899 direct calls in 822 Web integration files, 41 wrapper calls in 31, and three integration child-process links cover 854 unique files out of 876. Spaces uses both direct and indirect calls. The unit Docker probe is the fourth child link. Fifteen non-suite modules contain 15 helper sites plus an independent reaper worker. A shadowed import, an unrelated helper and a diagnostics-only import produce no allocation. These are static references.
+
+- C2 · T07. Runtime tails requested up to 4 MiB per service and duplicated PostgreSQL output. Limit each service to 16 KiB and PostgreSQL to 64 KiB with explicit truncation indicators. Escaped control and Unicode input retained each final marker and passed all three diagnostic controls. The production checkpoint-fencing error path needs a native failure drill. Darwin 4/6 was already running during this separate change.
 
 ## Commit Plan
 

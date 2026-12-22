@@ -199,6 +199,50 @@ export async function postgresDiagnostics(
   };
 }
 
+const FIXTURE_LOG_BYTES = 16 * 1024;
+
+type FaultLog = Readonly<{ tail: string; truncated: boolean }>;
+
+function boundedLog(value: string, limit: number): FaultLog {
+  // Limit serialized bytes including escapes and avoid splitting surrogate pairs.
+  if (Buffer.byteLength(JSON.stringify(value)) <= limit)
+    return { tail: value, truncated: false };
+
+  const points = Array.from(value);
+  let start = points.length;
+  let remaining = limit - 2;
+
+  while (start > 0) {
+    const bytes = Buffer.byteLength(JSON.stringify(points[start - 1])) - 2;
+
+    if (bytes > remaining) break;
+    remaining -= bytes;
+    start -= 1;
+  }
+
+  return { tail: points.slice(start).join(""), truncated: true };
+}
+
+export function boundedFaultLogs(
+  web: string,
+  supervisor: string,
+  postgres: string,
+): Readonly<{ web: FaultLog; supervisor: FaultLog; postgres: FaultLog }> {
+  return {
+    web: boundedLog(web, FIXTURE_LOG_BYTES),
+    supervisor: boundedLog(supervisor, FIXTURE_LOG_BYTES),
+    postgres: boundedLog(postgres, POSTGRES_LOG_LIMIT_BYTES),
+  };
+}
+
+type FaultDiagnostics = Readonly<{
+  web: string;
+  webTruncated: boolean;
+  supervisor: string;
+  supervisorTruncated: boolean;
+  postgres: PostgresFaultDiagnostics;
+}>;
+
 export type ProductionFaultFixture = {
   database: StartedPostgresTestDb;
   proxy: SupervisorFaultProxy;
@@ -220,11 +264,7 @@ export type ProductionFaultFixture = {
   ): Promise<DatabaseFaultBarrier>;
   launchScratch(prompt?: string): Promise<string>;
   launchFlow(manifest?: FlowYamlV1): Promise<string>;
-  tails(): Promise<{
-    web: string;
-    supervisor: string;
-    postgres: PostgresFaultDiagnostics;
-  }>;
+  tails(): Promise<FaultDiagnostics>;
   close(): Promise<void>;
 };
 
@@ -449,26 +489,24 @@ async function startProductionFaultFixture(
           taskId: seeded.taskId,
         });
       },
-      async tails(): Promise<{
-        web: string;
-        supervisor: string;
-        postgres: PostgresFaultDiagnostics;
-      }> {
+      async tails(): Promise<FaultDiagnostics> {
         const [webLog, supervisorLog, postgres] = await Promise.all([
-          web!.logTail(4 * 1024 * 1024),
-          supervisor!.logTail(4 * 1024 * 1024),
+          web!.logTail(FIXTURE_LOG_BYTES + 1),
+          supervisor!.logTail(FIXTURE_LOG_BYTES + 1),
           postgresDiagnostics(database),
         ]);
-
-        log.error(
-          { postgres },
-          "production fault fixture PostgreSQL diagnostics",
-        );
+        const logs = boundedFaultLogs(webLog, supervisorLog, postgres.logTail);
 
         return {
-          web: webLog,
-          supervisor: supervisorLog,
-          postgres,
+          web: logs.web.tail,
+          webTruncated: logs.web.truncated,
+          supervisor: logs.supervisor.tail,
+          supervisorTruncated: logs.supervisor.truncated,
+          postgres: {
+            ...postgres,
+            logTail: logs.postgres.tail,
+            logTruncated: postgres.logTruncated || logs.postgres.truncated,
+          },
         };
       },
       close,
