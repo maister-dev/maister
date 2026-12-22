@@ -28,6 +28,7 @@ import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { insertScratchEventRun } from "@/test-support/event-ingest-seed";
 
 let testDatabase: StartedPostgresTestDb;
 let db: Db;
@@ -324,11 +325,12 @@ describe("Event ingestion and assignment claim locks", () => {
     let projections: Promise<void>[] = [];
     let settled: Promise<PromiseSettledResult<void>[]> | undefined;
 
-    await testDatabase.pool.query(
-      `INSERT INTO runs (id, project_id, run_kind, status, flow_version, flow_revision)
-       VALUES ($1, $2, 'scratch', 'Running', 'scratch', 'object-projection')`,
-      [targetRunId, projectId],
-    );
+    await insertScratchEventRun(testDatabase.db, {
+      id: targetRunId,
+      projectId,
+      status: "Running",
+      flowRevision: "object-projection",
+    });
     await testDatabase.pool.query(
       `INSERT INTO execution_assignments (id, run_id, execution_host_id, epoch, state, placement_reason)
        VALUES ($1, $2, $3, 1, 'active', 'launch')`,
@@ -457,11 +459,12 @@ describe("Event ingestion and assignment claim locks", () => {
     let ingestion: Promise<unknown> | undefined;
     let claim: Promise<unknown> | undefined;
 
-    await testDatabase.pool.query(
-      `insert into runs (id, project_id, run_kind, status, flow_version, flow_revision)
-       values ($1, $2, 'scratch', 'NeedsInputIdle', 'scratch', 'lock-upgrade')`,
-      [targetRunId, projectId],
-    );
+    await insertScratchEventRun(testDatabase.db, {
+      id: targetRunId,
+      projectId,
+      status: "NeedsInputIdle",
+      flowRevision: "lock-upgrade",
+    });
     await testDatabase.pool.query(
       `insert into execution_assignments
        (id, run_id, execution_host_id, epoch, state, placement_reason, ended_at, released_reason)

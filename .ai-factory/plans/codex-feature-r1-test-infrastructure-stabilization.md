@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 browser qualification and C4 fixture dispositions. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C4 evidence join and C7 default execution. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -310,7 +310,9 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Route numbered Workbench tasks through insertExistingTask. Read back the counter before production admission, create task 13 after task 12 and check the published branch for the original task.
   - [x] Use one typed Pending Scratch builder across ten input delivery sites. Keep placement, claim epochs, explicit clocks and adverse pre-create states visible. Pass all 18 input delivery and 36 lifecycle cases.
   - [x] Prove the active-account precondition was missing from Portfolio. Compose active principals in Portfolio, Decisions and specialist assignments, keep the two predecessor schemas separate and remove the order-dependent account activation.
-  - [ ] Complete current-state migrations, two-namespace and denial controls and review raw exceptions.
+  - [x] Convert eight ordinary event Runs across seven owners to insertScratchEventRun. Keep explicit Pending, Running and NeedsInputIdle states. Retain generate_series and unnest for the projection-worker batch and horizon witnesses.
+  - [x] Pass 40/40 cases in all seven event suites with the shared writer, including the real Supervisor, row locks, recovery of the killed projection process, batch limits and the original NUL payload.
+  - [ ] Complete other cohort and denial checks.
 
 | Existing seam | Explicit composition and witnesses |
 |---|---|
@@ -494,7 +496,8 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Pass all 29 package, Studio and onboarding titles on two workers using only board, m22 and scratch beyond the base. Move Inbox, Scratch, Clipboard and localization reads to named, validated sets including the real M11a review and the Scratch project skill.
   - [x] Resolve hidden M22 ownership in Memory disclosure and direct default runner use in Studio catalog preparation. Give the browser owner map typed writers and validated records for platform agents, registration and Flow package viewer.
   - [x] Resolve the final six aggregate profiles. Rejoin all eleven independent reports, 119 files and 136 distinct pairs (90 selected, 41 base, 2 Spaces, 2 native and one Stage D). Replace the unchecked aggregate reader and reject absent authentication dependencies.
-  - [ ] Verify remaining selected sets under mixed browser execution, including the two Product projects.
+  - [x] Pass the mixed Product and comment journeys at 70c60cb80, Chromium and Firefox. The independent product collection matched all 30 title occurrences on attempt zero.
+  - [ ] Verify the default collection and remaining specialist profiles after aggregate seed removal.
 - [x] **T26a M** Resolve the selection/seed dependency before extracting sets. Today `playwright.config.ts` consumes DB configuration, `auth.setup.ts` reads a fixed fixture file and `run.ts` selects native initialization from explicit basenames. Check discovery imports for runtime reads. Compare actual selected project, setup dependencies and cases under exact file, directory, regex, grep, project-only, list, empty and mixed-native arguments. Use the installed Playwright collector as authority, independently verify actual execution matches the provisioned selection, and reject unsupported mixed profiles before DB writes. No second regex grammar. Keep the working seeded list path until a separate discovery-only path passes parity. Record selection and seed-set IDs, never session data.
 - [ ] **T27 M** Provision immutable references once per invocation. Use test-scoped Playwright fixtures built on `isolated-admin.ts` and `withE2EDb` for independent users, writable projects, membership, tasks, runs, uploads, branches, cursors and session state. Key by invocation/project/worker/case. Maintain ADR-135's one DB per invocation. For independent mutating cases use a distinct invocation and database, with a separately verified Web runtime, unless a reviewed isolated clone binding is introduced. A namespace alone cannot isolate global scans, roles, queues or singleton settings. Restrict shared provisioning to immutable input, keep one intentionally dependent journey atomic, and measure the extra cost before rollout. Keep sequential steps when history is the behavior. Test concurrent scenarios with identical display names and distinct owners.
   - [x] Provision a minimal base and Spaces subset. Create separate rework projects, Runs, worktrees and HITL requests for both Flow browsers.
@@ -574,6 +577,7 @@ pnpm --filter maister-web test:e2e:librarian
   - [x] Compare all 742 remainder file paths and 5,999 expanded title occurrences with independent runtime discovery at d4dbd8fed. Keep the failed result separate from coverage approval.
   - [x] Match all 421 default Chromium project and title paths including multiplicities at 71c97eb42. Keep seven failed and five serially blocked results out of acceptance. Verify all three External witnesses in that report.
   - [x] Match the corrected default Chromium report to all 421 independently listed project/title paths and pass the three External requirement checks.
+  - [x] Compare the complete d4dbd8fed and 7ea4b170e remainder tuples by relative path, ancestors, title and multiplicity. All 5,999 survive. The three additions check real Supervisor pre-spawn log cleanup, archive failure precedence and unverified process-group refusal.
   - [ ] Compare the remaining actual lane reports with independent approved inventories.
 
 ```sh
@@ -643,6 +647,7 @@ pnpm test:runtime:compatibility
   - [x] Complete one unmodified default Chromium selection at 71c97eb42 on Darwin arm64. Retain traces and all seven first failures before replaying affected owners.
   - [x] Recheck the entire Chromium owner on ee52c770a after corrections. The wrapper and sweep succeeded, with all 421 first-attempt passes on Node 24.22.3.
   - [x] Join the actual Docker-free Node 24 run at 1205aa1ff to 1,107 tracked files and 10,712 passing cases. Compare the previous 10,710 titles with multiplicity. Add only the Supervisor stream and fault receipt bounds controls.
+  - [x] Re-run the whole remainder at 7ea4b170e. Pass 742/742 files and 6,002/6,002 cases, zero skipped, successful sweep and zero leaks. This development run predates the final SHA.
   - [ ] Run the entire local matrix at the final candidate including all shards, remainder and mandatory native profiles.
 - [ ] **T42 M** Compare full candidate vs C1 using the frozen paired protocol. For each cohort record base and final SHA, samples, cache state, baseline, candidate, absolute/relative delta, uncertainty, threshold, disposition, known missing observations and evidence link for every metric. Include failed and cancelled work. Require meaningful improvement in elapsed feedback, full regression cost and peak resource usage plus lower repeated migration, build and seed counts on equivalent scope. Compare ordinary, labelled and master profiles separately. Report any conditional trial declined, the reason and its effect on the overall target. A rejected trial never authorizes a riskier implementation to hit a quota. A neutral or worse result requires further bounded work or an explicit unresolved gate.
   - [x] Compare the six-run PostgreSQL arms and retain the rejected result without claiming savings.
@@ -1128,6 +1133,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 T26/T27. Real focused authorization 20/20 at 149d83a58. Inbox/Scratch 20/21 exposed E2E-UIB-17 opening a different project's dialog. The case now uses the same Scratch project for the dialog, repository and refusal. Typecheck also exposed the foreign-run read in AT-12, now an explicit M11a dependency. Web typecheck, focused ESLint (legacy warnings), wrapper and requirements passed. Browser rerun pending.
 
 - C7 T26–27. Delete the unconditional seed and unchecked whole-file cast. Product first send owns the project whose total Run count it checks. Agent mentions and social board use separate installed data. All eleven original browser lists resolved, Web typecheck, focused ESLint, 26 wrapper tests, inventory, requirements and validate:docs:all passed. Earlier member and Scratch cohorts matched their 49 and 21 original cases on two workers. Mixed Product and full execution still required.
+
+- C4/C8/C10. Seven changed event owners passed 40/40, clean sweep, Web typecheck, focused ESLint and requirements passed. Independently on detached 7ea4b170e, 38f2d96f-ad49-4f09-ae71-3f8ae4b77be4 passed 6,002/6,002 remainder cases, 6,348.69 s elapsed and time -l maximum RSS 18,672,877,568 bytes. Concurrent development load excludes a paired performance claim. C7 Chromium/Firefox Product set on 70c60cb80 matched 30/30 original occurrences.
 
 ## Commit Plan
 
