@@ -11,7 +11,9 @@
 // The test supervisor answers the fixture project's first prompt with a
 // permission request, exits with reason "checkpoint" when the sweeper
 // checkpoints it, and re-issues the request on the resumed session.
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { promisify } from "node:util";
 
 import { test, expect } from "@playwright/test";
 
@@ -411,6 +413,10 @@ test("E2E-ISO-11 Run inspector reloads and refreshes retained isolation evidence
 }) => {
   const fixture = loadFixtures();
   const runId = randomUUID();
+  const memberGrantId = randomUUID();
+  const member = fixture.users.memberCandidate;
+  const observerId = randomUUID();
+  const observerEmail = `${observerId}@example.test`;
   const secretSession = "/private/test-isolation-host-session";
   const runPath = `/runs/${runId}?inspector=open`;
   const evidencePath = `/api/runs/${runId}/isolation`;
@@ -451,6 +457,9 @@ test("E2E-ISO-11 Run inspector reloads and refreshes retained isolation evidence
 
     expect(await response.text()).not.toContain(secretSession);
     await expect(evidence.getByText("Applied and verified")).toHaveCount(0);
+    const inspectorToggle = page.getByTestId("run-header-inspector-toggle");
+    await inspectorToggle.focus();
+    await expect(inspectorToggle).toBeFocused();
 
     await withE2EDb(async (pool) => {
       await pool.query(
@@ -468,6 +477,7 @@ test("E2E-ISO-11 Run inspector reloads and refreshes retained isolation evidence
       evidence.getByText("Legacy execution · Unverified"),
     ).toHaveCount(2);
     await expect(evidence).not.toContainText("second-retained-session");
+    await expect(inspectorToggle).toBeFocused();
 
     await page
       .context()
@@ -478,6 +488,76 @@ test("E2E-ISO-11 Run inspector reloads and refreshes retained isolation evidence
         .getByRole("region", { name: "Изоляция выполнения" })
         .getByText("Выполнение в прежнем режиме · Не подтверждена"),
     ).toHaveCount(2);
+
+    await withE2EDb(async (pool) => {
+      await pool.query(
+        `INSERT INTO run_sessions (id, run_id, session_name)
+         SELECT $1 || n::text, $2, 'private-overflow-slot-' || n::text
+         FROM generate_series(1, 70) n`,
+        [randomUUID(), runId],
+      );
+      const user = await pool.query(
+        `INSERT INTO users (id, email, name, password_hash, role, account_status, must_change_password)
+         SELECT $1, $2, 'Isolation evidence viewer', password_hash, 'member', 'active', false
+         FROM users WHERE id = $3`,
+        [observerId, observerEmail, member.id],
+      );
+      expect(user.rowCount).toBe(1);
+      const grant = await pool.query(
+        `INSERT INTO project_members (id, project_id, user_id, role)
+         SELECT $1, project_id, $2, 'member' FROM runs WHERE id = $3`,
+        [memberGrantId, observerId, runId],
+      );
+      expect(grant.rowCount).toBe(1);
+    });
+
+    const bounded = await page.request.get(evidencePath);
+    expect(bounded.ok(), await bounded.text()).toBe(true);
+    const boundedBody = await bounded.text();
+    const { isolation: projection } = JSON.parse(boundedBody);
+    expect(projection.slots).toHaveLength(64);
+    expect(
+      new Set(
+        projection.slots.map(({ slotKey }: { slotKey: string }) => slotKey),
+      ).size,
+    ).toBe(64);
+    expect(Buffer.byteLength(boundedBody)).toBeLessThan(24_000);
+    expect(boundedBody).not.toContain("private-overflow-slot");
+    expect(boundedBody).not.toContain(secretSession);
+
+    const observer = await browser.newContext({
+      storageState: { cookies: [], origins: [] },
+    });
+    try {
+      const viewer = await observer.newPage();
+      await viewer.goto("/login");
+      await viewer.locator('input[name="email"]').fill(observerEmail);
+      await viewer.locator('input[name="password"]').fill(member.password);
+      await viewer.locator('form button[type="submit"]').click();
+      await viewer.waitForURL((url) => !url.pathname.startsWith("/login"));
+      const authorized = await observer.request.get(evidencePath);
+
+      expect(authorized.status(), await authorized.text()).toBe(200);
+      expect(await authorized.json()).toEqual({ isolation: projection });
+      await viewer.goto(runPath);
+      const observerEvidence = viewer.getByRole("region", {
+        name: "Execution isolation",
+      });
+      await expect(observerEvidence).toBeVisible();
+      await withE2EDb((pool) =>
+        pool.query("DELETE FROM project_members WHERE id = $1", [
+          memberGrantId,
+        ]),
+      );
+
+      const revoked = await observer.request.get(evidencePath);
+      expect(revoked.status()).toBe(404);
+      expect(await revoked.text()).not.toContain("slots");
+      await viewer.reload();
+      await expect(observerEvidence).toHaveCount(0);
+    } finally {
+      await observer.close();
+    }
 
     const anonymous = await browser.newContext({
       storageState: { cookies: [], origins: [] },
@@ -493,6 +573,9 @@ test("E2E-ISO-11 Run inspector reloads and refreshes retained isolation evidence
     }
   } finally {
     await page.close();
+    await withE2EDb((pool) =>
+      pool.query("DELETE FROM users WHERE id = $1", [observerId]),
+    );
     await retireFixtureRuns([runId], (description) =>
       test.info().annotations.push({
         type: "retry",
@@ -501,3 +584,103 @@ test("E2E-ISO-11 Run inspector reloads and refreshes retained isolation evidence
     );
   }
 });
+
+if (process.env.MAISTER_E2E_PROTECTED_HISTORY === "1") {
+  test("E2E-ISO-11 protected history isolated invocation", async ({
+    page,
+    baseURL,
+  }, testInfo) => {
+    expect(process.env.MAISTER_TEST_WORKTREE_INVOCATION_ID).toBeTruthy();
+    const grep = testInfo.config.argv.indexOf("-g");
+    expect(grep).toBeGreaterThan(-1);
+    expect(testInfo.config.argv[grep + 1]).toBe(
+      "E2E-ISO-11 protected history isolated invocation",
+    );
+    const fixture = loadFixtures();
+    const projectId = await singleValue<string>(
+      "SELECT project_id AS value FROM runs WHERE id = $1",
+      [fixture.runId],
+    );
+    expect(projectId).toBeTruthy();
+    const { stdout } = await promisify(execFile)(process.execPath, [
+      "--import",
+      "tsx",
+      "e2e/_seed/protected-run-inspector.ts",
+      projectId!,
+      fixture.users.admin.id,
+    ]);
+    const prefix = "protected-inspector-cases=";
+    const result = stdout.split("\n").find((line) => line.startsWith(prefix));
+    if (!result) throw new Error("Protected inspector fixture returned no cases");
+    const cases = JSON.parse(result.slice(prefix.length)) as readonly {
+      status: "requested" | "verified" | "unavailable";
+      runId: string;
+    }[];
+    expect(cases).toHaveLength(3);
+    const expected = {
+      requested: [
+        "Requested",
+        "Запрошена",
+        "Scope retirement pending",
+        "Ожидается завершение изолированной среды",
+      ],
+      verified: [
+        "Applied and verified",
+        "Применена и подтверждена",
+        "Scope held pending proof",
+        "Среда удерживается до получения подтверждения",
+      ],
+      unavailable: [
+        "Protection unavailable",
+        "Защита недоступна",
+        "Scope retirement verified",
+        "Завершение изолированной среды подтверждено",
+      ],
+    } as const;
+
+    for (const { status, runId } of cases) {
+      const [appliedEn, appliedRu, retirementEn, retirementRu] =
+        expected[status];
+      const url = `/runs/${runId}?inspector=open`;
+      await page
+        .context()
+        .addCookies([{ name: "NEXT_LOCALE", value: "en", url: baseURL! }]);
+      await page.goto(url);
+      const english = page.getByRole("region", { name: "Execution isolation" });
+      await expect(
+        english.getByText(`Protected execution · ${appliedEn}`, {
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(
+        english.getByText(retirementEn, { exact: true }),
+      ).toBeVisible();
+
+      const response = await page.request.get(`/api/runs/${runId}/isolation`);
+      expect(response.status(), await response.text()).toBe(200);
+      const { isolation } = await response.json();
+      expect(isolation.slots).toHaveLength(1);
+      expect(isolation.slots[0]).toMatchObject({ class: "isolated", status });
+      expect(await response.text()).not.toContain(
+        "fixture-private-acp-session",
+      );
+
+      await page
+        .context()
+        .addCookies([{ name: "NEXT_LOCALE", value: "ru", url: baseURL! }]);
+      await page.reload();
+      const russian = page.getByRole("region", { name: "Изоляция выполнения" });
+      await expect(
+        russian.getByText(`Защищённое выполнение · ${appliedRu}`, {
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(
+        russian.getByText(retirementRu, { exact: true }),
+      ).toBeVisible();
+      expect(
+        await (await page.request.get(`/api/runs/${runId}/isolation`)).json(),
+      ).toEqual({ isolation });
+    }
+  });
+}
