@@ -556,9 +556,9 @@ apps = false
 [analytics]
 enabled = false
 `;
-      const shim = join(root, "shim.mjs");
+      const shim = join(root, "shim.cjs");
 
-      await copyFile(source("../../src/protected-mcp-stdio.mjs"), shim);
+      await copyFile(source("../../src/protected-mcp-stdio.cjs"), shim);
       const fixture = await preparePinnedAdapter(root, configText, [
         probe.caPath,
         shim,

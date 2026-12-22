@@ -587,7 +587,12 @@ export async function prepareDarwinProtectedSessionProfile(
   });
 
   if (!mcp) return profile;
-  const source = `${profile.source}\n${mcp.seatbeltRule}`;
+  const source = [
+    profile.source,
+    // The pinned Node shim uses sysconf(_SC_PAGESIZE) during bootstrap.
+    '(allow sysctl-read (sysctl-name "hw.pagesize_compat"))',
+    mcp.seatbeltRule,
+  ].join("\n");
   return { ...profile, source, sha256: createHash("sha256").update(source).digest("hex") };
 }
 

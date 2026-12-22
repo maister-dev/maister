@@ -46,7 +46,7 @@ const fixtureEntry = "runtime/maister-darwin-package-probe";
 const probeEntry = "supervisor/dist/qualify-darwin-isolation.mjs";
 const manifestEntry = "supervisor/release-manifest.json";
 const egressPeerEntry = "runtime/maister-darwin-egress-peer";
-const mcpStdioEntry = "supervisor/dist/protected-mcp-stdio.mjs";
+const mcpStdioEntry = "supervisor/dist/protected-mcp-stdio.cjs";
 const signedEntries = [
   gateEntry,
   fixtureEntry,

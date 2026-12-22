@@ -44,7 +44,7 @@ test("IT-ISO-05 signed Darwin qualification archive contains the reusable native
     const runtimeFiles = [
       ["runtime/maister-seatbelt-exec", 0o755],
       ["runtime/maister-darwin-egress-peer", 0o755],
-      ["supervisor/dist/protected-mcp-stdio.mjs", 0o644],
+      ["supervisor/dist/protected-mcp-stdio.cjs", 0o644],
     ];
     for (const [entry, mode] of runtimeFiles) {
       const info = await lstat(join(extracted, entry));
@@ -79,7 +79,7 @@ test("IT-ISO-05 signed Darwin qualification archive contains the reusable native
     assert.equal(receipt.archiveDigest, digest);
     for (const [entry, field] of [
       ["runtime/maister-darwin-egress-peer", "egressPeerSha256"],
-      ["supervisor/dist/protected-mcp-stdio.mjs", "mcpStdioSha256"],
+      ["supervisor/dist/protected-mcp-stdio.cjs", "mcpStdioSha256"],
     ]) {
       const hash = createHash("sha256").update(await readFile(join(extracted, entry))).digest("hex");
       assert.equal(receipt[field], hash);

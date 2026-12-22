@@ -136,7 +136,7 @@ async function withFacade(
           command: process.execPath,
           args: [
             fileURLToPath(
-              new URL("../protected-mcp-stdio.mjs", import.meta.url),
+              new URL("../protected-mcp-stdio.cjs", import.meta.url),
             ),
             path,
           ],

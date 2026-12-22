@@ -54,7 +54,7 @@ test(
     const verifier = join(root, "peer");
     const endpoint = join(root, "s");
     const start = join(workspace, "start");
-    const shim = join(workspace, "shim.mjs");
+    const shim = join(workspace, "shim.cjs");
     const script = join(workspace, "adapter.mjs");
     const profilePath = join(root, "profile.sb");
     const owner = new AbortController();
@@ -77,7 +77,7 @@ test(
 
       await Promise.all([
         copyFile(
-          new URL("../../src/protected-mcp-stdio.mjs", import.meta.url),
+          new URL("../../src/protected-mcp-stdio.cjs", import.meta.url),
           shim,
         ),
         copyFile(

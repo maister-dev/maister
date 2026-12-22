@@ -1,5 +1,5 @@
-import { createConnection } from "node:net";
-import { isAbsolute } from "node:path";
+const { createConnection } = require("node:net");
+const { isAbsolute } = require("node:path");
 
 const path = process.argv[2];
 

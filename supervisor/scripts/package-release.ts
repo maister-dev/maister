@@ -158,8 +158,8 @@ try {
   );
   await mkdir(join(root, "runtime"));
   if (darwinIsolation) {
-    const mcpStdio = join(supervisorDir, "dist/protected-mcp-stdio.mjs");
-    await copyFile(join(repo, "supervisor/src/protected-mcp-stdio.mjs"), mcpStdio);
+    const mcpStdio = join(supervisorDir, "dist/protected-mcp-stdio.cjs");
+    await copyFile(join(repo, "supervisor/src/protected-mcp-stdio.cjs"), mcpStdio);
     await chmod(mcpStdio, 0o644);
 
     for (const [source, name, flags] of [

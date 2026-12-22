@@ -73,7 +73,7 @@ for (const scenario of [
     const profilePath = join(root, "profile.sb");
     const workloadProfilePath = join(root, "workload.sb");
     const workloadEntry = join(root, "workload.mjs");
-    const shimPath = join(root, "shim.mjs");
+    const shimPath = join(root, "shim.cjs");
     const signal = AbortSignal.timeout(12_000);
     const company = scenario === "paired company specialist fixture";
     const { input: original } = authorityFixture(company ? "company" : "project");
@@ -163,7 +163,7 @@ for (const scenario of [
           workloadEntry,
         ),
         copyFile(
-          new URL("../../src/protected-mcp-stdio.mjs", import.meta.url),
+          new URL("../../src/protected-mcp-stdio.cjs", import.meta.url),
           shimPath,
         ),
         execute("/usr/bin/clang", [
