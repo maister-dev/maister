@@ -116,6 +116,15 @@ with `isolation_settings_unavailable` and leaves the policy unchanged. Keep a
 Run paused when it requires this protection. For a launch with an unavailable
 execution slot, use the action displayed for that slot.
 
+If a dependency setup requires isolation, check the selected host and
+the setup result before retrying. A missing reply can leave the original
+operation pending. Wait for the host to confirm whether it started.
+Running `setup.sh` yourself bypasses that check and can repeat an installation.
+
+If a runner or MCP check requires isolation that the host cannot provide,
+the check stops before launching a process. Review the selected host and
+the current policy. An earlier successful check cannot authorize this launch.
+
 The package includes the Claude and Codex ACP adapters. On macOS and Linux, the workload searches the verified Node directory and the packaged adapter directory first. On Windows, it runs the bundled adapters with the installed Node executable.
 
 Provide Git access for the installed workload account. For an SSH remote, use a dedicated repository key and a trusted `known_hosts` entry. Put them under `.ssh` in the workload home. Use the default key filename for your key type, such as `id_ed25519`, or specify `IdentityFile` in that account's SSH configuration. Give the key only the repository access the project needs. Add write access if the Flow needs to publish changes.

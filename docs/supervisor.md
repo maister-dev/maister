@@ -1944,9 +1944,11 @@ its workspace. Upgrading a store does not enable protected MCP.
 On a development Mac, use the supported supervisor Node version. Run
 `pnpm --filter @maister/supervisor typecheck:isolation:darwin` for the
 native fixtures, then `pnpm --filter @maister/supervisor test:isolation:darwin`.
-For the Web path, use
-`pnpm --filter maister-web test:isolation:darwin` with Docker available
-for PostgreSQL. These checks use temporary jobs in the developer's launchd
+For the Web path, run `pnpm --filter maister-web test:isolation:darwin`
+with Docker available for PostgreSQL and standalone Node 24.15.0 on
+`PATH`. The command builds the MCP bundle first. The protected stdio
+bridge needs a runtime that can start without reading a package
+manager's shared library tree. These checks use temporary jobs in the developer's launchd
 domain. Installed-service acceptance requires a separate workload identity.
 
 ### Codex transport check on Darwin

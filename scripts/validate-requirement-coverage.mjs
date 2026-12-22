@@ -428,7 +428,12 @@ function suiteTestIds(roots, prefixes) {
       const full = join(dir, entry.name);
 
       if (entry.isDirectory()) walk(full);
-      else if (/\.(test|spec)\.(m?[jt]sx?)$/.test(entry.name)) {
+      else if (
+        /\.(test|spec)\.(m?[jt]sx?)$/.test(entry.name) ||
+        // Match the explicit Vitest include in darwin-isolation/vitest.config.mts.
+        (dir === join(repoRoot, "web", "test-support", "darwin-isolation") &&
+          entry.name.endsWith(".native.mts"))
+      ) {
         for (const id of testIdsInSource(readFileSync(full, "utf8"), prefixes, full)) {
           found.add(id);
         }

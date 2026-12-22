@@ -50,8 +50,9 @@ project, source revision, runner, policy and checkout must match at preparation
 and delivery. A stale or missing source refuses the operation. The agent and
 Flow authorities cannot substitute for each other.
 
-This fixture uses no network, provider reference, custom environment, setup,
-commands, hooks, package skills or MCP. A Flow without a capability bundle
+The base repair fixture uses no network, provider reference, custom environment,
+setup, commands, hooks, package skills or MCP. Separate tests cover probes,
+setup, checks and CLI actions. A Flow without a capability bundle
 receives no companion files. A supplied bundle must contain both immutable
 capability files for its own node attempt. The child may read those two files
 only. No parent listing, sibling access or write is granted. The
@@ -225,7 +226,8 @@ The [Flow authority](../../web/lib/execution-isolation/flow-authority.ts)
 checks every declaration before the first effect. Both the ACP session
 and workspace command profiles are required. The command has a separate
 project decision with no runner grants. It runs only on the selected direct
-host in its own worktree. Templates, executable assets, form answers,
+host in its own worktree. Templates, executable assets other than the
+sealed setup entry, form answers,
 gates declared as advisory, non-command gates and arbitrary branches stay
 outside this Web path.
 
@@ -238,6 +240,15 @@ stops the command, and cleanup waits for retirement. Unknown delivery
 requires reconciliation of the original receipt. An unsent command can
 record local refusal only while its original delivery claim still matches.
 
+An explicitly declared `setup: setup.sh` needs an installed, trusted, pinned
+Flow revision with setup status `done`. The selected host runs its sealed
+script under the original workspace command owner in a private installation
+directory. The checkout remains reserved until positive retirement. Success
+requires an exit code of zero and sealed completion with no output objects.
+Only the original command can replay that outcome. A second command cannot
+reuse a previous or interrupted installation. Consumers of prepared Flow
+assets still require separate qualification.
+
 A [project setup](../../supervisor/src/protected-project-setup.ts) uses an
 independent operation receipt and install generation. Registration and
 permission to start share the policy deadline. Late success is rejected even
@@ -245,14 +256,51 @@ when retirement is provable. The protected request digest covers the
 normalized isolation intent. It remains distinct from the installation
 material key and the ordinary request digest. Replaying an exact committed
 operation returns its retained receipt through the Supervisor route.
+The [Web authority](../../web/lib/execution-host/project-setup-authority.ts)
+binds confirmed capability setup to the current administrator, dependency
+generation, selected enrolled host, project grant, lease and policy. Its
+operation and isolation binding commit together before any Run exists.
+The manager checks policy before a local setup checkpoint and under the
+dispatch lock. A protected dependency cannot execute through a local script.
+
+An undelivered operation may close with `no_start` only with proof it was
+never sent or a matching settlement at the original store. When the original
+request reaches an empty store, the store atomically records the rejection
+before replying. A delayed dispatch replays the rejection. Missing or
+ambiguous evidence retains the owner. An explicit retry after proven
+non-execution captures current settings. A policy change alone cannot
+authorize a second execution of an attempted installation.
 Both controls require a trusted developer driver. Other command classes,
 unqualified probes and general protected setup remain unavailable.
+
+An executable readiness probe needs an owner whose current policy permits
+that probe. Web checks platform, project and selected runner settings before
+dispatch. A company runner uses the platform and runner settings and an
+applied company grant. When isolation is required, no ordinary probe can
+supply the missing proof. Background selectors exclude these candidates
+before limiting a batch. A change during diagnostics can still prevent a
+direct MCP call. A delayed response from a revoked company grant cannot
+publish readiness.
 
 The [private cache fixture](../../supervisor/src/darwin-command-local-grants.ts)
 pins host-selected binaries and allocates a fresh directory per execution.
 It establishes no policy-selected tool grant. A [live preview relay](../../supervisor/src/live-preview-container.ts)
 checks the container incarnation, lease, service port and deadline. Expiry
 closes a live stream and an unused listener even when container cleanup is late.
+
+For a manual, one-off project [operational agent](../../web/lib/agents/operational-isolation.ts),
+the direct Darwin fixture admits a repository-free directory, a pinned
+read-only checkout or an exclusive worktree. Recheck the V3 primary resource,
+original owner and generation after materialization and before creation.
+Read-only modes retain ACP permission rejection as well as filesystem policy.
+Stop waits for durable lifecycle observation after deleting the host session.
+The [cleanup owner](../../web/lib/gc/operational-remote-disposition.ts)
+folds the matching creation receipt before preservation and release.
+Pending physical retirement holds the workspace regardless of Run status.
+An exact retry while the original incarnation is live returns that incarnation.
+After checkpoint the same command is fenced. The pre-resume integrity check
+uses the original baseline. A clean verdict alone cannot authorize a new
+assignment to resume the protected operational session.
 
 On operational cleanup the [archive owner](../../supervisor/src/workspace-archive.ts)
 uses the sealed archive's parent commit as the expected worktree head.
@@ -331,11 +379,23 @@ access pending installed qualification and a reviewed destination catalogue.
 
 The [ACP client](../../supervisor/src/acp-client.ts) passes stdio server
 descriptors to the adapter. Its children inherit the adapter's restrictions.
-Protected admission currently rejects MCP companions. To admit the existing
-MAIster façade, the supervisor must own a distinct process with the existing
-Web authority and an IPC endpoint bound to one verified scope. The adapter
-can receive a scoped stdio bridge. It cannot select a Web origin, impersonate
-the trusted façade through environment values or open a general Web route.
+The qualified direct Darwin driver can pair one project `code_delivery`
+session with the MAIster `project-run` façade. The installed agent must
+explicitly request `platform_mcp: true`. Admission requires the `maister`
+grant within the platform and project ceilings and a matching
+`projectRunMcp: true` capability on that particular worktree profile.
+Omitting the field preserves ordinary offline eligibility only. The
+[send check](../../web/lib/execution-host/session-isolation.ts) validates
+the live token against the Run, project and agent. The Supervisor matches
+the configured HTTPS origin and the exact project binding recorded at
+workspace preparation, including source and grant revisions.
+
+The supervisor owns a distinct façade process with the existing Web
+authority and an IPC endpoint bound to one verified scope. It reserves
+the child with the original command. The adapter receives only the
+scoped stdio bridge. It cannot select a Web origin, supply an arbitrary
+server command or open a general Web route. Other owners and toolsets
+remain outside this admission path.
 
 Allow initialization and tool discovery during setup. Require the exact
 applied session, current project or company grant and matching Run or node
