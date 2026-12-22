@@ -1840,6 +1840,74 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
     });
   }, 60000);
 
+  it("IT-EDGE-ISO-21 preserves a REST effect across MCP replay and rejects wrong-profile or revoked actors", async () => {
+    const { slug, id: projectId } = await project();
+    const taskId = randomUUID();
+    const operationKey = randomUUID();
+    const body = "Retain a single comment across REST and MCP.";
+    const service = await credential("S", ["comments:create"], projectId);
+
+    await stack.database.db.insert(tasks).values({
+      id: taskId,
+      projectId,
+      number: 9871,
+      title: "Actor isolation comment",
+      prompt: "Check the operation receipt",
+    });
+    const rest = (text: string) => fetch(
+      `${stack.web.url}/api/v1/ext/projects/${slug}/tasks/${taskId}/comments`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${service.secret}`,
+          "Content-Type": "application/json",
+          "Idempotency-Key": operationKey,
+        },
+        body: JSON.stringify({ body: text }),
+      },
+    );
+
+    const created = await rest(body);
+    const accepted = z.object({ comment: z.object({ id: z.string() }).passthrough() }).passthrough().parse(await created.json());
+
+    expect(created.status).toBe(201);
+    const operationId = created.headers.get("x-maister-operation-id");
+    expect(operationId).toBeTruthy();
+
+    const args = { slug, taskId, body, operationKey };
+    const integration = await connect(service.secret, "project-integration");
+    const replay = await invoke(integration, "comment_create", args);
+
+    expect(replay).toMatchObject({ error: false, status: 201, operationId });
+    expect(JSON.parse(replay.text)).toEqual(accepted);
+    expect(await invoke(integration, "comment_create", { ...args, body: "Changed input" }))
+      .toMatchObject({ error: true, status: 409 });
+
+    const wrongProfile = await connect(service.secret, "personal-assistant");
+    const refused = await invoke(wrongProfile, "comment_create", args);
+
+    expect(refused).toMatchObject({ error: true, status: 403 });
+    expect(refused.operationId).toBeUndefined();
+    expect(refused.text).not.toContain(accepted.comment.id);
+
+    await stack.database.pool.query(
+      "UPDATE project_tokens SET revoked_at=now() WHERE id=$1",
+      [service.tokenId],
+    );
+    const revoked = await invoke(integration, "comment_create", args);
+
+    expect(revoked).toMatchObject({ error: true, status: 401 });
+    expect(revoked.operationId).toBeUndefined();
+    expect((await rest(body)).status).toBe(401);
+
+    const comments = await stack.database.pool.query<{ id: string; body: string }>(
+      "SELECT id, body FROM task_comments WHERE task_id=$1",
+      [taskId],
+    );
+
+    expect(comments.rows).toEqual([{ id: accepted.comment.id, body }]);
+  }, 60000);
+
   it("IT-EDGE-EXTM-04 restores a lost Space receipt by key, verifies the conditional binding and reads with a fresh PAT", async () => {
     const writer = await personal("spaces:manage");
     const key = randomUUID();
