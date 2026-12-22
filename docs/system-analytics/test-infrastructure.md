@@ -16,10 +16,62 @@ tracked tests with Vitest project discovery on the current platform. The JSON
 reports file owners, primary requirement links and source line numbers
 for likely setup, SQL, lifecycle and timing work. Review those candidates
 in context. A line count cannot measure execution frequency.
-Pass one or more `--report <path>` arguments for local Vitest or Playwright
+For direct PostgreSQL helpers, `databaseSites` records the migration
+lineage, journal cutoff, storage, pool cap and expected writer policy.
+Literal and locally bound tags must exist in the journal. Parameter tables
+and conditional branches provide candidates. A dynamic or indirect choice
+requires checking the caller. Confirm usage
+with pool, connection and migration events before changing a lifecycle.
+The `qualification` field records each specialized command, prerequisite
+markers and gate owner. Provision the selected profile first. The inventory
+checks that execution-image still runs the assigned-host MCP profile.
+Pass one or more `--report <path>` arguments for local Vitest, Node or Playwright
 JSON to join fully qualified titles, IDs, outcomes and timings. Reports
 remain separate so a diagnostic rerun cannot fill gaps in an earlier run.
+For Playwright, `browserProfiles` links each JSON input index to its setup,
+project/spec pairs and focused seed choices. An imported helper can declare
+tests in another file. The top-level file suite owns those cases, and
+`declaration` retains the source location. To inspect the whole selection
+use the wrapper's planned and actual receipts. Individual seed choices cannot
+prove that a mixed native execution is legal.
+Pair each report in order with a `--reference <path>` from the same checkout
+layout to require matching file, project, ancestor and leaf title counts.
+For example, compare a Playwright JSON list to the execution JSON with
+`pnpm --silent test:inventory --reference list.json --report execution.json`.
+A reference may contain failed or unexecuted cases. Each candidate must pass
+with no skipped cases. Browser reports must show exactly one passing attempt.
+Vitest JSON supplies the file, so its project comes from the discovery join.
+For Vitest, generate a reference with runtime collection. The default static
+list can miss generated rows and can treat unrelated calls as tests. For
+example, in a private directory named by `$evidence`, use
+
+```sh
+pnpm --filter maister-web exec vitest list --project integration --no-staticParse \
+  --maxWorkers=1 app/api/v1/ext/__tests__/mcp-packaged.integration.test.ts \
+  --json="$evidence/collected.json"
+pnpm --filter maister-web test:integration app/api/v1/ext/__tests__/mcp-packaged.integration.test.ts
+```
+
+Pass the resulting `collected.json` as `--reference` and the runner's
+`reportPath` as `--report`. Run discovery only for trusted suites. It loads
+their modules and setup files. The list format supplies rendered names,
+so the comparison rejects ambiguous ancestor and leaf combinations.
+Retain structured Vitest reports to detect changes in hierarchy alone.
+Use the owning lane to validate the runtime project and build identity.
 Keep this output private. Use each lane's validators to verify completeness.
+
+For Node suites, collect the native case events and TAP in one process.
+Run from the checkout root and use a fresh private destination. Compare the
+TAP totals for tests, passed, failed, skipped and todo with the JSON counts.
+The JSON reporter keeps nested titles and suite paths without console output.
+
+```sh
+evidence=$(mktemp -d)
+node --test --test-reporter=tap --test-reporter-destination="$evidence/node.tap" \
+  --test-reporter=./scripts/node-case-reporter.mjs --test-reporter-destination="$evidence/node.json" \
+  scripts/stage-d-qualification.test.mjs scripts/validate-external-collection.test.mjs
+pnpm --silent test:inventory --report "$evidence/node.json" > "$evidence/inventory.json"
+```
 
 For local measurements use
 `node scripts/observe-tests.mjs warm pnpm --filter maister-web test:integration test-support/__tests__/pg-template.integration.test.ts`.
@@ -38,6 +90,81 @@ processes and containers can escape sampling. Treat missing observations and
 failed samples as incomplete evidence. Correlate with pool and migration logs,
 compare against uninstrumented timings and keep raw logs local. Remove private
 evidence after review. The observation label never authorizes cleanup.
+The observer atomically replaces a private progress file during sampling.
+Check `complete`, launch error, exit code, signal, sample failures, missed
+ticks and truncation independently. A complete receipt can describe a failed
+test. In schema 4, `code` and `signal` describe the child. The observer
+retains the first cancellation in `cancellation` even when a draining child
+exits successfully. Check `exitCode` for the wrapper result. The sampled
+`peakEvidenceKiB` covers only the private evidence directory, excluding
+other temporary roots and VM storage. Check sample failures and counts
+before comparing runs. An empty Docker label query reports a null
+`peakContainers`. Older checkouts and containers that stop between samples
+can both produce empty results. Terminal receipts include `ledgers` with counts by
+invocation and role, plus root and container counts. An empty array means
+no supported ledger was discovered. A null value means inspection failed.
+Registrations do not prove retirement. Use lane cleanup receipts for that.
+Web workers emit V8 memory peaks and CPU deltas for each file scope.
+Pair `pool-created` and `pool-retirement` by pool ID. Check remaining clients
+and waiters against teardown errors. A deliberately misclosed pool can
+produce a failed retirement even when zero clients remain.
+
+### CI attempt diagnostics
+
+The External and A/B Web and Supervisor integration commands run inside
+`scripts/observe-tests.mjs` with a private root below `runner.temp`. Only
+the outer runner writes `lane.json`. It records the selected files and
+the first failing phase, then the number of terminal cleanup errors.
+A successful collection includes a digest of the per-file title inventory.
+The digest measures drift. It does not establish independent coverage.
+
+`scripts/ci-test-receipt.mjs` joins this record to one observation. The
+join requires the source SHA, job, Node, run and attempt. The shard selects
+the exact expected file list. For a successful External command, the Web build
+stamp must match the invocation ledger, revision and on-disk build ID.
+Only a digest of the build ID leaves the checkout in this summary. Look for the `test-diagnostics-` artifact
+with the matching matrix and attempt. It contains a single JSON summary,
+retained for seven days. Paths, test names, logs and process samples stay
+out of this summary. Existing Vitest and failure artifacts remain separate.
+A killed job can leave only a progress sample or no upload. Check both
+`complete` and `exitCode` and require a verified lane report. Never combine
+attempts. Isolation and Stage D retain their own evidence protocols.
+
+### Fixture ownership
+
+For a real Supervisor startup, match `fixture-loopback-listening` to the
+registered child PID and requested port in the current launch's log segment.
+Only then accept the host key and boot ID from `/health`. A valid response
+from a competing process can otherwise satisfy the probe.
+
+In serial Company tests, keep the target host eligible when testing queued
+admission. `occupySchedulerPool` registers a running fixture in the requested
+pool and verifies that the scheduler counts it. Release it before dispatch.
+Host pressure can refuse placement before allocation. Keep the refusal
+assertion separate. For cron, explicitly request the dispatcher job after
+setting the schedule due. A prior tick can have advanced its next run.
+
+Web uses the same bind event with a unique preload ID and port before
+probing `/login`. A Linux launcher and the isolated Node process can see
+different PIDs. Keep the launcher handshake and the bind check independent.
+
+The Web integration and qualification scripts pair a private Vitest
+collection receipt with the user's reporters. For a filtered run, compare
+the projects, module paths and full title multiset selected at collection
+with first-attempt passes. An empty match fails even with a custom reporter.
+The `standalone-selection` event records the digest and counts. It cannot
+qualify an entire lane. The nested reaper control verifies the released
+invocation after its runner exits and takes over containment if that
+handoff or the independent resource checks fail.
+
+To exercise template owner death, run
+`node scripts/check-template-ownership.mjs "$INSTALLED_SIBLING_WORKTREE"`
+from the root with another installed worktree of the same repository.
+The control creates a private database in each worktree and commits
+different values at the same key. It kills one verified worker, requires
+the cleanup guard to report and reclaim its leaked container, then checks
+the other worker's committed value. Ryuk can be shared across worktrees.
+Waiting for it alone cannot prove cleanup of an individual invocation.
 
 ### Diagnosing a failed lane
 
@@ -54,13 +181,19 @@ The Linux inventory has 84 Web A/B files, 39 External, 742 remainder,
 ten isolation and one preflight. Darwin omits the Linux driver. Recompute
 these numbers with `pnpm --silent test:inventory` when adding suites.
 Use `pnpm validate:requirements` for all registered groups, including groups
-outside the two umbrella validation scripts.
+outside the two standalone validation scripts. In CI the documentation
+structure and contract schema commands share one run of all groups. Local
+`pnpm validate:docs:all` and `pnpm validate:contracts` still include their
+original requirement checks.
 
 Browser discovery with `--list` runs without PostgreSQL, seeding or a Next
 build. The wrapper uses Playwright to collect projects, spec files and case
 IDs before provisioning and compares the selection digest at execution.
 Auth setup plus only the authenticated Spaces delivery spec gets admin,
-platform and Spaces records. Other standard selections receive the full seed.
+platform and Spaces records. A focused output-repair selection receives
+just admin and platform state.
+Each execution creates a separate project, Git worktree, Run and review
+request. Other standard selections receive the full seed.
 Run each native specialist spec separately with its setup dependency and an
 empty Run ledger. A mixed native selection fails before database startup.
 
@@ -162,6 +295,31 @@ server through `e2e/web-server.ts`. Compilation finishes before browser workers
 start; Playwright sends SIGTERM and allows the wrapper to stop its owned server.
 Run browser lanes sequentially because they share the `.next` build directory.
 
+To qualify shutdown, run these local controls separately from the repository
+root with Docker and the browser prerequisites available. Run the normal
+workbench journey as a separate positive control.
+
+```sh
+node scripts/check-e2e-interruption.mjs allocation
+node scripts/check-e2e-interruption.mjs seed
+pnpm --filter maister-web test:e2e --project=authed e2e/workbench-git.spec.ts
+node scripts/check-e2e-interruption.mjs browser
+```
+
+The wrapper starts the installed Playwright CLI directly under Node. On
+interruption it forwards SIGINT to the controller so Playwright can shut
+down workers, global fixtures and its Web server. The original wrapper
+signal determines its status. The process group escalation deadline and
+the final independent sweep remain in force.
+
+The harness sends SIGTERM to its own wrapper during allocation, immediately
+after seed registration or after authenticated setup. It requires exit 143,
+a clean process sweep, no live invocation members, removal of the worktree
+and browser roots, one matching database stop and no container with that ID.
+It never removes a resource to make an assertion pass. Keep the private
+evidence path printed at startup for investigation. Missing boundary events
+fail the control. A teardown failure must preserve the first child exit code.
+
 ```mermaid
 sequenceDiagram
   participant Wrapper as E2E wrapper
@@ -216,10 +374,9 @@ MAISTER_BUILD_MAX_WORKERS=1 NODE_OPTIONS=--max-old-space-size=4096 pnpm --filter
 ```
 
 For focused validation, select the relevant existing files with Vitest or
-Playwright. For broad integration validation, run each owner once:
-
-Set these variables in that validation job's environment so production fixture
-builds inherit the same budget; leave them unset for ordinary local work.
+Playwright. For broad integration validation, run each owner once. Set the
+variables below in that job so fixture builds inherit the same budget.
+Leave them unset for ordinary local work.
 
 Docker builds need an explicit build argument because the host environment is
 not inherited by build stages:

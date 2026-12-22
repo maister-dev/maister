@@ -130,11 +130,26 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Run external API, packaged MCP and migration integration suites
+        id: measured_integration
         env:
           MAISTER_BUILD_PROFILE: cold-no-maps
           TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
-          MAISTER_TEST_EVIDENCE_DIR: ${{ runner.temp }}
-        run: pnpm --filter maister-web test:integration:external
+          MAISTER_TEST_CI_RECEIPT: "1"
+          MAISTER_TEST_EVIDENCE_DIR: ${{ runner.temp }}/maister-observation
+        run: |
+          mkdir -m 700 "$MAISTER_TEST_EVIDENCE_DIR"
+          node scripts/observe-tests.mjs cold pnpm --filter maister-web test:integration:external
+      - name: Summarize the integration attempt
+        if: always() && steps.measured_integration.outcome != 'skipped'
+        run: node scripts/ci-test-receipt.mjs
+      - name: Retain bounded integration metrics
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-diagnostic.json
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Preserve failed external integration build and test reports
         if: failure()
@@ -142,8 +157,8 @@ jobs:
         with:
           name: external-integration-diagnostics
           path: |
-            ${{ runner.temp }}/maister-ab-web-*/next-build.log
-            ${{ runner.temp }}/maister-ab-web-*/vitest.json
+            ${{ runner.temp }}/maister-observation/test-resources-*/maister-ab-web-*/next-build.log
+            ${{ runner.temp }}/maister-observation/test-resources-*/maister-ab-web-*/vitest.json
 
   external-browser-acceptance:
     name: External API and schedules browser acceptance
@@ -410,12 +425,30 @@ jobs:
           cache_dependency_path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm runtime:check
-      - run: pnpm --filter maister-web test:integration:ab --shard ${{ matrix.shard }}/3
+      - name: Run Web A/B integration
+        id: measured_integration
+        env:
+          MAISTER_TEST_CI_RECEIPT: "1"
+          MAISTER_TEST_EVIDENCE_DIR: ${{ runner.temp }}/maister-observation
+        run: |
+          mkdir -m 700 "$MAISTER_TEST_EVIDENCE_DIR"
+          node scripts/observe-tests.mjs cold pnpm --filter maister-web test:integration:ab --shard ${{ matrix.shard }}/3
+      - name: Summarize the integration attempt
+        if: always() && steps.measured_integration.outcome != 'skipped'
+        run: node scripts/ci-test-receipt.mjs ${{ matrix.shard }}
+      - name: Retain bounded integration metrics
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ matrix.node }}-part-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-diagnostic.json
+          if-no-files-found: warn
+          retention-days: 7
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: execution-data-plane-node-${{ matrix.node }}-shard-${{ matrix.shard }}-of-3
-          path: /tmp/maister-ab-*/vitest.json
+          path: ${{ runner.temp }}/maister-observation/test-resources-*/maister-ab-web-*/vitest.json
           if-no-files-found: error
 
   execution-runtime-supervisor:
@@ -440,12 +473,30 @@ jobs:
       - run: pnpm runtime:check
       - run: pnpm test:runtime
       - run: pnpm test:stage-ab-lane
-      - run: pnpm --filter @maister/supervisor test:integration:ab
+      - name: Run Supervisor A/B integration
+        id: measured_integration
+        env:
+          MAISTER_TEST_CI_RECEIPT: "1"
+          MAISTER_TEST_EVIDENCE_DIR: ${{ runner.temp }}/maister-observation
+        run: |
+          mkdir -m 700 "$MAISTER_TEST_EVIDENCE_DIR"
+          node scripts/observe-tests.mjs cold pnpm --filter @maister/supervisor test:integration:ab
+      - name: Summarize the integration attempt
+        if: always() && steps.measured_integration.outcome != 'skipped'
+        run: node scripts/ci-test-receipt.mjs
+      - name: Retain bounded integration metrics
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ matrix.node }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-diagnostic.json
+          if-no-files-found: warn
+          retention-days: 7
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: execution-runtime-supervisor-node-${{ matrix.node }}
-          path: /tmp/maister-ab-*/vitest.json
+          path: ${{ runner.temp }}/maister-observation/test-resources-*/maister-ab-supervisor-*/vitest.json
           if-no-files-found: error
 
   node26-web-unit:

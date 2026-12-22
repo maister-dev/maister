@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { access, mkdtemp, readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { access, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { availableParallelism, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,7 +11,7 @@ import { retainLaneReaper } from "../web/test-support/lane-reaper.ts";
 
 import { assertSupportedNode } from "../runtime/node-version.ts";
 import { assertExternalCollection, externalIntegrationFiles } from "./validate-external-collection.mjs";
-import { assertCaseInventory } from "./vitest-case-inventory.mjs";
+import { assertCaseInventory, caseInventory } from "./vitest-case-inventory.mjs";
 import { testMaxWorkers } from "./validation-resources.mjs";
 
 // Explicit owning seams make a renamed or undiscovered suite fail the lane.
@@ -475,6 +476,13 @@ async function runOwnedVitest({ slice, files, evidenceDirectory, owningInvocatio
   let child;
   let escalation;
   let caughtSignal;
+  const observation = process.env.MAISTER_TEST_OBSERVATION_ID;
+  const recordLane = process.env.MAISTER_TEST_CI_RECEIPT === "1" && observation && !project && slice !== "isolation";
+  // Nested Vitest helpers cannot publish evidence for their outer lane.
+  delete env.MAISTER_TEST_CI_RECEIPT;
+  let phase = "setup";
+  let passed = null;
+  let digest = null;
   let failure;
   let status;
   const signalDeliveries = [];
@@ -519,15 +527,18 @@ async function runOwnedVitest({ slice, files, evidenceDirectory, owningInvocatio
       requiredCases: files.flatMap((file) => isolationCaseTitles(file)),
     });
     if (slice === "web" && project !== "qualification") {
+      phase = "build";
       const build = await runChild("pnpm", ["--filter", "@maister/mcp", "--fail-if-no-match", "build"], "build");
 
       assert.equal(build.code, 0, `Web integration MCP build failed (exit ${build.code ?? build.signal})`);
     }
     if (slice !== "supervisor") {
+      phase = "reaper";
       const reaper = await retainLaneReaper(acquisition.signal);
 
       logInvocation(invocation, "lane-reaper-retained", { role: "runner", caseName: slice, pid: process.pid, rootRole: "shared-reaper", containerId: reaper.containerId, sessionId: reaper.sessionId, outcome: "retained-until-runner-exit" });
     }
+    phase = "vitest";
     const vitestStartedAt = Date.now();
     status = await runChild(process.execPath, args, "vitest");
     logInvocation(invocation, "lane-suite-complete", { pid: process.pid, caseName: slice, durationMs: Date.now() - startedAt });
@@ -541,10 +552,17 @@ async function runOwnedVitest({ slice, files, evidenceDirectory, owningInvocatio
         filteredOrPending: receipt.filtered, digest: receipt.digest, fullLane: false }));
     }
     if (validate) {
+      phase = "collection";
       const report = JSON.parse(await readFile(reportPath, "utf8"));
 
       if (!project) assertCurrentReport(report, vitestStartedAt);
       validate(report, files);
+      if (recordLane) {
+        const inventory = caseInventory(report, cwd, "integration");
+
+        digest = createHash("sha256").update(JSON.stringify(inventory)).digest("hex");
+        passed = report.numPassedTests;
+      }
       console.log(JSON.stringify({ slice, passed: report.numPassedTests, suites: report.testResults.length, concurrency, reportPath }));
     }
   } catch (error) {
@@ -556,7 +574,17 @@ async function runOwnedVitest({ slice, files, evidenceDirectory, owningInvocatio
     await Promise.all(signalDeliveries);
     const cleanupErrors = await releaseInvocation(invocation, "A/B invocation");
 
+    if (!failure && !caughtSignal) phase = cleanupErrors.length ? "cleanup" : "complete";
     failure = laneFailure(failure, cleanupErrors, caughtSignal);
+    if (recordLane) {
+      try {
+        const receipt = { observation, phase, files, passed, digest, cleanupErrors: cleanupErrors.length };
+
+        await writeFile(join(directory, "lane.json"), JSON.stringify(receipt), { flag: "wx", mode: 0o600 });
+      } catch (error) {
+        failure = laneFailure(failure, [error]);
+      }
+    }
     process.off("SIGINT", onInterrupt);
     process.off("SIGTERM", onTerminate);
     logInvocation(invocation, "lane-complete", { role: "runner", caseName: slice, pid: process.pid, pgid: 0, rootRole: "invocation", bootId: invocation.id, outcome: failure ? "failed" : "passed", reportPath, cleanupDurationMs: Date.now() - cleanupStartedAt, durationMs: Date.now() - startedAt });

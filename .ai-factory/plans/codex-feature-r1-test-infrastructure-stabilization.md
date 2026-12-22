@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C6 full reports, C7 mixed browser, C9 External receipt. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C6 execution-host, Agent and prompt-owner validation, C7 combined seed acceptance. Hosted CI is not authorized.
 
 ## Settings
 
@@ -465,7 +465,8 @@ node scripts/validate-requirement-coverage.mjs --group operational-preparation-r
 - [ ] **T38 C** Attribute install/build/download costs and memory by lane. Trial reuse of matching pnpm store and browser binaries by OS, architecture, runtime, version and lockfile. Keep frozen install and native dependency verification. Use C7 build proof only for compatible owners. Compare worker ceilings against aggregate CPU, RSS, VM and PG headroom. Separate queue time from work. `scripts/heavy-check.py` holds an inherited descriptor through exec. Never nest another lock-taking command in the same one-slot owner. Count child jobs launched outside that guard, including MCP prebuilds and direct Node invocations. Verify lock release after child termination across two worktrees. Preserve heavy-check locking, serial production work and Intel compile cache, Colima profile, private daemon cleanup and projection concurrency. No reuse of mutable databases, node_modules or running daemons across jobs.
 - [ ] **T39 M** Integrate the C1 sampler and inventory receipts per job/attempt including selection, source SHA, build identity, first failure, exit and cleanup even after cancellation where possible. Test wrong SHA, partial uploads, mixed attempts, unexpected skips and empty selection. Separate diagnostic retention from required signed evidence. Write sidecar receipts outside existing strict isolation and Stage D payloads, upload even on failure where possible, and test name/path changes against `scripts/isolation-ci-workflow.test.mjs`, `scripts/isolation-ci-evidence.test.mjs` and `scripts/stage-d-qualification.test.mjs`. Do not upload unreviewed auth state, raw cores, environment, private logs or per-sample traces. Keep a sanitized, bounded summary on unexpected interruption. Update `CONTRIBUTING.md` and the analytics with exact partition commands and current budgets.
   - [x] Capture local resource and selection receipts with revision, job and attempt fields. Verify the peer and lane refusal tests.
-  - [ ] Integrate bounded sanitized diagnostics in hosted jobs and prove completeness across cancellation.
+  - [x] Wire bounded diagnostics for External and A/B Web and Supervisor. Exercise the External and Supervisor report join locally and reject identity, selection and build drift.
+  - [ ] Verify actual uploads, cancellation and measurement cost for these jobs. Cover the remaining owners, keeping diagnostics outside the strict isolation and Stage D payloads.
 
 ```sh
 pnpm test:stage-ab-lane
@@ -597,6 +598,8 @@ Use workflow job IDs below. Unless specified otherwise, ubuntu-latest, Node 24.2
 
 - [x] Add short test author guidance to the seven Web, Supervisor and MCP support and fixture directories.
 
+For External integration, the three Web A/B shards and both Supervisor A/B versions, also check the separate `test-diagnostics-` artifact named by job, matrix where applicable, run and attempt. Match the SHA, Node, selection, cleanup and complete status to each original report. Treat incomplete or missed samples as missing data. Diagnostic retention is seven days.
+
 ## Remaining acceptance work
 
 The implementation advanced with focused reference runs while the complete C1 baseline was missing. These checkpoints are provisional. Preserve `177e92cda` as the clean comparison tree and repeat both arms on equivalent hosts before drawing performance conclusions. Do not compare the failed original External job with the successful replacement as a throughput gain.
@@ -723,6 +726,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C6 T22 — Company was 105/117. Reproduced the three Agent failures on 177e92cda. Placement now rejects a pressured host before admission. Keep that exact 503 refusal and reserve scheduler capacity for the queued cases. Both IT-CBS-04 and AV-06 passed together after the dispatcher was made due. The native IT-CBS-03 case also depended on an earlier runner and a LIMIT 1 stale Run. Its UNAUTHORIZED, Failed and zero create/prompt assertions now follow the exact old reservation in the same real Supervisor race. A second binding change invalidated five downstream authority checks and was removed. Focused native case and full Flow 48/48 passed, one 0247 container, unchanged migration order, independent report match. Agent 68/69 exposed a different IT-CBA-05 normal failure on the 32-answer path. Accepted create, launch yield and projection ACP_PROTOCOL preceded teardown. Keep the 30 s bound and show the exact ordinal, turn and command for future mismatches. No production fault attribution yet.
 
 - C7 T26 — RED standard seed for Spaces plus a per-case review. The verified owner map selects Spaces for either order and retains standard for a broader selection. RED default inventory attributed memory disclosure to a helper. Playwright file suites now own cases in both reporters. The focused discovery receipt has auth and the collecting spec, 10 titles. Nine configurations plus R3 and Librarian live metadata list 1,387 entries including repeats and setup, 16 helper declarations, no missing spec. The live metadata did not execute providers. Node 24 browser and fixture controls 35/35, Web typecheck and changed browser lint passed.
+
+- C9 T39 — local simulated job metadata only, Node 24 Supervisor 21/21 files and 240/240 cases under observation. Node 26 recorded all 240 in its bounded diagnostic. External 39/39, 550/550 and matching production build with zero cleanup errors, 692 process samples, 214 Docker samples and 16 failed Docker probes. Do not count this concurrent development run as a timing comparison or final SHA evidence. Mutation checks rejected a peer build, wrong SHA/attempt/Node, wrong shard, missing receipt, unexpected skip and partial or empty selection. Local Stage A/B 64/64, Stage D evidence 13/13, External validator, docs, contracts and requirements passed. Hosted upload and measurement impact remain open.
 
 ## Commit Plan
 

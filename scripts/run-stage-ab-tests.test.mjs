@@ -5,6 +5,7 @@ import YAML from "yaml";
 import { fileURLToPath } from "node:url";
 
 import { validateStandaloneReceipt, assertCurrentReport, laneFailure, isolationCaseTitles, laneConcurrency, lanePackages, laneSuites, vitestArgs, validateLaneReport, requiredIsolationCases, webShardFiles, webRemainderFiles, parseLaneInvocation } from "./run-stage-ab-tests.mjs";
+import { ciTestReceipt } from "./ci-test-receipt.mjs";
 import { databaseSites } from "./test-database-sites.mjs";
 import { compareTestCases, compareVitestList } from "./compare-test-cases.mjs";
 import { COVERAGE_GROUPS } from "./validate-requirement-coverage.mjs";
@@ -181,7 +182,25 @@ test("External owns literal route paths and rejects files outside the Web tree",
   const workflow = YAML.parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
   const owner = workflow.jobs["external-api-integration"];
   assert.equal(owner.if, undefined);
-  assert.equal(owner.steps.filter(step => step.run === "pnpm --filter maister-web test:integration:external").length, 1);
+  for (const [job, cmd] of [
+    ["external-api-integration", "pnpm --filter maister-web test:integration:external"],
+    ["execution-data-plane", "pnpm --filter maister-web test:integration:ab --shard ${{ matrix.shard }}/3"],
+    ["execution-runtime-supervisor", "pnpm --filter @maister/supervisor test:integration:ab"],
+  ]) {
+    const { steps } = workflow.jobs[job];
+    const measured = steps.filter(step => step.run?.trim().endsWith("node scripts/observe-tests.mjs cold " + cmd));
+
+    assert.equal(measured.length, 1);
+    assert.equal(measured[0].env.MAISTER_TEST_CI_RECEIPT, "1");
+    assert.equal(measured[0].env.MAISTER_TEST_EVIDENCE_DIR, "${{ runner.temp }}/maister-observation");
+    const publish = steps.find(step => step.with?.name?.startsWith("test-diagnostics-"));
+
+    assert.equal(publish.if, "always()");
+    assert.match(publish.with.name, /github\.run_attempt/u);
+    assert.equal(publish.with.path, "${{ runner.temp }}/maister-diagnostic.json");
+    assert(steps.some(step => step.with?.path?.includes("maister-observation/test-resources-*/maister-ab-") &&
+      step.with.path.includes("vitest.json")));
+  }
 });
 
 test("a fresh owner rejects stale or partial receipts, interrupted prebuild and failed outer cleanup", () => {
@@ -491,4 +510,49 @@ test("isolation reporters reject an unexpected passing case as inventory drift",
 
     assert.throws(() => validateLaneReport(report, [file]), /case/u, file);
   }
+});
+
+test("CI diagnostics bind the whole attempt, reject partial success and discard private fields", () => {
+  const context = { job: "execution-runtime-supervisor", revision: "a".repeat(40), run: "123", attempt: "2", node: process.versions.node };
+  const observation = "11111111-2222-3333-4444-555555555555";
+  const sample = {
+    ...context, observation, schema: 4, phase: "Bearer private-value", exitCode: 0,
+    complete: true, samples: 2, elapsedMs: 2234, peakTreeKiB: 500, processes: ["private"],
+  };
+  const lane = { observation, cleanupErrors: 0, phase: "complete", files: laneSuites.supervisor, passed: 70, digest: "b".repeat(64) };
+  const receipt = ciTestReceipt(context, sample, lane);
+
+  assert.equal(receipt.passed, 70);
+  assert.doesNotMatch(JSON.stringify(receipt), /Bearer|private/u);
+  for (const change of [{ revision: "b".repeat(40) }, { run: "321" }, { attempt: "3" }, { job: "another" }, { node: "11.0.0" }])
+    assert.throws(() => ciTestReceipt(context, { ...sample, ...change }, lane), /mismatch/u);
+  for (const change of [{ passed: 0 }, { files: laneSuites.supervisor.slice(1) }, { digest: "private" }, { cleanupErrors: 1 }, { phase: "vitest" }, { observation: "other" }])
+    assert.throws(() => ciTestReceipt(context, sample, { ...lane, ...change }));
+  assert.throws(() => ciTestReceipt(context, sample, null));
+  assert.throws(() => ciTestReceipt(context, { ...sample, peakTreeKiB: "private" }, lane));
+  const partial = ciTestReceipt(context, { ...sample, complete: false, exitCode: undefined }, null);
+
+  assert.equal(partial.phase, "incomplete");
+  assert.equal(partial.cleanupErrors, null);
+  assert.equal(partial.passed, null);
+  const failed = ciTestReceipt(context, { ...sample, exitCode: 143 }, { ...lane, phase: "vitest", cleanupErrors: 1, passed: null, digest: null });
+
+  assert.equal(failed.phase, "vitest");
+  assert.equal(failed.cleanupErrors, 1);
+  assert.equal(failed.exitCode, 143);
+
+  const web = { ...context, job: "execution-data-plane", shard: 1 };
+  const partition = { ...lane, files: webShardFiles(laneSuites.web, 2, 3) };
+
+  assert.throws(() => ciTestReceipt(web, { ...sample, job: web.job }, partition), /selection mismatch/u);
+  const external = { ...context, job: "external-api-integration" };
+  const recorded = { ...sample, job: external.job, ledgers: [{ invocation: observation, roles: { runner: 1 } }] };
+  const build = { invocationId: observation, revision: context.revision, buildId: "private", actual: "private" };
+  const api = { ...lane, files: externalIntegrationFiles() };
+  const receiptWithBuild = ciTestReceipt(external, recorded, api, build);
+
+  assert.match(receiptWithBuild.buildDigest, /^[0-9a-f]{64}$/u);
+  assert.doesNotMatch(JSON.stringify(receiptWithBuild), /private/u);
+  for (const change of [{ actual: "other" }, { invocationId: "peer" }, { revision: "0".repeat(40) }])
+    assert.throws(() => ciTestReceipt(external, recorded, api, { ...build, ...change }), /mismatch/u);
 });
