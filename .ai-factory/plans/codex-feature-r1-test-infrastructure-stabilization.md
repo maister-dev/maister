@@ -17,12 +17,12 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 4 — Typed domain fixtures | T15 | T13, T14, T16 | — | — |
 | 5 — Systemic instability and incident closure | — | T17, T18, T19, T20, T21 | — | — |
 | 6 — Large integration suites and support | T22, T23, T24, T25 | — | — | — |
-| 7 — E2E fixture architecture | T26a, T29 | T26, T27, T28 | T30 | — |
+| 7 — E2E fixture architecture | T26a, T29 | T26, T27, T28, T30 | — | — |
 | 8 — Semantic deduplication and coverage preservation | T32 | T31, T33, T34 | — | — |
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T38, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 build and browser timing, C5 Scratch delivery, C4 SQL history writers. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C5 Scratch resumption, C4 unpinned history and C7 private conversations. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -544,6 +544,8 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Run all 421 default Chromium results on ee52c770a, including the seven earlier failures and five previously blocked cases. Match the independent project and full-title multiset with zero retries, skips, flaky outcomes or process leaks.
   - [x] Verify the real fixed-port failure in global setup, the earlier interrupted browser’s 143 and clean sweep, and the selected base and Spaces paths with two workers. Match 15/15 and 12/12 including setup to the independent list, with zero retries, skips or leaks.
 - [ ] **T30 C** If repeated builds dominate, pilot one parent-owned verified build for compatible sequential browser groups. Extend `real-web.ts` build handle and `e2e/build-web.ts` checks, matching source/dependency fingerprint, Node, platform, profile, build-time env, route set and BUILD_ID. Separate runtime roots and mutable caches. Reject dirty, replaced or stale artifacts and concurrent writers. Preserve cold build, install, image and signed checks. Never bypass the invocation stamp.
+  - [x] Attribute 37 successful local browser invocations by build receipt and Playwright report. Identify hosted sequential pairs and their ownership boundaries. Record setup, selection, build, execution and cleanup spans separately for hosted comparison.
+  - [ ] Measure matched sequential groups and decide whether any is compatible and build-dominated. Preserve the invocation stamp and independent databases.
 
 ```sh
 pnpm --filter maister-web test:unit e2e/__tests__/run.test.ts
@@ -583,6 +585,7 @@ pnpm --filter maister-web test:e2e:librarian
   - [x] Match all 421 default Chromium project and title paths including multiplicities at 71c97eb42. Keep seven failed and five serially blocked results out of acceptance. Verify all three External witnesses in that report.
   - [x] Match the corrected default Chromium report to all 421 independently listed project/title paths and pass the three External requirement checks.
   - [x] Compare the complete d4dbd8fed and 7ea4b170e remainder tuples by relative path, ancestors, title and multiplicity. All 5,999 survive. The three additions check real Supervisor pre-spawn log cleanup, archive failure precedence and unverified process-group refusal.
+  - [x] Match all 421 project and title tuples on 89e8a76dd. All task-detail and admission paths passed, including the previously blocked successors. Keep the one Librarian B3 failure in the denominator.
   - [ ] Compare the remaining actual lane reports with independent approved inventories.
 
 ```sh
@@ -614,6 +617,7 @@ node scripts/validate-requirement-coverage.mjs --group operational-preparation-r
   - [ ] Benchmark comparable real shard receipts and validate estimates, worst time, total compute, memory and variability against measured controls before considering a switch.
 - [ ] **T38 C** Attribute install/build/download costs and memory by lane. Trial reuse of matching pnpm store and browser binaries by OS, architecture, runtime, version and lockfile. Keep frozen install and native dependency verification. Use C7 build proof only for compatible owners. Compare worker ceilings against aggregate CPU, RSS, VM and PG headroom. Separate queue time from work. `scripts/heavy-check.py` holds an inherited descriptor through exec. Never nest another lock-taking command in the same one-slot owner. Count child jobs launched outside that guard, including MCP prebuilds and direct Node invocations. Verify lock release after child termination across two worktrees. Preserve heavy-check locking, serial production work and Intel compile cache, Colima profile, private daemon cleanup and projection concurrency. No reuse of mutable databases, node_modules or running daemons across jobs.
   - [x] Attribute successful setup, frozen dependency and Playwright install steps across three first attempts. Exclude queue time, skipped work, failures and inherited outcomes from cost totals. Confirm the existing pnpm store cache and lockfile key.
+  - [x] Verify receipt creation before dependencies exist in a clean detached checkout with an offline frozen install. Observe zero Docker samples with the unreachable endpoint.
   - [ ] Compare matching install, browser provisioning, resource headroom and cross-worktree lock release before any further cache or worker changes.
 - [ ] **T39 M** Integrate the C1 sampler and inventory receipts per job/attempt including selection, source SHA, build identity, first failure, exit and cleanup even after cancellation where possible. Test wrong SHA, partial uploads, mixed attempts, unexpected skips and empty selection. Separate diagnostic retention from required signed evidence. Write sidecar receipts outside existing strict isolation and Stage D payloads, upload even on failure where possible, and test name/path changes against `scripts/isolation-ci-workflow.test.mjs`, `scripts/isolation-ci-evidence.test.mjs` and `scripts/stage-d-qualification.test.mjs`. Do not upload unreviewed auth state, raw cores, environment, private logs or per-sample traces. Keep a sanitized, bounded summary on unexpected interruption. Update `CONTRIBUTING.md` and the analytics with exact partition commands and current budgets.
   - [x] Capture local resource and selection receipts with revision, job and attempt fields. Verify the peer and lane refusal tests.
@@ -1158,6 +1162,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C1/C9 T02/T37/T38. GitHub job metadata, first attempts only. In order 51013149111, 50889339433, 50830484116, successful pnpm setup count/seconds 30/1325, 32/1274, 32/1329. Frozen installs 30/717, 32/716, 32/766. Browser provisioning including OS dependencies 13/333, 14/725, 14/312. These are aggregate step seconds, not additive critical path or download-only costs. A/B Web job wall seconds [1077,4014,1275], [1218,4368,983 failed], [1388 failed,4062,971]. On 51013149111 attempt 1 Intel part 3 failed during pnpm setup. Part 2 failed in isolation on both attempts. Native arm64 cancelled on the first. Preserve the skipped PR-only jobs. No cache, worker or sharding change inferred from incomplete attempts.
 
 - C9 T39. RED missing groups for lint-typecheck-unit. GREEN 76/76 on both Node lines, docs passed. The complete job excludes Docker sampling. Only the aggregate counters enter resources-lint-typecheck-unit-attempt-<attempt>. The original unit and wire reports stay with their validators. Hosted upload proof remains open.
+
+- C7 T30, C8 T34, C9 T38/T39. Absent timing vector failed the diagnostic control. Both Node lines passed 76/76, docs and scoped lint passed. Darwin arm64 Node 24.22.3, 37 successful development pairs, median build 63.045 s, 29 builds longer than Playwright. Full 421-browser pass at ee52c770a took 963 s of Playwright for a 63.105 s build. Studio crosses Supervisor modes. Ask and Artifact use separate invocation, DB and build roots. Do not adopt a previous stamp. Local 2e3bc981d offline frozen install from empty node_modules and populated store took 12.359 s, sampled tree 1,167,072 KiB and zero Docker probes. Browser 89e8a76dd verified 420/421, B3 remains RED.
 
 ## Commit Plan
 

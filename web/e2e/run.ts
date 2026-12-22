@@ -402,8 +402,25 @@ export async function runE2eInvocation(
   let e2eInvocation: E2eInvocation | undefined;
   let testDatabase: StartedPostgresTestDb | undefined;
   let planned: Awaited<ReturnType<typeof plannedSelection>> | undefined;
-  let phase: "setup" | "collection" | "build" | "playwright" | "complete" =
-    "setup";
+
+  type Phase = "setup" | "collection" | "build" | "playwright" | "cleanup";
+  const phaseMs: Partial<Record<Phase, number>> = {};
+  let phase: Phase = "setup";
+  let verified = false;
+  let started = performance.now();
+
+  // Discovery and result verification both contribute to collection.
+  // Never report a zero for a phase the invocation did not reach.
+  function enter(next: Phase): Phase {
+    const now = performance.now();
+    const previous = phase;
+
+    phaseMs[previous] = (phaseMs[previous] ?? 0) + Math.round(now - started);
+    started = now;
+    phase = next;
+
+    return previous;
+  }
 
   try {
     throwIfE2eInvocationInterrupted(signal);
@@ -438,7 +455,7 @@ export async function runE2eInvocation(
         worktreesRoot,
       );
 
-      phase = "collection";
+      enter("collection");
       planned = await plannedSelection(stateRoot, () =>
         runE2eChild(
           {
@@ -457,7 +474,7 @@ export async function runE2eInvocation(
         ),
       );
       throwIfE2eInvocationInterrupted(signal);
-      phase = "setup";
+      enter("setup");
       const seed = selectBrowserSeed(planned.owners);
 
       logger.info(
@@ -525,7 +542,7 @@ export async function runE2eInvocation(
 
     // Keep compilation outside Playwright's server readiness deadline.
     if (!discovery) {
-      phase = "build";
+      enter("build");
       const buildExit = await runE2eChild(
         {
           program: process.execPath,
@@ -553,7 +570,7 @@ export async function runE2eInvocation(
       throwIfE2eInvocationInterrupted(signal);
     }
 
-    phase = "playwright";
+    enter("playwright");
     const playwrightExit = await runE2eChild(
       {
         program: process.execPath,
@@ -583,9 +600,9 @@ export async function runE2eInvocation(
       invocationError = new E2eChildExitError("Playwright", playwrightExit);
 
     if (playwrightExit === 0 && planned) {
-      phase = "collection";
+      enter("collection");
       await verifySelection(stateRoot, planned);
-      phase = "complete";
+      verified = true;
     }
 
     return playwrightExit;
@@ -594,6 +611,8 @@ export async function runE2eInvocation(
 
     throw error;
   } finally {
+    const lastPhase = enter("cleanup");
+
     // Retire processes before touching Git; linked worktrees still need their
     // registered parent repositories. Database teardown remains reachable even
     // when quiescence or either root cleanup fails.
@@ -625,6 +644,8 @@ export async function runE2eInvocation(
       ),
     ];
 
+    phaseMs.cleanup = Math.round(performance.now() - started);
+
     if (environment.MAISTER_TEST_CI_RECEIPT === "1" && e2eInvocation) {
       const { invocation } = e2eInvocation;
 
@@ -634,8 +655,12 @@ export async function runE2eInvocation(
           JSON.stringify({
             invocation: invocation.id,
             observation: environment.MAISTER_TEST_OBSERVATION_ID,
-            phase:
-              phase === "complete" && cleanupErrors.length ? "cleanup" : phase,
+            phaseMs,
+            phase: !verified
+              ? lastPhase
+              : cleanupErrors.length
+                ? "cleanup"
+                : "complete",
             files: planned?.owners ?? null,
             digest: planned?.digest ?? null,
             selected: planned?.count ?? null,

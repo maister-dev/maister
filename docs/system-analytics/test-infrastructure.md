@@ -214,6 +214,11 @@ The digest measures drift. It does not establish independent coverage.
 
 Browser acceptance jobs write a private `browser.json` after cleanup. It
 records the first failing phase, cleanup error count and planned selection.
+`phaseMs` measures elapsed time from the wrapper's monotonic clock. Setup
+includes database preparation, collection includes discovery and the
+final selection check, and build includes the production build child.
+Playwright includes server startup. Cleanup ends after the database stop.
+An interrupted attempt reports only the phases it reached.
 The summary rebuilds the plan digest from Playwright JSON. Require setup,
 the exact collecting projects and files, a single first-attempt pass per
 case and the same invocation for compilation and browser execution. The

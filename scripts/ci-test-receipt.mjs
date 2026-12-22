@@ -172,6 +172,15 @@ export function ciTestReceipt(context, sample, recordedLane, build, report) {
     }
   } else assert.equal(exitCode, null);
 
+  let phaseMs = null;
+  if (browser && lane) {
+    phaseMs = {};
+    for (const key of ["setup", "collection", "build", "playwright", "cleanup"]) {
+      const duration = counter(lane.phaseMs?.[key]);
+      if (exitCode === 0) assert.notEqual(duration, null, "Missing browser timing: " + key);
+      if (duration !== null) phaseMs[key] = duration;
+    }
+  }
   let moduleMs = null;
   let timingProfile = null;
   if (job === "execution-data-plane" && sample.complete && exitCode === 0) {
@@ -208,7 +217,7 @@ export function ciTestReceipt(context, sample, recordedLane, build, report) {
 
   return {
     schema: 1, job, group, revision, run, attempt, node, shard, observation: sample.observation,
-    expectedSuites: files.length, passed, digest, buildDigest, phase, cleanupErrors, exitCode, moduleMs, timingProfile,
+    expectedSuites: files.length, passed, digest, buildDigest, phase, phaseMs, cleanupErrors, exitCode, moduleMs, timingProfile,
     complete: sample.complete, truncated: sample.truncated === true, metrics,
   };
 }

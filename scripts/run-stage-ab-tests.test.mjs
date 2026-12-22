@@ -42,6 +42,7 @@ test("External browser diagnostics match the exact built invocation, selection a
   const files = ["authed/m16-external-operations.spec.ts","authed/r1-structured-ask.spec.ts","authed/run-schedules.spec.ts","authed/scratch-detail.spec.ts","setup/auth.setup.ts"];
   const lane = {
     observation, invocation, files, phase: "complete", cleanupErrors: 0, selected: 5,
+    phaseMs: { setup: 1400, collection: 120, build: 8100, playwright: 3000, cleanup: 169 },
     digest: "a0b9c645b8547137b71e1daf7a17706f0bacd157f961bc71331a700ff015d1e2",
   };
   const build = { invocationId: invocation, revision: context.revision, buildId: "private", actual: "private" };
@@ -54,6 +55,12 @@ test("External browser diagnostics match the exact built invocation, selection a
   }));
   const report = { errors: [], suites };
   const receipt = ciTestReceipt(context, sample, lane, build, report);
+
+  assert.deepEqual(receipt.phaseMs, lane.phaseMs);
+  for (const elapsed of [-1, null, "1", 1.2]) {
+    const invalid = { ...lane, phaseMs: { ...lane.phaseMs, build: elapsed } };
+    assert.throws(() => ciTestReceipt(context, sample, invalid, build, report), /timing|counter/);
+  }
 
   const workflow = YAML.parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
   const job = workflow.jobs[context.job];
