@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C4 native R18 verification, C7 full Chromium and C10 matrix.. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C7 scoped active workspaces, default Chromium and C10 matrix. Hosted CI is not authorized.
 
 ## Settings
 
@@ -287,6 +287,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Send real JSON registration requests at project and package admission. Prove each denied configuration reaches its intended validation branch and still redacts input.
   - [x] Seed a real Scratch member, project and runner in one transaction. Preserve permission, pressure and redrive controls with production launch and scoped Supervisor resources.
   - [x] Create durable Flow tasks through production admission. Verify two concurrent creations allocate 1 and 2, advance the counter to 3 and have zero attempts before dispatch.
+  - [x] Verify deferred R18 acceptance reaches first attempt 1 with an advanced project counter and exactly one create and prompt after a real Web death.
   - [ ] Complete remaining domain rows and their vertical readbacks.
 - [ ] **T16 M** Move remaining repeated current-state SQL in audited cohorts to the proven helpers. Prove same scenario in two namespaces, order reversal, denied/mixed scope and stale fence refusals. Simulate one mandatory-field change in a disposable type/fixture control, identify affected definitions and callers without modifying production schema. Require explicit review of new raw exceptions.
   - [x] Simulate a mandatory GraphRun field in memory and typecheck the builder and 78 consumer files before and after changing one definition.
@@ -945,6 +946,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C5 T17. Historical IT-CBA-05 had a transaction deadline, a yielded create and a subsequent activated incarnation before cancellation. A delayed activation alone reached PostgreSQL cancellation 57014 and resumed correctly. In the strengthened test the prompt deadline starts concurrently with the fault, the original session.created event binds to the active incarnation and all 31 resumed prompts were accepted. 1/1 focused normal case, 228.933 s on Node 24.22.3. Other cases excluded by selection. No evidence yet that this retry alone caused the historical timeout. No production change or larger deadline.
 
 - C4 T15/T16. A two-writer real PostgreSQL probe reproduced random numbers, a stale project counter of 1 and unlaunched attempts of 1. Using createTask yields numbers [1,2], counter 3, attempts [0,0]. Keep server-only imports separate from CLI login helpers. Check the first launched attempt after R18 recovery. Explicit existing rows retain attempt 1 for race and refusal witnesses. All six route suites 45/45, validate:docs:all, changed-file lint and Web typecheck passed. Native production boot and installed split-user acceptance remain separate.
+
+- C4 T15. eabef4d08 on Darwin arm64, Node 24.22.3. Preflight 1/1 and isolation part 3/6 passed 14/14. The recovered deferred launch bound the original intent, attempted once and issued exactly one create and one prompt. The split-user script imports the same fixture through its registered shim. Installed and other native profiles remain unverified at this checkpoint.
 
 ## Commit Plan
 
