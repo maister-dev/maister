@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C1 pinned Web unit, C2 partial setup and C6 prompt verification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C1 paired Web unit and C6 unfiltered prompt verification. Hosted CI is not authorized.
 
 ## Settings
 
@@ -190,6 +190,7 @@ pnpm validate:ai-output-repair-coverage
   - [x] Exercise inherited and standalone leases. Verify exact selected cases on both integration and qualification commands with custom dot and JSON reporters. Keep specialized scenario acceptance under T41.
 - [ ] **T06 M** Register each acquired disposer immediately, including setup children. Stop intake, abort workers and timers, drain SSE/HTTP/WebSocket/ACP, close browser contexts, browser and servers, verify process groups, close pools before DB/container, detach Git worktrees before roots. Continue independent cleanup after errors, aggregate in causal order. Preserve numeric child failure when cleanup also fails. Test failed Web/Supervisor startup and `web/e2e/global-setup.ts` pool release.
   - [x] Preserve child exit 7 on database cleanup failure and close the global setup pool on startup error.
+  - [x] Inject an early failure in K11/K12 before seeding. Prove pool shutdown and environment restoration independently of the original failure and preserve HTTP listener disposal.
   - [ ] Complete the shutdown matrix for live clients, failed servers and partially initialized fixtures.
 - [ ] **T07 M** Exercise `retryFixtureStart` (currently broad restart retries) against non-bind failures and failed retirement. Restrict retries to proven transient bind races after retirement, preserve fixed ports, explicit 3-attempt allocation policy and original causes. Correlate /login and /health with boot identity and early exit. Keep watchdog, reaper and verified signal checks. Record 16 KiB fixture tails and existing PG 200-line/64 KiB/3 s bounds, cap total diagnostic bytes and record truncation without losing the first failure.
   - [x] Reproduce 20 non-bind retries and a competing valid health response. Pass the three real Supervisor cases on both Node versions.
@@ -779,6 +780,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C1/C8 · T01/T34. All scripts/*.test.mjs, runtime/__tests__/*.test.ts and stand-connector/test/*.integration.test.ts ran serially under the native Node runner on Darwin arm64. Both 24.22.3 and 26.13.1 reported 275/275 (223, 43, 9) from 29 files and 257 top-level tests. Each TAP summary agrees with the same invocation’s case events, zero failures, skips, cancellations or todos. Cross-version title multiset matched 275/275. Node 24.22.3 runtime:check, validate:docs:all, validate:contracts, test:stage-ab-lane and test:external-collection also passed before the C7 map change.
 
 - C4 · T14/T15. K02/K04 and K10–12 retained the four original cases with the same titles, one build, four main plus Brain migration passes, four successful starts and clean final sweeps. Both consumers use the same proposal input builder, a supplied database and an explicit tie time. The 27th proposal starts with the inaccessible project restriction, eliminating the unauthorized intermediate state. The original control also recorded a healthy PG with one requested binding and zero published. The existing pre-SQL cleanup reclaimed it. No timing comparison. Pinned typecheck and both runs passed.
+
+- C2 · T06. A disposable injected exception after the K11/K12 auth stub and before queue setup left both Pool.ended and the original-environment comparison false. The outer probe released the retained database. Registering disposers on acquisition now reports true for both with the identical injected error still first and exit 1. Removed the probe. Both Knowledge suites pass 4/4 with the same selection digest and clean sweep. Web typecheck passed.
 
 ## Commit Plan
 

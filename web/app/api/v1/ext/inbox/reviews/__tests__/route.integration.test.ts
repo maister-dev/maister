@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 import { promisify } from "node:util";
 
 import { NextRequest } from "next/server";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 
 import { GET as list } from "../route";
 import { GET as detail } from "../[kind]/[proposalId]/route";
@@ -54,6 +54,10 @@ const endpoint = "/api/v1/ext/inbox/reviews";
 it("K11 K12 binds browser-compatible review results to global PAT scopes and the installed personal MCP profile", async () => {
   fixture = await startMainAndBrainPostgresTestDb({
     databaseName: "personal_review_routes",
+  });
+  onTestFinished(fixture.stop);
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
   });
   vi.stubEnv("AUTH_SECRET", "personal-review-qualification");
   const { userId, project, expectedIds } = await seedProjectReviewQueue(
@@ -125,146 +129,141 @@ it("K11 K12 binds browser-compatible review results to global PAT scopes and the
     });
   });
 
-  try {
-    const draftContent = `    ${"a".repeat(263_000)}\n`;
+  onTestFinished(async () => {
+    if (http.listening) await http[Symbol.asyncDispose]();
+  });
 
-    await fixture.pool.query(
-      "UPDATE brain_proposals SET draft = draft || jsonb_build_object('content', $2::text) WHERE id=$1",
-      [proposalId, draftContent],
-    );
-    const queue = await list(request(`${endpoint}?limit=1`, personal.secret));
+  const draftContent = `    ${"a".repeat(263_000)}\n`;
 
-    expect(queue.status).toBe(200);
-    const { total, nextCursor } = await queue.json();
+  await fixture.pool.query(
+    "UPDATE brain_proposals SET draft = draft || jsonb_build_object('content', $2::text) WHERE id=$1",
+    [proposalId, draftContent],
+  );
+  const queue = await list(request(`${endpoint}?limit=1`, personal.secret));
 
-    expect(total).toBe(26);
-    expect(
-      (
-        await list(
-          request(
-            `${endpoint}?limit=1&cursor=${encodeURIComponent(nextCursor)}`,
-            broad.secret,
-          ),
-        )
-      ).status,
-    ).toBe(422);
-    const inspected = await detail(request(base, personal.secret), params);
-    const row = await inspected.json();
-    const command = {
-      expectedVersion: row.version,
-      decision: "accept",
-      requestKey: "mcp-personal-brain",
-    };
+  expect(queue.status).toBe(200);
+  const { total, nextCursor } = await queue.json();
 
-    expect(inspected.status).toBe(200);
-    expect(row.nextCursor).toEqual(expect.any(String));
-    const previewPage = `${base}?${new URLSearchParams({ cursor: row.nextCursor })}`;
+  expect(total).toBe(26);
+  expect(
+    (
+      await list(
+        request(
+          `${endpoint}?limit=1&cursor=${encodeURIComponent(nextCursor)}`,
+          broad.secret,
+        ),
+      )
+    ).status,
+  ).toBe(422);
+  const inspected = await detail(request(base, personal.secret), params);
+  const row = await inspected.json();
+  const command = {
+    expectedVersion: row.version,
+    decision: "accept",
+    requestKey: "mcp-personal-brain",
+  };
 
-    const continuation = await detail(
-      request(previewPage, personal.secret),
-      params,
-    );
+  expect(inspected.status).toBe(200);
+  expect(row.nextCursor).toEqual(expect.any(String));
+  const previewPage = `${base}?${new URLSearchParams({ cursor: row.nextCursor })}`;
 
-    expect(continuation.status).toBe(200);
-    expect(
-      row.summary + (await continuation.json()).summary === draftContent,
-    ).toBe(true);
-    expect
-      .soft((await detail(request(previewPage, broad.secret), params)).status)
-      .toBe(422);
-    expect(
-      (await decide(request(`${base}/decision`, broad.secret, command), params))
-        .status,
-    ).toBe(403);
-    http.listen(0, "127.0.0.1");
-    await once(http, "listening");
-    const address = http.address();
+  const continuation = await detail(
+    request(previewPage, personal.secret),
+    params,
+  );
 
-    if (!address || typeof address === "string")
-      throw new Error("Expected a local test listener");
-    const run = async (profile: string, token: string) => {
-      const { stdout } = await promisify(execFile)(
-        process.execPath,
-        ["test/fixtures/personal-knowledge-client.mjs"],
-        {
-          cwd: resolve("../mcp"),
-          timeout: 20_000,
-          env: {
-            ...process.env,
-            MAISTER_MCP_TOOLSET: profile,
-            MAISTER_API_BASE_URL: `http://127.0.0.1:${address.port}`,
-            MAISTER_ACCESS_TOKEN: token,
-            MAISTER_TEST_PROPOSAL_ID: proposalId,
-          },
-        },
-      );
+  expect(continuation.status).toBe(200);
+  expect(
+    row.summary + (await continuation.json()).summary === draftContent,
+  ).toBe(true);
+  expect
+    .soft((await detail(request(previewPage, broad.secret), params)).status)
+    .toBe(422);
+  expect(
+    (await decide(request(`${base}/decision`, broad.secret, command), params))
+      .status,
+  ).toBe(403);
+  http.listen(0, "127.0.0.1");
+  await once(http, "listening");
+  const address = http.address();
 
-      return JSON.parse(stdout);
-    };
-    const allowed = await run("personal-knowledge", personal.secret);
-
-    expect(allowed.error, allowed.diagnostic).toBe(false);
-    expect(allowed.tools.map((tool: { name: string }) => tool.name)).toContain(
-      "proposal_review_decide",
-    );
-    expect(allowed.receipt).toMatchObject({
-      id: proposalId,
-      domainState: "applied",
-      reviewedVersion: row.version,
-      outcome: {
-        type: "project_task",
-        taskId: expect.any(String),
-        href: expect.stringContaining(`/projects/${project.slug}/tasks/`),
-      },
-    });
-    const replay = await decide(
-      request(`${base}/decision`, personal.secret, command),
-      params,
-    );
-
-    expect(await replay.json()).toMatchObject({
-      receiptId: allowed.receipt.receiptId,
-      replayed: true,
-    });
-    expect(
-      await (await detail(request(base, personal.secret), params)).json(),
-    ).toMatchObject({
-      decision: { reviewedVersion: row.version, by: userId },
-      detail: { draftPath: "docs/review.md", contentFormat: "markdown" },
-    });
-    expect((await run("personal-knowledge", other.secret)).error).toBe(true);
-    await expect(run("unknown-profile", personal.secret)).rejects.toMatchObject(
+  if (!address || typeof address === "string")
+    throw new Error("Expected a local test listener");
+  const run = async (profile: string, token: string) => {
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      ["test/fixtures/personal-knowledge-client.mjs"],
       {
-        code: 1,
-        stderr: expect.stringContaining("Invalid MAISTER_MCP_TOOLSET"),
+        cwd: resolve("../mcp"),
+        timeout: 20_000,
+        env: {
+          ...process.env,
+          MAISTER_MCP_TOOLSET: profile,
+          MAISTER_API_BASE_URL: `http://127.0.0.1:${address.port}`,
+          MAISTER_ACCESS_TOKEN: token,
+          MAISTER_TEST_PROPOSAL_ID: proposalId,
+        },
       },
     );
-    for (const profile of ["", "librarian", "installation", "vault"]) {
-      const refused = await run(profile, personal.secret);
 
-      expect(refused.error).toBe(true);
-      expect(
-        refused.tools.map((tool: { name: string }) => tool.name),
-      ).not.toContain("proposal_review_get");
-    }
-    await fixture.pool.query(
-      "UPDATE project_tokens SET revoked_at=now() WHERE id=$1",
-      [personal.tokenId],
-    );
+    return JSON.parse(stdout);
+  };
+  const allowed = await run("personal-knowledge", personal.secret);
+
+  expect(allowed.error, allowed.diagnostic).toBe(false);
+  expect(allowed.tools.map((tool: { name: string }) => tool.name)).toContain(
+    "proposal_review_decide",
+  );
+  expect(allowed.receipt).toMatchObject({
+    id: proposalId,
+    domainState: "applied",
+    reviewedVersion: row.version,
+    outcome: {
+      type: "project_task",
+      taskId: expect.any(String),
+      href: expect.stringContaining(`/projects/${project.slug}/tasks/`),
+    },
+  });
+  const replay = await decide(
+    request(`${base}/decision`, personal.secret, command),
+    params,
+  );
+
+  expect(await replay.json()).toMatchObject({
+    receiptId: allowed.receipt.receiptId,
+    replayed: true,
+  });
+  expect(
+    await (await detail(request(base, personal.secret), params)).json(),
+  ).toMatchObject({
+    decision: { reviewedVersion: row.version, by: userId },
+    detail: { draftPath: "docs/review.md", contentFormat: "markdown" },
+  });
+  expect((await run("personal-knowledge", other.secret)).error).toBe(true);
+  await expect(run("unknown-profile", personal.secret)).rejects.toMatchObject({
+    code: 1,
+    stderr: expect.stringContaining("Invalid MAISTER_MCP_TOOLSET"),
+  });
+  for (const profile of ["", "librarian", "installation", "vault"]) {
+    const refused = await run(profile, personal.secret);
+
+    expect(refused.error).toBe(true);
     expect(
-      (
-        await decide(
-          request(`${base}/decision`, personal.secret, command),
-          params,
-        )
-      ).status,
-    ).toBe(401);
-  } finally {
-    if (http.listening)
-      await new Promise<void>((closed) => http.close(() => closed()));
-    vi.unstubAllEnvs();
-    await fixture.stop();
+      refused.tools.map((tool: { name: string }) => tool.name),
+    ).not.toContain("proposal_review_get");
   }
+  await fixture.pool.query(
+    "UPDATE project_tokens SET revoked_at=now() WHERE id=$1",
+    [personal.tokenId],
+  );
+  expect(
+    (
+      await decide(
+        request(`${base}/decision`, personal.secret, command),
+        params,
+      )
+    ).status,
+  ).toBe(401);
 }, 180_000);
 
 it("K10 K11 exposes exact vault revisions and pages every authorized review result", async () => {
