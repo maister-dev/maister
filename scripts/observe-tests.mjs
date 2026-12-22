@@ -15,7 +15,7 @@ assert(["cold", "warm"].includes(profile) && command, "Usage: node scripts/obser
 const directory = await mkdtemp(join(process.env.MAISTER_TEST_EVIDENCE_DIR ?? tmpdir(), "test-resources-"));
 const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 const identity = {
-  schema: 3, observation: randomUUID(), profile, revision, platform: process.platform, arch: process.arch,
+  schema: 4, observation: randomUUID(), profile, revision, platform: process.platform, arch: process.arch,
   node: process.versions.node, run: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT,
   job: process.env.GITHUB_JOB, workers: process.env.MAISTER_TEST_MAX_WORKERS,
 };
@@ -30,6 +30,25 @@ let dockerSamples = 0;
 let dockerFailures = 0;
 let peakContainers = 0;
 let samples = 0;
+let cancellation = null;
+let storageSamples = 0;
+let storageFailures = 0;
+let peakEvidenceKiB = null;
+
+// This boundary owns the evidence directory only. Never traverse system
+// temporary roots, follow symlinks or retain file names from failed probes.
+async function sampleEvidence() {
+  try {
+    const { stdout } = await run("du", ["-sk", directory], { timeout: 2000, maxBuffer: 16 * 1024 });
+    const size = Number(/^(\d+)\s/.exec(stdout)?.[1]);
+    assert(Number.isSafeInteger(size) && size >= 0, "Invalid evidence size");
+    peakEvidenceKiB = Math.max(peakEvidenceKiB ?? 0, size);
+    storageSamples++;
+  } catch (error) {
+    storageFailures++;
+    if (storageFailures === 1) console.error(JSON.stringify({ event: "storage-sample-failed", code: error.code }));
+  }
+}
 
 async function sampleContainers() {
   const { stdout } = await run("docker", [
@@ -130,9 +149,10 @@ async function registeredResources() {
 
 function snapshot() {
   return {
-    ...identity, samples, failedSamples, missedTicks, missedDockerTicks, truncated,
+    ...identity, cancellation, storageSamples, storageFailures, peakEvidenceKiB, samples, failedSamples, missedTicks, missedDockerTicks, truncated,
     peakTreeKiB: samples ? peakTreeKiB : null, peakProcesses: samples ? peakProcesses : null,
-    dockerSamples, dockerFailures, peakContainers: dockerSamples ? peakContainers : null,
+    // An empty label query cannot distinguish an older checkout from a short-lived allocation.
+    dockerSamples, dockerFailures, peakContainers: peakContainers || null,
     observedProcesses: observed.size, elapsedMs: Math.round(performance.now() - started),
   };
 }
@@ -152,8 +172,12 @@ const child = spawn(command, args, {
   env: { ...process.env, MAISTER_TEST_EVIDENCE_DIR: directory, MAISTER_TEST_RESOURCE_METRICS: "1", MAISTER_TEST_OBSERVATION_ID: identity.observation },
 });
 const completed = once(child, "exit");
-const terminate = () => child.kill("SIGTERM");
-const interrupt = () => child.kill("SIGINT");
+function cancel(signal) {
+  cancellation ??= signal;
+  child.kill(signal);
+}
+const terminate = () => cancel("SIGTERM");
+const interrupt = () => cancel("SIGINT");
 process.on("SIGTERM", terminate);
 process.on("SIGINT", interrupt);
 let pending;
@@ -173,8 +197,11 @@ function tick() {
     missedTicks++;
     return;
   }
-  pending = sample(child.pid).then(() => {
-    if (samples === 1 || samples % 10 === 0) return persist({ ...snapshot(), complete: false });
+  pending = sample(child.pid).then(async () => {
+    if (samples === 1 || samples % 10 === 0) {
+      await sampleEvidence();
+      await persist({ ...snapshot(), complete: false });
+    }
   }).catch(error => {
     failedSamples++;
     if (failedSamples === 1) console.error(JSON.stringify({ event: "test-sample-failed", code: error.code }));
@@ -198,11 +225,14 @@ try {
 const [code, signal] = status;
 const elapsedMs = Math.round(performance.now() - started);
 await Promise.all([pending, dockerPending]);
+await sampleEvidence();
 const ledgers = await registeredResources().catch(() => {
   console.error(JSON.stringify({ event: "test-ledger-sample-failed", observation: identity.observation }));
   return null;
 });
-const summary = { ...snapshot(), complete: true, code, signal, launchError, elapsedMs, ledgers };
+const interruption = cancellation ?? signal;
+const exitCode = code || (interruption === "SIGINT" ? 130 : interruption === "SIGTERM" ? 143 : code ?? 1);
+const summary = { ...snapshot(), complete: true, code, signal, exitCode, launchError, elapsedMs, ledgers };
 console.error(JSON.stringify({ event: "test-observation-end", ...summary }));
 await persist(summary);
-process.exitCode = code ?? (signal === "SIGINT" ? 130 : signal === "SIGTERM" ? 143 : 1);
+process.exitCode = exitCode;

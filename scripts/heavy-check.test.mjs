@@ -92,6 +92,39 @@ test("unset bypasses coordination, invalid budgets refuse to execute", () => {
   }
 });
 
+test("resource observer records cancellation even if a draining child exits successfully", { timeout: 15_000 }, async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "maister-cancel-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const observer = fileURLToPath(new URL("./observe-tests.mjs", import.meta.url));
+  const child = `
+    const fs = require("node:fs");
+    fs.writeFileSync(process.env.MAISTER_TEST_EVIDENCE_DIR + "/private-argument", Buffer.alloc(65536, 1));
+    process.on("SIGTERM", () => process.exit(0));
+    setInterval(() => {}, 1000);
+    console.log("ready");
+  `;
+  const runner = spawn(process.execPath, [observer, "warm", process.execPath, "-e", child], {
+    env: { ...process.env, MAISTER_TEST_EVIDENCE_DIR: directory },
+  });
+  const closed = once(runner, "close");
+  let log = "";
+  runner.stderr.setEncoding("utf8").on("data", chunk => { log += chunk; });
+  const ready = await Promise.race([once(runner.stdout, "data"), closed.then(() => [])]);
+  assert.equal(ready[0]?.toString().trim(), "ready", log);
+  assert(runner.kill("SIGTERM"));
+  assert.deepEqual(await closed, [143, null], log);
+  const { directory: root } = JSON.parse(log.split("\n")[0]);
+  const data = await readFile(path.join(root, "resources.json"), "utf8");
+  assert.doesNotMatch(data, /private-argument/);
+  const receipt = JSON.parse(data);
+  assert.equal(receipt.complete, true);
+  assert.equal(receipt.cancellation, "SIGTERM");
+  assert.equal(receipt.code, 0);
+  assert.equal(receipt.exitCode, 143);
+  assert(receipt.peakEvidenceKiB >= 64);
+  assert(receipt.storageSamples > 0);
+});
+
 test("short-lived registered resources remain countable without publishing paths or failure payloads", async (t) => {
   const directory = await mkdtemp(path.join(tmpdir(), "maister-observe-"));
   t.after(() => rm(directory, { recursive: true, force: true }));

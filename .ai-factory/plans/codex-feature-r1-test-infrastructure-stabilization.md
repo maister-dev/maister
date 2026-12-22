@@ -9,7 +9,20 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 
 **Progress** — 10 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
 
-Status: Local implementation in progress. Current work: remaining local reference, domain migrations and approval-dependent qualification. Hosted CI is not authorized.
+| Phase | Complete | In progress | Conditional, waiting for evidence | Other open |
+| --- | --- | --- | --- | --- |
+| 1 — Inventory, failure classification and baseline | T04a | T01, T02, T03, T04 | — | — |
+| 2 — Observability and resource lifecycle | T05, T08a | T06, T07, T08 | — | — |
+| 3 — PostgreSQL lifecycle and pilot | T10 | T09, T11 | T12 | — |
+| 4 — Typed domain fixtures | — | T13, T14, T15 | — | T16 |
+| 5 — Systemic instability and incident closure | — | T17, T18, T19, T20, T21 | — | — |
+| 6 — Large integration suites and support | — | T22, T23, T24, T25 | — | — |
+| 7 — E2E fixture architecture | T26a | T26, T27, T28, T29 | T30 | — |
+| 8 — Semantic deduplication and coverage preservation | T32 | T31, T34 | T33 | — |
+| 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
+| 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
+
+Status: Local implementation in progress. Current work: External transport race controls and remaining platform checks. Hosted CI is not authorized.
 
 ## Settings
 
@@ -126,7 +139,9 @@ Commands are run separately from the repository root after `pnpm install --froze
   - [ ] Replay historical selections on fixed comparison checkouts and complete per-job attribution.
 - [ ] **T03 M** Add a passive opt-in sampler in `scripts/` at existing command boundaries. Join report timings, invocation ledger, build and PG logs to OS and Docker samples. Implement the metric table below. Measure observer-on vs off, record sampling interval, dropped samples and overhead, and run a short-lived child and known clone as calibration. No scheduling, setup or cleanup changes. Keep a durable first-error record outside disposable roots and flush progress before a timeout. Exercise sampler loss, report truncation, cancelled jobs and partial artifacts. Never infer zero usage from a missing process. Define byte and retention bounds at C1. Test redaction on URLs, headers, SQL parameters and trace attachments before enabling uploads.
   - [x] Verify bounded process, Docker, CPU, heap and pool observations, short-lived registrations and failed-launch redaction.
-  - [ ] Calibrate overhead, disk, VM and lost samples across comparable hosts and verify cancellation receipts.
+  - [x] Preserve the first cancellation even when the child drains successfully. Verify private evidence disk samples and redaction on both Node lines.
+  - [x] Run alternating on/off control pairs against clean master on Darwin. Represent unobserved containers as unknown even after a successful empty label query.
+  - [ ] Calibrate temporary roots, VM, longer-duration overhead and lost samples across comparable hosts.
 - [ ] **T04 M** Capture raw baseline for representative unit, PG, A/B, isolation and browser cases and run the complete current local partitions specified in Phase 10 now. Use authorized historical installed receipts only for the values they actually supply. Record two baselines when blocked, one as-found for failure and one corrected reference with only proven repairs for performance. Use identical instrumentation on both arms. Never compare a shortened failed run with a full passing run. Publish the frozen comparison recipe in the existing analytics. Record incomplete hosted strata for the first separately authorized instrumented base. Do not apply optimizations to a stratum before the relevant baseline and thresholds exist.
   - [x] Capture six original PG runs, the 39-suite External run with its failure, browser setup and local regression results.
   - [ ] Finish the untouched reference partitions and equivalent cold and warm samples before accepting performance claims.
@@ -636,6 +651,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T35a. Cold Node 24.24.0 External run at ea6e78cb8 passed 550/550, 39/39 files, 53 IDs, 26 packaged cases. The stamp, one build and both Web boots matched invocation 847702f6-6476-4469-b236-e70a83b2710a and build DBDZEnvAJCB_RRoSc-9oK. Sweep clean, 0 leaks. 658.41 seconds wall included two existing pre-SQL allocation retries, healthy containers with one requested and zero published bindings, no OOM. No test retry. Other local checks overlapped, so exclude this receipt from cost comparisons.
 
 - T10. The Ryuk-only experiment left the killed worker's database running at 30 s while a sibling held the shared lease. Terminal cleanup reported and removed it. The guarded test passed on Node 24.24.0 and 26.13.1 with two checked-out roots and one verified SIGKILL. The guard reported one leak, removed that exact container, verified no survivor, and the independent sibling read its committed value 2. The complete template owner passed 5/5 on both versions. Separate Node 24 experiment used a private synthetic Drizzle journal with SELECT 1/0. Startup rejected with 22012, the pool closed and Docker had no matching container.
+
+- T03 on clean master 177e92cda, Darwin arm64 Node 24.24.0, one worker, pg-template first clone test. Prime 3.84 s. Alternating warm on/off pairs measured 3.47/3.50, 3.44/3.42 and 3.52/3.71 s. No detectable slowdown outside noise in this small experiment. Four process samples and two private disk samples per observed run. The old unlabelled DB was initially recorded as 0. Repeating the exact control now yields null. SIGTERM where the child exits 0 changed observer exit 0 to 143 with child code retained. Six controls passed per Node line.
 
 ## Commit Plan
 
