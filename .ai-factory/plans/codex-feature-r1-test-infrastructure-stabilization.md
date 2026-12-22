@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C3 transport pilot and C10 integration diagnostics. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C3 PostgreSQL receipts and C5 focused repairs. Hosted CI is not authorized.
 
 ## Settings
 
@@ -475,6 +475,7 @@ pnpm --filter maister-web test:e2e:librarian
   - [x] Accept runtime Vitest list references and reject materialized parameter, count, skip and flattened hierarchy collisions.
   - [x] Compare retained evidence from different worktree roots with explicit path ownership. Accept 183 exact reference cases, and reject the wrong worktree.
   - [x] Reconcile the full scripts, runtime and stand connector reports across both Node versions, including 18 nested cases.
+  - [x] Compare all 742 remainder file paths and 5,999 expanded title occurrences with independent runtime discovery at d4dbd8fed. Keep the failed result separate from coverage approval.
   - [ ] Compare the remaining actual lane reports with independent approved inventories.
 
 ```sh
@@ -530,6 +531,7 @@ pnpm test:runtime:compatibility
   - [x] Run local lint, types, Web units, Supervisor unit and integration, MCP, runtime, connector, contract validators, selected browsers and WI-08 at recorded checkpoints.
   - [x] Recheck 1,107 Web unit files, 10,709 cases including stream and browser selection controls.
   - [x] Match the corrected cold and warm 10,710/10,710 reports to runtime collection on 24.22.3. Confirm 10,703 retained titles and seven additions.
+  - [x] Run the entire remainder at d4dbd8fed on Darwin arm64. Record all 18 failed owners, the setup skip and five unhandled rejections before targeted repair.
   - [ ] Run the entire local matrix at the final candidate including all shards, remainder and mandatory native profiles.
 - [ ] **T42 M** Compare full candidate vs C1 using the frozen paired protocol. For each cohort record base and final SHA, samples, cache state, baseline, candidate, absolute/relative delta, uncertainty, threshold, disposition, known missing observations and evidence link for every metric. Include failed and cancelled work. Require meaningful improvement in elapsed feedback, full regression cost and peak resource usage plus lower repeated migration, build and seed counts on equivalent scope. Compare ordinary, labelled and master profiles separately. Report any conditional trial declined, the reason and its effect on the overall target. A rejected trial never authorizes a riskier implementation to hit a quota. A neutral or worse result requires further bounded work or an explicit unresolved gate.
   - [x] Compare the six-run PostgreSQL arms and retain the rejected result without claiming savings.
@@ -859,6 +861,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C3 transport pilot precommit. At d4dbd8fed, the first 556 successful main migrations totalled 998 s, median 1775 ms, p05–p95 1666–1962 ms. Adjacent absolute paired median difference 59 ms. The parity control measured 4981 vs 6 submissions. In a private 6d97248de checkout, alternate stock and the existing batch helper, three pairs each without Vitest cache and with primed cache. Keep Darwin arm64, Node 24.22.3, CI, one slot and worker, pg16 image, fresh container per invocation, writer declarations, actual main ledger and administrator readback, pool max three. Require every paired migration improvement to exceed the observed 296 ms span, lower median suite elapsed in both strata, and paired median max RSS growth within the same-stratum stock range. Reject on any parity, writer, rollback or teardown failure. This does not authorize clone expansion.
 
 - T03. Real shared-slot controls initially failed twice because the waiting receipt had no matching acquisition. Both budgets now report the elapsed queue interval after SIGKILL. All seven heavy-check controls passed on Node 24.22.3 and 26.13.1. No additional output for unqueued commands.
+
+- T34/T41. Darwin arm64 24.22.3, CI, one worker, 4096 MiB old space, invocation 745a2c92-50bd-4083-b5cc-954b9ed952e1. Wall 7458.161 s, peak reported by time -l 25220612096 bytes (not simultaneous tree RSS). 724/742 files green, 5946 passed, 52 failed, orchestrator setup prevented one case. Expanded title multiset matches exactly, including failures. First failures: Scratch authz mock (idle, redrive, pressure, five unhandled redrive rejections), workbench authz, ownership roots (permission, two pressure consumers and context mounts), project registration 422 in two suites, task number collision, two cutoff schema expectations, Run preparation stage, three cost reconciliation checks, Attention disconnect, two Scratch visibility assertions and browser state ownership in orchestrator. 780 bare receipts, 583 main, 93 cutoff and 79 dual lineage migrations. Eight startup cleanup observations, seven pre-query retries. Do not use receipt count differences alone as a leak verdict or count this failed execution as an acceptance pass.
 
 ## Commit Plan
 
