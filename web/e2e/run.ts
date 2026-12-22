@@ -26,6 +26,7 @@ import {
   registerSpawnedProcess,
   removeInvocationContainers,
   removeInvocationRoots,
+  FIXTURE_WATCHDOG,
   releaseInvocation,
   sweepInvocation,
   type Invocation,
@@ -349,47 +350,64 @@ export async function runE2eInvocation(
 
   try {
     e2eInvocation = await mintE2eInvocation(environment, lane);
-    testDatabase = await startBarePostgresTestDb({
-      databaseName: "maister_e2e",
-      lane: "e2e",
-      // Real recursive sessions can retain more output than the normal tmpfs.
-      ...(nativeCompanyBrain ? { storage: "volume" } : {}),
-    });
-    throwIfE2eInvocationInterrupted(signal);
+    const { invocation } = e2eInvocation;
+    const discovery = arguments_.some((argument) =>
+      ["--list", "--help", "-h"].includes(argument),
+    );
+    // Config evaluation validates DB_URL even for collection. Never forward
+    // a developer database or start a server for a metadata-only command.
+    let databaseUrl = "postgresql://collection.invalid/metadata";
 
-    const prepareDatabase = nativeCompanyBrain
-      ? prepareNativeCompanyBrainDatabase
-      : prepareE2eDatabase;
+    if (!discovery) {
+      testDatabase = await startBarePostgresTestDb({
+        databaseName: "maister_e2e",
+        lane: "e2e",
+        // Real recursive sessions can retain more output than the normal tmpfs.
+        ...(nativeCompanyBrain ? { storage: "volume" } : {}),
+      });
+      throwIfE2eInvocationInterrupted(signal);
 
-    await prepareDatabase(
-      testDatabase.databaseUrl,
-      // The SAME root the Playwright env below gets — seeding somewhere the
-      // app cannot reach is the whole defect this argument closes.
-      buildE2eMigrationEnvironment(
-        environment,
+      const prepareDatabase = nativeCompanyBrain
+        ? prepareNativeCompanyBrainDatabase
+        : prepareE2eDatabase;
+
+      const migrationEnvironment = buildE2eMigrationEnvironment(
+        { ...environment, ...e2eInvocation.environment },
         testDatabase.databaseUrl,
         worktreesRoot,
-      ),
-    );
-    throwIfE2eInvocationInterrupted(signal);
+      );
 
-    const { invocation } = e2eInvocation;
+      await prepareDatabase(async (args, label) => {
+        throwIfE2eInvocationInterrupted(signal);
+        const code = await runE2eChild(
+          {
+            program: process.execPath,
+            args: ["--import", FIXTURE_WATCHDOG, "--import", "tsx", ...args],
+            label,
+          },
+          migrationEnvironment,
+          signal,
+          (child) =>
+            registerSpawnedProcess(
+              invocation,
+              e2eProcessRecord(invocation, lane, "fixture"),
+              child,
+            ),
+        );
+
+        if (code !== 0) throw new Error(`${label} exited with code ${code}`);
+      });
+      throwIfE2eInvocationInterrupted(signal);
+      databaseUrl = testDatabase.databaseUrl;
+    }
 
     const childEnvironment = {
-      ...buildE2ePlaywrightEnvironment(
-        environment,
-        testDatabase.databaseUrl,
-        worktreesRoot,
-      ),
+      ...buildE2ePlaywrightEnvironment(environment, databaseUrl, worktreesRoot),
       ...e2eInvocation.environment,
     };
 
     // Keep compilation outside Playwright's server readiness deadline.
-    if (
-      !arguments_.some((argument) =>
-        ["--list", "--help", "-h"].includes(argument),
-      )
-    ) {
+    if (!discovery) {
       const buildExit = await runE2eChild(
         {
           program: process.execPath,
@@ -407,7 +425,9 @@ export async function runE2eInvocation(
       );
 
       if (buildExit !== 0) {
-        invocationError = new Error(`Production Web build exited with code ${buildExit}`);
+        invocationError = new Error(
+          `Production Web build exited with code ${buildExit}`,
+        );
 
         return buildExit;
       }
@@ -429,8 +449,11 @@ export async function runE2eInvocation(
           child,
         ),
     );
+
     if (playwrightExit !== 0)
-      invocationError = new Error(`Playwright exited with code ${playwrightExit}`);
+      invocationError = new Error(
+        `Playwright exited with code ${playwrightExit}`,
+      );
 
     return playwrightExit;
   } catch (error) {

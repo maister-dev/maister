@@ -36,7 +36,10 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       failures.push(error);
     }
     if (failures.length > 1)
-      throw new AggregateError(failures, "E2E Supervisor and pool cleanup failed");
+      throw new AggregateError(
+        failures,
+        "E2E Supervisor and pool cleanup failed",
+      );
     if (failures.length) throw failures[0];
   };
   let supervisor: Awaited<ReturnType<typeof startTestSupervisor>>;

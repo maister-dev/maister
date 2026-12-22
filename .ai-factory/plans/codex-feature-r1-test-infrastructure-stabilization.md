@@ -5,7 +5,7 @@ Created: 2026-12-21
 Planning branch base: `b0620f5e332acc14872a910993cf18a6d4de6be3` (PR #80 merged)
 Reviewed master: [bac7508790df3c523cfa6633aa66470a0673c980](https://github.com/maister-dev/maister/commit/bac7508790df3c523cfa6633aa66470a0673c980)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
-Status: Local implementation in progress. Current work: C7 browser preparation. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C8 and C9 collection integrity. Hosted CI is not authorized.
 
 ## Settings
 
@@ -458,6 +458,8 @@ Use workflow job IDs below. Unless specified otherwise, ubuntu-latest, Node 24.2
 - C5 partial. Supervisor POST transaction and disconnect controls 2/2. P2-C1 passed on master and with the matching revision predicate. Stage D now resolves binding demand and checks every runner, Scratch compares command IDs, browser continuation requires epoch and owner together. These are stronger observations. No inference about hosted causes. Installed, live browser and physical recovery evidence outstanding.
 
 - C6 partial. Wire refusals, receipt conversion and replay flags now have a dedicated typed owner. Kept existing exports and collection boundaries. Web typecheck passed with the CI typecheck profile. Large scenario splits still need equivalent resource counts.
+
+- C7 partial. List RED acquired a DB. GREEN default list 421 cases across 108 files, no DB or Next build. Wrapper and migration contracts 25/25. Both migration lineages and native or standard seed now run as registered children. Extracted typed user and Spaces sets. Full scenario provisioning still uses the existing complete seed. Web typecheck passed. Browser execution remains to be qualified.
 
 ## Commit Plan
 

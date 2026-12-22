@@ -76,6 +76,7 @@ vi.mock("@/test-support/pg-container", () => ({
 }));
 
 vi.mock("@/test-support/process-invocation", () => ({
+  FIXTURE_WATCHDOG: "/fixture-watchdog.mjs",
   createInvocation: mocks.createInvocation,
   fixtureProcessEnvironment: mocks.fixtureProcessEnvironment,
   registerProcess: mocks.registerProcess,
@@ -222,6 +223,23 @@ describe("E2E wrapper environment", () => {
     expect(mocks.cleanupTestWorktrees).toHaveBeenCalledWith(
       "/tmp/maister-test-worktrees/e2e/invocation",
     );
+  });
+
+  it("lists selected journeys without acquiring a database, seeding or building", async () => {
+    const stop = configureTestDatabase();
+    const child = createChildProcess();
+
+    mocks.spawn.mockReturnValue(child);
+    const invocation = runE2eInvocation(["--list", "--project=authed"]);
+
+    await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledOnce());
+    emitChildExit(child, 0, null);
+    await expect(invocation).resolves.toBe(0);
+    expect(mocks.startBarePostgresTestDb).not.toHaveBeenCalled();
+    expect(mocks.prepareE2eDatabase).not.toHaveBeenCalled();
+    expect(mocks.spawnBuild).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+    expect(mocks.releaseInvocation).toHaveBeenCalledOnce();
   });
 
   it("cleans Git inside quiescent root retirement before stopping the database", async () => {
@@ -445,14 +463,26 @@ describe("E2E wrapper environment", () => {
     configureTestDatabase();
     const child = createChildProcess();
 
-    mocks.spawn.mockReturnValue(child);
+    mocks.prepareNativeCompanyBrainDatabase.mockImplementationOnce(
+      async (run: (args: string[], label: string) => Promise<void>) =>
+        run(["e2e/_seed/seed-native-company-brain.ts"], "native seed"),
+    );
+    mocks.spawn
+      .mockImplementationOnce(() => {
+        const seed = createChildProcess();
+
+        queueMicrotask(() => emitChildExit(seed, 0, null));
+
+        return seed;
+      })
+      .mockReturnValue(child);
     const invocation = runE2eInvocation([
       "--config",
       "playwright.live.config.ts",
       spec,
     ]);
 
-    await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledTimes(2));
     emitChildExit(child, 0, null);
     await expect(invocation).resolves.toBe(0);
     expect(mocks.startBarePostgresTestDb).toHaveBeenCalledWith({
@@ -460,11 +490,22 @@ describe("E2E wrapper environment", () => {
       lane: "e2e",
       storage: "volume",
     });
-    expect(mocks.prepareNativeCompanyBrainDatabase).toHaveBeenCalledWith(
-      "postgres://test",
+    expect(mocks.spawn).toHaveBeenNthCalledWith(
+      1,
+      process.execPath,
+      [
+        "--import",
+        "/fixture-watchdog.mjs",
+        "--import",
+        "tsx",
+        "e2e/_seed/seed-native-company-brain.ts",
+      ],
       expect.objectContaining({
-        DB_URL: "postgres://test",
-        MAISTER_WORKTREES_ROOT: "/tmp/maister-test-worktrees/e2e/invocation",
+        env: expect.objectContaining({
+          DB_URL: "postgres://test",
+          MAISTER_WORKTREES_ROOT: "/tmp/maister-test-worktrees/e2e/invocation",
+          MAISTER_TEST_WORKTREE_INVOCATION_ID: "minted-invocation",
+        }),
       }),
     );
     expect(mocks.prepareE2eDatabase).not.toHaveBeenCalled();
@@ -596,7 +637,10 @@ describe("E2E wrapper environment", () => {
     emitChildExit(child, 7, null);
 
     await expect(invocation).rejects.toMatchObject({
-      errors: [expect.objectContaining({ message: "Playwright exited with code 7" }), failure],
+      errors: [
+        expect.objectContaining({ message: "Playwright exited with code 7" }),
+        failure,
+      ],
     });
     expect(stop).toHaveBeenCalledOnce();
   });
