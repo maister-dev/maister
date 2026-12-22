@@ -35,6 +35,7 @@ const status: AdminExecutionHostStatus = {
       lastSeenAt: sampledAt,
       version: "1.0.0",
       capabilities: {},
+      isolation: { version: 1, status: "legacy", os: null, action: "choose_host" },
       registeredAt: sampledAt,
       retiredAt: null,
     },
@@ -179,6 +180,26 @@ async function pressureCells(streams: readonly StreamRow[]): Promise<string[]> {
 }
 
 describe("ExecutionHostStatus", () => {
+  it("shows host isolation class, known OS and the safe corrective action", async () => {
+    if ("unavailable" in status.hosts) throw new Error("Expected a registered host fixture");
+    const markup = renderToStaticMarkup(await ExecutionHostStatus({
+      status: {
+        ...status,
+        hosts: [
+          status.hosts[0],
+          { ...status.hosts[0], id: "qualified", isolation: { version: 1, status: "eligible", os: "darwin", action: null } },
+          { ...status.hosts[0], id: "expired", isolation: { version: 1, status: "unavailable", os: "linux", action: "retry_verification" } },
+        ],
+      },
+    }));
+
+    for (const key of [
+      "isolation.title", "isolation.status.legacy", "isolation.status.eligible",
+      "isolation.status.unavailable", "isolation.os.darwin", "isolation.os.linux",
+      "isolation.action.choose_host", "isolation.action.retry_verification",
+    ]) expect(markup).toContain(key);
+  });
+
   it("shows a store rewind until revocation takes precedence, with the same occupied slot", async () => {
     if ("unavailable" in status.hosts) throw new Error("Expected a registered host fixture");
     for (const connectionReason of ["missing_run_operations", "revoked"] as const) {

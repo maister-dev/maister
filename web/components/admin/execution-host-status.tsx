@@ -192,6 +192,31 @@ function HostConnection({ host, format }: { host: AdminExecutionHostRow; format:
   );
 }
 
+const isolationStatusTone: Readonly<Record<AdminExecutionHostRow["isolation"]["status"], Tone>> = {
+  eligible: "good",
+  legacy: "neutral",
+  unavailable: "warn",
+};
+
+function HostIsolation({
+  isolation: { action, os, status },
+  t,
+}: {
+  isolation: AdminExecutionHostRow["isolation"];
+  t: Translate;
+}): ReactElement {
+  return (
+    <div className="mt-2 space-y-1 text-xs text-mute">
+      <p className="font-semibold">{t("isolation.title")}</p>
+      <Badge tone={isolationStatusTone[status]}>
+        {t(`isolation.status.${status}`)}
+      </Badge>
+      {os ? <p>{t(`isolation.os.${os}`)}</p> : null}
+      {action ? <p>{t(`isolation.action.${action}`)}</p> : null}
+    </div>
+  );
+}
+
 function HostRelease({ host, format }: { host: AdminExecutionHostRow; format: Format }): ReactElement {
   const { t, time, missing } = format;
   const descriptor = host.outbound?.descriptor;
@@ -351,6 +376,7 @@ function HostsPanel({
                     <Badge tone={readinessTone(host.readiness)}>
                       {t(`readiness.${host.readiness}`)}
                     </Badge>
+                    <HostIsolation isolation={host.isolation} t={t} />
                     {configuredHosts.map((entry) =>
                       entry?.kind === "registered" &&
                       entry.hostId === host.id &&

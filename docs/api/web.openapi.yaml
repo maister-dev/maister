@@ -31806,7 +31806,7 @@ paths:
     get:
       operationId: stageDInventory
       x-execution-isolation-v1:
-        x-implementation-status: Designed
+        x-implementation-status: Implemented
         responsePropertyPath: hosts[].isolation
         schema: { $ref: "#/components/schemas/ExecutionIsolationHostReadiness" }
         description: Admin-only isolation readiness under the current host evidence revision.
@@ -31832,6 +31832,9 @@ paths:
                     items:
                       type: object
                       maxProperties: 128
+                      required: [isolation]
+                      properties:
+                        isolation: { $ref: "#/components/schemas/ExecutionIsolationHostReadiness" }
                   nextCursor:
                     type: string
                     minLength: 1
@@ -41578,16 +41581,19 @@ components:
       nullable: true
       enum: [choose_host, refresh_settings, adjust_settings, wait_for_host, retry_verification, null]
     ExecutionIsolationHostReadiness:
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       type: object
       additionalProperties: false
       required: [version, os, status, action]
       properties:
         version: { type: integer, enum: [1] }
         os: { type: string, nullable: true, enum: [darwin, linux, win32, null] }
-        status: { type: string, enum: [eligible, unavailable, unverified] }
+        status: { type: string, enum: [eligible, unavailable, legacy, unverified] }
         action: { $ref: "#/components/schemas/ExecutionIsolationAction" }
-      description: A scoped host readiness summary. Exact workload, runner and grants are evaluated at preview and admission.
+      description: |
+        A scoped host readiness summary. Eligible means the control plane has current qualified host capability evidence.
+        Legacy means a connected outbound host has no negotiated isolation operation, or a ready direct host has no isolation capability.
+        Exact workload, runner and grants are evaluated at preview and admission.
     ExecutionIsolationLaunchPreview:
       x-implementation-status: Designed
       type: object

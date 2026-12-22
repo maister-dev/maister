@@ -58,9 +58,22 @@ export function isolationMatchesEnrolledDescriptor(
     environment.arch === capability.arch;
 }
 
+export type IsolationDeliveryEvidence = Pick<
+  ActiveDeliveryLease,
+  | "bootId"
+  | "credentialGeneration"
+  | "effectiveOperations"
+  | "generation"
+  | "hostId"
+  | "mode"
+  | "observationId"
+  | "sessionId"
+  | "storeId"
+>;
+
 export function readQualifiedIsolationCapability(
   host: Pick<ExecutionHost, "id" | "hostKey" | "kind" | "readiness" | "retiredAt" | "lastBootId" | "capabilities">,
-  lease: ActiveDeliveryLease | null,
+  lease: IsolationDeliveryEvidence | null,
   nowMs?: number,
 ): Readonly<{ capability: IsolationCapability; digest: string }> | null {
   if (host.retiredAt !== null) return null;
@@ -81,7 +94,7 @@ export function readQualifiedIsolationCapability(
 
 export function evidenceMatchesActiveLease(
   rawEvidence: unknown,
-  lease: ActiveDeliveryLease,
+  lease: IsolationDeliveryEvidence,
 ): boolean {
   const evidence = parseCapabilityEvidenceEnvelope(rawEvidence);
 

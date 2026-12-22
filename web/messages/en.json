@@ -5311,6 +5311,24 @@
     "passwordLocalDisabled": "Local password sign-in is disabled on this instance. Use your identity provider to manage credentials."
   },
   "adminExecutionHost": {
+    "isolation": {
+      "title": "Execution isolation",
+      "status": {
+        "eligible": "Isolation capability verified",
+        "legacy": "Legacy execution only",
+        "unavailable": "Isolation unavailable"
+      },
+      "os": {
+        "darwin": "macOS",
+        "linux": "Linux",
+        "win32": "Windows"
+      },
+      "action": {
+        "choose_host": "Choose a host with verified isolation for protected work.",
+        "retry_verification": "Check supervisor readiness and refresh host evidence.",
+        "wait_for_host": "Wait for the host to become ready."
+      }
+    },
     "personalRegistration": {
       "policyTitle": "Personal host registration",
       "policyEnabled": "Eligible users can register their own computers.",
