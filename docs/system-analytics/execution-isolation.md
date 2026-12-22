@@ -22,6 +22,11 @@ The preservation receipt authorizes release of that checkout and its Git
 registration. A replay must leave the archive, source refs and dirty sibling
 worktree unchanged. A checkpoint that requires an active Run is refused in
 Review. Local-only promotion is unavailable for this addressed workspace.
+For a separate clean checkout with a precommitted source, manual merge
+publication uses the reviewed head, fingerprint and old target commit.
+After verified retirement the assigned supervisor updates the approved
+target exactly once. The test uses a temporary local Git repository.
+It does not authorize committing a dirty agent worktree.
 Both Web tests require the original command receipt after the terminal event
 acknowledgement to confirm retirement independently of the Run result.
 The installed service, other transports and external network access need
