@@ -876,3 +876,115 @@ it("T16 repairs in a fresh protected Darwin session only after an explicit resum
     },
   );
 }, 180_000);
+
+it("T37 recovers the repair after the verification worker is killed", async () => {
+  await withRepairAttempt(deferEdit, async ({ db, host, projectId, root, run }) => {
+    const recover = async (
+      observeReplay: (path: string, body: string, response: unknown) => void,
+    ) => {
+      const original = await vi.waitUntil(async () => {
+        const [row] = await db
+          .select({ run: runs, attempt: nodeAttempts, incarnation: runSessionIncarnations })
+          .from(runs)
+          .innerJoin(nodeAttempts, eq(nodeAttempts.runId, runs.id))
+          .innerJoin(runSessionIncarnations, eq(runSessionIncarnations.runId, runs.id));
+        return row?.run.status === "Running" &&
+          row.run.flowDriverToken === null &&
+          row.attempt.outputRepairSnapshot?.pendingVerification?.promptOrdinal === 0
+          ? row : false;
+      }, { timeout: 15_000, interval: 50 });
+      const pending = original.attempt.outputRepairSnapshot?.pendingVerification;
+      if (!pending) throw new Error("Missing pending original verification");
+      const verifications: {
+        pid: number;
+        paused: boolean;
+        body: string;
+        response: WorkspaceOutputVerificationResponse;
+      }[] = [];
+      const corrections: { pid: number; id: string }[] = [];
+
+      await withRepairWorkerProcesses((traffic, pid) => {
+        if (traffic.kind === "prompt") {
+          corrections.push({ pid, id: JSON.parse(traffic.body).command.id });
+          return;
+        }
+        const request = readWorkspaceOutputVerificationRequest(JSON.parse(traffic.body));
+        if (request?.commandId !== pending.commandId) return;
+        verifications.push({
+          pid,
+          paused: traffic.paused === true,
+          body: traffic.body,
+          response: WorkspaceOutputVerificationResponseSchema.parse(traffic.response),
+        });
+        if (!traffic.paused) observeReplay(traffic.path, traffic.body, traffic.response);
+      }, async (workers) => {
+        const captured = await vi.waitUntil(() => verifications[0], { timeout: 10_000 });
+        expect(captured.paused).toBe(true);
+        const receipt = WorkspaceOutputVerificationResponseSchema.parse(
+          host.outputVerification(pending.commandId),
+        );
+        expect(captured.response).toEqual({ ...receipt, replayed: true });
+        expect(corrections).toEqual([]);
+        const [claim] = await db.select().from(runs).where(eq(runs.id, original.run.id));
+        expect(claim.flowDriverLeaseExpiresAt?.getTime()).toBeGreaterThan(Date.now());
+        const token = claim.flowDriverToken;
+        if (!token) throw new Error("Verification worker did not own the driver lease");
+        const [attempt] = await db.select().from(nodeAttempts).where(eq(nodeAttempts.id, original.attempt.id));
+        expect(attempt.outputRepairSnapshot?.pendingVerification).toEqual(pending);
+        await workers.killPaused(captured.pid);
+        // Advance only the abandoned lease in this disposable database.
+        const aged = await db.update(runs)
+          .set({ flowDriverLeaseExpiresAt: new Date(0) })
+          .where(and(eq(runs.id, original.run.id), eq(runs.flowDriverToken, token)))
+          .returning({ token: runs.flowDriverToken });
+        expect(aged).toEqual([{ token }]);
+        workers.startSuccessor();
+        await vi.waitUntil(async () => {
+          const [row] = await db.select({ status: runs.status }).from(runs)
+            .where(eq(runs.id, original.run.id));
+          return row?.status === "Review";
+        }, { timeout: 10_000 });
+      }, { suspendVerification: pending.commandId });
+
+      const [captured, replayed] = verifications;
+      expect(verifications).toHaveLength(2);
+      expect(replayed).toEqual({
+        pid: expect.any(Number),
+        paused: false,
+        body: captured.body,
+        response: captured.response,
+      });
+      expect(replayed.pid).not.toBe(captured.pid);
+      return { original, replayed, corrections };
+    };
+    const completed = Promise.withResolvers<Awaited<ReturnType<typeof recover>>>();
+    const runId = await runWithLostVerificationReply(db, host, async (observeReplay) => {
+      const [reviewed, recovered] = await Promise.allSettled([run(), recover(observeReplay)]);
+      if (recovered.status === "rejected") throw recovered.reason;
+      if (reviewed.status === "rejected") throw reviewed.reason;
+      completed.resolve(recovered.value);
+      return reviewed.value;
+    }, { count: 2, promptOrdinal: 0, status: "missing" });
+    const { original, replayed, corrections } = await completed.promise;
+    const corrected = await verifyCorrection(db, host, runId, projectId, root, {
+      sessionMode: "live_reuse",
+      promptOrdinal: 1,
+    });
+
+    expect(runId).toBe(original.run.id);
+    expect(corrections).toEqual([{ pid: replayed.pid, id: corrected.commands[1].id }]);
+    expect(corrected.nodeAttemptId).toBe(original.attempt.id);
+    expect(corrected.commands.map(({ ownerRef }) => ownerRef)).toMatchObject(
+      [0, 1].map((promptOrdinal) => ({
+        incarnationId: original.incarnation.id,
+        nodeAttemptId: original.attempt.id,
+        promptOrdinal,
+      })),
+    );
+    expect([corrected.first, corrected.second]).toEqual(
+      Array(2).fill(original.incarnation.hostSessionId),
+    );
+    expect(host.launches()).toBe(1);
+    await verifyNativeRetirement(db, host, runId);
+  });
+}, 180_000);

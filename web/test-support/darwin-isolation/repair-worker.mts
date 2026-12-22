@@ -19,6 +19,9 @@ if (!connectionString || !supervisorUrl || !process.connected)
 
 const origin = new URL(supervisorUrl).origin;
 const fetchOriginal = globalThis.fetch;
+const disconnected = once(process, "disconnect");
+const begin = once(process, "message");
+let suspendVerification: string | undefined;
 
 globalThis.fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : input);
@@ -28,18 +31,24 @@ globalThis.fetch = async (input, init) => {
     process.send?.({ kind: "prompt", path: url.pathname, body: init.body });
 
   const response = await fetchOriginal(input, init);
-  if (tracked && response.ok && url.pathname.endsWith("/output-verifications"))
+  if (tracked && response.ok && url.pathname.endsWith("/output-verifications")) {
+    const paused = JSON.parse(init.body as string).commandId === suspendVerification &&
+      suspendVerification !== undefined;
     process.send?.({
       kind: "verification",
       path: url.pathname,
       body: init.body,
       response: await response.clone().json(),
+      paused,
     });
+    if (paused) {
+      await disconnected;
+      throw new TypeError("Verification worker disconnected while paused");
+    }
+  }
   return response;
 };
 
-const disconnected = once(process, "disconnect");
-const begin = once(process, "message");
 const pool = createPostgresPool({
   connectionString,
   connectionTimeoutMillis: 5_000,
@@ -60,7 +69,12 @@ try {
   if (process.connected)
     process.send?.({ kind: "ready", backendPid: connection.backendPid });
 
-  if (await Promise.race([begin.then(() => true), disconnected.then(() => false)])) {
+  const command = await Promise.race([
+    begin.then(([message]) => message),
+    disconnected.then(() => null),
+  ]);
+  if (command !== null) {
+    suspendVerification = command === "start" ? undefined : command.suspendVerification;
     const worker = startFlowContinuationWorker({ db: drizzle(pool, { schema }) });
     await disconnected;
     await worker.stop();
