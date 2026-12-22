@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C1 exact Node 24 reference, C6 unfiltered verification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C1 exact Node 24 reference and C6 unfiltered verification. Hosted CI is not authorized.
 
 ## Settings
 
@@ -767,6 +767,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C4/C5 · T13/T15/T17. Original 29/29 concealed 3/4 failures on `ingest.integration.test.ts -t 'advances stale epochs|ACKs only after commit|degrades a host|steps over an event'`. The missing contiguous prefix changed stale classification, ACK count and skip count. Recreate the prefix through the real ingestor with epoch 2 released. Node 24.24.0 selected 4/4, standard and shuffled 29/29. Node 24.22.3 arm64 then passed ten focused runs (seeds 7130–7139), and 29/29 each ordinary, 1729 shuffled and 1779 shuffled with two workers. Each full manifest matched its independently collected pre-change reference. Three containers and migration passes, 28 clones dropped and the single 10,000-row walk kept dedicated. All sweeps clean. This corrects fixture coupling without any throughput claim.
 
 - C8 · T34. Original runtime discovery from the detached master peer failed the absolute-path join. Explicitly identify the original root for each side without altering the reports. The retained reference passed against 183/183 prompt-owner executions. Passing another worktree as the source still rejects the foreign path. No suffix matching or changed count policy.
+
+- C10 · T40. Extend engineering guidance on event stream prefixes, frozen template scope, driver containment, failure tails and worktree comparisons. Refresh the Web support agent instructions for the current helpers.
 
 ## Commit Plan
 

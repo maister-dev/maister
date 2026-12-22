@@ -20,8 +20,14 @@ For direct PostgreSQL helpers, `databaseSites` records the migration
 lineage, journal cutoff, storage, pool cap and expected writer policy.
 Literal and locally bound tags must exist in the journal. Parameter tables
 and conditional branches provide candidates. A dynamic or indirect choice
-requires checking the caller. Confirm usage
-with pool, connection and migration events before changing a lifecycle.
+requires checking the caller. Join `databaseWrappers` and `databaseChild`
+to `databaseOwners` by path. The former records calls to reviewed imports,
+including aliases. The latter records known child-process fixtures. A
+support module can also launch from a smoke script, the E2E wrapper or a
+specialized control. The Ryuk worker owns its own 128 MiB tmpfs container
+and a single-connection pool. Keep it separate from template candidates.
+Deduplicate source locations before reporting static totals and confirm
+actual use with pool, connection and migration events.
 The `qualification` field records each specialized command, prerequisite
 markers and gate owner. Provision the selected profile first. The inventory
 checks that execution-image still runs the assigned-host MCP profile.
@@ -34,8 +40,11 @@ tests in another file. The top-level file suite owns those cases, and
 `declaration` retains the source location. To inspect the whole selection
 use the wrapper's planned and actual receipts. Individual seed choices cannot
 prove that a mixed native execution is legal.
-Pair each report in order with a `--reference <path>` from the same checkout
-layout to require matching file, project, ancestor and leaf title counts.
+Pair each report in order with a `--reference <path>` to require matching
+file, project, ancestor and leaf title counts. For Vitest output from
+another worktree specify the original absolute `--reference-root` or
+`--report-root` for the corresponding side. Each side defaults to the
+current checkout. All files must still resolve to the same tracked owners.
 For example, compare a Playwright JSON list to the execution JSON with
 `pnpm --silent test:inventory --reference list.json --report execution.json`.
 A reference may contain failed or unexecuted cases. Each candidate must pass
@@ -147,6 +156,30 @@ setting the schedule due. A prior tick can have advanced its next run.
 Web uses the same bind event with a unique preload ID and port before
 probing `/login`. A Linux launcher and the isolated Node process can see
 different PIDs. Keep the launcher handshake and the bind check independent.
+
+The two remote suites, Scratch lifecycle, event ingest and batch ingest use one frozen template per
+serial suite and clone it for each case. Remote Company applies both main
+and Brain migrations. The other two apply main only. Keep writable caches,
+Git roots and application connections scoped to the case. Verify the default
+runner or Run ledger starts clean before seeding. Never simulate cleanup by
+rewriting surviving Runs, commands or grants. Dropping the clone protects
+other cases, but explicit cleanup assertions inside each case still apply.
+
+For a selected host pair, use `withSelectedHostCase` and defer each host's
+disposal immediately on its resource stack. The test still owns enrolment,
+fault placement and identity assertions. A restart changes which handle
+must be released. In prompt-owner suites use `startPromptOwnerProjection`
+after registering the database and host. Consumers and the projection
+worker stop before the host and database. Keep Vitest titles and fault
+windows visible in their collecting files. `forkPromptDriver` retains
+the last 16 KiB of the driver output. A driver still alive after the
+scenario's own teardown fails the test even if containment succeeds.
+
+For event ingestion create current-schema Scratch ledger rows with
+`scratchEventRun` and explicitly seed the stream prefix needed by the
+scenario. An event on a released assignment advances the host watermark
+without consuming a Run sequence. Verify the expected epoch, host and Run
+positions independently. Keep old-schema inserts in their migration tests.
 
 The Web integration and qualification scripts pair a private Vitest
 collection receipt with the user's reporters. For a filtered run, compare
@@ -542,11 +575,21 @@ unrelated upload failure. B4 uses the same ACK-before-event positive control,
 then its original scoped catalogue-write barrier and authorized readback.
 A rejected launch must surface its HTTP or launch-stream error while waiting for a barrier;
 an unreached proxy cannot explain a failure that precedes all upload traffic.
-Failure diagnostics retain the exact owned PostgreSQL container's state,
-restart/OOM indicators and a finite 200-line log snapshot, bounded to 64 KiB
-with a three-second Docker request deadline. They record the database name,
-not its credential-bearing URL. All three production-fault fixture consumers
-close their fixture in `finally`, including when diagnostics fail.
+Failure diagnostics retain the owned PostgreSQL container's state,
+restart/OOM indicators and database name. Omit the connection URL. Read
+up to 200 Docker log lines with a three-second deadline and keep at most
+64 KiB. The three serialized log strings together use at most 96 KiB,
+including JSON escapes, with 16 KiB each for Web and Supervisor. Check the
+truncation flags before inferring an event was absent. Keep the original
+failure when diagnostics fail and close the fixture on every path.
+
+For Scratch dispatch recovery, match the adapter's complete prompt record to
+the assignment epoch, incarnation and target session before signalling a
+verified process. Keep worker admission separate from completion after a
+consumer lease expires. The `scratch-recovery-progress` event records state
+transitions for the new command without the prompt payload. Confirm the
+logical operation key, original payload, final dialog and first eligible
+worker ticks in the owning scenario.
 
 Persistent `hold-responses` remains available for actual response-partition
 controls, with bounded retained bytes and observations. An upstream `ECONNRESET` from an owned
