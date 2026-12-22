@@ -8,9 +8,19 @@ import { promisify } from "node:util";
 const execute = promisify(execFile);
 
 export const pairedAskId = "paired-native-flow-question";
+export const pairedSpecialistAssignmentId = "paired-specialist-appointment";
+export const pairedSpecialistPath =
+  `/api/v1/ext/specialist-assignments/${pairedSpecialistAssignmentId}/questions`;
 
 /** Use an ephemeral CA scoped to the test façade process, never the system trust store. */
-export async function openPairedMcpWeb(root: string, secret: string) {
+export async function openPairedMcpWeb(
+  root: string,
+  secret: string,
+  wire: "flow-node" | Readonly<{ sourceRunId: string }>,
+) {
+  const allowedPath = wire === "flow-node"
+    ? "/api/v1/ext/flow-node/human-asks"
+    : pairedSpecialistPath;
   const config = join(root, "mcp-tls.cnf");
 
   await writeFile(
@@ -100,7 +110,7 @@ subjectAltName = IP:127.0.0.1
       }
       if (
         request.method !== "POST" ||
-        request.url !== "/api/v1/ext/flow-node/human-asks"
+        request.url !== allowedPath
       ) {
         response.writeHead(404).end();
 
@@ -108,7 +118,8 @@ subjectAltName = IP:127.0.0.1
       }
       if (
         typeof body === "object" && body !== null &&
-        "requestKey" in body && body.requestKey === "paired-revocation-fixture"
+        (("requestKey" in body && body.requestKey === "paired-revocation-fixture") ||
+          ("idempotencyKey" in body && body.idempotencyKey === "paired-revocation-fixture"))
       ) {
         response.once("close", () => revocationConnectionClosed.resolve());
         revocationRequest.resolve();
@@ -116,7 +127,17 @@ subjectAltName = IP:127.0.0.1
       }
       response.writeHead(202, { "content-type": "application/json" });
       response.end(
-        JSON.stringify({ accepted: true, hitlRequestId: pairedAskId }),
+        JSON.stringify(wire === "flow-node"
+          ? { accepted: true, hitlRequestId: pairedAskId }
+          : {
+              schemaVersion: 1,
+              assignmentId: pairedSpecialistAssignmentId,
+              hitlRequestId: pairedAskId,
+              sourceRunId: wire.sourceRunId,
+              inputRevision: 1,
+              activationState: "pending_termination",
+              created: true,
+            }),
       );
     });
   });

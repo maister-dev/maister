@@ -22,6 +22,8 @@ import { promisify } from "node:util";
 import pino from "pino";
 
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare.ts";
+import { readCompanyBindingRequest } from "../../../runtime/execution-host-company-binding.ts";
+import { readProjectBindingUpdate } from "../../../runtime/execution-host-project-binding.ts";
 import {
   captureDarwinExecutableIdentity,
   startOwnedDarwinSessionProbe,
@@ -48,6 +50,8 @@ import { createDarwinOfflineWorktree } from "../fixtures/darwin-offline-acp.ts";
 import {
   openPairedMcpWeb,
   pairedAskId,
+  pairedSpecialistAssignmentId,
+  pairedSpecialistPath,
   writePairedFacadeEntry,
 } from "./darwin-paired-mcp-web-fixture.ts";
 
@@ -55,6 +59,7 @@ const execute = promisify(execFile);
 
 for (const scenario of [
   "paired",
+  "paired company specialist fixture",
   "unapplied",
   "preflight",
   "pre-aborted",
@@ -70,8 +75,22 @@ for (const scenario of [
     const workloadEntry = join(root, "workload.mjs");
     const shimPath = join(root, "shim.mjs");
     const signal = AbortSignal.timeout(12_000);
-    const fixture = authorityFixture("project");
-    const original = fixture.input;
+    const company = scenario === "paired company specialist fixture";
+    const { input: original } = authorityFixture(company ? "company" : "project");
+    const { input: foreign } = authorityFixture(company ? "project" : "company");
+    const project = company ? foreign.grant.binding : original.grant.binding;
+    const specialist = company ? original.grant.binding : foreign.grant.binding;
+
+    assert.equal(original.intent.owner.kind, "acp_session");
+    assert.equal(project.kind, "project");
+    assert.equal(specialist.kind, "company");
+    const projectBinding = { ...project, sourceRevision: "1" };
+    const companyBinding = readCompanyBindingRequest({
+      companyId: specialist.companyId,
+      grantRevision: specialist.grantRevision,
+      bindingDigest: specialist.digest,
+      action: "install",
+    });
     const secret = original.grant.facade.env?.MAISTER_PROJECT_TOKEN;
 
     assert.ok(secret);
@@ -82,15 +101,31 @@ for (const scenario of [
     const state = openHostState({ stateDir: join(root, "db") });
 
     try {
-      const worktree = await createDarwinOfflineWorktree(root);
+      const worktree = company ? undefined : await createDarwinOfflineWorktree(root);
       const workspace = await assertCanonicalDirectoryNoFollow(
-        worktree.checkout,
+        worktree?.checkout ?? await mkdtemp(join(root, "company.")),
       );
+      const projectSlug = company ? "_company" : project.repositoryId;
+      assert.equal(state.applyProjectBinding(readProjectBindingUpdate({
+        kind: "install",
+        projectId: project.repositoryId,
+        repositoryId: project.repositoryId,
+        revision: project.grantRevision,
+        sourceRevision: projectBinding.sourceRevision,
+        ref: "refs/heads/fixture",
+        locator: "https://repository.example.invalid/fixture.git",
+        digest: original.intent.authorityDigest,
+      })), "applied");
+      assert.equal(state.applyCompanyBinding(companyBinding), "applied");
       const profile = "(version 1)\n(allow default)\n(deny network*)";
 
       web =
-        scenario === "paired" || scenario === "unapplied"
-          ? await openPairedMcpWeb(root, secret)
+        scenario === "paired" || scenario === "unapplied" || company
+          ? await openPairedMcpWeb(
+              root,
+              secret,
+              company ? { sourceRunId: original.intent.owner.runId } : "flow-node",
+            )
           : undefined;
       const facade = web
         ? {
@@ -101,13 +136,16 @@ for (const scenario of [
             },
           }
         : original.grant.facade;
-      const input = web
-        ? {
-            ...original,
-            grant: { ...original.grant, facade, webOrigin: web.origin },
-            request: { ...original.request, mcpServers: [facade] },
-          }
-        : original;
+      const input = {
+        ...original,
+        grant: {
+          ...original.grant,
+          binding: company ? specialist : projectBinding,
+          facade,
+          webOrigin: web?.origin ?? original.grant.webOrigin,
+        },
+        request: { ...original.request, mcpServers: [facade] },
+      };
       const facadeProfile = web
         ? `${profile}\n(allow network-outbound (remote tcp "localhost:${web.port}"))`
         : profile;
@@ -183,12 +221,13 @@ for (const scenario of [
       state.insertWorkspace({
         id: reservation.workspace.handle,
         runId: owner.runId,
-        projectSlug: "repo-1",
-        kind: "git_worktree",
+        projectSlug,
+        ...(company ? { companyId: specialist.companyId } : {}),
+        kind: company ? "directory" : "git_worktree",
         path: workspace.path,
         realPath: workspace.realPath,
         fileRoots: { workspace },
-        repoPath: worktree.repo,
+        repoPath: worktree?.repo ?? null,
         runDir: root,
         adoptedAt: new Date().toISOString(),
         releasedAt: null,
@@ -229,7 +268,7 @@ for (const scenario of [
         reservation.workspace.handle,
         1,
         reservation.requestDigest,
-        "ownWorktree",
+        company ? "emptyDirectory" : "ownWorktree",
       );
       state.recordWorkspaceMaterialization(
         reservation.workspace.handle,
@@ -239,7 +278,7 @@ for (const scenario of [
       const authorityInput: Parameters<typeof resolveProtectedMcpAuthority>[0] =
         {
           ...input,
-          state: { ...state, boundRepository: input.state.boundRepository },
+          state,
           intent: { ...input.intent, target },
           reservation,
           installedFacade: { command: node.path, entry: entry.path },
@@ -265,6 +304,29 @@ for (const scenario of [
             },
           );
         }
+        const foreignFacade = {
+          ...foreign.grant.facade,
+          env: {
+            ...foreign.grant.facade.env,
+            MAISTER_API_BASE_URL: web.origin,
+            MAISTER_PROJECT_TOKEN: secret,
+          },
+        };
+        assert.throws(
+          () => resolveProtectedMcpAuthority({
+            ...authorityInput,
+            request: { ...input.request, mcpServers: [foreignFacade] },
+            grant: {
+              ...input.grant,
+              binding: company ? projectBinding : specialist,
+              facade: foreignFacade,
+            },
+          }),
+          {
+            code: "PRECONDITION",
+            details: { reason: "isolation_unavailable", field: "mcp_owner" },
+          },
+        );
         assert.equal(
           state.isolation.get(reservation.executionId)?.phase,
           "pending",
@@ -358,7 +420,9 @@ for (const scenario of [
       const workloadProfile = [
         profile,
         "(deny file-write*)",
-        `(allow file-write* (subpath ${JSON.stringify(workspace.realPath)}))`,
+        ...(company ? [] : [
+          `(allow file-write* (subpath ${JSON.stringify(workspace.realPath)}))`,
+        ]),
         mcp.seatbeltRule,
       ].join("\n");
 
@@ -384,6 +448,7 @@ for (const scenario of [
               join(root, "unapproved-edit.txt"),
               join(root, `owned.${reservation.executionId}`, "ctrl"),
               join(root, `owned.${childId}`, "ctrl"),
+              ...(company ? [pairedSpecialistAssignmentId] : []),
             ]
           : [workloadEntry],
         owner: parent,
@@ -445,7 +510,7 @@ for (const scenario of [
         sessionId: hostSessionId,
         adapter: "codex",
         runId: owner.runId,
-        projectSlug: "repo-1",
+        projectSlug,
         stepId: input.request.stepId,
         sessionName: "default",
         status: "live",
@@ -561,48 +626,82 @@ for (const scenario of [
       const transcript = frames.join("\n");
 
       assert.ok(transcript.includes(pairedAskId));
-      const edit = join(workspace.realPath, "approved-edit.txt");
-
-      await assert.rejects(readFile(edit), { code: "ENOENT" });
-      const humanAnswer = { requestId: pairedAskId, answers: { approve: true } };
-      const resumed = await acp.connection.prompt({
-        sessionId: acp.acpSessionId,
-        prompt: [{ type: "text", text: JSON.stringify(humanAnswer) }],
-      });
-
-      assert.equal(resumed.stopReason, "end_turn");
-      assert.equal(await readFile(edit, "utf8"), JSON.stringify(humanAnswer));
-      await assert.rejects(readFile(join(root, "unapproved-edit.txt")), {
-        code: "ENOENT",
-      });
-      assert.deepEqual(web.calls, [
-        {
-          method: "POST",
-          path: "/api/v1/ext/flow-node/human-asks",
-          authorized: true,
-          body: {
-            requestKey: "paired-review-fixture",
-            question: "May the fixture proceed?",
-            schema: {
-              kind: "structured_ask",
-              version: 2,
-              sections: [
-                {
-                  id: "review",
-                  questions: [
-                    {
-                      id: "approve",
-                      type: "boolean",
-                      label: "Approve?",
-                      required: true,
-                    },
-                  ],
-                },
-              ],
+      if (company) {
+        assert.deepEqual(web.calls, [
+          {
+            method: "POST",
+            path: pairedSpecialistPath,
+            authorized: true,
+            body: {
+              expectedRevision: 4,
+              inputRevision: 1,
+              idempotencyKey: "paired-specialist-fixture",
+              question: "May the specialist proceed?",
+              reTriggerMode: "agent",
+              schema: {
+                kind: "structured_ask",
+                version: 2,
+                sections: [
+                  {
+                    title: "Review",
+                    questions: [
+                      {
+                        id: "approve",
+                        type: "boolean",
+                        label: "Approve?",
+                        required: true,
+                      },
+                    ],
+                  },
+                ],
+              },
             },
           },
-        },
-      ]);
+        ]);
+      } else {
+        const edit = join(workspace.realPath, "approved-edit.txt");
+
+        await assert.rejects(readFile(edit), { code: "ENOENT" });
+        const humanAnswer = { requestId: pairedAskId, answers: { approve: true } };
+        const resumed = await acp.connection.prompt({
+          sessionId: acp.acpSessionId,
+          prompt: [{ type: "text", text: JSON.stringify(humanAnswer) }],
+        });
+
+        assert.equal(resumed.stopReason, "end_turn");
+        assert.equal(await readFile(edit, "utf8"), JSON.stringify(humanAnswer));
+        await assert.rejects(readFile(join(root, "unapproved-edit.txt")), {
+          code: "ENOENT",
+        });
+        assert.deepEqual(web.calls, [
+          {
+            method: "POST",
+            path: "/api/v1/ext/flow-node/human-asks",
+            authorized: true,
+            body: {
+              requestKey: "paired-review-fixture",
+              question: "May the fixture proceed?",
+              schema: {
+                kind: "structured_ask",
+                version: 2,
+                sections: [
+                  {
+                    id: "review",
+                    questions: [
+                      {
+                        id: "approve",
+                        type: "boolean",
+                        label: "Approve?",
+                        required: true,
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          },
+        ]);
+      }
       assert.ok(!transcript.includes(secret));
       assert.ok(!transcript.includes(input.grant.webOrigin));
       assert.ok(observed.includes("release-authority"));
@@ -622,7 +721,14 @@ for (const scenario of [
       ]);
       assert.equal(web.calls.length, 2);
       assert.equal(web.calls.at(-1)?.authorized, true);
-      state.setFence(owner.runId, owner.assignmentId, owner.epoch + 1);
+      if (company) {
+        assert.equal(state.applyCompanyBinding(readCompanyBindingRequest({
+          ...companyBinding,
+          grantRevision: companyBinding.grantRevision + 1,
+        })), "applied");
+      } else {
+        state.setFence(owner.runId, owner.assignmentId, owner.epoch + 1);
+      }
       assert.equal(authority.canCallTools(), false);
       await revokedPrompt;
       await web.revocationConnectionClosed;

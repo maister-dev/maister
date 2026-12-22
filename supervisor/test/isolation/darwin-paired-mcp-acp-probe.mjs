@@ -5,6 +5,7 @@ import { createConnection } from "node:net";
 import { createInterface } from "node:readline";
 
 const originPort = Number(process.argv[2]);
+const specialistAssignmentId = process.argv[6];
 
 async function assertConnectionDenied(address) {
   const socket = createConnection(address);
@@ -59,14 +60,21 @@ try {
       if (process.argv[2]) {
         assert.ok(originPort > 0 && originPort <= 65535);
         await assertConnectionDenied({ host: "127.0.0.1", port: originPort });
-        assert.equal(process.argv.slice(4).length, 2);
-        for (const path of process.argv.slice(4)) await assertConnectionDenied({ path });
+        assert.equal(process.argv.slice(4).length, specialistAssignmentId ? 3 : 2);
+        for (const path of process.argv.slice(4, 6)) await assertConnectionDenied({ path });
       }
       shim = spawn(descriptor.command, descriptor.args, { stdio: ["pipe", "pipe", "inherit"] });
       replies = createInterface({ input: shim.stdout })[Symbol.asyncIterator]();
       await mcp("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "isolated-fixture", version: "1" } });
       send({ method: "notifications/initialized" });
-      assert.deepEqual((await mcp("tools/list")).tools.map(({ name }) => name), ["ask_human"]);
+      const names = (await mcp("tools/list")).tools.map(({ name }) => name);
+      if (specialistAssignmentId) {
+        assert.ok(names.includes("assignment_question_ask"));
+        assert.ok(!names.includes("assignment_question_respond"));
+        assert.ok(!names.includes("ask_human"));
+      } else {
+        assert.deepEqual(names, ["ask_human"]);
+      }
       result = { sessionId: "paired-acp" };
     } else if (method === "session/prompt") {
       try {
@@ -91,6 +99,10 @@ try {
 async function prompt(params) {
   const [{ type, text }] = params.prompt;
   assert.equal(type, "text");
+  if (specialistAssignmentId) {
+    await promptSpecialist(text);
+    return;
+  }
   if (text.startsWith("{")) {
     const answer = JSON.parse(text);
     assert.ok(acceptedAsk);
@@ -126,9 +138,43 @@ async function prompt(params) {
     assert.equal(denied.content[0].text, "Tool task_list not found");
     acceptedAsk = JSON.parse(allowed.content[0].text);
     assert.equal(acceptedAsk.accepted, true);
-    process.stdout.write(JSON.stringify({
-      jsonrpc: "2.0", method: "session/update",
-      params: { sessionId: "paired-acp", update: { sessionUpdate: "agent_message_chunk", content: allowed.content[0] } },
-    }) + "\n");
+    emitToolResponse(allowed.content[0]);
   }
+}
+
+async function promptSpecialist(text) {
+  const allowed = await mcp("tools/call", {
+    name: "assignment_question_ask",
+    arguments: {
+      assignmentId: specialistAssignmentId,
+      expectedRevision: 4,
+      inputRevision: 1,
+      idempotencyKey: text === "Check in-flight revocation"
+        ? "paired-revocation-fixture"
+        : "paired-specialist-fixture",
+      question: "May the specialist proceed?",
+      schema: {
+        kind: "structured_ask", version: 2,
+        sections: [{
+          title: "Review",
+          questions: [{ id: "approve", type: "boolean", label: "Approve?", required: true }],
+        }],
+      },
+    },
+  });
+  const denied = await mcp("tools/call", {
+    name: "ask_human",
+    arguments: { question: "May the specialist use the Flow-node Ask?" },
+  });
+  assert.equal(allowed.isError, undefined);
+  assert.equal(denied.isError, true);
+  assert.equal(denied.content[0].text, "Tool ask_human not found");
+  emitToolResponse(allowed.content[0]);
+}
+
+function emitToolResponse(content) {
+  process.stdout.write(JSON.stringify({
+    jsonrpc: "2.0", method: "session/update",
+    params: { sessionId: "paired-acp", update: { sessionUpdate: "agent_message_chunk", content } },
+  }) + "\n");
 }
