@@ -577,17 +577,15 @@ describe("E2E wrapper environment", () => {
 
       await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledOnce());
       expect(mocks.spawn).toHaveBeenCalledWith(
-        "pnpm",
-        expect.any(Array),
+        process.execPath,
+        expect.arrayContaining([expect.stringMatching(/cli\.js$/), "test"]),
         expect.objectContaining({ detached: process.platform !== "win32" }),
       );
 
       controller.abort(shutdownSignal);
 
-      await vi.waitFor(() =>
-        expect(killProcess).toHaveBeenCalledWith(-12_345, shutdownSignal),
-      );
-      expect(child.kill).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(child.kill).toHaveBeenCalledWith("SIGINT"));
+      expect(killProcess).not.toHaveBeenCalled();
       expect(stop).not.toHaveBeenCalled();
 
       emitChildExit(child, null, shutdownSignal);
@@ -601,6 +599,27 @@ describe("E2E wrapper environment", () => {
       );
     },
   );
+
+  it("surfaces a rejected controller signal without waiting forever for exit", async () => {
+    const stop = configureTestDatabase();
+    const child = createChildProcess();
+    const controller = new AbortController();
+    const refusal = new Error("controller signal refused");
+
+    vi.spyOn(child, "kill").mockImplementation(() => {
+      throw refusal;
+    });
+    mocks.spawn.mockReturnValue(child);
+    const invocation = runE2eInvocation([], process.env, controller.signal);
+
+    await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledOnce());
+    controller.abort("SIGTERM");
+    await expect(invocation).rejects.toMatchObject({
+      errors: [expect.objectContaining({ signal: "SIGTERM" }), refusal],
+    });
+    expect(mocks.releaseInvocation).toHaveBeenCalledOnce();
+    expect(stop).toHaveBeenCalledOnce();
+  });
 
   it("stops the database without preparing or spawning after startup is interrupted", async () => {
     const stop = vi.fn(async () => undefined);

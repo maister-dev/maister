@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -48,6 +49,9 @@ const E2E_INTERRUPTION_EXIT_CODES: Record<E2eShutdownSignal, number> = {
   SIGINT: 130,
   SIGTERM: 143,
 };
+const playwrightCli = createRequire(import.meta.url).resolve(
+  "@playwright/test/cli",
+);
 const logger = pino({ name: "e2e-wrapper" });
 
 export type E2eShutdownSignal = (typeof E2E_SHUTDOWN_SIGNALS)[number];
@@ -127,10 +131,11 @@ export async function terminatePlaywrightChild(
   child: ChildProcess,
   signal: E2eShutdownSignal,
   graceMs = PLAYWRIGHT_SHUTDOWN_GRACE_MS,
+  requestStop = signalPlaywrightProcessTree,
 ): Promise<void> {
   if (childHasExited(child)) return;
 
-  signalPlaywrightProcessTree(child, signal);
+  requestStop(child, signal);
 
   if (await waitForChildExit(child, graceMs)) return;
 
@@ -284,7 +289,12 @@ async function mintE2eInvocation(
 }
 
 function runE2eChild(
-  command: { program: string; args: readonly string[]; label: string },
+  command: {
+    program: string;
+    args: readonly string[];
+    label: string;
+    requestStop?: typeof signalPlaywrightProcessTree;
+  },
   environment: NodeJS.ProcessEnv,
   signal: AbortSignal | undefined,
   registerChild: (child: ChildProcess) => Promise<unknown>,
@@ -312,18 +322,33 @@ function runE2eChild(
         },
         "[FIX:e2e-shutdown] stopping fixture process group before database teardown",
       );
-      void terminatePlaywrightChild(child, interruption).catch(
-        (error: unknown) => {
-          logger.error(
-            {
-              error: error instanceof Error ? error.message : String(error),
-              pid: child.pid ?? null,
-              signal: interruption,
-            },
-            "[FIX:e2e-shutdown] fixture process termination failed",
-          );
-        },
-      );
+      void terminatePlaywrightChild(
+        child,
+        interruption,
+        PLAYWRIGHT_SHUTDOWN_GRACE_MS,
+        command.requestStop,
+      ).catch((error: unknown) => {
+        logger.error(
+          {
+            error: error instanceof Error ? error.message : String(error),
+            pid: child.pid ?? null,
+            signal: interruption,
+          },
+          "[FIX:e2e-shutdown] fixture process termination failed",
+        );
+        removeAbortListener();
+        reject(
+          new AggregateError(
+            [
+              new E2eInvocationInterruptedError(
+                shutdownSignalFromAbortReason(signal?.reason),
+              ),
+              error,
+            ],
+            "E2E interruption and fixture termination failed",
+          ),
+        );
+      });
     };
 
     child.once("error", (error) => {
@@ -412,8 +437,8 @@ export async function runE2eInvocation(
       planned = await plannedSelection(stateRoot, () =>
         runE2eChild(
           {
-            program: "pnpm",
-            args: ["exec", "playwright", "test", ...args.discovery],
+            program: process.execPath,
+            args: [playwrightCli, "test", ...args.discovery],
             label: "Playwright collection",
           },
           collectionEnvironment,
@@ -527,14 +552,18 @@ export async function runE2eInvocation(
 
     const playwrightExit = await runE2eChild(
       {
-        program: "pnpm",
+        program: process.execPath,
         args: [
-          "exec",
-          "playwright",
+          playwrightCli,
           "test",
           ...(discovery ? arguments_ : args.execution),
         ],
         label: "Playwright",
+        // Playwright's SigIntWatcher drains workers and stops the owned server.
+        // Keep the outer exit code tied to the original interruption.
+        requestStop: (controller) => {
+          controller.kill("SIGINT");
+        },
       },
       childEnvironment,
       signal,

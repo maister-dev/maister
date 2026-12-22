@@ -47,6 +47,8 @@ function observe(line) {
     sent = child.kill("SIGTERM");
     return;
   }
+  if (row.event === "sweep-kill" && row.invocationId === invocation?.id)
+    console.error(JSON.stringify({ event: row.event, role: row.role, pid: row.pid, pgid: row.pgid, signal: row.signal }));
   if (row.pid !== child.pid) return;
   if (row.msg === "e2e invocation minted") invocation = { id: row.invocationId, directory: row.ledger };
   if (row.event === "browser-worktrees") worktrees = row.worktreesRoot;
