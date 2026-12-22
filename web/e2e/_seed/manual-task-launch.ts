@@ -7,7 +7,11 @@ import { cp, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { withE2EDb } from "./db";
-import { loadFixtures } from "./fixtures";
+import { E2E_PREWORK_FAILURE_RUNNER, loadBrowserBase } from "./fixtures";
+import {
+  MANUAL_LAUNCH_RUNNER_ID,
+  PLATFORM_DEFAULT_RUNNER_ID,
+} from "./run-session";
 
 import { git, initRepo } from "@/test-support/git-fixture";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
@@ -44,9 +48,11 @@ export async function seedManualTaskLaunchFixture(): Promise<ManualTaskLaunchFix
   const flowId = randomUUID();
   const flowRef = `${MANUAL_LAUNCH_FLOW_PREFIX}${id.slice(0, 8)}`;
   const revisionId = randomUUID();
-  const runnerId = `e2e-codex-sol-${id.slice(0, 8)}`;
-  const defaultRunnerId = randomUUID();
-  const failedRunnerId = randomUUID();
+  // Retry previews include the entire eligible catalog. Use immutable entries
+  // provisioned before Web starts, even when other workers create projects.
+  const runnerId = MANUAL_LAUNCH_RUNNER_ID;
+  const defaultRunnerId = PLATFORM_DEFAULT_RUNNER_ID;
+  const failedRunnerId = E2E_PREWORK_FAILURE_RUNNER;
   const qualifierName = `e2e-manual-qualifier-${id.slice(0, 8)}`;
   const qualifierId = `${qualifierName}:triager`;
   const packageId = randomUUID();
@@ -106,10 +112,6 @@ export async function seedManualTaskLaunchFixture(): Promise<ManualTaskLaunchFix
   });
   await withE2EDb(async (pool) => {
     await pool.query(
-      "INSERT INTO platform_acp_runners(id,adapter,capability_agent,model,provider,permission_policy,readiness_status,readiness_reasons,enabled) VALUES($1,'codex','codex','gpt-6.1-sol','{\"kind\":\"openai\"}','default','Ready','[]',true),($2,'claude','claude','claude-sonnet-4-6','{\"kind\":\"anthropic\"}','default','Ready','[]',true),($3,'claude','claude','e2e-prework-unavailable','{\"kind\":\"anthropic\"}','default','Ready','[]',true)",
-      [runnerId, defaultRunnerId, failedRunnerId],
-    );
-    await pool.query(
       "INSERT INTO projects(id,slug,name,repo_path,maister_yaml_path,task_key,provider,repo_url,default_runner_id,task_qualification_baseline) VALUES($1,$2,'Manual launch browser fixture',$3,$4,$5,'github','https://github.com/maister-e2e/workbench-git.git',$6,'required')",
       [
         projectId,
@@ -122,7 +124,7 @@ export async function seedManualTaskLaunchFixture(): Promise<ManualTaskLaunchFix
     );
     await pool.query(
       "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'owner')",
-      [randomUUID(), projectId, loadFixtures().users.admin.id],
+      [randomUUID(), projectId, loadBrowserBase().users.admin.id],
     );
     await pool.query(
       "INSERT INTO flow_revisions(id,flow_ref_id,source,version_label,resolved_revision,manifest_digest,manifest,schema_version,installed_path,setup_status,package_status,exec_trust) VALUES($1,$2,'fixture','v1',$3,$4,$5,1,$6,'not_required','Installed','trusted')",

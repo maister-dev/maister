@@ -2,6 +2,7 @@ import type { Pool, PoolClient } from "pg";
 
 import { randomUUID } from "node:crypto";
 
+export const MANUAL_LAUNCH_RUNNER_ID = "e2e-codex-sol";
 export const PLATFORM_DEFAULT_RUNNER_ID = "claude-code";
 
 // M42 (ADR-114): `runs` no longer carries the runner/resume mirror columns

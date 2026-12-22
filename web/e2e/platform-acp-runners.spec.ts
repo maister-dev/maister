@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 
 import { loadScratchProject, loadReviewBoard } from "./_seed/fixtures";
+import { holdRunnerCatalog } from "./_seed/runner-catalog";
 import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
 
 test("platform ACP runners drive admin settings, task launch, and scratch launch", async ({
@@ -83,6 +84,9 @@ test("platform ACP runners drive admin settings, task launch, and scratch launch
 test("E2E-UIB-21 admin can create, edit, and delete a platform ACP runner via the settings UI", async ({
   page,
 }) => {
+  await using scope = new AsyncDisposableStack();
+
+  await holdRunnerCatalog(scope);
   const runnerId = "e2e-temp-runner";
 
   await page.goto("/settings");

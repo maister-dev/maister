@@ -56,6 +56,7 @@ import { provisionWorktree, resetDir } from "./git-worktree";
 import { M17_MANIFEST } from "./hitl-manifest";
 import {
   e2eClaudeRunnerSnapshot,
+  MANUAL_LAUNCH_RUNNER_ID,
   PLATFORM_DEFAULT_RUNNER_ID,
   seedDefaultRunSession,
 } from "./run-session";
@@ -1467,6 +1468,7 @@ async function seedPlatformRuntime(pool: Pool): Promise<void> {
     [
       [
         PLATFORM_DEFAULT_RUNNER_ID,
+        MANUAL_LAUNCH_RUNNER_ID,
         CODEX_RUNNER_ID,
         NOT_READY_RUNNER_ID,
         E2E_PREWORK_FAILURE_RUNNER,
@@ -1492,6 +1494,8 @@ async function seedPlatformRuntime(pool: Pool): Promise<void> {
        ($5, 'codex', 'codex', 'glm-5.1', $6::jsonb, 'default',
         'NotReady', $7::jsonb, true),
        ($8, 'claude', 'claude', $8, $2::jsonb, 'default',
+        'Ready', '[]'::jsonb, true),
+       ($9, 'codex', 'codex', 'gpt-6.1-sol', $4::jsonb, 'default',
         'Ready', '[]'::jsonb, true)`,
     [
       PLATFORM_DEFAULT_RUNNER_ID,
@@ -1509,6 +1513,7 @@ async function seedPlatformRuntime(pool: Pool): Promise<void> {
         "Codex OpenAI-compatible provider materialization is not verified",
       ]),
       E2E_PREWORK_FAILURE_RUNNER,
+      MANUAL_LAUNCH_RUNNER_ID,
     ],
   );
   await pool.query(

@@ -7,7 +7,11 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 import { provisionWorktree } from "./git-worktree";
-import { e2eClaudeRunnerSnapshot, seedDefaultRunSession } from "./run-session";
+import {
+  e2eClaudeRunnerSnapshot,
+  PLATFORM_DEFAULT_RUNNER_ID,
+  seedDefaultRunSession,
+} from "./run-session";
 
 import { resolveTestWorktreesRoot } from "@/test-support/worktree-test-root";
 
@@ -88,7 +92,7 @@ export async function seedOutputRepairReworkFixture(
   const slug = "e2e-repair-" + caseId;
   const ids = {
     project: randomUUID(),
-    runner: randomUUID(),
+    runner: PLATFORM_DEFAULT_RUNNER_ID,
     flow: randomUUID(),
     task: randomUUID(),
     run: randomUUID(),
@@ -133,15 +137,6 @@ export async function seedOutputRepairReworkFixture(
       repoPath,
       `${repoPath}/maister.yaml`,
     ],
-  );
-  await pool.query(
-    `INSERT INTO platform_acp_runners
-       (id, adapter, capability_agent, model, provider, permission_policy,
-        readiness_status, readiness_reasons, enabled)
-     VALUES ($1, 'claude', 'claude', 'claude-sonnet-4-6',
-        '{"kind":"anthropic"}'::jsonb, 'default', 'Ready', '[]'::jsonb, true)
-     ON CONFLICT (id) DO NOTHING`,
-    [ids.runner],
   );
   await pool.query(
     `INSERT INTO flows (id, project_id, flow_ref_id, source, version, installed_path, manifest, schema_version)

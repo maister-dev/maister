@@ -9,6 +9,7 @@ import {
   seedDefaultRunSession,
 } from "./_seed/db";
 import { loadFixtures } from "./_seed/fixtures";
+import { PLATFORM_DEFAULT_RUNNER_ID } from "./_seed/run-session";
 
 import { resolvePostgresDbUrl } from "@/lib/db/postgres-url";
 
@@ -63,7 +64,7 @@ async function seedAssignmentFixture(): Promise<SeededAssignmentFixture> {
   const editTarget = fixtures.users.editTarget;
   const ids = {
     project: randomUUID(),
-    runner: randomUUID(),
+    runner: PLATFORM_DEFAULT_RUNNER_ID,
     flow: randomUUID(),
     task: randomUUID(),
     run: randomUUID(),
@@ -97,15 +98,6 @@ async function seedAssignmentFixture(): Promise<SeededAssignmentFixture> {
       `INSERT INTO project_flow_roles (id, project_id, role_ref, label)
        VALUES ($1, $2, 'maintainer', 'Maintainer')`,
       [ids.role, ids.project],
-    );
-    await pool.query(
-      `INSERT INTO platform_acp_runners
-         (id, adapter, capability_agent, model, provider, permission_policy,
-          readiness_status, readiness_reasons, enabled)
-       VALUES ($1, 'claude', 'claude', 'claude-sonnet-4-6',
-          '{"kind":"anthropic"}'::jsonb, 'default', 'Ready', '[]'::jsonb, true)
-       ON CONFLICT (id) DO NOTHING`,
-      [ids.runner],
     );
     await pool.query(
       `INSERT INTO flows (id, project_id, flow_ref_id, source, version, installed_path, manifest, schema_version)

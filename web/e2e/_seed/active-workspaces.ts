@@ -10,6 +10,7 @@ import {
   withE2EDb,
 } from "./db";
 import { loadBrowserBase } from "./fixtures";
+import { PLATFORM_DEFAULT_RUNNER_ID } from "./run-session";
 import { scenarioNamespace } from "./scenario-namespace";
 
 type RailProject = Readonly<{
@@ -24,7 +25,7 @@ function railProject(info: TestInfo): RailProject {
 
   return {
     project: randomUUID(),
-    runner: randomUUID(),
+    runner: PLATFORM_DEFAULT_RUNNER_ID,
     slug: `e2e-active-${namespace}`,
     taskKey: `AW${namespace.slice(0, 8).toUpperCase()}`,
   };
@@ -42,14 +43,6 @@ async function provisionProject(ids: RailProject): Promise<void> {
         `/tmp/maister-e2e/${ids.project}/maister.yaml`,
         ids.taskKey,
       ],
-    );
-    await pool.query(
-      `INSERT INTO platform_acp_runners
-         (id, adapter, capability_agent, model, provider, permission_policy,
-          readiness_status, readiness_reasons, enabled)
-       VALUES ($1, 'claude', 'claude', 'claude-sonnet-4-6',
-          '{"kind":"anthropic"}'::jsonb, 'default', 'Ready', '[]'::jsonb, true)`,
-      [ids.runner],
     );
   });
 }
@@ -176,13 +169,6 @@ export const test = base.extend<{
 
     await using resources = new AsyncDisposableStack();
 
-    resources.defer(() =>
-      withE2EDb(async (pool) => {
-        await pool.query("DELETE FROM platform_acp_runners WHERE id = $1", [
-          ids.runner,
-        ]);
-      }),
-    );
     resources.defer(() =>
       withE2EDb(async (pool) => {
         await pool.query("DELETE FROM projects WHERE id = $1", [ids.project]);
