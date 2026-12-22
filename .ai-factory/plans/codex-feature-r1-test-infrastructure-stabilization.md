@@ -6,7 +6,7 @@ Planning branch base: `b0620f5e332acc14872a910993cf18a6d4de6be3` (PR #80 merged)
 Planning review master: [bac7508790df3c523cfa6633aa66470a0673c980](https://github.com/maister-dev/maister/commit/bac7508790df3c523cfa6633aa66470a0673c980)
 Implementation base: [177e92cda01b66ce0c01026589dc09595b0497ed](https://github.com/maister-dev/maister/commit/177e92cda01b66ce0c01026589dc09595b0497ed)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
-Status: Local implementation in progress. Current work: Structured Ask and release evidence. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: installed control diagnostics and termination controls. Hosted CI is not authorized.
 
 ## Settings
 
@@ -66,7 +66,7 @@ Direct call pattern per Web integration file (identifier plus optional whitespac
 |---|---|
 | Intel parts 1, 2 and 5, jobs 157494238467, 157494238712 and 157494238709 | Each serial step returned 124 with SIGTERM. First recorded production builds took 1,437,259 ms, 1,428,011 ms and 1,589,895 ms respectively. Owners were process cleanup, process death and partitions. Last Web-ready cases on 2 and 5 were D2b and P2. Reconstruct remaining time and the active operation at interruption on Intel. These are censored runs. Do not attribute the timeout to the last named test or its teardown. |
 | Intel part 3 and aggregate, jobs 157494238689 and 157531273279 | The installer logged GitHub DNS failure and registry connect timeouts before PNPM_META_FETCH_FAIL. Environment/setup failure before tests. The aggregate had incomplete artifacts and failed validation. Keep its refusal mandatory. |
-| Structured Ask, job 157494239154 | Artifact 17528738358 shows a selected task chip with Related task expanded, suggestions list visible and reorder controls outside the accessible lookup. R1-10/R1-11 RU timed out at promote.focus(). Exercise both lookups by keyboard through popup closure and focus departure. Keep the exact translated button, answer and transcript assertions. Run all three cases in the owning command. |
+| Structured Ask, job 157494239154 | Artifact 17528738358 shows a selected task chip with Related task expanded, suggestions list visible and reorder controls outside the accessible lookup. R1-10/R1-11 RU timed out at promote.focus(). Exercise both lookups by keyboard through popup closure and focus departure. Keep the exact translated button, answer and transcript assertions. Run the three lookup cases, Space assistant, retained Agent and Scratch answers and authentication setup in the owning command. |
 | Signed Stage D, job 157494238946 | Artifact 17533849286, `https-controls.log`, run 8060a4e0-9d24-47e7-8527-f0c98c0d0ad9. The 105 s permission poll in `stage-d-control-qualification.ts` expired after accepted workspace.materialize, one attempt, reconciliation_required, application pending, effect_unconfirmed, open httpsPoll generation 3. One streamRuntimeEvents relay was running. Reproduce with installed peers. Correlate delivery timestamp, retry eligibility, requestRecovery calls, supervisor receipt, outbox and lease generation through projection. Distinguish unconfirmed execution from a lost result. Preserve the 50-control budget and never replay a side effect for diagnostics. This failure is distinct from the earlier remote-operational case. |
 
 #### Earlier master evidence
@@ -538,6 +538,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C1 and C10. Reconciled the historical ledger with 20 run summaries and examined the six original failed jobs of the rebased master. Schema 3 adds bounded terminal registration counts. Real observed dual-clone selection passed with 33 process samples, ten Docker samples, one container, one root and three registered processes. No sampler failures or missed ticks on this invocation. All 15 qualification profiles now carry prerequisites, gate and command. Standalone WI-08 passed against its pinned checkout. Latest stage lane controls 59/59, External collection, validate:docs:all and 23 requirement groups passed.
 
 - C2 and C7. Shared E2E-RWS-06 passed Chromium then failed Firefox on a consumed review. Each selected execution now gets its own project, Git worktree, Run and request. The first isolated run hit a preview timeout and a Firefox navigation abort. Separate the attempt and review pages within the same signed-in context. Cold Node 24.24.0 Flow selection passed auth, Chromium and Firefox in 17.3 seconds of browser time. File, directory, regex, grep, project, nine config lists, rejected empty and mixed native selection and actual Spaces and Flow receipts checked. Build times varied sharply under load. No speed or stability claim. Numeric exit 7 was lost on cleanup failure, now preserved. Focused wrapper and PG controls 33/33.
+
+- C5 and C7. Master 51013149111 RU snapshot has the selected E2E workbench chip and an expanded active Related task combobox. Reuse the keyboard exit for both lookup kinds and verify blur and aria-expanded=false. The unchanged localized ordering and token assertions passed in a real cold run of pnpm --filter maister-web test:e2e --project=authed e2e/r1-structured-ask.spec.ts. Six passed including setup, both English variants, Russian, Space and retained answers. Browser time 29.4 seconds. Hosted repetition remains open.
 
 ## Commit Plan
 

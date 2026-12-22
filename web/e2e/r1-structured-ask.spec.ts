@@ -31,6 +31,12 @@ async function selectLookupResult(
   await expect(input).toHaveAttribute("aria-activedescendant", optionId);
   await input.page().keyboard.press("Enter");
   await expect(input).toHaveValue("");
+  // Clearing the query can reopen suggestions after the chip is selected.
+  // Leave the lookup by keyboard before addressing the next form control.
+  await input.press("Escape");
+  await input.press("Tab");
+  await expect(input).not.toBeFocused();
+  await expect(input).toHaveAttribute("aria-expanded", "false");
 }
 
 const declaration = {
@@ -248,8 +254,6 @@ for (const [locale, recovery] of [["en", "browser"], ["ru", "direct"], ["en", "p
       await expect(combo).toHaveValue("r");
       await expect(english).toHaveCount(0);
       await selectLookupResult(combo, russian);
-      await combo.press("Escape");
-      await combo.press("Tab");
       await expect(card.getByRole("button", { name: /Russian/ })).toBeVisible();
       expect(taskTitle).toBeTruthy();
       const taskSearch = card.getByRole("combobox", { name: "Related task" });
