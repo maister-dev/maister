@@ -22,10 +22,18 @@ The preservation receipt authorizes release of that checkout and its Git
 registration. A replay must leave the archive, source refs and dirty sibling
 worktree unchanged. A checkpoint that requires an active Run is refused in
 Review. Local-only promotion is unavailable for this addressed workspace.
-Both Web tests
-require the original command receipt after the terminal event acknowledgement
-to confirm retirement independently of the Run result. The installed service, other
-transports and external network access need independent qualification.
+Both Web tests require the original command receipt after the terminal event
+acknowledgement to confirm retirement independently of the Run result.
+The installed service, other transports and external network access need
+independent qualification.
+
+After native registration the [release gate](../../supervisor/src/darwin-owned-scope.ts)
+rechecks the private configuration and approved skill contents. No asynchronous
+work may separate the final check of the admitted assignment, materialization
+and registered receipt from the release write. If the files change or the
+assignment is withdrawn during verification, retire the scope without
+starting the adapter. The [developer test](../../supervisor/test/isolation/darwin-owned-environment.test.ts)
+uses an approved skill view. The current Web path still refuses package skills.
 
 ### Offline Flow repair qualification
 
@@ -55,6 +63,13 @@ Live reuse keeps the applied incarnation. Resume retains the handle and needs
 a new applied incarnation. Only an explicit fresh-session policy can select
 a new handle with an empty private home. Each mode requires distinct native
 evidence and eventual retirement of every started scope.
+
+The resume case also requires a repository change. Before the first session
+starts, the host captures one Git checkpoint for the active node attempt.
+Its private ref records the original base and tree. The host receipt must
+match the Web command, owner and generation. Both `changes_missing` and
+`file_missing` are present before correction. Resuming the ACP session
+retains that Git checkpoint without restoring or replacing it.
 
 Before issuing a successor create, Web checks the original supervisor's
 receipt outside the Run transaction. It then rechecks the slot under the

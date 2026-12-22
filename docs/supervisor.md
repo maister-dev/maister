@@ -1944,6 +1944,22 @@ For the Web path, use
 for PostgreSQL. These checks use temporary jobs in the developer's launchd
 domain. Installed-service acceptance requires a separate workload identity.
 
+### Codex transport check on Darwin
+
+Use a standalone Node 24.15.0 executable on the development Mac. The
+[Codex fixture](../supervisor/test/isolation/darwin-codex.test.ts) copies
+that executable, the pinned adapter and the matching Codex binary into a
+temporary workspace. Run
+`pnpm --filter @maister/supervisor test:isolation:darwin:codex`.
+
+The test supplies a local HTTPS origin, a temporary CA and an explicit
+loopback proxy. Expect two accepted tunnels and two requests. The first
+client cancels after a partial response. Both sockets must close before
+that client exits. A fresh client completes the second turn. The check
+also expects a TLS trust failure and two refused authorities. It uses
+one synthetic lease throughout. Production routing still requires
+[independent client identification](system-analytics/execution-isolation.md#connection-ownership).
+
 ## Configured stand operation transport
 
 [Stand maintenance](system-analytics/stand-maintenance.md) extends the existing execution-host boundary with five routes; exact envelopes are in [supervisor OpenAPI](api/supervisor.openapi.yaml).
