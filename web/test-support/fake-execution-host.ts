@@ -19,11 +19,7 @@ import type {
   WorkspaceRecord,
 } from "@/lib/execution-host/contracts";
 import type { RuntimeEventEnvelope } from "@/lib/execution-host/runtime-events";
-import type {
-  CommandEnvelope,
-  CommandKind,
-  ExecutionWorkspaceId,
-} from "@/lib/execution-host/types";
+import type { CommandEnvelope, CommandKind } from "@/lib/execution-host/types";
 import type {
   CreateSessionResult,
   PromptResult,
@@ -34,10 +30,7 @@ import type {
 } from "@/lib/supervisor-client";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { PlatformStatus } from "@/types/platform-status";
-import type {
-  ImmutableObjectReference,
-  CommandTerminalEvidenceV2,
-} from "../../runtime/command-evidence";
+import type { ImmutableObjectReference } from "../../runtime/command-evidence";
 
 import { createHash, randomUUID } from "node:crypto";
 
@@ -61,9 +54,16 @@ import {
   type Outcome,
   replayed,
 } from "./fake-execution-host-wire";
+import {
+  attachFakeCanonicalEventSink,
+  canonicalStreamId,
+} from "./fake-execution-host-events";
+import {
+  memoryBoundClient,
+  memoryAdminClient,
+} from "./fake-execution-host-memory";
 
 import { isMaisterError, MaisterError } from "@/lib/errors";
-import { isReadoptableWorkspaceError } from "@/lib/execution-host/adoption";
 import {
   createExecutionHosts,
   type BoundClient,
@@ -71,19 +71,22 @@ import {
   type HostAdminClient,
 } from "@/lib/execution-host/client";
 import { UNKNOWN_OUTCOME_DETAIL } from "@/lib/execution-host/contracts";
-import { normalizeCommandReceiptV2 } from "@/lib/execution-host/command-receipt";
-import { storePromptRequest } from "@/lib/execution-host/command-request";
-import { buildEnvelope } from "@/lib/execution-host/ledger";
 import {
   primeResolverForTests,
   resetResolverForTests,
 } from "@/lib/execution-host/resolver";
 import { setDefaultTransportForTests } from "@/lib/execution-host/default-transport";
 import { commandSignals } from "@/lib/execution-host/signals";
-import {
-  asExecutionWorkspaceId,
-  asHostSessionId,
-} from "@/lib/execution-host/types";
+import { asExecutionWorkspaceId } from "@/lib/execution-host/types";
+
+export { attachFakeCanonicalEventSink } from "./fake-execution-host-events";
+export {
+  memoryHost,
+  memoryAssignment,
+  memoryBoundClient,
+  memoryAdminClient,
+  memoryExecutionHosts,
+} from "./fake-execution-host-memory";
 
 // ADR-166 T3.1: an in-memory `ExecutionHostTransport` with the host's
 // observable semantics and programmable faults, for ledger/deliverer/driver
@@ -323,32 +326,11 @@ function isSafeSegment(value: unknown): boolean {
   );
 }
 
-type CanonicalStreamState = {
-  bootId: string;
-  streamId: string;
-  nextSequence: bigint;
-};
-
 // The span route's page bounds and cursor grammar (`runtimeEventPage`,
 // `RuntimeEventSequenceSchema`).
 const SPAN_PAGE_ROWS = 500;
 const SPAN_PAGE_BYTES = 1_048_576;
 const SPAN_SEQUENCE = /^(0|[1-9][0-9]{0,18})$/;
-
-const canonicalStreamStates = new WeakMap<
-  FakeExecutionHost,
-  CanonicalStreamState
->();
-
-// A suite may re-register the same fake host while a prompt is IN FLIGHT (for
-// example to obtain a bound client for a HITL response mid-turn). The accepted
-// position of that prompt is per host, not per registration: keeping it in the
-// helper's closure silently dropped it, and the turn's terminal event could
-// then never be published because its accepted event appeared to be missing.
-const acceptedPromptPositions = new WeakMap<
-  FakeExecutionHost,
-  Map<string, { sequence: string; receivedAt: string }>
->();
 
 export function createFakeExecutionHost(
   opts: { hostKey?: string; bootId?: string; storeId?: string } = {},
@@ -1052,8 +1034,7 @@ export function createFakeExecutionHost(
       // The host owns one stream from its first boot, whether or not it has
       // emitted into it yet.
       const streamId =
-        canonicalStreamStates.get(fake)?.streamId ??
-        retainedEnvelopes.at(-1)?.streamId;
+        canonicalStreamId(fake) ?? retainedEnvelopes.at(-1)?.streamId;
 
       if (streamId !== input.streamId)
         return { state: "unavailable", reason: "stream_identity_changed" };
@@ -2548,263 +2529,6 @@ export async function fakeExecutionHosts(
   };
 }
 
-/**
- * Wire a `FakeExecutionHost`'s canonical event sink directly into Postgres
- * ingestion and prompt/lifecycle/transcript projectors for any already-seeded
- * `execution_hosts` row (including enrolled outbound hosts).
- */
-export async function attachFakeCanonicalEventSink(
-  db: Db,
-  fake: FakeExecutionHost,
-  hostId: string,
-  opts: Readonly<{
-    delivery?: import("@/lib/execution-host/enrollment/session-lease").ActiveDeliveryLease;
-  }> = {},
-): Promise<void> {
-  const { ingestRuntimeEventBatch } =
-    await import("@/lib/execution-host/events/ingest");
-  const { canonicalTranscriptProjector } =
-    await import("@/lib/execution-host/events/transcript-projector");
-  const { projectExecutionEvents } =
-    await import("@/lib/execution-host/events/projector");
-  const { projectCanonicalRuntimeObjects } =
-    await import("@/lib/execution-host/events/runtime-object-projector");
-  const { projectCanonicalPromptCommands } =
-    await import("@/lib/execution-host/events/prompt-projector");
-  const { projectCanonicalSessionLifecycle } =
-    await import("@/lib/execution-host/events/lifecycle-projector");
-  const {
-    RUNTIME_EVENT_PAYLOAD_SCHEMAS,
-    RUNTIME_EVENT_TYPES,
-    redactRuntimeEventPayload,
-  } = await import("@/lib/execution-host/runtime-events");
-  let canonicalStreamState = canonicalStreamStates.get(fake);
-
-  if (!canonicalStreamState) {
-    canonicalStreamState = {
-      bootId: fake.identity.bootId,
-      streamId: randomUUID(),
-      nextSequence: 0n,
-    };
-    canonicalStreamStates.set(fake, canonicalStreamState);
-  }
-  const payloadSchemas = new Map(
-    RUNTIME_EVENT_TYPES.map((eventType, index) => [
-      eventType,
-      RUNTIME_EVENT_PAYLOAD_SCHEMAS[index],
-    ]),
-  );
-
-  let acceptedPrompts = acceptedPromptPositions.get(fake);
-
-  if (!acceptedPrompts) {
-    acceptedPrompts = new Map<
-      string,
-      { sequence: string; receivedAt: string }
-    >();
-    acceptedPromptPositions.set(fake, acceptedPrompts);
-  }
-
-  fake.setCanonicalEventSink(
-    async ({ envelope, sessionId, event, eventId }) => {
-      // A restarted supervisor retains its SQLite outbox and the stream's next sequence.
-      canonicalStreamState.bootId = fake.identity.bootId;
-      const eventType = event.type;
-      let payloadSchema = payloadSchemas.get(eventType);
-
-      if (!payloadSchema) {
-        throw new Error(
-          `fake canonical event type is unsupported: ${eventType}`,
-        );
-      }
-      const eventPayload = Object.fromEntries(
-        Object.entries(event).filter(
-          ([key]) => !["type", "sessionId", "monotonicId"].includes(key),
-        ),
-      );
-      const session = fake.sessions.get(sessionId);
-      const wireV2 = envelope.requestVersion === 2;
-      let payload: Record<string, unknown> =
-        event.type === "runtime_object.available"
-          ? eventPayload
-          : wireV2
-            ? {
-                sourceMonotonicId: event.monotonicId,
-                sourceCommandId: envelope.command.id,
-                sessionName: session?.sessionName ?? "default",
-                ...(session?.nodeAttemptId
-                  ? { nodeAttemptId: session.nodeAttemptId }
-                  : {}),
-                ...eventPayload,
-              }
-            : redactRuntimeEventPayload({
-                sourceMonotonicId: event.monotonicId,
-                ...eventPayload,
-              });
-      const currentSequence = canonicalStreamState.nextSequence;
-
-      canonicalStreamState.nextSequence += 1n;
-      if (wireV2 && event.type === "session.command") {
-        const request = storePromptRequest({
-          envelope: envelope as CommandEnvelope<SendPromptInput>,
-          targetSessionId: sessionId,
-        });
-        const position = {
-          eventId,
-          streamId: canonicalStreamState.streamId,
-          sequence: currentSequence.toString(),
-        };
-
-        if (event.phase === "accepted")
-          acceptedPrompts.set(envelope.command.id, {
-            sequence: position.sequence,
-            receivedAt: new Date().toISOString(),
-          });
-        const accepted = acceptedPrompts.get(envelope.command.id);
-
-        if (!accepted) throw new Error("fake prompt has no accepted event");
-        let terminal: CommandTerminalEvidenceV2 | null = null;
-
-        if (event.phase === "completed") {
-          let result: Record<string, unknown> | null = event.result ?? null;
-
-          if (event.status === "succeeded" && result) {
-            const response = fake.sealPromptJson(envelope.fence.runId, {
-              schema: "maister.command-response.v2",
-              commandId: envelope.command.id,
-              hostSessionId: sessionId,
-              requestSha256: request.requestSha256,
-              response: result,
-            });
-            const manifest = {
-              schema: "maister.command-output.v2",
-              commandId: envelope.command.id,
-              ...envelope.fence,
-              hostSessionId: sessionId,
-              requestSha256: request.requestSha256,
-              streamId: position.streamId,
-              acceptedSequence: accepted.sequence,
-              terminalSequence: position.sequence,
-              response,
-            };
-            const output = fake.sealPromptJson(envelope.fence.runId, manifest);
-
-            result = {
-              stopReason: result.stopReason,
-              ...(result.runtimeObjects
-                ? { runtimeObjects: result.runtimeObjects }
-                : {}),
-              ...(result.runtimeObjectOutcomes
-                ? { runtimeObjectOutcomes: result.runtimeObjectOutcomes }
-                : {}),
-              output: {
-                ...output,
-                commandId: envelope.command.id,
-                hostSessionId: sessionId,
-                acceptedSequence: accepted.sequence,
-                terminalSequence: position.sequence,
-              },
-            };
-          }
-          terminal = {
-            outcomeVersion: 2,
-            status: event.status ?? "failed",
-            ...position,
-            result,
-            error: event.error ?? null,
-          };
-        }
-        const receiptPhase = !terminal
-          ? ("accepted" as const)
-          : terminal.status === "succeeded"
-            ? ("completed" as const)
-            : ("rejected" as const);
-
-        payloadSchema = "maister.session.command.v2";
-        payload = {
-          sourceMonotonicId: event.monotonicId,
-          sessionName: session?.sessionName ?? "default",
-          ...(session?.nodeAttemptId
-            ? { nodeAttemptId: session.nodeAttemptId }
-            : {}),
-          commandId: envelope.command.id,
-          kind: "session.prompt",
-          // Receipt semantics, not the wire event's phase: the evidence parser
-          // validates this field as the receipt phase, so a failed or fenced
-          // terminal is `rejected` even though the host reports the event as a
-          // completed command carrying a non-succeeded status.
-          phase: receiptPhase,
-          sourceCommandId: envelope.command.id,
-          requestSchema: request.requestSchema,
-          requestSha256: request.requestSha256,
-          terminal,
-        };
-        fake.publishPromptReceipt(
-          normalizeCommandReceiptV2({
-            receiptVersion: 2,
-            commandId: envelope.command.id,
-            kind: "session.prompt",
-            ...envelope.fence,
-            hostSessionId: sessionId,
-            requestSchema: request.requestSchema,
-            requestSha256: request.requestSha256,
-            phase: receiptPhase,
-            httpStatus: !terminal
-              ? 202
-              : terminal.status === "succeeded"
-                ? 200
-                : 409,
-            receivedAt: accepted.receivedAt,
-            terminal,
-          }),
-        );
-      }
-      const canonical = {
-        envelopeVersion: 1,
-        eventId,
-        hostKey: fake.identity.hostKey,
-        hostBootId: fake.identity.bootId,
-        streamId: canonicalStreamState.streamId,
-        sequence: currentSequence.toString(),
-        runId: envelope.fence.runId,
-        assignmentId: envelope.fence.assignmentId,
-        assignmentEpoch: envelope.fence.assignmentEpoch,
-        hostSessionId:
-          event.type === "runtime_object.available" ? null : sessionId,
-        eventType,
-        occurredAt: new Date().toISOString(),
-        payloadSchema,
-        payload,
-      } as RuntimeEventEnvelope;
-
-      await fake.deliverCanonical(canonical, async (delivered) => {
-        const batch = await ingestRuntimeEventBatch({
-          db,
-          executionHostId: hostId,
-          envelopes: [delivered],
-          ...(opts.delivery ? { delivery: opts.delivery } : {}),
-        });
-        const ingested = batch.results[0];
-
-        // The skip ledger holds it; like the real consumer, which projects only
-        // the runs a batch promoted, there is no run to project it for.
-        if (!ingested || ingested.disposition === "skipped_unknown_run") return;
-        if (delivered.eventType === "runtime_object.available")
-          await projectCanonicalRuntimeObjects({ db, runId: delivered.runId });
-        await projectExecutionEvents({
-          db,
-          runId: delivered.runId,
-          projector: canonicalTranscriptProjector,
-        });
-        await Promise.all([
-          projectCanonicalPromptCommands({ db, runId: delivered.runId }),
-          projectCanonicalSessionLifecycle({ db, runId: delivered.runId }),
-        ]);
-      });
-    },
-  );
-}
-
 // Script one agent turn the way the graph tests used to stub `SupervisorApi`:
 // the session stream yields `text` as one agent_message_chunk then a clean
 // exit, every prompt is captured into `prompts`, and the turn ends with
@@ -2876,365 +2600,6 @@ export async function fakeGraphHosts(
     prompts,
     creates: () => payloads("createSession"),
     adopts: () => payloads("adoptWorkspace"),
-  };
-}
-
-// ---------------------------------------------------------------------------
-// DB-less doubles for unit-level driver tests (runner-agent, hooks): a
-// `BoundClient` whose commands go straight to the fake transport with a
-// synthesized fence — no ledger, no database. Integration tests bind through
-// `createExecutionHosts({ db, transport })` instead.
-// ---------------------------------------------------------------------------
-
-export function memoryHost(
-  fake: FakeExecutionHost,
-  id = "host-fake",
-): ExecutionHost {
-  const now = new Date(0);
-
-  return {
-    id,
-    hostKey: fake.identity.hostKey,
-    kind: "local_direct",
-    displayName: "fake host",
-    transport: { kind: "local_direct" },
-    capabilities: {
-      protocolVersion: 1,
-      supervisorVersion: "fake",
-      adapters: [],
-    },
-    readiness: "ready",
-    readinessReason: null,
-    lastBootId: fake.identity.bootId,
-    lastSeenAt: now,
-    registeredAt: now,
-    updatedAt: now,
-    retiredAt: null,
-  };
-}
-
-export function memoryAssignment(input: {
-  runId: string;
-  id?: string;
-  epoch?: number;
-  hostId?: string;
-  executionWorkspaceId?: string | null;
-}): ExecutionAssignment {
-  const now = new Date(0);
-
-  return {
-    id: input.id ?? randomUUID(),
-    runId: input.runId,
-    executionHostId: input.hostId ?? "host-fake",
-    epoch: input.epoch ?? 1,
-    state: "active",
-    placementReason: "launch",
-    executionWorkspaceId: input.executionWorkspaceId ?? null,
-    workspaceAdoptedAt: null,
-    leaseExpiresAt: null,
-    supersededById: null,
-    releasedReason: null,
-    addressedStopRequestedAt: null,
-    addressedStopRequestedBy: null,
-    createdAt: now,
-    updatedAt: now,
-    endedAt: null,
-  };
-}
-
-export function memoryBoundClient(args: {
-  fake: FakeExecutionHost;
-  runId: string;
-  assignment?: ExecutionAssignment;
-  host?: ExecutionHost;
-  projectSlug?: string;
-  workspacePath?: string;
-}): BoundClient {
-  const { fake } = args;
-  const host = args.host ?? memoryHost(fake);
-  let current =
-    args.assignment ?? memoryAssignment({ runId: args.runId, hostId: host.id });
-  const envelope = <TPayload>(kind: CommandKind, payload: TPayload) =>
-    buildEnvelope({
-      commandId: randomUUID(),
-      kind,
-      hostKey: host.hostKey,
-      assignmentId: current.id,
-      assignmentEpoch: current.epoch,
-      runId: current.runId,
-      payload,
-    });
-  const promptCompletions = new Map<string, Promise<PromptResult>>();
-  const adopt = async () => {
-    const result = await fake.transport.adoptWorkspace(
-      envelope("workspace.adopt", {
-        runId: current.runId,
-        projectSlug: args.projectSlug ?? "fake",
-        kind: "directory" as const,
-        path: args.workspacePath ?? `/tmp/fake/${current.runId}`,
-      }),
-    );
-
-    current = {
-      ...current,
-      executionWorkspaceId: result.executionWorkspaceId,
-      workspaceAdoptedAt: new Date(),
-    };
-
-    return result;
-  };
-  const client: BoundClient = {
-    get assignment() {
-      return current;
-    },
-    host,
-    adoptWorkspace: (spec) =>
-      fake.transport.adoptWorkspace(envelope("workspace.adopt", spec)),
-    async ensureWorkspace(opts) {
-      if (!opts?.force && current.executionWorkspaceId) {
-        return asExecutionWorkspaceId(current.executionWorkspaceId);
-      }
-
-      return (await adopt()).executionWorkspaceId;
-    },
-    releaseWorkspace: (id) =>
-      fake.transport.releaseWorkspace(id, envelope("workspace.release", {})),
-    async registerWaitWorkspaceHead(waitId) {
-      const id = await client.ensureWorkspace();
-
-      return fake.transport.observeWaitWorkspaceHead(
-        id,
-        envelope("workspace.observe_head", {
-          waitId,
-          workspaceGeneration: current.epoch,
-          register: true,
-        }),
-      );
-    },
-    async workspacePublication(request) {
-      const id = await client.ensureWorkspace();
-
-      return fake.transport.workspacePublication(
-        id,
-        envelope("workspace.publication", request),
-      );
-    },
-    async observeWaitWorkspaceHead(waitId) {
-      if (!current.executionWorkspaceId)
-        throw new MaisterError(
-          "PRECONDITION",
-          "Missing fake execution workspace",
-        );
-
-      return fake.transport.observeWaitWorkspaceHead(
-        current.executionWorkspaceId,
-        envelope("workspace.observe_head", {
-          waitId,
-          workspaceGeneration: current.epoch,
-        }),
-      );
-    },
-    async createSession(payload, opts) {
-      const sessionName = opts?.sessionName ?? payload.sessionName ?? "default";
-      const attempt = async (executionWorkspaceId: ExecutionWorkspaceId) => {
-        const result = await fake.transport.createSession(
-          envelope("session.create", {
-            ...payload,
-            sessionName,
-            executionWorkspaceId,
-          }),
-        );
-
-        return { ...result, hostSessionId: asHostSessionId(result.sessionId) };
-      };
-
-      try {
-        return await attempt(await client.ensureWorkspace());
-      } catch (err) {
-        // X-EH-11/X-EH-12: like the real client, re-adopt ONCE.
-        if (!isReadoptableWorkspaceError(err)) throw err;
-
-        return attempt(await client.ensureWorkspace({ force: true }));
-      }
-    },
-    async createOwnedSession() {
-      throw new MaisterError(
-        "PRECONDITION",
-        "durable create recovery requires the Postgres-backed execution client",
-      );
-    },
-    async prompt(sessionId, input, opts) {
-      const env = envelope("session.prompt", input);
-      const completion = fake.transport.sendPrompt(sessionId, env, {
-        signal: opts?.signal,
-      });
-
-      promptCompletions.set(env.command.id, completion);
-
-      return {
-        commandId: env.command.id,
-      };
-    },
-    async waitForPrompt(handle) {
-      const completion = promptCompletions.get(handle.commandId);
-
-      if (!completion) {
-        throw new MaisterError(
-          "PRECONDITION",
-          "prompt command is not available",
-          {
-            details: {
-              reason: "prompt_command_missing",
-              commandId: handle.commandId,
-            },
-          },
-        );
-      }
-
-      return completion;
-    },
-    // The memory client keeps no owner ledger, so every settled turn is
-    // "applied" at once and this never yields the real client's `null`
-    // (pending application). That branch is covered against a stub client in
-    // lib/flows/graph/__tests__/consensus-application-wait.test.ts.
-    waitForPromptOwnerApplication: (handle) => client.waitForPrompt(handle),
-    deliverInput: (sessionId, payload) =>
-      fake.transport.deliverInput(
-        sessionId,
-        envelope("session.input", payload),
-      ),
-    async prepareInput(_tx, sessionId, payload) {
-      const env = envelope("session.input", payload);
-
-      return {
-        commandId: env.command.id,
-        payload,
-        deliver: async (opts) => {
-          const result = await fake.transport.deliverInput(sessionId, env);
-
-          await opts?.onAck?.(null as never, result);
-
-          return result;
-        },
-      };
-    },
-    async reattachPermissionInput() {
-      throw new MaisterError(
-        "PRECONDITION",
-        "durable permission replay requires the Postgres-backed test client",
-      );
-    },
-    // A steer's outcome is settled in its ledger transaction (ADR-182); this
-    // client has no ledger to settle it in.
-    async prepareSteer() {
-      throw new MaisterError(
-        "PRECONDITION",
-        "durable steering requires the Postgres-backed test client",
-      );
-    },
-    async sessionsForRun() {
-      return fake.transport.listSessionsForRun(current.runId);
-    },
-    cancelPrompt: (sessionId) =>
-      fake.transport.cancelPrompt(sessionId, envelope("session.cancel", {})),
-    prepareQuestionCheckpoint: async () => {
-      throw new Error(
-        "Durable question checkpoints require the DB-backed fake execution host",
-      );
-    },
-    checkpoint: (sessionId) =>
-      fake.transport.checkpointSession(
-        sessionId,
-        envelope("session.checkpoint", {}),
-      ),
-    deleteSession: (sessionId) =>
-      fake.transport.deleteSession(sessionId, envelope("session.delete", {})),
-    reserveRuntimeObject: (payload) =>
-      fake.transport.reserveRuntimeObject(
-        envelope("runtime_object.reserve", payload),
-      ),
-    uploadRuntimeObject: (input) =>
-      fake.transport.uploadRuntimeObject({
-        objectId: input.objectId,
-        envelope: envelope("runtime_object.upload", {
-          generation: input.generation,
-          sizeBytes: input.bytes?.byteLength ?? input.sizeBytes ?? 0,
-          sha256: input.sha256,
-        }),
-        ...(input.bytes ? { bytes: input.bytes } : {}),
-        ...(input.readWindow ? { readWindow: input.readWindow } : {}),
-      }),
-    deleteRuntimeObject: (input) =>
-      fake.transport.deleteRuntimeObject(
-        input.objectId,
-        envelope("runtime_object.delete", { generation: input.generation }),
-      ),
-  };
-
-  return client;
-}
-
-export function memoryAdminClient(fake: FakeExecutionHost): HostAdminClient {
-  return {
-    health: (opts) => fake.transport.health(opts),
-    diagnostics: (opts) => fake.transport.diagnostics(opts),
-    checkEnvRefs: (names, opts) => fake.transport.checkEnvRefs(names, opts),
-    platformStatus: (opts) => fake.transport.platformStatus(opts),
-    resolveModelSuggestions: (draft, opts) =>
-      fake.transport.resolveModelSuggestions(draft, opts),
-    probeMcp: (req) => fake.transport.probeMcp(req),
-    listSessions: () => fake.transport.listSessions(),
-    listSessionsForRun: (runId) => fake.transport.listSessionsForRun(runId),
-    streamSession: (sessionId, opts) =>
-      fake.transport.streamSession(sessionId, opts),
-    getCommandReceipt: (id) => fake.transport.getCommandReceipt(id),
-    retireCommand: (id, proof) => fake.transport.retireCommand(id, proof),
-    getWorkspace: (id) => fake.transport.getWorkspace(id),
-  };
-}
-
-// A DB-less `ExecutionHosts` over the fake: every run binds a memory client
-// (synthesized fence, no ledger) — for dep-injected unit suites that never
-// touch Postgres (workbench lifecycle). One assignment per run, like the
-// run's ACTIVE assignment: a second `forRun` of the same run binds the same
-// generation instead of minting a competing one the fence would refuse.
-export function memoryExecutionHosts(fake: FakeExecutionHost): ExecutionHosts {
-  const host = memoryHost(fake);
-  const assignments = new Map<string, ExecutionAssignment>();
-  const admin = memoryAdminClient(fake);
-  const forRun = async (runId: string) => {
-    let assignment = assignments.get(runId);
-
-    if (!assignment) {
-      assignment = memoryAssignment({ runId, hostId: host.id });
-      assignments.set(runId, assignment);
-    }
-
-    return memoryBoundClient({ fake, runId, assignment, host });
-  };
-  const forAssignment = async (
-    assignment: ExecutionAssignment | { id: string },
-  ) =>
-    memoryBoundClient({
-      fake,
-      runId: (assignment as ExecutionAssignment).runId ?? "run-memory",
-      assignment: assignment as ExecutionAssignment,
-      host,
-    });
-
-  return {
-    transport: fake.transport,
-    forAssignment,
-    forRun,
-    async executionFor(runId, opts) {
-      const client = opts?.assignmentId
-        ? await forAssignment({ id: opts.assignmentId })
-        : await forRun(runId);
-
-      return { client, admin };
-    },
-    inventoryForRun: (runId) => admin.listSessionsForRun(runId),
-    local: () => admin,
   };
 }
 
