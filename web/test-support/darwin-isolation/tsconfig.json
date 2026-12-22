@@ -4,7 +4,7 @@
     "incremental": false,
     "plugins": [],
     "types": ["node"],
-    "paths": { "@/*": ["../../*"], "#darwin-host": ["./host-contract.d.mts"] }
+    "paths": { "@/*": ["../../*"], "#darwin-host": ["./host-contract.d.mts"], "#darwin-setup-host": ["./project-setup-contract.d.mts"] }
   },
   "include": ["vitest.config.mts", "*.native.mts", "repair-worker.mts", "../../types/**/*.d.ts"]
 }

@@ -4,5 +4,5 @@
     "incremental": false,
     "types": ["node"]
   },
-  "include": ["host.mts"]
+  "include": ["host.mts", "project-setup-host.mts"]
 }

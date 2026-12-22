@@ -62,10 +62,10 @@ function keys() {
 }
 
 /** Use the live workload identity and the same invitation and session proofs as the connector. */
-async function enrollFixtureSupervisor(
+export async function enrollFixtureSupervisor<Host extends Pick<RealSupervisor, "url">>(
   db: Db,
   actorId: string,
-  host: RealSupervisor,
+  host: Host,
   ownerId?: string,
 ) {
   const response = await fetch(new URL("/capabilities", host.url), {
@@ -232,7 +232,7 @@ async function enrollFixtureSupervisor(
   return { scope, ...identity, host, offer, activate };
 }
 
-export type EnrolledHost = Awaited<ReturnType<typeof enrollFixtureSupervisor>>;
+export type EnrolledHost = Awaited<ReturnType<typeof enrollFixtureSupervisor<RealSupervisor>>>;
 
 async function withEnrolledSupervisorFixture(
   database: StartedPostgresTestDb,

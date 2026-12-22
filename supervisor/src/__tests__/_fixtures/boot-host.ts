@@ -5,6 +5,7 @@ import type { RuntimeLimits } from "../../runtime-limits";
 import type { FastifyInstance } from "fastify";
 import type { HostState } from "../../host-state";
 import type { VerifiedIsolationSource } from "../../workload-profile";
+import type { ProtectedProjectSetupDriver } from "../../protected-project-setup";
 import type { OfflineIsolationDriver } from "../../offline-session-launch";
 import type { IsolationCapability } from "../../../../runtime/execution-isolation";
 import { registerProjectRunnerCheck } from "../../runner-smoke-engine";
@@ -125,6 +126,7 @@ export type BootHostOptions = {
   hostState?: HostState;
   enrolledWorkload?: true;
   verifiedIsolation?: VerifiedIsolationSource;
+  protectedSetup?: ProtectedProjectSetupDriver;
   offlineIsolation?: OfflineIsolationDriver;
   offlineWorkspaceCommand?: OfflineWorkspaceCommandDriver;
   installedRelease?: SupervisorRelease | null;
@@ -191,6 +193,7 @@ export async function bootHost(
           hostState,
           runnerChecks.approved,
           runtimeRoot,
+          opts.protectedSetup,
         )
       : undefined,
     companyWorkspaceEnabled: Boolean(runnerChecks),

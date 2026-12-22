@@ -13,6 +13,7 @@ export default defineConfig({
   resolve: {
     alias: {
       ...integration.resolve.alias,
+      "#darwin-setup-host": fileURLToPath(new URL("./project-setup-host.mts", import.meta.url)),
       "#darwin-host": fileURLToPath(new URL("./host.mts", import.meta.url)),
     },
   },
