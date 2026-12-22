@@ -106,8 +106,13 @@ test. In schema 4, `code` and `signal` describe the child. The observer
 retains the first cancellation in `cancellation` even when a draining child
 exits successfully. Check `exitCode` for the wrapper result. The sampled
 `peakEvidenceKiB` covers only the private evidence directory, excluding
-other temporary roots and VM storage. Check sample failures and counts
-before comparing runs. An empty Docker label query reports a null
+other temporary roots and VM storage. `peakTemporaryKiB` samples live
+registered roots outside that directory after checking identity and ownership.
+Nested roots count once. Symlink targets are excluded. A null peak means no
+successful sample with live roots. Compare `temporarySamples` and
+`temporaryFailures` as well. `peakContainerBytes` is the maximum sum from
+one complete Docker response. Duplicate or missing IDs invalidate the entire
+sample and increment `dockerFailures`. Neither peak includes VM overhead. An empty Docker label query reports a null
 `peakContainers`. Older checkouts and containers that stop between samples
 can both produce empty results. Terminal receipts include `ledgers` with counts by
 invocation and role, plus root and container counts. An empty array means

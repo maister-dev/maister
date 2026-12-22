@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { glob, mkdtemp, rename, writeFile } from "node:fs/promises";
+import { glob, mkdtemp, readFile, realpath, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { promisify } from "node:util";
 
-import { invocationRecords } from "../web/test-support/process-invocation.ts";
+import { invocationRecords, invocationRootPresent } from "../web/test-support/process-invocation.ts";
 
 const run = promisify(execFile);
 const [profile, command, ...args] = process.argv.slice(2);
@@ -34,6 +34,46 @@ let cancellation = null;
 let storageSamples = 0;
 let storageFailures = 0;
 let peakEvidenceKiB = null;
+let peakTemporaryKiB = null;
+let temporarySamples = 0;
+let temporaryFailures = 0;
+let peakContainerBytes = null;
+
+async function sampleTemporaryRoots() {
+  const temporary = await realpath(tmpdir());
+  const evidence = await realpath(directory);
+  const roots = [];
+  let inspected = 0;
+  // Read only root records. Re-reading every process and allocation on each
+  // tick would scale with the lifetime of a large integration lane.
+  for await (const file of glob("maister-*/processes/*/root-*.json", { cwd: directory, withFileTypes: true })) {
+    if (++inspected > maxRecords) {
+      truncated = true;
+      throw new Error("Root sample exceeded its record limit");
+    }
+    assert(file.isFile());
+    const owner = { directory: file.parentPath, id: file.parentPath.split(sep).at(-1) };
+    assert.match(owner.id, /^[a-f0-9-]{36}$/u);
+    const record = JSON.parse(await readFile(join(file.parentPath, file.name), "utf8"));
+    assert(record.kind === "root" && record.root.startsWith(temporary + sep));
+    if (!(await invocationRootPresent(owner, record))) continue;
+    assert.equal(await realpath(record.root), record.root);
+    assert(!evidence.startsWith(record.root + sep) && evidence !== record.root);
+    if (!record.root.startsWith(evidence + sep)) roots.push(record.root);
+  }
+  const selected = [];
+  for (const root of roots.sort()) {
+    if (!selected.some(parent => root === parent || root.startsWith(parent + sep))) selected.push(root);
+  }
+  if (!selected.length) return;
+  const { stdout } = await run("du", ["-skc", ...selected], {
+    env: { ...process.env, LC_ALL: "C" }, timeout: 2000, maxBuffer: 512 * 1024,
+  });
+  const total = Number(/^(\d+)\s+total$/u.exec(stdout.trimEnd().split("\n").at(-1))?.[1]);
+  assert(Number.isSafeInteger(total) && total >= 0);
+  peakTemporaryKiB = Math.max(peakTemporaryKiB ?? 0, total);
+  temporarySamples++;
+}
 
 // This boundary owns the evidence directory only. Never traverse system
 // temporary roots, follow symlinks or retain file names from failed probes.
@@ -48,6 +88,12 @@ async function sampleEvidence() {
     storageFailures++;
     if (storageFailures === 1) console.error(JSON.stringify({ event: "storage-sample-failed", code: error.code }));
   }
+  try {
+    await sampleTemporaryRoots();
+  } catch (error) {
+    temporaryFailures++;
+    if (temporaryFailures === 1) console.error(JSON.stringify({ event: "temporary-sample-failed", code: error.code }));
+  }
 }
 
 async function sampleContainers() {
@@ -55,21 +101,32 @@ async function sampleContainers() {
     "ps", "--filter", "label=maister.test.observation=" + identity.observation, "--format", "{{.ID}}",
   ], { timeout: 3000 });
   const ids = stdout.trim().split("\n").filter(Boolean);
+  const remaining = new Set(ids);
+  assert(remaining.size === ids.length && ids.every(id => /^[0-9a-f]{12}$/u.test(id)));
   peakContainers = Math.max(peakContainers, ids.length);
   if (ids.length) {
     const stats = await run("docker", [
       "stats", "--no-stream", "--format", "{{.ID}} {{.MemUsage}}", ...ids,
     ], { timeout: 5000 });
+    const current = new Map();
     for (const line of stats.stdout.trim().split("\n")) {
-      const match = /^(\w+) ([\d.]+)(B|KiB|MiB|GiB)\s*\//.exec(line);
-      assert.ok(match && ids.includes(match[1]), "Incomplete Docker stats");
+      const match = /^(\w+) (\d+(?:\.\d+)?)(B|KiB|MiB|GiB)\s*\//.exec(line);
+      assert.ok(match && remaining.delete(match[1]), "Incomplete Docker stats");
       const [, id, value, unit] = match;
       const bytes = Number(value) * 1024 ** ["B", "KiB", "MiB", "GiB"].indexOf(unit);
+      assert(Number.isSafeInteger(Math.round(bytes)));
+      current.set(id, Math.round(bytes));
+    }
+    assert.equal(remaining.size, 0, "Missing Docker stats");
+    const total = [...current.values()].reduce((sum, value) => sum + value, 0);
+    assert(Number.isSafeInteger(total));
+    peakContainerBytes = Math.max(peakContainerBytes ?? 0, total);
+    for (const [id, bytes] of current) {
       if (!containers.has(id) && containers.size >= maxRecords) {
         truncated = true;
         continue;
       }
-      containers.set(id, Math.max(containers.get(id) ?? 0, Math.round(bytes)));
+      containers.set(id, Math.max(containers.get(id) ?? 0, bytes));
     }
   }
   dockerSamples++;
@@ -150,6 +207,7 @@ async function registeredResources() {
 function snapshot() {
   return {
     ...identity, cancellation, storageSamples, storageFailures, peakEvidenceKiB, samples, failedSamples, missedTicks, missedDockerTicks, truncated,
+    peakTemporaryKiB, temporaryFailures, temporarySamples, peakContainerBytes,
     peakTreeKiB: samples ? peakTreeKiB : null, peakProcesses: samples ? peakProcesses : null,
     // An empty label query cannot distinguish an older checkout from a short-lived allocation.
     dockerSamples, dockerFailures, peakContainers: peakContainers || null,

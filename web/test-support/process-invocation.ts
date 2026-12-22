@@ -1017,6 +1017,34 @@ async function assertInvocationProcessesQuiescent(
     );
 }
 
+/** Recheck the recorded identity before observation or retirement. */
+export async function invocationRootPresent(
+  invocation: Invocation,
+  record: RootRecord,
+): Promise<boolean> {
+  let info;
+
+  try {
+    info = await lstat(record.root);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+  if (
+    info.isSymbolicLink() ||
+    info.dev !== record.device ||
+    info.ino !== record.inode ||
+    (await readFile(
+      path.join(record.root, ".maister-test-invocation"),
+      "utf8",
+    )) !== invocation.id
+  )
+    throw new InvocationOwnershipError(
+      `root ownership changed: ${record.rootRole}`,
+    );
+  return true;
+}
+
 /** Terminal cleanup; prepare linked roots only after their process owners retire. */
 export async function removeInvocationRoots(
   invocation: Invocation,
@@ -1042,26 +1070,7 @@ export async function removeInvocationRoots(
   );
 
   for (const record of roots.sort((a, b) => b.root.length - a.root.length)) {
-    let info;
-
-    try {
-      info = await lstat(record.root);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-      throw error;
-    }
-    if (
-      info.isSymbolicLink() ||
-      info.dev !== record.device ||
-      info.ino !== record.inode ||
-      (await readFile(
-        path.join(record.root, ".maister-test-invocation"),
-        "utf8",
-      )) !== invocation.id
-    )
-      throw new InvocationOwnershipError(
-        `root ownership changed: ${record.rootRole}`,
-      );
+    if (!(await invocationRootPresent(invocation, record))) continue;
     if (record.rootRole === "worktrees") {
       const { cleanupTestWorktrees } = (await import(
         new NodeURL("./worktree-test-root.ts", import.meta.url).href

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -131,12 +131,20 @@ test("short-lived registered resources remain countable without publishing paths
   const observer = fileURLToPath(new URL("./observe-tests.mjs", import.meta.url));
   const ledger = new URL("../web/test-support/process-invocation.ts", import.meta.url);
   const child = `
-    import { createInvocation, registerContainerAllocation, registerContainer, registerProcess } from "${ledger}";
+    import { createInvocation, registerContainerAllocation, registerContainer, registerProcess, registerRoot } from "${ledger}";
     const owner = await createInvocation(process.env.MAISTER_TEST_EVIDENCE_DIR + "/maister-e2e");
     await registerProcess(owner, {
       role: "runner", caseName: "Bearer private-value", rootRole: "invocation",
       root: null, logFile: null, bootId: "private-value",
     }, process.pid);
+    import { mkdir, writeFile, symlink } from "node:fs/promises";
+    const root = process.env.MAISTER_TEST_EVIDENCE_DIR + "/../private-value";
+    await mkdir(root + "/nested", { recursive: true });
+    await registerRoot(owner, root, "fixture");
+    await registerRoot(owner, root + "/nested", "fixture");
+    await writeFile(root + "/nested/data", Buffer.alloc(128 * 1024, 1));
+    await writeFile(root + "/../other", Buffer.alloc(512 * 1024, 2));
+    await symlink(root + "/../other", root + "/foreign");
     await registerContainerAllocation(owner);
     await registerContainer(owner, "b".repeat(64));
   `;
@@ -152,6 +160,35 @@ test("short-lived registered resources remain countable without publishing paths
   assert.equal(report.ledgers.length, 1);
   assert.deepEqual(report.ledgers[0].roles, { runner: 1 });
   assert.equal(report.ledgers[0].containers, 1);
+  assert.equal(report.ledgers[0].roots, 2);
+  assert(report.peakTemporaryKiB >= 128 && report.peakTemporaryKiB < 256);
+  assert.equal(report.temporaryFailures, 0);
+});
+
+test("a missing Docker stats row invalidates the whole sample", { timeout: 15000 }, async t => {
+  const directory = await mkdtemp(path.join(tmpdir(), "maister-stats-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeFile(path.join(directory, "docker"), `#!/bin/sh
+case "$1" in
+  ps) printf '111111111111\\n222222222222\\n' ;;
+  stats) echo '111111111111 2MiB / 4GiB'; touch "$DONE" ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o700 });
+  const observer = fileURLToPath(new URL("./observe-tests.mjs", import.meta.url));
+  const child = 'const fs = require("node:fs"); setTimeout(() => process.exit(1), 9500); setInterval(() => { if (fs.existsSync(process.env.DONE)) process.exit(0) }, 25)';
+  const result = spawnSync(process.execPath, [observer, "cold", process.execPath, "-e", child], {
+    encoding: "utf8", timeout: 12000,
+    env: { ...process.env, PATH: directory + path.delimiter + process.env.PATH,
+      DONE: path.join(directory, "done"), MAISTER_TEST_EVIDENCE_DIR: directory },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const start = JSON.parse(result.stderr.split("\n")[0]);
+  const report = JSON.parse(await readFile(path.join(start.directory, "resources.json"), "utf8"));
+  assert.equal(report.peakContainers, 2);
+  assert.equal(report.dockerSamples, 0);
+  assert(report.dockerFailures > 0);
+  assert.deepEqual(report.containerPeaksBytes, []);
 });
 
 test("resource observations preserve the failed launch without leaking command arguments", async (t) => {

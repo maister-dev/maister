@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: complete the reference partitions, lifecycle and domain migrations, outstanding incident reproductions and the platform matrix. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: integration diagnostics and complete Web remainder. Hosted CI is not authorized.
 
 ## Settings
 
@@ -147,7 +147,8 @@ Commands are run separately from the repository root after `pnpm install --froze
   - [x] Verify bounded process, Docker, CPU, heap and pool observations, short-lived registrations and failed-launch redaction.
   - [x] Preserve the first cancellation even when the child drains successfully. Verify private evidence disk samples and redaction on both Node lines.
   - [x] Run alternating on/off control pairs against clean master on Darwin. Represent unobserved containers as unknown even after a successful empty label query.
-  - [ ] Calibrate temporary roots, VM, longer-duration overhead and lost samples across comparable hosts.
+  - [x] Check registered temporary storage on Darwin including nested roots and symlinks. Discard incomplete Docker statistics atomically and distinguish simultaneous memory from sums of peaks.
+  - [ ] Calibrate VM, longer-duration overhead and lost samples across comparable hosts.
 - [ ] **T04 M** Capture raw baseline for representative unit, PG, A/B, isolation and browser cases and run the complete current local partitions specified in Phase 10 now. Use authorized historical installed receipts only for the values they actually supply. Record two baselines when blocked, one as-found for failure and one corrected reference with only proven repairs for performance. Use identical instrumentation on both arms. Never compare a shortened failed run with a full passing run. Publish the frozen comparison recipe in the existing analytics. Record incomplete hosted strata for the first separately authorized instrumented base. Do not apply optimizations to a stratum before the relevant baseline and thresholds exist.
   - [x] Capture six original PG runs, the 39-suite External run with its failure, browser setup and local regression results.
   - [ ] Finish the untouched reference partitions and equivalent cold and warm samples before accepting performance claims.
@@ -833,6 +834,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7/C10 · T29/T41. On 0c04d2463 the repeat Knowledge Firefox selection passed 40/40, Chromium with two workers passed login plus all three affected journeys 4/4, all on Node 24.22.3. Actual case, project and attempt comparison passed. Each used one PG start and completed the terminal sweep cleanly. Detached 3f9856200 before the browser-only edits passed Web unit 10,710/10,710 twice, both matching runtime discovery, with 583.541 s and 1,890,224 KiB sampled tree peak cold and 544.070 s and 1,791,072 KiB warm. No missed process samples. Concurrent work and the failed reference preclude accepting performance gains.
 
 - C6 · T24. After the 176/183 failure and ten consecutive corrected focused passes, the unfiltered production-driver run passed Flow 80/80, Agent 76/76 and consensus 27/27. Clean 177e92cda runtime discovery matched all 183 outcomes, including multiplicity. Three PG starts, three main migrations, three stops, one build registration and ten Supervisor registrations. Terminal invocation sweep clean on Darwin arm64, Node 24.24.0. This closes the local extraction task. Separate qualification gates still apply.
+
+- C1 · T03. At d4dbd8fed the 128 KiB registered root outside evidence was absent and one of two Docker rows counted as a successful sample. Both controls now pass with the other 39 observer and selection checks on Node 24.22.3. Invocation retirement passed 5/5. The observer reuses the device, inode and marker check and never publishes paths. A missing row discards the entire memory sample but retains the independent container census.
 
 ## Commit Plan
 
