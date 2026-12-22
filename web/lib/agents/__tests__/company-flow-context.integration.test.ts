@@ -13,7 +13,6 @@ import { randomUUID } from "node:crypto";
 import {
   cp,
   mkdir,
-  mkdtemp,
   readFile,
   realpath,
   rename,
@@ -24,7 +23,7 @@ import os from "node:os";
 import { join, resolve, sep } from "node:path";
 
 import { eq, sql } from "drizzle-orm";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { stringify } from "yaml";
 import { NextRequest } from "next/server";
 import { createTranslator } from "next-intl";
@@ -191,8 +190,12 @@ import {
   declareCurrentTestDatabaseWriter,
   applyMainMigration,
 } from "@/test-support/pg-container";
+import { seedPlatformRunner } from "@/test-support/durable-workers-seed";
+import { occupySchedulerPool } from "@/test-support/scheduler-capacity";
+import { createCompanyContextHome } from "@/test-support/company-context-home";
 import { seedProjectRow } from "@/test-support/execution-host-seed";
 
+const resources = new AsyncDisposableStack();
 let database: StartedPostgresTestDb;
 let root: string;
 let schemaPath: string;
@@ -358,14 +361,15 @@ function useEngineVersion(version: string) {
 }
 
 beforeAll(async () => {
+  root = await createCompanyContextHome(resources, "company-flow-context-");
   database = await startMainPostgresTestDbUpTo(
     {
       databaseName: "company_flow_context",
     },
     "0247_company_operational_attention",
   );
+  resources.defer(() => database.stop());
   await declareCurrentTestDatabaseWriter(database);
-  root = await mkdtemp(join(os.tmpdir(), "company-flow-context-"));
   vi.spyOn(os, "homedir").mockReturnValue(root);
   vi.stubEnv("MAISTER_WORKTREES_ROOT", join(root, "worktrees"));
   await database.pool.query(
@@ -774,15 +778,7 @@ beforeAll(async () => {
   baselineCounts = await counts();
 }, 180000);
 
-afterAll(async () => {
-  try {
-    await database?.stop();
-    if (root) await rm(root, { recursive: true, force: true });
-  } finally {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  }
-});
+afterAll(() => resources.disposeAsync());
 
 type AllocationCounts = Readonly<{
   projects: number;
@@ -1689,6 +1685,7 @@ it("reserves one native company graph with frozen sessions/placement, refuses a 
     const context = await database.db.transaction((tx) =>
       prepareCompanyFlowContext(tx, requesterId, rejectedInput),
     );
+
     const configuration = context.binding.snapshot;
     const specialist = await updateCompanySpecialistBinding(
       database.db,
@@ -1772,6 +1769,38 @@ it("reserves one native company graph with frozen sessions/placement, refuses a 
         )
       ).rows[0],
     ).toEqual({ defaults: 0, tokens: 2, commands: 0, workspaces: 0 });
+    // The race winner still holds the earlier revision. Test that exact Run
+    // before retaining the new binding for the node authorization scenarios.
+    const staleRunId = winner.value.runId;
+
+    expect(request.coordinatorBindingRevision).toBeGreaterThan(
+      input.coordinatorBindingRevision,
+    );
+    expect(await tryStartRun(staleRunId, { db: database.db })).toMatchObject({
+      started: true,
+    });
+    await expect(
+      runFlow(staleRunId, {
+        db: database.db,
+        executionHosts: hosts,
+        runtimeRoot: join(root, "reservation-host"),
+      }),
+    ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    expect(
+      (
+        await database.pool.query("SELECT status FROM runs WHERE id=$1", [
+          staleRunId,
+        ])
+      ).rows,
+    ).toEqual([{ status: "Failed" }]);
+    expect(
+      (
+        await database.pool.query(
+          "SELECT count(*)::int AS count FROM execution_commands WHERE run_id=$1 AND kind IN ('session.create','session.prompt')",
+          [staleRunId],
+        )
+      ).rows,
+    ).toEqual([{ count: 0 }]);
     // Retain this admitted context fixture in the pool until its later node tests.
     // Completing a separate controlled traversal must not dispatch it after host teardown.
     expect(
@@ -2447,9 +2476,23 @@ it("IT-CBS-03 executes a native company graph through the existing driver, real 
         }),
       );
 
-    await database.pool.query(
-      "INSERT INTO execution_host_pressure(execution_host_id,pressured_since) SELECT id,now() FROM execution_hosts WHERE kind='local_direct' AND retired_at IS NULL ON CONFLICT DO NOTHING",
-    );
+    // A focused run has no explicit binding from the earlier reservation case.
+    const [prior] = await database.db.select().from(platformRuntimeSettings);
+    const defaultRunnerId = await seedPlatformRunner(database.db);
+
+    onTestFinished(async () => {
+      const owned = eq(platformRuntimeSettings.defaultRunnerId, defaultRunnerId);
+
+      if (prior) {
+        await database.db
+          .update(platformRuntimeSettings)
+          .set({ defaultRunnerId: prior.defaultRunnerId })
+          .where(owned);
+      } else {
+        await database.db.delete(platformRuntimeSettings).where(owned);
+      }
+    });
+    const releaseFlowSlot = await occupySchedulerPool(database, "flow");
     const deliveries = await Promise.all([
       (async () => {
         const response = await submitManual(manualRequest);
@@ -2544,7 +2587,7 @@ it("IT-CBS-03 executes a native company graph through the existing driver, real 
     } finally {
       browserAuthenticated = true;
     }
-    await database.pool.query("DELETE FROM execution_host_pressure");
+    await releaseFlowSlot();
 
     expect(await tryStartRun(receipt.runId, { db: database.db })).toMatchObject(
       { started: true },
@@ -3160,40 +3203,7 @@ it("IT-CBS-03 executes a native company graph through the existing driver, real 
         ).rows,
       ).toEqual([{ status: "active" }]);
     }
-    const stale = await database.pool.query<{ id: string }>(
-      "SELECT id FROM runs WHERE company_id=$1 AND run_kind='flow' AND status='Pending' AND (company_execution_snapshot->'coordinatorFlowBinding'->>'revision')::int < $2 ORDER BY id LIMIT 1",
-      [request.companyId, request.coordinatorBindingRevision],
-    );
-
-    expect(stale.rows).toHaveLength(1);
-    const staleRunId = stale.rows[0]!.id;
-
     vi.stubEnv("MAISTER_MAX_CONCURRENT_RUNS", "100");
-    expect(await tryStartRun(staleRunId, { db: database.db })).toMatchObject({
-      started: true,
-    });
-    await expect(
-      runFlow(staleRunId, {
-        db: database.db,
-        executionHosts: hosts,
-        runtimeRoot: hostRoot,
-      }),
-    ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
-    expect(
-      (
-        await database.pool.query("SELECT status FROM runs WHERE id=$1", [
-          staleRunId,
-        ])
-      ).rows,
-    ).toEqual([{ status: "Failed" }]);
-    expect(
-      (
-        await database.pool.query(
-          "SELECT count(*)::int AS count FROM execution_commands WHERE run_id=$1 AND kind IN ('session.create','session.prompt')",
-          [staleRunId],
-        )
-      ).rows,
-    ).toEqual([{ count: 0 }]);
     const producingCoordinator = await getCompanyFlowBinding(
       database.db,
       requesterId,

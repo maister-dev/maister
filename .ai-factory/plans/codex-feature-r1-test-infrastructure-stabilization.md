@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C6 Company and prompt owner qualification, C10 local controls. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C6 full Agent and prompt-owner reports, C7 fixture selection, C9 integration diagnostics. Hosted CI is not authorized.
 
 ## Settings
 
@@ -324,7 +324,9 @@ The Supervisor control requires the reviewed master base. Run the shuffle diagno
 - [ ] **T22 M** Map each title and setup/cleanup span in `agents/company-agent-context` and `company-flow-context` to authorization, context selection, capability disclosure, launch, continuation or upgrade. Extract named arrange/action/assert steps for IT-CBA-02. Split only independently constructible histories. Keep company-flow's 0247 predecessor, early 0360, 0248–54 row snapshots and remaining journal order as one dedicated proof.
   - [x] Extract four coordinator operations without splitting the IT-CBA-02 sequence. Verify the selected title.
   - [x] Map all 69 Agent and 48 Flow titles with their setup and teardown intervals. Compare dynamic title multisets against master.
-  - [ ] Confirm the resulting setup counts and execution reports.
+  - [x] Retain the stale coordinator refusal at the reservation race and run all 48 Flow cases. Verify the 0247 database boundary and match the runtime list.
+  - [x] Replace pre-admission host pressure with a real occupied scheduler slot. Preserve the pressure refusal and make cron dispatch explicit.
+  - [ ] Confirm the Agent execution report and setup counts. Track the separate clarification interruption in C5.
 - [ ] **T23 M** Separate `agents/remote-operational` and `specialist-assignments/remote-company` by profile, transport, grant, refusal, recovery and governance. Replace suite-wide mutable DB/cache and default-runner coupling with case-owned state. Keep real probe cases distinct from synthetic preconditions. Extract setup for `execution-host/selected-host-pair` and `command-recovery` without losing host identity, physical death or receipt ordering.
   - [x] Isolate the remote-company parked driver and scheduler handoff while preserving IT-ROC-07 traversal.
   - [ ] Complete transport-specific separation and compare both full remote owner inventories.
@@ -354,32 +356,32 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
 
 | Owner and lines | Cases | Behavior and reason for retaining a shared history |
 | --- | ---: | --- |
-| Agent 461–891 | setup | One main+Brain database, private home, grants, reviewed installs and specialist. Register the home in the process ledger. Dispose the DB before the home and restore spies and environment even on failed setup. |
-| Agent 894 | 1 | Source and context identity after catalog removal |
-| Agent 1106–2360 | 4 | Launch preflight, real directory adoption, HTTP, cron and webhook intake |
-| Agent 2795 | 3 | Working context projection with explicit reader, disabled and denied authorities |
-| Agent 2969–4659 | 6 | Clarification checkpoints, cancellation, exact resumed input and sealed file. Keep the 32-answer boundary on the same assignment. |
-| Agent 4662 | 1 | IT-CBA-02 retains project attachment, original admission, queue and delegation witnesses through the extracted coordinator steps |
-| Agent 8877 | 3 | Human permission on live, checkpointed and cancelled delivery |
-| Agent 9415–10044 | 6 | Admission contention, cancellation ownership, binding and real dispatch |
-| Agent 10339–10768 | 11 | Authority, trust, stale revisions, role, configuration and kill-switch refusals |
-| Agent 10943–11569 | 5 | Immutable assignment, scoped credentials, human work, rotation and input authority |
-| Agent 11771–12957 | 11 | Observation prerequisites, retry sources, placement, epoch and handoff |
-| Agent 13182 | 3 | Delegation grants and results through budget, parent and child interruption |
-| Agent 15137–16610 | 8 | Disclosure, attribution, pagination, revocation, Brain access and directory reads |
-| Agent 16764–17189 | 4 | Terminal effects, failed bytes, acknowledgement and cleanup |
-| Agent 17237–17255 and 17813 | 3 | Explicit admission, project child continuation and installation-scoped MCP disclosure |
-| Flow 361–779 | setup | One database at 0247. Apply 0360 before 0248–0254, retain before/after rows and skip only that already applied 0360 in the remaining journal. Same disposal order as Agent. |
-| Flow 958 | 1 | Historical standalone, Project, private Run and credential bytes |
-| Flow 1028–1150 | 10 | Host range, reviewed authority, schema identity and configuration |
-| Flow 1248–1556 | 17 | Reservation, graph provenance, routing and immutable coordinator links at commit |
-| Flow 1573–1948 | 3 | Frozen sessions, placement, adoption and directory ownership |
-| Flow 2056–2179 | 2 | Crash outcome and cancellation before launch |
-| Flow 2363 and 3573 | 2 | Real driver execution and resuming the same node after clarification |
-| Flow 4457–4887 | 3 | Stop race, published output recovery and retained failure evidence |
-| Flow 5038–5704 | 3 | Human and permission waits, revocation and host restart |
-| Flow 6266–6775 | 5 | Persona, disclosure limits, node authority, token rotation and configuration fencing |
-| Flow 7051–7218 | 2 | Pre-traversal retry evidence and current authority after revocation |
+| Agent 471–901 | setup | One main+Brain database, private home, grants, reviewed installs and specialist. Register the home in the process ledger. Dispose the DB before the home and restore spies and environment even on failed setup. |
+| Agent 904 | 1 | Source and context identity after catalog removal |
+| Agent 1116–2366 | 4 | Launch preflight, real directory adoption, HTTP, cron and webhook intake |
+| Agent 2814 | 3 | Working context projection with explicit reader, disabled and denied authorities |
+| Agent 2988–4698 | 6 | Clarification checkpoints, cancellation, exact resumed input and sealed file. Keep the 32-answer boundary on the same assignment. |
+| Agent 4701 | 1 | IT-CBA-02 retains project attachment, original admission, queue and delegation witnesses through the extracted coordinator steps |
+| Agent 8904 | 3 | Human permission on live, checkpointed and cancelled delivery |
+| Agent 9442–10071 | 6 | Admission contention, cancellation ownership, binding and real dispatch |
+| Agent 10366–10795 | 11 | Authority, trust, stale revisions, role, configuration and kill-switch refusals |
+| Agent 10970–11596 | 5 | Immutable assignment, scoped credentials, human work, rotation and input authority |
+| Agent 11798–12984 | 11 | Observation prerequisites, retry sources, placement, epoch and handoff |
+| Agent 13209 | 3 | Delegation grants and results through budget, parent and child interruption |
+| Agent 15164–16637 | 8 | Disclosure, attribution, pagination, revocation, Brain access and directory reads |
+| Agent 16791–17216 | 4 | Terminal effects, failed bytes, acknowledgement and cleanup |
+| Agent 17264–17282 and 17840 | 3 | Explicit admission, project child continuation and installation-scoped MCP disclosure |
+| Flow 363–781 | setup | One database at 0247. Apply 0360 before 0248–0254, retain before/after rows and skip only that already applied 0360 in the remaining journal. Same disposal order as Agent. |
+| Flow 960 | 1 | Historical standalone, Project, private Run and credential bytes |
+| Flow 1030–1152 | 10 | Host range, reviewed authority, schema identity and configuration |
+| Flow 1250–1558 | 17 | Reservation, graph provenance, routing and immutable coordinator links at commit |
+| Flow 1575–1983 | 3 | Frozen sessions, placement, adoption and directory ownership |
+| Flow 2091–2214 | 2 | Crash outcome and cancellation before launch |
+| Flow 2398 and 3589 | 2 | Real driver execution and resuming the same node after clarification |
+| Flow 4473–4903 | 3 | Stop race, published output recovery and retained failure evidence |
+| Flow 5054–5720 | 3 | Human and permission waits, revocation and host restart |
+| Flow 6282–6791 | 5 | Persona, disclosure limits, node authority, token rotation and configuration fencing |
+| Flow 7067–7234 | 2 | Pre-traversal retry evidence and current authority after revocation |
 
 **Large-file review.** At this checkpoint 45 Web integration files exceed 2,000 lines. Classify by the first matching boundary, then inspect the scenario before moving code. These counts describe source dependencies, not runtime costs.
 
@@ -716,6 +718,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - T19. The diagnostic initially raced unroute against the outstanding continuation. Its failure trace showed an aborted baseline and a successful alternate. A one-shot route now forwards the original request exactly once. E2E-MRV-04/05 and auth passed 2/2 in real Chromium on Node 24.24.0 and 26.13.1, both with clean sweeps. Enter, aria-pressed, both real preview IDs, HTTP status, raster decode, feedback delivery and the no-eager-preview assertion remain visible. This does not identify the historical CI cause.
 
 - C9 diagnostic control — Stage A/B failed 61/63 under concurrent build load. The linked-foreign fixture reached the existing 15 s spawn limit. Preserve code, signal, timing, recent allowlisted command names and publication flag with the original cause. Both targeted fixtures then passed and the complete Stage A/B lane passed 63/63. Stage D evidence 13/13 and requirements passed. The timing correlation does not identify a cause or establish Intel acceptance.
+
+- C6 T22 — Company was 105/117. Reproduced the three Agent failures on 177e92cda. Placement now rejects a pressured host before admission. Keep that exact 503 refusal and reserve scheduler capacity for the queued cases. Both IT-CBS-04 and AV-06 passed together after the dispatcher was made due. The native IT-CBS-03 case also depended on an earlier runner and a LIMIT 1 stale Run. Its UNAUTHORIZED, Failed and zero create/prompt assertions now follow the exact old reservation in the same real Supervisor race. A second binding change invalidated five downstream authority checks and was removed. Focused native case and full Flow 48/48 passed, one 0247 container, unchanged migration order, independent report match. Agent 68/69 exposed a different IT-CBA-05 normal failure on the 32-answer path. Accepted create, launch yield and projection ACP_PROTOCOL preceded teardown. Keep the 30 s bound and show the exact ordinal, turn and command for future mismatches. No production fault attribution yet.
 
 ## Commit Plan
 
