@@ -44,16 +44,19 @@ async function seedTask(status: "Backlog" | "Done"): Promise<Seeded> {
   const suffix = randomUUID().slice(0, 8);
   const taskId = `task-d10-${suffix}`;
   const runId = `run-d10-${suffix}`;
-  const number = (Number.parseInt(suffix, 16) % 900_000_000) + 100_000_000;
 
-  const completedAt = await withE2EDb(async (pool) => {
-    await pool.query(
-      `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id, status, stage, attempt_number)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'Backlog', 1)`,
+  return withE2EDb(async (pool) => {
+    const inserted = await pool.query<{ number: number }>(
+      `WITH alloc AS (
+         UPDATE projects SET next_task_number = next_task_number + 1
+         WHERE id = $2 RETURNING next_task_number - 1 AS n
+       )
+       INSERT INTO tasks (id, project_id, number, title, prompt, flow_id, status, stage, attempt_number)
+       SELECT $1, $2, alloc.n, $3, $4, $5, $6, 'Backlog', 1 FROM alloc
+       RETURNING number`,
       [
         taskId,
         fx.projectId,
-        number,
         `D10 ${status} ${suffix}`,
         Array.from({ length: 12 }, (_, i) => `Statement line ${i + 1}`).join(
           "\n",
@@ -62,7 +65,12 @@ async function seedTask(status: "Backlog" | "Done"): Promise<Seeded> {
         status,
       ],
     );
-    if (status === "Backlog") return null;
+    const task = inserted.rows[0];
+
+    if (!task) throw new Error("No task allocated for the review board");
+    const { number } = task;
+
+    if (status === "Backlog") return { number, runId, completedAt: null };
 
     await pool.query(
       `INSERT INTO runs (id, run_kind, task_id, project_id, flow_id, status, flow_version, flow_revision,
@@ -127,10 +135,12 @@ async function seedTask(status: "Backlog" | "Done"): Promise<Seeded> {
       [`src-${runId}`, fx.projectId, taskId, `I_${suffix}`],
     );
 
-    return completion.rows[0].created_at.toISOString();
+    return {
+      number,
+      runId,
+      completedAt: completion.rows[0].created_at.toISOString(),
+    };
   });
-
-  return { number, runId, completedAt };
 }
 
 test.describe("task detail around state and result (D10)", () => {
@@ -331,6 +341,15 @@ test.describe("T14 viewport, locale and theme (P-5)", () => {
           await page.keyboard.press("Escape");
           await expect(breakdown).toBeHidden();
 
+          // Parallel tasks can finish in the same millisecond.
+          const runsTiming = main.getByTestId(`runs-timing-${seeded.runId}`);
+          const runInstant = main
+            .getByRole("row")
+            .filter({
+              has: page.getByTestId(`runs-timing-${seeded.runId}`),
+            })
+            .locator(`time[datetime="${seeded.completedAt}"]`);
+
           for (const route of [taskHref, "/", "/activity", runsHref]) {
             await page.goto(route);
             const timestamp =
@@ -339,7 +358,9 @@ test.describe("T14 viewport, locale and theme (P-5)", () => {
                     .getByTestId("activity-row")
                     .filter({ has: page.locator(`a[href="${taskHref}"]`) })
                     .locator(`time[datetime="${seeded.completedAt}"]`)
-                : instant;
+                : route === runsHref
+                  ? runInstant
+                  : instant;
 
             await expect(timestamp, route).toHaveAttribute("title", title!);
             await expect
@@ -354,8 +375,6 @@ test.describe("T14 viewport, locale and theme (P-5)", () => {
               )
               .toBeLessThanOrEqual(1);
           }
-
-          const runsTiming = main.getByTestId(`runs-timing-${seeded.runId}`);
 
           await expect(
             runsTiming.locator("xpath=../preceding-sibling::td[1]"),
@@ -372,7 +391,7 @@ test.describe("T14 viewport, locale and theme (P-5)", () => {
             await expect(root).toHaveAttribute("lang", "ru", {
               timeout: 15_000,
             });
-            await expect(instant).toHaveAttribute("title", /[а-я]/iu);
+            await expect(runInstant).toHaveAttribute("title", /[а-я]/iu);
           }
         });
       }
