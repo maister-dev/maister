@@ -2751,6 +2751,27 @@
     "rateLimited": "Too many attempts. Wait before trying again."
   },
   "settings": {
+    "isolationPlatform": "Platform execution isolation ceiling",
+    "isolationRunner": "Runner execution isolation policy",
+    "isolationProject": "Project execution isolation restrictions",
+    "isolationPolicy": "Execution isolation policy",
+    "isolationRequiredUnavailable": "Required isolation is unavailable. Omit the required field until protected execution is qualified for this installation.",
+    "isolationPolicyMode": "Policy source",
+    "isolationInherit": "Inherit",
+    "isolationExplicit": "Set restrictions",
+    "isolationNetwork": "Network access",
+    "isolationWorkspace": "Workspace access",
+    "isolationNone": "No access",
+    "isolationAllowlist": "Approved destinations only",
+    "isolationPublic": "Public network",
+    "isolationRepoRead": "Repository read-only",
+    "isolationWorktree": "Writable worktree",
+    "isolationAdvanced": "Advanced grants and limits",
+    "isolationAdvancedHint": "Omit a field to inherit it. An empty grant list explicitly denies every grant in that list.",
+    "isolationPolicyJson": "Policy JSON",
+    "isolationInvalidJson": "Enter a valid JSON object or null to inherit.",
+    "isolationRevision": "Saved revision {revision}",
+    "isolationSaved": "Isolation policy saved.",
     "personalExecutionHosts": {
       "missingHost": "This execution host is no longer available to your account.",
       "title": "Personal execution hosts",
@@ -3342,6 +3363,29 @@
     "stageDSourceDeadline": "Repository ref {ref} · verification deadline",
     "stageDOriginalRun": "Original Run {run} was removed.",
     "stageDSuccessor": "Open replacement request",
+    "isolationPreview": {
+      "title": "Execution isolation",
+      "legacy": "Legacy execution",
+      "legacyUnavailable": "Legacy execution unavailable",
+      "isolated": "Eligible for isolated execution",
+      "isolatedUnavailable": "Isolated execution unavailable",
+      "limitingLayer": "Limited by",
+      "layer": {
+        "platform": "platform policy",
+        "runner": "runner policy",
+        "project": "project policy",
+        "company": "company policy",
+        "personal": "personal policy",
+        "workload": "workload policy",
+        "workspace": "workspace access",
+        "host": "execution host"
+      },
+      "action": {
+        "adjust_settings": "Review the requested access and the governing policy.",
+        "choose_host": "Select a host eligible for the required isolation.",
+        "wait_for_host": "Retry when the selected host is ready."
+      }
+    },
     "executionHostDefaultNamed": "Default · {name}",
     "scheduleDefaultHost": "Scheduled runs use the project's default supervisor.",
     "returnToLaunch": "Back to launch",
@@ -3707,6 +3751,46 @@
     "closeAndSync": "Close & sync from upstream"
   },
   "run": {
+    "isolation": {
+      "heading": "Execution isolation",
+      "unavailable": "Isolation evidence unavailable",
+      "checking": "Checking isolation evidence…",
+      "class": {
+        "isolated": "Protected execution",
+        "legacy": "Legacy execution"
+      },
+      "status": {
+        "requested": "Requested",
+        "verified": "Applied and verified",
+        "unavailable": "Protection unavailable",
+        "unverified": "Unverified"
+      },
+      "os": {
+        "darwin": "macOS",
+        "linux": "Linux"
+      },
+      "workspace": {
+        "none": "No repository access",
+        "repo_read": "Read-only repository",
+        "worktree": "Writable worktree"
+      },
+      "retirement": {
+        "not_started": "Scope has not started",
+        "active": "Scope active",
+        "pending": "Scope retirement pending",
+        "verified": "Scope retirement verified",
+        "held": "Scope held pending proof",
+        "unknown": "Scope retirement unknown"
+      },
+      "limitingLayer": {
+        "host": "Limited by the assigned execution host"
+      },
+      "action": {
+        "choose_host": "Choose a host that supports the requested protection.",
+        "retry_verification": "Retry verification on the assigned host.",
+        "wait_for_host": "Wait for confirmation from the assigned host."
+      }
+    },
     "memorySummary": {
       "title": "Memory context",
       "attemptHeading": "Attempt {attemptId}",

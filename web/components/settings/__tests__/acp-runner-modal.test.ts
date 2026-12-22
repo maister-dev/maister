@@ -91,6 +91,24 @@ async function render(element: ReactElement): Promise<string> {
 }
 
 describe("AcpRunnerModal", () => {
+  it("shows runner isolation and its activation restriction for the authorized editor", async () => {
+    const markup = await render(
+      createElement(AcpRunnerModal, {
+        mode: "edit",
+        runner: {
+          ...claudeRunner,
+          isolation: { version: 1, revision: 3, value: { network: "none" } },
+        },
+        presets: [],
+        onClose() {},
+        onSaved() {},
+      }),
+    );
+
+    expect(markup).toContain("isolationRunner");
+    expect(markup).toContain("isolationRequiredUnavailable");
+  });
+
   it("renders the create form with id/model fields and a preset picker", async () => {
     const markup = await render(
       createElement(AcpRunnerModal, {

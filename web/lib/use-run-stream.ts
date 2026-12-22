@@ -31,6 +31,7 @@ export type RunStreamStatus = "connecting" | "open" | "closed";
 export type UseRunStreamResult = {
   workspaceTick?: number;
   usageTick?: number;
+  isolationTick?: number;
   context?: ContextSnapshot | null;
   attemptContext?: ContextSnapshot | null;
   events: RunStreamEvent[];

@@ -79,11 +79,13 @@ export function RunPeekController({
   anchorRunId,
   initialChildPage,
   liveGraph = false,
+  isolation = false,
   children,
 }: {
   anchorRunId: string;
   initialChildPage: RunPeekChildPage;
   liveGraph?: boolean;
+  isolation?: boolean;
   children: ReactNode;
 }): ReactNode {
   const pathname = usePathname();
@@ -466,6 +468,7 @@ export function RunPeekController({
       <RunWorkbenchStreamProvider
         anchorRunId={anchorRunId}
         graph={liveGraph}
+        isolation={isolation}
         selectedRunId={
           selectedIdSchema.safeParse(query.selected).success
             ? query.selected

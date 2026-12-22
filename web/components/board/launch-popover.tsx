@@ -1259,10 +1259,9 @@ function LaunchPopoverContent({
       packageVersions: packagePreview,
       draftKey,
     });
-  const blockedIsolationSlot =
-    !previewPending && !optionsError
-      ? options?.isolation?.slots.find((slot) => !slot.eligible)
-      : undefined;
+  const isolationSlots =
+    !previewPending && !optionsError ? options?.isolation?.slots : undefined;
+  const blockedIsolationSlot = isolationSlots?.find((slot) => !slot.eligible);
   const runnerTargetPending =
     previewSelection?.flowId !== flowId ||
     (previewSelection?.packageVersions ?? "") !== packagePreview;
@@ -1879,7 +1878,6 @@ function LaunchPopoverContent({
     launchVerdict && !launchVerdict.launchable
       ? launchVerdictReasonMessage(launchVerdict, (key) => t(key))
       : "";
-  const isolationRefusal = blockedIsolationSlot?.reason;
 
   function onBudgetChange(
     scope: BudgetScope,
@@ -2074,8 +2072,46 @@ function LaunchPopoverContent({
               />
             ) : intent.errorReason ? (
               <p role="alert">{t(taskLaunchReasonKey(intent.errorReason))}</p>
-            ) : isolationRefusal ? (
-              <p role="alert">{t(taskLaunchReasonKey(isolationRefusal))}</p>
+            ) : null}
+            {isolationSlots?.length ? (
+              <section
+                aria-labelledby={`${dialogId}-isolation`}
+                className="space-y-2"
+              >
+                <h3 id={`${dialogId}-isolation`} className="font-medium">
+                  {t("isolationPreview.title")}
+                </h3>
+                <ul className="space-y-2">
+                  {isolationSlots.map((slot) => (
+                    <li key={slot.slotKey}>
+                      {isolationSlots.length > 1 ? (
+                        <p className="font-medium">
+                          {runnerSlots.find(
+                            ({ slotKey }) => slotKey === slot.slotKey,
+                          )?.label ?? slot.slotKey}
+                        </p>
+                      ) : null}
+                      <p className={slot.eligible ? "text-mute" : "text-danger"}>
+                        {t(
+                          `isolationPreview.${slot.class}${slot.eligible ? "" : "Unavailable"}`,
+                        )}
+                      </p>
+                      {slot.limitingLayer ? (
+                        <p className="text-mute">
+                          {t("isolationPreview.limitingLayer")}{" "}
+                          {t(`isolationPreview.layer.${slot.limitingLayer}`)}
+                        </p>
+                      ) : null}
+                      {slot.reason ? (
+                        <p role="alert">{t(taskLaunchReasonKey(slot.reason))}</p>
+                      ) : null}
+                      {slot.action ? (
+                        <p>{t(`isolationPreview.action.${slot.action}`)}</p>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              </section>
             ) : null}
             {previewPending && !optionsError ? (
               <p role="status">{t("loading")}</p>

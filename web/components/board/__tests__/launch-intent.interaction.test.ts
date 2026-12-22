@@ -383,6 +383,8 @@ it.each([
     expect(document.body.textContent).not.toContain(
       `launch.admission.reason.${message}`,
     );
+    expect(document.body.textContent).toContain("launch.isolationPreview.isolated");
+    expect(document.body.textContent).not.toContain("launch.isolationPreview.isolatedUnavailable");
     await click("launch.createRun");
     const posts = fetcher.mock.calls.filter(
       ([url]) => url === "/api/task-launch-intents",
@@ -394,6 +396,95 @@ it.each([
     });
   },
 );
+
+it("shows the current isolation preview for each launch slot", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({
+        ...options,
+        isolation: {
+          version: 1,
+          slots: [
+            {
+              slotKey: "reviewer",
+              class: "legacy",
+              eligible: true,
+              limitingLayer: null,
+              reason: null,
+              action: null,
+            },
+            {
+              slotKey: "builder",
+              class: "isolated",
+              eligible: false,
+              limitingLayer: "host",
+              reason: "launch_isolation_executor_unavailable",
+              action: "choose_host",
+            },
+            {
+              slotKey: "tester",
+              class: "isolated",
+              eligible: false,
+              limitingLayer: "project",
+              reason: "launch_isolation_access_exceeds_ceiling",
+              action: "adjust_settings",
+            },
+          ],
+        },
+      }),
+    ),
+  );
+
+  await open();
+
+  const summary = document.querySelector('section[aria-labelledby$="-isolation"]');
+  expect(summary?.textContent).toContain("launch.isolationPreview.title");
+  expect(summary?.textContent).toContain("reviewer");
+  expect(summary?.textContent).toContain("launch.isolationPreview.legacy");
+  expect(summary?.textContent).toContain("launch.isolationPreview.isolatedUnavailable");
+  expect(summary?.textContent).toContain("launch.isolationPreview.layer.host");
+  expect(summary?.textContent).toContain("launch.isolationPreview.layer.project");
+  expect(summary?.textContent).toContain("launch.isolationPreview.action.choose_host");
+  expect(summary?.textContent).toContain("launch.isolationPreview.action.adjust_settings");
+});
+
+it("hides the isolation preview when a fresh read is forbidden", async () => {
+  let authorized = true;
+  const projection = {
+    ...options,
+    isolation: {
+      version: 1,
+      slots: [{
+        slotKey: "session:default",
+        class: "isolated",
+        eligible: true,
+        limitingLayer: null,
+        reason: null,
+        action: null,
+      }],
+    },
+  };
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(projection, { status: authorized ? 200 : 403 })),
+  );
+
+  await open();
+  expect(document.body.textContent).toContain("launch.isolationPreview.isolated");
+
+  const close = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="launch.close"]',
+  );
+
+  if (!close) throw new Error("Close button is missing");
+  await act(async () => close.click());
+  authorized = false;
+  await click("Launch");
+  expect(document.body.textContent).toContain("launch.optionsError");
+  expect(document.querySelector('section[aria-labelledby$="-isolation"]')).toBeNull();
+});
 
 it("localizes an isolation refusal from the preview endpoint", async () => {
   vi.stubGlobal(
@@ -606,6 +697,17 @@ it("IT-ONB-11 shows one automatic placement and hides the last runner verdict wh
         ...initial,
         placementV2: { kind: "pinned", executionHostId: host.id },
         selectedHostRunner: { ...host, readiness: "runner_smoke_required", runnerId: "secondary-review" },
+        isolation: {
+          version: 1,
+          slots: [{
+            slotKey: "session:default",
+            class: "isolated",
+            eligible: false,
+            limitingLayer: "host",
+            reason: "launch_isolation_executor_unavailable",
+            action: "wait_for_host",
+          }],
+        },
       });
 
     return url.includes("flowId=") ? preview.promise : Response.json(initial);
@@ -626,8 +728,10 @@ it("IT-ONB-11 shows one automatic placement and hides the last runner verdict wh
   await chooseHost("Laptop");
   expect(document.body.textContent).toContain("launch.stageDWait.runner_smoke_required");
   expect(document.body.textContent).toContain("secondary-review");
+  expect(document.body.textContent).toContain("launch.isolationPreview.action.wait_for_host");
   await chooseHost("launch.executionHostAutomatic");
   expect(document.body.textContent).not.toContain("secondary-review");
+  expect(document.body.textContent).not.toContain("launch.isolationPreview.title");
   expect(document.body.textContent).not.toContain("launch.stageDWait.runner_smoke_required");
   await act(async () => preview.resolve(Response.json(initial)));
   expect(document.body.textContent).not.toContain("launch.stageDWait.runner_smoke_required");

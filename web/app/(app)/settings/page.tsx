@@ -7,7 +7,10 @@ import { AcpRunnersPanel } from "@/components/settings/acp-runners-panel";
 import { AdapterSupportPanel } from "@/components/settings/adapter-support-panel";
 import { BrainSettingsPanel } from "@/components/settings/brain-settings-panel";
 import { LibrarianSettingsCard } from "@/components/settings/librarian-settings-card";
-import { PersonalExecutionHosts } from "@/components/settings/personal-execution-hosts";
+import { WorkspaceIntegritySettingsCard } from "@/components/settings/workspace-integrity-settings-card";
+import { integritySettingsPageView } from "@/lib/workspace-integrity/settings";
+import { PlatformIsolationSettings } from "@/components/settings/execution-isolation-settings";
+import { isolationState } from "@/lib/execution-isolation/settings";
 import { PlatformCompletionSettings } from "@/components/settings/platform-completion-settings";
 import { WebhooksPanel } from "@/components/settings/webhooks-panel";
 import { WorkspaceIntegritySettingsCard } from "@/components/settings/workspace-integrity-settings-card";
@@ -197,6 +200,7 @@ export default async function SettingsPage({
                 runners={runtime.runners}
                 unavailableAdapters={unavailableAdapters}
               />
+              <PlatformIsolationSettings initial={runtime.isolation} />
               <LibrarianSettingsCard view={runtime.librarian} />
               <WorkspaceIntegritySettingsCard
                 initial={runtime.integrity.settings}
@@ -245,6 +249,8 @@ async function loadPlatformRuntimeView(
           readinessStatus: platformAcpRunners.readinessStatus,
           readinessReasons: platformAcpRunners.readinessReasons,
           enabled: platformAcpRunners.enabled,
+          isolationRevision: platformAcpRunners.isolationRevision,
+          isolationPolicy: platformAcpRunners.isolationPolicy,
         })
         .from(platformAcpRunners),
       db.select().from(platformRuntimeSettings),
@@ -268,7 +274,29 @@ async function loadPlatformRuntimeView(
     adapters: getAdapterSupport(),
     defaultRunnerId: settingsRows[0]?.defaultRunnerId ?? null,
     presets: platformRunnerPresetRows(),
-    runners,
+    runners: (
+      runners as Pick<
+        typeof platformAcpRunners.$inferSelect,
+        | "id"
+        | "adapter"
+        | "capabilityAgent"
+        | "model"
+        | "env"
+        | "provider"
+        | "permissionPolicy"
+        | "readinessStatus"
+        | "readinessReasons"
+        | "enabled"
+        | "isolationRevision"
+        | "isolationPolicy"
+      >[]
+    ).map(({ isolationRevision, isolationPolicy, ...runner }) => ({
+      ...runner,
+      isolation: isolationState({ isolationRevision, isolationPolicy }),
+    })),
+    isolation: isolationState(
+      settingsRow ?? { isolationRevision: 0n, isolationPolicy: null },
+    ),
     brainSettings,
     memoryAuthoring,
     librarian: librarianSettingsView(settingsRows[0] ?? null, runners),

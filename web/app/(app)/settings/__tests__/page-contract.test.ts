@@ -86,6 +86,9 @@ vi.mock("@/components/settings/acp-runners-panel", () => ({
 vi.mock("@/components/settings/agents-panel", () => ({
   AgentsPanel: () => null,
 }));
+vi.mock("@/components/settings/execution-isolation-settings", () => ({
+  PlatformIsolationSettings: () => "platform-isolation-policy",
+}));
 vi.mock("@/components/settings/adapter-support-panel", () => ({
   AdapterSupportPanel: () => null,
 }));
@@ -157,6 +160,7 @@ describe("SettingsPage authorization contract", () => {
     expect(html).toContain(PERSONAL_HOSTS_LABEL);
     expect(html).not.toContain(FORBIDDEN);
     expect(html).not.toContain(ADMIN_ONLY_LABEL);
+    expect(html).not.toContain("platform-isolation-policy");
 
     expect(getDbMock).toHaveBeenCalledOnce();
     expect(readPersonalHostInventoryMock).toHaveBeenCalledExactlyOnceWith(
@@ -217,6 +221,7 @@ describe("SettingsPage authorization contract", () => {
     expect(html).toContain(PERSONAL_HOSTS_LABEL);
     expect(html).not.toContain(FORBIDDEN);
     expect(html).toContain(ADMIN_ONLY_LABEL);
+    expect(html).toContain("platform-isolation-policy");
 
     expect(getDbMock).toHaveBeenCalled();
     expect(hostToolStatusMock).toHaveBeenCalled();

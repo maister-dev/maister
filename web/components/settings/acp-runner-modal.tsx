@@ -6,6 +6,7 @@ import type {
   ProviderKind,
   RunnerDraft,
 } from "@/lib/acp-runners/runner-form";
+import type { IsolationState } from "@/lib/execution-isolation/settings";
 import type { ReactElement } from "react";
 
 import { TrashIcon } from "@heroicons/react/24/outline";
@@ -38,6 +39,12 @@ import { adapterSetupHint } from "@/lib/acp-runners/setup-hints";
 import { ModelAutocomplete } from "@/components/settings/model-autocomplete";
 import { useModelSuggestions } from "@/components/settings/use-model-suggestions";
 import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
+import {
+  IsolationPolicyField,
+  isolationPolicyText,
+  isolationSettingsErrorText,
+  parseIsolationPolicyDraft,
+} from "@/components/settings/isolation-policy-field";
 
 type Provider = {
   kind: string;
@@ -60,6 +67,7 @@ export interface RunnerRow {
   readinessStatus: "Unknown" | "Ready" | "NotReady";
   readinessReasons: readonly string[];
   enabled: boolean;
+  isolation?: IsolationState;
 }
 
 export interface PresetRow {
@@ -147,6 +155,13 @@ export function AcpRunnerModal({
 }: AcpRunnerModalProps): ReactElement {
   const t = useTranslations("settings");
   const tApi = useTranslations("apiErrors");
+  const isolation: IsolationState | undefined =
+    mode === "create"
+      ? { version: 1, revision: 0, value: null }
+      : runner?.isolation;
+  const initialIsolation = isolationPolicyText(isolation?.value ?? null);
+  const [isolationDraft, setIsolationDraft] = useState(initialIsolation);
+  const [isolationStale, setIsolationStale] = useState(false);
   const [draft, setDraft] = useState<RunnerDraft>(() => {
     if (mode === "create" && initialPresetId) {
       const preset = presets.find((item) => item.id === initialPresetId);
@@ -246,6 +261,20 @@ export function AcpRunnerModal({
   }
 
   async function submit(): Promise<void> {
+    if (busy || isolationStale) return;
+    let isolationValue:
+      ReturnType<typeof parseIsolationPolicyDraft> | undefined;
+
+    if (isolation && isolationDraft !== initialIsolation) {
+      try {
+        isolationValue = parseIsolationPolicyDraft(isolationDraft);
+      } catch {
+        setError(t("isolationInvalidJson"));
+
+        return;
+      }
+    }
+
     setBusy(true);
     setError(null);
 
@@ -254,23 +283,32 @@ export function AcpRunnerModal({
       const endpoint = creating
         ? "/api/admin/acp-runners"
         : `/api/admin/acp-runners/${encodeURIComponent(runner?.id ?? "")}`;
+      const body = creating
+        ? buildCreateBody(submitDraft)
+        : buildPatchBody(submitDraft, originalDraft.current);
+      const isolationPatch =
+        isolation && isolationValue !== undefined
+          ? { expectedRevision: isolation.revision, value: isolationValue }
+          : undefined;
       const res = await fetch(endpoint, {
         method: creating ? "POST" : "PATCH",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(
-          creating
-            ? buildCreateBody(submitDraft)
-            : buildPatchBody(submitDraft, originalDraft.current),
-        ),
+        body: JSON.stringify({
+          ...body,
+          ...(isolationPatch ? { isolation: isolationPatch } : {}),
+        }),
       });
 
       if (!res.ok) {
         const failure = await readApiErrorBody(res);
 
+        setIsolationStale(
+          failure?.details?.reason === "isolation_settings_revision_changed",
+        );
         setError(
-          failure?.code === "CONFLICT"
+          failure?.code === "CONFLICT" && !failure.details?.reason
             ? t(creating ? "runnerIdInUse" : "runnerDisableReferenced")
-            : apiErrorText(failure, tApi),
+            : isolationSettingsErrorText(failure, t, tApi),
         );
 
         return;
@@ -354,7 +392,7 @@ export function AcpRunnerModal({
               {t("cancel")}
             </Button>
             <Button
-              disabled={busy || !ok}
+              disabled={busy || isolationStale || !ok}
               size="sm"
               type="button"
               variant="primary"
@@ -671,6 +709,20 @@ export function AcpRunnerModal({
         >
           {t("fieldEnabled")}
         </CheckboxField>
+
+        {isolation ? (
+          <div className="grid gap-2">
+            <IsolationPolicyField
+              disabled={busy}
+              label={t("isolationRunner")}
+              value={isolationDraft}
+              onChange={setIsolationDraft}
+            />
+            <p className="text-xs text-mute">
+              {t("isolationRevision", { revision: isolation.revision })}
+            </p>
+          </div>
+        ) : null}
 
         {error ? (
           <div

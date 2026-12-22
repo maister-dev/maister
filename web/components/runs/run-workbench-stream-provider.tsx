@@ -17,14 +17,19 @@ export function RunWorkbenchStreamProvider({
   anchorRunId,
   selectedRunId,
   graph = false,
+  isolation = false,
   children,
 }: {
   anchorRunId: string;
   selectedRunId: string | null;
   graph?: boolean;
+  isolation?: boolean;
   children: ReactNode;
 }): ReactNode {
-  const stream = useRunWorkbenchStream(anchorRunId, selectedRunId, { graph });
+  const stream = useRunWorkbenchStream(anchorRunId, selectedRunId, {
+    graph,
+    isolation,
+  });
 
   return (
     <WorkbenchStreamContext.Provider value={stream}>
