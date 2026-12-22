@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T39 | T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C5 probe ordering and C7 parallel editor isolation. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C7 parallel editor isolation. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -360,6 +360,7 @@ pnpm validate:spaces-coverage
 - [ ] **T20 M** Verify master’s new real HTTP controls in `supervisor/src/__tests__/workload-company-runner-check.test.ts` under the unit project. Compare against parent code with the same witness supplied in an isolated reproduction. Distinguish completed POST, disconnect before reply and already-destroyed response. Exercise A/B and installed Stage D separately. A passing control needs no new product change. Force two eligible runners, one stale or refused, an unapplied grant, then revocation and regrant while a probe is in flight. Observe demand, dispatch, response and fenced write on direct, WSS and HTTPS polling where supported. Compare fresh suite vs singleton-contaminated order. Keep manual and user-request denial and actual installed-peer evidence.
   - [x] Pass the two real HTTP disconnect controls and P2-C1 with the binding revision predicate.
   - [x] Drive two real runner records through demand, binding and placement, with late replies in both directions and revoke/regrant during a probe. Keep equal-time semantics and require separate fresh evidence for the renewed grant.
+  - [x] Exercise the real Company runner observation order on 1205aa1ff. Pass IT-ROC-05 ten consecutive times and all 17 remote-company cases three times including shuffle seeds 12051 and 12052 under concurrent load.
   - [ ] Complete installed transport and ordering repetitions against the historical profile.
 - [ ] **T21 M** Execute Intel W06/W08, L1 and S1 D-A8 experiments. For L1 log elapsed and remaining budget at entry, interrupt acceptance, cancelled terminal receipt, single application, stray adapter signal and same-session next prompt. Compare focused L1 against the preceding five cases plus L1 and all eight in original order. Keep the complete part as the qualifying command. Inspect whether compilation, cumulative suite work or a blocked transition exhausts the ceiling. Place two-owner barriers at durable intent, host effect, replay and completion. Exercise death during recovery and verify one logical effect, idempotent same-payload replay, changed-payload refusal and successor authority. Reconcile job budget and PG errors separately. For each confirmed defect commit a focused repair at its owning layer with the RED record, no unrelated production edits.
   - [x] Correlate Scratch continuation with its command and classify master Intel and installed permission evidence.
@@ -1072,6 +1073,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 T26–T28. Selection and lifecycle controls passed 28/28, Web typecheck, engineering docs, requirement validation and three independent cancellation stages passed. Consensus now owns a project and child graph per test instead of adding a competing card to M17. Real parallel replay pending.
 
 - C4 T13 and T16. Web typecheck and requirements passed. Real PostgreSQL Scratch delivery and lifecycle passed 54/54 with caller-owned transactions and production step identifiers. Removed eight unchecked runner snapshot casts.
+
+- C5 T20. Ten targeted passes plus three full 17/17 owner passes on Node 24 Darwin arm64. No unexplained skips in the full reports. This verifies the reproduced late-response defect locally. It does not attribute the original installed Stage D failure.
 
 ## Commit Plan
 
