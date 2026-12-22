@@ -1,4 +1,5 @@
 import type {
+  IsolationOwner,
   IsolationRetirement,
   IsolationTarget,
 } from "../../runtime/execution-isolation";
@@ -12,8 +13,15 @@ import type { IsolationProcessScope } from "./isolation-store";
 import { ZodError } from "zod";
 
 import { canonicalCommandJson } from "../../runtime/command-json";
-import { parseIsolationRetirement } from "../../runtime/execution-isolation";
-import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
+import {
+  parseIsolationApplied,
+  parseIsolationRetirement,
+} from "../../runtime/execution-isolation";
+import {
+  isWorkspaceGenerationTarget,
+  WORKSPACE_COMMAND_SCHEMA,
+  workspaceEvidenceDigest,
+} from "../../runtime/workspace-prepare";
 
 import { ProtectedSessionCreateResultSchema } from "./runtime-events";
 
@@ -70,16 +78,8 @@ export function readCommandIsolationRetirement(
     !scope ||
     scope.phase !== "retired" ||
     scope.owner_kind !== "acp_session" ||
-    scope.command_id !== receipt.commandId ||
-    scope.operation_id !== null ||
-    scope.host_key !== state.hostKey ||
-    scope.host_key !== receipt.hostKey ||
-    scope.store_id !== state.storeId ||
-    scope.run_id !== receipt.runId ||
+    !matchesCommandScope(scope, state, receipt) ||
     !scope.assignment_id ||
-    scope.assignment_id !== receipt.assignmentId ||
-    scope.epoch !== receipt.epoch ||
-    scope.request_digest !== receipt.requestDigest ||
     !scope.workspace_handle ||
     scope.workspace_generation === null ||
     !scope.retirement_kind ||
@@ -172,6 +172,42 @@ export function readCommandIsolationRetirement(
     return;
   }
 
+  return projectRetirement(
+    scope,
+    owner,
+    target,
+    kind,
+    scope.retired_at,
+    scope.retirement_digest,
+  );
+}
+
+function matchesCommandScope(
+  scope: IsolationProcessScope,
+  state: HostState,
+  receipt: CommandReceiptRow,
+): boolean {
+  return (
+    scope.command_id === receipt.commandId &&
+    scope.operation_id === null &&
+    scope.host_key === state.hostKey &&
+    scope.host_key === receipt.hostKey &&
+    scope.store_id === state.storeId &&
+    scope.run_id === receipt.runId &&
+    scope.assignment_id === receipt.assignmentId &&
+    scope.epoch === receipt.epoch &&
+    scope.request_digest === receipt.requestDigest
+  );
+}
+
+function projectRetirement(
+  scope: IsolationProcessScope,
+  owner: IsolationOwner,
+  target: IsolationTarget,
+  kind: NonNullable<IsolationProcessScope["retirement_kind"]>,
+  observedAt: string,
+  evidenceDigest: string,
+): IsolationRetirement | undefined {
   try {
     return parseIsolationRetirement({
       version: 1,
@@ -180,11 +216,155 @@ export function readCommandIsolationRetirement(
       policyDigest: scope.policy_digest,
       reason: kind === "os_boot_changed" ? "boot_changed" : kind,
       ...(kind === "no_start" ? {} : { executionId: scope.execution_id }),
-      evidenceDigest: scope.retirement_digest,
-      observedAt: scope.retired_at,
+      evidenceDigest,
+      observedAt,
     });
   } catch (error) {
     if (error instanceof ZodError) return undefined;
     throw error;
   }
+}
+
+/** Read the original workspace scope independently of current workspace ownership. */
+export function readWorkspaceIsolationRetirement(
+  state: HostState,
+  receipt: CommandReceiptRow,
+): IsolationRetirement | undefined {
+  if (
+    receipt.kind !== "workspace.run" ||
+    receipt.requestVersion !== 1 ||
+    receipt.requestSchema !== WORKSPACE_COMMAND_SCHEMA ||
+    receipt.hostSessionId !== null ||
+    receipt.phase === "accepted" ||
+    !receipt.eventId ||
+    !receipt.completedAt
+  )
+    return;
+
+  const scope = state.isolation.getCommand(receipt.commandId);
+  const body = receipt.body as {
+    workspaceTarget?: unknown;
+    workspacePhase?: unknown;
+    result?: { isolationApplied?: unknown; quiescence?: unknown };
+    outcomeSha256?: unknown;
+    refusal?: {
+      code?: unknown;
+      message?: unknown;
+      details?: { reason?: unknown };
+    };
+    condition?: unknown;
+  } | null;
+  const workspace = body?.workspaceTarget;
+
+  if (
+    !scope ||
+    scope.owner_kind !== "workspace_command" ||
+    scope.phase !== "retired" ||
+    !matchesCommandScope(scope, state, receipt) ||
+    !scope.assignment_id ||
+    scope.session_process_command_id !== null ||
+    !isWorkspaceGenerationTarget(workspace) ||
+    workspace.handle !== scope.workspace_handle ||
+    workspace.generation !== scope.workspace_generation ||
+    !scope.retirement_kind ||
+    !scope.retired_at ||
+    !scope.retirement_digest
+  )
+    return;
+
+  const { retirement_kind: kind } = scope;
+
+  if (
+    (kind === "scope_empty" &&
+      (!scope.registered_at || !scope.native_scope_key)) ||
+    (kind === "no_start" &&
+      (scope.registered_at ||
+        scope.native_scope_key ||
+        scope.applied_at ||
+        scope.applied_digest)) ||
+    (kind === "os_boot_changed"
+      ? !scope.retired_os_boot_identity ||
+        scope.retired_os_boot_identity === scope.os_boot_identity
+      : scope.retired_os_boot_identity !== null)
+  )
+    return;
+
+  const owner = {
+    kind: "workspace_command",
+    commandId: receipt.commandId,
+    runId: receipt.runId,
+    assignmentId: scope.assignment_id,
+    assignmentEpoch: receipt.epoch,
+  } as const;
+  const target: IsolationTarget = {
+    hostKey: scope.host_key,
+    storeId: scope.store_id,
+    bootId: scope.supervisor_boot_id,
+    capabilityDigest: scope.capability_digest,
+    workspace: { id: workspace.handle, generation: workspace.generation },
+  };
+
+  if (!body) return;
+  if (receipt.phase === "completed") {
+    if (
+      body.workspacePhase !== "completed" ||
+      kind !== "scope_empty" ||
+      body.result?.quiescence !== "proved" ||
+      body.refusal !== undefined ||
+      body.condition !== undefined ||
+      !scope.applied_at ||
+      !scope.applied_digest ||
+      body.outcomeSha256 !== workspaceEvidenceDigest({ result: body.result })
+    )
+      return;
+
+    try {
+      const applied = parseIsolationApplied(body.result.isolationApplied);
+
+      if (
+        applied.executionId !== scope.execution_id ||
+        applied.driver !== scope.driver ||
+        applied.policyDigest !== scope.policy_digest ||
+        applied.authorityDigest !== scope.authority_digest ||
+        canonicalCommandJson(applied.owner) !== canonicalCommandJson(owner) ||
+        canonicalCommandJson(applied.target) !== canonicalCommandJson(target) ||
+        workspaceEvidenceDigest(applied) !== scope.applied_digest
+      )
+        return;
+    } catch (error) {
+      if (error instanceof ZodError) return undefined;
+      throw error;
+    }
+  } else {
+    if (body.result !== undefined || scope.applied_at || scope.applied_digest)
+      return;
+    if (body.workspacePhase === "rejected") {
+      if (
+        body.condition !== undefined ||
+        typeof body.refusal?.code !== "string" ||
+        typeof body.refusal.message !== "string" ||
+        typeof body.refusal.details?.reason !== "string" ||
+        body.outcomeSha256 !==
+          workspaceEvidenceDigest({ refusal: body.refusal })
+      )
+        return;
+    } else if (
+      body.workspacePhase !== "indeterminate" ||
+      body.refusal !== undefined ||
+      (body.condition !== "effect_unconfirmed" &&
+        body.condition !== "quiescence_unconfirmed") ||
+      body.outcomeSha256 !==
+        workspaceEvidenceDigest({ condition: body.condition })
+    )
+      return;
+  }
+
+  return projectRetirement(
+    scope,
+    owner,
+    target,
+    kind,
+    scope.retired_at,
+    scope.retirement_digest,
+  );
 }
