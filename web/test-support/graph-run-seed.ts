@@ -132,7 +132,11 @@ async function insertGraphRows(
     options.flowRevision === true ? {} : options.flowRevision || undefined;
   const flowRevisionId = flowRevision === undefined ? undefined : randomUUID();
 
+  const identity = { taskId, runId, projectId, flowId };
+  const task = graphTask(identity, options.task);
+
   await seedProjectRow(db, {
+    nextTaskNumber: task.number + 1,
     taskKey: `T${randomUUID().slice(0, 8)}`.toUpperCase(),
     id: projectId,
     slug,
@@ -175,9 +179,6 @@ async function insertGraphRows(
       ? { enabledRevisionId: flowRevisionId }
       : {}),
   });
-  const identity = { taskId, runId, projectId, flowId };
-  const task = graphTask(identity, options.task);
-
   if (options.insertTask) await options.insertTask(task);
   else await db.insert(schema.tasks).values(task);
   const run = graphRun(identity, {

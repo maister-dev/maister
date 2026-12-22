@@ -21,6 +21,7 @@ export async function seedProjectRow(
     name?: string;
     repoPath?: string;
     taskKey?: string;
+    nextTaskNumber?: number;
   } = {},
 ): Promise<SeededProject> {
   const projectId = input.id ?? randomUUID();
@@ -34,8 +35,8 @@ export async function seedProjectRow(
   // predates later `projects` columns, and a drizzle insert emits every column
   // (a defaulted one as DEFAULT) — which does not exist yet there.
   await db.execute(sql`
-    INSERT INTO "projects" ("id", "slug", "name", "repo_path", "maister_yaml_path", "task_key")
-    VALUES (${projectId}, ${slug}, ${name}, ${repoPath}, '/tmp/m.yaml', ${taskKey})
+    INSERT INTO "projects" ("id", "slug", "name", "repo_path", "maister_yaml_path", "task_key", "next_task_number")
+    VALUES (${projectId}, ${slug}, ${name}, ${repoPath}, '/tmp/m.yaml', ${taskKey}, ${input.nextTaskNumber ?? sql`DEFAULT`})
   `);
 
   return { id: projectId, slug, repoPath };

@@ -7,14 +7,14 @@ Planning review master: [bac7508790df3c523cfa6633aa66470a0673c980](https://githu
 Implementation base: [177e92cda01b66ce0c01026589dc09595b0497ed](https://github.com/maister-dev/maister/commit/177e92cda01b66ce0c01026589dc09595b0497ed)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
 
-**Progress** — 23 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
+**Progress** — 24 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
 
 | Phase | Complete | In progress | Conditional, waiting for evidence | Other open |
 | --- | --- | --- | --- | --- |
 | 1 — Inventory, failure classification and baseline | T04a | T01, T02, T03, T04 | — | — |
 | 2 — Observability and resource lifecycle | T05, T06, T07, T08a | T08 | — | — |
 | 3 — PostgreSQL lifecycle and pilot | T10, T11, T12 | T09 | — | — |
-| 4 — Typed domain fixtures | T15 | T13, T14, T16 | — | — |
+| 4 — Typed domain fixtures | T13, T15 | T14, T16 | — | — |
 | 5 — Systemic instability and incident closure | — | T17, T18, T19, T20, T21 | — | — |
 | 6 — Large integration suites and support | T22, T23, T24, T25 | — | — | — |
 | 7 — E2E fixture architecture | T26a, T29, T30 | T26, T27, T28 | — | — |
@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T38, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C4 graph number check, C5 Scratch and Company repetitions, C7 persona mutation and specialist profiles. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C4 historical and scoped cohorts, C5 streaks and C7 persona and specialist verification. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -273,7 +273,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
 
 **Objective and owners.** After C2 and the C3 lifecycle decision reduce schema fan-out and make invalid setup visible. Use `web/test-support/`, `web/lib/__tests__/runner-fixtures`, domain services and Drizzle schema. Avoid a second product model.
 
-- [ ] **T13 M** Trace all direct Run inserts and repeated parent inserts to current-valid, historical, intentionally invalid, recovery cut or performance seed. Compare a valid example to production admission and readback. Flag missing sessions, pins, assignment fences, disabled or stale readiness, role/grant drift and fake credentials. Index remaining direct SQL by purpose and affected requirement.
+- [x] **T13 M** Trace all direct Run inserts and repeated parent inserts to current-valid, historical, intentionally invalid, recovery cut or performance seed. Compare a valid example to production admission and readback. Flag missing sessions, pins, assignment fences, disabled or stale readiness, role/grant drift and fake credentials. Index remaining direct SQL by purpose and affected requirement.
   - [x] Index raw Run inserts in 153 integration files, typed inserts in 230 and direct parent inserts in 254.
   - [x] Classify the 13 current Scratch ledger inserts in the event ingestion, batch and walk suites. Keep the distinct Flow crash reconciliation witness, migration replay and assignment epochs local.
   - [x] Trace 18 Run and related tables to SQL and Drizzle sites, hooks, shared writers and enclosing case IDs. Verify both Node lines including casts and comments.
@@ -286,7 +286,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Link all 709 in-suite Run writes to bound consumers. Verify Playwright destructuring, aliases, fixture shadowing and injected launch/spawn factories. Preserve the distinction between provisioning and observed execution.
   - [x] Trace the indirect browser and consensus writers by key, conditional, dynamic import and consumer. Distinguish unpinned read history, crash/GC positions, the cutover predecessor, scoped disclosure, paged history and the graph-only carrier. Verify the same 709 suite and 42 support Run sites on Node 24 and 26.
   - [x] Partition all 751 Run sites by owner and purpose at 2269c446f, with 348 SQL and 403 Drizzle writes. Link exact requirements at the write where present. Verify the Workbench counter and next production task, Portfolio readback, installed revision and rejected source grants. Retain a separate check for the shared graph counter.
-  - [ ] Verify next-task allocation and readback for the shared graph writer in independent projects.
+  - [x] Reproduce next_task_number=1 after task 1 in both graph projects. Query both Run/Task/Project relationships in reverse project order before calling createTask. Confirm next_task_number=2 in each and production allocation of task 2 without healing after the change.
 - [ ] **T14 M** Separate readonly scenario definitions, pure typed builders using schema insert types, transaction-bound persistence, real provisioning, owned disposal and outcome assertions. Pass explicit database/client, clock and namespace derived from invocation, worker, case and semantic label. Stable labels support replay, unique physical IDs prevent collision. Return narrow readonly handles. Separate functions for predecessor writers and invalid states, each naming the broken invariant. No arbitrary override bags or flag-driven universal builder.
   - [x] Separate typed graph task and Run definitions from persistence and isolate generated paths.
   - [x] Separate graph runtime and worktree allocations from the production scan root and Supervisor redirects. Check both Node lines for ledger ownership and retirement without touching the foreign directory.
@@ -320,7 +320,8 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Pass 40/40 cases in all seven event suites with the shared writer, including the real Supervisor, row locks, recovery of the killed projection process, batch limits and the original NUL payload.
   - [x] Replace 15 SQL writes in Work, consensus, plan decisions and the selected browser seed with one schema-checked unpinned Flow history writer. Compare all task and Run IDs, project, Flow, status, node, version and executor against the prior calls. Keep SQL now() within the original statement and transaction.
   - [x] Run the 16 affected browser files with two Chromium workers and compare all 50 collected project/title paths including setup. All pass on their first attempt with an empty final sweep.
-  - [ ] Complete remaining cohort and denial checks.
+  - [x] Prepare the graph task before the project insert and reserve its successor number in that same statement. Use the database default for project-only consumers. Both columns date from 0043. Typecheck, scoped lint and independent reversed PostgreSQL admission checks passed.
+  - [ ] Verify graph history, cutoff and denial cohorts before closing the writer migrations.
 
 | Existing seam | Explicit composition and witnesses |
 |---|---|
@@ -1222,6 +1223,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C9 T39. Both workflow controls failed on missing measurements. Confirm 76/76 Stage and resource tests on both Node versions plus validate:docs:all. Retain the existing cold profiles and all release evidence checks. Hosted receipts remain pending.
 
 - C4, C7 and C8. Freeze the review of 751 Run writers at 2269c446f. On Darwin arm64 under local diagnostic load the two groups at cef87ff1c passed 6/6 and 5/5. Setup, collection, build, execution and cleanup took 9,590/507/106,387/27,044/287 and 6,814/361/67,228/27,724/295 ms. Separate build digests and the real handle check prove replacement refusal. No evidence of compatibility with a shared build, or of hosted resource savings.
+
+- C4 T13/T16 real PostgreSQL on Node 24.22.3. Two graph subjects in a single invocation, same title, different project, task and Run keys. Pre-admission counters [1,1] became [2,2]. Real createTask allocated [2,2] in both arms because the service can repair a stale counter. Preserve production recovery and avoid an extra UPDATE.
 
 ## Commit Plan
 
