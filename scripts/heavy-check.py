@@ -18,7 +18,23 @@ def acquire_slot(directory: Path, limit: int) -> int:
             raise PermissionError(
                 f"Expected a private lock directory owned by this user: {directory}"
             )
+        started = time.monotonic_ns()
+        next_report = started
         waiting = False
+
+        def report(event: str, **fields: object) -> None:
+            print(
+                json.dumps({
+                    "event": event,
+                    "pid": os.getpid(),
+                    "limit": limit,
+                    "waitMs": (time.monotonic_ns() - started) // 1_000_000,
+                    **fields,
+                }),
+                file=sys.stderr,
+                flush=True,
+            )
+
         while True:
             for slot in range(limit):
                 fd = os.open(
@@ -29,13 +45,13 @@ def acquire_slot(directory: Path, limit: int) -> int:
                 except BlockingIOError:
                     os.close(fd)
                     continue
+                if waiting:
+                    report("heavy_check_acquired", slot=slot)
                 return fd
-            if not waiting:
-                print(
-                    json.dumps({"event": "heavy_check_waiting", "limit": limit, "directory": str(directory)}),
-                    file=sys.stderr,
-                    flush=True,
-                )
+            now = time.monotonic_ns()
+            if now >= next_report:
+                report("heavy_check_waiting", directory=str(directory))
+                next_report = now + 60_000_000_000
                 waiting = True
             time.sleep(0.25)
     finally:

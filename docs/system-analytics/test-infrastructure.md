@@ -425,6 +425,12 @@ unit workers and one database/browser/process worker. Configure the optional
 [worker limit](../configuration.md#test-worker-limit) on commands executed by
 the MAIster task; ordinary local invocations retain their defaults.
 
+A queued launcher writes `heavy_check_waiting` on contention and once per
+minute while waiting. Match its PID with `heavy_check_acquired` for the
+zero-based slot and monotonic `waitMs`. Report that interval separately
+from test duration. A cancelled waiter has no acquisition receipt.
+Uncontended launches stay silent.
+
 ```sh
 MAISTER_TEST_MAX_WORKERS=2 pnpm --filter maister-web test:unit
 MAISTER_TEST_MAX_WORKERS=2 pnpm --filter @maister/supervisor test:unit

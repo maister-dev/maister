@@ -39,11 +39,14 @@ for (const limit of [1, 2]) {
           cwd,
           env,
         });
+        const stderr = [];
+        child.stderr.on("data", data => stderr.push(data));
         const handle = {
+          stderr,
           child,
           started: once(child.stdout, "data"),
           waiting: once(child.stderr, "data"),
-          exited: once(child, "exit"),
+          exited: once(child, "close"),
         };
         children.push(handle);
         return handle;
@@ -54,16 +57,23 @@ for (const limit of [1, 2]) {
         assert.equal(String((await active.started)[0]), "started");
       }
       const queued = await start(limit);
-      assert.deepEqual(JSON.parse(String((await queued.waiting)[0])), {
-        event: "heavy_check_waiting",
-        limit,
-        directory: env.MAISTER_HEAVY_CHECK_DIR,
-      });
+      await queued.waiting;
       // Free the last slot, while any earlier slot remains occupied.
       children[limit - 1].child.kill("SIGKILL");
       assert.equal(String((await queued.started)[0]), "started");
       queued.child.stdin.end();
       assert.deepEqual(await queued.exited, [0, null]);
+      const records = Buffer.concat(queued.stderr).toString().trim().split("\n").map(line => JSON.parse(line));
+      assert.deepEqual(records.map(record => record.event), ["heavy_check_waiting", "heavy_check_acquired"]);
+      const [waiting, acquired] = records;
+      assert.equal(waiting.directory, env.MAISTER_HEAVY_CHECK_DIR);
+      for (const record of records) {
+        assert.equal(record.limit, limit);
+        assert.equal(record.pid, queued.child.pid);
+        assert.ok(Number.isSafeInteger(record.waitMs) && record.waitMs >= 0);
+      }
+      assert.equal(acquired.slot, limit - 1);
+      assert.ok(acquired.waitMs > waiting.waitMs);
     },
   );
 }

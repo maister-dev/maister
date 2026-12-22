@@ -149,6 +149,7 @@ Commands are run separately from the repository root after `pnpm install --froze
   - [x] Run alternating on/off control pairs against clean master on Darwin. Represent unobserved containers as unknown even after a successful empty label query.
   - [x] Check registered temporary storage on Darwin including nested roots and symlinks. Discard incomplete Docker statistics atomically and distinguish simultaneous memory from sums of peaks.
   - [x] Record simultaneous RSS by executable role at peak tree RSS and separate per-role maxima. Verify sums and missing observations on both Node lines.
+  - [x] Separate shared-slot queue time from command time. Verify PID, acquired slot and elapsed time after owner death at limits one and two.
   - [ ] Calibrate VM, longer-duration overhead and lost samples across comparable hosts.
 - [ ] **T04 M** Capture raw baseline for representative unit, PG, A/B, isolation and browser cases and run the complete current local partitions specified in Phase 10 now. Use authorized historical installed receipts only for the values they actually supply. Record two baselines when blocked, one as-found for failure and one corrected reference with only proven repairs for performance. Use identical instrumentation on both arms. Never compare a shortened failed run with a full passing run. Publish the frozen comparison recipe in the existing analytics. Record incomplete hosted strata for the first separately authorized instrumented base. Do not apply optimizations to a stratum before the relevant baseline and thresholds exist.
   - [x] Capture six original PG runs, the 39-suite External run with its failure, browser setup and local regression results.
@@ -856,6 +857,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C1 · T03. Existing receipts could not reconstruct memory composition at the peak from individual maxima. Two failing controls then 7/7 on each Node line, including the sum at the peak, process count and missing launch. The generic executable label cannot distinguish every Vitest worker. Keep the worker receipts and the separate VM calibration gate.
 
 - C3 transport pilot precommit. At d4dbd8fed, the first 556 successful main migrations totalled 998 s, median 1775 ms, p05–p95 1666–1962 ms. Adjacent absolute paired median difference 59 ms. The parity control measured 4981 vs 6 submissions. In a private 6d97248de checkout, alternate stock and the existing batch helper, three pairs each without Vitest cache and with primed cache. Keep Darwin arm64, Node 24.22.3, CI, one slot and worker, pg16 image, fresh container per invocation, writer declarations, actual main ledger and administrator readback, pool max three. Require every paired migration improvement to exceed the observed 296 ms span, lower median suite elapsed in both strata, and paired median max RSS growth within the same-stratum stock range. Reject on any parity, writer, rollback or teardown failure. This does not authorize clone expansion.
+
+- T03. Real shared-slot controls initially failed twice because the waiting receipt had no matching acquisition. Both budgets now report the elapsed queue interval after SIGKILL. All seven heavy-check controls passed on Node 24.22.3 and 26.13.1. No additional output for unqueued commands.
 
 ## Commit Plan
 
