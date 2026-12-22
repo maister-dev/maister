@@ -216,6 +216,76 @@ it("AV-02 stages one exact initial manifest and settles it once with the prompt 
   ).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+it("AV-02b locks projects before agent_project_links so vault staging never deadlocks with binding reviews", async () => {
+  const db = drizzle(testDatabase.pool, { schema: schemaModule });
+  const run = await seedRun({ memoryEnabled: false });
+  const runId = String(run.runId);
+  const assignment = await db.transaction((tx) =>
+    mintAssignment(tx, { runId, hostId, reason: "launch" }),
+  );
+
+  await testDatabase.pool.query(
+    "INSERT INTO agent_memory_cutover(generation) VALUES (1)",
+  );
+
+  const holder = await testDatabase.pool.connect();
+  let stagePromise: Promise<unknown> | undefined;
+
+  try {
+    await holder.query("BEGIN");
+    const {
+      rows: [{ pid: holderPid }],
+    } = await holder.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+
+    // Mirrors lockBindingImpact's first lock (projects FOR NO KEY UPDATE).
+    await holder.query(
+      "SELECT id FROM projects WHERE id = $1 FOR NO KEY UPDATE",
+      [projectId],
+    );
+
+    // Start vault staging on another pool connection; it must wait on projects
+    // BEFORE locking agent_project_links, never the reverse.
+    stagePromise = stageProjectAgentMemory(
+      testDatabase.db,
+      { runId, projectId, agentId: AGENT_ID, sessionKey: assignment.id },
+      false,
+    );
+
+    // Wait until the staging transaction is blocked by holder's projects lock.
+    await expect
+      .poll(
+        async () => {
+          const { rows } = await testDatabase.pool.query<{ waiting: number }>(
+            `SELECT count(*)::int AS waiting
+             FROM pg_stat_activity a
+             WHERE a.datname = current_database()
+               AND $1 = ANY(pg_blocking_pids(a.pid))`,
+            [holderPid],
+          );
+
+          return rows[0]?.waiting ?? 0;
+        },
+        { timeout: 5000, interval: 25 },
+      )
+      .toBeGreaterThan(0);
+
+    // Mirrors lockBindingImpact's fourth lock (agent_project_links FOR UPDATE).
+    // If staging already locked agent_project_links before projects, Postgres
+    // hits 40P01 deadlock here.
+    await holder.query(
+      "SELECT id FROM agent_project_links WHERE project_id = $1 AND agent_id = $2 FOR UPDATE",
+      [projectId, AGENT_ID],
+    );
+    await holder.query("COMMIT");
+
+    await expect(stagePromise).resolves.toEqual({ mode: "vault", text: null });
+  } finally {
+    await holder.query("ROLLBACK").catch(() => undefined);
+    holder.release();
+    await stagePromise?.catch(() => undefined);
+  }
+});
+
 async function stageableProjectRun(runId: string, packageId: string) {
   const db = drizzle(testDatabase.pool, { schema: schemaModule });
   const assignment = await db.transaction((tx) =>

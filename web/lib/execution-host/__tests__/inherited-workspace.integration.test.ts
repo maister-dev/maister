@@ -2282,12 +2282,24 @@ it("C-09 rejects stale rework feedback after an addressed checkout changes and a
     const data = await reply.json();
 
     expect(reply.status, JSON.stringify(data)).toBe(200);
+    expect(data.confirmationFingerprint).toMatch(/^[a-f0-9]{64}$/);
 
     return {
       reviewSourceFingerprint: data.reviewSource.fingerprint,
       reviewFeedbackFingerprint: data.feedback.fingerprint,
+      confirmationFingerprint: data.confirmationFingerprint as string,
     };
   };
+  const respondBody = (
+    previewFingerprints: Awaited<ReturnType<typeof fingerprints>>,
+  ) => ({
+    response: {
+      ...response,
+      confirmationFingerprint: previewFingerprints.confirmationFingerprint,
+    },
+    reviewSourceFingerprint: previewFingerprints.reviewSourceFingerprint,
+    reviewFeedbackFingerprint: previewFingerprints.reviewFeedbackFingerprint,
+  });
   const original = await fingerprints();
   const privateState = new DatabaseSync(
     join(owningHost.stateDir, "state.sqlite"),
@@ -2310,7 +2322,7 @@ it("C-09 rejects stale rework feedback after an addressed checkout changes and a
     "a new revision of the review target\n",
   );
   const rejected = await respond(
-    request("respond", { response, ...original }),
+    request("respond", respondBody(original)),
     params,
   );
 
@@ -2329,8 +2341,11 @@ it("C-09 rejects stale rework feedback after an addressed checkout changes and a
   expect(fresh.reviewFeedbackFingerprint).toBe(
     original.reviewFeedbackFingerprint,
   );
+  expect(fresh.confirmationFingerprint).not.toBe(
+    original.confirmationFingerprint,
+  );
   const accepted = await respond(
-    request("respond", { response, ...fresh }),
+    request("respond", respondBody(fresh)),
     params,
   );
 

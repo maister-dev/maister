@@ -41,6 +41,16 @@ export async function loadProjectVaultAttachment(
   projectId: string,
   agentId: string,
 ) {
+  // Lock projects before agent_project_links to match lockBindingImpact and
+  // lockPublicProjectAuthority; a joined FOR SHARE can lock agent_project_links
+  // first and deadlock with concurrent binding reviews or updates.
+  const [project] = await db
+    .select({ id: projects.id })
+    .from(projects)
+    .where(and(eq(projects.id, projectId), isNull(projects.archivedAt)))
+    .for("share");
+
+  if (!project) return undefined;
   const [attachment] = await db
     .select({
       memoryEnabled: agentProjectLinks.memoryEnabled,
@@ -48,12 +58,10 @@ export async function loadProjectVaultAttachment(
       policy: agentProjectLinks.memoryWritePolicy,
     })
     .from(agentProjectLinks)
-    .innerJoin(projects, eq(projects.id, agentProjectLinks.projectId))
     .where(
       and(
         eq(agentProjectLinks.projectId, projectId),
         eq(agentProjectLinks.agentId, agentId),
-        isNull(projects.archivedAt),
       ),
     )
     .for("share");
