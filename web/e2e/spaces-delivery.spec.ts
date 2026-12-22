@@ -141,7 +141,47 @@ async function seedSpaceDraft(
     );
   });
 
-  return { spaceId, spaceName, discussionId, messageId, tasks: items };
+  return {
+    spaceId,
+    spaceName,
+    discussionId,
+    proposalId,
+    messageId,
+    tasks: items,
+  };
+}
+
+async function confirmInitiative(
+  page: Page,
+  draft: Readonly<{
+    spaceId: string;
+    discussionId: string;
+    proposalId: string;
+    title: string;
+  }>,
+): Promise<string> {
+  const path = `/api/space-discussions/${draft.discussionId}/proposals/${draft.proposalId}/confirm`;
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (candidate) =>
+        candidate.request().method() === "POST" &&
+        new URL(candidate.url()).pathname === path,
+    ),
+    page.getByRole("button", { name: "Confirm and create tasks" }).click(),
+  ]);
+
+  expect(response.status(), await response.text()).toBe(201);
+  const { initiativeId }: { initiativeId: string } = await response.json();
+
+  expect(initiativeId).toBeTruthy();
+  await expect(page).toHaveURL(
+    `/product/spaces/${draft.spaceId}/initiatives/${initiativeId}`,
+  );
+  await expect(
+    page.getByRole("heading", { name: draft.title, level: 1 }),
+  ).toBeVisible();
+
+  return initiativeId;
 }
 
 test("SPC-08 confirms a pinned Space draft and navigates to the linked project task @product-browser", async ({
@@ -149,7 +189,7 @@ test("SPC-08 confirms a pinned Space draft and navigates to the linked project t
 }) => {
   const { projAlpha, projBeta } = loadSpacesFixtures().byKey.spaces;
   const title = "Make package compatibility visible";
-  const { spaceId, spaceName, discussionId, messageId, tasks } =
+  const { spaceId, spaceName, discussionId, proposalId, messageId, tasks } =
     await seedSpaceDraft(
       projAlpha.id,
       title,
@@ -225,15 +265,18 @@ test("SPC-08 confirms a pinned Space draft and navigates to the linked project t
     .getByRole("button", { name: "Review task publication" })
     .press("Enter");
   await expect(page.getByTestId("publication-review")).toBeVisible();
-  await page.getByRole("button", { name: "Confirm and create tasks" }).click();
-  await expect(page).toHaveURL(
-    new RegExp(`/product/spaces/${spaceId}/initiatives/`),
-  );
+  await confirmInitiative(page, { spaceId, discussionId, proposalId, title });
+  const initiativeUrl = page.url();
+
+  // Request the committed URL as a document after the client-side transition.
+  // Firefox can abort a history reload while the SPA navigation is committing.
+  const document = await page.goto(initiativeUrl);
+
+  expect(document?.status()).toBe(200);
+  await expect(page).toHaveURL(initiativeUrl);
   await expect(
     page.getByRole("heading", { name: title, level: 1 }),
   ).toBeVisible();
-  await page.reload();
-  const initiativeUrl = page.url();
 
   for (const [task, slug] of [
     ["Declare atlas minimum", projBeta.slug],
@@ -297,7 +340,7 @@ test("E2E-EXPW-12 SPC-REVIEW accepts an independent export sample and reloads th
   );
 
   const title = "Export wording";
-  const { spaceId, discussionId, tasks } = await seedSpaceDraft(
+  const { spaceId, discussionId, proposalId, tasks } = await seedSpaceDraft(
     projectId,
     title,
     "Names the exported format",
@@ -310,13 +353,7 @@ test("E2E-EXPW-12 SPC-REVIEW accepts an independent export sample and reloads th
     .getByRole("button", { name: "Review task publication" })
     .press("Enter");
   await expect(page.getByTestId("publication-review")).toBeVisible();
-  await page.getByRole("button", { name: "Confirm and create tasks" }).click();
-  await expect(page).toHaveURL(
-    new RegExp(`/product/spaces/${spaceId}/initiatives/`),
-  );
-  await expect(
-    page.getByRole("heading", { name: title, level: 1 }),
-  ).toBeVisible();
+  await confirmInitiative(page, { spaceId, discussionId, proposalId, title });
   const artifactId = randomUUID();
   const previewText = "Export CSV";
   const digest = createHash("sha256").update(previewText).digest("hex");
@@ -346,7 +383,10 @@ test("E2E-EXPW-12 SPC-REVIEW accepts an independent export sample and reloads th
       dialogStatus: "Done",
       visibility: "project",
     });
-    await pool.query("UPDATE runs SET task_id=$2 WHERE id=$1", [runId, item.task_id]);
+    await pool.query("UPDATE runs SET task_id=$2 WHERE id=$1", [
+      runId,
+      item.task_id,
+    ]);
     await pool.query(
       "INSERT INTO artifact_instances(id,run_id,kind,producer,locator,hash) VALUES ($1,$2,'preview','human',$3,$4)",
       [
@@ -450,14 +490,15 @@ test("SPC-RELEASE explains why a passing candidate cannot be rolled out @product
 }) => {
   const { projAlpha, projBeta } = loadSpacesFixtures().byKey.spaces;
   const title = "Coordinate a compatible launch stack";
-  const { spaceId, spaceName, discussionId, tasks } = await seedSpaceDraft(
-    projAlpha.id,
-    title,
-    "Explain the installed launch minimum",
-    "Explain the installed package constraint",
-    projBeta.id,
-    "release_coupled",
-  );
+  const { spaceId, spaceName, discussionId, proposalId, tasks } =
+    await seedSpaceDraft(
+      projAlpha.id,
+      title,
+      "Explain the installed launch minimum",
+      "Explain the installed package constraint",
+      projBeta.id,
+      "release_coupled",
+    );
 
   await page.goto(`/product/discussions/${discussionId}`);
   await enterNativeTaskText(page, tasks);
@@ -465,11 +506,12 @@ test("SPC-RELEASE explains why a passing candidate cannot be rolled out @product
     .getByRole("button", { name: "Review task publication" })
     .press("Enter");
   await expect(page.getByTestId("publication-review")).toBeVisible();
-  await page.getByRole("button", { name: "Confirm and create tasks" }).click();
-  await expect(page).toHaveURL(
-    new RegExp(`/product/spaces/${spaceId}/initiatives/`),
-  );
-  const initiativeId = new URL(page.url()).pathname.split("/").at(-1);
+  const initiativeId = await confirmInitiative(page, {
+    spaceId,
+    discussionId,
+    proposalId,
+    title,
+  });
   const platformBaseline = {
     projectId: projAlpha.id,
     commitSha: "1".repeat(40),

@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T38, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: isolated delegation writers, remote assignment and complete owner checks. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: recheck Firefox Product, delegation and shuffled owners. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -564,6 +564,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Separate three Librarian conversation writers after B3 inherited the keyboard question. Keep the exact composer Y and check the localized send reason across all six layouts. Pass three two-worker repetitions with setup (7/7), then all 50 titles across the affected owners.
   - [x] Reproduce stale impact after a held Run in E2E-CAP-05. Confirm Abandoned on the requested Run, refresh the review and require successful save before checking UI state in EN and RU. Pass 3 focused repetitions and the complete two-worker owner. Record the following independent teardown failure.
   - [x] Run E2E-ROE-06 cleanup rearm three times and both operational files twice on two Chromium workers at 5b164fd36, each 11/11 on the first attempt with a clean sweep. Include the viewer refusal and verify the rearm receipt at revision 7.
+  - [x] Trace Firefox SPC-08 through confirmation and NS_BINDING_ABORTED during history reload. Check the exact 201 receipt and initiative URL across three consumers. Require a successful full document request followed by the same heading and links in SPC-08.
   - [ ] Move remaining mutable scenarios to independent provisioning and verify concurrent writers.
 - [ ] **T28 M** Move auth setup, storageState, all direct fixtures.json readers, .runtime, fake-gh, stub sessions, logs and Git roots together under owned paths. Coordinate E2E_PORT and E2E_SUPERVISOR_PORT, preserve explicit allocation semantics. Use cancellation-aware owned preparation children, with the invocation environment before migration and seed. Keep migrations before server guard and login. Preserve volume-backed `live-company-brain-specialists.spec.ts` and `live-stand-specialists.spec.ts` with native seed and empty Run ledger. Reject incompatible mixed requests. Include `web/e2e/auth.setup.ts`, config-level `storageState`, Librarian runtime directories and `web/e2e/output-repair-rework.spec.ts` direct readers. Avoid copying mutable storage state across users. Cover unauthorized access and mixed project visibility with parallel workers.
   - [x] Move auth and runtime paths in 45 browser/config files to private roots and reject mixed native selections before provisioning.
@@ -1253,6 +1254,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 T27. The trace showed the held digest on PATCH after Stop (409) and the original digest again on reload. Keep the production conflict check. One full pair passed 11/11. The next failed in E2E-ROE-06 afterAll with a PostgreSQL deadlock deleting Runs. Fence only the fixture workspaces before cascading, matching operational-disposition.ts, and require revision 6 to 7 in the rearm receipt. Retest both owners and cleanup.
 
 - C5/C7/C9. A colliding browser invocation on port 35873 belonged to the concurrent Knowledge Firefox Web server by ledger PID. Playwright refused it before the suite. Keep the failure and compare two clean operational memberships on 35911/35912, independent of other owners. The first A/B receipt has null module times as required after the Scratch teardown failure. No partial timing triplet or mixed SHA is eligible for balancing.
+
+- C7. First Firefox Product execution matched the 15 original titles. Fourteen passed. SPC-08 attempted a history reload 13 ms after observing the URL transition. Keep the navigation, new document, publication details and bidirectional task links. Require focused and full Firefox repetitions and Chromium verification. Lint and typecheck passed.
 
 ## Commit Plan
 
