@@ -287,7 +287,7 @@ export function createExecutionHostWssGateway(
     lease: ActiveDeliveryLease,
     request: ExecutionHostRead,
   ): Promise<ExecutionHostReadResult> {
-    await assertExecutionHostReadOwner(db, lease.hostId, request);
+    await assertExecutionHostReadOwner(db, lease.hostId, request, lease.effectiveOperations);
     const result = await dispatchLocal(lease, request);
 
     await validateExecutionHostReadResult(db, lease.hostId, request, result);
@@ -1978,7 +1978,402 @@ export function createExecutionHostWssGateway(
     logger: log,
   });
 
-  capRefresherRef = capabilityRefresher;
+  function reconcileBindings(lease: ActiveDeliveryLease): void {
+    const supportsProjectBindings =
+      lease.effectiveOperations.includes("applyProjectBinding");
+    const supportsCompanyBindings =
+      lease.effectiveOperations.includes("applyCompanyBinding") &&
+      lease.effectiveOperations.includes(COMPANY_EXECUTION_CAPABILITY);
+    if (
+      draining ||
+      (!supportsProjectBindings && !supportsCompanyBindings) ||
+      reconcilingBindings.has(lease.hostId) ||
+      reconcilingBindings.size >= 8
+    ) return;
+    reconcilingBindings.add(lease.hostId);
+    void (async () => {
+      if (supportsProjectBindings) {
+        for (const request of await pendingBindings(db, lease)) {
+          if (draining) return;
+          const result = lease.mode === "wss"
+            ? await dispatchLocal(lease, await bindingControl(db, lease.hostId, request))
+            : await relay.request(lease.hostId, lease, request);
+          await acknowledgeBinding(db, lease, request, result);
+        }
+      }
+      if (supportsCompanyBindings) {
+        for (const request of await pendingCompanyBindings(db, lease)) {
+          if (draining) return;
+          const result = lease.mode === "wss"
+            ? await dispatchCompanyBindingLocal(lease, request)
+            : await relay.request(lease.hostId, lease, request);
+          await acknowledgeCompanyBinding(db, lease, request, result);
+        }
+      }
+      if (draining) return;
+      if (supportsProjectBindings) {
+        const candidate = await pendingProjectRunnerReadiness(db, lease);
+        if (candidate)
+          await refreshProjectRunnerReadiness(db, lease, candidate, (request) => read(lease.hostId, request));
+      }
+      if (draining) return;
+      if (
+        supportsCompanyBindings &&
+        lease.effectiveOperations.includes("checkCompanyRunner")
+      ) {
+        for (const candidate of await pendingCompanyRunnerReadiness(db, lease)) {
+          if (draining) return;
+          await refreshCompanyRunnerReadiness(db, lease, candidate, (request) =>
+            checkCompanyRunner(lease.hostId, request),
+          );
+        }
+      }
+    })().catch((error: unknown) => {
+      log.warn(
+        { hostId: lease.hostId, ...queryErrorDiagnostics(error) },
+        "execution host binding reconciliation deferred",
+      );
+    }).finally(() => reconcilingBindings.delete(lease.hostId));
+  }
+
+  async function reconcileHttpsBindings(hostId: string, sessionId: string): Promise<void> {
+    if (draining) return;
+    const lease = await readActiveDeliveryLease(db, hostId);
+    if (lease?.mode === "httpsPoll" && lease.sessionId === sessionId) {
+      capabilityRefresher.trigger(lease);
+      reconcileBindings(lease);
+    }
+  }
+
+  async function ensureHttpsEventConsumer(
+    hostId: string,
+    sessionId: string,
+  ): Promise<void> {
+    if (draining) return;
+    const lease = await readActiveDeliveryLease(db, hostId);
+    if (
+      !lease ||
+      lease.mode !== "httpsPoll" ||
+      lease.sessionId !== sessionId ||
+      !lease.effectiveOperations.includes("streamRuntimeEvents") ||
+      !lease.effectiveOperations.includes("acknowledgeRuntimeEvents")
+    )
+      return;
+    const [host] = await db
+      .select({ hostKey: executionHosts.hostKey })
+      .from(executionHosts)
+      .where(eq(executionHosts.id, hostId));
+    if (!host || draining) return;
+    startRuntimeEventConsumer({
+      db,
+      executionHostId: hostId,
+      delivery: lease,
+      transport: createOutboundEventTransport({
+        db,
+        lease,
+        hostKey: host.hostKey,
+        request: (operation, claimOwner) => {
+          if (operation.operation === "streamRuntimeEvents")
+            return relay.request(hostId, lease, operation);
+          if (!claimOwner)
+            throw unavailable(
+              "event_ack_authority",
+              "The runtime event ACK requires the current consumer",
+            );
+          return relay.request(hostId, lease, { ...operation, claimOwner });
+        },
+      }),
+    });
+  }
+
+  async function read(
+    hostId: string,
+    request: ExecutionHostRead,
+  ): Promise<ExecutionHostReadResult> {
+    if (request.operation === "streamRuntimeEvents")
+      throw unavailable(
+        "execution_host_event_lane_required",
+        "Runtime event pages require the live delivery owner",
+      );
+    if (draining)
+      throw unavailable(
+        "execution_host_gateway_draining",
+        "Execution host gateway is shutting down",
+      );
+    const lease = await readActiveDeliveryLease(db, hostId);
+
+    if (!lease)
+      throw unavailable(
+        "execution_host_gateway_unavailable",
+        "The host has no live read channel",
+      );
+    if (!permitsExecutionHostControl(lease.effectiveOperations, request))
+      throw unavailable(
+        "execution_host_operation_unavailable",
+        "The host did not negotiate this read operation",
+      );
+    if (lease.gatewayId !== gatewayId)
+      await assertExecutionHostReadOwner(db, hostId, request, lease.effectiveOperations);
+
+    return lease.gatewayId === gatewayId
+      ? readLocal(lease, request)
+      : relay.request(hostId, lease, request);
+  }
+
+  async function openObject(
+    hostId: string,
+    objectId: string,
+    opts: RuntimeObjectReadOptions,
+  ): Promise<RuntimeObjectContentStream> {
+    const lease = await readActiveDeliveryLease(db, hostId);
+
+    if (
+      !lease ||
+      !lease.effectiveOperations.includes("openRuntimeObjectContent")
+    )
+      throw unavailable(
+        "execution_host_operation_unavailable",
+        "The Web socket owner cannot serve this object transfer",
+      );
+
+    const { operation, range, verifyTransfer } = await describeObjectTransfer(
+      lease,
+      objectId,
+      opts,
+    );
+    const { reply, transferBytes } = await relay.requestObjectRead(
+      hostId,
+      lease,
+      operation,
+      range,
+      opts.signal,
+    );
+    const headers = verifyTransfer(reply);
+
+    if (!transferBytes || transferBytes.byteLength !== range.length)
+      throw runtimeObjectResponseIntegrityError();
+
+    return {
+      ...headers,
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          if (transferBytes.byteLength > 0) controller.enqueue(transferBytes);
+          controller.close();
+        },
+      }),
+    };
+  }
+
+  async function describeObjectTransfer(
+    lease: ActiveDeliveryLease,
+    objectId: string,
+    opts: RuntimeObjectReadOptions,
+  ) {
+    const hostId = lease.hostId;
+    const reference = opts.expectedReference;
+
+    if (reference && reference.objectId !== objectId)
+      throw runtimeObjectResponseIntegrityError();
+    const object =
+      reference ?? (await findAvailableRuntimeObjectSeal(db, hostId, objectId));
+
+    if (!object || object.sizeBytes === null || !object.sha256)
+      throw new MaisterError(
+        "PRECONDITION",
+        "The host has no available runtime object",
+        {
+          details: { reason: "runtime_object_missing", objectId },
+        },
+      );
+    const size = Number(object.sizeBytes);
+    const start = opts.range?.start ?? 0;
+    const end = opts.range?.end ?? size - 1;
+    const length = end - start + 1;
+
+    if (
+      !Number.isSafeInteger(size) ||
+      start < 0 ||
+      end >= size ||
+      !Number.isSafeInteger(start) ||
+      !Number.isSafeInteger(end) ||
+      length < 0 ||
+      length > MAX_OBJECT_RESPONSE_BYTES ||
+      (opts.range && length === 0)
+    )
+      throw new MaisterError(
+        "PRECONDITION",
+        "The runtime object range exceeds the transfer window",
+        {
+          details: { reason: "runtime_object_range_invalid" },
+        },
+      );
+    const reprDigest = objectDigest(object.sha256);
+    const etag = objectEtag(object.generation, object.sha256);
+    const operation = {
+      operation: "openRuntimeObjectContent",
+      arguments: [objectId, opts.range ? { start, end } : null],
+    } satisfies Extract<
+      ExecutionHostControl,
+      { operation: "openRuntimeObjectContent" }
+    >;
+    const verifyTransfer = (result: ExecutionHostReadResult) => {
+      if (result.status !== (opts.range ? 206 : 200)) {
+        if (
+          result.body &&
+          typeof result.body === "object" &&
+          "reason" in result.body &&
+          result.body.reason === "runtime_object_integrity_mismatch"
+        )
+          throw runtimeObjectResponseIntegrityError();
+        throw supervisorErrorToMaister(
+          result.status,
+          result.body,
+          "ACP_PROTOCOL",
+        );
+      }
+      const parsed = objectResponseHeaders.safeParse(result.body);
+      if (
+        !parsed.success ||
+        parsed.data.contentLength !== length ||
+        parsed.data.reprDigest !== reprDigest ||
+        parsed.data.etag !== etag ||
+        parsed.data.contentRange !==
+          (opts.range ? `bytes ${start}-${end}/${size}` : null)
+      )
+        throw runtimeObjectResponseIntegrityError();
+      return parsed.data;
+    };
+
+    return {
+      operation,
+      range: {
+        start,
+        length,
+        sha256: object.sha256,
+        expectedReference: reference,
+      },
+      verifyTransfer,
+    };
+  }
+
+  async function openWssObject(
+    lease: ActiveDeliveryLease,
+    objectId: string,
+    opts: RuntimeObjectReadOptions,
+  ): Promise<RuntimeObjectContentStream> {
+    const { operation, range, verifyTransfer } = await describeObjectTransfer(
+      lease,
+      objectId,
+      opts,
+    );
+    const ticket = objectData.offerRead(lease, {
+      ...range,
+      signal: opts.signal,
+      nowMs: await databaseNowMs(db),
+    });
+
+    try {
+      const headers = verifyTransfer(
+        await dispatchLocal(lease, operation, ticket.offer),
+      );
+      const body = await ticket.body;
+
+      return { body, ...headers };
+    } catch (error) {
+      ticket.cancel();
+      throw error;
+    }
+  }
+
+  async function upgrade(
+    request: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+  ): Promise<void> {
+    if (draining || connections.size >= maxSockets) {
+      socket.end(
+        "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nRetry-After: 2\r\nContent-Length: 0\r\n\r\n",
+      );
+
+      return;
+    }
+    connections.add(socket);
+    socket.on("error", (error: Error) => {
+      log.debug(
+        { errorType: error.name },
+        "execution host upgrade socket failed",
+      );
+    });
+    socket.once("close", () => connections.delete(socket));
+    try {
+      if (request.method !== "GET" || request.url !== EXECUTION_HOST_WSS_PATH) {
+        throw new EnrollmentProblem(
+          400,
+          "invalid_upgrade",
+          "Request the execution-host v1 control subprotocol",
+        );
+      }
+      if (request.headers["sec-websocket-protocol"] === OBJECT_DATA_PROTOCOL) {
+        await objectData.upgrade(request, socket, head);
+
+        return;
+      }
+      if (request.headers["sec-websocket-protocol"] !== EXECUTION_HOST_CONTROL_PROTOCOL)
+        throw new EnrollmentProblem(
+          400,
+          "invalid_upgrade",
+          "Request an execution-host v1 subprotocol",
+        );
+      const match = /^Bearer eho1\.([a-f0-9-]{36})$/u.exec(
+        request.headers.authorization ?? "",
+      );
+
+      if (!match)
+        throw new EnrollmentProblem(
+          401,
+          "missing_session_offer",
+          "Attach with a signed session offer",
+        );
+      const attachment = await attachWssOffer(db, match[1], gatewayId);
+
+      if (draining || socket.destroyed) {
+        release(attachment);
+        socket.destroy();
+
+        return;
+      }
+      socket.once("close", () => release(attachment));
+      handshakes.set(request, attachment);
+      server.handleUpgrade(request, socket, head, (connected) =>
+        monitor(connected, attachment),
+      );
+    } catch (error) {
+      await rejectUpgrade(socket, error);
+    }
+  }
+
+  async function closeGateway(): Promise<void> {
+    draining = true;
+    const dataClosed = objectData.close();
+    const closed = new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+
+    for (const socket of server.clients)
+      socket.close(1012, "Gateway restarting");
+    const deadline = setTimeout(() => {
+      for (const socket of connections) socket.destroy();
+    }, 1000);
+
+    try {
+      await Promise.all([closed, dataClosed]);
+      await Promise.all(cleanups);
+      await relay.shutdown();
+    } finally {
+      clearTimeout(deadline);
+      for (const socket of connections) socket.destroy();
+    }
+  }
 
   return {
     upgrade: connection.upgrade,

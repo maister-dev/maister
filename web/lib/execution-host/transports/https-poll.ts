@@ -308,6 +308,7 @@ export async function receiveHttpsFrames(
                   tx,
                   lease.hostId,
                   readCommand({ ...frameContext, payload: control }).payload,
+                  lease.effectiveOperations,
                 );
               }
               const command = readWssCommand({

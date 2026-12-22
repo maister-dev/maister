@@ -23,6 +23,7 @@ import {
   WorkspaceRevisionObservationSchema,
   WorkspaceSourceRefPageSchema,
 } from "@/lib/execution-host/workspace-prepare-schema";
+import { negotiatedExecutionIsolation } from "../../../../runtime/execution-host-profile";
 import { parseExecutionHostCapabilities } from "../../../../runtime/structured-ask-capability";
 import { isWorkspaceRead, requireWorkspaceReadOwner, validateWorkspaceRead } from "../workspace-read-authority";
 import { requireAppliedProjectBinding } from "../project-binding-delivery";
@@ -59,6 +60,7 @@ export async function assertExecutionHostReadOwner(
   db: Db,
   hostId: string,
   request: ExecutionHostRead,
+  effectiveOperations?: readonly string[],
 ): Promise<void> {
   if (
     request.operation === "probeProjectEnvRefs" ||
@@ -115,7 +117,7 @@ export async function assertExecutionHostReadOwner(
   )
     return;
   const [owner] = await db
-    .select({ id: executionCommands.id })
+    .select({ kind: executionCommands.kind, payload: executionCommands.payload })
     .from(executionCommands)
     .where(
       and(
@@ -144,6 +146,17 @@ export async function assertExecutionHostReadOwner(
       "The requested command has no delivery attempt on this execution host",
     );
   }
+
+  if (
+    request.operation === "getWorkspaceCommandReceipt" &&
+    owner.kind === "workspace.run" &&
+    owner.payload.isolationIntent !== undefined &&
+    !negotiatedExecutionIsolation(effectiveOperations ?? [])
+  )
+    throw unavailable(
+      "isolation_unavailable",
+      "The host did not negotiate protected workspace workload receipts",
+    );
 }
 
 export async function validateExecutionHostReadResult(

@@ -1,11 +1,19 @@
+import type { ExecutionHostRead } from "../../../../runtime/execution-host-reads";
+
 import { createHash, randomUUID } from "node:crypto";
 
 import { describe, expect, it } from "vitest";
+import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
+import { eq, sql } from "drizzle-orm";
 
 import { canonicalCommandJson } from "../../../../runtime/command-json";
+import { CAPABILITY_PROFILE_V2 } from "../../../../runtime/execution-host-address";
+import { EXECUTION_ISOLATION } from "../../../../runtime/execution-host-profile";
 import {
   workspaceCommandRequestDigest,
+  workspaceEvidenceDigest,
+  type WorkspaceWorkloadReceipt,
   type WorkspaceWorkloadRequest,
 } from "../../../../runtime/workspace-prepare";
 import {
@@ -15,6 +23,19 @@ import {
 
 import { seedInFlightIsolationUpgrade } from "./isolation-upgrade-fixture";
 
+import * as dbSchema from "@/lib/db/schema";
+import { executionIsolationBindings } from "@/lib/db/schema";
+import {
+  getCommand,
+  markFailed,
+  markSucceeded,
+} from "@/lib/execution-host/commands";
+import { assertExecutionHostReadOwner } from "@/lib/execution-host/transports/read-authority";
+import {
+  foldUnsentWorkspaceIsolationRetirement,
+  foldWorkspaceIsolationRetirement,
+  WorkspaceIsolationSettlementError,
+} from "@/lib/execution-host/workspace-isolation-retirement";
 import { testRunnerSnapshot } from "@/lib/__tests__/runner-fixtures";
 import {
   seedLocalHost,
@@ -469,6 +490,8 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
         runner: null,
         authorityDigest,
       };
+      const workspacePolicy = { ...runtime, workspace: "worktree" } as const;
+      const workspacePolicyDigest = isolationPolicyDigest(workspacePolicy);
       const decision = {
         version: 1,
         slot: "default",
@@ -496,7 +519,12 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
         project.id,
         {
           slots: [decision],
-          workspace: { ...decision, slot: "workspace_command" },
+          workspace: {
+            ...decision,
+            slot: "workspace_command",
+            policy: workspacePolicy,
+            policyDigest: workspacePolicyDigest,
+          },
         },
       ]);
       await database.pool.query(
@@ -534,8 +562,8 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
       const workloadBindingId = randomUUID();
       const workloadIntent = {
         version: 1,
-        policy: runtime,
-        policyDigest,
+        policy: workspacePolicy,
+        policyDigest: workspacePolicyDigest,
         authorityDigest,
         expiresAt,
         owner: {
@@ -643,7 +671,7 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
             boot,
             capabilityDigest,
             handle,
-            policyDigest,
+            workspacePolicyDigest,
             authorityDigest,
             workloadDigest,
             workloadIntent,
@@ -659,15 +687,255 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
         ).rejects.toMatchObject({
           constraint: "isolation_binding_retirement_required",
         });
-        await workloadOwner.query(
-          `UPDATE execution_isolation_bindings SET state='retired',retirement_kind='no_start',
-          retirement_digest=$2,physical_retired_at=now() WHERE id=$1`,
-          [workloadBindingId, retirementDigest],
-        );
       } finally {
         await workloadOwner.query("ROLLBACK");
         workloadOwner.release();
       }
+
+      const workloadDb = drizzle(database.pool, { schema: dbSchema });
+      const rollback = new Error("roll back the original terminal transaction");
+
+      await expect(
+        workloadDb.transaction(async (tx) => {
+          const workload = await getCommand(tx, workloadCommandId);
+
+          if (!workload) throw new Error("Missing fixture workload");
+          await expect(
+            foldUnsentWorkspaceIsolationRetirement(
+              tx,
+              {
+                ...workload,
+                transportState: "dispatching",
+              },
+              host.hostKey,
+            ),
+          ).rejects.toBeInstanceOf(WorkspaceIsolationSettlementError);
+          const proof = await foldUnsentWorkspaceIsolationRetirement(
+            tx,
+            workload,
+            host.hostKey,
+          );
+          const transition = await markFailed(
+            tx,
+            workload.id,
+            workload.attempts,
+            { isolationRetirement: proof },
+          );
+
+          expect(transition.changed).toBe(true);
+          expect(proof).toMatchObject({
+            owner: workloadIntent.owner,
+            target: workloadIntent.target,
+            reason: "no_start",
+          });
+          const [bindingState] = await tx
+            .select()
+            .from(executionIsolationBindings)
+            .where(eq(executionIsolationBindings.id, workloadBindingId));
+
+          expect(bindingState).toMatchObject({
+            state: "retired",
+            retirementKind: "no_start",
+            executionId: null,
+          });
+          throw rollback;
+        }),
+      ).rejects.toBe(rollback);
+
+      await database.pool.query(
+        "UPDATE execution_commands SET state='delivering', attempts=1, delivering_since=now() WHERE id=$1",
+        [workloadCommandId],
+      );
+      const readRequest = {
+        operation: "getWorkspaceCommandReceipt",
+        arguments: [workloadCommandId],
+      } satisfies ExecutionHostRead;
+      const operations = [
+        "getWorkspaceCommandReceipt",
+        "capabilities",
+        CAPABILITY_PROFILE_V2,
+      ];
+
+      await expect(
+        assertExecutionHostReadOwner(
+          workloadDb,
+          host.id,
+          readRequest,
+          operations,
+        ),
+      ).rejects.toMatchObject({ details: { reason: "isolation_unavailable" } });
+      await expect(
+        assertExecutionHostReadOwner(database.db, host.id, readRequest, [
+          ...operations,
+          EXECUTION_ISOLATION,
+        ]),
+      ).resolves.toBeUndefined();
+      const workloadExecutionId = randomUUID();
+      const result = {
+        generation: 1,
+        processOutcome: "exited",
+        exitCode: 0,
+        signal: null,
+        checkValidity: "notRequested",
+        outputState: "sealed",
+        objects: [],
+        quiescence: "proved",
+        isolationApplied: {
+          version: 1,
+          owner: workloadIntent.owner,
+          target: workloadIntent.target,
+          policyDigest: workspacePolicyDigest,
+          authorityDigest,
+          executionId: workloadExecutionId,
+          driver: "darwin_seatbelt",
+          class: "isolated",
+          appliedAt: issuedAt,
+        },
+      } as const;
+      const receipt = {
+        phase: "completed",
+        operationId: "stageCRunWorkload",
+        commandId: workloadCommandId,
+        target: { kind: "workspace", handle, generation: 1 },
+        owner: workloadRequest.owner,
+        eventId: randomUUID(),
+        streamId: randomUUID(),
+        requestSha256: workloadDigest,
+        outcomeSha256: workspaceEvidenceDigest({ result }),
+        result,
+        isolationRetirement: {
+          version: 1,
+          owner: workloadIntent.owner,
+          target: workloadIntent.target,
+          reason: "scope_empty",
+          policyDigest: workspacePolicyDigest,
+          executionId: workloadExecutionId,
+          observedAt: issuedAt,
+          evidenceDigest: retirementDigest,
+        },
+      } satisfies Extract<WorkspaceWorkloadReceipt, { phase: "completed" }>;
+
+      await expect(
+        workloadDb.transaction(async (tx) => {
+          const workload = await getCommand(tx, workloadCommandId);
+
+          if (!workload) throw new Error("Missing fixture workload");
+          await tx.execute(
+            sql`UPDATE execution_hosts SET last_boot_id=${randomUUID()} WHERE id=${host.id}`,
+          );
+          await foldWorkspaceIsolationRetirement(
+            tx,
+            workload,
+            host.hostKey,
+            receipt,
+          );
+        }),
+      ).rejects.toMatchObject({
+        cause: { constraint: "isolation_binding_address" },
+      });
+
+      await expect(
+        workloadDb.transaction(async (tx) => {
+          const workload = await getCommand(tx, workloadCommandId);
+
+          if (!workload) throw new Error("Missing fixture workload");
+          await tx
+            .update(executionIsolationBindings)
+            .set({
+              claimToken: randomUUID(),
+              claimExpiresAt: new Date(expiresAt),
+            })
+            .where(eq(executionIsolationBindings.id, workloadBindingId));
+          await expect(
+            foldWorkspaceIsolationRetirement(
+              tx,
+              workload,
+              host.hostKey,
+              receipt,
+            ),
+          ).rejects.toBeInstanceOf(WorkspaceIsolationSettlementError);
+          await tx
+            .update(executionIsolationBindings)
+            .set({ claimToken: null, claimExpiresAt: null })
+            .where(eq(executionIsolationBindings.id, workloadBindingId));
+          await foldWorkspaceIsolationRetirement(
+            tx,
+            workload,
+            host.hostKey,
+            receipt,
+          );
+          expect(
+            (await markSucceeded(tx, workload.id, workload.attempts, result))
+              .changed,
+          ).toBe(true);
+          throw rollback;
+        }),
+      ).rejects.toBe(rollback);
+      expect(
+        (
+          await database.pool.query(
+            "SELECT state, applied_at, physical_retired_at FROM execution_isolation_bindings WHERE id=$1",
+            [workloadBindingId],
+          )
+        ).rows,
+      ).toEqual([
+        { state: "pending", applied_at: null, physical_retired_at: null },
+      ]);
+      expect((await getCommand(workloadDb, workloadCommandId))?.state).toBe(
+        "delivering",
+      );
+      await workloadDb.transaction(async (tx) => {
+        const workload = await getCommand(tx, workloadCommandId);
+
+        if (!workload) throw new Error("Missing fixture workload");
+        await foldWorkspaceIsolationRetirement(
+          tx,
+          workload,
+          host.hostKey,
+          receipt,
+        );
+        expect(
+          (await markSucceeded(tx, workload.id, workload.attempts, result))
+            .changed,
+        ).toBe(true);
+      });
+      expect(
+        (
+          await database.pool.query(
+            "SELECT state, execution_id, applied_digest, retirement_digest FROM execution_isolation_bindings WHERE id=$1",
+            [workloadBindingId],
+          )
+        ).rows,
+      ).toEqual([
+        {
+          state: "retired",
+          execution_id: workloadExecutionId,
+          applied_digest: workspaceEvidenceDigest(result.isolationApplied),
+          retirement_digest: retirementDigest,
+        },
+      ]);
+
+      await workloadDb.transaction(async (tx) => {
+        const workload = await getCommand(tx, workloadCommandId);
+
+        if (!workload) throw new Error("Missing fixture workload");
+        await foldWorkspaceIsolationRetirement(
+          tx,
+          workload,
+          host.hostKey,
+          receipt,
+        );
+        await expect(
+          foldWorkspaceIsolationRetirement(tx, workload, host.hostKey, {
+            ...receipt,
+            isolationRetirement: {
+              ...receipt.isolationRetirement,
+              evidenceDigest: "e".repeat(64),
+            },
+          }),
+        ).rejects.toBeInstanceOf(WorkspaceIsolationSettlementError);
+      });
+
       const owner = {
         kind: "acp_session",
         commandId: command,

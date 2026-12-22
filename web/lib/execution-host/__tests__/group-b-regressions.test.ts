@@ -748,6 +748,16 @@ describe("Group B review regressions", () => {
       transportState: "not_sent",
       attempts: 0,
     });
+    const protectedWorkload = baseCommand({
+      runId,
+      executionAssignmentId: assignmentId,
+      executionHostId: hostId,
+      kind: "workspace.run",
+      state: "accepted",
+      transportState: "acknowledged",
+      attempts: 1,
+      payload: { isolationIntent: { version: 1 } },
+    });
     let clearedGitRecoveryClaim = false;
 
     const selectResults = [
@@ -783,7 +793,7 @@ describe("Group B review regressions", () => {
       // executionHosts
       [{ id: hostId, hostKey: "eh_1", retiredAt: null }],
       // executionCommands
-      [unsentCheckpoint],
+      [unsentCheckpoint, protectedWorkload],
     ];
     let selectIdx = 0;
 
@@ -822,6 +832,7 @@ describe("Group B review regressions", () => {
 
     const claim = await claimAddressedRunStop(db as never, runId, userId);
     expect(claim.alreadyStopped).toBe(false);
+    expect(claim.commands).toEqual([]);
     expect(clearedGitRecoveryClaim).toBe(true);
   });
 
