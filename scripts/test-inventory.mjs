@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { isolationFiles, laneSuites, webRemainderFiles } from "./run-stage-ab-tests.mjs";
 import { COVERAGE_GROUPS, testIdsInSource } from "./validate-requirement-coverage.mjs";
+import { externalIntegrationFiles } from "./validate-external-collection.mjs";
 import { isolationPreflightFiles } from "./isolation-ci-evidence.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -27,9 +28,8 @@ const collected = ["web", "supervisor", "mcp"].flatMap(vitestFiles);
 const linuxOnly = isolationFiles("linux").filter(file => !isolationFiles("darwin").includes(file));
 const webFiles = tracked.filter(file => file.startsWith("web/") && file.endsWith(".integration.test.ts")).map(file => file.slice(4));
 const sources = JSON.parse(read("package.json")).scripts;
-const external = JSON.parse(read("scripts/external-case-inventory.json"));
 const partitions = {
-  ab: laneSuites.web, isolation: isolationFiles("linux"), preflight: isolationPreflightFiles,
+  external: externalIntegrationFiles(), ab: laneSuites.web, isolation: isolationFiles("linux"), preflight: isolationPreflightFiles,
   remainder: webRemainderFiles(webFiles),
 };
 
@@ -37,7 +37,6 @@ function owners(path, project) {
   if (path.startsWith("web/") && project === "integration") {
     const primary = Object.keys(partitions).filter(key => partitions[key].includes(path.slice(4)));
     assert.equal(primary.length, 1, "Ambiguous Web ownership: " + path);
-    if (external[path] && !primary.includes("external")) primary.push("external");
     return primary;
   }
   if (path.startsWith("supervisor/") && laneSuites.supervisor.includes(path.slice(11)))

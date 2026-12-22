@@ -194,6 +194,7 @@ export MAISTER_TEST_MAX_WORKERS=1
 export MAISTER_BUILD_MAX_WORKERS=1
 export NODE_OPTIONS=--max-old-space-size=4096
 pnpm --filter maister-web test:integration:ab
+pnpm --filter maister-web test:integration:external
 pnpm --filter maister-web test:integration:remainder
 pnpm --filter maister-web test:integration:isolation
 pnpm --filter @maister/supervisor test:integration
@@ -220,8 +221,8 @@ and the remainder build the bundled MCP facade from the checkout before tests
 start.
 `test:integration` still selects the complete web integration project; do not
 run it in addition to the partitioned commands above. The remainder discovers
-new ordinary integration files automatically, excludes files owned by A/B,
-isolation and preflight, and uses the existing invocation cleanup/report
+new ordinary integration files automatically, excludes files owned by External,
+A/B, isolation and preflight, and uses the existing invocation cleanup/report
 validator. The partition test requires complete, disjoint ownership of all
 integration files. CI uses this remainder in its label-gated job.
 
@@ -245,6 +246,17 @@ traces. Live Librarian scenarios belong only to their dedicated configuration.
 An empty Vitest selection fails in all three packages.
 
 ### External clients and packaged MCP
+
+The mandatory External command reads Web integration keys from
+`scripts/external-case-inventory.json`. The same invocation owns the MCP build,
+production Web build, reaper, workers and report. A fresh report must pass
+the complete suite validator, External requirement and transport checks and
+the reviewed title inventory in `scripts/external-integration-titles.json`.
+For an intentional change, compare the complete old and new reports and
+record the preserved witness before updating counts or digests. Inspect
+`node scripts/vitest-case-inventory.mjs <report>` from the repository root.
+Each digest covers sorted ancestor and leaf titles with repetitions. Static
+discovery can retain unexpanded parameter names and cannot approve the result.
 
 Run `pnpm --filter maister-web test:integration app/api/v1/ext/__tests__/mcp-packaged.integration.test.ts` for the external client journeys. The Web package builds the facade before Vitest starts. Each transport uses an isolated database clone, production Web, a Supervisor with a controlled ACP process, and clients with issued bearer tokens. The fixture owns setup and observer enrollment. Public clients discover resources, use HTTP for file bytes, and reconcile through the operation ledger or the owning service. The local webhook receiver checks the signature and correlates the event with its destination revision. These checks do not qualify live providers or physical remote hosts.
 

@@ -5,6 +5,7 @@ import YAML from "yaml";
 import { fileURLToPath } from "node:url";
 
 import { isolationCaseTitles, laneConcurrency, lanePackages, laneSuites, vitestArgs, validateLaneReport, requiredIsolationCases, webShardFiles, webRemainderFiles, parseLaneInvocation } from "./run-stage-ab-tests.mjs";
+import { externalIntegrationFiles } from "./validate-external-collection.mjs";
 import { buildMaxWorkers, testMaxWorkers } from "./validation-resources.mjs";
 
 test("project registration, Scratch and review keep their integration and authenticated browser lanes", () => {
@@ -53,13 +54,26 @@ test("a host worker ceiling is opt-in and rejects ambiguous limits", () => {
 test("the ordinary integration remainder and dedicated lanes cover every routine web suite exactly once", () => {
   const root = fileURLToPath(new URL("../web/", import.meta.url));
   const all = globSync("{lib,app,scripts,test-support,e2e}/**/*.integration.test.ts", { cwd: root });
-  const dedicated = [...laneSuites.web, ...parseLaneInvocation(["isolation"], "linux").files,
+  const dedicated = [...externalIntegrationFiles(), ...laneSuites.web, ...parseLaneInvocation(["isolation"], "linux").files,
     "test-support/__tests__/execution-ab-preflight.integration.test.ts"];
   const remainder = webRemainderFiles(all);
 
   assert.deepEqual([...remainder, ...dedicated].sort(), all.sort());
   assert.deepEqual(webRemainderFiles(["lib/new.integration.test.ts", ...dedicated]), ["lib/new.integration.test.ts"]);
   assert.throws(() => webRemainderFiles([all[0], all[0]]), /duplicate/u);
+});
+
+test("External owns literal route paths and rejects files outside the Web tree", () => {
+  const selected = externalIntegrationFiles();
+  assert(selected.includes("app/api/agents/[agentId]/event/__tests__/route.integration.test.ts"));
+  assert.throws(() => externalIntegrationFiles({ "web/lib/../escaped.integration.test.ts": {} }), /Invalid External/);
+  assert.throws(() => externalIntegrationFiles({ "web/app/../../other.integration.test.ts": {} }), /Invalid External/);
+  const reviewed = JSON.parse(readFileSync(new URL("./external-integration-titles.json", import.meta.url)));
+  assert.deepEqual(selected, Object.keys(reviewed).sort());
+  const workflow = YAML.parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
+  const owner = workflow.jobs["external-api-integration"];
+  assert.equal(owner.if, undefined);
+  assert.equal(owner.steps.filter(step => step.run === "pnpm --filter maister-web test:integration:external").length, 1);
 });
 
 test("web shards are deterministic, disjoint, complete and retain manifest order", () => {

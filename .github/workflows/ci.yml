@@ -131,55 +131,8 @@ jobs:
         env:
           MAISTER_BUILD_PROFILE: cold-no-maps
           TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
-        run: |
-          MAISTER_TEST_WORKTREE_INVOCATION_ID="$(node -p 'require("node:crypto").randomUUID()')"
-          MAISTER_TEST_PROCESS_LEDGER="$(mktemp -d "$RUNNER_TEMP/external-processes.XXXXXXXX")"
-          export MAISTER_TEST_WORKTREE_INVOCATION_ID MAISTER_TEST_PROCESS_LEDGER
-          pnpm --filter maister-web exec node --import tsx --import ./scripts/_register-shim.mjs --input-type=module \
-            --eval 'import { buildProductionWeb } from "./test-support/real-web.ts"; await buildProductionWeb(process.argv[1]);' \
-            "$RUNNER_TEMP/external-next-build.log"
-          pnpm --filter maister-web test:integration \
-            app/api/__tests__/task-launch-external.integration.test.ts \
-            app/api/account/tokens/__tests__/route.integration.test.ts \
-            app/api/agents/\[agentId\]/event/__tests__/route.integration.test.ts \
-            app/api/projects/\[slug\]/tokens/__tests__/route.integration.test.ts \
-            app/api/v1/ext/__tests__/agents.integration.test.ts \
-            app/api/v1/ext/__tests__/initiatives.integration.test.ts \
-            app/api/v1/ext/__tests__/mcp-packaged.integration.test.ts \
-            app/api/v1/ext/__tests__/operations.integration.test.ts \
-            app/api/v1/ext/__tests__/public-credentials.integration.test.ts \
-            app/api/v1/ext/__tests__/schedules.integration.test.ts \
-            app/api/v1/ext/__tests__/scratch.integration.test.ts \
-            app/api/v1/ext/__tests__/signals.integration.test.ts \
-            app/api/v1/ext/__tests__/spaces.integration.test.ts \
-            app/api/v1/ext/projects/\[slug\]/tasks/\[taskId\]/comments/__tests__/route.integration.test.ts \
-            app/api/v1/ext/projects/\[slug\]/tasks/\[taskId\]/relations/__tests__/route.integration.test.ts \
-            app/api/v1/ext/projects/\[slug\]/tasks/__tests__/route.integration.test.ts \
-            app/api/v1/ext/runs/\[runId\]/gates/\[gateId\]/report/__tests__/route.integration.test.ts \
-            app/api/v1/ext/runs/\[runId\]/hitl/__tests__/route.integration.test.ts \
-            app/api/v1/ext/runs/\[runId\]/operator-message/__tests__/route.integration.test.ts \
-            app/api/v1/ext/runs/\[runId\]/waits/\[waitId\]/signal/__tests__/route.integration.test.ts \
-            app/api/v1/ext/runs/__tests__/recover-discard.integration.test.ts \
-            lib/agents/__tests__/agent-flow-launch.integration.test.ts \
-            lib/agents/__tests__/retry-batch.integration.test.ts \
-            lib/agents/__tests__/triggers.integration.test.ts \
-            lib/db/__tests__/migration-agent-event-claims.integration.test.ts \
-            lib/db/__tests__/migration-hitl-answer-receipts.integration.test.ts \
-            lib/db/__tests__/migration-personal-destinations.integration.test.ts \
-            lib/librarian/__tests__/message-attachments.integration.test.ts \
-            lib/notifications/__tests__/subscriptions.integration.test.ts \
-            lib/run-schedules/__tests__/dispatch.integration.test.ts \
-            lib/scheduler/handlers/__tests__/flow-run-admission.integration.test.ts \
-            lib/scratch-runs/__tests__/scratch-steering.integration.test.ts \
-            lib/services/__tests__/agent-question.integration.test.ts \
-            lib/services/__tests__/flow-node-question.integration.test.ts \
-            lib/services/__tests__/hitl.integration.test.ts \
-            lib/social/__tests__/social-domain.integration.test.ts \
-            lib/spaces/__tests__/release-steps.integration.test.ts \
-            lib/tasks/__tests__/clarification-requests.integration.test.ts \
-            lib/webhooks/__tests__/user-scoped-events.integration.test.ts \
-            --reporter=json --reporter=default --outputFile="$RUNNER_TEMP/external-integration.json"
-          node scripts/validate-external-collection.mjs integration "$RUNNER_TEMP/external-integration.json"
+          MAISTER_TEST_EVIDENCE_DIR: ${{ runner.temp }}
+        run: pnpm --filter maister-web test:integration:external
 
       - name: Preserve failed external integration build and test reports
         if: failure()
@@ -187,8 +140,8 @@ jobs:
         with:
           name: external-integration-diagnostics
           path: |
-            ${{ runner.temp }}/external-next-build.log
-            ${{ runner.temp }}/external-integration.json
+            ${{ runner.temp }}/maister-ab-web-*/next-build.log
+            ${{ runner.temp }}/maister-ab-web-*/vitest.json
 
   external-browser-acceptance:
     name: External API and schedules browser acceptance

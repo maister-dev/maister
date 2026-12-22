@@ -92,9 +92,11 @@ pre-existing failure and provide evidence that the change did not introduce it.
 
 For a shared VPS, use the opt-in [worker limit and sequential validation
 recipe](docs/system-analytics/test-infrastructure.md#validation-on-a-shared-host).
-The default local worker settings are unchanged. The web integration remainder
-is intended to accompany the mandatory A/B and isolation lanes; it is not a
-replacement for complete integration coverage.
+The default local worker settings are unchanged. Run the mandatory External
+owner with `pnpm --filter maister-web test:integration:external` alongside A/B,
+isolation, preflight and the remainder. Serialize Web production builds in
+one checkout. Use `pnpm --filter maister-web test:integration <file> -t <title>`
+for a focused check. Keep explicit filters out of acceptance commands.
 
 Run the full Supervisor integration suite with
 `pnpm --filter @maister/supervisor test:integration`. It inventories every

@@ -9,6 +9,8 @@ import { createInvocation, fixtureProcessEnvironment, FIXTURE_WATCHDOG, logInvoc
 import { retainLaneReaper } from "../web/test-support/lane-reaper.ts";
 
 import { assertSupportedNode } from "../runtime/node-version.ts";
+import { assertExternalCollection, externalIntegrationFiles } from "./validate-external-collection.mjs";
+import { assertCaseInventory } from "./vitest-case-inventory.mjs";
 import { testMaxWorkers } from "./validation-resources.mjs";
 
 // Explicit owning seams make a renamed or undiscovered suite fail the lane.
@@ -159,6 +161,7 @@ export function isolationFiles(platform = process.platform) {
 /** Select routine integration suites without a dedicated CI owner. */
 export function webRemainderFiles(files) {
   const separatelyOwned = new Set([
+    ...externalIntegrationFiles(),
     ...laneSuites.web,
     ...isolationFiles("linux"),
     "test-support/__tests__/execution-ab-preflight.integration.test.ts",
@@ -376,6 +379,23 @@ export async function runStageAbLane({ slice, files = slice === "isolation" ? is
       return args;
     },
     validate: validateLaneReport,
+  });
+}
+
+export async function runExternalIntegration() {
+  const files = externalIntegrationFiles();
+  const reviewed = JSON.parse(await readFile(new URL("./external-integration-titles.json", import.meta.url), "utf8"));
+  assert.deepEqual(files, Object.keys(reviewed).sort(), "External owner inventory drift");
+  return runOwnedVitest({
+    slice: "web", files, buildWeb: true,
+    evidenceDirectory: process.env.MAISTER_TEST_EVIDENCE_DIR,
+    command: (reportPath, concurrency) => vitestArgs({ files, reportPath, concurrency }),
+    validate(report) {
+      validateLaneReport(report, files);
+      assertCaseInventory(reviewed, report, fileURLToPath(new URL("../web/", import.meta.url)), "integration");
+      const ids = assertExternalCollection("integration", report);
+      console.log(JSON.stringify({ event: "external-collection", ids, suites: files.length, passed: report.numPassedTests }));
+    },
   });
 }
 

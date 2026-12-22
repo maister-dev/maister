@@ -5,7 +5,7 @@ Created: 2026-12-21
 Planning branch base: `b0620f5e332acc14872a910993cf18a6d4de6be3` (PR #80 merged)
 Reviewed master: [bac7508790df3c523cfa6633aa66470a0673c980](https://github.com/maister-dev/maister/commit/bac7508790df3c523cfa6633aa66470a0673c980)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
-Status: Local implementation in progress. Current work: C9 External partition. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C9 real command verification and C10 local checks. Hosted CI is not authorized.
 
 ## Settings
 
@@ -466,6 +466,8 @@ Use workflow job IDs below. Unless specified otherwise, ubuntu-latest, Node 24.2
 - C7 selection pilot. All nine Playwright configurations listed on Node 24.24.0. Flow metadata includes E2E-RWS-06 on Chromium and Firefox. Full-seed SPC-08 failed preflight on occupied 3100, then passed admin setup and browser on E2E_PORT=43191 E2E_SUPERVISOR_PORT=43192. Focused Spaces-only provisioning requires setup/auth.setup.ts and authed/spaces-delivery.spec.ts in actual collection. Narrow selection uses the existing admin, platform runtime, Spaces projects and task number reconciliation. Typecheck and 30 wrapper, migration and lifecycle controls passed. Pending real pilot.
 
 - C8 partial. Static list returned 572 External declarations versus 550 actual cases across the same 39 files. Added ancestor and leaf title multiset controls, 4/4 collection tests passed. No scenario deleted or moved. pnpm validate:requirements initially exposed APR-03 and APR-04 outside Expectations. Relocated the existing declarations without edits and all 23 groups passed. Docs and contract validations passed under Node 24.24.0 after sandbox socket errors were resolved.
+
+- C9 local partition. Old YAML captured 39 suites and 550 case titles. 36 suites passed, one case failed and nine were skipped during port publication failures. Diagnostics on retry-batch, migration-personal-destinations and public-credentials passed all 13 and matched the original titles exactly. This did not turn the original run green. Frozen title counts and digests derived from the original collection, cross-checked with passing witnesses. Partition control RED two failures then GREEN 52/52. Inventory 84 A/B + 10 Linux isolation + 1 preflight + 39 External + 742 remainder. Same mandatory job, one selection and both validators. Full execution on the new owner pending.
 
 ## Commit Plan
 
