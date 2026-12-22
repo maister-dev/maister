@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T39 | T37, T38 | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C1 Web registration, Web unit and C6 full prompt verification. Hosted CI is not authorized.
+Status: Local implementation in progress. Current work: C1 full Darwin discovery, corrected Web unit and C6 prompt verification. Hosted CI is not authorized.
 
 ## Settings
 
@@ -136,6 +136,7 @@ Commands are run separately from the repository root after `pnpm install --froze
   - [x] Compare all 300 dynamically registered Company and prompt-owner titles in five files against clean master. Verify real MCP discovery against its 26 executed cases.
   - [x] Match all 29 Node entry files on Darwin across 24.22.3 and 26.13.1, including nested titles, TAP counts and skip dispositions.
   - [x] Compare 2,396 actual MCP and Supervisor unit and integration cases with the clean reference, preserving generated parameters and hierarchy.
+  - [x] Match all 24 runtime qualification titles in 15 files against the clean master with the reference checkout and load opt-ins present for discovery.
   - [ ] Reconcile the remaining cases, generated titles and skip dispositions on all platforms.
 - [ ] **T02 M** Populate the incident ledger above from run/attempt metadata and first logs. Compare recent completed and cancelled runs by exact SHA, workflow version, runner image and step, with rerun denominator. Reproduce current vs historical selections in separate fixed checkouts. Retain actual outcomes and differentiate incomplete reproduction from clearance.
   - [x] Compare both attempts on 2c128eb92 and the two newer master runs. Record the 20-run denominator and inspect six primary failures on 177e92cda.
@@ -350,6 +351,7 @@ The Supervisor control requires the reviewed master base. Run the shuffle diagno
   - [x] Share projection startup and teardown for Agent, Flow and consensus. Compare all 183 real outcomes with the dynamic title inventory.
   - [x] Reuse complete adapter records. Match session and incarnation to the active assignment before signalling the owned process. Observe Scratch command state separately from completion.
   - [x] Reproduce the seven Flow context drivers still running after state transition. Await their successful physical exit and verify all seven outcomes.
+  - [x] Run the seven repaired Flow cases ten consecutive times, including nine seeded shuffles. Confirm all sweeps and setup counts.
   - [ ] Verify the final shared prompt driver and setup counts through the full three-suite run.
 - [x] **T25 M** Separate fake host wire errors, replay/command receipts, stream queues, canonical event sink and memory clients behind existing exports. Compare equivalent observable outcomes against real Supervisor controls. Do not migrate transport tests to the fake. Apply proven extractions to remaining high-cost files in reviewed batches, or document why atomic. E2E seed decomposition belongs to C7.
   - [x] Extract wire refusals, replay and receipts, event sink and memory client behind existing exports.
@@ -791,6 +793,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C1/C5 · T04/T17. Unmodified 177e92cda, Darwin arm64, Node 24.22.3, one worker, 1,106 files. Cold 10,703/10,703, 517.986 s, sampled tree peak 1,981,296 KiB. Warm same titles, 10,702/10,703, 503.984 s, 1,790,480 KiB. test:inventory correctly refused the failed run. Inspector 1234 exceeded both deadlines. A barrier before its first counter write reproduces this failure, without proving the original scheduling delay. As in ca1971f6b, a child may time out before writing. The parent now releases the fresh read on the retry receipt and observes exactly two physical children, SIGTERM and exit 0. Same 1 s deadline and production inspector. Web typecheck and ten shuffled file runs passed 5/5 each, seeds 7240–44 on 24.22.3 and 7245–49 on 26.13.1. Requalify the full candidate. No speed comparison from failed or overlapping samples.
 
 - C1/C8 · T01/T34. On 177e92cda, vitest list --no-staticParse on 24.22.3 expanded MCP unit 156→1,177, integration 43→53, Supervisor unit 562→603, integration 492→563. Independent report joins verified all 2,396 titles and multiplicities across 135 files. Executions used Node 24.22.3 for the first three projects and the retained full 24.24.0 Supervisor integration report. This is cross-revision case evidence only.
+
+- C1/C6 · T01/T24. Initial qualification discovery refused three missing profile inputs. With the event-plane and host-span flags and the local maister-plugins checkout at fbcf3fe22, list --no-staticParse matched 24 titles across 15 files on both revisions. No qualification body executed. Separately the seven Flow controls passed ten consecutive times, once in normal order and seeds 7340–48, each with a single container, migration and build and a clean terminal sweep. A first cold Web unit arm on 0120e9604 failed the same inspector as the reference (10,709/10,710, 534.033 s and 1,981,920 KiB tree peak). Retain it as a failure before f8a1037f2.
 
 ## Commit Plan
 
