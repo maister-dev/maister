@@ -7,7 +7,7 @@ Planning review master: [bac7508790df3c523cfa6633aa66470a0673c980](https://githu
 Implementation base: [177e92cda01b66ce0c01026589dc09595b0497ed](https://github.com/maister-dev/maister/commit/177e92cda01b66ce0c01026589dc09595b0497ed)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
 
-**Progress** — 30 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
+**Progress** — 32 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
 
 | Phase | Complete | In progress | Conditional, waiting for evidence | Other open |
 | --- | --- | --- | --- | --- |
@@ -15,14 +15,14 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 2 — Observability and resource lifecycle | T05, T06, T07, T08a | T08 | — | — |
 | 3 — PostgreSQL lifecycle and pilot | T10, T11, T12 | T09 | — | — |
 | 4 — Typed domain fixtures | T13, T14, T15, T16 | — | — | — |
-| 5 — Systemic instability and incident closure | — | T17, T18, T19, T20, T21 | — | — |
+| 5 — Systemic instability and incident closure | T17, T18 | T19, T20, T21 | — | — |
 | 6 — Large integration suites and support | T22, T23, T24, T25 | — | — | — |
 | 7 — E2E fixture architecture | T26, T26a, T27, T28, T29, T30 | — | — | — |
 | 8 — Semantic deduplication and coverage preservation | T31, T32, T33 | T34 | — | — |
 | 9 — CI orchestration and resource optimization | T35, T35a, T36, T38 | T37, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C5 mixed order replays and C1/C10 matched qualification. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C1 untouched reference and C10 local qualification. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -371,7 +371,7 @@ This is a disposition by boundary. It does not certify that every existing row i
 
 **Objective and owners.** Start evidence collection at T02. Close repairs after C2 and use C3/C4 controls for affected fixture changes. Preserve the original RED before migrating any affected fixture. The incident ledger, `web/test-support/{durable-workers-ledger,fault-barriers}.ts`, `supervisor-fault-proxy` and relevant domain owners define the probes.
 
-- [ ] **T17 M** Classify timer, timeout, polling and cleanup sites from C1 by observable completion. Trace env mutations, singleton caches, timers, listeners, shared project/user IDs, global paths and background tasks through teardown. Run permuted orders, tied timestamps and second pages. Verify stable tie-breakers, explicit pagination and scoped reset. Test `remote-company` around line 2769 for a swallowed media-session error racing a 10 s timer. Preserve actual parked-session behavior.
+- [x] **T17 M** Classify timer, timeout, polling and cleanup sites from C1 by observable completion. Trace env mutations, singleton caches, timers, listeners, shared project/user IDs, global paths and background tasks through teardown. Run permuted orders, tied timestamps and second pages. Verify stable tie-breakers, explicit pagination and scoped reset. Test `remote-company` around line 2769 for a swallowed media-session error racing a 10 s timer. Preserve actual parked-session behavior.
   - [x] Index timer and environment sites. Reproduce the IT-ROC-09 held driver and late handoff and the IT-RPW-04 restart socket failure.
   - [x] Reproduce three filtered event failures, give each case its own database and seed its stream frontier. Pass ten focused and three owner runs on Node 24.22.3.
   - [x] Reproduce the Darwin inspector deadline before the first counter write. Verify physical attempts and release the successful read on the timeout receipt on both Node lines.
@@ -390,8 +390,8 @@ This is a disposition by boundary. It does not certify that every existing row i
   - [x] At 40ae02f71 the 12053 shuffle improved from 20/69 to 68/69. All 69 clones closed. The real 32-answer history passed in 239711 ms. The only failure was a null cursor after two visible rows and one denied row at limit two. Seed a named third visible witness and require its exact ID and a terminal cursor on page two.
   - [x] Reproduce order-dependent direct host registration and tamper failures under seed 12079. Clone the template per operational profile, remove cross-case Run mutations and verify 7/7. Reuse this ownership in Intake and Triager. Keep WSS and HTTPS event intake exclusive to the Gateway.
   - [x] Verify Company agent context on 12dff5e71 in default order and with shuffle seeds 12053 and 12054. All three complete owners passed 69/69. Control at 40ae02f71 failed only the missing cursor witness in each order, while IT-CBA-05 passed ten consecutive focused runs.
-  - [ ] Finish order, pagination, cache and teardown classification for the other owners.
-- [ ] **T18 M** Extend existing wait helpers with separate typed receipt, durable state, readiness, stream and physical-exit predicates. Subscribe before triggering or replay from a cursor. Use read-only bounded DB observations when no event exists. Fail immediately on terminal mismatch or owner death. On deadline retain last safe value, sequence, expected identity and pending owners. Cancel and await losers, remove listeners and drain timers. No test poll drives product progress.
+  - [x] Classify the remaining incident owners. Company races assert driver progress against held creation or clarification and join both owners. Keep tied activity timestamps, authorized Brain pages and scoped IT-CBS-02 cursor checks. Verify two-page Work membership, remove arbitrary first-host and first-session reads, and join the previously swallowed ROC-09 driver. Case-owned stacks restore environment and lifecycle after each cloned DB. All five remote owners passed 61/61 under seed 12079 and 61/61 in ordinary order. Remote Company passed 17/17 under seed 12080.
+- [x] **T18 M** Extend existing wait helpers with separate typed receipt, durable state, readiness, stream and physical-exit predicates. Subscribe before triggering or replay from a cursor. Use read-only bounded DB observations when no event exists. Fail immediately on terminal mismatch or owner death. On deadline retain last safe value, sequence, expected identity and pending owners. Cancel and await losers, remove listeners and drain timers. No test poll drives product progress.
   - [x] Wait for the exact assignment, epoch and checkpoint on IT-ROC-09. Verify the complete remote-company file 16/16.
   - [x] Reproduce Node 24 stream disconnect loss after GC. Retain the Fetch Request for the combined signal lifetime. Verify disconnect and abort precedence on both Node lines.
   - [x] Confirm the complete Attention SSE owner including the previously open stream on Node 24.22.3.
@@ -407,7 +407,7 @@ This is a disposition by boundary. It does not certify that every existing row i
   - [x] Reproduce a masked event_identity_conflict for an outbound host. Verify the selected host is marked unavailable with the exact reason and the caller receives the original CONFLICT. Ingestion and the Stage D upgrade guard passed 25/25.
   - [x] For IT-ROE-09/10/11 and IT-EDGE-ROI-08 require the current assignment and incarnation before activating a question. Verify projected terminal evidence and checkpointed slot release for resume, or supersession after the answer and crash. All three focused runs passed 4/4 including seed 12079. Reject revoked input before materialization using an explicit capture witness.
   - [x] Pass IT-ROC-06 and IT-ROC-09 ten consecutive focused runs, shuffle seeds 12079–12088. Remove catch-and-ignore paths from the additional direct stream readers, force shutdown and join on partial setup, and verify seven targeted scenarios. Observe the exact capture receipt after lost ACK and both reserved Run sessions. Verify all five selected cases with the Web typecheck.
-  - [ ] Complete typed stream, persisted outcome and physical exit predicates for other incident families.
+  - [x] Verify the incident waits against distinct observable boundaries. Preserve the physical death checks from isolation, Attention disconnect, and durable Scratch, Company and remote receipts. Ten two-case focused runs and three full Remote Company selections passed. The five-owner 12079 run began before the final session and drain edits, so retain the separate five-case replay and the subsequent full unshuffled run on those edits. Whole-matrix and installed evidence remain C10 obligations.
 - [ ] **T19 M** Execute both External experiments and the gallery experiment from the ledger. For IT-EXSG-01 replace the first-item assumption in the diagnostic by finding the exact seeded agent across pages. Attribute both U and S Run IDs, reconcile their distinct duplicate outcomes and capture membership changes in the guarded impact sets. Freeze both admissions through update, then force settlement across preview/update to prove the intended 409. Require successful stable update and denied reader without advancing a stale operation. Never loop until a 200. Check stale conflict vs valid uninterrupted flow, authorization before and after preview, and committed visible browser selection. Separately force stale epochs in `live-remote-operational.spec.ts:256–288`. Require host and strictly advanced epoch in one observation before accepting recovery. Use actual authorized live execution only for live claims.
   - [x] Select the seeded project and agent, verify the entire External lane and pair the browser epoch with the expected owner.
   - [x] Hold both user and service agent prompts, verify authorized and denied updates, then settle the user prompt between preview and mutation. Verify the work set shrinks, the stale write fails and its revision remains unchanged on both packaged transports.
@@ -1310,6 +1310,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 T27. Real Supervisor browser qualification at c6bea238f on Darwin arm64, one worker and no retries. Account changes stay in the invocation-owned database. No authorization for cross-invocation writable reuse.
 
 - C5 T17/T18. Resolve the enrollment singleton by primary key. Require a single persisted session with the chosen runner in IT-ROC-09 and P2 instead of repairing a missing reservation in the test. Join HTTPS poll, direct reader and projectors before closing their owners. Preserve transport faults and all receipt assertions. Focused lint completed with existing style warnings.
+
+- C5 T17–18 local. Compare 59/61 with 61/61 on 12079 after fixing pre-header cancellation identity. Complete follow-up runs 61/61 and 17/17 on 12080. These are diagnostic replays, not comparable performance samples. T19–21 remain separate for authorized live, installed and Intel evidence.
 
 ## Commit Plan
 
