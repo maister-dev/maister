@@ -26,7 +26,7 @@ import {
   retainedWorkspaceWorkloadRequest,
 } from "./workspace-prepare-delivery";
 
-import { executionCommands, executionHosts, executionIsolationBindings as bindings } from "@/lib/db/schema";
+import { executionCommands, executionHosts, executionIsolationBindings as bindings, runs } from "@/lib/db/schema";
 import { publishRunIsolationChanged } from "@/lib/execution-isolation/run-projection-events";
 
 type TerminalWorkloadReceipt = Extract<
@@ -237,6 +237,11 @@ export async function refuseUnsentWorkspaceDispatch(
         (command.state === "delivering" && command.attempts === 1)))
     throw new WorkspaceIsolationSettlementError(command.id);
   await db.transaction(async (tx) => {
+    await tx
+      .select({ id: runs.id })
+      .from(runs)
+      .where(eq(runs.id, command.runId))
+      .for("no key update");
     const error = {
       code: "PRECONDITION",
       reason: "isolation_unavailable",

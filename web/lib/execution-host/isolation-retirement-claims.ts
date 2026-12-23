@@ -193,7 +193,7 @@ async function discoverTerminalIsolationDue(
           OR ${assignments.addressedStopRequestedAt} IS NOT NULL
           OR ${assignments.state} <> 'active'
           OR ${commands.state} IN ('failed', 'fenced')
-          OR ${runs.status} IN ('Done', 'Failed', 'Abandoned')
+          OR ${runs.status} IN ('Done', 'Failed', 'Crashed', 'Abandoned')
           OR ${incarnations.state} IN ('checkpointed', 'exited', 'crashed', 'lost', 'deleted')
           OR ${hosts.lastBootId} <> ${bindings.hostBootId}
         )
@@ -331,6 +331,7 @@ async function claimTerminalIsolationDue(
       .from(bindings)
       .where(
         and(
+          eq(bindings.ownerKind, "acp_session"),
           eq(bindings.executionHostId, store.hostId),
           eq(bindings.hostStoreId, store.storeId),
           sql`${bindings.state} <> 'retired' AND ${bindings.nextRetryAt} IS NOT NULL`,

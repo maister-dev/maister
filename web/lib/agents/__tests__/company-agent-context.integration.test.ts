@@ -947,6 +947,8 @@ describe("company and project intake through the real supervisor and ACP", () =>
       "Restore the retained catalog fixture after checking deferred guards",
     );
 
+    const diagnostics = await hosts.transport.diagnostics({ refresh: true });
+
     await expect(
       db.transaction(async (tx) => {
         await tx.insert(platformAcpRunners).values({
@@ -975,6 +977,8 @@ describe("company and project intake through the real supervisor and ACP", () =>
           { ...request, assignmentId: assignment.id },
           hosts,
           host,
+          undefined,
+          { diagnostics },
         );
         const input = await getSpecialistAssignmentInputInTransaction(
           tx,
@@ -9591,6 +9595,9 @@ describe("company admission, reservation and preflight guards", () => {
               target: platformRuntimeSettings.id,
               set: { defaultRunnerId: runnerId },
             });
+          const diagnostics = await hosts.transport.diagnostics({
+            refresh: true,
+          });
           const reserve = async (isolationTx: Db) => {
             const assignment = await createSpecialistAssignmentInTransaction(
               isolationTx,
@@ -9604,6 +9611,8 @@ describe("company admission, reservation and preflight guards", () => {
               { ...request, assignmentId: assignment.id },
               hosts,
               host,
+              undefined,
+              { diagnostics, standaloneRunnerId: runnerId },
             );
           };
           const { expectedResult: _expectedResult, ...objective } =
@@ -10025,6 +10034,9 @@ describe("company admission, reservation and preflight guards", () => {
             target: platformRuntimeSettings.id,
             set: { defaultRunnerId: runnerId },
           });
+        const diagnostics = await hosts.transport.diagnostics({
+          refresh: true,
+        });
         for (const first of ["budget", "operator"] as const) {
           const assignment = await createSpecialistAssignmentInTransaction(
             tx,
@@ -10037,6 +10049,8 @@ describe("company admission, reservation and preflight guards", () => {
             { ...request, assignmentId: assignment.id },
             hosts,
             host,
+            undefined,
+            { diagnostics },
           );
           const [run] = await tx
             .update(runs)

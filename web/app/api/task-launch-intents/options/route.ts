@@ -62,24 +62,24 @@ export async function GET(request: Request): Promise<NextResponse> {
         const preview = await taskLaunchV2Preview(db, selection.taskId, { ...selection, ...placement });
         return taskLaunchLifecycleResponse({ ...preview, activeLaunch: active?.receipt ?? null });
       }
+      if (versioned)
+        return taskLaunchV2Response(await taskLaunchV2Preview(
+          db, selection.taskId, { ...selection, ...placement },
+        ));
+      const snapshot = await taskLaunchOptionsSnapshot(
+        db,
+        task.projectId,
+        selection,
+      );
+
+      return NextResponse.json(snapshot, {
+        headers: { "Cache-Control": "no-store", Vary: "Accept" },
+      });
     } catch (error) {
       if (isMaisterError(error) && error.code === "UNAUTHORIZED")
         throw launchRefusal("launch_not_found", "PRECONDITION");
       throw error;
     }
-    if (versioned)
-      return taskLaunchV2Response(await taskLaunchV2Preview(
-        db, selection.taskId, { ...selection, ...placement },
-      ));
-    const snapshot = await taskLaunchOptionsSnapshot(
-      db,
-      task.projectId,
-      selection,
-    );
-
-    return NextResponse.json(snapshot, {
-      headers: { "Cache-Control": "no-store", Vary: "Accept" },
-    });
   } catch (error) {
     return taskLaunchErrorResponse(error);
   }

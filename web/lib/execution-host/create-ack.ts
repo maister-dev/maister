@@ -184,7 +184,8 @@ async function readCreateProof(
     throw new IsolationCreateAckError("isolation_ack_mismatch");
 
   // Verify the original request even after a restart or expiry. Only a current
-  // grant can turn that historical command result into a usable incarnation.
+  // grant can turn a pending request into an applied incarnation, while an
+  // already-applied binding can still project its delayed session.created event.
   const eligible =
     assignment?.id === binding.assignmentId &&
     assignment.epoch === binding.assignmentEpoch &&
@@ -192,7 +193,10 @@ async function readCreateProof(
     binding.currentTarget &&
     (binding.state === "pending" || binding.state === "applied") &&
     !binding.stopRequestedAt &&
-    Date.now() < Date.parse(intent.expiresAt) &&
+    (binding.state === "applied"
+      ? binding.appliedAt !== null &&
+        binding.appliedAt.getTime() <= Date.parse(intent.expiresAt)
+      : Date.now() < Date.parse(intent.expiresAt)) &&
     capability.success &&
     isolationCapabilityDigest(capability.data) === binding.capabilityDigest;
 

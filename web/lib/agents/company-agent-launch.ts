@@ -78,13 +78,16 @@ import {
 import { redactQueryError, queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { MaisterError } from "@/lib/errors";
 import { createExecutionHosts, mintPlacement } from "@/lib/execution-host";
-import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { executionDataPlaneModeForHost } from "@/lib/execution-host/data-plane-capabilities";
+import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
+import { evaluateIsolationDemand } from "@/lib/execution-host/operation-demand";
+import { directRunnersAreReady } from "@/lib/execution-host/project-run-readiness";
 import {
   captureCompanyAgentIsolation,
   companyAgentIsolationUnavailable,
 } from "@/lib/execution-isolation/company-agent-admission";
+import { requiresIsolation } from "@/lib/execution-isolation/policy-helpers";
 import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence";
 import { assertCompanyStandTargetsRoutable } from "@/lib/stand-operations/target-registry";
 import { bindDelegatedWorkRunInTransaction } from "@/lib/specialist-assignments/delegated-intake";
@@ -515,17 +518,36 @@ async function insertCompanyAgentRun(
 
   if (isolationCapture && execution.preflight && !preflightRunnerId)
     companyAgentIsolationUnavailable();
+  if (isolationCapture && requiresIsolation(isolationCapture)) {
+    const lease =
+      host.kind === "outbound"
+        ? await readActiveDeliveryLease(tx, host.id)
+        : null;
+
+    if (
+      evaluateIsolationDemand(host, lease ?? null, {
+        isolation: isolationCapture,
+        runnerIds: [resolution.runnerId],
+        sessionRunners: { default: resolution.runnerId },
+        companyId: context.owner.companyId,
+      }).reason !== null
+    )
+      companyAgentIsolationUnavailable();
+    if (
+      host.kind === "local_direct" &&
+      !(await directRunnersAreReady(tx, host, [resolution.runnerId], {
+        requireEvidence: true,
+      }))
+    )
+      companyAgentIsolationUnavailable();
+  }
 
   if (host.kind !== "outbound") {
     await assertReadOnlySessionEvidence({
       checkDiagnostics: async () => {
         if (execution.preflight?.diagnostics)
           return execution.preflight.diagnostics;
-        if (isolationCapture) companyAgentIsolationUnavailable();
-
-        return transportForExecutionHost(host, hosts.transport).diagnostics({
-          refresh: true,
-        });
+        companyAgentIsolationUnavailable();
       },
       adapterId: resolution.runnerSnapshot.adapter,
       runnerId: resolution.runnerId,

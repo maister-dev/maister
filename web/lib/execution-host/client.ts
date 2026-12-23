@@ -888,12 +888,15 @@ export function createExecutionHosts(
           deliver: async () => {
             await deliver(
               issued,
-              (env) =>
-                transport.checkpointSession(
+              async (env) => {
+                await assertFollowUpIsolation(db, issued.row, env);
+
+                return transport.checkpointSession(
                   sessionId,
-                  env,
+                  env as CommandEnvelope<Record<string, never>>,
                   timeoutFor("session.checkpoint"),
-                ),
+                );
+              },
               {
                 targetSessionId: sessionId,
                 deferBeforeSend: (error) =>
@@ -949,30 +952,60 @@ export function createExecutionHosts(
             "Checkpoint command changed during recovery",
           );
 
+        const {
+          isolationRequestDigest: _isolationRequestDigest,
+          ...storedPayload
+        } = row.payload;
+        const retryPayload =
+          "isolationBinding" in storedPayload
+            ? storedPayload
+            : row.payload.isolationRequestDigest !== undefined
+              ? await bindFollowUpPayload(
+                  tx,
+                  {
+                    runId: current.runId,
+                    assignmentId: current.id,
+                    assignmentEpoch: current.epoch,
+                    hostId: host.id,
+                    hostKey: host.hostKey,
+                    sessionId,
+                  },
+                  storedPayload,
+                  { checkpoint: true },
+                )
+              : storedPayload;
+        const envelope = buildEnvelope({
+          commandId,
+          kind: "session.checkpoint",
+          hostKey: host.hostKey,
+          assignmentId: current.id,
+          assignmentEpoch: current.epoch,
+          runId: current.runId,
+          issuedAt: prior.createdAt,
+          payload: retryPayload as Record<string, never>,
+        });
+
+        assertFollowUpRequestDigest(row, envelope);
+
         return send({
           row,
-          envelope: buildEnvelope({
-            commandId,
-            kind: "session.checkpoint",
-            hostKey: host.hostKey,
-            assignmentId: current.id,
-            assignmentEpoch: current.epoch,
-            runId: current.runId,
-            issuedAt: prior.createdAt,
-            payload: {},
-          }),
+          envelope,
         });
       },
-      checkpoint(sessionId) {
-        return immediate<Record<string, never>, CheckpointResult>(
-          "session.checkpoint",
-          {},
-          (env) =>
-            transport.checkpointSession(
+      async checkpoint(sessionId) {
+        const issued = await issue(db, "session.checkpoint", {}, sessionId);
+
+        return deliver<Record<string, never>, CheckpointResult>(
+          issued,
+          async (env) => {
+            await assertFollowUpIsolation(db, issued.row, env);
+
+            return transport.checkpointSession(
               sessionId,
-              env,
+              env as CommandEnvelope<Record<string, never>>,
               timeoutFor("session.checkpoint"),
-            ),
+            );
+          },
           { targetSessionId: sessionId },
         );
       },

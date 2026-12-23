@@ -6,6 +6,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MaisterError } from "@/lib/errors";
 import { LEGACY_STEPS_REFUSAL_MESSAGE } from "@/lib/flows/manifest-shape";
 
+const TASK_ID = "11111111-1111-4111-8111-111111111111";
+const PROJECT_ID = "22222222-2222-4222-8222-222222222222";
+const FLOW_1_ID = "33333333-3333-4333-8333-333333333331";
+const FLOW_2_ID = "33333333-3333-4333-8333-333333333332";
+const REVISION_1_ID = "44444444-4444-4444-8444-444444444441";
+const REVISION_2_ID = "44444444-4444-4444-8444-444444444442";
+const FLOW_UNREADY_ID = "33333333-3333-4333-8333-333333333333";
+const FLOW_DEPENDENCY_ID = "33333333-3333-4333-8333-333333333334";
+const REVISION_NEEDS_CAP_ID = "44444444-4444-4444-8444-444444444443";
+
 const mocks = vi.hoisted(() => ({
   requireActiveSession: vi.fn(),
   requireProjectAction: vi.fn(),
@@ -165,7 +175,7 @@ function manifest(nodes: Row[]): Row {
 }
 
 function request(query: Record<string, string> = {}): NextRequest {
-  const url = new URL("http://x/api/runs/launch-options?taskId=task-1");
+  const url = new URL(`http://x/api/runs/launch-options?taskId=${TASK_ID}`);
 
   for (const [key, value] of Object.entries(query))
     url.searchParams.set(key, value);
@@ -201,19 +211,19 @@ it("disables a sibling Flow when its declared runner is unavailable in the launc
   seedBase();
   state.flows.push({
     ...state.flows[0],
-    id: "unready",
+    id: FLOW_UNREADY_ID,
     flowRefId: "unready",
     runnerUnavailable: true,
   });
   state.flows.push({
     ...state.flows[0],
-    id: "dependency",
+    id: FLOW_DEPENDENCY_ID,
     flowRefId: "dependency",
-    enabledRevisionId: "needs-cap",
+    enabledRevisionId: REVISION_NEEDS_CAP_ID,
   });
   state.flow_revisions.push({
     ...state.flow_revisions[0],
-    id: "needs-cap",
+    id: REVISION_NEEDS_CAP_ID,
     manifest: manifest([
       { ...aiNode("use"), settings: { skills: ["absent"] } },
     ]),
@@ -225,14 +235,14 @@ it("disables a sibling Flow when its declared runner is unavailable in the launc
 
   expect(flows).toContainEqual(
     expect.objectContaining({
-      id: "dependency",
+      id: FLOW_DEPENDENCY_ID,
       enabled: false,
       disabledReason: "flow_capability_unavailable",
     }),
   );
   expect(flows).toContainEqual(
     expect.objectContaining({
-      id: "unready",
+      id: FLOW_UNREADY_ID,
       enabled: false,
       disabledReason: "runner_unresolved",
     }),
@@ -330,7 +340,7 @@ describe("consensus runner preview", () => {
         mappedRunnerId: null,
       },
     ]);
-    expect(body.selectedFlowRevisionId).toBe("revision-1");
+    expect(body.selectedFlowRevisionId).toBe(REVISION_1_ID);
     expect(body.canConfigureRunnerBindings).toBe(false);
     expect(JSON.stringify(body.consensusRunnerSlots)).not.toContain(
       "requires a per-project binding",
@@ -338,7 +348,7 @@ describe("consensus runner preview", () => {
 
     const { resolveTaskLaunchConfig } =
       await import("@/lib/runs/task-launch-config");
-    const config = await resolveTaskLaunchConfig("task-1");
+    const config = await resolveTaskLaunchConfig(TASK_ID);
 
     expect(config).toMatchObject({
       launchable: false,
@@ -418,7 +428,7 @@ describe("consensus runner preview", () => {
 
     const { resolveTaskLaunchConfig } =
       await import("@/lib/runs/task-launch-config");
-    const config = await resolveTaskLaunchConfig("task-1");
+    const config = await resolveTaskLaunchConfig(TASK_ID);
 
     expect(config).toMatchObject({
       launchable: false,
@@ -443,7 +453,7 @@ describe("consensus runner preview", () => {
       runnerId: "codex-other",
       errorCode: null,
     });
-    expect(await resolveTaskLaunchConfig("task-1")).toMatchObject({
+    expect(await resolveTaskLaunchConfig(TASK_ID)).toMatchObject({
       launchable: true,
       runnerSlots: bound.runnerSlots,
     });
@@ -458,7 +468,7 @@ describe("consensus runner preview", () => {
 
       expect(body.canConfigureRunnerBindings).toBe(true);
       expect(mocks.requireProjectAction).toHaveBeenCalledWith(
-        "project-1",
+        PROJECT_ID,
         "launchRun",
       );
       expect(mocks.requireProjectAction).toHaveBeenCalledTimes(1);
@@ -468,22 +478,22 @@ describe("consensus runner preview", () => {
   it("refreshes the manifest when a different project flow is selected", async () => {
     state.flows.push({
       ...state.flows[0],
-      id: "flow-2",
+      id: FLOW_2_ID,
       flowRefId: "simple",
-      enabledRevisionId: "revision-2",
+      enabledRevisionId: REVISION_2_ID,
     });
     state.flow_revisions.push({
       ...state.flow_revisions[0],
-      id: "revision-2",
+      id: REVISION_2_ID,
       manifest: manifest([aiNode("implement")]),
     });
 
-    const body = await (await invoke({ flowId: "flow-2" })).json();
+    const body = await (await invoke({ flowId: FLOW_2_ID })).json();
 
-    expect(body.selectedFlowId).toBe("flow-2");
+    expect(body.selectedFlowId).toBe(FLOW_2_ID);
     expect(body.consensusRunnerSlots).toEqual([]);
     expect(body.launchability.launchable).toBe(true);
-    expect(body.task.flowId).toBe("flow-1");
+    expect(body.task.flowId).toBe(FLOW_1_ID);
   });
 
   it("uses the primary runner override for a consensus-only flow in the preview and task card", async () => {
@@ -507,7 +517,7 @@ describe("consensus runner preview", () => {
     const taskBody = await (await invoke()).json();
     const { resolveTaskLaunchConfig } =
       await import("@/lib/runs/task-launch-config");
-    const config = await resolveTaskLaunchConfig("task-1");
+    const config = await resolveTaskLaunchConfig(TASK_ID);
 
     expect(config).toMatchObject({
       launchable: true,
@@ -520,10 +530,10 @@ describe("consensus runner preview", () => {
 
 function seedBase(): void {
   state.task_clarifications = [{ count: 0 }];
-  state.tasks = [{ id: "task-1", projectId: "project-1", flowId: "flow-1" }];
+  state.tasks = [{ id: TASK_ID, projectId: PROJECT_ID, flowId: FLOW_1_ID }];
   state.projects = [
     {
-      id: "project-1",
+      id: PROJECT_ID,
       slug: "demo",
       mainBranch: "main",
       branchPrefix: "maister/",
@@ -540,15 +550,15 @@ function seedBase(): void {
   ];
   state.flows = [
     {
-      id: "flow-1",
+      id: FLOW_1_ID,
       flowRefId: "bugfix",
-      enabledRevisionId: "revision-1",
+      enabledRevisionId: REVISION_1_ID,
       enablementState: "Enabled",
     },
   ];
   state.flow_revisions = [
     {
-      id: "revision-1",
+      id: REVISION_1_ID,
       manifest: manifest([aiNode("implement")]),
       packageStatus: "Installed",
       setupStatus: "not_required",
@@ -817,7 +827,7 @@ describe("GET /api/runs/launch-options per-session resolution (M42)", () => {
     const { resolveTaskLaunchConfig } =
       await import("@/lib/runs/task-launch-config");
 
-    expect(await resolveTaskLaunchConfig("task-1")).toMatchObject({
+    expect(await resolveTaskLaunchConfig(TASK_ID)).toMatchObject({
       launchable: true,
       runner: { id: "codex-ready" },
       runnerSlots: body.runnerSlots,
@@ -906,9 +916,9 @@ describe("GET /api/runs/launch-options per-session resolution (M42)", () => {
 
     expect(res.status).toBe(200);
     expect(body.task).toMatchObject({
-      id: "task-1",
+      id: TASK_ID,
       projectSlug: "demo",
-      flowId: "flow-1",
+      flowId: FLOW_1_ID,
     });
     expect(body.launchability).toEqual({
       launchable: true,
@@ -916,7 +926,7 @@ describe("GET /api/runs/launch-options per-session resolution (M42)", () => {
       incompatibilityReason: null,
       blockers: [],
     });
-    expect(body.selectedFlowId).toBe("flow-1");
+    expect(body.selectedFlowId).toBe(FLOW_1_ID);
     expect(body.runners).toEqual([
       expect.objectContaining({
         id: "claude-platform",
@@ -948,7 +958,7 @@ describe("GET /api/runs/launch-options — launchability (ADR-089)", () => {
   });
 
   it("a flowless task gets options with launchability=unconfigured and no selected flow", async () => {
-    state.tasks = [{ id: "task-1", projectId: "project-1", flowId: null }];
+    state.tasks = [{ id: TASK_ID, projectId: PROJECT_ID, flowId: null }];
 
     const res = await invoke();
     const body = (await res.json()) as {
@@ -964,13 +974,13 @@ describe("GET /api/runs/launch-options — launchability (ADR-089)", () => {
     });
     expect(body.selectedFlowId).toBe("");
     expect(body.flows).toEqual([
-      expect.objectContaining({ id: "flow-1", isTaskDefault: false }),
+      expect.objectContaining({ id: FLOW_1_ID, isTaskDefault: false }),
     ]);
   });
 
   it("returns edit/setup options for a selected flow with no enabled revision", async () => {
     state.flows = [
-      { id: "flow-1", flowRefId: "bugfix", enabledRevisionId: null },
+      { id: FLOW_1_ID, flowRefId: "bugfix", enabledRevisionId: null },
     ];
 
     const res = await invoke();
@@ -986,7 +996,7 @@ describe("GET /api/runs/launch-options — launchability (ADR-089)", () => {
       launchable: false,
       reason: "no_revision",
     });
-    expect(body.selectedFlowId).toBe("flow-1");
+    expect(body.selectedFlowId).toBe(FLOW_1_ID);
     expect(body.runners).toEqual([
       expect.objectContaining({ id: "claude-platform" }),
       expect.objectContaining({ id: "codex-ready" }),
@@ -996,9 +1006,9 @@ describe("GET /api/runs/launch-options — launchability (ADR-089)", () => {
   it("does not mark an installed-but-not-enabled flow as launchable", async () => {
     state.flows = [
       {
-        id: "flow-1",
+        id: FLOW_1_ID,
         flowRefId: "bugfix",
-        enabledRevisionId: "revision-1",
+        enabledRevisionId: REVISION_1_ID,
         enablementState: "Installed",
       },
     ];
@@ -1052,7 +1062,7 @@ describe("GET /api/runs/launch-options — launchability (ADR-089)", () => {
     expect(body.selectedRunnerId).toBe("");
     expect(body.flows).toContainEqual(
       expect.objectContaining({
-        id: "flow-1",
+        id: FLOW_1_ID,
         enabled: false,
         disabledReason: "incompatible",
         disabledReasonMessage: LEGACY_STEPS_REFUSAL_MESSAGE,
@@ -1063,9 +1073,9 @@ describe("GET /api/runs/launch-options — launchability (ADR-089)", () => {
   it("the triage verdict pre-fills runner, target branch, and promotion mode", async () => {
     state.tasks = [
       {
-        id: "task-1",
-        projectId: "project-1",
-        flowId: "flow-1",
+        id: TASK_ID,
+        projectId: PROJECT_ID,
+        flowId: FLOW_1_ID,
         runnerId: "codex-ready",
         targetBranch: "release",
         promotionMode: "pull_request",
@@ -1085,6 +1095,52 @@ describe("GET /api/runs/launch-options — launchability (ADR-089)", () => {
     expect(body.deliveryPolicyDefault).toMatchObject({
       strategy: "pull_request",
       targetBranch: "release",
+    });
+  });
+
+  it("sets Cache-Control: private, no-store, rejects non-UUID query identifiers with 400, and conceals unauthorized or missing tasks as 404", async () => {
+    const okRes = await invoke();
+
+    expect(okRes.status).toBe(200);
+    expect(okRes.headers.get("cache-control")).toBe("private, no-store");
+
+    const badQueries: Record<string, string>[] = [
+      { taskId: "not-a-uuid" },
+      { flowId: "not-a-uuid" },
+      { executionHostId: "host-1" },
+      { relaunchOfRunId: "run-1" },
+    ];
+
+    for (const badQuery of badQueries) {
+      const badRes = await invoke(badQuery);
+
+      expect(badRes.status).toBe(400);
+      expect(badRes.headers.get("cache-control")).toBe("private, no-store");
+    }
+
+    state.tasks = [];
+    const missingTaskRes = await invoke();
+
+    expect(missingTaskRes.status).toBe(404);
+    expect(missingTaskRes.headers.get("cache-control")).toBe(
+      "private, no-store",
+    );
+    expect(await missingTaskRes.json()).toMatchObject({
+      details: { reason: "launch_not_found" },
+    });
+
+    seedBase();
+    mocks.requireProjectAction.mockRejectedValueOnce(
+      new MaisterError("UNAUTHORIZED", "forbidden"),
+    );
+    const unauthorizedRes = await invoke();
+
+    expect(unauthorizedRes.status).toBe(404);
+    expect(unauthorizedRes.headers.get("cache-control")).toBe(
+      "private, no-store",
+    );
+    expect(await unauthorizedRes.json()).toMatchObject({
+      details: { reason: "launch_not_found" },
     });
   });
 });

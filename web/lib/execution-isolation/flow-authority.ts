@@ -21,6 +21,15 @@ import {
   isOfflineCodexRunner,
   offlineAgentIsolationDecision,
 } from "./agent-authority";
+import {
+  approvedEgressFromSettings,
+  isApprovedOfflineNetworkPolicy,
+} from "./policy-helpers";
+import {
+  approvedHttpMcpOrigin,
+  resolveProjectApprovedHttpMcps,
+  type OfflineFlowHttpMcp,
+} from "./project-facade";
 
 import { runnerCatalogEntry } from "@/lib/acp-runners/catalog";
 import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
@@ -30,7 +39,6 @@ import { normalizeNodeMcps } from "@/lib/config.schema";
 import {
   agentProjectLinks,
   agents,
-  capabilityRecords,
   executionHosts,
   flows,
   flowRevisions,
@@ -63,6 +71,13 @@ export type OfflineFlowPlatformMcp = Readonly<{
   agentId?: string;
 }>;
 
+export { resolveProjectApprovedHttpMcps, type OfflineFlowHttpMcp };
+
+export type OfflineFlowEgress = Readonly<{
+  serviceIds?: readonly string[];
+  destinationIds?: readonly string[];
+}>;
+
 type OfflineFlowInputs = Readonly<{
   projectId: string;
   flowId: string;
@@ -83,6 +98,8 @@ type OfflineFlowInputs = Readonly<{
   resolvedCapabilitySet: ResolvedCapabilitySet | null;
   executionPolicy: ExecutionPolicy;
   platformMcp?: OfflineFlowPlatformMcp;
+  httpMcps?: readonly OfflineFlowHttpMcp[];
+  egress?: OfflineFlowEgress;
 }>;
 
 const manifestKeys = [
@@ -212,12 +229,16 @@ function hasOfflineManifest(
   manifest: FlowYamlV1,
   runner: RunnerSnapshot,
   platformMcp?: OfflineFlowInputs["platformMcp"],
+  httpMcps?: readonly OfflineFlowHttpMcp[],
 ): boolean {
+  const httpRefs = new Set((httpMcps ?? []).map((entry) => entry.refId));
+  const manifestMcps = manifest.mcps ?? [];
+
   if (
     !onlyKeys(manifest, manifestKeys) ||
     manifest.ambient_memory_enabled === true ||
     manifest.capabilities?.length ||
-    manifest.mcps?.length ||
+    manifestMcps.some((ref) => !httpRefs.has(ref)) ||
     manifest.external_ops?.length ||
     manifest.artifacts?.length ||
     manifest.gates?.length ||
@@ -290,11 +311,11 @@ function hasOfflineManifest(
     return false;
 
   const mcps = normalizeNodeMcps(node.settings?.mcps);
+  const allNodeMcps = [...mcps.required, ...mcps.additional];
   const output = node.output;
 
   return (
-    mcps.required.length === 0 &&
-    mcps.additional.length === 0 &&
+    allNodeMcps.every((ref) => httpRefs.has(ref)) &&
     (!output ||
       (onlyKeys(output, ["result", "repair", "changes", "produces"]) &&
         (!output.result ||
@@ -314,12 +335,15 @@ function hasOfflineManifest(
 function hasEmptyCapabilitySet(
   snapshot: ResolvedCapabilitySet | null,
   revisionId: string,
+  httpMcps?: readonly OfflineFlowHttpMcp[],
 ): boolean {
+  const httpRefs = new Set((httpMcps ?? []).map((entry) => entry.refId));
+
   if (
     !snapshot ||
     snapshot.flowRevisionId !== revisionId ||
     snapshot.capabilities.length ||
-    snapshot.mcps.length ||
+    snapshot.mcps.some((entry) => !httpRefs.has(entry.refId)) ||
     snapshot.withheldMcps?.length
   )
     return false;
@@ -329,8 +353,8 @@ function hasEmptyCapabilitySet(
     !delivery ||
     (delivery.flowPackageName === null &&
       delivery.packages.length === 0 &&
-      Object.keys(delivery.bindings).length === 0 &&
-      delivery.nonPackageMcpRefs.length === 0 &&
+      Object.keys(delivery.bindings).every((ref) => httpRefs.has(ref)) &&
+      delivery.nonPackageMcpRefs.every((ref) => httpRefs.has(ref)) &&
       (delivery.targets?.length ?? 0) === 0)
   );
 }
@@ -350,6 +374,14 @@ export function resolveOfflineFlowAuthority(
     platformMcp,
   } = input;
   const pairedMcp = platformMcp?.enabled === true;
+  const httpMcps = [...(input.httpMcps ?? [])].sort((a, b) =>
+    a.refId.localeCompare(b.refId),
+  );
+  const serviceIds = [...new Set(input.egress?.serviceIds ?? [])].sort();
+  const destinationIds = [
+    ...new Set(input.egress?.destinationIds ?? []),
+  ].sort();
+  const hasEgress = serviceIds.length > 0 || destinationIds.length > 0;
 
   if (
     !projectId ||
@@ -370,9 +402,10 @@ export function resolveOfflineFlowAuthority(
     flowAssets.manifestDigest !== revision.manifestDigest ||
     !digest.test(flowAssets.contentDigest) ||
     manifestDigest(manifest) !== revision.manifestDigest ||
-    !hasEmptyCapabilitySet(input.resolvedCapabilitySet, revision.id) ||
+    (httpMcps.length > 0 && !hasEgress) ||
+    !hasEmptyCapabilitySet(input.resolvedCapabilitySet, revision.id, httpMcps) ||
     (pairedMcp && platformMcp.askVersion !== "2") ||
-    !hasOfflineManifest(manifest, runner, platformMcp)
+    !hasOfflineManifest(manifest, runner, platformMcp, httpMcps)
   )
     return null;
 
@@ -390,14 +423,24 @@ export function resolveOfflineFlowAuthority(
         runner,
         executionPolicy,
         ...(pairedMcp ? { platformMcp } : {}),
+        ...(httpMcps.length > 0 ? { httpMcps } : {}),
+        ...(hasEgress ? { egress: { serviceIds, destinationIds } } : {}),
       }),
-      grants: pairedMcp ? { mcpIds: ["maister"] } : {},
+      grants: {
+        ...(pairedMcp && { mcpIds: ["maister"] }),
+        ...(serviceIds.length > 0 && { serviceIds }),
+        ...(destinationIds.length > 0 && { destinationIds }),
+      },
     },
     workload: {
       ...(pairedMcp && { approvedMcpIds: ["maister"] }),
       demand: {
         workspace: "worktree",
-        network: "none",
+        ...(hasEgress
+          ? httpMcps.length > 0
+            ? { network: "allowlist" as const }
+            : {}
+          : { network: "none" as const }),
         ...(pairedMcp && { requiredGrants: { mcpIds: ["maister"] } }),
       },
     },
@@ -551,54 +594,39 @@ export async function rereadTaskFlowIsolationAuthority(
 
   if (!host || host.kind !== "local_direct" || host.retiredAt) return null;
 
-  const [[flow], [revision], [runnerRow], [defaultMcp], needsSetup] =
-    await Promise.all([
-      db
-        .select({
-          flowRefId: flows.flowRefId,
-          packageInstallId: flows.packageInstallId,
-          enabledRevisionId: flows.enabledRevisionId,
-          enablementState: flows.enablementState,
-          trustStatus: flows.trustStatus,
-        })
-        .from(flows)
-        .innerJoin(projects, eq(projects.id, flows.projectId))
-        .where(
-          and(
-            eq(flows.id, settings.flowId),
-            eq(flows.projectId, intent.projectId),
-            isNull(projects.archivedAt),
-          ),
+  const [[flow], [revision], [runnerRow], needsSetup] = await Promise.all([
+    db
+      .select({
+        flowRefId: flows.flowRefId,
+        packageInstallId: flows.packageInstallId,
+        enabledRevisionId: flows.enabledRevisionId,
+        enablementState: flows.enablementState,
+        trustStatus: flows.trustStatus,
+      })
+      .from(flows)
+      .innerJoin(projects, eq(projects.id, flows.projectId))
+      .where(
+        and(
+          eq(flows.id, settings.flowId),
+          eq(flows.projectId, intent.projectId),
+          isNull(projects.archivedAt),
         ),
-      db
-        .select()
-        .from(flowRevisions)
-        .where(eq(flowRevisions.id, settings.flowRevisionId)),
-      db
-        .select()
-        .from(platformAcpRunners)
-        .where(eq(platformAcpRunners.id, slot.runnerId)),
-      db
-        .select({ id: capabilityRecords.id })
-        .from(capabilityRecords)
-        .where(
-          and(
-            eq(capabilityRecords.projectId, intent.projectId),
-            eq(capabilityRecords.kind, "mcp"),
-            eq(capabilityRecords.selectable, true),
-            eq(capabilityRecords.selectedByDefault, true),
-            isNull(capabilityRecords.disabledAt),
-          ),
-        )
-        .limit(1),
-      projectNeedsDependencySetup(db, intent.projectId),
-    ]);
+      ),
+    db
+      .select()
+      .from(flowRevisions)
+      .where(eq(flowRevisions.id, settings.flowRevisionId)),
+    db
+      .select()
+      .from(platformAcpRunners)
+      .where(eq(platformAcpRunners.id, slot.runnerId)),
+    projectNeedsDependencySetup(db, intent.projectId),
+  ]);
 
   if (
     !flow ||
     !revision ||
     !runnerRow?.enabled ||
-    defaultMcp ||
     needsSetup ||
     flow.flowRefId !== settings.flowRefId ||
     flow.packageInstallId !== null ||
@@ -626,6 +654,7 @@ export async function rereadTaskFlowIsolationAuthority(
           and(
             eq(agents.id, requestedPlatformMcp.agentId),
             eq(agents.enabled, true),
+            isNull(agents.quarantinedAt),
             eq(agentProjectLinks.projectId, intent.projectId),
             eq(agentProjectLinks.enabled, true),
           ),
@@ -636,6 +665,20 @@ export async function rereadTaskFlowIsolationAuthority(
     }
     verifiedPlatformMcp = requestedPlatformMcp;
   }
+
+  const current = await readRunnerIsolationSettings(
+    { projectId: intent.projectId, runnerIds: [runner.id] },
+    db,
+  );
+  const httpMcpCheck = await resolveProjectApprovedHttpMcps(
+    db,
+    intent.projectId,
+    manifest.manifest,
+    settings.resolvedCapabilitySet,
+  );
+
+  if (!httpMcpCheck.ok) return null;
+  const egress = approvedEgressFromSettings(current, runner.id);
 
   const authority = resolveOfflineFlowAuthority({
     projectId: intent.projectId,
@@ -648,13 +691,13 @@ export async function rereadTaskFlowIsolationAuthority(
     resolvedCapabilitySet: settings.resolvedCapabilitySet,
     executionPolicy: settings.executionPolicy,
     ...(verifiedPlatformMcp ? { platformMcp: verifiedPlatformMcp } : {}),
+    ...(httpMcpCheck.httpMcps.length > 0
+      ? { httpMcps: httpMcpCheck.httpMcps }
+      : {}),
+    ...(egress ? { egress } : {}),
   });
 
   if (!authority) return null;
-  const current = await readRunnerIsolationSettings(
-    { projectId: intent.projectId, runnerIds: [runner.id] },
-    db,
-  );
 
   try {
     const decision = offlineAgentIsolationDecision(current, {
@@ -667,6 +710,7 @@ export async function rereadTaskFlowIsolationAuthority(
 
     if (
       !decision ||
+      !isApprovedOfflineNetworkPolicy(decision.policy) ||
       retryDigest(decision) !== retryDigest(slot.isolationDecision)
     )
       return null;

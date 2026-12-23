@@ -13,13 +13,14 @@ import {
   parseCommandReceiptV2,
 } from "../../../runtime/command-evidence";
 import { canonicalCommandJson } from "../../../runtime/command-json";
-import { parseIsolationApplied } from "../../../runtime/execution-isolation";
+import { parseIsolationApplied, parseIsolationRetirement } from "../../../runtime/execution-isolation";
 import { parseCapabilityEvidenceEnvelope } from "../../../runtime/structured-ask-capability";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { executionCommands, executionIsolationBindings } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { createReceiptRequestDigest } from "./command-receipt";
 import { readCreateIntent } from "./create-intent";
+import { wasProvenUnsent } from "./outbound-command-continuity";
 import { notifyRunIsolationChanged } from "@/lib/runs/peek-wake";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
 
@@ -185,6 +186,136 @@ export function matchesStoredIsolationRetirement(
     binding.retirementDigest === proof.evidenceDigest &&
     binding.physicalRetiredAt?.getTime() === Date.parse(proof.observedAt)
   );
+}
+
+export class SessionIsolationSettlementError extends Error {
+  constructor(commandId: string) {
+    super(
+      `Session command ${commandId} cannot settle without its original isolation binding and retirement proof`,
+    );
+    this.name = "SessionIsolationSettlementError";
+  }
+}
+
+async function retirePendingNoStartSessionBinding(
+  tx: Db,
+  command: ExecutionCommand,
+  hostKey: string,
+): Promise<IsolationRetirement> {
+  const { intent, envelope } = readCreateIntent(command, hostKey);
+  const admitted = intent.isolationIntent;
+
+  if (!admitted) throw new SessionIsolationSettlementError(command.id);
+  const [binding] = await tx
+    .select()
+    .from(executionIsolationBindings)
+    .where(eq(executionIsolationBindings.commandId, command.id))
+    .for("update");
+
+  if (
+    command.retiredAt ||
+    !binding ||
+    binding.compactedAt ||
+    binding.claimToken ||
+    binding.ownerKind !== "acp_session" ||
+    binding.commandId !== command.id ||
+    binding.executionHostId !== command.executionHostId ||
+    binding.hostKey !== hostKey ||
+    binding.hostKey !== admitted.target.hostKey ||
+    binding.hostStoreId !== admitted.target.storeId ||
+    binding.hostBootId !== admitted.target.bootId ||
+    binding.capabilityDigest !== admitted.target.capabilityDigest ||
+    binding.runId !== command.runId ||
+    binding.assignmentId !== command.executionAssignmentId ||
+    binding.assignmentEpoch !== command.assignmentEpoch ||
+    binding.createGeneration !== intent.generation ||
+    binding.requestDigest !== intent.requestSha256 ||
+    binding.policyDigest !== admitted.policyDigest ||
+    binding.authorityDigest !== admitted.authorityDigest ||
+    binding.workspaceHandle !== admitted.target.workspace?.id ||
+    binding.workspaceGeneration !== admitted.target.workspace?.generation ||
+    binding.slotKey !== admitted.owner.slot ||
+    binding.sessionName !== (envelope.payload.sessionName ?? "default") ||
+    canonicalCommandJson(admitted) !== canonicalCommandJson(binding.isolationIntent) ||
+    binding.state !== "pending" ||
+    binding.executionId ||
+    binding.appliedAt ||
+    binding.stopRequestedAt
+  )
+    throw new SessionIsolationSettlementError(command.id);
+
+  const observedAt = new Date().toISOString();
+  const proof = parseIsolationRetirement({
+    version: 1,
+    owner: admitted.owner,
+    target: admitted.target,
+    policyDigest: admitted.policyDigest,
+    reason: "no_start",
+    observedAt,
+    evidenceDigest: workspaceEvidenceDigest({
+      protocol: "web-session-no-start.v1",
+      bindingId: binding.id,
+      requestDigest: intent.requestSha256,
+      attempts: command.attempts,
+      observedAt,
+    }),
+  });
+
+  await tx
+    .update(executionIsolationBindings)
+    .set({
+      state: "retired",
+      holdReason: null,
+      executionId: null,
+      retirementKind: proof.reason,
+      retirementDigest: proof.evidenceDigest,
+      physicalRetiredAt: new Date(proof.observedAt),
+      nextRetryAt: null,
+      claimToken: null,
+      claimExpiresAt: null,
+    })
+    .where(eq(executionIsolationBindings.id, binding.id));
+  await publishRunIsolationChanged(tx, command.runId, binding.id, "retired");
+
+  return proof;
+}
+
+/** Retire a pending session binding when the locked command proves delivery never began. */
+export async function foldUnsentSessionIsolationRetirement(
+  tx: Db,
+  command: ExecutionCommand,
+  hostKey: string,
+): Promise<IsolationRetirement> {
+  if (
+    command.kind !== "session.create" ||
+    (command.state !== "queued" && command.state !== "delivering") ||
+    command.transportState !== "not_sent" ||
+    command.acceptedAt ||
+    command.terminalEventId ||
+    !wasProvenUnsent(command)
+  )
+    throw new SessionIsolationSettlementError(command.id);
+
+  return retirePendingNoStartSessionBinding(tx, command, hostKey);
+}
+
+/** Retire a pending session binding after deliverCommand already fenced an unsent command. */
+export async function retireUnsentTerminalSessionIsolation(
+  tx: Db,
+  command: ExecutionCommand,
+  hostKey: string,
+): Promise<IsolationRetirement> {
+  if (
+    command.kind !== "session.create" ||
+    (command.state !== "failed" && command.state !== "fenced") ||
+    command.transportState !== "not_sent" ||
+    command.acceptedAt ||
+    command.terminalEventId ||
+    !wasProvenUnsent(command)
+  )
+    throw new SessionIsolationSettlementError(command.id);
+
+  return retirePendingNoStartSessionBinding(tx, command, hostKey);
 }
 
 /** Fold under the caller's owner transaction, before releasing the command and binding locks. */

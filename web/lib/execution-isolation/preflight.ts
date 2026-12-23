@@ -11,18 +11,30 @@ import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 
 import { offlineCommandPrefix } from "./offline-commands";
+import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { normalizeNodeMcps } from "@/lib/config.schema";
 import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
-import { capabilityRecords, flowRevisions } from "@/lib/db/schema";
+import {
+  agentProjectLinks,
+  agents,
+  flowRevisions,
+} from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import {
   evaluateIsolationDemand,
   readRetainedIsolationDemand,
-  requiresIsolation,
 } from "@/lib/execution-host/operation-demand";
 import { directRunnersAreReady } from "@/lib/execution-host/project-run-readiness";
 import { projectNeedsDependencySetup } from "@/lib/execution-host/project-setup-demand";
-import { protectedFacadeOrigin } from "./project-facade";
+import {
+  isMaisterFacadePolicy,
+  requiresIsolation,
+  settingsRequireIsolation,
+} from "./policy-helpers";
+import {
+  protectedFacadeOrigin,
+  resolveProjectApprovedHttpMcps,
+} from "./project-facade";
 import { capabilityBearingSettings } from "@/lib/flows/enforcement";
 import { compileManifest } from "@/lib/flows/graph/compile";
 import { flowTraversalRequirements } from "@/lib/flows/graph/traversal-requirements";
@@ -38,8 +50,13 @@ const offlineCompanions = z.strictObject({
   flow_setup: z.enum(["not_required", "protected_workspace"]),
   requirement_probe: z.enum(["not_required", "protected_workspace"]),
   flow_command: z.enum(["not_required", "protected_workspace"]),
-  platform_mcp: z.enum(["disabled", "protected_project_run"]),
-  selected_mcp: notRequired,
+  platform_mcp: z.enum([
+    "disabled",
+    "protected_project_run",
+    "protected_flow_node",
+    "protected_company",
+  ]),
+  selected_mcp: z.enum(["not_required", "protected_http"]),
   package_code: notRequired,
 });
 
@@ -137,38 +154,76 @@ export async function assertProtectedWorkspacePreflight(
   if (workspace && (run.runKind !== "flow" || input.mode !== "ownWorktree"))
     refuseUnqualifiedCompanion("flow_command");
   let commandCount = 0;
+  let hasApprovedHttpMcp = false;
   const [slot] = demand.isolation.slots;
-  const paired = demand.isolation.slots.length === 1 && slot.required &&
-    slot.policy.mcpIds.length === 1 && slot.policy.mcpIds[0] === "maister";
+  const paired =
+    demand.isolation.slots.length === 1 &&
+    slot.required &&
+    isMaisterFacadePolicy(slot.policy);
+
   if (run.runKind === "flow") {
-    if (paired) refuseUnqualifiedCompanion("platform_mcp");
-    commandCount = await assertOfflineFlowCompanions(db, run, probeCount, workspace, input.flowSetupRevisionId);
+    if (
+      paired &&
+      (input.mode !== "ownWorktree" ||
+        !protectedFacadeOrigin() ||
+        !run.projectId ||
+        slot.sourceRevisions.project?.id !== run.projectId)
+    )
+      refuseUnqualifiedCompanion("platform_mcp");
+    const flowCompanions = await assertOfflineFlowCompanions(
+      db,
+      run,
+      probeCount,
+      workspace,
+      input.flowSetupRevisionId,
+      slot,
+      paired,
+    );
+
+    commandCount = flowCompanions.commandCount;
+    hasApprovedHttpMcp = flowCompanions.hasHttpMcp;
   } else {
-    if (!input.agentCompanions || input.agentCompanions.platformMcp !== paired ||
-        (paired && (input.mode !== "ownWorktree" || !protectedFacadeOrigin() ||
-          !run.projectId || slot.sourceRevisions.project?.id !== run.projectId)))
+    const validProjectPaired =
+      run.projectId !== null &&
+      input.mode === "ownWorktree" &&
+      Boolean(protectedFacadeOrigin()) &&
+      slot.sourceRevisions.project?.id === run.projectId;
+    const validCompanyPaired =
+      run.projectId === null &&
+      input.mode === "emptyDirectory" &&
+      slot.policy.workspace === "none" &&
+      Boolean(protectedFacadeOrigin()) &&
+      slot.sourceRevisions.project === null;
+
+    if (
+      !input.agentCompanions ||
+      input.agentCompanions.platformMcp !== paired ||
+      (paired && !validProjectPaired && !validCompanyPaired)
+    )
       refuseUnqualifiedCompanion("platform_mcp");
     if (input.agentCompanions.selectedMcp)
       refuseUnqualifiedCompanion("selected_mcp");
     if (input.agentCompanions.packageCode)
       refuseUnqualifiedCompanion("package_code");
-  }
-  if (run.projectId !== null) {
-    const [defaultMcp] = await db
-      .select({ id: capabilityRecords.id })
-      .from(capabilityRecords)
-      .where(
-        and(
-          eq(capabilityRecords.projectId, run.projectId),
-          eq(capabilityRecords.kind, "mcp"),
-          eq(capabilityRecords.selectedByDefault, true),
-          eq(capabilityRecords.selectable, true),
-          isNull(capabilityRecords.disabledAt),
-        ),
-      )
-      .limit(1);
+    if (run.projectId !== null) {
+      const httpMcpCheck = await resolveProjectApprovedHttpMcps(
+        db,
+        run.projectId,
+        null,
+        null,
+      );
 
-    if (defaultMcp) refuseUnqualifiedCompanion("selected_mcp");
+      if (!httpMcpCheck.ok) refuseUnqualifiedCompanion("selected_mcp");
+      if (httpMcpCheck.httpMcps.length > 0) {
+        if (
+          slot.policy.network !== "allowlist" ||
+          (slot.policy.serviceIds.length === 0 &&
+            slot.policy.destinationIds.length === 0)
+        )
+          refuseUnqualifiedCompanion("selected_mcp");
+        hasApprovedHttpMcp = true;
+      }
+    }
   }
 
   await requireProtectedRunnerReadiness(db, host, demand);
@@ -183,8 +238,14 @@ export async function assertProtectedWorkspacePreflight(
     flow_setup: input.flowSetupRevisionId ? "protected_workspace" : "not_required",
     requirement_probe: probeCount ? "protected_workspace" : "not_required",
     flow_command: commandCount ? "protected_workspace" : "not_required",
-    platform_mcp: paired ? "protected_project_run" : "disabled",
-    selected_mcp: "not_required",
+    platform_mcp: paired
+      ? run.runKind === "flow"
+        ? "protected_flow_node"
+        : run.projectId === null
+          ? "protected_company"
+          : "protected_project_run"
+      : "disabled",
+    selected_mcp: hasApprovedHttpMcp ? "protected_http" : "not_required",
     package_code: "not_required",
   });
 }
@@ -229,9 +290,7 @@ export async function assertLaunchIsolationBeforePreparation(
   } else if (
     capture === undefined &&
     settings.admissionState === "prepare" &&
-    !settings.platform.policy?.required &&
-    !settings.project?.policy?.required &&
-    ![...settings.runners.values()].some(({ policy }) => policy?.required)
+    !settingsRequireIsolation(settings)
   ) {
     return;
   }
@@ -245,12 +304,14 @@ export async function assertLaunchIsolationBeforePreparation(
 
 async function assertOfflineFlowCompanions(
   db: Pick<Db, "select">,
-  run: Pick<Run, "flowRevisionId" | "resultContract" | "knowledgeAccess">,
+  run: Pick<Run, "projectId" | "flowRevisionId" | "resultContract" | "knowledgeAccess">,
   probeCount: number,
   workspace: StoredIsolationDecision | null,
-  setupRevisionId?: string,
-): Promise<number> {
-  if (!run.flowRevisionId) refuseUnqualifiedCompanion("inventory");
+  setupRevisionId: string | undefined,
+  slot: StoredIsolationDecision,
+  paired: boolean,
+): Promise<Readonly<{ commandCount: number; hasHttpMcp: boolean }>> {
+  if (!run.flowRevisionId || !run.projectId) refuseUnqualifiedCompanion("inventory");
   const [flow] = await db
     .select({ manifest: flowRevisions.manifest, setupStatus: flowRevisions.setupStatus, execTrust: flowRevisions.execTrust })
     .from(flowRevisions)
@@ -266,14 +327,79 @@ async function assertOfflineFlowCompanions(
       (setupRevisionId && (flow.setupStatus !== "done" || flow.execTrust !== "trusted")))
     refuseUnqualifiedCompanion("flow_setup");
   if ((manifest.requirements?.length ?? 0) !== probeCount) refuseUnqualifiedCompanion("requirement_probe");
+
+  const httpMcpCheck = await resolveProjectApprovedHttpMcps(
+    db,
+    run.projectId,
+    manifest,
+    null,
+  );
+
+  if (!httpMcpCheck.ok) refuseUnqualifiedCompanion("selected_mcp");
+  const hasHttpMcp = httpMcpCheck.httpMcps.length > 0;
+
+  if (
+    hasHttpMcp &&
+    (slot.policy.network !== "allowlist" ||
+      (slot.policy.serviceIds.length === 0 &&
+        slot.policy.destinationIds.length === 0))
+  )
+    refuseUnqualifiedCompanion("selected_mcp");
+
+  if (paired) {
+    const commands = offlineCommandPrefix(manifest);
+    const authorNode = commands ? manifest.nodes[commands.length] : undefined;
+    const nodeAgentId =
+      authorNode?.type === "ai_coding" &&
+      typeof authorNode.settings?.agent === "string"
+        ? authorNode.settings.agent
+        : undefined;
+
+    if (!nodeAgentId) refuseUnqualifiedCompanion("platform_mcp");
+    const [agentLink] = await db
+      .select({ id: agents.id })
+      .from(agents)
+      .innerJoin(agentProjectLinks, eq(agentProjectLinks.agentId, agents.id))
+      .where(
+        and(
+          eq(agents.id, nodeAgentId),
+          eq(agents.enabled, true),
+          isNull(agents.quarantinedAt),
+          eq(agentProjectLinks.projectId, run.projectId),
+          eq(agentProjectLinks.enabled, true),
+        ),
+      )
+      .limit(1);
+
+    if (!agentLink) refuseUnqualifiedCompanion("platform_mcp");
+    try {
+      const effective = await resolveEffectiveAgentDefinition(
+        { agentId: nodeAgentId, projectId: run.projectId },
+        db,
+      );
+
+      if (!effective.parsed.platformMcp || effective.requestedPlatformMcp !== true)
+        refuseUnqualifiedCompanion("platform_mcp");
+    } catch {
+      refuseUnqualifiedCompanion("platform_mcp");
+    }
+  }
+
   const companion = flowCompanionRefusal(
     manifest,
     usesStructuredKnowledgeContext(run),
     workspace,
+    hasHttpMcp
+      ? { approvedHttpMcpRefs: new Set(httpMcpCheck.httpMcps.map((entry) => entry.refId)) }
+      : undefined,
   );
 
   if (companion) refuseUnqualifiedCompanion(companion);
-  return workspace ? (offlineCommandPrefix(manifest)?.length ?? 0) : 0;
+
+  return {
+    commandCount: workspace ? (offlineCommandPrefix(manifest)?.length ?? 0) : 0,
+    hasHttpMcp,
+  };
 }
 
 /** Conservative classification from the exact compiled Flow that owns the workload. */
@@ -281,6 +407,7 @@ export function flowCompanionRefusal(
   manifest: FlowYamlV1,
   structuredKnowledge: boolean,
   workspace?: StoredIsolationDecision | null,
+  options?: Readonly<{ approvedHttpMcpRefs?: ReadonlySet<string> }>,
 ): keyof ProtectedCompanionInventory | null {
   const commands = workspace?.required && workspace.slot === "workspace_command"
     ? offlineCommandPrefix(manifest)
@@ -309,8 +436,11 @@ export function flowCompanionRefusal(
     )
   )
     return "platform_mcp";
+  const approvedHttpMcpRefs = options?.approvedHttpMcpRefs;
+  const manifestMcps = manifest.mcps ?? [];
+
   if (
-    manifest.mcps?.length ||
+    manifestMcps.some((ref) => !approvedHttpMcpRefs?.has(ref)) ||
     Object.values(manifest.runner_profiles ?? {}).some(
       (profile) => profile.capabilities?.mcps?.length,
     )
@@ -321,7 +451,11 @@ export function flowCompanionRefusal(
     const settings = capabilityBearingSettings(node.nodeType, node.settings);
     const selection = normalizeNodeMcps(settings?.mcps);
 
-    if (selection.required.length || selection.additional.length)
+    if (
+      [...selection.required, ...selection.additional].some(
+        (ref) => !approvedHttpMcpRefs?.has(ref),
+      )
+    )
       return "selected_mcp";
     if (
       node.settings &&

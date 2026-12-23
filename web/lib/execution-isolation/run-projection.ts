@@ -22,6 +22,10 @@ import { readRetainedIsolationDemand } from "@/lib/execution-host/operation-dema
 const MAX_SLOTS = 64;
 const BROWSER_SLOT_KEY = /^[^\x00-\x1f\x7f]{1,256}$/u;
 const ISOLATED_SLOT_KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u;
+const WORKSPACE_COMMAND_SLOT_SQL = sql.raw("'workspace_command'");
+
+const effectiveSlotKey = sql<string>`CASE WHEN ${bindings.ownerKind} = 'workspace_command' THEN ${WORKSPACE_COMMAND_SLOT_SQL} ELSE ${bindings.slotKey} END`;
+const statePriority = sql`CASE WHEN ${bindings.state} = 'held' THEN 0 WHEN ${bindings.state} <> 'retired' THEN 1 ELSE 2 END`;
 
 type BindingLifecycle = typeof bindings.$inferSelect.state;
 
@@ -46,8 +50,8 @@ export async function readRunIsolationProjection(
       .orderBy(runSessions.sessionName)
       .limit(MAX_SLOTS),
     db
-      .selectDistinctOn([bindings.slotKey], {
-        slotKey: bindings.slotKey,
+      .selectDistinctOn([effectiveSlotKey], {
+        slotKey: effectiveSlotKey,
         state: bindings.state,
         driver: bindings.driver,
         currentProof: sql<boolean>`
@@ -83,13 +87,20 @@ export async function readRunIsolationProjection(
       )
       .where(eq(bindings.runId, runId))
       .orderBy(
-        bindings.slotKey,
+        effectiveSlotKey,
+        statePriority,
         desc(executionCommands.createdAt),
         desc(bindings.id),
       )
       .limit(MAX_SLOTS),
     db
-      .selectDistinct({ slotKey: bindings.slotKey })
+      .selectDistinctOn([effectiveSlotKey], {
+        slotKey: effectiveSlotKey,
+        state: bindings.state,
+        workspace: sql<
+          RunIsolationSlot["workspace"]
+        >`${bindings.isolationIntent}->'policy'->>'workspace'`,
+      })
       .from(bindings)
       .innerJoin(runs, eq(runs.id, bindings.runId))
       .where(
@@ -99,7 +110,7 @@ export async function readRunIsolationProjection(
           ne(bindings.state, "retired"),
         ),
       )
-      .orderBy(bindings.slotKey)
+      .orderBy(effectiveSlotKey, statePriority, desc(bindings.id))
       .limit(MAX_SLOTS),
   ]);
   const decisions = [
@@ -113,9 +124,11 @@ export async function readRunIsolationProjection(
         : [],
     ),
   );
-  const outstandingPriorSlots = new Set(
-    priorScopes.flatMap(({ slotKey }) =>
-      slotKey && ISOLATED_SLOT_KEY.test(slotKey) ? [slotKey] : [],
+  const priorScopeBySlot = new Map(
+    priorScopes.flatMap((row) =>
+      row.slotKey && ISOLATED_SLOT_KEY.test(row.slotKey)
+        ? [[row.slotKey, row] as const]
+        : [],
     ),
   );
   const decisionsBySlot = new Map(
@@ -124,7 +137,7 @@ export async function readRunIsolationProjection(
   const slotKeys = new Set([
     ...decisionsBySlot.keys(),
     ...evidenceBySlot.keys(),
-    ...outstandingPriorSlots,
+    ...priorScopeBySlot.keys(),
     ...sessions
       .map(({ slotKey }) => slotKey)
       .filter((key) => BROWSER_SLOT_KEY.test(key)),
@@ -138,7 +151,8 @@ export async function readRunIsolationProjection(
       const slotKey = `slot-${alias}`;
       const decision = decisionsBySlot.get(internalSlotKey);
       const binding = evidenceBySlot.get(internalSlotKey);
-      const priorScopeHeld = outstandingPriorSlots.has(internalSlotKey);
+      const priorScope = priorScopeBySlot.get(internalSlotKey);
+      const priorScopeHeld = priorScope !== undefined;
 
       if (!decision?.required && !binding && !priorScopeHeld) {
         return {
@@ -160,10 +174,18 @@ export async function readRunIsolationProjection(
             ? "linux"
             : null;
       const workspace =
-        decision?.policy.workspace ?? binding?.workspace ?? null;
+        decision?.policy.workspace ??
+        binding?.workspace ??
+        priorScope?.workspace ??
+        null;
       const verified = Boolean(binding?.currentProof && os && workspace);
       const unavailable =
-        !verified && Boolean(binding?.noStart || binding?.state === "held");
+        !verified &&
+        Boolean(
+          binding?.noStart ||
+            binding?.state === "held" ||
+            priorScope?.state === "held",
+        );
 
       return {
         slotKey,

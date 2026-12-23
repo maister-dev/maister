@@ -7,12 +7,21 @@ import type { ParsedAgentDefinition } from "@/lib/agents/definition";
 import type { StoredIsolationCapture } from "@/lib/db/isolation-storage-types";
 import type { Db } from "@/lib/execution-host/db";
 
+import { eq } from "drizzle-orm";
+
+import {
+  approvedEgressFromSettings,
+  hasOnlyOfflineAllowedGrants,
+  isApprovedOfflineNetworkPolicy,
+  settingsRequireIsolation,
+} from "./policy-helpers";
 import { projectRunnerIsolation } from "@/lib/acp-runners/isolation-policy";
 import {
   loadRunnerIsolationSettings,
   readRunnerIsolationSettings,
 } from "@/lib/acp-runners/isolation-settings";
 import { assertStandaloneCompanyAgentDefinition } from "@/lib/agents/company-agent-definition";
+import { platformAcpRunners } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
 
@@ -41,21 +50,30 @@ export function supportsCompanyAgentIsolationCapture(
   }
 }
 
-function assertOptionalCompanyIsolation(
+function assertCompanyIsolationSettings(
   settings: LoadedRunnerIsolationSettings,
   runnerId: string,
-): void {
+  capabilityAgent?: string,
+): boolean {
   const runner = settings.runners.get(runnerId);
+  const required = settingsRequireIsolation(settings, [runnerId]);
+
+  if (settings.admissionState === "prepare") {
+    if (required) companyAgentIsolationUnavailable();
+
+    return false;
+  }
 
   if (
-    settings.platform.policy?.required ||
-    runner?.policy?.required ||
-    (settings.admissionState !== "prepare" &&
-      (!runner ||
-        Boolean(settings.platform.policy?.hardLimits?.length) ||
-        Boolean(runner.policy?.hardLimits?.length)))
+    (required && settings.admissionState !== "active") ||
+    (required && capabilityAgent !== "codex") ||
+    !runner ||
+    Boolean(settings.platform.policy?.hardLimits?.length) ||
+    Boolean(runner.policy?.hardLimits?.length)
   )
     companyAgentIsolationUnavailable();
+
+  return required;
 }
 
 /** Block unsupported protection before placement refreshes supervisor readiness. */
@@ -63,15 +81,26 @@ export async function preflightCompanyAgentIsolation(
   db: Db,
   runnerId: string,
 ): Promise<void> {
-  const settings = await readRunnerIsolationSettings(
-    { projectId: null, runnerIds: [runnerId] },
-    db,
-  );
+  const [settings, runnerRows] = await Promise.all([
+    readRunnerIsolationSettings(
+      { projectId: null, runnerIds: [runnerId] },
+      db,
+    ),
+    db
+      .select({ capabilityAgent: platformAcpRunners.capabilityAgent })
+      .from(platformAcpRunners)
+      .where(eq(platformAcpRunners.id, runnerId))
+      .limit(1),
+  ]);
 
-  assertOptionalCompanyIsolation(settings, runnerId);
+  assertCompanyIsolationSettings(
+    settings,
+    runnerId,
+    runnerRows[0]?.capabilityAgent,
+  );
 }
 
-/** Freeze the optional decision with the reviewed company assignment and exact runner. */
+/** Freeze the slot decision with the reviewed company assignment and exact runner. */
 export async function captureCompanyAgentIsolation(
   tx: Db,
   input: Readonly<{
@@ -87,10 +116,20 @@ export async function captureCompanyAgentIsolation(
     tx,
   );
 
-  assertOptionalCompanyIsolation(settings, runner.id);
+  const required = assertCompanyIsolationSettings(
+    settings,
+    runner.id,
+    runner.capabilityAgent,
+  );
+
   if (settings.admissionState === "prepare") return null;
   if (!supportsCompanyAgentIsolationCapture(definition, installationGrant))
     companyAgentIsolationUnavailable();
+
+  const useCompanyMcp = required && definition.platformMcp === true;
+  const egress = required
+    ? approvedEgressFromSettings(settings, runner.id)
+    : undefined;
 
   const { isolationDecision } = projectRunnerIsolation(
     runner,
@@ -101,18 +140,34 @@ export async function captureCompanyAgentIsolation(
         kind: "company",
         ownerId: snapshot.owner.companyId,
         authorityDigest: contentDigest(snapshot),
-        grants: {},
+        grants: {
+          ...(useCompanyMcp ? { mcpIds: ["maister"] } : {}),
+          ...(egress
+            ? {
+                serviceIds: egress.serviceIds,
+                destinationIds: egress.destinationIds,
+              }
+            : {}),
+        },
       },
-      workload: { demand: { workspace: "none", network: "none" } },
+      workload: {
+        ...(useCompanyMcp && { approvedMcpIds: ["maister"] }),
+        demand: {
+          workspace: "none",
+          ...(required ? {} : { network: "none" }),
+          ...(useCompanyMcp && { requiredGrants: { mcpIds: ["maister"] } }),
+        },
+      },
     },
     "none",
   );
 
   if (
     !isolationDecision ||
-    isolationDecision.required ||
-    isolationDecision.policy.network !== "none" ||
-    isolationDecision.policy.hardLimits.length > 0
+    isolationDecision.required !== required ||
+    !hasOnlyOfflineAllowedGrants(isolationDecision.policy) ||
+    !isApprovedOfflineNetworkPolicy(isolationDecision.policy) ||
+    (!required && isolationDecision.policy.network !== "none")
   )
     companyAgentIsolationUnavailable();
 

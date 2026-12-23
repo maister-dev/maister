@@ -28,6 +28,10 @@ import { evaluateHostCapability } from "./capability-decision";
 import { readQualifiedIsolationCapability } from "./capability-evidence";
 import { flowFormConsumerKinds } from "@/lib/flows/graph/form-consumers";
 import { placementUploadCapabilityRefusal } from "./project-readiness-predicate";
+import {
+  isMaisterFacadePolicy,
+  requiresIsolation,
+} from "@/lib/execution-isolation/policy-helpers";
 
 import { consensusAgentSlots } from "@/lib/flows/graph/consensus/agent-slots";
 import { getAdapterSupportById } from "@/lib/acp-runners/adapter-support";
@@ -95,10 +99,7 @@ const sessionOperations = [
   "listSessionsForRun", "deliverInput", "probeProjectFacade",
 ];
 
-export function requiresIsolation(capture: PlacementDemand["isolation"]): boolean {
-  return capture === null ||
-    Boolean(capture && (capture.workspace?.required || capture.slots.some(({ required }) => required)));
-}
+export { requiresIsolation };
 
 export function taskIsolationCapture(
   version: number | null | undefined,
@@ -147,7 +148,8 @@ export async function readRetainedIsolationDemand(
 export function evaluateIsolationDemand(
   host: ExecutionHost,
   lease: ActiveDeliveryLease | null,
-  demand: Pick<PlacementDemand, "isolation" | "runnerIds" | "sessionRunners">,
+  demand: Pick<PlacementDemand, "isolation" | "runnerIds" | "sessionRunners"> &
+    Readonly<{ companyId?: string; projectId?: string }>,
   operations?: readonly string[],
 ): { reason: "isolation_unavailable" | null; digest?: string } {
   const { isolation } = demand;
@@ -174,9 +176,18 @@ export function evaluateIsolationDemand(
   for (const { decision, workloadClass } of requirements) {
     const policy = decision.policy;
     const needsFacade = policy.mcpIds.length > 0;
+    const hasProjectScope =
+      Boolean(decision.sourceRevisions.project) && !demand.companyId;
+    const hasCompanyScope =
+      decision.sourceRevisions.project === null &&
+      policy.workspace === "none" &&
+      !demand.projectId;
     if (needsFacade && (host.kind !== "local_direct" || evidence.capability.driver !== "darwin_seatbelt" ||
-        workloadClass !== "acp_session" || !decision.sourceRevisions.project ||
-        policy.mcpIds.length !== 1 || policy.mcpIds[0] !== "maister")) return refuse;
+        workloadClass !== "acp_session" || (!hasProjectScope && !hasCompanyScope) ||
+        !isMaisterFacadePolicy(policy))) return refuse;
+    if (policy.network === "allowlist" &&
+        policy.serviceIds.length === 0 && policy.destinationIds.length === 0)
+      return refuse;
     if (isolationPolicyDigest(policy) !== decision.policyDigest ||
       !evidence.capability.profiles.some((profile) =>
         profile.workloadClass === workloadClass &&

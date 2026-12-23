@@ -23,22 +23,29 @@ import { canonicalCommandJson } from "../../../runtime/command-json";
 
 import { createIntentError, readCreateIntent } from "./create-intent";
 import {
-  readRetainedIsolationDemand,
+  approvedEgressFromSettings,
   requiresIsolation,
-} from "./operation-demand";
+} from "@/lib/execution-isolation/policy-helpers";
+import { readRetainedIsolationDemand } from "./operation-demand";
 import { readQualifiedIsolationCapability } from "./capability-evidence";
 import { asAssignmentId } from "./types";
 
+import { runnerCatalogEntry } from "@/lib/acp-runners/catalog";
+import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
+import { snapshotRunner } from "@/lib/acp-runners/resolve";
 import { publishRunIsolationChanged } from "@/lib/execution-isolation/run-projection-events";
 import {
   agentProjectLinks,
   agents,
+  companySpecialistBindingRevisions,
+  companySpecialistBindings,
   executionCommands,
   executionHosts,
   executionIsolationBindings,
   flowRevisions,
   operationalIntegrityObservations,
   operationalWorkspaceResources,
+  platformAcpRunners,
   platformRuntimeSettings,
   runSessionIncarnations,
   runSessions,
@@ -50,9 +57,14 @@ import {
   runnerSupervisorInput,
 } from "@/lib/acp-runners/spawn-intent";
 import { MaisterError } from "@/lib/errors";
+import { agentDefinitionSha256 } from "@/lib/agents/activity-snapshot";
+import { supportsCompanyAgentIsolationCapture } from "@/lib/execution-isolation/company-agent-admission";
+import { companyExecutionSnapshotSchema } from "@/lib/agents/company-execution-types";
 import { parseAgentDefinitionSource } from "@/lib/agents/definition";
+import { resolveInstalledAgentDefinition } from "@/lib/agents/effective";
 import { rereadOperationalIsolationAuthority } from "@/lib/agents/operational-isolation";
 import { isOperationalHostBaselineV3 } from "@/lib/agents/operational-baseline";
+import { contentDigest } from "@/lib/evaluations/digest";
 import {
   matchesCompanyFacade,
   matchesDeclaredHttpMcpServer,
@@ -62,8 +74,9 @@ import {
   ownsFlowNodeFacadeToken,
   ownsProjectFacadeToken,
   protectedFacadeOrigin,
+  resolveProjectApprovedHttpMcps,
 } from "@/lib/execution-isolation/project-facade";
-import { rereadTaskAgentIsolationAuthority } from "@/lib/execution-isolation/agent-authority";
+import { isOfflineCodexRunner, rereadTaskAgentIsolationAuthority } from "@/lib/execution-isolation/agent-authority";
 import {
   rereadTaskFlowIsolationAuthority,
   type OfflineFlowPlatformMcp,
@@ -71,6 +84,7 @@ import {
 import { offlineCommandPrefix } from "@/lib/execution-isolation/offline-commands";
 import { classifyStoredFlowManifest } from "@/lib/flows/manifest-parser";
 import { requireProtectedRunnerReadiness } from "@/lib/execution-isolation/preflight";
+import { projectRunnerIsolation } from "@/lib/acp-runners/isolation-policy";
 
 export function isolationCreateUnavailable(): never {
   throw new MaisterError(
@@ -380,6 +394,7 @@ export async function readOperationalResume(
   } = input;
 
   if (operational === "none") {
+    const scopeKind = baseline.owner.scopeKind;
     const [resource] = await db
       .select({ id: operationalWorkspaceResources.id })
       .from(operationalWorkspaceResources)
@@ -387,8 +402,10 @@ export async function readOperationalResume(
         and(
           eq(operationalWorkspaceResources.id, baseline.owner.resourceId),
           eq(operationalWorkspaceResources.runId, runId),
-          eq(operationalWorkspaceResources.ownerKind, "project"),
-          eq(operationalWorkspaceResources.projectId, baseline.owner.scopeId),
+          eq(operationalWorkspaceResources.ownerKind, scopeKind),
+          scopeKind === "company"
+            ? eq(operationalWorkspaceResources.companyId, baseline.owner.scopeId)
+            : eq(operationalWorkspaceResources.projectId, baseline.owner.scopeId),
           eq(operationalWorkspaceResources.role, "primary"),
           eq(operationalWorkspaceResources.workspaceId, workspace.rowId),
           eq(operationalWorkspaceResources.executionHostId, host.id),
@@ -679,11 +696,14 @@ export async function readOfflineAdmission(
       kind: runs.runKind,
       stepId: runs.currentStepId,
       projectId: runs.projectId,
+      companyId: runs.companyId,
+      companyExecutionSnapshot: runs.companyExecutionSnapshot,
       agentId: runs.agentId,
       agentKind: runs.agentKind,
       agentWorkspace: runs.agentWorkspace,
       baseline: runs.operationalIntegrityBaseline,
       flowRevisionId: runs.flowRevisionId,
+      resolvedCapabilitySet: runs.resolvedCapabilitySet,
     })
     .from(runs)
     .where(
@@ -693,10 +713,15 @@ export async function readOfflineAdmission(
       ),
     );
 
+  const isCompanyRun = Boolean(
+    run && run.projectId === null && run.companyId != null,
+  );
+
   if (
     !run ||
-    !run.projectId ||
-    run.projectId !== slot.sourceRevisions.project?.id
+    (isCompanyRun
+      ? slot.sourceRevisions.project !== null
+      : !run.projectId || run.projectId !== slot.sourceRevisions.project?.id)
   )
     isolationCreateUnavailable();
   if (demand.isolation.workspace && run.kind !== "flow")
@@ -707,6 +732,14 @@ export async function readOfflineAdmission(
       : undefined;
 
   if (operational === null) isolationCreateUnavailable();
+  if (
+    isCompanyRun &&
+    (run.kind !== "agent" ||
+      operational !== "none" ||
+      !run.agentId ||
+      slot.policy.workspace !== "none")
+  )
+    isolationCreateUnavailable();
   const source =
     run.kind === "agent"
       ? ({ kind: "agent", ...(operational && { operational }) } as const)
@@ -715,8 +748,11 @@ export async function readOfflineAdmission(
         : isolationCreateUnavailable();
   const owner = { kind: "run", id: assignment.runId } as const;
   let flowPlatformMcp: OfflineFlowPlatformMcp | undefined;
+  let parsedFlowManifest:
+    | ReturnType<typeof classifyStoredFlowManifest>
+    | undefined;
 
-  if (source.kind === "flow" && run.flowRevisionId) {
+  if (source.kind === "flow" && run.flowRevisionId && run.projectId) {
     const [[platformSettings], [revision]] = await Promise.all([
       db
         .select({ isolationPolicy: platformRuntimeSettings.isolationPolicy })
@@ -730,6 +766,8 @@ export async function readOfflineAdmission(
     const parsedManifest = revision
       ? classifyStoredFlowManifest(revision.manifest)
       : undefined;
+
+    parsedFlowManifest = parsedManifest;
     const commands = parsedManifest?.compatible
       ? offlineCommandPrefix(parsedManifest.manifest)
       : undefined;
@@ -768,10 +806,13 @@ export async function readOfflineAdmission(
         );
 
         if (agentContent !== null) {
-          const parsedAgent = parseAgentDefinitionSource(
-            agentRow.id,
-            agentContent,
-          );
+          let parsedAgent: ReturnType<typeof parseAgentDefinitionSource>;
+
+          try {
+            parsedAgent = parseAgentDefinitionSource(agentRow.id, agentContent);
+          } catch {
+            isolationCreateUnavailable();
+          }
 
           if (
             parsedAgent.parsed.platformMcp &&
@@ -787,16 +828,181 @@ export async function readOfflineAdmission(
       }
     }
   }
-  const authority =
-    source.kind === "agent"
-      ? operational
-        ? await rereadOperationalIsolationAuthority(db, assignment.runId)
-        : await rereadTaskAgentIsolationAuthority(db, owner)
-      : await rereadTaskFlowIsolationAuthority(
-          db,
-          owner,
-          flowPlatformMcp ? { platformMcp: flowPlatformMcp } : undefined,
-        );
+
+  let authority:
+    | Awaited<ReturnType<typeof rereadOperationalIsolationAuthority>>
+    | Awaited<ReturnType<typeof rereadTaskAgentIsolationAuthority>>
+    | Awaited<ReturnType<typeof rereadTaskFlowIsolationAuthority>>;
+  let preloadedSettings:
+    | Awaited<ReturnType<typeof readRunnerIsolationSettings>>
+    | undefined;
+
+  if (isCompanyRun && run.companyId && run.agentId) {
+    const parsedSnapshot = companyExecutionSnapshotSchema.safeParse(
+      run.companyExecutionSnapshot,
+    );
+
+    if (
+      !parsedSnapshot.success ||
+      parsedSnapshot.data.owner.companyId !== run.companyId ||
+      contentDigest(parsedSnapshot.data) !== slot.sourceRevisions.authorityDigest
+    )
+      isolationCreateUnavailable();
+
+    const [[bindingRow], [agentRow], [runnerRow]] = await Promise.all([
+      db
+        .select({
+          companyId: companySpecialistBindings.companyId,
+          agentId: companySpecialistBindings.agentId,
+          snapshot: companySpecialistBindingRevisions.snapshot,
+          snapshotDigest: companySpecialistBindingRevisions.snapshotDigest,
+        })
+        .from(companySpecialistBindings)
+        .innerJoin(
+          companySpecialistBindingRevisions,
+          and(
+            eq(
+              companySpecialistBindingRevisions.bindingId,
+              companySpecialistBindings.id,
+            ),
+            eq(
+              companySpecialistBindingRevisions.revision,
+              parsedSnapshot.data.specialistBinding.revision,
+            ),
+          ),
+        )
+        .where(
+          eq(
+            companySpecialistBindings.id,
+            parsedSnapshot.data.specialistBinding.id,
+          ),
+        )
+        .limit(1),
+      db
+        .select({
+          enabled: agents.enabled,
+          quarantinedAt: agents.quarantinedAt,
+        })
+        .from(agents)
+        .where(eq(agents.id, run.agentId))
+        .limit(1),
+      slot.runnerId
+        ? db
+            .select()
+            .from(platformAcpRunners)
+            .where(eq(platformAcpRunners.id, slot.runnerId))
+            .limit(1)
+        : Promise.resolve([]),
+    ]);
+
+    if (
+      !bindingRow ||
+      bindingRow.companyId !== run.companyId ||
+      bindingRow.agentId !== run.agentId ||
+      !bindingRow.snapshot.enabled ||
+      bindingRow.snapshot.detachedAt !== null ||
+      bindingRow.snapshot.coordinatorFlowRevisionId !== null ||
+      bindingRow.snapshotDigest !==
+        parsedSnapshot.data.specialistBinding.snapshotSha256 ||
+      !agentRow?.enabled ||
+      agentRow.quarantinedAt !== null ||
+      !runnerRow?.enabled
+    )
+      isolationCreateUnavailable();
+
+    let effective: Awaited<ReturnType<typeof resolveInstalledAgentDefinition>>;
+
+    try {
+      effective = await resolveInstalledAgentDefinition(db as never, {
+        agentId: run.agentId,
+        packageInstallId: bindingRow.snapshot.packageInstallId,
+      });
+    } catch {
+      isolationCreateUnavailable();
+    }
+
+    if (
+      !supportsCompanyAgentIsolationCapture(
+        effective.parsed,
+        Boolean(bindingRow.snapshot.installationGrant),
+      ) ||
+      agentDefinitionSha256(effective.parsed) !==
+        bindingRow.snapshot.definitionSha256 ||
+      effective.parsed.platformMcp !== (slot.policy.mcpIds.length > 0)
+    )
+      isolationCreateUnavailable();
+
+    const runner = snapshotRunner(runnerCatalogEntry(runnerRow));
+
+    if (!isOfflineCodexRunner(runner)) isolationCreateUnavailable();
+
+    preloadedSettings = await readRunnerIsolationSettings(
+      { projectId: null, runnerIds: [runner.id] },
+      db,
+    );
+    if (preloadedSettings.admissionState !== "active")
+      isolationCreateUnavailable();
+
+    const useCompanyMcp = effective.parsed.platformMcp === true;
+    const egress = approvedEgressFromSettings(preloadedSettings, runner.id);
+    const companyAuthority = {
+      kind: "company" as const,
+      ownerId: run.companyId,
+      authorityDigest: slot.sourceRevisions.authorityDigest,
+      grants: {
+        ...(useCompanyMcp ? { mcpIds: ["maister"] as const } : {}),
+        ...(egress
+          ? {
+              serviceIds: egress.serviceIds,
+              destinationIds: egress.destinationIds,
+            }
+          : {}),
+      },
+    };
+    const { isolationDecision } = projectRunnerIsolation(
+      runner,
+      slot.slot,
+      {
+        settings: preloadedSettings,
+        authority: companyAuthority,
+        workload: {
+          ...(useCompanyMcp && { approvedMcpIds: ["maister"] }),
+          demand: {
+            workspace: "none",
+            ...(useCompanyMcp && { requiredGrants: { mcpIds: ["maister"] } }),
+          },
+        },
+      },
+      "none",
+    );
+
+    if (
+      !isolationDecision ||
+      !isolationDecision.required ||
+      isolationDecision.policyDigest !== slot.policyDigest
+    )
+      isolationCreateUnavailable();
+
+    authority = {
+      runner,
+      authority: companyAuthority,
+      workload: {
+        ...(useCompanyMcp && { approvedMcpIds: ["maister"] }),
+        demand: { workspace: "none" },
+      },
+    };
+  } else {
+    authority =
+      source.kind === "agent"
+        ? operational
+          ? await rereadOperationalIsolationAuthority(db, assignment.runId)
+          : await rereadTaskAgentIsolationAuthority(db, owner)
+        : await rereadTaskFlowIsolationAuthority(
+            db,
+            owner,
+            flowPlatformMcp ? { platformMcp: flowPlatformMcp } : undefined,
+          );
+  }
 
   if (
     source.kind === "flow" &&
@@ -809,7 +1015,8 @@ export async function readOfflineAdmission(
     !authority ||
     authority.authority.authorityDigest !==
       slot.sourceRevisions.authorityDigest ||
-    authority.authority.ownerId !== slot.sourceRevisions.project?.id ||
+    authority.authority.ownerId !==
+      (isCompanyRun ? run.companyId : slot.sourceRevisions.project?.id) ||
     canonicalCommandJson(authority.authority.grants.mcpIds ?? []) !==
       canonicalCommandJson(slot.policy.mcpIds)
   )
@@ -861,6 +1068,8 @@ export async function readOfflineAdmission(
         : operational === "repo_read"
           ? "ephemeral_checkout"
           : "worktree";
+    const expectedScopeKind = isCompanyRun ? "company" : "project";
+    const expectedScopeId = isCompanyRun ? run.companyId : run.projectId;
 
     if (
       assignment.placementReason !== "launch" ||
@@ -869,8 +1078,8 @@ export async function readOfflineAdmission(
       !isOperationalHostBaselineV3(baseline) ||
       baseline.generation !== 1 ||
       baseline.resourceKind !== resourceKind ||
-      baseline.owner.scopeKind !== "project" ||
-      baseline.owner.scopeId !== run.projectId ||
+      baseline.owner.scopeKind !== expectedScopeKind ||
+      baseline.owner.scopeId !== expectedScopeId ||
       baseline.owner.executionHostId !== host.id ||
       baseline.owner.hostStoreId !== evidence.capability.storeId ||
       baseline.owner.workspaceId !== workspace.rowId ||
@@ -891,7 +1100,7 @@ export async function readOfflineAdmission(
             eq(operationalWorkspaceResources.id, baseline.owner.resourceId),
             eq(operationalWorkspaceResources.runId, assignment.runId),
             eq(operationalWorkspaceResources.ownerKind, "project"),
-            eq(operationalWorkspaceResources.projectId, run.projectId),
+            eq(operationalWorkspaceResources.projectId, run.projectId!),
             eq(operationalWorkspaceResources.role, "primary"),
             eq(operationalWorkspaceResources.workspaceId, workspace.rowId),
             eq(operationalWorkspaceResources.executionHostId, host.id),
@@ -942,12 +1151,54 @@ export async function readOfflineAdmission(
     });
   }
 
+  let allowedEgress: OfflineAdmission["allowedEgress"];
+
+  if (slot.policy.network === "allowlist") {
+    const currentSettings =
+      preloadedSettings ??
+      (slot.runnerId
+        ? await readRunnerIsolationSettings(
+            { projectId: run.projectId, runnerIds: [slot.runnerId] },
+            db,
+          )
+        : isolationCreateUnavailable());
+    const currentEgress = slot.runnerId
+      ? approvedEgressFromSettings(currentSettings, slot.runnerId)
+      : undefined;
+
+    if (!currentEgress) isolationCreateUnavailable();
+
+    let httpMcpOrigins: readonly string[] = [];
+
+    if (run.projectId !== null) {
+      const httpMcpCheck = await resolveProjectApprovedHttpMcps(
+        db,
+        run.projectId,
+        parsedFlowManifest?.compatible ? parsedFlowManifest.manifest : null,
+        run.resolvedCapabilitySet ?? null,
+      );
+
+      if (!httpMcpCheck.ok) isolationCreateUnavailable();
+      httpMcpOrigins = [
+        ...new Set(httpMcpCheck.httpMcps.map((entry) => entry.origin)),
+      ].sort();
+    }
+
+    allowedEgress = {
+      serviceIds: currentEgress.serviceIds,
+      destinationIds: currentEgress.destinationIds,
+      ...(httpMcpOrigins.length > 0 ? { httpMcpOrigins } : {}),
+    };
+  }
+
   return {
     source,
     slot,
     runner: authority.runner,
     authorityDigest: authority.authority.authorityDigest,
     ...(operationalResume && { operationalResume }),
+    ...(allowedEgress && { allowedEgress }),
+    ...(isCompanyRun && run.companyId ? { companyId: run.companyId } : {}),
     ...(slot.policy.mcpIds.length && {
       webOrigin: protectedFacadeOrigin(),
       agentId: run.agentId ?? undefined,

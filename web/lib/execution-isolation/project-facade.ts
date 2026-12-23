@@ -2,11 +2,21 @@ import "server-only";
 
 import type { CreateSessionPayload } from "@/lib/execution-host/contracts";
 import type { Db } from "@/lib/execution-host/db";
+import type { FlowYamlV1 } from "@/lib/config.schema";
+import type { ResolvedCapabilitySet } from "@/lib/db/schema";
 
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 
+import { offlineCommandPrefix } from "./offline-commands";
+
+import { pickMcpWinner } from "@/lib/capabilities/resolver";
+import { normalizeNodeMcps } from "@/lib/config.schema";
 import { flowQuestionTokenPrefix } from "@/lib/agents/tokens";
-import { projectTokens } from "@/lib/db/schema";
+import {
+  capabilityRecords,
+  projectMcpBindings,
+  projectTokens,
+} from "@/lib/db/schema";
 import { TokenAuthError, verifyToken } from "@/lib/tokens/verify";
 
 /** Reuse the same revocation, expiry and grant checks as a request at the Web endpoint. */
@@ -220,6 +230,150 @@ export function matchesCompanyFacade(
       env.MAISTER_NATIVE_MEDIA_ASK_OWNER === "specialist") &&
     Object.keys(env).every((key) => allowedKeys.has(key))
   );
+}
+
+export function approvedHttpMcpOrigin(material: unknown): string | null {
+  if (!material || typeof material !== "object" || Array.isArray(material))
+    return null;
+  const record = material as Record<string, unknown>;
+  const isEmptyOptionalMap = (value: unknown): boolean =>
+    value === undefined ||
+    (typeof value === "object" &&
+      value !== null &&
+      !Array.isArray(value) &&
+      Object.keys(value).length === 0);
+
+  if (
+    record.transport !== "http" ||
+    record.platformOrigin !== undefined ||
+    record.command !== undefined ||
+    record.args !== undefined ||
+    record.distribution !== undefined ||
+    record.bearerTokenEnv !== undefined ||
+    !isEmptyOptionalMap(record.env) ||
+    !isEmptyOptionalMap(record.headers) ||
+    typeof record.url !== "string" ||
+    !URL.canParse(record.url)
+  )
+    return null;
+  const url = new URL(record.url);
+
+  return url.protocol === "https:" &&
+    url.username === "" &&
+    url.password === "" &&
+    url.hash === ""
+    ? url.origin
+    : null;
+}
+
+export type OfflineFlowHttpMcp = Readonly<{
+  refId: string;
+  origin: string;
+}>;
+
+export async function resolveProjectApprovedHttpMcps(
+  db: Pick<Db, "select">,
+  projectId: string,
+  manifest: FlowYamlV1 | null,
+  snapshot: ResolvedCapabilitySet | null,
+): Promise<
+  | Readonly<{ ok: true; httpMcps: readonly OfflineFlowHttpMcp[] }>
+  | Readonly<{ ok: false }>
+> {
+  const commands = manifest ? offlineCommandPrefix(manifest) : null;
+  const authorNode =
+    manifest && commands ? manifest.nodes[commands.length] : undefined;
+  const nodeMcps = normalizeNodeMcps(
+    authorNode?.type === "ai_coding" ? authorNode.settings?.mcps : undefined,
+  );
+  const declaredRefs = new Set([
+    ...(manifest?.mcps ?? []),
+    ...nodeMcps.required,
+    ...nodeMcps.additional,
+  ]);
+  const [records, bindings] = await Promise.all([
+    db
+      .select({
+        id: capabilityRecords.id,
+        capabilityRefId: capabilityRecords.capabilityRefId,
+        kind: capabilityRecords.kind,
+        source: capabilityRecords.source,
+        revision: capabilityRecords.revision,
+        material: capabilityRecords.material,
+        selectable: capabilityRecords.selectable,
+        selectedByDefault: capabilityRecords.selectedByDefault,
+      })
+      .from(capabilityRecords)
+      .where(
+        and(
+          eq(capabilityRecords.projectId, projectId),
+          eq(capabilityRecords.kind, "mcp"),
+          isNull(capabilityRecords.disabledAt),
+        ),
+      ),
+    db
+      .select({
+        refId: projectMcpBindings.refId,
+        targetKind: projectMcpBindings.targetKind,
+        targetId: projectMcpBindings.targetId,
+        enabled: projectMcpBindings.enabled,
+      })
+      .from(projectMcpBindings)
+      .where(eq(projectMcpBindings.projectId, projectId)),
+  ]);
+
+  const sortedRecords = [...records].sort(
+    (a, b) =>
+      a.capabilityRefId.localeCompare(b.capabilityRefId) ||
+      a.id.localeCompare(b.id),
+  );
+  const byRef = new Map<string, (typeof records)[number][]>();
+
+  for (const record of sortedRecords) {
+    const list = byRef.get(record.capabilityRefId) ?? [];
+
+    list.push(record);
+    byRef.set(record.capabilityRefId, list);
+  }
+  const bindingByRef = new Map(bindings.map((row) => [row.refId, row]));
+  const defaultRefs = records
+    .filter((row) => row.selectable && row.selectedByDefault)
+    .map((row) => row.capabilityRefId);
+  const snapshotRefs = (snapshot?.mcps ?? []).map((entry) => entry.refId);
+  const allRefs = [
+    ...new Set([...declaredRefs, ...defaultRefs, ...snapshotRefs]),
+  ].sort();
+
+  const approved: OfflineFlowHttpMcp[] = [];
+
+  for (const refId of allRefs) {
+    const winner = pickMcpWinner(
+      byRef.get(refId) ?? [],
+      bindingByRef.get(refId),
+    );
+
+    if (!winner) {
+      if (nodeMcps.required.includes(refId)) return { ok: false };
+      continue;
+    }
+    if (winner.record.source === "flow-package") return { ok: false };
+    const origin = approvedHttpMcpOrigin(winner.record.material);
+
+    if (!origin) return { ok: false };
+    if (snapshot) {
+      const frozen = snapshot.mcps.find((entry) => entry.refId === refId);
+
+      if (
+        !frozen ||
+        frozen.scope !== winner.record.source ||
+        frozen.sha !== winner.record.revision
+      )
+        return { ok: false };
+    }
+    approved.push({ refId, origin });
+  }
+
+  return { ok: true, httpMcps: approved };
 }
 
 export function matchesDeclaredHttpMcpServer(

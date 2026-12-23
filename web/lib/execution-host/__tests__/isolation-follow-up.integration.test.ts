@@ -13,11 +13,14 @@ import {
   executionAssignments,
   executionCommands,
   executionHosts,
+  executionIsolationBindings,
   platformAcpRunners,
   projects,
+  runSessionIncarnations,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { admitInitialAgentPrompt } from "@/lib/agents/prompt-owner";
+import { mintAssignment } from "@/lib/execution-host/assignments";
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
 import { asExecutionWorkspaceId } from "@/lib/execution-host/types";
@@ -358,6 +361,293 @@ it("IT-EDGE-ISO-15 rechecks the retained authority and host before each protecte
       attempts: 2,
       transportState: "reconciliation_required",
     });
+  } finally {
+    resetResolverForTests();
+    await database.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 180_000);
+
+it("IT-EDGE-ISO-15 binds, validates, and retries session.checkpoint isolationBinding including retained teardown and higher-epoch idempotency", async () => {
+  const database = await startMainPostgresTestDb({
+    databaseName: "isolation_checkpoint_follow_up",
+  });
+  const root = await mkdtempReal("isolation-checkpoint-");
+
+  try {
+    await declareCurrentTestDatabaseWriter(database);
+    const db = database.db as unknown as Db;
+    const { fixture, host, bootId, storeId, assignment, owner, payload } =
+      await seedOwnedCreate(database, root);
+    const fake = createFakeExecutionHost({
+      hostKey: host.hostKey,
+      bootId,
+      storeId,
+    });
+    const sessionId = randomUUID();
+    const executionId = randomUUID();
+    const createSession = vi.fn<typeof fake.transport.createSession>(
+      async (request) => {
+        const intent = request.payload.isolationIntent;
+
+        if (!intent) throw new Error("Expected a protected create");
+        const isolationApplied: IsolationApplied = {
+          version: 1,
+          owner: intent.owner,
+          target: intent.target,
+          policyDigest: intent.policyDigest,
+          authorityDigest: intent.authorityDigest,
+          hostSessionId: sessionId,
+          executionId,
+          driver: "darwin_seatbelt",
+          class: "isolated",
+          appliedAt: request.command.issuedAt,
+        };
+
+        return {
+          sessionId,
+          acpSessionId: "fixture-acp",
+          steeringSupported: true,
+          isolationApplied,
+        };
+      },
+    );
+    const checkpointSession = vi.fn<typeof fake.transport.checkpointSession>(
+      async (id) => ({
+        alreadyCheckpointed: false,
+        sessionId: id,
+        monotonicId: 1,
+      }),
+    );
+    const hosts = createExecutionHosts({
+      db,
+      transport: {
+        ...fake.transport,
+        createSession,
+        checkpointSession,
+      },
+    });
+    const client = await hosts.forAssignment(assignment);
+
+    await client.createOwnedSession(owner, async () => payload);
+    const [create] = createSession.mock.calls[0];
+    const expectedBinding = {
+      version: 1,
+      createCommandId: create.command.id,
+      executionId,
+      policyDigest: create.payload.isolationIntent!.policyDigest,
+    };
+    const readEffect = async (id: string) =>
+      (
+        await db
+          .select()
+          .from(executionCommands)
+          .where(eq(executionCommands.id, id))
+      )[0];
+
+    // 1. Live checkpoint attaches isolationBinding, stores digest only, and validates before send.
+    await expect(client.checkpoint(sessionId)).resolves.toMatchObject({
+      alreadyCheckpointed: false,
+      sessionId,
+    });
+    expect(checkpointSession).toHaveBeenCalledTimes(1);
+    expect(checkpointSession.mock.calls[0][1].payload).toMatchObject({
+      isolationBinding: expectedBinding,
+    });
+    const [checkpointRow] = (
+      await db
+        .select()
+        .from(executionCommands)
+        .where(eq(executionCommands.runId, assignment.runId))
+    ).filter((row) => row.kind === "session.checkpoint");
+
+    expect(checkpointRow.payload).not.toHaveProperty("isolationBinding");
+    expect(checkpointRow.payload.isolationRequestDigest).toBe(
+      commandRequestDigest(checkpointSession.mock.calls[0][1], sessionId),
+    );
+
+    // 2. Live checkpoint refuses target drift before calling transport.checkpointSession.
+    await db
+      .update(executionHosts)
+      .set({ lastBootId: randomUUID() })
+      .where(eq(executionHosts.id, host.id));
+    try {
+      await expect(client.checkpoint(sessionId)).rejects.toMatchObject({
+        details: { reason: "isolation_unavailable", transport: "not_sent" },
+      });
+      expect(checkpointSession).toHaveBeenCalledTimes(1);
+    } finally {
+      await db
+        .update(executionHosts)
+        .set({ lastBootId: bootId })
+        .where(eq(executionHosts.id, host.id));
+    }
+
+    // 3. prepareQuestionCheckpoint retry preserves isolationBinding without failing assertFollowUpRequestDigest.
+    const preparedQuestion = await db.transaction((tx) =>
+      client.prepareQuestionCheckpoint(tx, sessionId, null),
+    );
+    const preparedRow = await readEffect(preparedQuestion.commandId);
+
+    expect(preparedRow.payload).not.toHaveProperty("isolationBinding");
+    expect(preparedRow.payload.isolationRequestDigest).toEqual(
+      expect.stringMatching(/^[a-f0-9]{64}$/),
+    );
+
+    // Simulate a crash before wire send while delivering, then retry via prepareQuestionCheckpoint(tx, sessionId, commandId).
+    await db
+      .update(executionCommands)
+      .set({
+        state: "delivering",
+        attempts: 1,
+        transportState: "not_sent",
+        lastError: { details: { transport: "not_sent" } },
+      })
+      .where(eq(executionCommands.id, preparedQuestion.commandId));
+
+    const retriedQuestion = await db.transaction((tx) =>
+      client.prepareQuestionCheckpoint(
+        tx,
+        sessionId,
+        preparedQuestion.commandId,
+      ),
+    );
+
+    // Verify retry invokes assertFollowUpIsolation before transport.checkpointSession on live target drift.
+    await db
+      .update(executionHosts)
+      .set({ lastBootId: randomUUID() })
+      .where(eq(executionHosts.id, host.id));
+    try {
+      await expect(retriedQuestion.deliver()).rejects.toMatchObject({
+        details: { reason: "isolation_unavailable", transport: "not_sent" },
+      });
+      expect(checkpointSession).toHaveBeenCalledTimes(1);
+    } finally {
+      await db
+        .update(executionHosts)
+        .set({ lastBootId: bootId })
+        .where(eq(executionHosts.id, host.id));
+    }
+
+    // Reset to queued and retry cleanly.
+    await db
+      .update(executionCommands)
+      .set({
+        state: "queued",
+        attempts: 0,
+        completedAt: null,
+        lastError: null,
+        transportState: "not_sent",
+      })
+      .where(eq(executionCommands.id, preparedQuestion.commandId));
+    const retriedClean = await db.transaction((tx) =>
+      client.prepareQuestionCheckpoint(
+        tx,
+        sessionId,
+        preparedQuestion.commandId,
+      ),
+    );
+
+    await retriedClean.deliver();
+    expect(checkpointSession).toHaveBeenCalledTimes(2);
+    expect(checkpointSession.mock.calls[1][1].payload).toMatchObject({
+      isolationBinding: expectedBinding,
+    });
+
+    // 4. Retained-teardown checkpoints: expired-lease teardown on applied binding, then addressedStopRequestedAt !== null.
+    const [appliedBinding] = await db
+      .select()
+      .from(executionIsolationBindings)
+      .where(eq(executionIsolationBindings.commandId, create.command.id));
+
+    const expiredNow = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(
+        Date.parse(appliedBinding.isolationIntent!.expiresAt) + 10_000,
+      );
+
+    try {
+      await expect(client.checkpoint(sessionId)).resolves.toMatchObject({
+        sessionId,
+      });
+    } finally {
+      expiredNow.mockRestore();
+    }
+    expect(checkpointSession).toHaveBeenCalledTimes(3);
+    expect(checkpointSession.mock.calls[2][1].payload).toMatchObject({
+      isolationBinding: expectedBinding,
+    });
+
+    await db
+      .update(executionAssignments)
+      .set({
+        addressedStopRequestedAt: new Date(),
+        addressedStopRequestedBy: fixture.userId,
+      })
+      .where(eq(executionAssignments.id, assignment.id));
+    await expect(client.checkpoint(sessionId)).resolves.toMatchObject({
+      sessionId,
+    });
+    expect(checkpointSession).toHaveBeenCalledTimes(4);
+    expect(checkpointSession.mock.calls[3][1].payload).toMatchObject({
+      isolationBinding: expectedBinding,
+    });
+
+    // Also test prepared retry across addressedStopRequestedAt transition.
+    const stopPrepared = await db.transaction((tx) =>
+      client.prepareQuestionCheckpoint(tx, sessionId, null),
+    );
+    const stopRetried = await db.transaction((tx) =>
+      client.prepareQuestionCheckpoint(tx, sessionId, stopPrepared.commandId),
+    );
+
+    await stopRetried.deliver();
+    expect(checkpointSession).toHaveBeenCalledTimes(5);
+    expect(checkpointSession.mock.calls[4][1].payload).toMatchObject({
+      isolationBinding: expectedBinding,
+    });
+
+    // 5. Idempotent higher-epoch alreadyCheckpointed: true checkpoint.
+    await db
+      .update(runSessionIncarnations)
+      .set({ state: "exited" })
+      .where(eq(runSessionIncarnations.hostSessionId, sessionId));
+    await db
+      .update(executionIsolationBindings)
+      .set({
+        state: "retired",
+        holdReason: null,
+        retirementKind: "scope_empty",
+        retirementDigest: "b".repeat(64),
+        physicalRetiredAt: new Date(),
+        nextRetryAt: null,
+      })
+      .where(eq(executionIsolationBindings.id, appliedBinding.id));
+    const epoch2 = await db.transaction((tx) =>
+      mintAssignment(tx as unknown as Db, {
+        runId: assignment.runId,
+        hostId: host.id,
+        reason: "resume",
+      }),
+    );
+
+    checkpointSession.mockResolvedValueOnce({
+      alreadyCheckpointed: true,
+      sessionId,
+      monotonicId: 2,
+    });
+    const successor = await hosts.forAssignment(epoch2);
+
+    await expect(successor.checkpoint(sessionId)).resolves.toMatchObject({
+      alreadyCheckpointed: true,
+      sessionId,
+    });
+    expect(checkpointSession).toHaveBeenCalledTimes(6);
+    expect(checkpointSession.mock.calls[5][1].payload).toMatchObject({
+      isolationBinding: expectedBinding,
+    });
+    void fixture;
   } finally {
     resetResolverForTests();
     await database.stop();

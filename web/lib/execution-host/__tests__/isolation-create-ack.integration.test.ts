@@ -23,7 +23,11 @@ import {
   isolationPolicyDigest,
   type EffectiveIsolationPolicy,
 } from "../../../../runtime/isolation-access-policy";
-import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
+import {
+  WORKSPACE_RUN_OPERATION,
+  workspaceCommandRequestDigest,
+  workspaceEvidenceDigest,
+} from "../../../../runtime/workspace-prepare";
 
 import {
   executionCommands,
@@ -1974,3 +1978,398 @@ it.each([
   },
   60_000,
 );
+
+it("M7 claims Crashed Runs and filters ownerKind='acp_session' in claimTerminalIsolationDue", async () => {
+  const createdAt = new Date();
+  const {
+    runId,
+    commandId,
+    host,
+    bootId,
+    authorityDigest,
+    assignment,
+    assignmentId,
+    isolationIntent,
+    command,
+    bindingId,
+    policyDigest,
+  } = await seedProtectedCreate(storeId, createdAt);
+  const sessionId = randomUUID();
+  const proof: IsolationApplied = {
+    version: 1,
+    owner: isolationIntent.owner,
+    target: isolationIntent.target,
+    policyDigest,
+    authorityDigest,
+    hostSessionId: sessionId,
+    executionId: randomUUID(),
+    driver: "darwin_seatbelt",
+    class: "isolated",
+    appliedAt: createdAt.toISOString(),
+  };
+
+  await db.transaction((tx) =>
+    applyCreateAck(tx as unknown as Db, {
+      commandId,
+      runId,
+      assignmentId,
+      sessionName: "default",
+      nodeAttemptId: null,
+      result: {
+        sessionId,
+        acpSessionId: "fixture-acp",
+        steeringSupported: false,
+        isolationApplied: proof,
+      },
+    }),
+  );
+  await db
+    .update(executionCommands)
+    .set({ state: "succeeded", completedAt: createdAt })
+    .where(eq(executionCommands.id, commandId));
+  await db
+    .update(runSessionIncarnations)
+    .set({ state: "active" })
+    .where(eq(runSessionIncarnations.hostSessionId, sessionId));
+
+  // Transition Run to Crashed (assignment remains active, incarnation remains active, nextRetryAt is null).
+  await db.update(runs).set({ status: "Crashed" }).where(eq(runs.id, runId));
+
+  // Seed a due workspace_command binding on the same (host, store) to verify claimTerminalIsolationDue skips it.
+  const wsProject = await seedProjectRow(database.db);
+  await db
+    .update(projects)
+    .set({ isolationRevision: 1n, isolationPolicy: { required: true } })
+    .where(eq(projects.id, wsProject.id));
+  const wsRunId = randomUUID();
+  const wsCommandId = randomUUID();
+  const wsBindingId = randomUUID();
+  const wsHandle = `ws_${randomUUID().replaceAll("-", "")}`;
+  const wsPolicy = { ...isolationIntent.policy, workspace: "worktree" as const };
+  const wsPolicyDigest = isolationPolicyDigest(wsPolicy);
+
+  const wsDecision = {
+    version: 1 as const,
+    slot: "workspace_command",
+    runnerId: null,
+    required: true,
+    policy: wsPolicy,
+    policyDigest: wsPolicyDigest,
+    sourceRevisions: {
+      platform: 0,
+      project: { id: wsProject.id, revision: 1 },
+      runner: null,
+      authorityDigest,
+    },
+  };
+
+  await db.insert(runs).values({
+    id: wsRunId,
+    projectId: wsProject.id,
+    runKind: "flow",
+    flowVersion: "fixture",
+    flowRevision: "fixture",
+    status: "Pending",
+    isolationCaptureVersion: 1,
+    isolationDecisions: {
+      slots: [{ ...wsDecision, slot: "default" }],
+      workspace: wsDecision,
+    },
+  });
+  const wsAssignment = await db.transaction((tx) =>
+    mintAssignment(tx as unknown as Db, {
+      runId: wsRunId,
+      hostId: host.id,
+      reason: "launch",
+    }),
+  );
+  const wsRowId = randomUUID();
+
+  await db
+    .update(executionAssignments)
+    .set({ executionWorkspaceId: wsHandle })
+    .where(eq(executionAssignments.id, wsAssignment.id));
+  await db.insert(workspaces).values({
+    id: wsRowId,
+    runId: wsRunId,
+    projectId: wsProject.id,
+    branch: "fixture",
+    ownershipKind: "host_owned",
+    executionHostId: host.id,
+    executionWorkspaceId: wsHandle,
+    preparationAssignmentId: wsAssignment.id,
+    workspaceGeneration: 1,
+    workspaceInputDigest: authorityDigest,
+  });
+  await db.insert(executionCommands).values({
+    id: randomUUID(),
+    runId: wsRunId,
+    executionAssignmentId: wsAssignment.id,
+    executionHostId: host.id,
+    assignmentEpoch: wsAssignment.epoch,
+    kind: "workspace.materialize",
+    targetSessionId: wsHandle,
+    state: "succeeded",
+    maxAttempts: 3,
+    completedAt: createdAt,
+    payload: { generation: 1, manifestDigest: authorityDigest, objects: [] },
+    result: { generation: 1, inputGeneration: 1, manifestDigest: authorityDigest },
+  });
+  await db
+    .update(workspaces)
+    .set({ workspaceMaterializationGeneration: 1 })
+    .where(eq(workspaces.id, wsRowId));
+  await db.update(runs).set({ status: "Running" }).where(eq(runs.id, wsRunId));
+
+  const wsRequestDigest = workspaceCommandRequestDigest(
+    {
+      workspaceProtocol: 1,
+      command: {
+        id: wsCommandId,
+        kind: "workspace.run",
+        issuedAt: createdAt.toISOString(),
+      },
+      owner: {
+        kind: "assignment",
+        hostKey: host.hostKey,
+        runId: wsRunId,
+        assignmentId: wsAssignment.id,
+        assignmentEpoch: wsAssignment.epoch,
+      },
+      payload: {
+        generation: 1,
+        workload: "cli",
+        declarationId: "fixture:cli",
+        inputGeneration: 1,
+        inputDigest: authorityDigest,
+        isolationIntent: {
+          ...isolationIntent,
+          policy: wsPolicy,
+          policyDigest: wsPolicyDigest,
+          owner: {
+            kind: "workspace_command",
+            commandId: wsCommandId,
+            runId: wsRunId,
+            assignmentId: wsAssignment.id,
+            assignmentEpoch: wsAssignment.epoch,
+          },
+          target: {
+            ...isolationIntent.target,
+            workspace: { id: wsHandle, generation: 1 },
+          },
+        },
+      },
+    },
+    {
+      operationId: WORKSPACE_RUN_OPERATION,
+      target: { kind: "workspace", handle: wsHandle, generation: 1 },
+    },
+  );
+
+  await db.transaction(async (tx) => {
+    await tx.insert(executionCommands).values({
+      id: wsCommandId,
+      runId: wsRunId,
+      executionAssignmentId: wsAssignment.id,
+      executionHostId: host.id,
+      assignmentEpoch: wsAssignment.epoch,
+      kind: "workspace.run",
+      targetSessionId: wsHandle,
+      state: "failed",
+      attempts: 1,
+      maxAttempts: 3,
+      createdAt,
+      completedAt: createdAt,
+      lastError: { code: "PRECONDITION", reason: "fixture_failed" },
+      payload: {
+        generation: 1,
+        workload: "cli",
+        declarationId: "fixture:cli",
+        inputGeneration: 1,
+        inputDigest: authorityDigest,
+        isolationIntent: {
+          ...isolationIntent,
+          policy: wsPolicy,
+          policyDigest: wsPolicyDigest,
+          owner: {
+            kind: "workspace_command",
+            commandId: wsCommandId,
+            runId: wsRunId,
+            assignmentId: wsAssignment.id,
+            assignmentEpoch: wsAssignment.epoch,
+          },
+          target: {
+            ...isolationIntent.target,
+            workspace: { id: wsHandle, generation: 1 },
+          },
+        },
+      },
+    });
+    // Insert pending first (guard_isolation_binding requires new bindings start pending), then move to held.
+    await tx.insert(executionIsolationBindings).values({
+      id: wsBindingId,
+      ownerKind: "workspace_command",
+      commandId: wsCommandId,
+      runId: wsRunId,
+      assignmentId: wsAssignment.id,
+      assignmentEpoch: wsAssignment.epoch,
+      executionHostId: host.id,
+      hostKey: host.hostKey,
+      hostStoreId: storeId,
+      hostBootId: bootId,
+      capabilityDigest: isolationIntent.target.capabilityDigest,
+      workspaceHandle: wsHandle,
+      workspaceGeneration: 1,
+      policyDigest: wsPolicyDigest,
+      authorityDigest,
+      requestDigest: wsRequestDigest,
+      isolationIntent: {
+        ...isolationIntent,
+        policy: wsPolicy,
+        policyDigest: wsPolicyDigest,
+        owner: {
+          kind: "workspace_command",
+          commandId: wsCommandId,
+          runId: wsRunId,
+          assignmentId: wsAssignment.id,
+          assignmentEpoch: wsAssignment.epoch,
+        },
+        target: {
+          ...isolationIntent.target,
+          workspace: { id: wsHandle, generation: 1 },
+        },
+      },
+      state: "pending",
+      retryDeadlineAt: new Date(createdAt.getTime() + 60_000),
+    });
+    await tx
+      .update(executionIsolationBindings)
+      .set({
+        state: "held",
+        holdReason: "receipt_unavailable",
+        nextRetryAt: new Date(createdAt.getTime() - 1_000),
+      })
+      .where(eq(executionIsolationBindings.id, wsBindingId));
+  });
+  await db.update(runs).set({ status: "Crashed" }).where(eq(runs.id, wsRunId));
+
+  const claims = await claimTerminalIsolationRetirements(db, createdAt);
+
+  expect(claims.receiptClaims.map((claim) => claim.bindingId)).toContain(
+    bindingId,
+  );
+  expect(claims.receiptClaims.map((claim) => claim.bindingId)).not.toContain(
+    wsBindingId,
+  );
+  const [wsBindingAfter] = await db
+    .select()
+    .from(executionIsolationBindings)
+    .where(eq(executionIsolationBindings.id, wsBindingId));
+
+  expect(wsBindingAfter.claimToken).toBeNull();
+  void assignment;
+  void command;
+}, 60_000);
+
+it("M7 allows delayed session.created projection to advance an already-applied binding past intent.expiresAt", async () => {
+  const createdAt = new Date();
+  const {
+    runId,
+    commandId,
+    host,
+    bootId,
+    expiresAt,
+    authorityDigest,
+    assignment,
+    assignmentId,
+    isolationIntent,
+    policyDigest,
+  } = await seedProtectedCreate(storeId, createdAt);
+  const sessionId = randomUUID();
+  const proof: IsolationApplied = {
+    version: 1,
+    owner: isolationIntent.owner,
+    target: isolationIntent.target,
+    policyDigest,
+    authorityDigest,
+    hostSessionId: sessionId,
+    executionId: randomUUID(),
+    driver: "darwin_seatbelt",
+    class: "isolated",
+    appliedAt: createdAt.toISOString(),
+  };
+
+  // Direct ACK succeeds before intent.expiresAt, creating incarnation in 'created' and binding in 'applied'.
+  await expect(
+    db.transaction((tx) =>
+      applyCreateAck(tx as unknown as Db, {
+        commandId,
+        runId,
+        assignmentId,
+        sessionName: "default",
+        nodeAttemptId: null,
+        result: {
+          sessionId,
+          acpSessionId: "fixture-acp",
+          steeringSupported: false,
+          isolationApplied: proof,
+        },
+      }),
+    ),
+  ).resolves.toBe("applied");
+
+  expect(await incarnation(sessionId)).toMatchObject({ state: "created" });
+
+  // Advance clock past intent.expiresAt and project delayed session.created event.
+  const nowSpy = vi
+    .spyOn(Date, "now")
+    .mockReturnValue(expiresAt.getTime() + 60_000);
+
+  try {
+    const delayedEvent = await ingestRuntimeEvent({
+      db,
+      executionHostId: host.id,
+      envelope: {
+        envelopeVersion: 1,
+        eventId: randomUUID(),
+        hostKey: host.hostKey,
+        hostBootId: bootId,
+        streamId,
+        sequence: String(sequence++),
+        runId,
+        assignmentId,
+        assignmentEpoch: assignment.epoch,
+        hostSessionId: sessionId,
+        eventType: "session.created",
+        occurredAt: createdAt.toISOString(),
+        payloadSchema: "maister.session.created.v2",
+        payload: {
+          createdByCommandId: commandId,
+          adapter: "codex",
+          sessionName: "default",
+          acpSessionId: "fixture-acp",
+          steeringSupported: false,
+          isolationApplied: proof,
+        },
+      },
+    });
+
+    await expect(
+      projectCanonicalSessionLifecycle({ db, runId }),
+    ).resolves.toMatchObject({ poisoned: false });
+
+    expect(await incarnation(sessionId)).toMatchObject({
+      state: "active",
+      acpSessionId: "fixture-acp",
+      hostBootId: bootId,
+    });
+    const [storedEvent] = await db
+      .select()
+      .from(executionEvents)
+      .where(eq(executionEvents.id, delayedEvent.eventId));
+
+    expect(storedEvent.runSessionIncarnationId).not.toBeNull();
+  } finally {
+    nowSpy.mockRestore();
+  }
+}, 60_000);

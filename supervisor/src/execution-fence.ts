@@ -1,7 +1,6 @@
 import type { Logger } from "pino";
 import type { HostState } from "./host-state";
 import type { PendingPermissionRegistry } from "./pending-permissions";
-import type { PendingProtectedCreate } from "./protected-create-admission";
 import type { RegistryEntry, SessionRegistry } from "./registry";
 import type { CommandFence, SupervisorErrorDetails } from "./types";
 import type { SessionRecord } from "./types";
@@ -111,6 +110,13 @@ export function applyFence(args: {
   return { advanced: false, previousEpoch: stored.epoch };
 }
 
+export interface PendingProtectedCreateTarget {
+  readonly hostSessionId: string;
+  readonly commandId: string;
+  readonly fence: Readonly<{ runId: string; assignmentEpoch: number }>;
+  stop(opts: { fencedByEpoch: number }): Promise<boolean>;
+}
+
 // ADR-166 D3 / E-EH-04: when a higher epoch arrives, every live session of
 // that run under a LOWER epoch is evicted before the command executes.
 export async function evictLowerEpochSessions(args: {
@@ -120,7 +126,7 @@ export async function evictLowerEpochSessions(args: {
   killGraceMs: number;
   logger: Logger;
   pendingPermissions?: PendingPermissionRegistry;
-  pendingCreates?: Iterable<PendingProtectedCreate>;
+  pendingCreates?: Iterable<PendingProtectedCreateTarget>;
 }): Promise<string[]> {
   const pending = args.pendingPermissions ?? defaultPendingPermissions;
   const evictedIds: string[] = [];

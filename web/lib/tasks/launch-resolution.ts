@@ -20,7 +20,7 @@ import type { PackageDeliveryCapture } from "@/lib/capabilities/capture-package-
 import type { FlowYamlV1 } from "@/lib/config.schema";
 import type { StoredIsolationCapture } from "@/lib/db/isolation-storage-types";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 
 import { normalizePublicationOrigin } from "../../../runtime/workspace-publication";
 
@@ -42,13 +42,28 @@ import {
   requireReadyDeclaredFlowRunner,
 } from "@/lib/acp-runners/declared-flow-runner";
 import { assertProjectFlowCapabilities } from "@/lib/flows/project-capability-refs";
+import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
 import { offlineAgentIsolationDecision } from "@/lib/execution-isolation/agent-authority";
-import { hasWorkspaceCommands } from "@/lib/execution-isolation/offline-commands";
-import { offlineWorkspaceDecision, resolveOfflineFlowAuthority } from "@/lib/execution-isolation/flow-authority";
+import {
+  hasWorkspaceCommands,
+  offlineCommandPrefix,
+} from "@/lib/execution-isolation/offline-commands";
+import {
+  offlineWorkspaceDecision,
+  resolveOfflineFlowAuthority,
+  resolveProjectApprovedHttpMcps,
+  type OfflineFlowPlatformMcp,
+} from "@/lib/execution-isolation/flow-authority";
+import {
+  approvedEgressFromSettings,
+  isApprovedOfflineNetworkPolicy,
+} from "@/lib/execution-isolation/policy-helpers";
 import { projectNeedsDependencySetup } from "@/lib/execution-host/project-setup-demand";
 import { eligibleProjectImport } from "@/lib/project-dependencies/eligible-imports";
 import {
+  agentProjectLinks,
+  agents,
   capabilityImports,
   executionHosts,
   flows,
@@ -552,6 +567,65 @@ async function offlineFlowIsolationCapture(
     .where(eligibleProjectImport(project.id))
     .limit(1);
   if (bundle) return null;
+  const resolvedCapabilitySet = await input.readCapabilities();
+  const httpMcpCheck = await resolveProjectApprovedHttpMcps(
+    db,
+    project.id,
+    input.manifest,
+    resolvedCapabilitySet,
+  );
+
+  if (!httpMcpCheck.ok) return null;
+  const egress = approvedEgressFromSettings(settings, runner.id);
+
+  let platformMcp: OfflineFlowPlatformMcp | undefined;
+  const commands = offlineCommandPrefix(input.manifest);
+  const authorNode = commands ? input.manifest.nodes[commands.length] : undefined;
+  const nodeAgentId =
+    authorNode?.type === "ai_coding" &&
+    typeof authorNode.settings?.agent === "string"
+      ? authorNode.settings.agent
+      : undefined;
+
+  if (
+    nodeAgentId &&
+    settings.platform.policy?.mcpIds?.includes("maister")
+  ) {
+    const [agentLink] = await db
+      .select({ id: agents.id })
+      .from(agents)
+      .innerJoin(agentProjectLinks, eq(agentProjectLinks.agentId, agents.id))
+      .where(
+        and(
+          eq(agents.id, nodeAgentId),
+          eq(agents.enabled, true),
+          isNull(agents.quarantinedAt),
+          eq(agentProjectLinks.projectId, project.id),
+          eq(agentProjectLinks.enabled, true),
+        ),
+      )
+      .limit(1);
+
+    if (agentLink) {
+      try {
+        const effective = await resolveEffectiveAgentDefinition(
+          { agentId: nodeAgentId, projectId: project.id },
+          db,
+        );
+
+        if (effective.parsed.platformMcp && effective.requestedPlatformMcp === true) {
+          platformMcp = {
+            enabled: true,
+            askVersion: "2",
+            agentId: nodeAgentId,
+          };
+        }
+      } catch (error) {
+        if (!isMaisterError(error)) throw error;
+      }
+    }
+  }
+
   const authorization = resolveOfflineFlowAuthority({
     projectId: project.id,
     flowId: flow.id,
@@ -560,8 +634,13 @@ async function offlineFlowIsolationCapture(
     flowAssets: input.flowAssets,
     runner,
     sessionName: session.sessionName,
-    resolvedCapabilitySet: await input.readCapabilities(),
+    resolvedCapabilitySet,
     executionPolicy: input.executionPolicy,
+    ...(platformMcp ? { platformMcp } : {}),
+    ...(httpMcpCheck.httpMcps.length > 0
+      ? { httpMcps: httpMcpCheck.httpMcps }
+      : {}),
+    ...(egress ? { egress } : {}),
   });
   if (!authorization) return null;
 
@@ -574,7 +653,8 @@ async function offlineFlowIsolationCapture(
       executionPolicy: input.executionPolicy,
     });
 
-    if (!decision) return null;
+    if (!decision || !isApprovedOfflineNetworkPolicy(decision.policy))
+      return null;
     const workspace = offlineWorkspaceDecision(settings, decision, input.manifest);
     if (hasWorkspaceCommands(input.manifest) && !workspace) return null;
     return { slots: [decision], workspace };

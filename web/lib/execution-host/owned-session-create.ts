@@ -34,17 +34,21 @@ import {
 import {
   COMMAND_POLICY,
   deliverCommand,
+  errorRecord,
   isFencedError,
   isUnknownOutcome,
 } from "./deliverer";
+import { admitsCommandEffect, readCommandAssignment } from "./command-authority";
 import { applyCreateAck, settleOwnedCreateReceipt } from "./create-ack";
 import { OwnedCreateResultSchema } from "./create-session-result";
 import { hostPressuredError, isHostPressureRefusal } from "./host-pressure";
 import { buildEnvelope, issueCommand } from "./ledger";
 import { lockConsensusDraftCommandAdmission } from "./consensus-command-admission";
 import {
+  casTransition,
   getCommand,
   markFailed,
+  markFenced,
   requeueDelivering,
   type CommandTransportState,
 } from "./commands";
@@ -64,7 +68,11 @@ import { asHostSessionId } from "./types";
 import { projectPrivateCreateFailure } from "./private-create-failure";
 import { transportForExecutionHost } from "./default-transport";
 import { getHostById } from "./hosts";
-import { readIsolationReceiptStore } from "./isolation-retirement";
+import {
+  foldUnsentSessionIsolationRetirement,
+  readIsolationReceiptStore,
+  retireUnsentTerminalSessionIsolation,
+} from "./isolation-retirement";
 import { foldProtectedCreateReceipt } from "./protected-create-receipt";
 import { assertAddressedWorkspaceSessionAuthority } from "./workspace-input-authority";
 import {
@@ -78,7 +86,7 @@ import {
   readProtectedSessionPredecessor,
 } from "./session-isolation";
 
-import { executionCommands, gateResults, nodeAttempts } from "@/lib/db/schema";
+import { executionCommands, gateResults, nodeAttempts, runs } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { isTurnLostError } from "@/lib/reconcile-evidence";
 import { isMaisterErrorCode } from "@/lib/errors-core";
@@ -845,6 +853,8 @@ async function createOwnedSessionFromIntent(
         return resultValue(result);
       }
     }
+    let activeCommand = current;
+
     if (current.state === "delivering") {
       if (client.host.kind === "outbound" && !wasProvenUnsent(current)) {
         const startedAt = current.deliveringSince ?? current.updatedAt;
@@ -867,7 +877,9 @@ async function createOwnedSessionFromIntent(
         });
       });
 
-      if (!requeued.changed) throw new SessionCreatePending(current.id);
+      if (!requeued.changed || !requeued.row)
+        throw new SessionCreatePending(current.id);
+      activeCommand = requeued.row;
     } else if (
       current.attempts > 0 &&
       client.host.kind === "outbound" &&
@@ -876,37 +888,159 @@ async function createOwnedSessionFromIntent(
       await holdOutboundCommandForReceipt(db, current, new Date());
       throw new SessionCreatePending(current.id);
     }
-    if (envelope.payload.isolationIntent) {
-      const slot = {
-        runId: authority.runId,
-        sessionName: envelope.payload.sessionName ?? "default",
-        electedCommandId: current.id,
-      };
-
-      await recoverSlotPredecessor(slot);
+    const unsentBeforeDelivery = wasProvenUnsent(activeCommand);
+    const settlePreWireUnsent = async (refusal: unknown): Promise<void> => {
+      if (!envelope.payload.isolationIntent || !unsentBeforeDelivery) return;
+      if (refusal instanceof SessionCreatePending || isUnknownOutcome(refusal))
+        return;
       await db.transaction(async (tx) => {
-        if (!(await lockCreateOwner(tx, authority, "create")))
-          throw staleSessionBinding(authority.runId, authority.assignmentId);
-        await assertSlotVacant(tx, slot);
+        await tx
+          .select({ id: runs.id })
+          .from(runs)
+          .where(eq(runs.id, activeCommand.runId))
+          .for("no key update");
+        const [locked] = await tx
+          .select()
+          .from(executionCommands)
+          .where(eq(executionCommands.id, activeCommand.id))
+          .for("update");
+
+        if (
+          !locked ||
+          (locked.state !== "queued" && locked.state !== "delivering") ||
+          locked.transportState !== "not_sent" ||
+          locked.acceptedAt ||
+          locked.terminalEventId
+        )
+          return;
+
+        const baseError = errorRecord(refusal);
+        const existingDetails =
+          baseError.details &&
+          typeof baseError.details === "object" &&
+          !Array.isArray(baseError.details)
+            ? (baseError.details as Record<string, unknown>)
+            : {};
+        const errorWithTransport = {
+          ...baseError,
+          details: { ...existingDetails, transport: "not_sent" },
+        };
+        let commandForFold = locked;
+
+        if (!wasProvenUnsent(locked)) {
+          const stamped = await casTransition(
+            tx,
+            locked.id,
+            [locked.state],
+            locked.attempts,
+            { transportState: "not_sent", lastError: errorWithTransport },
+            { logger },
+          );
+
+          if (!stamped.changed || !stamped.row) return;
+          commandForFold = stamped.row;
+        }
+        const isolationRetirement = await foldUnsentSessionIsolationRetirement(
+          tx,
+          commandForFold,
+          client.host.hostKey,
+        );
+        const reject = isFencedError(refusal) ? markFenced : markFailed;
+
+        await reject(
+          tx,
+          commandForFold.id,
+          commandForFold.attempts,
+          { ...errorWithTransport, isolationRetirement },
+          { logger, transportState: "not_sent" },
+        );
       });
-    }
+    };
+
     try {
-      await assertAddressedWorkspaceSessionAuthority(db, authority.runId);
+      try {
+        if (envelope.payload.isolationIntent) {
+          const slot = {
+            runId: authority.runId,
+            sessionName: envelope.payload.sessionName ?? "default",
+            electedCommandId: activeCommand.id,
+          };
+
+          await recoverSlotPredecessor(slot);
+          await db.transaction(async (tx) => {
+            if (!(await lockCreateOwner(tx, authority, "create")))
+              throw staleSessionBinding(authority.runId, authority.assignmentId);
+            await assertSlotVacant(tx, slot);
+          });
+        }
+        await assertAddressedWorkspaceSessionAuthority(db, authority.runId);
+        if (
+          envelope.payload.isolationIntent &&
+          !(await admitsCommandEffect(
+            db,
+            activeCommand,
+            await readCommandAssignment(db, activeCommand),
+            envelope.payload,
+          ))
+        ) {
+          throw new MaisterError(
+            "CONFLICT",
+            "The delivery no longer has its assignment authority",
+            {
+              details: {
+                reason: "assignment_fenced",
+                commandId: activeCommand.id,
+                transport: "not_sent",
+              },
+            },
+          );
+        }
+        await assertCurrentSessionIsolation(
+          db,
+          client.assignment,
+          activeCommand,
+          envelope.payload,
+        );
+      } catch (preWireError) {
+        await settlePreWireUnsent(preWireError);
+        throw preWireError;
+      }
+
       const result = await deliverCommand({
         db,
-        command: current,
+        command: activeCommand,
         envelope,
         logger,
         send: async () => {
-          await assertCurrentSessionIsolation(db, client.assignment, current, envelope.payload);
+          try {
+            await assertCurrentSessionIsolation(
+              db,
+              client.assignment,
+              activeCommand,
+              envelope.payload,
+            );
+          } catch (isolationError) {
+            await settlePreWireUnsent(isolationError);
+            throw isolationError;
+          }
           if (!envelope.payload.isolationIntent)
             await assertReadOnlySessionCreateEvidence(envelope.payload, () =>
               transport.diagnostics({ refresh: true }),
             );
 
-          return transport.createSession(envelope, {
-            timeoutMs: COMMAND_POLICY["session.create"].timeoutMs,
-          });
+          try {
+            return await transport.createSession(envelope, {
+              timeoutMs: COMMAND_POLICY["session.create"].timeoutMs,
+            });
+          } catch (transportError) {
+            if (
+              isMaisterError(transportError) &&
+              transportError.details?.transport === "not_sent"
+            ) {
+              await settlePreWireUnsent(transportError);
+            }
+            throw transportError;
+          }
         },
         onAck: apply,
       });
@@ -915,17 +1049,60 @@ async function createOwnedSessionFromIntent(
     } catch (originalError) {
       const error = privateCreateFailure(originalError, client);
 
-      if (isFencedError(error)) throw error;
+      if (isFencedError(error)) {
+        if (envelope.payload.isolationIntent) {
+          await db.transaction(async (tx) => {
+            await tx
+              .select({ id: runs.id })
+              .from(runs)
+              .where(eq(runs.id, activeCommand.runId))
+              .for("no key update");
+            const [fenced] = await tx
+              .select()
+              .from(executionCommands)
+              .where(eq(executionCommands.id, activeCommand.id))
+              .for("update");
+
+            if (
+              fenced &&
+              fenced.state === "fenced" &&
+              fenced.transportState === "not_sent" &&
+              !fenced.acceptedAt &&
+              !fenced.terminalEventId &&
+              wasProvenUnsent(fenced) &&
+              !fenced.lastError?.isolationRetirement
+            ) {
+              const isolationRetirement =
+                await retireUnsentTerminalSessionIsolation(
+                  tx,
+                  fenced,
+                  client.host.hostKey,
+                );
+
+              await tx
+                .update(executionCommands)
+                .set({
+                  lastError: {
+                    ...(fenced.lastError ?? errorRecord(error)),
+                    isolationRetirement,
+                  },
+                })
+                .where(eq(executionCommands.id, fenced.id));
+            }
+          });
+        }
+        throw error;
+      }
       let settled: ExecutionCommand | undefined;
 
       try {
         [settled] = await db
           .select()
           .from(executionCommands)
-          .where(eq(executionCommands.id, current.id));
+          .where(eq(executionCommands.id, activeCommand.id));
       } catch (reloadError) {
         throw new SessionCreatePending(
-          current.id,
+          activeCommand.id,
           new MaisterError(
             "EXECUTOR_UNAVAILABLE",
             "The original session creation outcome cannot yet be read",
@@ -946,13 +1123,13 @@ async function createOwnedSessionFromIntent(
         isMaisterError(error) &&
         !isUnknownOutcome(error)
       ) {
-        if (settled.attempts > 0) {
+        if (settled.attempts > 0 && !wasProvenUnsent(settled)) {
           await persistCreateRejection(settled);
         }
         original = settled;
         continue;
       }
-      throw new SessionCreatePending(current.id, error);
+      throw new SessionCreatePending(activeCommand.id, error);
     }
   }
 }

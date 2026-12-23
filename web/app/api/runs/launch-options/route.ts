@@ -120,15 +120,17 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
+const uuidParam = z.string().uuid();
+
 const querySchema = z
   .object({
-    taskId: z.string().min(1).max(256),
-    flowId: z.string().min(1).max(256).optional(),
-    executionHostId: z.string().min(1).max(256).optional(),
+    taskId: uuidParam,
+    flowId: uuidParam.optional(),
+    executionHostId: uuidParam.optional(),
     placement: z.literal("anyEligible").optional(),
     branchCursor: z.string().min(1).max(512).optional(),
     runnerId: z.string().min(1).max(256).optional(),
-    relaunchOfRunId: z.string().min(1).max(256).optional(),
+    relaunchOfRunId: uuidParam.optional(),
     packageVersions: z.string().max(32768).optional(),
   })
   .strict();
@@ -194,7 +196,10 @@ function errorResponse(err: unknown): NextResponse {
   if (isMaisterError(err)) {
     return NextResponse.json(
       { code: err.code, message: err.message },
-      { status: httpStatusForCode(err.code) },
+      {
+        status: httpStatusForCode(err.code),
+        headers: { "Cache-Control": "private, no-store" },
+      },
     );
   }
 
@@ -205,7 +210,7 @@ function errorResponse(err: unknown): NextResponse {
 
   return NextResponse.json(
     { code: "CRASH", message: "internal error" },
-    { status: 500 },
+    { status: 500, headers: { "Cache-Control": "private, no-store" } },
   );
 }
 
@@ -331,9 +336,13 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     const parsed = querySchema.safeParse(Object.fromEntries(query));
 
     if (!parsed.success) {
-      throw new MaisterError(
-        "CONFIG",
-        `invalid query: ${parsed.error.message}`,
+      return NextResponse.json(
+        {
+          code: "CONFIG",
+          message: "Invalid launch options query",
+          details: { reason: "launch_options_invalid" },
+        },
+        { status: 400, headers: { "Cache-Control": "private, no-store" } },
       );
     }
 
@@ -348,18 +357,23 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     const snapshot = await readLaunchOptions(db, user, selection);
     const result = await finalizeLaunchOptions(db, snapshot, { userId: user.id, taskId: selection.taskId });
 
-    return NextResponse.json(result.options);
+    return NextResponse.json(result.options, {
+      headers: { "Cache-Control": "private, no-store" },
+    });
   } catch (err) {
-    if (
+    const response =
       isMaisterError(err) &&
-      (isIsolationLaunchReason(err.details?.reason) ||
+      (err.details?.reason === "launch_not_found" ||
+        isIsolationLaunchReason(err.details?.reason) ||
         ["flow_settings_enforcement_refused", "host_ineligible"].includes(
           String(err.details?.reason),
         ))
-    )
-      return taskLaunchErrorResponse(err);
+        ? taskLaunchErrorResponse(err)
+        : errorResponse(err);
 
-    return errorResponse(err);
+    response.headers.set("Cache-Control", "private, no-store");
+
+    return response;
   }
 }
 
@@ -383,12 +397,19 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
         and(eq(tasks.id, parsed.data.taskId), isNull(projects.archivedAt)),
       );
 
-    if (!target) throw launchRefusal("launch_task_missing", "PRECONDITION");
-    await requireProjectActionForUser(
-      user.id,
-      target.projectId,
-      parsed.data.flowRunnerDraft?.slots ? "editSettings" : "launchRun",
-    );
+    if (!target) throw launchRefusal("launch_not_found", "PRECONDITION");
+    try {
+      await requireProjectActionForUser(
+        user.id,
+        target.projectId,
+        parsed.data.flowRunnerDraft?.slots ? "editSettings" : "launchRun",
+      );
+    } catch (error) {
+      if (isMaisterError(error) && error.code === "UNAUTHORIZED") {
+        throw launchRefusal("launch_not_found", "PRECONDITION");
+      }
+      throw error;
+    }
     const packageDelivery = preparePackageDeliveryCapture();
 
     await prepareTaskLaunchPreviewPackageDelivery(
@@ -411,12 +432,12 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     const result = await finalizeLaunchOptions(db, snapshot, { userId: user.id, taskId: parsed.data.taskId });
 
     return NextResponse.json(result, {
-      headers: { "Cache-Control": "no-store" },
+      headers: { "Cache-Control": "private, no-store" },
     });
   } catch (error) {
     const response = taskLaunchErrorResponse(error);
 
-    response.headers.set("Cache-Control", "no-store");
+    response.headers.set("Cache-Control", "private, no-store");
 
     return response;
   }
@@ -436,10 +457,7 @@ async function readLaunchOptions(
   const task = taskRows[0];
 
   if (!task) {
-    throw new MaisterError(
-      "PRECONDITION",
-      `task not found: ${selection.taskId}`,
-    );
+    throw launchRefusal("launch_not_found", "PRECONDITION");
   }
 
   const projectRows = await db
@@ -449,17 +467,24 @@ async function readLaunchOptions(
   const project = projectRows[0];
 
   if (!project || project.archivedAt) {
-    throw new MaisterError("PRECONDITION", "project not found for task");
+    throw launchRefusal("launch_not_found", "PRECONDITION");
   }
 
-  const authorization =
-    previewPackageDelivery
+  let authorization: Awaited<ReturnType<typeof requireProjectAction>>;
+  try {
+    authorization = previewPackageDelivery
       ? await requireProjectActionForUser(
           user.id,
           project.id,
           selection.flowRunnerDraft?.slots ? "editSettings" : "launchRun",
         )
       : await requireProjectAction(project.id, "launchRun");
+  } catch (error) {
+    if (isMaisterError(error) && error.code === "UNAUTHORIZED") {
+      throw launchRefusal("launch_not_found", "PRECONDITION");
+    }
+    throw error;
+  }
   const { hosts: enrolledChoices, nextCursor: enrolledChoicesCursor } = await projectEnrolledLaunchChoices(client, project, user.id);
   const [platformRuntime] = await client.select()
     .from(platformRuntimeSettings).where(eq(platformRuntimeSettings.id, "singleton"));

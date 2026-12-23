@@ -13,6 +13,7 @@ import { addressedStopEffectKinds } from "./command-authority";
 import { wasProvenUnsent } from "./outbound-command-continuity";
 import { markFailed } from "./commands";
 import { defaultTransport } from "./default-transport";
+import { foldUnsentSessionIsolationRetirement } from "./isolation-retirement";
 import { foldUnsentWorkspaceIsolationRetirement } from "./workspace-isolation-retirement";
 import { recoverWorkspacePreparation } from "./workspace-prepare-delivery";
 import { COMMAND_POLICY } from "@/lib/execution-host/deliverer-policy";
@@ -351,6 +352,7 @@ export async function claimAddressedRunStop(
     const pending: string[] = [];
     for (const target of commands) {
       const protectedWorkload = target.kind === "workspace.run" && target.payload.isolationIntent !== undefined;
+      const protectedSessionCreate = target.kind === "session.create" && target.createIntent?.isolationIntent !== undefined;
       if (
         (preparationEffects.has(target.kind) || protectedWorkload) &&
         (target.state === "queued" || target.state === "delivering") &&
@@ -363,7 +365,9 @@ export async function claimAddressedRunStop(
 
         const isolationRetirement = protectedWorkload
           ? await foldUnsentWorkspaceIsolationRetirement(tx, target, host.hostKey)
-          : undefined;
+          : protectedSessionCreate
+            ? await foldUnsentSessionIsolationRetirement(tx, target, host.hostKey)
+            : undefined;
         const transitioned = await markFailed(tx, target.id, target.attempts, {
           code: "CONFLICT",
           reason,

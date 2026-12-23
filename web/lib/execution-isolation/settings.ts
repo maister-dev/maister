@@ -106,12 +106,15 @@ export async function readSettingsBody<T>(
   request: Request,
   schema: z.ZodType<T>,
 ): Promise<T> {
+  assertIsolationMutationOrigin(request);
   let input: unknown;
 
   try {
-    input = await request.json();
+    input = await readBoundedJson(request, 65_536, undefined, {
+      requireContentType: false,
+    });
   } catch (error) {
-    if (error instanceof SyntaxError || error instanceof TypeError)
+    if (isMaisterError(error) && error.code === "CONFIG")
       throw new MaisterError("CONFIG", "Invalid settings request");
     throw error;
   }
@@ -208,20 +211,24 @@ export async function writePlatformIsolation(
   patch: IsolationPatch,
 ): Promise<IsolationState> {
   await lockAdministrator(tx, actorId);
-  const expected = BigInt(patch.expectedRevision);
+  await tx
+    .insert(platformRuntimeSettings)
+    .values({ id: "singleton" })
+    .onConflictDoNothing();
+  const [current] = await tx
+    .select({ revision: platformRuntimeSettings.isolationRevision })
+    .from(platformRuntimeSettings)
+    .where(eq(platformRuntimeSettings.id, "singleton"))
+    .for("update");
 
-  if (expected === 0n)
-    await tx
-      .insert(platformRuntimeSettings)
-      .values({ id: "singleton" })
-      .onConflictDoNothing();
+  if (!current) throw revisionChanged();
   const [saved] = await tx
     .update(platformRuntimeSettings)
-    .set(nextColumns(expected, patch))
+    .set(nextColumns(current.revision, patch))
     .where(
       and(
         eq(platformRuntimeSettings.id, "singleton"),
-        eq(platformRuntimeSettings.isolationRevision, expected),
+        eq(platformRuntimeSettings.isolationRevision, current.revision),
       ),
     )
     .returning({
