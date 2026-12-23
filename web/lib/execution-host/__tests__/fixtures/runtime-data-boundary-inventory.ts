@@ -2792,7 +2792,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       [
         [
           "promotePullRequestSideEffect",
-          "lib/worktree.ts#inspectDeliveryBase",
+          "lib/worktree/branches.ts#inspectDeliveryBase",
           "wrapper",
         ],
       ],
@@ -2801,7 +2801,13 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       "lib/runs/sync-target.ts",
       "repository-worktree",
       "Inspect the recorded candidate and target branches before synchronizing the Run checkout.",
-      [["syncRunTarget", "lib/worktree.ts#inspectDeliveryBase", "wrapper"]],
+      [
+        [
+          "syncRunTarget",
+          "lib/worktree/branches.ts#inspectDeliveryBase",
+          "wrapper",
+        ],
+      ],
     ),
     ...classified(
       "lib/repo-source.ts",
@@ -3219,8 +3225,16 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       "repository-worktree",
       "Resolve the local project source revision for a Brain indexing job.",
       [
-        ["processGlobSourceIndexJob", "lib/worktree.ts#inspectSourceCommit", "wrapper"],
-        ["processSourceIndexJob", "lib/worktree.ts#inspectSourceCommit", "wrapper"],
+        [
+          "processGlobSourceIndexJob",
+          "lib/worktree/branches.ts#inspectSourceCommit",
+          "wrapper",
+        ],
+        [
+          "processSourceIndexJob",
+          "lib/worktree/branches.ts#inspectSourceCommit",
+          "wrapper",
+        ],
       ],
     ),
     ...classified(
@@ -3228,47 +3242,157 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       "repository-worktree",
       "Check whether a tracked local Brain file or directory exists at the reviewed commit.",
       [
-        ["visit", "lib/worktree.ts#verifyTrackedPathAbsent", "wrapper"],
-        ["readBrainSourceContent", "lib/worktree.ts#verifyTrackedPathAbsent", "wrapper"],
+        [
+          "visit",
+          "lib/worktree/branches.ts#verifyTrackedPathAbsent",
+          "wrapper",
+        ],
+        [
+          "readBrainSourceContent",
+          "lib/worktree/branches.ts#verifyTrackedPathAbsent",
+          "wrapper",
+        ],
       ],
     ),
     ...classified(
-      "lib/worktree.ts",
+      "lib/worktree/git-exec.ts",
       "repository-worktree",
       "git/worktree operations the manager keeps until the Stage C repository cut",
       [
-        ["pushBranch", "node:child_process.execFile", "spawn", "git"],
-        ["fetchRemote", "node:child_process.execFile", "spawn", "git"],
-        ["remoteBranchHead", "node:child_process.execFile", "spawn", "git"],
-        ["pruneWorktrees", "node:child_process.execFile", "spawn", "git"],
         ["streamGitTruncatedTo", "node:child_process.spawn", "spawn", "git"],
         ["withTempIndexCopy", "node:fs/promises.mkdtemp", "write"],
         ["withTempIndexCopy", "node:fs/promises.copyFile", "write"],
         ["withTempIndexCopy", "node:fs/promises.rm", "remove"],
-        ["verifyPreviewWorktreePath", "node:fs/promises.realpath", "stat"],
-        ["readLocalWorktreeSnapshot", "node:fs/promises.utimes", "write"],
-        [
-          "readLocalWorktreeSnapshot",
-          "../runtime/git-preview-objects.ts#isolatedGitPreviewObjects",
-          "wrapper",
-        ],
         [
           "withIntentToAddTempIndex",
           "node:child_process.execFile",
           "spawn",
           "git",
         ],
+        ["pathExists", "node:fs/promises.access", "stat"],
+      ],
+    ),
+    ...classified(
+      "lib/worktree/branches.ts",
+      "repository-worktree",
+      "git/worktree operations the manager keeps until the Stage C repository cut",
+      [
+        ["resolveBaseRef", "node:child_process.execFile", "spawn", "git"],
+        ["resolveRefSha", "node:child_process.execFile", "spawn", "git"],
+      ],
+    ),
+    ...classified(
+      "lib/worktree/working-tree.ts",
+      "repository-worktree",
+      "git/worktree operations the manager keeps until the Stage C repository cut",
+      [
+        [
+          "writeRescueRef",
+          "lib/worktree/git-exec.ts#withTempIndexCopy",
+          "wrapper",
+        ],
+      ],
+    ),
+    ...classified(
+      "lib/worktree/diff.ts",
+      "repository-worktree",
+      "git/worktree operations the manager keeps until the Stage C repository cut",
+      [
+        [
+          "diffRunWorkspace",
+          "lib/worktree/git-exec.ts#streamGitTruncatedTo",
+          "wrapper",
+        ],
+        [
+          "diffRange",
+          "lib/worktree/git-exec.ts#streamGitTruncatedTo",
+          "wrapper",
+        ],
+        [
+          "diffRangeBounded",
+          "lib/worktree/git-exec.ts#streamGitTruncatedTo",
+          "wrapper",
+        ],
+        [
+          "logRangeBounded",
+          "lib/worktree/git-exec.ts#streamGitTruncatedTo",
+          "wrapper",
+        ],
+        [
+          "diffWorkingTree",
+          "lib/worktree/git-exec.ts#withIntentToAddTempIndex",
+          "wrapper",
+        ],
+        [
+          "diffWorkingTree",
+          "lib/worktree/git-exec.ts#streamGitTruncatedTo",
+          "wrapper",
+        ],
         ["diffWorkingTree", "node:child_process.execFile", "spawn", "git"],
+        [
+          "diffWorkingTreeChangeStats",
+          "lib/worktree/git-exec.ts#withIntentToAddTempIndex",
+          "wrapper",
+        ],
         [
           "diffWorkingTreeChangeStats",
           "node:child_process.execFile",
           "spawn",
           "git",
         ],
-        ["resolveBaseRef", "node:child_process.execFile", "spawn", "git"],
-        ["resolveRefSha", "node:child_process.execFile", "spawn", "git"],
-        ["readBlob", "node:child_process.execFile", "spawn", "git"],
-        ["pathExists", "node:fs/promises.access", "stat"],
+      ],
+    ),
+    ...classified(
+      "lib/worktree/preview.ts",
+      "repository-worktree",
+      "git/worktree operations the manager keeps until the Stage C repository cut",
+      [
+        ["verifyPreviewWorktreePath", "node:fs/promises.realpath", "stat"],
+        [
+          "readLocalWorktreeSnapshot",
+          "lib/worktree/git-exec.ts#withTempIndexCopy",
+          "wrapper",
+        ],
+        ["readLocalWorktreeSnapshot", "node:fs/promises.utimes", "write"],
+        [
+          "readLocalWorktreeSnapshot",
+          "../runtime/git-preview-objects.ts#isolatedGitPreviewObjects",
+          "wrapper",
+        ],
+      ],
+    ),
+    ...classified(
+      "lib/worktree/tree.ts",
+      "repository-worktree",
+      "git/worktree operations the manager keeps until the Stage C repository cut",
+      [["readBlob", "node:child_process.execFile", "spawn", "git"]],
+    ),
+    ...classified(
+      "lib/worktree/lifecycle.ts",
+      "repository-worktree",
+      "git/worktree operations the manager keeps until the Stage C repository cut",
+      [["pruneWorktrees", "node:child_process.execFile", "spawn", "git"]],
+    ),
+    ...classified(
+      "lib/worktree/remotes.ts",
+      "repository-worktree",
+      "git/worktree operations the manager keeps until the Stage C repository cut",
+      [
+        ["pushBranch", "node:child_process.execFile", "spawn", "git"],
+        ["fetchRemote", "node:child_process.execFile", "spawn", "git"],
+        ["remoteBranchHead", "node:child_process.execFile", "spawn", "git"],
+      ],
+    ),
+    ...classified(
+      "lib/worktree/sync.ts",
+      "repository-worktree",
+      "git/worktree operations the manager keeps until the Stage C repository cut",
+      [
+        [
+          "resolveActiveSyncState",
+          "lib/worktree/git-exec.ts#pathExists",
+          "wrapper",
+        ],
         ["hasConflictMarkers", "node:child_process.execFile", "spawn", "git"],
       ],
     ),
@@ -4444,33 +4568,41 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["readWorktreeProvenanceForPromotion", false],
     ["readWorktreeProvenanceMetadata", false],
   ]),
-  ...wrappers("lib/worktree.ts", "repository-worktree", [
-    ["abortSyncOperation", false],
-    ["diffRange", false],
-    ["diffRangeBounded", false],
-    ["diffRunWorkspace", false],
+  ...wrappers("lib/worktree/git-exec.ts", "repository-worktree", [
+    ["pathExists", true],
+    ["streamGitTruncatedTo", true],
+    ["withIntentToAddTempIndex", true],
+    ["withTempIndexCopy", true],
+  ]),
+  ...wrappers("lib/worktree/branches.ts", "repository-worktree", [
+    ["inspectDeliveryBase", true],
+    ["inspectSourceCommit", true],
+    ["resolveBaseRef", false],
+    ["resolveRefSha", false],
+    ["verifyTrackedPathAbsent", true],
+  ]),
+  ...wrappers("lib/worktree/diff.ts", "repository-worktree", [
     ["diffWorkingTree", false],
+    ["diffWorkingTreeChangeStats", false],
+  ]),
+  ...wrappers("lib/worktree/preview.ts", "repository-worktree", [
     ["readLocalCommittedWorkspace", false],
     ["readLocalWorktreeChangePreview", false],
     ["readLocalWorktreeMedia", false],
-    ["diffWorkingTreeChangeStats", false],
-    ["fetchRemote", false],
-    ["forceWithLeasePush", false],
-    ["hasConflictMarkers", false],
-    ["inspectDeliveryBase", true],
-    ["logRangeBounded", false],
-    ["pruneWorktrees", false],
-    ["pushBranch", false],
+  ]),
+  ...wrappers("lib/worktree/tree.ts", "repository-worktree", [
     ["readBlob", false],
-    ["remoteBranchExists", false],
+  ]),
+  ...wrappers("lib/worktree/lifecycle.ts", "repository-worktree", [
+    ["pruneWorktrees", false],
+  ]),
+  ...wrappers("lib/worktree/remotes.ts", "repository-worktree", [
+    ["fetchRemote", false],
+    ["pushBranch", false],
     ["remoteBranchHead", false],
-    ["inspectSourceCommit", true],
-    ["verifyTrackedPathAbsent", true],
-    ["resolveBaseRef", false],
-    ["resolveRefSha", false],
-    ["restoreWorktreeToCommit", false],
-    ["syncOperationInProgress", false],
-    ["writeRescueRef", false],
+  ]),
+  ...wrappers("lib/worktree/sync.ts", "repository-worktree", [
+    ["hasConflictMarkers", false],
   ]),
   ...wrappers("../runtime/operational-integrity.ts", "repository-worktree", [
     ["captureOperationalBaselineCore", false],

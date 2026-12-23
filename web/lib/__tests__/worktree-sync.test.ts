@@ -13,6 +13,7 @@ import {
   addWorktreeForBranch,
   aheadBehindCounts,
   branchHasUpstream,
+  fastForwardWorktreeToRef,
   ffUpdateLocalBranch,
   hasConflictMarkers,
   mergeFromRef,
@@ -379,5 +380,36 @@ describe("branch-sync worktree helpers", () => {
 
     expect(await branchHasUpstream(repo, "track-me")).toBe(true);
     expect(await branchHasUpstream(repo, "main")).toBe(false);
+  });
+
+  it("fastForwardWorktreeToRef preserves diverged counts from revListLeftRightCounts(wt, remoteSha, localSha)", async () => {
+    const wt = join(root, "ff-diverged-wt");
+
+    await addWorktree({
+      projectRepoPath: repo,
+      branch: "sync/diverged",
+      worktreePath: wt,
+      startPoint: "main",
+    });
+    await writeFile(join(wt, "wt1.txt"), "wt1\n");
+    await git(wt, ["add", "wt1.txt"]);
+    await git(wt, ["commit", "-m", "wt1"]);
+    const localSha = await headSha(wt);
+
+    for (const name of ["m1", "m2"]) {
+      await writeFile(join(repo, `${name}.txt`), `${name}\n`);
+      await git(repo, ["add", `${name}.txt`]);
+      await git(repo, ["commit", "-m", name]);
+    }
+    const remoteSha = await headSha(repo, "main");
+
+    await expect(fastForwardWorktreeToRef(wt, "main")).resolves.toEqual({
+      kind: "diverged",
+      command: `git -C ${wt} merge --ff-only main`,
+      localSha,
+      remoteSha,
+      aheadBy: 2,
+      behindBy: 1,
+    });
   });
 });
