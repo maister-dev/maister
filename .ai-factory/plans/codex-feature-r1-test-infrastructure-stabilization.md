@@ -7,14 +7,14 @@ Planning review master: [bac7508790df3c523cfa6633aa66470a0673c980](https://githu
 Implementation base: [177e92cda01b66ce0c01026589dc09595b0497ed](https://github.com/maister-dev/maister/commit/177e92cda01b66ce0c01026589dc09595b0497ed)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
 
-**Progress** — 26 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
+**Progress** — 28 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
 
 | Phase | Complete | In progress | Conditional, waiting for evidence | Other open |
 | --- | --- | --- | --- | --- |
 | 1 — Inventory, failure classification and baseline | T04a | T01, T02, T03, T04 | — | — |
 | 2 — Observability and resource lifecycle | T05, T06, T07, T08a | T08 | — | — |
 | 3 — PostgreSQL lifecycle and pilot | T10, T11, T12 | T09 | — | — |
-| 4 — Typed domain fixtures | T13, T15 | T14, T16 | — | — |
+| 4 — Typed domain fixtures | T13, T14, T15, T16 | — | — | — |
 | 5 — Systemic instability and incident closure | — | T17, T18, T19, T20, T21 | — | — |
 | 6 — Large integration suites and support | T22, T23, T24, T25 | — | — | — |
 | 7 — E2E fixture architecture | T26, T26a, T29, T30 | T27, T28 | — | — |
@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36, T38 | T37, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: remote harness and complete browser replays. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: remote transport diagnosis, shuffles, baseline and remaining profiles. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -289,14 +289,14 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Trace the indirect browser and consensus writers by key, conditional, dynamic import and consumer. Distinguish unpinned read history, crash/GC positions, the cutover predecessor, scoped disclosure, paged history and the graph-only carrier. Verify the same 709 suite and 42 support Run sites on Node 24 and 26.
   - [x] Partition all 751 Run sites by owner and purpose at 2269c446f, with 348 SQL and 403 Drizzle writes. Link exact requirements at the write where present. Verify the Workbench counter and next production task, Portfolio readback, installed revision and rejected source grants. Retain a separate check for the shared graph counter.
   - [x] Reproduce next_task_number=1 after task 1 in both graph projects. Query both Run/Task/Project relationships in reverse project order before calling createTask. Confirm next_task_number=2 in each and production allocation of task 2 without healing after the change.
-- [ ] **T14 M** Separate readonly scenario definitions, pure typed builders using schema insert types, transaction-bound persistence, real provisioning, owned disposal and outcome assertions. Pass explicit database/client, clock and namespace derived from invocation, worker, case and semantic label. Stable labels support replay, unique physical IDs prevent collision. Return narrow readonly handles. Separate functions for predecessor writers and invalid states, each naming the broken invariant. No arbitrary override bags or flag-driven universal builder.
+- [x] **T14 M** Separate readonly scenario definitions, pure typed builders using schema insert types, transaction-bound persistence, real provisioning, owned disposal and outcome assertions. Pass explicit database/client, clock and namespace derived from invocation, worker, case and semantic label. Stable labels support replay, unique physical IDs prevent collision. Return narrow readonly handles. Separate functions for predecessor writers and invalid states, each naming the broken invariant. No arbitrary override bags or flag-driven universal builder.
   - [x] Separate typed graph task and Run definitions from persistence and isolate generated paths.
   - [x] Separate graph runtime and worktree allocations from the production scan root and Supervisor redirects. Check both Node lines for ledger ownership and retirement without touching the foreign directory.
   - [x] Keep sibling task numbers unique within one project and explicitly reuse across projects. Pass all nine wait-resolver cases and the real HITL host-pressure owner.
   - [x] Isolate 0406 HITL and attempt writes from the current Drizzle model and assert the exact 0544 null defaults after the Company upgrade.
   - [x] Verify the graph storage correction across the 26 permission deadline, host pressure, context mount and worktree cases.
   - [x] Validate typed recovery, delegation, host and Workbench definitions against Drizzle. Require Scratch inputs before writes and use a common clock for Run status and workspace fields.
-  - [ ] Verify named invalid states and explicit clock and namespace handling across domains.
+  - [x] Verified the explicitly missing enabled revision in delegation and predecessor-only writers at their migration cutoffs. The paired grant, source and authority controls use case-owned clones and roots. Scratch, history, attempt and readiness writers retain their explicit timestamps or DB-issued observations. Both nine-file orders passed 51/51, alongside the 55 inherited-workspace and launch-path checks.
 - [x] **T15 M** Migrate one complete vertical path per row below, then repeat by consumer group. Use production creation, review, grant and admission services for ordinary scenarios where feasible. For a costly precondition use a minimal typed writer with differential readback through the production consumer. Preserve authoritative pins and separate permission checks. Log creation counts/IDs and lineage, never secret material.
   - [x] Migrate 14 graph seed consumers and repair the invalid ADR-082 manifest. Recheck the affected suite 11/11.
   - [x] Reuse the typed event Run shape in all three suites, including the independent transaction. Verify consumer readback, stale epochs, duplicate refusal, receipts and recovery.
@@ -309,7 +309,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Compose Portfolio and Inbox users, memberships, runner sessions, installed Flow references and production task creation. Verify the six previous fixture-only readbacks through getPortfolio for actual members, excluded projects, roles and counts.
   - [x] Resolve both native RAH and operational definitions through the trusted install, check the installed revision, and read the pinned Flow schema. Verify mixed project and company decisions with explicit active accounts, scoped memberships and production access checks.
   - [x] Complete the fourth vertical with real repository provenance and per-source denial. Six Spaces owners passed 29/29 including scoped turns, membership revocation, SSE, conversations, overview and the excluded repository. Match this to the private Brain proposal and Company grant controls. Keep the local-password state matrix and historical upgrade SQL separate.
-- [ ] **T16 M** Move remaining repeated current-state SQL in audited cohorts to the proven helpers. Prove same scenario in two namespaces, order reversal, denied/mixed scope and stale fence refusals. Simulate one mandatory-field change in a disposable type/fixture control, identify affected definitions and callers without modifying production schema. Require explicit review of new raw exceptions.
+- [x] **T16 M** Move remaining repeated current-state SQL in audited cohorts to the proven helpers. Prove same scenario in two namespaces, order reversal, denied/mixed scope and stale fence refusals. Simulate one mandatory-field change in a disposable type/fixture control, identify affected definitions and callers without modifying production schema. Require explicit review of new raw exceptions.
   - [x] Simulate a mandatory GraphRun field in memory and typecheck the builder and 78 consumer files before and after changing one definition.
   - [x] Replace 17 delegation SQL sites with typed coordinator and agent positions. Confirm all 65 cases including routing, promotion, messaging and child ID contracts.
   - [x] Reuse the graph writer in node status, timeline and evidence projections. Keep graph relationships and explicit state, exclude workspaces and sessions, and verify the one-query guard.
@@ -325,7 +325,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Prepare the graph task before the project insert and reserve its successor number in that same statement. Use the database default for project-only consumers. Both columns date from 0043. Typecheck, scoped lint and independent reversed PostgreSQL admission checks passed.
   - [x] Share typed terminal, independent cleanup and contract result persistence in both operational browser owners. Keep the caller transaction, timestamp, workspace identity, engine version and revision explicit. Preserve the read-only, historical and stale profile witnesses.
   - [x] Moved the twelve delegation, planning, collection and automatic launch owners to case clones. Reproduced the retained runner in delegate-agent-compat, then verified 9/9 and all 132 cases in ordinary order and seed 12056, including Git worktree cleanup.
-  - [ ] Verify graph history, cutoff and denial cohorts before closing the writer migrations.
+  - [x] Verified ten consecutive 22/22 project-links runs plus a normal 22/22 owner and both 51/51 graph history, upgrade and refusal cohorts (seeds 12055 and 12067). The original first-attach conflict and inherited sibling rows are absent. The separate 55/55 inheritance replay and the 132/132 delegation permutations retain the denial and counter checks.
 
 | Existing seam | Explicit composition and witnesses |
 |---|---|
@@ -1280,6 +1280,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C5 reproduction 12053, one remaining historical dependence in IT-CBS-02. Retain reader revocation, status and cursor binding, hidden project and post-snapshot insert checks. Web typecheck and scoped ESLint passed with existing warnings. Repeat under the final catalog owner.
 
 - C7 all six specialist selections match their independent lists. Focused Firefox cross-project writers pass with two workers at ef2e4a2fb. The isolated Company page witness passed with a closed clone at ef70eb5eb.
+
+- C4 T14/T16 selected cohorts verified in both project orders. Full local and platform-wide regression remains a separate gate.
 
 ## Commit Plan
 
