@@ -1320,6 +1320,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 
 - C4/C5 T19 and C10 T43. Hosted 51269411995 reproduced IT-EXTH-08 with a 409 on both transports and IT-EXPW-06 with a duplicate project task number. Use production admission for all six packaged task writers and for the image's copies of the Flow task. Keep the deliberate contested GET with the first prompt held and the independent snapshot exhaustion control. Local packaged tests passed 26/26, typecheck passed and Stage D evidence passed 13/13. Image and hosted controls remain separate.
 
+- C10 T21/T43. PR 81 run 51278906062, head 7e11bac05, Intel 2/6 job 158402951382 consumed 335.254 s starting the first pgvector container, then exceeded the 360 s I-CI deadline. Terminal cleanup removed one survivor. The old aggregate did not distinguish transfer from launch. Pull the same fixture image inside the existing measured 600 s preflight before Vitest. Real local arm64 pull 38.054 s, I-CI 2.912 s with clean teardown. Missing socket stopped before selection. Stage A/B controls 76/76, PG lifecycle 5/5, scoped ESLint and docs validation passed. The local pg16 image changed from d9e0cac3e4de to 8ed63b3f3e71 during candidate sampling. Exclude unmatched measurements from speed comparisons. Intel proof remains open.
+
 ## Commit Plan
 
 Ranges include lettered subtasks. C1a is the separate conditional repair checkpoint after measurement. Each checkpoint includes its changed tests, collector mappings and current-state engineering documentation. Review per-domain batches separately when a task repeats. Keep a product repair isolated from fixture refactoring. Revert dependent consumers before their providers. Preserve evidence outside disposable resources.

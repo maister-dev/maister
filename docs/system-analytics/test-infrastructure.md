@@ -1345,8 +1345,12 @@ refuses before Docker contact or environment publication. The VM declares
 `1.1.1.1` as its sole upstream resolver and records the guest kernel, resolver
 and dnsmasq configuration. This replaces the implicit gateway resolver, without
 changing host or production DNS. Hosted reachability remains an executed gate;
-a daemon `info` response does not prove registry access. The separate preflight
-retains the real Ryuk pull and PostgreSQL operation. A missing URI/socket or failed `docker version`/`info`
+a daemon `info` response does not prove registry access. The Intel preflight
+pulls the fixture's pgvector image on the job-owned daemon and records the
+transfer within the 600-second stage budget. A failed pull stops the stage.
+The 360-second I-CI case still starts its own container via Testcontainers,
+migrates Main and Brain, queries PostgreSQL and closes the fixture. The real
+Ryuk pull remains in preflight. A missing URI/socket or failed `docker version`/`info`
 fails with a recorded cause. Report uploads are mandatory after successful
 runtime setup, including on preflight or suite failure. If setup fails, the
 job retains diagnostics and skips uploading nonexistent test reports.

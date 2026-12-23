@@ -14,6 +14,7 @@ import { type ClientBase, type Pool, type PoolConfig } from "pg";
 import { getContainerRuntimeClient } from "testcontainers";
 
 import { probeContainerRuntimeDaemon } from "./docker-runtime-probe";
+import { PGVECTOR_IMAGE } from "./pg-image";
 import {
   INVOCATION_CONTAINER_LABEL,
   InvocationOwnershipError,
@@ -87,7 +88,7 @@ const STATEMENT_BREAKPOINT = "--> statement-breakpoint";
 
 type MigrationJournalEntry = { idx: number; tag: string };
 
-export const PGVECTOR_IMAGE = "pgvector/pgvector:pg16";
+export { PGVECTOR_IMAGE };
 export const TEST_DATABASE_DOCKER_MESSAGE =
   "integration/e2e require Docker; build/unit do not";
 const postgresStorage = {

@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { PGVECTOR_IMAGE } from "../web/test-support/pg-image.ts";
 import { evidenceSha256, isolationCiIdentity, isolationReceiptSchema, isolationStageFiles, validateIsolationReport, writeIsolationEvidence } from "./isolation-ci-evidence.mjs";
 import { isolationPartCount, runStageAbLane } from "./run-stage-ab-tests.mjs";
 
@@ -25,6 +26,18 @@ export async function runIsolationCiStage(stage, part) {
 
   assert(Number.isFinite(budgetSeconds) && budgetSeconds > 0 && budgetSeconds <= (stage === "part" ? 2340 : 600), "isolation CI stage budget is invalid");
   const started = performance.now();
+
+  // Charge the cold registry transfer to preflight, before the I-CI case
+  // starts its own clock for driver probes, PostgreSQL, migrations and teardown.
+  if (stage === "preflight") {
+    console.log(JSON.stringify({ event: "isolation-image-pull-start", image: PGVECTOR_IMAGE }));
+    execFileSync("docker", ["pull", "--quiet", PGVECTOR_IMAGE], { stdio: "inherit" });
+    console.log(JSON.stringify({
+      event: "isolation-image-pull-complete", image: PGVECTOR_IMAGE,
+      durationMs: Math.round(performance.now() - started),
+    }));
+  }
+
   const completed = await runStageAbLane({ slice: "isolation", files });
   const durationSeconds = (performance.now() - started) / 1000;
   const reportBytes = await readFile(completed.reportPath);
