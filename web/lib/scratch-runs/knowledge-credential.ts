@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { agentFacadeMcpServerForRun } from "@/lib/agents/facade-mcp";
 import { stampRunHostGrant } from "@/lib/execution-host/project-run-credentials";
 import { lockCurrentSessionAssignment } from "@/lib/execution-host/session-binding";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
@@ -117,7 +118,6 @@ export async function prepareScratchKnowledgeFacade(
 ): Promise<PreparedScratchKnowledgeFacade | null> {
   const { runId } = client.assignment;
   const credential = generateToken();
-  const { agentFacadeMcpServerForRun } = await import("@/lib/agents/launch");
   const facade = await agentFacadeMcpServerForRun(
     db,
     runId,

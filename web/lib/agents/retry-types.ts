@@ -2,7 +2,7 @@ import type { ProjectAgentProfileSnapshot } from "./project-instance-profile";
 import type { ScheduledAgentRequestSnapshot } from "@/lib/agents/scheduled-request";
 import type { RunnerSnapshot } from "@/lib/acp-runners/resolve";
 import type { EffectiveAgentDefinition } from "@/lib/agents/effective";
-import type { AgentTriggerSource } from "@/lib/agents/launch";
+import type { AgentTriggerSource } from "./trigger-source";
 import type { CompanyConfigurationReference } from "@/lib/agents/trigger-attempt-types";
 import type { ExecutionPolicy } from "@/lib/runs/execution-policy";
 import type {

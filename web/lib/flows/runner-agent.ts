@@ -33,6 +33,7 @@ import pino from "pino";
 
 import { acpContextFailureReason } from "../../../runtime/acp-context-failure";
 
+import { agentFacadeMcpServerForRun } from "@/lib/agents/facade-mcp";
 import { PERMISSION_RESUME_PROMPT } from "./graph/permission-resume";
 import {
   recordDispatchedPrompt,
@@ -2263,8 +2264,6 @@ async function runNewSession(
       ) {
         const { issueProjectVaultNodeToken, issueFlowQuestionNodeToken } =
           await import("@/lib/agents/tokens");
-        const { agentFacadeMcpServerForRun } =
-          await import("@/lib/agents/launch");
         const credential = nodeQuestion
           ? await issueFlowQuestionNodeToken({
               ...nodeQuestion,

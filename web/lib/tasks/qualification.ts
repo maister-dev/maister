@@ -58,12 +58,7 @@ export type TaskQualificationInput = {
   target: string;
 };
 
-export function effectiveTaskQualificationPolicy(project: {
-  taskQualificationBaseline: TaskQualificationMode;
-  taskQualificationOverride: TaskQualificationMode | null;
-}): TaskQualificationMode {
-  return project.taskQualificationOverride ?? project.taskQualificationBaseline;
-}
+export { effectiveTaskQualificationPolicy } from "@/lib/agents/qualification-policy";
 
 /** Absence clears only the reviewed override; the creation baseline never changes. */
 export async function applyProjectQualificationConfig(

@@ -306,7 +306,7 @@ import {
 } from "@/lib/capabilities/materialize";
 import { cleanupNodeMaterialization } from "@/lib/capabilities/cleanup";
 import { loadProjectMcpBindings } from "@/lib/mcp/binding-service";
-import { agentFacadeMcpServerForRun } from "@/lib/agents/launch";
+import { agentFacadeMcpServerForRun } from "@/lib/agents/facade-mcp";
 import {
   issueOrchestratorRunToken,
   issueNativeNodeRunToken,

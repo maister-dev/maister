@@ -7,7 +7,7 @@ import type { Owner } from "@/lib/company/types";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { loadAgentContext } from "./launch";
+import { loadAgentContext } from "./launch-runtime";
 import { prepareCompanySpecialistRole } from "./company-agent-context";
 
 import { authorizeCompanyUserAction } from "@/lib/company/authority";

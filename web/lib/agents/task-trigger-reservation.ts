@@ -1,7 +1,7 @@
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
-import type { LaunchAgentRunInput } from "./launch";
+import type { LaunchAgentRunInput } from "./launch-types";
 import type { TaskLaunchServerSourceSnapshot } from "@/lib/tasks/launch-server-source";
 
 import { and, eq, isNull, ne, sql } from "drizzle-orm";

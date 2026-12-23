@@ -7,7 +7,7 @@ const loadRunnerCatalog = vi.hoisted(() => vi.fn());
 const loadFlowRunnerBindings = vi.hoisted(() => vi.fn());
 const loadProjectPlatformRunnerDefaults = vi.hoisted(() => vi.fn());
 
-vi.mock("@/lib/agents/launch", () => ({ resolveAgentLaunchRuntime }));
+vi.mock("@/lib/agents/launch-runtime", () => ({ resolveAgentLaunchRuntime }));
 vi.mock("@/lib/acp-runners/catalog", () => ({
   loadParentRunnerCatalog: loadRunnerCatalog,
   loadParentRunnerSlot: vi.fn(),

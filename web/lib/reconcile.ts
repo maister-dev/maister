@@ -38,6 +38,10 @@ import {
 import pino from "pino";
 
 import {
+  sharedAgentWorktreeBranchName,
+  sharedAgentWorktreePath,
+} from "@/lib/agents/workspace-paths";
+import {
   childObligationCounts,
   hasUnobservedChildOutcome,
 } from "@/lib/orchestrator/child-obligations";
@@ -1856,7 +1860,6 @@ export async function recoverOrphanSharedTrees(
 ): Promise<number> {
   const db = opts.db ?? getDb();
   const worktreesFor = opts.listWorktrees ?? listWorktrees;
-  const { sharedAgentWorktreePath } = await import("@/lib/agents/launch");
 
   const projectRows: Array<{
     id: string;
@@ -1930,7 +1933,10 @@ export async function recoverOrphanSharedTrees(
           id: randomUUID(),
           runId: earliest.id,
           projectId: project.id,
-          branch: `${project.branchPrefix ?? "maister/"}agents/${rootRunId}`,
+          branch: sharedAgentWorktreeBranchName({
+            prefix: project.branchPrefix,
+            rootRunId,
+          }),
           worktreePath,
           parentRepoPath: project.repoPath,
           baseBranch: project.mainBranch,

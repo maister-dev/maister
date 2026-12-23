@@ -2,7 +2,7 @@ import "server-only";
 
 import type { ProjectAssignmentAdmission } from "@/lib/specialist-assignments/project-admission";
 import type { Db } from "@/lib/execution-host/db";
-import type { LaunchAgentRunInput, LoadedAgentContext } from "./launch";
+import type { LaunchAgentRunInput, LoadedAgentContext } from "./launch-types";
 import type {
   TaskLaunchServerSource,
   TaskLaunchServerSourceSnapshot,
@@ -12,6 +12,7 @@ import type { AgentExecutionPolicyRecommendation } from "@/lib/db/schema";
 import { and, eq } from "drizzle-orm";
 
 import { buildAgentActivitySnapshot } from "./activity-snapshot";
+import { loadAgentContext } from "./launch-runtime";
 import { assertScheduledRequestMatches } from "./scheduled-request-store";
 import { resolveScheduledRequestFlowRevision } from "./scheduled-request-flow";
 import { retryDigest } from "./retry-guards";
@@ -277,7 +278,6 @@ export async function resolveAgentFlowTaskLaunchSource(
   db: Db,
   input: AgentFlowLaunchInput,
 ): Promise<TaskLaunchServerSource | null> {
-  const { loadAgentContext } = await import("./launch");
   const context = await loadAgentContext(db, input);
 
   if (context.effective.parsed.kind !== "code_delivery")
@@ -296,7 +296,6 @@ export async function createStandaloneAgentTaskLaunchSource(
   db: Db,
   input: AgentFlowLaunchInput,
 ): Promise<TaskLaunchServerSource> {
-  const { loadAgentContext } = await import("./launch");
   const context = await loadAgentContext(db, input);
 
   if (

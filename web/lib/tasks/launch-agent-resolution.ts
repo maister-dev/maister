@@ -18,7 +18,7 @@ import type { Run } from "@/lib/db/schema";
 import type { TaskLaunchRequest, TaskLaunchV2Request } from "./launch-schema";
 import type { TaskLaunchSettingsV2Snapshot } from "./launch-types";
 import type { TaskLaunchServerSourceSnapshot } from "./launch-server-source";
-import type { LaunchAgentRunInput } from "@/lib/agents/launch";
+import type { LaunchAgentRunInput } from "@/lib/agents/launch-types";
 
 import { and, eq, isNotNull } from "drizzle-orm";
 
@@ -29,6 +29,12 @@ import {
 import { loadTaskQualificationInput } from "./qualification";
 import { captureConcurrentTaskLaunchRelaunchSource } from "./launch-continuation";
 
+import {
+  resolveAgentContextExecutionPolicy,
+  resolveAgentLaunchRuntime,
+} from "@/lib/agents/launch-runtime";
+import { sharedAgentWorktreeBranchName } from "@/lib/agents/workspace-paths";
+import { resolveWorkspaceRefCommittish } from "@/lib/agents/workspace-ref";
 import { eligibleProjectImport } from "@/lib/project-dependencies/eligible-imports";
 import {
   projects,
@@ -596,7 +602,11 @@ export async function resolveServerAgentTaskLaunchSettings(
     workspaceId: row?.id ?? null,
     baseCommit: resolvedSharedBaseCommit,
     branch:
-      row?.branch ?? `${project.branchPrefix ?? "maister/"}agents/${rootRunId}`,
+      row?.branch ??
+      sharedAgentWorktreeBranchName({
+        prefix: project.branchPrefix,
+        rootRunId,
+      }),
     targetBranch: row?.targetBranch ?? settings.baseBranch,
   };
   const agentSnapshot = { ...settings.agentSnapshot, sharedRoot };
@@ -680,8 +690,6 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
     project,
     selection,
   );
-  const { resolveAgentLaunchRuntime, resolveAgentContextExecutionPolicy } =
-    await import("@/lib/agents/launch");
   const runtime = await resolveAgentLaunchRuntime({
     agentId: selection.agentId,
     projectId: project.id,
@@ -714,9 +722,7 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
 
   const resolvedWorkspaceRef =
     declaredRef === "trigger"
-      ? await (
-          await import("@/lib/agents/launch")
-        ).resolveWorkspaceRefCommittish(db, {
+      ? await resolveWorkspaceRefCommittish(db, {
           agentId: selection.agentId,
           projectId: project.id,
           workspaceRef: declaredRef,
@@ -731,7 +737,21 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
                     baseBranch: ref,
                   }),
               }
-            : {}),
+            : {
+                resolveLocalBase: async (ref: string) =>
+                  resolveVisibleProjectBase(
+                    {
+                      db,
+                      projectId: project.id,
+                      repoPath: requireLocalProjectPath(
+                        project.repoPath,
+                        "tasks/launch-agent-resolution",
+                      ),
+                      viewerUserId: null,
+                    },
+                    ref,
+                  ),
+              }),
           trigger,
         })
       : runtime.effective.parsed.workspaceRef;
@@ -913,7 +933,6 @@ export async function resolveTaskLaunchBase(
     }
     const workspaceRef = settings.workspace === "repo_read" && settings.agentSnapshot?.workspaceRef;
     if (!workspaceRef) return observeBase(settings.baseBranch);
-    const { resolveWorkspaceRefCommittish } = await import("@/lib/agents/launch");
     let observed: Awaited<ReturnType<typeof observeBase>> | undefined;
     await resolveWorkspaceRefCommittish(db, {
       agentId: request.agentId ?? "",

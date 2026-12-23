@@ -5,7 +5,7 @@ import { requireLocalProjectPath } from "@/lib/project-source";
 import { MaisterError } from "@/lib/errors";
 
 import type { Db } from "@/lib/execution-host/db";
-import type { AgentLaunchRuntime } from "@/lib/agents/launch";
+import type { AgentLaunchRuntime } from "@/lib/agents/launch-types";
 import type { TaskAdmissionSnapshot } from "./qualification-types";
 import type {
   TaskLaunchClaim,
@@ -17,6 +17,7 @@ import type { OperationalResourceKind } from "@/lib/run-results/operational-type
 
 import { and, eq, isNull, sql } from "drizzle-orm";
 
+import { resolveAgentLaunchRuntime } from "@/lib/agents/launch-runtime";
 import { taskLaunchAllowsTaskStatus } from "./launch-task-status";
 import {
   lockedTaskLaunchClaim,
@@ -480,7 +481,6 @@ export async function acceptedTaskAgentLaunchExecution(
     !settings.agentSnapshot
   )
     throw launchRefusal("launch_agent_snapshot_incomplete", "PRECONDITION");
-  const { resolveAgentLaunchRuntime } = await import("@/lib/agents/launch");
   const currentRuntime = await resolveAgentLaunchRuntime({
     agentId: settings.agentId,
     projectId: intent.projectId,

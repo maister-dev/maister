@@ -13,7 +13,7 @@ import {
   SCRATCH_QUESTION_PREFIX,
 } from "./structured-ask-contract";
 
-import { agentFacadeMcpServerForRun } from "@/lib/agents/launch";
+import { agentFacadeMcpServerForRun } from "@/lib/agents/facade-mcp";
 import { projectTokens, runs, scratchRuns } from "@/lib/db/schema";
 import { lockCurrentSessionAssignment } from "@/lib/execution-host/session-binding";
 import { stampRunHostGrant } from "@/lib/execution-host/project-run-credentials";

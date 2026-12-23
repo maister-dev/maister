@@ -9,6 +9,7 @@ import type { FlowYamlV1 } from "@/lib/config.schema";
 import type { Db } from "@/lib/execution-host/db";
 
 import { loadParentRunnerSlot } from "@/lib/acp-runners/catalog";
+import { resolveAgentLaunchRuntime } from "@/lib/agents/launch-runtime";
 import { workspaceEvidenceDigest } from "../../../../../runtime/workspace-prepare";
 import { MaisterError } from "@/lib/errors";
 
@@ -60,7 +61,6 @@ export async function resolveConsensusAgentSlots(
 ): Promise<ReadonlyArray<{ slotKey: string; status: "resolved"; resolution: ResolvedRunnerSlot }>> {
   const roles = consensusAgentSlots(manifest);
   if (!roles.length) return [];
-  const { resolveAgentLaunchRuntime } = await import("@/lib/agents/launch");
   return Promise.all(roles.map(async ({ slotKey, agentId }) => {
     const runtime = await resolveAgentLaunchRuntime({
       db, projectId, taskId, agentId, workspace: "repo_read", trigger: { source: "flow" },

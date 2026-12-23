@@ -12,6 +12,11 @@ import pino, { type Logger } from "pino";
 import { requireLegacyWorkspacePaths } from "./legacy-workspace";
 import { asExecutionWorkspaceId } from "./types";
 
+import {
+  agentReadOnlyWorkdirPath,
+  agentWorkdirPath,
+  sharedAgentWorktreePath,
+} from "@/lib/agents/workspace-paths";
 import { COMPANY_RUNTIME_NAMESPACE } from "@/lib/flow-paths";
 import {
   librarianConversations,
@@ -397,14 +402,6 @@ export async function loadWorkspaceSpecInput(
     workspace = await workspaceFor(run.rootRunId);
   }
 
-  // Dynamic on purpose: `agents/launch` is a large module that will itself
-  // address execution through this package (Phase 4) — a static edge here
-  // would close an import cycle.
-  const {
-    agentWorkdirPath,
-    agentReadOnlyWorkdirPath,
-    sharedAgentWorktreePath,
-  } = await import("@/lib/agents/launch");
   const readOnlyWorkdir = agentReadOnlyWorkdirPath(project.slug, runId);
 
   return {

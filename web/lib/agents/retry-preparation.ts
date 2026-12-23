@@ -1,4 +1,3 @@
-import { requireLocalProjectPath } from "@/lib/project-source";
 import "server-only";
 
 import type { TaskLaunchRequest } from "@/lib/tasks/launch-schema";
@@ -10,8 +9,8 @@ import type {
   AgentRetryStrategy,
   HostPreparationSource,
 } from "@/lib/agents/retry-types";
-import type { LoadedAgentContext } from "@/lib/agents/launch";
-import type { AgentTriggerSource } from "@/lib/agents/launch";
+import type { LoadedAgentContext } from "./launch-types";
+import type { AgentTriggerSource } from "./trigger-source";
 
 import { z } from "zod";
 import { and, eq, isNull } from "drizzle-orm";
@@ -53,9 +52,9 @@ export {
 import {
   loadAgentContext,
   resolveRunnerForAgent,
-  runnerCatalogEntry,
   resolveAgentContextExecutionPolicy,
-} from "@/lib/agents/launch";
+} from "./launch-runtime";
+import { runnerCatalogEntry } from "./runner-catalog";
 import {
   resolveAgentRunner,
   type RunnerResolution,

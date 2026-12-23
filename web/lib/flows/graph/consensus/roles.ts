@@ -29,7 +29,7 @@ import {
   runnerSupervisorInput,
 } from "@/lib/acp-runners/spawn-intent";
 import { assertParentRunnerSlot } from "./agent-slots";
-import { resolveAgentLaunchRuntime } from "@/lib/agents/launch";
+import { resolveAgentLaunchRuntime } from "@/lib/agents/launch-runtime";
 import { MaisterError } from "@/lib/errors";
 import { runs, taskLaunchIntents } from "@/lib/db/schema";
 import { retryDigest } from "@/lib/agents/retry-guards";
