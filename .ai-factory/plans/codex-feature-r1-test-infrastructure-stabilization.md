@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36, T38 | T37, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C5 outbound event ownership and C7 writer isolation. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C5 stream delivery and preparation, C7 repeated writers. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -403,6 +403,7 @@ This is a disposition by boundary. It does not certify that every existing row i
   - [x] Reproduce two unhandled pool rejections after 399 passing A/B cases. Drain all five Scratch fake host paths before the database stack closes and verify the epoch 2 session.prompt command is durably succeeded with a completion time. Six focused runs passed without a late rejection.
   - [x] Complete ten consecutive focused C3 selections, with three selected checks per invocation and successful shutdown after both prompt states.
   - [x] Replayed the delivery predicates after the fix. All ten focused runs passed 3/3 and the complete owner passed 36/36 in ordinary order and with seeds 12053 and 12054.
+  - [x] Reproduce a masked event_identity_conflict for an outbound host. Verify the selected host is marked unavailable with the exact reason and the caller receives the original CONFLICT. Ingestion and the Stage D upgrade guard passed 25/25.
   - [ ] Complete typed stream, persisted outcome and physical exit predicates for other incident families.
 - [ ] **T19 M** Execute both External experiments and the gallery experiment from the ledger. For IT-EXSG-01 replace the first-item assumption in the diagnostic by finding the exact seeded agent across pages. Attribute both U and S Run IDs, reconcile their distinct duplicate outcomes and capture membership changes in the guarded impact sets. Freeze both admissions through update, then force settlement across preview/update to prove the intended 409. Require successful stable update and denied reader without advancing a stale operation. Never loop until a 200. Check stale conflict vs valid uninterrupted flow, authorization before and after preview, and committed visible browser selection. Separately force stale epochs in `live-remote-operational.spec.ts:256–288`. Require host and strictly advanced epoch in one observation before accepting recovery. Use actual authorized live execution only for live claims.
   - [x] Select the seeded project and agent, verify the entire External lane and pair the browser epoch with the expected owner.
@@ -1285,6 +1286,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C4 T14/T16 selected cohorts verified in both project orders. Full local and platform-wide regression remains a separate gate.
 
 - C7 · T28. Joined the separate project publication receipts to the original Product and Spaces collections. All 35 outcomes passed on attempt zero. The dedicated volume probe established post-stop absence independently of live-provider access.
+
+- C5 · T18. RED on an outbound ledger row and an envelope from another host. The readiness UPDATE lacked the transaction-local Stage D declaration, replacing the identity error with a database rejection. Use the existing Stage D declaration only for the readiness transaction and retain the permanent-loss fence, trigger and endpoint restrictions. GREEN on both full owners, Web typecheck and focused lint.
 
 ## Commit Plan
 

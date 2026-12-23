@@ -32,6 +32,7 @@ import { streamCanonicalSessionEvents } from "@/lib/execution-host/events/sessio
 import { appendManagerRunStreamEvent } from "@/lib/runs/run-stream-event";
 import { declareExecutionHostRegistryWriter, retireHost } from "@/lib/execution-host/hosts";
 import { releaseAssignmentForRun } from "@/lib/execution-host/assignments";
+import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { scratchEventRun } from "@/test-support/event-ingest-seed";
 import {
   applyMainMigration,
@@ -1944,6 +1945,34 @@ describe("runtime event ingestion", () => {
 
     expect(stored.rows).toEqual([{ count: 1 }]);
     expect(watermark.rows).toEqual([{ sequence: "11" }]);
+  });
+
+  it("records an identity conflict against the selected outbound host", async () => {
+    const outboundId = randomUUID();
+    const outboundKey = `eh_${outboundId.replaceAll("-", "")}`;
+    await testDatabase.db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx);
+      await tx.execute(sql`insert into execution_hosts (id, host_key, kind, display_name, transport)
+        values (${outboundId}, ${outboundKey}, 'outbound', 'selected host', '{"kind":"outbound"}')`);
+    });
+
+    await expect(
+      ingestRuntimeEvent({
+        db: testDatabase.db,
+        executionHostId: outboundId,
+        envelope: event("0"),
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "event_identity_conflict", hostId: outboundId },
+    });
+    const result = await testDatabase.pool.query(
+      "select readiness, readiness_reason from execution_hosts where id = $1",
+      [outboundId],
+    );
+    expect(result.rows).toEqual([
+      { readiness: "unavailable", readiness_reason: "event_identity_conflict" },
+    ]);
   });
 
   it("degrades a host rather than silently accepting a replacement stream", async () => {
