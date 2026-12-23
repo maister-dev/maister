@@ -17,7 +17,11 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { seedScratchRun } from "../test-support/execution-host-seed";
 
 import { chooseSelectOption } from "./_seed/select-field";
-import { withE2EDb } from "./_seed/db";
+import { withE2EDb, withE2ETransaction } from "./_seed/db";
+import {
+  deliveryProjects,
+  insertDeliverySpace,
+} from "./_seed/delivery-projects";
 import { loadSpacesFixtures } from "./_seed/fixtures";
 
 const execFileAsync = promisify(execFile);
@@ -46,7 +50,6 @@ async function seedSpaceDraft(
   siblingProjectId?: string,
   coverageKind: "deliverable_only" | "release_coupled" = "deliverable_only",
 ) {
-  const { adminEmail } = loadSpacesFixtures();
   const spaceId = randomUUID();
   const discussionId = randomUUID();
   const proposalId = randomUUID();
@@ -85,42 +88,26 @@ async function seedSpaceDraft(
       },
     );
   }
-  await withE2EDb(async (pool) => {
-    const {
-      rows: [actor],
-    } = await pool.query<{ id: string }>(
-      "SELECT id FROM users WHERE email=$1",
-      [adminEmail],
-    );
+  await withE2ETransaction(async (pool) => {
+    const actorId = await insertDeliverySpace(pool, {
+      id: spaceId,
+      name: spaceName,
+      projectIds: siblingProjectId
+        ? [projectId, siblingProjectId]
+        : [projectId],
+    });
 
     await pool.query(
-      "INSERT INTO spaces (id, slug, name, created_by_user_id) VALUES ($1, $2, $3, $4)",
-      [spaceId, `run-${spaceId}`, spaceName, actor.id],
-    );
-    await pool.query(
-      "INSERT INTO space_members (space_id, user_id, role) VALUES ($1, $2, 'owner')",
-      [spaceId, actor.id],
-    );
-    for (const repo of [
-      projectId,
-      ...(siblingProjectId ? [siblingProjectId] : []),
-    ]) {
-      await pool.query(
-        "INSERT INTO space_projects (id, space_id, project_id, added_in_generation) VALUES ($1, $2, $3, 1)",
-        [randomUUID(), spaceId, repo],
-      );
-    }
-    await pool.query(
       "INSERT INTO space_discussions (id, scope_kind, space_id, title, created_by_user_id) VALUES ($1, 'space', $2, $3, $4)",
-      [discussionId, spaceId, title, actor.id],
+      [discussionId, spaceId, title, actorId],
     );
     await pool.query(
       "INSERT INTO space_discussion_messages (id, discussion_id, seq, role, author_user_id, scope_generation, context_epoch, body) VALUES ($1, $2, 1, 'user', $3, 1, 1, $4)",
-      [messageId, discussionId, actor.id, criterion],
+      [messageId, discussionId, actorId, criterion],
     );
     await pool.query(
       "INSERT INTO space_proposals (id, space_id, discussion_id, coverage_kind, proposed_owner_user_id) VALUES ($1, $2, $3, $4, $5)",
-      [proposalId, spaceId, discussionId, coverageKind, actor.id],
+      [proposalId, spaceId, discussionId, coverageKind, actorId],
     );
     await pool.query(
       `INSERT INTO space_proposal_revisions
@@ -187,7 +174,7 @@ async function confirmInitiative(
 test("SPC-08 confirms a pinned Space draft and navigates to the linked project task @product-browser", async ({
   page,
 }) => {
-  const { projAlpha, projBeta } = loadSpacesFixtures().byKey.spaces;
+  const { projAlpha, projBeta } = await deliveryProjects(test.info());
   const title = "Make package compatibility visible";
   const { spaceId, spaceName, discussionId, proposalId, messageId, tasks } =
     await seedSpaceDraft(
@@ -501,7 +488,7 @@ test("E2E-EXPW-12 SPC-REVIEW accepts an independent export sample and reloads th
 test("SPC-RELEASE explains why a passing candidate cannot be rolled out @product-browser", async ({
   page,
 }) => {
-  const { projAlpha, projBeta } = loadSpacesFixtures().byKey.spaces;
+  const { projAlpha, projBeta } = await deliveryProjects(test.info());
   const title = "Coordinate a compatible launch stack";
   const { spaceId, spaceName, discussionId, proposalId, tasks } =
     await seedSpaceDraft(
