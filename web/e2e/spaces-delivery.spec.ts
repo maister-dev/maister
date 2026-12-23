@@ -268,15 +268,28 @@ test("SPC-08 confirms a pinned Space draft and navigates to the linked project t
   await confirmInitiative(page, { spaceId, discussionId, proposalId, title });
   const initiativeUrl = page.url();
 
-  // Request the committed URL as a document after the client-side transition.
-  // Firefox can abort a history reload while the SPA navigation is committing.
-  const document = await page.goto(initiativeUrl);
+  // Verify a cold document read and a reload independently of the SPA's
+  // pending history entry. The new tab shares only the signed-in context.
+  const reader = await page.context().newPage();
 
-  expect(document?.status()).toBe(200);
-  await expect(page).toHaveURL(initiativeUrl);
-  await expect(
-    page.getByRole("heading", { name: title, level: 1 }),
-  ).toBeVisible();
+  try {
+    const document = await reader.goto(initiativeUrl);
+
+    expect(document?.status()).toBe(200);
+    await expect(reader).toHaveURL(initiativeUrl);
+    await expect(
+      reader.getByRole("heading", { name: title, level: 1 }),
+    ).toBeVisible();
+    const reloaded = await reader.reload();
+
+    expect(reloaded?.status()).toBe(200);
+    await expect(reader).toHaveURL(initiativeUrl);
+    await expect(
+      reader.getByRole("heading", { name: title, level: 1 }),
+    ).toBeVisible();
+  } finally {
+    await reader.close();
+  }
 
   for (const [task, slug] of [
     ["Declare atlas minimum", projBeta.slug],
