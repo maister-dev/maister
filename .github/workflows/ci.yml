@@ -314,7 +314,7 @@ jobs:
 
       - name: Verify browser workflows and collected external cases
         env:
-          MAISTER_BUILD_PROFILE: cold
+          MAISTER_BUILD_PROFILE: cold-no-maps
           TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
           PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/external-browser.json
         run: |
@@ -611,7 +611,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
       - uses: actions/upload-artifact@v7.0.2
-        if: always()
+        if: always() && steps.measured_integration.outcome != 'skipped'
         with:
           name: execution-runtime-supervisor-node-${{ matrix.node }}
           path: ${{ runner.temp }}/maister-observation/test-resources-*/maister-ab-supervisor-*/vitest.json

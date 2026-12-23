@@ -1316,6 +1316,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 
 - C1 T04. Clean reference 177e92cda by external observer schema 4. Build elapsed 249.3 s and tree peak 15,403,152 KiB. A/B 967.2, 3,774.8 and 973.5 s, peaks 2,725,616, 3,273,632 and 2,729,584 KiB. Remainder (includes External) 6,500/6,546 in 7,228.6 s, peak 16,285,376 KiB. Prior failures include Scratch visibility, authz fixtures, stale Company context and SSE disconnect. Preflight 4.2 s and isolation 1,075.3 s, 15,662,912 KiB peak for isolation. No missing process samples. Container counts unavailable on the old allocation labels.
 
+- C9 T39, C10 T43. PR #81 at c1c5755bd, run 51269411995 attempt 1. Linux reported Node as MainThread. Reproduced the exact missing RSS assertion in a local Linux Node 24.22.2 container before the fix, then passed with a renamed process. Classify unknown titles by executable without recording arguments. Skip uploading the strict Supervisor report only if its producer never ran. Node 24.22.3 and 26.13.1 passed all 76 lane controls. The Chromium runner reported shutdown at a sampled tree peak of 15,160,364 KiB during build. Use the existing External cold-no-maps profile here. Causality remains unproven. Intel 4/6 timed out during both Colima boot attempts, before test execution.
+
 ## Commit Plan
 
 Ranges include lettered subtasks. C1a is the separate conditional repair checkpoint after measurement. Each checkpoint includes its changed tests, collector mappings and current-state engineering documentation. Review per-domain batches separately when a task repeats. Keep a product repair isolated from fixture refactoring. Revert dependent consumers before their providers. Preserve evidence outside disposable resources.

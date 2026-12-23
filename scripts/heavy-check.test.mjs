@@ -227,7 +227,7 @@ case "$1" in
 esac
 `, { mode: 0o700 });
   const observer = fileURLToPath(new URL("./observe-tests.mjs", import.meta.url));
-  const child = 'const fs = require("node:fs"); setTimeout(() => process.exit(1), 9500); setInterval(() => { if (fs.existsSync(process.env.DONE)) process.exit(0) }, 25)';
+  const child = 'process.title = "r1-rss-probe"; const fs = require("node:fs"); setTimeout(() => process.exit(1), 9500); setInterval(() => { if (fs.existsSync(process.env.DONE)) process.exit(0) }, 25)';
   const result = spawnSync(process.execPath, [observer, "cold", process.execPath, "-e", child], {
     encoding: "utf8", timeout: 12000,
     env: { ...process.env, PATH: directory + path.delimiter + process.env.PATH,

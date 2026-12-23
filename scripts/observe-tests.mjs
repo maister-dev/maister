@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { glob, mkdir, mkdtemp, readFile, realpath, rename, writeFile } from "node:fs/promises";
+import { glob, mkdir, mkdtemp, readFile, readlink, realpath, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { basename, join, sep } from "node:path";
 import { promisify } from "node:util";
 
 import { invocationRecords, invocationRootPresent } from "../web/test-support/process-invocation.ts";
@@ -181,8 +181,27 @@ let treePeak = null;
 const peakRoleKiB = new Map();
 
 // Never persist command lines, credentials or unrelated process identities.
+const rolePattern = /playwright|chromium|firefox|chrome|vitest|next-server|next-build|supervisor|node|git|postgres|docker/i;
+
+async function processRole(pid, root, commandName) {
+  const named = rolePattern.exec(basename(commandName))?.[0].toLowerCase();
+  if (named) return named;
+  // Linux comm can change after startup (including a Node thread title).
+  // Keep specific worker titles, then identify the executable without reading argv.
+  if (pid === root && command === process.execPath) return "node";
+  if (process.platform !== "linux") return "other";
+  try {
+    const executable = await readlink(`/proc/${pid}/exe`);
+    return rolePattern.exec(basename(executable))?.[0].toLowerCase() ?? "other";
+  } catch (error) {
+    // A sampled child can exit or run under an isolated identity.
+    if (["ENOENT", "ESRCH", "EACCES", "EPERM"].includes(error.code)) return "other";
+    throw error;
+  }
+}
+
 async function sample(root) {
-  const { stdout } = await run("ps", ["-axo", "pid=,ppid=,pgid=,rss=,time=,lstart=,comm="], {
+  const { stdout } = await run("ps", ["-axwwo", "pid=,ppid=,pgid=,rss=,time=,lstart=,comm="], {
     env: { ...process.env, LC_ALL: "C" }, timeout: 2000, maxBuffer: 8 * 1024 * 1024,
   });
   const children = new Map();
@@ -205,7 +224,7 @@ async function sample(root) {
   const byRole = new Map();
   for (const [, id, parent, group, kib, cpu, start, commandName] of queue) {
     const pid = Number(id);
-    const role = /playwright|chromium|firefox|chrome|vitest|next-server|next-build|supervisor|node|git|postgres|docker/i.exec(commandName.split("/").at(-1))?.[0].toLowerCase() ?? "other";
+    const role = await processRole(pid, root, commandName);
     const key = id + "/" + start;
     const previous = observed.get(key);
     if (!previous && observed.size >= maxRecords) truncated = true;

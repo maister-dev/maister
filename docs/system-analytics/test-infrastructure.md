@@ -305,6 +305,8 @@ module durations rounded up to milliseconds, including test hooks and
 excluding imports. The JSON reporter's first-to-last case span omits file
 hooks. Keep setup, build and runner overhead separate when evaluating
 shards. Failed or incomplete attempts have no usable module timings.
+The full Chromium job and its External subset both build with `cold-no-maps`
+and two Turbopack threads. The signed Stage D candidate keeps its own build profile.
 The Web timing profile records the cache declaration, OS, architecture
 and worker count from the lane. From the matching clean checkout, use
 `node scripts/compare-web-shards.mjs part1.json part2.json part3.json`
