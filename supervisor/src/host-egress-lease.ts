@@ -250,6 +250,9 @@ export function createHostEgressLease(
     let upstream: Socket | undefined;
     let observation: DestinationObservation | undefined;
     const forwarding = new Set<Writable>();
+    const incomingSinks = new WeakMap<Socket, Writable>();
+    const outgoingSinks = new WeakMap<Socket, Writable>();
+    let startedForwarding = false;
 
     function close(): void {
       if (peer.signal.aborted) return;
@@ -284,21 +287,47 @@ export function createHostEgressLease(
           }
         },
         final(done) {
+          if (destination.destroyed || destination.writableEnded) {
+            done();
+
+            return;
+          }
           destination.end(done);
         },
       });
 
       forwarding.add(sink);
+      outgoingSinks.set(source, sink);
+      incomingSinks.set(destination, sink);
       sink.on("error", close);
-      sink.once("close", () => forwarding.delete(sink));
+      sink.once("close", () => {
+        forwarding.delete(sink);
+        if (startedForwarding && forwarding.size === 0) close();
+      });
       source.pipe(sink);
     }
 
     function observe(socket: Socket): void {
       socket.on("error", close);
-      socket.once("close", () => {
+      socket.once("close", (hadError: boolean) => {
         socket.off("error", close);
-        close();
+        const outgoing = outgoingSinks.get(socket);
+        const incoming = incomingSinks.get(socket);
+
+        if (
+          hadError ||
+          !socket.readableEnded ||
+          !startedForwarding ||
+          !outgoing ||
+          !forwarding.has(outgoing)
+        ) {
+          close();
+
+          return;
+        }
+        // Keep the outgoing sink alive to flush already-read bytes and end() the peer;
+        // only stop any reverse sink that can no longer write to this closed socket.
+        if (incoming && forwarding.has(incoming)) incoming.destroy();
       });
     }
 
@@ -340,7 +369,7 @@ export function createHostEgressLease(
       const family = isIP(pinned.address);
 
       if (!family) throw new EgressLeaseError("peer_mismatch");
-      upstream = new Socket();
+      upstream = new Socket({ allowHalfOpen: true });
       upstream.pause();
       observe(upstream);
       upstream.connect({
@@ -359,6 +388,7 @@ export function createHostEgressLease(
       request.accept();
       assertCurrent();
       signal.throwIfAborted();
+      startedForwarding = true;
       forward(client, upstream);
       forward(upstream, client);
       observation.confirmed();

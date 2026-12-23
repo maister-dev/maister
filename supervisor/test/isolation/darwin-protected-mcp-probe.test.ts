@@ -45,7 +45,10 @@ import {
 import { openHostState } from "../../src/host-state";
 import { stageProjectInput } from "../../src/managed-project-input";
 import { applyProtectedMcpProbe } from "../../src/protected-mcp-probe";
-import { prepareSeatbeltProfile } from "../../src/seatbelt-profile";
+import {
+  collectHomebrewReadGrants,
+  prepareSeatbeltProfile,
+} from "../../src/seatbelt-profile";
 import { registerProjectOperations } from "../../src/workload-project-operations";
 
 const execute = promisify(execFile);
@@ -394,10 +397,20 @@ test(
             }),
             { mode: 0o600 },
           );
+          const homebrew = node.path.startsWith("/opt/homebrew/")
+            ? await collectHomebrewReadGrants()
+            : { readOnlyRoots: [], readFiles: [] };
           const seatbelt = await prepareSeatbeltProfile({
             executables: [node.path],
-            readFiles: [runnerEntry, serverEntry, specPath, checkPath, barrier],
-            readOnlyRoots: [],
+            readFiles: [
+              runnerEntry,
+              serverEntry,
+              specPath,
+              checkPath,
+              barrier,
+              ...homebrew.readFiles,
+            ],
+            readOnlyRoots: [...homebrew.readOnlyRoots],
             writableRoots: [privateHome, privateTmp],
             protectedFiles: [sibling],
             protectedRoots: [stateDir],
@@ -407,11 +420,6 @@ test(
             '(allow file-read-metadata (literal "/dev" "/dev/null" "/dev/urandom" "/dev/random" "/private" "/private/var" "/private/tmp" "/var" "/tmp" "/etc" "/private/etc" "/private/etc/localtime"))',
             '(allow file-read-data (literal "/dev/urandom" "/dev/random"))',
             '(allow file-read-data file-write-data (literal "/dev/null"))',
-            ...(node.path.startsWith("/opt/homebrew/")
-              ? [
-                  '(allow file-read* file-test-existence file-map-executable (subpath "/opt/homebrew"))',
-                ]
-              : []),
             "(allow process-info* (target same-sandbox))",
             "(allow signal (target same-sandbox))",
           ].join("\n");
@@ -515,13 +523,33 @@ test(
         };
         const deadline =
           overrides.deadline ?? new Date(Date.now() + 15_000).toISOString();
+        const projectId = overrides.projectId ?? "project-a";
+        const intent: IsolationIntent = {
+          version: 1,
+          policy,
+          policyDigest: isolationPolicyDigest(policy),
+          authorityDigest: fixtureHash,
+          owner: {
+            kind: "mcp_probe",
+            operationId,
+            scope: { kind: "project", projectId },
+          },
+          target: {
+            hostKey: state.hostKey,
+            storeId: state.storeId,
+            bootId: state.bootId,
+            capabilityDigest: isolationCapabilityDigest(capability),
+            workspace: null,
+          },
+          expiresAt: deadline,
+        };
         const unsigned = {
           operationId,
           hostId: "probe-host",
           storeId: state.storeId,
           authorityDigest: fixtureHash,
           deadline,
-          projectId: overrides.projectId ?? "project-a",
+          projectId,
           sourceRevision: "2",
           grantRevision: "1",
           runnerId: overrides.runnerId ?? "runner-1",
@@ -537,29 +565,14 @@ test(
         } as const;
         const claim: ProjectMcpProbe = {
           ...unsigned,
-          requestDigest: projectMcpProbeDigest(unsigned),
+          isolationIntent: intent,
+          requestDigest: projectMcpProbeDigest({
+            ...unsigned,
+            isolationIntent: intent,
+          }),
         };
         await stageProjectInput(state.stateDirReal!, projection, bytes);
-        const intent: IsolationIntent = {
-          version: 1,
-          policy,
-          policyDigest: isolationPolicyDigest(policy),
-          authorityDigest: fixtureHash,
-          owner: {
-            kind: "mcp_probe",
-            operationId,
-            scope: { kind: "project", projectId: claim.projectId },
-          },
-          target: {
-            hostKey: state.hostKey,
-            storeId: state.storeId,
-            bootId: state.bootId,
-            capabilityDigest: isolationCapabilityDigest(capability),
-            workspace: null,
-          },
-          expiresAt: deadline,
-        };
-        return { claim, intent };
+        return { claim, intent, unsigned };
       };
 
       // 1. Pre-effect refusals: missing driver, foreign owner, unapproved runner, non-stdio transport
@@ -636,6 +649,38 @@ test(
         }),
         /unavailable/,
       );
+      // Negative pre-effect checks for reserved and unallowlisted env vars (#3)
+      for (const badEnv of [
+        { NODE_OPTIONS: "--require=/tmp/evil.cjs" },
+        { DYLD_INSERT_LIBRARIES: "/tmp/evil.dylib" },
+        { MAISTER_EXECUTION_HOST_KEY: "override" },
+        { PATH: "/tmp/evil" },
+        { PROBE_SECRET: "env:UNALLOWLISTED_SECRET" },
+        { SAFE_NAME: "env:DATABASE_URL" },
+      ] as const) {
+        const badEnvClaim = await makeProbeClaim(
+          { ...validSpec, env: badEnv },
+          { requiredTools: ["probe_ping"] },
+        );
+
+        await assert.rejects(
+          applyProtectedMcpProbe({
+            state,
+            claim: badEnvClaim.claim,
+            intent: badEnvClaim.intent,
+            approved,
+            runtimeRoot: root,
+            driver,
+            allowedEnvNames: new Set(["DATABASE_URL"]),
+          }),
+          (error: unknown) =>
+            error instanceof Error &&
+            "details" in error &&
+            (error as { details?: { reason?: string } }).details?.reason ===
+              "isolation_unavailable",
+        );
+      }
+
       assert.equal(runs, 0);
       await assert.rejects(stat(mcpStartedMarker), { code: "ENOENT" });
       assert.equal(state.projectOperations.lookup(first.claim), null);
@@ -650,6 +695,8 @@ test(
         driver,
       });
       assert.equal(completed.phase, "completed");
+      assert.equal(completed.isolationApplied?.owner.kind, "mcp_probe");
+      assert.equal(completed.isolationRetirement?.reason, "scope_empty");
       assert.equal(runs, 1);
       const retiredScope = state.isolation.getOperation(first.claim.operationId);
       assert.equal(retiredScope?.owner_kind, "mcp_probe");
@@ -677,11 +724,15 @@ test(
         });
         assert.equal(withIntent.statusCode, 400);
 
+        const legacyDowngrade = {
+          ...first.unsigned,
+          requestDigest: projectMcpProbeDigest(first.unsigned),
+        };
         const downgrade = await app.inject({
           method: "POST",
           url: "/_workload/mcp-probe",
           headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
-          payload: first.claim,
+          payload: legacyDowngrade,
         });
         assert.equal(downgrade.statusCode, 409);
         assert.equal(downgrade.json().reason, "isolation_unavailable");
@@ -690,10 +741,18 @@ test(
           method: "POST",
           url: "/v1/projects/project-a/mcp-probe",
           headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
-          payload: { ...first.claim, isolationIntent: first.intent },
+          payload: first.claim,
         });
         assert.equal(protectedReplayRes.statusCode, 202);
         assert.equal(protectedReplayRes.json().phase, "completed");
+        assert.equal(
+          protectedReplayRes.json().isolationApplied?.owner?.kind,
+          "mcp_probe",
+        );
+        assert.equal(
+          protectedReplayRes.json().isolationRetirement?.reason,
+          "scope_empty",
+        );
         assert.equal(runs, 1);
 
         const wrongProjectRes = await app.inject({
@@ -803,14 +862,30 @@ test(
         driver,
       );
       try {
+        const changedIntentPayload = {
+          ...first.unsigned,
+          isolationIntent: changedPolicyIntent,
+          requestDigest: projectMcpProbeDigest({
+            ...first.unsigned,
+            isolationIntent: changedPolicyIntent,
+          }),
+        };
         const changedIntentRes = await replayMismatchApp.inject({
+          method: "POST",
+          url: "/v1/projects/project-a/mcp-probe",
+          headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
+          payload: changedIntentPayload,
+        });
+        assert.equal(changedIntentRes.statusCode, 409);
+        assert.equal(changedIntentRes.json().reason, "non_run_operation_conflict");
+
+        const unredigestedTamperRes = await replayMismatchApp.inject({
           method: "POST",
           url: "/v1/projects/project-a/mcp-probe",
           headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
           payload: { ...first.claim, isolationIntent: changedPolicyIntent },
         });
-        assert.equal(changedIntentRes.statusCode, 409);
-        assert.equal(changedIntentRes.json().reason, "isolation_unavailable");
+        assert.equal(unredigestedTamperRes.statusCode, 400);
       } finally {
         await replayMismatchApp.close();
       }
@@ -831,11 +906,13 @@ test(
         runtimeRoot: root,
         driver,
       });
-      assert.deepEqual(rejected, {
-        ...projectLookup(missingTool.claim),
-        phase: "rejected",
-        error: { status: 409, code: "PRECONDITION", reason: "mcp_probe_failed" },
+      assert.equal(rejected.phase, "rejected");
+      assert.deepEqual(rejected.error, {
+        status: 409,
+        code: "PRECONDITION",
+        reason: "mcp_probe_failed",
       });
+      assert.equal(rejected.isolationRetirement?.reason, "scope_empty");
       assert.equal(runs, 2);
       assert.equal(
         state.isolation.getOperation(missingTool.claim.operationId)
@@ -1068,7 +1145,10 @@ test(
           method: "POST",
           url: "/v1/projects/project-a/mcp-probe",
           headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
-          payload: unboundProbe.claim,
+          payload: {
+            ...unboundProbe.unsigned,
+            requestDigest: projectMcpProbeDigest(unboundProbe.unsigned),
+          },
         });
         assert.equal(missingIntent.statusCode, 400);
       } finally {

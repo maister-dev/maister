@@ -69,7 +69,7 @@ export type PendingProtectedCreate = Readonly<{
   hostSessionId: string;
   commandId: string;
   fence: Readonly<CommandFence>;
-  stop: () => Promise<boolean>;
+  stop: (options?: Readonly<{ fencedByEpoch?: number }>) => Promise<boolean>;
 }>;
 
 export type QualifiedProtectedCreateInput = Readonly<{
@@ -178,9 +178,8 @@ export async function executeQualifiedProtectedCreate(
       capability.data.profiles.some((profile) =>
         profile.workloadClass === "acp_session" &&
         profile.workspace === policy.workspace &&
-        profile.network === "none" &&
-        (!qualification.scopedMcp ||
-          (profile.workspace === "worktree" && profile.projectRunMcp === true)),
+        profile.network === policy.network &&
+        (!qualification.scopedMcp || profile.projectRunMcp === true),
       );
   }
 
@@ -224,6 +223,63 @@ export async function executeQualifiedProtectedCreate(
     const request = StartSessionRequestSchema.safeParse(createPayload);
     const { owner, target, policy } = intent;
 
+    const servers = request.success ? (request.data.mcpServers ?? []) : [];
+    const facadeServers = servers.filter(
+      (server) => server.platformOrigin === "maister_facade",
+    );
+    const httpServers = servers.filter(
+      (server) => server.platformOrigin !== "maister_facade",
+    );
+    const validHttpServers =
+      httpServers.length === 0 ||
+      (policy.network === "allowlist" &&
+        httpServers.every((server) => {
+          if (
+            server.transport !== "http" ||
+            server.platformOrigin !== undefined ||
+            server.command !== undefined ||
+            server.args !== undefined ||
+            server.distribution !== undefined ||
+            server.headers !== undefined ||
+            server.env !== undefined ||
+            server.bearerTokenEnv !== undefined ||
+            typeof server.url !== "string" ||
+            !URL.canParse(server.url)
+          )
+            return false;
+          const parsed = new URL(server.url);
+          return (
+            parsed.protocol === "https:" &&
+            parsed.username === "" &&
+            parsed.password === "" &&
+            parsed.hash === ""
+          );
+        }));
+    const facade = facadeServers[0];
+    const facadeToolset = facade?.env?.MAISTER_MCP_TOOLSET;
+    const validFacade = request.success && Boolean(
+      facade &&
+      facadeServers.length === 1 &&
+      policy.mcpIds.length === 1 &&
+      policy.mcpIds[0] === "maister" &&
+      ((facadeToolset === "project-run" && policy.workspace === "worktree") ||
+        (facadeToolset === "flow-node" &&
+          policy.workspace === "worktree" &&
+          request.data.nodeAttemptId !== undefined &&
+          facade.env?.MAISTER_ASK_HUMAN_ORIGIN === "flow-node" &&
+          facade.env?.MAISTER_SCOPED_ASK_VERSION === "2") ||
+        (facadeToolset === "company" &&
+          policy.workspace === "none" &&
+          request.data.agentKind === "operational" &&
+          request.data.readOnlySession === true)),
+    );
+    const validNetwork =
+      (policy.network === "none" &&
+        policy.serviceIds.length === 0 &&
+        policy.destinationIds.length === 0) ||
+      (policy.network === "allowlist" &&
+        (policy.serviceIds.length > 0 || policy.destinationIds.length > 0));
+
     if (
       !request.success ||
       envelope.target !== undefined ||
@@ -235,20 +291,18 @@ export async function executeQualifiedProtectedCreate(
       owner.assignmentEpoch !== fence.assignmentEpoch ||
       target.hostKey !== fence.hostKey ||
       target.workspace?.id !== request.data.executionWorkspaceId ||
-      owner.slot !== request.data.sessionName ||
+      owner.slot !== (request.data.sessionName ?? "default") ||
       request.data.executor.agent !== "codex" ||
       (request.data.runner !== undefined &&
         request.data.runner.adapter !== "codex") ||
       Boolean(request.data.outputObjects?.length) ||
       (policy.workspace === "repo_read" &&
         (request.data.agentKind !== "operational" || request.data.readOnlySession !== true)) ||
+      !validHttpServers ||
       (qualification.scopedMcp
-        ? request.data.mcpServers?.length !== 1 ||
-          request.data.mcpServers[0]?.env?.MAISTER_MCP_TOOLSET !== "project-run" ||
-          policy.workspace !== "worktree" ||
-          policy.mcpIds.length !== 1 || policy.mcpIds[0] !== "maister"
-        : Boolean(request.data.mcpServers?.length || policy.mcpIds.length)) ||
-      policy.network !== "none" ||
+        ? !validFacade
+        : Boolean(facadeServers.length || policy.mcpIds.length)) ||
+      !validNetwork ||
       [
         policy.toolIds,
         policy.readOnlyRootIds,
@@ -360,20 +414,31 @@ export async function executeQualifiedProtectedCreate(
       hostSessionId: current.hostSessionId,
       commandId: command.id,
       fence: Object.freeze({ ...fence }),
-      async stop() {
+      async stop(options) {
         const receipt = state.getReceipt(command.id);
         const scope = state.isolation.getCommand(command.id);
         const currentFence = state.getFence(fence.runId);
+        const expectedEpoch = options?.fencedByEpoch ?? fence.assignmentEpoch;
 
         if (
-          currentFence?.assignmentId !== fence.assignmentId ||
-          currentFence.epoch !== fence.assignmentEpoch
+          expectedEpoch < fence.assignmentEpoch ||
+          !currentFence ||
+          currentFence.epoch !== expectedEpoch ||
+          (expectedEpoch === fence.assignmentEpoch &&
+            currentFence.assignmentId !== fence.assignmentId)
         )
           throw new SupervisorError(
             "FENCED",
             "The protected create no longer owns this assignment",
             { details: { reason: "assignment_fenced" } },
           );
+        if (
+          receipt?.phase === "rejected" &&
+          receipt.requestDigest === current.reservation.requestDigest &&
+          scope?.execution_id === current.reservation.executionId &&
+          scope.phase === "retired"
+        )
+          return true;
         if (
           receipt?.phase !== "accepted" ||
           receipt.requestDigest !== current.reservation.requestDigest ||
@@ -553,7 +618,7 @@ export async function executeQualifiedProtectedCreate(
             "command_invariant_conflict",
             "Protected create lost its accepted receipt owner",
           );
-        state.putReceipt(row, transition.admission);
+        state.updateAcceptedReceipt(row);
       }
 
       return;

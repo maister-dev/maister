@@ -211,8 +211,47 @@ function assertProtectedCodexTarget(
       "Protected session belongs to another workspace or assignment",
     );
 
+  const servers = opts.request.mcpServers ?? [];
+  const facadeServers = servers.filter(
+    (server) => server.platformOrigin === "maister_facade",
+  );
+  const httpServers = servers.filter(
+    (server) => server.platformOrigin !== "maister_facade",
+  );
+  const validHttpServers =
+    httpServers.length === 0 ||
+    (policy.network === "allowlist" &&
+      httpServers.every((server) => {
+        if (
+          server.transport !== "http" ||
+          server.platformOrigin !== undefined ||
+          server.command !== undefined ||
+          server.args !== undefined ||
+          server.distribution !== undefined ||
+          server.headers !== undefined ||
+          server.env !== undefined ||
+          server.bearerTokenEnv !== undefined ||
+          typeof server.url !== "string" ||
+          !URL.canParse(server.url)
+        )
+          return false;
+        const parsed = new URL(server.url);
+        return (
+          parsed.protocol === "https:" &&
+          parsed.username === "" &&
+          parsed.password === "" &&
+          parsed.hash === ""
+        );
+      }));
+  const validNetwork =
+    (policy.network === "none" &&
+      policy.serviceIds.length === 0 &&
+      policy.destinationIds.length === 0) ||
+    (policy.network === "allowlist" &&
+      (policy.serviceIds.length > 0 || policy.destinationIds.length > 0));
+
   if (
-    policy.network !== "none" ||
+    !validNetwork ||
     [
       policy.toolIds,
       policy.readOnlyRootIds,
@@ -222,12 +261,13 @@ function assertProtectedCodexTarget(
     (workspace.readOnlyCheckout === true) !==
       (policy.workspace === "repo_read") ||
     (workspace.repoPath !== undefined) !== (policy.workspace !== "none") ||
+    !validHttpServers ||
     (context.mcp
       ? !context.mcp.isOwnerCurrent() ||
         canonicalCommandJson(context.mcp.intent) !== canonicalCommandJson(intent) ||
-        opts.request.mcpServers?.length !== 1 ||
+        facadeServers.length !== 1 ||
         policy.mcpIds.length !== 1 || policy.mcpIds[0] !== "maister"
-      : Boolean(opts.request.mcpServers?.length || policy.mcpIds.length)) ||
+      : Boolean(facadeServers.length || policy.mcpIds.length)) ||
     opts.request.packageSkillView !== undefined ||
     workspace.contextMounts?.length ||
     opts.request.autoApprovePermissions === true ||

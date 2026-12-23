@@ -107,6 +107,10 @@ def sandbox_command(view: WorkspaceView, namespaces: dict[str, str],
         command.extend(["--perms", "0700", "--tmpfs", "/run/maister-egress"])
     evidence = []
     for mount in view.mounts:
+        if view.grant.mode == "worktree" and mount.destination.startswith("/workspace/"):
+            rel = Path(mount.destination).relative_to("/workspace")
+            require(not mount.writable and len(rel.parts) == 1,
+                    "Worktree protected overlays must be direct top-level mounts under /workspace")
         command.extend(["--bind" if mount.writable else "--ro-bind",
                         str(mount.source), mount.destination])
         evidence.append((mount.destination, mount.device, mount.inode,

@@ -514,11 +514,15 @@ function workloadRequest(request: Exclude<JsonControl, { operation: "transferPro
           "/checks",
         body: JSON.stringify(request.arguments[0]),
       };
-    case "probeProjectMcp":
+    case "probeProjectMcp": {
+      const probe = request.arguments[0];
       return {
-        path: "/_workload/mcp-probe",
-        body: JSON.stringify(request.arguments[0]),
+        path: probe.isolationIntent
+          ? `/v1/projects/${encodeURIComponent(probe.projectId)}/mcp-probe`
+          : "/_workload/mcp-probe",
+        body: JSON.stringify(probe),
       };
+    }
     case "runProjectSetup":
       return {
         path:

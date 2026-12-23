@@ -30,6 +30,7 @@ export function qualifyDarwinWorkspaceCommand(
     root: string;
     gate: DarwinExecutableIdentity;
     shell: DarwinExecutableIdentity;
+    verifier?: DarwinExecutableIdentity;
     state: HostState;
     reservation: IsolationReservation;
     intent: IsolationIntent;
@@ -37,7 +38,7 @@ export function qualifyDarwinWorkspaceCommand(
     recordRetirement?: (retirement: IsolationRetirement, appliedAt?: string) => void;
   }>,
 ): QualifiedWorkspaceCommand {
-  const { root, gate, shell, state, reservation, intent, assertCapability, recordRetirement } = options;
+  const { root, gate, shell, verifier, state, reservation, intent, assertCapability, recordRetirement } = options;
   const { owner } = reservation;
   const proof = {
     executionId: reservation.executionId,
@@ -174,10 +175,19 @@ export function qualifyDarwinWorkspaceCommand(
           ? { output: await assertCanonicalDirectoryNoFollow(outputRoot) }
           : {}),
       };
+      let commandScript: string | undefined;
+
+      if (!flowSetup) {
+        if (command.includes("\0"))
+          throw new Error("Darwin workspace command contains a NUL byte");
+        commandScript = join(privateRoot, "command.sh");
+        await writeFile(commandScript, command, { flag: "wx", mode: 0o600 });
+      }
       const profile = await prepareDarwinWorkspaceCommandProfile(
         checkout,
         shell.path,
         environment,
+        commandScript,
       );
       const profilePath = join(privateRoot, "profile.sb");
 
@@ -251,13 +261,15 @@ export function qualifyDarwinWorkspaceCommand(
       const transport = await startOwnedDarwinSessionProbe({
         gatePath: gate.path,
         gateIdentity: gate,
+        ...(verifier ? { gatePeerVerifier: verifier } : {}),
         fixtureRoot: root,
         workingDirectory: cwd,
         executable: shell.path,
         executableIdentity: shell,
         profilePath,
         profileSha256: profile.sha256,
-        args: flowSetup ? ["--noprofile", "--norc", "./setup.sh"] : ["--noprofile", "--norc", "-c", command],
+        args: flowSetup ? ["--noprofile", "--norc", "./setup.sh"] : ["--noprofile", "--norc", commandScript!],
+        ...(commandScript ? { commandScript } : {}),
         owner: nativeOwner,
         commandEnvironment: environment,
         mode: { kind: "developer" },

@@ -52,7 +52,11 @@ import {
   type IsolationReservation,
 } from "../../src/isolation-store";
 import { listenProtectedMcpIpc } from "../../src/protected-mcp-ipc";
-import { prepareSeatbeltProfile } from "../../src/seatbelt-profile";
+import {
+  collectHomebrewReadGrants,
+  HOMEBREW_READ_ROOTS,
+  prepareSeatbeltProfile,
+} from "../../src/seatbelt-profile";
 import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root";
 import { openCodexConnectProbe } from "../fixtures/darwin-codex-connect";
 
@@ -188,14 +192,29 @@ type FixturePaths = Readonly<{
   root: string;
   node: string;
   binary: string;
+  homebrewReadOnlyRoots?: readonly string[];
+  homebrewReadFiles?: readonly string[];
 }>;
 
 function fixtureBoundary(
   _profile: string,
-  { root, node, binary }: FixturePaths,
+  {
+    root,
+    node,
+    binary,
+    homebrewReadOnlyRoots,
+    homebrewReadFiles,
+  }: FixturePaths,
 ): string {
-  const homebrew = node.startsWith("/opt/homebrew/") ? ' "/opt/homebrew"' : "";
-  const reads = `(subpath ${JSON.stringify(root)} "/System/Library" "/usr/lib"${homebrew})`;
+  const homebrew = node.startsWith("/opt/homebrew/")
+    ? (homebrewReadOnlyRoots ?? HOMEBREW_READ_ROOTS)
+        .map((p) => " " + JSON.stringify(p))
+        .join("")
+    : "";
+  const homebrewLiterals = (homebrewReadFiles ?? [])
+    .map((p) => " " + JSON.stringify(p))
+    .join("");
+  const reads = `(subpath ${JSON.stringify(root)} "/System/Library" "/usr/lib"${homebrew})${homebrewLiterals ? ` (literal${homebrewLiterals})` : ""}`;
   const executable = `(literal ${JSON.stringify(node)} ${JSON.stringify(binary)})`;
 
   return [
@@ -263,12 +282,13 @@ async function preparePinnedAdapter(
     copyFile(installedMcp, mcp, constants.COPYFILE_FICLONE),
   ]);
   await writeFile(config, configText, { mode: 0o600, flag: "wx" });
+  const homebrewGrants = installedNode.startsWith("/opt/homebrew/")
+    ? await collectHomebrewReadGrants()
+    : { readOnlyRoots: [], readFiles: [] };
   const profile = await prepareSeatbeltProfile({
     executables: [node, binary],
-    readFiles: [adapterFile, config, mcp, ...extraReads],
-    readOnlyRoots: installedNode.startsWith("/opt/homebrew/")
-      ? ["/opt/homebrew"]
-      : [],
+    readFiles: [adapterFile, config, mcp, ...extraReads, ...homebrewGrants.readFiles],
+    readOnlyRoots: [...homebrewGrants.readOnlyRoots],
     writableRoots: [home, cwd, temporaryRoot],
   });
 
@@ -308,6 +328,8 @@ async function preparePinnedAdapter(
     root,
     node,
     binary,
+    homebrewReadOnlyRoots: homebrewGrants.readOnlyRoots,
+    homebrewReadFiles: homebrewGrants.readFiles,
     config,
     cwd,
     home,
@@ -516,7 +538,7 @@ const siblingConnect =
 const routedBootstrap =
   refusedConnect +
   `
-const [adapter, environment, port, host] = process.argv.slice(1);
+const [adapter, environment, port, host] = process.argv.slice(2);
 process.stdin.once("data", async data => {
   process.stdin.pause();
   assert.equal(data.toString(), "start\\n");
@@ -577,11 +599,16 @@ apps = false
 enabled = false
 `;
       const shim = join(root, "shim.cjs");
+      const bootstrapFile = join(root, "routed-bootstrap.cjs");
 
-      await copyFile(source("../../src/protected-mcp-stdio.cjs"), shim);
+      await Promise.all([
+        copyFile(source("../../src/protected-mcp-stdio.cjs"), shim),
+        writeFile(bootstrapFile, routedBootstrap, { mode: 0o600 }),
+      ]);
       const fixture = await preparePinnedAdapter(root, configText, [
         probe.caPath,
         shim,
+        bootstrapFile,
       ]);
       const { gate, node, cwd, adapterFile } = fixture;
       const peerPath = join(root, "maister-darwin-egress-peer");
@@ -675,8 +702,7 @@ enabled = false
           executable: node,
           executableIdentity,
           args: [
-            "-e",
-            routedBootstrap,
+            bootstrapFile,
             adapterFile,
             JSON.stringify(env),
             String(port),
@@ -1447,10 +1473,13 @@ enabled = false
       `require("node:fs").writeFileSync(${JSON.stringify(targetFileName)}, ${JSON.stringify(`${humanAnswer}\n`)});console.log("t20-edited-ok");\n`,
       { mode: 0o600 },
     );
+    const bootstrapFile = join(root, "routed-bootstrap.cjs");
+    await writeFile(bootstrapFile, routedBootstrap, { mode: 0o600 });
     const fixture = await preparePinnedAdapter(root, configText, [
       certs.caPath,
       shim,
       editScriptPath,
+      bootstrapFile,
     ]);
     const { gate, node, cwd, adapterFile } = fixture;
     const bashReal = await realpath("/bin/bash");
@@ -1711,13 +1740,13 @@ enabled = false
           workingDirectory: cwd,
           gatePath: gate,
           gateIdentity,
+          gatePeerVerifier: verifier,
           profilePath,
           profileSha256,
           executable: node,
           executableIdentity,
           args: [
-            "-e",
-            routedBootstrap,
+            bootstrapFile,
             adapterFile,
             JSON.stringify(env),
             String(egress.port),

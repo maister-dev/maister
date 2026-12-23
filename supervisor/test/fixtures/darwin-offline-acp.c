@@ -108,11 +108,34 @@ static int open_denied(const char *path, int flags) {
     return 0;
 }
 
-static int companion_matches(const char *path, const char *expected) {
+static int hex_nibble(char ch) {
+    if (ch >= '0' && ch <= '9') return ch - '0';
+    if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+    if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+    return -1;
+}
+
+static int decode_hex(const char *hex, char *out, size_t capacity, size_t *out_length) {
+    const size_t hex_length = strlen(hex);
+    if (hex_length == 0 || (hex_length % 2) != 0) return 0;
+    const size_t decoded_length = hex_length / 2;
+    if (decoded_length >= capacity) return 0;
+    for (size_t index = 0; index < decoded_length; index++) {
+        const int hi = hex_nibble(hex[index * 2]);
+        const int lo = hex_nibble(hex[index * 2 + 1]);
+        if (hi < 0 || lo < 0) return 0;
+        out[index] = (char)((hi << 4) | lo);
+    }
+    *out_length = decoded_length;
+    return 1;
+}
+
+static int companion_matches(const char *path, const char *expected_hex) {
     if (!path || path[0] != '/') return 0;
-    char bytes[1024];
-    const size_t expected_length = strlen(expected);
-    if (expected_length == 0 || expected_length >= sizeof(bytes)) return 0;
+    char expected[4096];
+    char bytes[4096];
+    size_t expected_length = 0;
+    if (!decode_hex(expected_hex, expected, sizeof(expected), &expected_length)) return 0;
     const int descriptor = open(path, O_RDONLY | O_NOFOLLOW);
     if (descriptor < 0) return 0;
     const ssize_t length = read(descriptor, bytes, sizeof(bytes));

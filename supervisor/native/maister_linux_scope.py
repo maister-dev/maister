@@ -179,13 +179,16 @@ def _write_at(fd: int, name: str, value: str) -> None:
 
 
 def _mount_is_cgroup2() -> bool:
+    last_fs_type: str | None = None
     with Path("/proc/self/mountinfo").open(encoding="ascii") as mounts:
         for row in mounts:
             before, separator, after = row.partition(" - ")
             entries = before.split()
             if separator and len(entries) > 4 and entries[4] == str(CGROUP_MOUNT):
-                return after.split()[0] == "cgroup2"
-    return False
+                after_fields = after.split()
+                if after_fields:
+                    last_fs_type = after_fields[0]
+    return last_fs_type == "cgroup2"
 
 
 @contextmanager

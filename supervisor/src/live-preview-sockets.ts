@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { createConnection } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
+
+import WebSocket from "ws";
 
 import { isLivePreviewPath } from "../../runtime/live-preview-profile";
 import { openLivePreviewRelay } from "./live-preview-container";
@@ -47,7 +50,12 @@ export function createLivePreviewSockets() {
       relay.close();
       return unavailable();
     }
-    const socket = new WebSocket(`ws://127.0.0.1:${relay.port}${input.path}`, input.protocols);
+    const socket = new WebSocket(
+      `ws://localhost${input.path}`,
+      input.protocols,
+      { createConnection: () => createConnection(relay.socketPath) },
+    );
+    socket.on("error", () => {});
     socket.addEventListener("close", relay.close, { once: true });
     socket.binaryType = "arraybuffer";
     const socketId = randomUUID();

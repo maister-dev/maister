@@ -510,12 +510,14 @@ export async function prepareDarwinCommandLocalGrants(
         );
       }
     } else if (sharedLease) {
-      const holders = activeSharedLeases.get(sharedLease);
+      await withSharedSetupLock(activeCache.realPath, async () => {
+        const holders = activeSharedLeases.get(sharedLease);
 
-      holders?.delete(owner.executionId);
-      if (holders && holders.size === 0) {
-        activeSharedLeases.delete(sharedLease);
-      }
+        holders?.delete(owner.executionId);
+        if (holders && holders.size === 0) {
+          activeSharedLeases.delete(sharedLease);
+        }
+      });
     }
     throw cause;
   }

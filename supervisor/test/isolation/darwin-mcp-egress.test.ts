@@ -71,7 +71,10 @@ import {
   offlineSessionOptions,
 } from "../../src/offline-session-launch.ts";
 import { RuntimeObjectRegistry } from "../../src/runtime-objects.ts";
-import { prepareSeatbeltProfile } from "../../src/seatbelt-profile.ts";
+import {
+  collectHomebrewReadGrants,
+  prepareSeatbeltProfile,
+} from "../../src/seatbelt-profile.ts";
 import { registerWorkloadCompanyBindings } from "../../src/workload-company-bindings.ts";
 import {
   prepareProtectedCodexEnvironment,
@@ -130,11 +133,14 @@ async function pinnedCodex(): Promise<
   return { adapter, binary };
 }
 
-function nodeReadRoots(nodePath: string): string[] {
-  if (nodePath.startsWith("/opt/homebrew/")) return ["/opt/homebrew"];
-  if (!nodePath.startsWith("/usr/")) return [dirname(dirname(nodePath))];
+async function nodeReadGrants(
+  nodePath: string,
+): Promise<Readonly<{ readOnlyRoots: readonly string[]; readFiles: readonly string[] }>> {
+  if (nodePath.startsWith("/opt/homebrew/")) return collectHomebrewReadGrants();
+  if (!nodePath.startsWith("/usr/"))
+    return { readOnlyRoots: [dirname(dirname(nodePath))], readFiles: [] };
 
-  return [];
+  return { readOnlyRoots: [], readFiles: [] };
 }
 
 async function generateMultiHostCerts(
@@ -498,7 +504,7 @@ test(
     const mcpSocketRoot = join(root, "mcp");
     const state = openHostState({ stateDir: join(root, "db") });
     const installedNode = await realpath(process.execPath);
-    const extraReadRoots = nodeReadRoots(installedNode);
+    const homebrewGrants = await nodeReadGrants(installedNode);
     const modelHost = "codex-probe.maister.invalid";
     const httpMcpHost = "http-mcp.maister.invalid";
     const secret = "mai_" + "m".repeat(43);
@@ -1255,8 +1261,9 @@ enabled = false
               egressTls.caPath,
               shimPath,
               descendantPath,
+              ...homebrewGrants.readFiles,
             ],
-            readOnlyRoots: extraReadRoots,
+            readOnlyRoots: [...homebrewGrants.readOnlyRoots],
             writableRoots: [codexHome, workspace.realPath, codexTmpRoot],
           });
           const locks = `(allow file-lock (subpath ${JSON.stringify(codexHome)}))`;
@@ -1461,6 +1468,14 @@ enabled = false
       await options.startProtected(sessionLaunch1);
       assert.ok(codexProbe);
 
+      let codexStderr = "";
+
+      codexProbe.stderr.setEncoding("utf8");
+      codexProbe.stderr.on("data", (chunk: string) => {
+        if (codexStderr.length < 16_384) codexStderr += chunk;
+      });
+      codexProbe.stderr.on("error", () => {});
+
       const acpServers = options.mcpServersForAcp();
 
       assert.equal(acpServers.length, 2);
@@ -1517,133 +1532,152 @@ enabled = false
         },
       );
 
-      const initialized = await connection.initialize({
-        protocolVersion: acp.PROTOCOL_VERSION,
-        clientCapabilities: clientCapabilitiesForAdapter("codex"),
-      });
+      let descendantWitnessPid = 0;
 
-      assert.equal(initialized.agentInfo?.version, "2.9.0");
+      try {
+        const initialized = await connection.initialize({
+          protocolVersion: acp.PROTOCOL_VERSION,
+          clientCapabilities: clientCapabilitiesForAdapter("codex"),
+        });
 
-      const applied = {
-        version: 1,
-        executionId: reservation.executionId,
-        hostSessionId,
-        driver: "darwin_seatbelt",
-        class: "isolated",
-        appliedAt: new Date().toISOString(),
-        authorityDigest: intent.authorityDigest,
-        policyDigest: intent.policyDigest,
-        owner: intent.owner,
-        target: intent.target,
-      } as const;
+        assert.equal(initialized.agentInfo?.version, "2.9.0");
 
-      state.putReceiptWithRuntimeEvent(
-        {
-          ...accepted,
-          phase: "completed",
-          httpStatus: 201,
-          completedAt: applied.appliedAt,
-          body: {
-            sessionId: hostSessionId,
-            acpSessionId: "codex-pending",
-            steeringSupported: false,
-            isolationApplied: applied,
-          },
-        },
-        {
-          draft: {
-            runId,
-            assignmentId,
-            assignmentEpoch: 1,
-            hostSessionId,
-            occurredAt: applied.appliedAt,
-            eventType: "session.created",
-            payload: {
-              createdByCommandId: commandId,
-              adapter: "codex",
-              sessionName: "default",
+        const applied = {
+          version: 1,
+          executionId: reservation.executionId,
+          hostSessionId,
+          driver: "darwin_seatbelt",
+          class: "isolated",
+          appliedAt: new Date().toISOString(),
+          authorityDigest: intent.authorityDigest,
+          policyDigest: intent.policyDigest,
+          owner: intent.owner,
+          target: intent.target,
+        } as const;
+
+        state.putReceiptWithRuntimeEvent(
+          {
+            ...accepted,
+            phase: "completed",
+            httpStatus: 201,
+            completedAt: applied.appliedAt,
+            body: {
+              sessionId: hostSessionId,
               acpSessionId: "codex-pending",
               steeringSupported: false,
               isolationApplied: applied,
             },
           },
-        },
-        undefined,
-        {
-          executionId: reservation.executionId,
-          capabilityDigest: reservation.capabilityDigest,
-          policyDigest: reservation.policyDigest,
-          requestDigest: reservation.requestDigest,
-          appliedDigest: workspaceEvidenceDigest(applied),
-        },
-      );
+          {
+            draft: {
+              runId,
+              assignmentId,
+              assignmentEpoch: 1,
+              hostSessionId,
+              occurredAt: applied.appliedAt,
+              eventType: "session.created",
+              payload: {
+                createdByCommandId: commandId,
+                adapter: "codex",
+                sessionName: "default",
+                acpSessionId: "codex-pending",
+                steeringSupported: false,
+                isolationApplied: applied,
+              },
+            },
+          },
+          undefined,
+          {
+            executionId: reservation.executionId,
+            capabilityDigest: reservation.capabilityDigest,
+            policyDigest: reservation.policyDigest,
+            requestDigest: reservation.requestDigest,
+            appliedDigest: workspaceEvidenceDigest(applied),
+          },
+        );
 
-      const stdioAcpServers: acp.McpServer[] = [
-        {
-          name: acpServers[0]!.name,
-          command: acpServers[0]!.command!,
-          args: acpServers[0]!.args!,
-          env: [],
-        },
-        {
-          name: "descendant",
-          command: node.path,
-          args: [
-            descendantPath,
-            String(webAddr.port),
-            String(httpMcpAddr.port),
-            String(activeEgressPort),
-            `web.maister.invalid:${webAddr.port}`,
-            descendantWitnessPath,
+        const stdioAcpServers: acp.McpServer[] = [
+          {
+            name: acpServers[0]!.name,
+            command: acpServers[0]!.command!,
+            args: acpServers[0]!.args!,
+            env: [],
+          },
+          {
+            name: "descendant",
+            command: node.path,
+            args: [
+              descendantPath,
+              String(webAddr.port),
+              String(httpMcpAddr.port),
+              String(activeEgressPort),
+              `web.maister.invalid:${webAddr.port}`,
+              descendantWitnessPath,
+            ],
+            env: [],
+          },
+          {
+            type: "http",
+            name: acpServers[1]!.name,
+            url: acpServers[1]!.url!,
+            headers: [],
+          },
+        ];
+
+        const { sessionId } = await connection.newSession({
+          cwd: workspace.realPath,
+          mcpServers: stdioAcpServers,
+        });
+
+        await connection.setSessionConfigOption({
+          sessionId,
+          configId: "mode",
+          value: "workspace-write",
+        });
+        assert.ok(sessionId.length > 0);
+
+        // Verify stdio descendant spawned by codex-acp inherited the Seatbelt network boundary.
+        const descendantWitness = await waitForWitness(
+          descendantWitnessPath,
+          AbortSignal.timeout(5_000),
+        );
+
+        assert.notEqual(
+          descendantWitness.pid,
+          codexProbe.registration.workerPid,
+        );
+        descendantWitnessPid = descendantWitness.pid;
+        assert.ok(activeEgressRefusals() >= 1);
+
+        const promptResult = await connection.prompt({
+          sessionId,
+          prompt: [
+            { type: "text", text: "List tasks and call declared HTTP echo." },
           ],
-          env: [],
-        },
-        {
-          type: "http",
-          name: acpServers[1]!.name,
-          url: acpServers[1]!.url!,
-          headers: [],
-        },
-      ];
+        });
 
-      const { sessionId } = await connection.newSession({
-        cwd: workspace.realPath,
-        mcpServers: stdioAcpServers,
-      });
+        assert.equal(promptResult.stopReason, "end_turn");
+        assert.deepEqual(modelEvents, [
+          "call_task_list",
+          "call_declared_echo",
+          "completed",
+        ]);
+        assert.ok(
+          updates.join("").includes("ISO-08 turn verified"),
+          updates.join(""),
+        );
+      } catch (err) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        const detail = [
+          err instanceof Error ? err.message : String(err),
+          `modelEvents=${JSON.stringify(modelEvents)}`,
+          `webCalls=${JSON.stringify(webCalls)}`,
+          `httpMcpCalls=${JSON.stringify(httpMcpCalls)}`,
+          `codexStderr=${codexStderr || "<empty>"}`,
+        ].join(" | ");
 
-      await connection.setSessionConfigOption({
-        sessionId,
-        configId: "mode",
-        value: "workspace-write",
-      });
-      assert.ok(sessionId.length > 0);
-
-      // Verify stdio descendant spawned by codex-acp inherited the Seatbelt network boundary.
-      const descendantWitness = await waitForWitness(
-        descendantWitnessPath,
-        AbortSignal.timeout(5_000),
-      );
-
-      assert.notEqual(descendantWitness.pid, codexProbe.registration.workerPid);
-      assert.ok(activeEgressRefusals() >= 1);
-
-      const promptResult = await connection.prompt({
-        sessionId,
-        prompt: [
-          { type: "text", text: "List tasks and call declared HTTP echo." },
-        ],
-      });
-
-      assert.equal(promptResult.stopReason, "end_turn");
-      assert.deepEqual(modelEvents, [
-        "call_task_list",
-        "call_declared_echo",
-        "completed",
-      ]);
-      assert.ok(
-        updates.join("").includes("ISO-08 turn verified"),
-        updates.join(""),
-      );
+        throw new Error(detail, { cause: err });
+      }
 
       // Verify only the separate maister-mcp facade reached Web API, and only permitted calls ran.
       assert.deepEqual(webCalls, [
@@ -1664,8 +1698,10 @@ enabled = false
       );
 
       codexProbe.stop();
+      codexProbe.io.resume();
+      codexProbe.stderr.resume();
       await codexProbe.waitForRetirement();
-      await waitForAbsence(descendantWitness.pid, AbortSignal.timeout(3_000));
+      await waitForAbsence(descendantWitnessPid, AbortSignal.timeout(3_000));
       await closeMcp();
       closeMcp = undefined;
       await codexProbe.dispose();

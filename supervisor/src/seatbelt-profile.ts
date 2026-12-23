@@ -20,6 +20,60 @@ const SYSTEM_READ_ROOTS: readonly string[] = [
   "/usr/lib",
   "/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld",
 ];
+export const HOMEBREW_READ_ROOTS: readonly string[] = [
+  "/opt/homebrew/Cellar",
+  "/opt/homebrew/opt",
+  "/opt/homebrew/lib",
+];
+export const HOMEBREW_OPENSSL_READ_FILES: readonly string[] = [
+  "/opt/homebrew/etc/openssl@3/openssl.cnf",
+  "/opt/homebrew/etc/openssl@4/openssl.cnf",
+  "/opt/homebrew/etc/ca-certificates/cert.pem",
+];
+const HOMEBREW_PREFIX = "/opt/homebrew";
+const HOMEBREW_EXCLUDED_ROOTS: readonly string[] = [
+  "/opt/homebrew/etc",
+  "/opt/homebrew/var",
+];
+
+export async function collectHomebrewReadGrants(): Promise<
+  Readonly<{
+    readOnlyRoots: readonly string[];
+    readFiles: readonly string[];
+  }>
+> {
+  const readOnlyRoots: string[] = [];
+  const readFiles: string[] = [];
+
+  for (const root of HOMEBREW_READ_ROOTS) {
+    const metadata = await lstat(root).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    });
+
+    if (
+      metadata?.isDirectory() &&
+      (await realpath(root).catch(() => null)) === root
+    )
+      readOnlyRoots.push(root);
+  }
+
+  for (const file of HOMEBREW_OPENSSL_READ_FILES) {
+    const metadata = await lstat(file).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    });
+
+    if (
+      metadata?.isFile() &&
+      metadata.nlink === 1 &&
+      (await realpath(file).catch(() => null)) === file
+    )
+      readFiles.push(file);
+  }
+
+  return { readOnlyRoots, readFiles };
+}
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/u;
 const PRODUCER_BASENAME =
   /^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}\.([1-9][0-9]{0,9})\.producer$/u;
@@ -220,6 +274,28 @@ export async function prepareSeatbeltProfile(
   const trustedReadRoots = [...SYSTEM_READ_ROOTS, ...readOnlyRoots];
   const protectedDirectories = [...trustedReadRoots, ...protectedRoots];
   const producerPaths = producerFiles?.paths ?? [];
+
+  if (
+    [...readOnlyRoots, ...writableRoots].some(
+      (root) =>
+        root === HOMEBREW_PREFIX ||
+        HOMEBREW_EXCLUDED_ROOTS.some(
+          (excluded) => contains(root, excluded) || contains(excluded, root),
+        ),
+    ) ||
+    executables.some((path) =>
+      HOMEBREW_EXCLUDED_ROOTS.some((excluded) => contains(excluded, path)),
+    ) ||
+    readFiles.some(
+      (path) =>
+        !HOMEBREW_OPENSSL_READ_FILES.includes(path) &&
+        HOMEBREW_EXCLUDED_ROOTS.some((excluded) => contains(excluded, path)),
+    )
+  ) {
+    throw new SeatbeltProfileError(
+      "Seatbelt cannot grant /opt/homebrew or /opt/homebrew/{etc,var}",
+    );
+  }
 
   if (
     producerFiles &&

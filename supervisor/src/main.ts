@@ -1,5 +1,7 @@
 import type { HostState } from "./host-state";
 import type { RegisterRoutesOptions } from "./http-api";
+import type { ProtectedMcpProbeDriver } from "./protected-mcp-probe";
+import type { ProtectedProjectSetupDriver } from "./protected-project-setup";
 import { hasNativeConfinedReader } from "./prompt-confinement";
 import { registerWorkloadProjectBindings } from "./workload-project-bindings";
 import { registerWorkloadCompanyBindings } from "./workload-company-bindings";
@@ -216,6 +218,10 @@ function configuredDirectListener(): Extract<Listener, { kind: "direct" }> {
 
 export async function start(
   listener: Listener = configuredDirectListener(),
+  drivers?: {
+    protectedSetup?: ProtectedProjectSetupDriver;
+    protectedMcpProbe?: ProtectedMcpProbeDriver;
+  },
 ): Promise<void> {
   const importConfig = resolveImportAdmissionConfig(process.env);
   if (listener.kind === "workload" && importConfig) {
@@ -376,6 +382,8 @@ export async function start(
               hostState,
               runnerChecks.approved,
               root,
+              drivers?.protectedSetup,
+              drivers?.protectedMcpProbe,
             )
           : undefined,
       companyWorkspaceEnabled: Boolean(runnerChecks),

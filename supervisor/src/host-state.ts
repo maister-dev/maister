@@ -5,6 +5,7 @@ import path from "node:path";
 
 import { EXECUTION_HOST_KEY_PATTERN } from "../../runtime/execution-host-address";
 import {
+  WORKSPACE_COMMAND_SCHEMA,
   WORKSPACE_RUN_OPERATION, isWorkspaceCancelTarget, isWorkspaceGenerationTarget,
   isWorkspaceTerminalPayload, workspaceEvidenceDigest,
 } from "../../runtime/workspace-prepare";
@@ -697,6 +698,7 @@ export type HostState = {
     mcpFacade?: IsolationMcpFacadeReservation,
   ): void;
   putReceipt(row: SettledReceiptRow): void;
+  updateAcceptedReceipt(row: CommandReceiptRow): void;
   // ADR-183: whether a producer wallet can still fund terminal evidence; a
   // teardown of a session whose wallet closed writes regular rows instead.
   producerWalletOpen(walletId: string): boolean;
@@ -721,6 +723,7 @@ export type HostState = {
   // Startup may settle lost turns only after their native process obligation
   // is released. Missing in-memory sessions never prove physical retirement.
   recoverAcceptedPromptReceipts(): number;
+  recoverIsolatedWorkspaceCommand(commandId: string): boolean;
   recoverReleasedSessionProcess(commandId: string): number;
   retainedReceiptCount(): number;
   retireReceipt(
@@ -2858,7 +2861,13 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
         SELECT 1 FROM command_receipts
         WHERE kind IN ('workspace.run', 'workspace.cancel') AND (
           phase = 'accepted' OR
-          (phase = 'rejected' AND json_extract(body_json, '$.workspacePhase') = 'indeterminate') OR
+          (phase = 'rejected' AND json_extract(body_json, '$.workspacePhase') = 'indeterminate'
+            AND NOT EXISTS (
+              SELECT 1 FROM isolation_process_scopes s
+              WHERE s.command_id = command_receipts.command_id
+                AND s.owner_kind = 'workspace_command'
+                AND s.phase = 'retired'
+            )) OR
           (phase = 'completed' AND json_extract(body_json, '$.result.quiescence') = 'uncertain')
         ) LIMIT 1
       `).get());
@@ -2961,6 +2970,15 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
       protectedReservation?: IsolationReservation,
       mcpFacade?: IsolationMcpFacadeReservation,
     ) {
+      const priorAccepted =
+        row.phase === "accepted" &&
+        !protectedReservation &&
+        !mcpFacade &&
+        state.getReceipt(row.commandId)?.phase === "accepted";
+      if (priorAccepted) {
+        state.updateAcceptedReceipt(row);
+        return;
+      }
       return storage.write(() => {
         try {
           if (row.phase === "accepted" && admission?.kind !== "teardown")
@@ -3031,6 +3049,53 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
           throw error;
         }
         notifyCapacity();
+      });
+    },
+    updateAcceptedReceipt(row: CommandReceiptRow) {
+      if (row.phase !== "accepted") {
+        throw new HostRuntimeEventError(
+          "command_invariant_conflict",
+          "updateAcceptedReceipt only updates an accepted receipt in place",
+        );
+      }
+      const bodyJson = JSON.stringify(row.body ?? {});
+      if (Buffer.byteLength(bodyJson, "utf8") > MAX_RECEIPT_BODY_BYTES) {
+        throw new HostRuntimeEventError(
+          "command_invariant_conflict",
+          "command receipt exceeds the 2 MiB durable response bound",
+        );
+      }
+      return storage.write(() => {
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          const existing = state.getReceipt(row.commandId);
+          if (
+            !existing ||
+            existing.phase !== "accepted" ||
+            existing.kind !== row.kind ||
+            existing.runId !== row.runId ||
+            existing.assignmentId !== row.assignmentId ||
+            existing.epoch !== row.epoch ||
+            existing.requestDigest !== row.requestDigest ||
+            (existing.requestVersion ?? 1) !== (row.requestVersion ?? existing.requestVersion ?? 1) ||
+            (existing.hostKey ?? null) !== (row.hostKey ?? existing.hostKey ?? null) ||
+            existing.hostSessionId !== row.hostSessionId
+          ) {
+            throw new HostRuntimeEventError(
+              "command_invariant_conflict",
+              "accepted receipt identity changed during in-place update",
+            );
+          }
+          db.prepare(
+            `UPDATE command_receipts
+             SET http_status = ?, body_json = ?
+             WHERE command_id = ? AND phase = 'accepted'`,
+          ).run(row.httpStatus, bodyJson, row.commandId);
+          db.exec("COMMIT");
+        } catch (error) {
+          if (db.isTransaction) db.exec("ROLLBACK");
+          throw error;
+        }
       });
     },
     producerWalletOpen(walletId) {
@@ -3274,7 +3339,176 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
         settleLostSessionWallet(wallet);
       }
 
+      for (;;) {
+        const workspaceRows = db
+          .prepare(
+            `SELECT r.command_id
+             FROM command_receipts r
+             JOIN isolation_process_scopes s ON s.command_id = r.command_id
+             WHERE r.kind = 'workspace.run'
+               AND r.request_schema = ?
+               AND (r.phase = 'accepted' OR (r.phase = 'rejected' AND json_extract(r.body_json, '$.workspacePhase') = 'indeterminate'))
+               AND s.owner_kind = 'workspace_command'
+               AND (s.phase = 'retired' OR (s.phase = 'pending' AND s.registered_at IS NULL AND s.supervisor_boot_id <> ?))
+             ORDER BY r.received_at ASC, r.command_id ASC
+             LIMIT 100`,
+          )
+          .all(WORKSPACE_COMMAND_SCHEMA, bootId) as Array<{ command_id: string }>;
+
+        if (workspaceRows.length === 0) break;
+        let settledAny = false;
+        for (const { command_id: commandId } of workspaceRows) {
+          if (state.recoverIsolatedWorkspaceCommand(commandId)) {
+            recoveredCount += 1;
+            settledAny = true;
+          }
+        }
+        if (!settledAny) break;
+      }
+
       return recoveredCount;
+    },
+    recoverIsolatedWorkspaceCommand(commandId) {
+      const row = state.getReceipt(commandId);
+      if (
+        !row ||
+        row.kind !== "workspace.run" ||
+        row.requestSchema !== WORKSPACE_COMMAND_SCHEMA ||
+        row.assignmentId === null ||
+        row.requestDigest === null ||
+        (row.phase !== "accepted" && !isUnconfirmedWorkspaceReceipt(row))
+      )
+        return false;
+
+      let scope = isolation.getCommand(commandId);
+      if (
+        !scope ||
+        scope.owner_kind !== "workspace_command" ||
+        scope.run_id !== row.runId ||
+        scope.assignment_id !== row.assignmentId ||
+        scope.epoch !== row.epoch ||
+        scope.request_digest !== row.requestDigest ||
+        scope.host_key !== hostKey ||
+        scope.applied_at !== null ||
+        scope.applied_digest !== null ||
+        scope.workspace_handle === null ||
+        scope.workspace_generation === null
+      )
+        return false;
+
+      if (
+        scope.phase === "pending" &&
+        scope.registered_at === null &&
+        scope.supervisor_boot_id !== bootId
+      ) {
+        isolation.retire({
+          executionId: scope.execution_id,
+          capabilityDigest: scope.capability_digest,
+          policyDigest: scope.policy_digest,
+          requestDigest: scope.request_digest,
+          kind: "no_start",
+          retirementDigest: workspaceEvidenceDigest({
+            protocol: "workspace-command-no-start.v1",
+            executionId: scope.execution_id,
+            capabilityDigest: scope.capability_digest,
+            policyDigest: scope.policy_digest,
+            requestDigest: scope.request_digest,
+          }),
+        });
+        scope = isolation.getCommand(commandId);
+      }
+
+      if (!scope || scope.phase !== "retired" || !scope.retirement_kind)
+        return false;
+
+      const workspaceHandle = scope.workspace_handle;
+      const workspaceGeneration = scope.workspace_generation;
+      if (workspaceHandle === null || workspaceGeneration === null)
+        return false;
+
+      const existingBody =
+        row.body && typeof row.body === "object"
+          ? (row.body as {
+              workspaceTarget?: unknown;
+              sourceDigest?: string | null;
+              workspaceProcess?: unknown;
+            })
+          : undefined;
+      const workspaceTarget = isWorkspaceGenerationTarget(existingBody?.workspaceTarget)
+        ? existingBody.workspaceTarget
+        : {
+            kind: "workspace" as const,
+            handle: workspaceHandle,
+            generation: workspaceGeneration,
+          };
+      const refusal =
+        scope.retirement_kind === "no_start"
+          ? {
+              code: "PRECONDITION",
+              message: "Workspace preparation was refused",
+              details: { reason: "isolation_unavailable" },
+            }
+          : {
+              code: "EXECUTOR_UNAVAILABLE",
+              message: "Workspace workload was interrupted before completion",
+              details: { reason: "effect_unconfirmed" },
+            };
+      const outcomeSha256 = workspaceEvidenceDigest({ refusal });
+      const completedAt = now().toISOString();
+
+      const assignmentId = row.assignmentId;
+      state.putReceiptWithRuntimeEvent(
+        {
+          ...row,
+          hostKey: row.hostKey ?? scope.host_key,
+          phase: "rejected",
+          completedAt,
+          body: {
+            refusal,
+            sourceDigest: existingBody?.sourceDigest ?? null,
+            ...(isUnconfirmedWorkspaceReceipt(row) && row.eventId
+              ? { priorWorkspaceReceipt: row }
+              : {}),
+            workspacePhase: "rejected",
+            outcomeSha256,
+            workspaceTarget,
+            ...(existingBody?.workspaceProcess !== undefined
+              ? {
+                  workspaceProcess: existingBody.workspaceProcess,
+                  workspaceProcessRetired: true,
+                }
+              : {}),
+          },
+        },
+        {
+          terminal: true,
+          draft: {
+            runId: row.runId,
+            assignmentId,
+            assignmentEpoch: row.epoch,
+            hostSessionId: null,
+            eventType: "workspace.command.terminal",
+            occurredAt: completedAt,
+            payload: {
+              operationId: WORKSPACE_RUN_OPERATION,
+              target: workspaceTarget,
+              owner: {
+                kind: "assignment",
+                hostKey: scope.host_key,
+                runId: row.runId,
+                assignmentId,
+                assignmentEpoch: row.epoch,
+              },
+              commandId: row.commandId,
+              requestSha256: scope.request_digest,
+              phase: "rejected",
+              outcomeSha256,
+            },
+          },
+        },
+      );
+
+      return true;
     },
     retainedReceiptCount() {
       const row = db
@@ -4070,7 +4304,7 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
               : receipt.phase !== "rejected" || protectedRetirement.kind === "os_boot_changed")
           ))
             throw new HostRuntimeEventError("command_invariant_conflict", "Workspace retirement requires its own accepted command and terminal evidence");
-          if (protectedWorkspace && !protectedRetirement && (
+          if (protectedWorkspace && !protectedRetirement && protectedScope.phase !== "retired" && (
             workspaceBody?.result?.quiescence === "proved" || workspaceBody?.workspacePhase === "rejected"
           ))
             throw new HostRuntimeEventError("command_invariant_conflict", "Settled protected workspace requires native retirement");
@@ -4084,6 +4318,14 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
             if (!matchesWorkspaceTerminal(protectedScope, receipt, eventInput))
               throw new HostRuntimeEventError("command_invariant_conflict", "Workspace rejection requires the original terminal event");
             isolation.retireInTransaction(protectedRetirement);
+          } else if (
+            protectedWorkspace &&
+            receipt.phase === "rejected" &&
+            protectedScope.phase === "retired" &&
+            workspaceBody?.workspacePhase === "rejected"
+          ) {
+            if (!matchesWorkspaceTerminal(protectedScope, receipt, eventInput))
+              throw new HostRuntimeEventError("command_invariant_conflict", "Workspace rejection requires the original terminal event");
           }
           const outputs = "workspaceOutputs" in eventInput ? eventInput.workspaceOutputs ?? [] : [];
           if (protectedWorkspace && receipt.phase === "completed" && protectedRetirement) {

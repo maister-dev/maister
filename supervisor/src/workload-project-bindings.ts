@@ -1,3 +1,4 @@
+import type { ProtectedMcpProbeDriver } from "./protected-mcp-probe";
 import type { ProtectedProjectSetupDriver } from "./protected-project-setup";
 import type { FastifyInstance } from "fastify";
 import type { ProjectBindingUpdate } from "../../runtime/execution-host-project-binding";
@@ -32,8 +33,16 @@ export function registerWorkloadProjectBindings(
   approved: ApprovedRunner,
   runtimeRoot: string,
   protectedSetup?: ProtectedProjectSetupDriver,
+  protectedMcpProbe?: ProtectedMcpProbeDriver,
 ): WorkspaceSources {
-  registerProjectOperations(app, state, approved, runtimeRoot, protectedSetup);
+  registerProjectOperations(
+    app,
+    state,
+    approved,
+    runtimeRoot,
+    protectedSetup,
+    protectedMcpProbe,
+  );
   app.get<{ Params: { repositoryId: string } }>(
     "/_workload/project-facade/:repositoryId",
     async (_request, reply) => reply.send({ state: "unready", reason: "facade_https_proof_required" }),

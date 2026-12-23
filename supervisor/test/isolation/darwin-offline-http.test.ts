@@ -367,7 +367,6 @@ for (const scenario of [
           const foreignStop = envelope("session.delete", {
             ...fence,
             assignmentId: randomUUID(),
-            assignmentEpoch: 2,
           });
           const fenced = await postJson(sessionUrl, foreignStop, "DELETE");
 
@@ -397,6 +396,13 @@ for (const scenario of [
           const stopped = await postJson(sessionUrl, stop, "DELETE");
 
           assert.equal(stopped.status, 204, JSON.stringify(stopped.body));
+          const replayedStop = await postJson(sessionUrl, stop, "DELETE");
+
+          assert.equal(replayedStop.status, 204, JSON.stringify(replayedStop.body));
+          assert.equal(
+            replayedStop.headers.get("x-maister-command-replayed"),
+            "true",
+          );
           releaseGate();
           const cancelled = await creating;
 
@@ -406,6 +412,22 @@ for (const scenario of [
             JSON.stringify(cancelled.body),
           );
           assert.equal(state.getReceipt(stop.command.id)?.phase, "completed");
+          assert.equal(
+            state
+              .runtimeEventsAfter(state.getRuntimeEventStreamId(), null)
+              .some(({ envelope: evt }) => {
+                const payload = evt.payload as Record<string, unknown> | null;
+
+                return (
+                  evt.eventType === "session.command" &&
+                  payload?.commandId === stop.command.id &&
+                  payload.kind === "session.delete" &&
+                  payload.phase === "completed" &&
+                  payload.status === "succeeded"
+                );
+              }),
+            true,
+          );
           assert.equal(state.getReceipt(commandId)?.phase, "rejected");
           assert.equal(state.getReceipt(prompt.command.id), null);
           assert.equal(state.isolation.getCommand(commandId)?.phase, "retired");
@@ -505,9 +527,58 @@ for (const scenario of [
             assert.equal(firstTurn.status, 200, JSON.stringify(firstTurn.body));
             assert.equal(await worktree.diff(), "");
           }
-          const checkpoint = await postJson(
+          const missingBindingCheckpoint = await postJson(
             `${host.url}/sessions/${result.sessionId}/checkpoint`,
             envelope("session.checkpoint", fence),
+          );
+
+          assert.equal(
+            missingBindingCheckpoint.status,
+            409,
+            JSON.stringify(missingBindingCheckpoint.body),
+          );
+          assert.equal(
+            (missingBindingCheckpoint.body as { details?: { reason?: string } })
+              .details?.reason,
+            "isolation_unavailable",
+          );
+
+          const mismatchedBindingCheckpoint = await postJson(
+            `${host.url}/sessions/${result.sessionId}/checkpoint`,
+            envelope("session.checkpoint", fence, {
+              isolationBinding: {
+                version: 1,
+                createCommandId: randomUUID(),
+                executionId: result.isolationApplied.executionId,
+                policyDigest: intent.policyDigest,
+              },
+            }),
+          );
+
+          assert.equal(
+            mismatchedBindingCheckpoint.status,
+            409,
+            JSON.stringify(mismatchedBindingCheckpoint.body),
+          );
+          assert.equal(
+            (
+              mismatchedBindingCheckpoint.body as {
+                details?: { reason?: string };
+              }
+            ).details?.reason,
+            "isolation_unavailable",
+          );
+
+          const checkpoint = await postJson(
+            `${host.url}/sessions/${result.sessionId}/checkpoint`,
+            envelope("session.checkpoint", fence, {
+              isolationBinding: {
+                version: 1,
+                createCommandId: commandId,
+                executionId: result.isolationApplied.executionId,
+                policyDigest: intent.policyDigest,
+              },
+            }),
           );
 
           assert.equal(checkpoint.status, 200, JSON.stringify(checkpoint.body));

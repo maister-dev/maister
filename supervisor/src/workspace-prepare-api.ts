@@ -644,7 +644,17 @@ export function registerWorkspacePreparation(args: {
     owner: WorkspaceAssignmentOwner,
     result: WorkspaceWorkloadResult,
   ): void {
-    if (state.isolation.getCommand(receipt.commandId) ||
+    const scope = state.isolation.getCommand(receipt.commandId);
+    if (scope) {
+      if (
+        scope.phase === "retired" &&
+        (receipt.phase === "accepted" || isUnconfirmedWorkspaceReceipt(receipt))
+      ) {
+        state.recoverIsolatedWorkspaceCommand(receipt.commandId);
+      }
+      return;
+    }
+    if (
       receipt.phase !== "completed" || !receipt.eventId || !receipt.requestDigest ||
       !isUnconfirmedWorkspaceReceipt(receipt) || result.quiescence !== "proved" ||
       state.getReceipt(receipt.commandId)?.eventId !== receipt.eventId) return;
@@ -863,6 +873,21 @@ export function registerWorkspacePreparation(args: {
       request.owner.kind === "workspaceOperation"
     ) {
       const releasedHandle = request.owner.workspaceHandle;
+      await args.onWorkspaceReleased
+        ?.({
+          runId: row.runId,
+          workspaceId: releasedHandle,
+          generation: request.owner.workspaceGeneration,
+        })
+        .catch((error) => {
+          logger.warn(
+            {
+              workspaceHandle: releasedHandle,
+              err: error instanceof Error ? error.message : String(error),
+            },
+            "failed to release workspace views after workspace release",
+          );
+        });
       void state.operationalIntegrity
         .reclaimReleasedWorkspaceSnapshots(releasedHandle)
         .catch((error) => {
@@ -941,6 +966,16 @@ export function registerWorkspacePreparation(args: {
       state.recordWorkspacePreparationStop(command.id, requestDigest);
       logger.info({ commandId: command.id, runId: existing.runId, assignmentId: existing.assignmentId,
         active: inflight.has(command.id) }, "workspace preparation Stop retained");
+    }
+    if (
+      existing &&
+      request.command.kind === "workspace.run" &&
+      !inflight.has(command.id) &&
+      (existing.phase === "accepted" || isUnconfirmedWorkspaceReceipt(existing)) &&
+      state.isolation.getCommand(command.id)?.phase === "retired"
+    ) {
+      state.recoverIsolatedWorkspaceCommand(command.id);
+      return accept();
     }
     if (existing && (
       (existing.phase !== "accepted" && !reconcile) ||
@@ -1790,6 +1825,18 @@ export function registerWorkspacePreparation(args: {
           workloads.get(targetCommandId)?.abort();
           await inflight.get(targetCommandId);
           const receipt = state.getReceipt(targetCommandId);
+          if (
+            receipt &&
+            (receipt.phase === "accepted" || isUnconfirmedWorkspaceReceipt(receipt)) &&
+            state.isolation.getCommand(targetCommandId)?.phase === "retired"
+          ) {
+            state.recoverIsolatedWorkspaceCommand(targetCommandId);
+            return {
+              targetCommandId,
+              quiescence: "proved",
+              objects: [],
+            };
+          }
           const completed = receipt?.phase === "completed"
             ? (receipt.body as { result?: WorkspaceWorkloadResult }).result : undefined;
           const retained =
@@ -1979,15 +2026,11 @@ export function registerWorkspacePreparation(args: {
     return admit(reply, {
       request, sourceDigest: null,
       binding: { operationId: WORKSPACE_RELEASE_OPERATION, target: { kind: "workspace", handle, generation } },
-      run: async (assertOwner) => {
-        const runId = state.getWorkspace(request.owner.workspaceHandle)?.runId;
-        const result = await releaseArchivedWorkspace(
+      run: (assertOwner) =>
+        releaseArchivedWorkspace(
           { state, runtimeRoot, assertOwner, objects, events, logger },
           request,
-        );
-        if (runId) await args.onWorkspaceReleased?.({ runId, workspaceId: handle, generation });
-        return result;
-      },
+        ),
     });
   });
 
@@ -2230,6 +2273,15 @@ export function registerWorkspacePreparation(args: {
   app.get<{ Params: { commandId: string }; Querystring: { eventId?: string } }>(
     "/v1/commands/:commandId",
     async (req, reply) => {
+      const candidate = state.getReceipt(req.params.commandId);
+      if (
+        candidate &&
+        candidate.kind === "workspace.run" &&
+        !inflight.has(req.params.commandId) &&
+        (candidate.phase === "accepted" || isUnconfirmedWorkspaceReceipt(candidate))
+      ) {
+        state.recoverIsolatedWorkspaceCommand(req.params.commandId);
+      }
       const latest = state.getReceipt(req.params.commandId);
       const eventId = z.string().uuid().optional().safeParse(req.query.eventId);
       if (!eventId.success)

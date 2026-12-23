@@ -144,7 +144,8 @@ function receiptOf(row: StoredReceipt, key: ProjectLookup): ProjectReceipt {
         ? { result: result.result, preview: result.preview }
         : { result: result.proof || result.isolationApplied ? result.result : result }
       : {}),
-    ...(result?.isolationApplied && row.purpose === "dependency_setup"
+    ...(result?.isolationApplied &&
+    (row.purpose === "dependency_setup" || row.purpose === "mcp_probe")
       ? { isolationApplied: result.isolationApplied }
       : {}),
     ...(row.error_json !== null ? { error: failure } : {}),
@@ -271,17 +272,23 @@ export function projectReceiptStore(ctx: ReceiptContext) {
     const receipt: ProjectReceipt = row.retired_at
       ? { ...projectLookup(key), phase: "retired" }
       : receiptOf(row, key);
-    const isolationRetirement = setupRetirement(row, key);
+    const isolationRetirement = operationRetirement(row, key);
     return isolationRetirement
       ? readProjectReceipt({ ...receipt, isolationRetirement })
       : receipt;
   }
 
-  function setupRetirement(
+  function operationRetirement(
     row: StoredReceipt,
     key: ProjectLookup,
   ): ProjectIsolationRetirement | undefined {
-    if (row.purpose !== "dependency_setup" || !row.project_id) return;
+    const ownerKind =
+      row.purpose === "dependency_setup"
+        ? "project_setup"
+        : row.purpose === "mcp_probe"
+          ? "mcp_probe"
+          : undefined;
+    if (!ownerKind || !row.project_id) return;
     const scope = ctx.isolation.getOperation(key.operationId);
     const rawAbsence = storedFailure(row)?.isolationRetirement;
     if (rawAbsence !== undefined) {
@@ -290,7 +297,8 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         scope ||
         row.phase !== "rejected" ||
         absence.reason !== "no_start" ||
-        absence.owner.kind !== "project_setup" ||
+        absence.owner.kind !== ownerKind ||
+        absence.owner.scope.kind !== "project" ||
         absence.owner.operationId !== key.operationId ||
         absence.owner.scope.projectId !== row.project_id ||
         absence.target.hostKey !== row.host_key ||
@@ -301,7 +309,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
       return absence;
     }
     if (
-      scope?.owner_kind !== "project_setup" ||
+      scope?.owner_kind !== ownerKind ||
       scope.phase !== "retired" ||
       scope.host_key !== row.host_key ||
       scope.store_id !== key.storeId ||
@@ -318,7 +326,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
     return {
       version: 1,
       owner: {
-        kind: "project_setup",
+        kind: ownerKind,
         operationId: key.operationId,
         scope: { kind: "project", projectId: row.project_id },
       },
@@ -492,7 +500,12 @@ export function projectReceiptStore(ctx: ReceiptContext) {
     return acceptBoundInput(claim, isolation);
   }
   function acceptMcpProbe(input: ProjectMcpProbe, isolation?: IsolationReservation): ProjectReceipt | null {
-    return acceptBoundInput(readProjectMcpProbe(input), isolation);
+    const claim = readProjectMcpProbe(input);
+    if (
+      (!isolation && claim.isolationIntent) ||
+      (isolation && isolation.requestDigest !== claim.requestDigest)
+    ) conflict();
+    return acceptBoundInput(claim, isolation);
   }
   function acceptBoundInput(
     claim: ProjectSetup | ProjectMcpProbe,
@@ -802,7 +815,11 @@ export function projectReceiptStore(ctx: ReceiptContext) {
     return checkoutForClaim(ctx, validateWriter(claim));
   }
   function settle(value: ProjectReceipt, proof?: OriginProof, isolation?: ProtectedCompletion): ProjectReceipt {
-    const receipt = readProjectReceipt(value);
+    const receipt = readProjectReceipt(
+      isolation && value.phase === "completed" && value.isolationApplied === undefined
+        ? { ...value, isolationApplied: isolation.evidence }
+        : value,
+    );
     return write(() => {
       const previous = lookup(receipt);
       if (!previous) conflict();
@@ -982,7 +999,17 @@ export function projectReceiptStore(ctx: ReceiptContext) {
       result: ProjectObject,
       proof?: OriginProof,
       isolation?: ProtectedCompletion,
-    ) => settle({ ...projectLookup(key), phase: "completed", result }, proof, isolation),
+    ) =>
+      settle(
+        {
+          ...projectLookup(key),
+          phase: "completed",
+          result,
+          ...(isolation ? { isolationApplied: isolation.evidence } : {}),
+        },
+        proof,
+        isolation,
+      ),
     reject: (key: ProjectLookup, error: ProjectFailure) =>
       settle({ ...projectLookup(key), phase: "rejected", error }),
     markIndeterminate: (key: ProjectLookup) =>

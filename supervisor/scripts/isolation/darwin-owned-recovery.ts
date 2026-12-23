@@ -23,6 +23,10 @@ import {
   verifyWorkspaceFileRoot,
   type WorkspaceFileRoot,
 } from "../../src/workspace-file-root.ts";
+import {
+  parseLaunchctlPrint,
+  type LaunchctlPrintSummary,
+} from "./darwin-launch-control.ts";
 
 const execute = promisify(execFile);
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -75,24 +79,24 @@ export async function inspectOriginalDarwinDeveloperService(
     timeout: 3000,
     env: { LC_ALL: "C" },
   });
-  const path = /^\tpath = (.+)$/mu.exec(stdout)?.[1];
-  const coalition =
-    /^\tresource coalition = \{\n\t\tID = ([1-9][0-9]*)$/mu.exec(stdout)?.[1];
-  const runs = /^\truns = ([0-9]+)$/mu.exec(stdout)?.[1];
-  const livePid = /^\tpid = ([0-9]+)$/mu.exec(stdout)?.[1];
-  const exitCode = /^\tlast exit code = ([0-9]+)$/mu.exec(stdout)?.[1];
+  let parsed: LaunchctlPrintSummary;
+
+  try {
+    parsed = parseLaunchctlPrint(stdout, target);
+  } catch {
+    return refuse();
+  }
 
   if (
-    !stdout.startsWith(`${target} = {\n`) ||
-    path !== join(address.channel, "fixture.plist") ||
-    coalition !== scopeKey ||
-    runs !== "1"
+    parsed.path !== join(address.channel, "fixture.plist") ||
+    parsed.coalitionId !== scopeKey ||
+    parsed.runs !== 1
   )
     return refuse();
 
   return {
-    pid: livePid ? pid.parse(Number(livePid)) : null,
-    exitCode: exitCode ? Number(exitCode) : null,
+    pid: parsed.pid !== null ? pid.parse(parsed.pid) : null,
+    exitCode: parsed.exitCode,
   };
 }
 
@@ -286,8 +290,12 @@ export function readDarwinCompanionRecovery(
           canonicalCommandJson(snapshot)
       )
         return refuse();
+      const liveChild = state.isolationMcpFacades.get(original.executionId);
+
+      if (!liveChild || liveChild.execution_id !== snapshot.executionId)
+        return refuse();
       // The live controller may already have committed its own affirmative proof.
-      if (child.phase === "retired") return;
+      if (liveChild.phase === "retired") return;
       state.isolationMcpFacades.retire({
         parentExecutionId: original.executionId,
         executionId: snapshot.executionId,
@@ -300,7 +308,7 @@ export function readDarwinCompanionRecovery(
           snapshot,
           terminal,
           counts,
-          osBootIdentity: child.os_boot_identity,
+          osBootIdentity: liveChild.os_boot_identity,
         }),
       });
     },

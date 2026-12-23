@@ -36,7 +36,10 @@ import { openDarwinOwnedEgress } from "../../src/darwin-owned-egress";
 import { openHostState } from "../../src/host-state";
 import { createDurableDarwinScopeOwner } from "../../src/isolation-darwin-bridge";
 import { workspaceIsolationKey } from "../../src/isolation-store";
-import { prepareSeatbeltProfile } from "../../src/seatbelt-profile";
+import {
+  collectHomebrewReadGrants,
+  prepareSeatbeltProfile,
+} from "../../src/seatbelt-profile";
 import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root";
 
 const execute = promisify(execFile);
@@ -818,16 +821,16 @@ test(
         extraRules: readonly string[],
         options: { includeNode?: boolean } = {},
       ): Promise<{ path: string; sha256: string; source: string }> {
-        const readOnlyRoots =
+        const homebrew =
           options.includeNode && realNode.startsWith("/opt/homebrew/")
-            ? ["/opt/homebrew"]
-            : [];
+            ? await collectHomebrewReadGrants()
+            : { readOnlyRoots: [], readFiles: [] };
         const base = await prepareSeatbeltProfile({
           executables: options.includeNode ? [realNode] : [probeBin],
           readFiles: options.includeNode
-            ? [certs.caPath, matrixScriptPath]
+            ? [certs.caPath, matrixScriptPath, ...homebrew.readFiles]
             : [certs.caPath],
-          readOnlyRoots,
+          readOnlyRoots: [...homebrew.readOnlyRoots],
           writableRoots: [workDir],
         });
         const source = [
@@ -886,6 +889,7 @@ test(
           const probe = await startOwnedDarwinIsolationProbe({
             gatePath,
             gateIdentity,
+            gatePeerVerifier: verifier,
             workingDirectory: workDir,
             fixtureRoot: root,
             executable: probeBin,
@@ -951,6 +955,7 @@ test(
               startOwnedDarwinIsolationProbe({
                 gatePath,
                 gateIdentity,
+                gatePeerVerifier: verifier,
                 workingDirectory: workDir,
                 fixtureRoot: root,
                 executable: probeBin,
@@ -1033,6 +1038,7 @@ test(
             probe = await startOwnedDarwinIsolationProbe({
               gatePath,
               gateIdentity,
+              gatePeerVerifier: verifier,
               workingDirectory: workDir,
               fixtureRoot: root,
               executable: realNode,
@@ -1121,6 +1127,7 @@ test(
             probe = await startOwnedDarwinIsolationProbe({
               gatePath,
               gateIdentity,
+              gatePeerVerifier: verifier,
               workingDirectory: workDir,
               fixtureRoot: root,
               executable: probeBin,
@@ -1260,6 +1267,7 @@ test(
             probe1 = await startOwnedDarwinIsolationProbe({
               gatePath,
               gateIdentity,
+              gatePeerVerifier: verifier,
               workingDirectory: workDir,
               fixtureRoot: root,
               executable: probeBin,
@@ -1383,6 +1391,7 @@ test(
             probe2 = await startOwnedDarwinIsolationProbe({
               gatePath,
               gateIdentity,
+              gatePeerVerifier: verifier,
               workingDirectory: workDir,
               fixtureRoot: root,
               executable: probeBin,

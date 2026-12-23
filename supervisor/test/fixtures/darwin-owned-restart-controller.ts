@@ -320,6 +320,9 @@ if (git) {
   const profilePath = join(root, "scope.sb");
 
   await writeFile(profilePath, profile.source, { flag: "wx", mode: 0o600 });
+  const gatePeerVerifier = await captureDarwinExecutableIdentity(
+    join(root, "verifier"),
+  );
   const launch = {
     fixtureRoot: root,
     workingDirectory,
@@ -329,6 +332,7 @@ if (git) {
     profileSha256: profile.sha256,
     executableIdentity: await captureDarwinExecutableIdentity(executable),
     gateIdentity: await captureDarwinExecutableIdentity(gatePath),
+    gatePeerVerifier,
     args: ["hold"],
     timeoutMs: 15_000,
     mode: { kind: "developer" } as const,

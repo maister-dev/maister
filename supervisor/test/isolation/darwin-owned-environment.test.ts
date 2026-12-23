@@ -122,6 +122,7 @@ function exerciseOwnedEnvironment(
 
     try {
       const gate = join(root, "gate");
+      const verifier = join(root, "verifier");
       const executable = join(root, "probe");
 
       await Promise.all([
@@ -137,6 +138,16 @@ function exerciseOwnedEnvironment(
           "-Wall",
           "-Wextra",
           "-Werror",
+          "-Wno-unused-function",
+          "-lbsm",
+          source("../../native/maister-darwin-egress-peer.c"),
+          "-o",
+          verifier,
+        ]),
+        execute("/usr/bin/clang", [
+          "-Wall",
+          "-Wextra",
+          "-Werror",
           source("./darwin-owned-environment-probe.c"),
           "-o",
           executable,
@@ -147,7 +158,7 @@ function exerciseOwnedEnvironment(
           required: true,
           workspace: "worktree",
           network: "none",
-          ...(deadline === "policy" ? { limits: { timeoutMs: 1200 } } : {}),
+          ...(deadline === "policy" ? { limits: { timeoutMs: 1800 } } : {}),
         },
         restrictions: [],
         assignedGrants: {},
@@ -346,6 +357,7 @@ function exerciseOwnedEnvironment(
         mode: { kind: "developer" },
         gatePath: gate,
         gateIdentity: await captureDarwinExecutableIdentity(gate),
+        gatePeerVerifier: await captureDarwinExecutableIdentity(verifier),
         fixtureRoot: root,
         workingDirectory: worktree,
         profilePath,
@@ -602,6 +614,7 @@ test(
 
     try {
       const gate = join(root, "gate");
+      const verifier = join(root, "verifier");
       const dumpSource = join(root, "env-dump.c");
       const executable = join(root, "env-dump");
 
@@ -626,6 +639,16 @@ int main(void) {
           source("../../native/maister-seatbelt-exec.c"),
           "-o",
           gate,
+        ]),
+        execute("/usr/bin/clang", [
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-Wno-unused-function",
+          "-lbsm",
+          source("../../native/maister-darwin-egress-peer.c"),
+          "-o",
+          verifier,
         ]),
         execute("/usr/bin/clang", [
           "-Wall",
@@ -788,6 +811,7 @@ int main(void) {
         mode: { kind: "developer" },
         gatePath: gate,
         gateIdentity: await captureDarwinExecutableIdentity(gate),
+        gatePeerVerifier: await captureDarwinExecutableIdentity(verifier),
         fixtureRoot: root,
         workingDirectory: worktree,
         profilePath,
@@ -866,6 +890,7 @@ test(
 
     try {
       const gate = join(root, "gate");
+      const verifier = join(root, "verifier");
       const sentinelProbeSource = join(root, "sentinel-probe.c");
       const executable = join(root, "sentinel-probe");
 
@@ -919,6 +944,16 @@ int main(int argc, char **argv) {
           "-Wall",
           "-Wextra",
           "-Werror",
+          "-Wno-unused-function",
+          "-lbsm",
+          source("../../native/maister-darwin-egress-peer.c"),
+          "-o",
+          verifier,
+        ]),
+        execute("/usr/bin/clang", [
+          "-Wall",
+          "-Wextra",
+          "-Werror",
           sentinelProbeSource,
           "-o",
           executable,
@@ -942,6 +977,8 @@ int main(int argc, char **argv) {
       const physical = await assertCanonicalDirectoryNoFollow(worktree);
       const parent = await assertCanonicalDirectoryNoFollow(runtime);
       const gateIdentity = await captureDarwinExecutableIdentity(gate);
+      const verifierIdentity =
+        await captureDarwinExecutableIdentity(verifier);
       const executableIdentity =
         await captureDarwinExecutableIdentity(executable);
       const gitPointer = join(worktree, ".git");
@@ -1123,6 +1160,7 @@ int main(int argc, char **argv) {
           mode: { kind: "developer" },
           gatePath: gate,
           gateIdentity,
+          gatePeerVerifier: verifierIdentity,
           fixtureRoot: root,
           workingDirectory: worktree,
           profilePath,

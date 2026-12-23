@@ -82,7 +82,7 @@ export async function openDarwinOwnedEgress(
 
   return Object.freeze({
     ...listener,
-    seatbeltRule: `(allow network-outbound (remote tcp "localhost:${listener.port}"))`,
+    seatbeltRule: `(allow network-outbound (remote tcp4 "localhost:${listener.port}"))`,
     async bindScope(scope, inspectMonitor, target) {
       if (bindingStarted) {
         lifetime.abort();

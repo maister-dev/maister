@@ -11,6 +11,7 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   realpath,
   rm,
@@ -45,7 +46,10 @@ import {
   type WorkspaceFileRoot,
   verifyWorkspaceFileRoot,
 } from "../../src/workspace-file-root.ts";
-import { prepareSeatbeltProfile } from "../../src/seatbelt-profile.ts";
+import {
+  collectHomebrewReadGrants,
+  prepareSeatbeltProfile,
+} from "../../src/seatbelt-profile.ts";
 import { validateProtectedCodexEnvironment } from "../../src/workspace-adapter-environment.ts";
 
 import {
@@ -241,6 +245,7 @@ function capture(socket: Socket): () => string {
     }
     received.push(chunk);
   });
+  socket.resume();
 
   return () => {
     if (size > maxCaptureBytes)
@@ -291,25 +296,40 @@ async function observeCommandTerminal(
   uid: number,
   state: DarwinFixtureState,
 ): Promise<DarwinObservedTerminal> {
-  const marker = await readRetirementMarker(path, uid, 7);
+  const marker = await readRetirementMarker(path, uid, 16);
 
   if (marker === "C" && (state.exitCode === 137 || state.signal === "SIGKILL"))
     return state;
-  const proof = /^CE(0|[1-9][0-9]{0,2})\n$/u.exec(marker ?? "");
-  const workerExitCode = Number(proof?.[1]);
+  const exitProof = /^CE(0|[1-9][0-9]{0,2})\n$/u.exec(marker ?? "");
 
-  if (
-    !proof ||
-    workerExitCode > 255 ||
-    workerExitCode === 125 ||
-    workerExitCode !== state.exitCode ||
-    state.signal
-  )
-    throw new Error(
-      "Darwin workspace command lacks a matching worker exit witness",
-    );
+  if (exitProof) {
+    const workerExitCode = Number(exitProof[1]);
 
-  return { ...state, workerExitCode };
+    if (
+      workerExitCode <= 255 &&
+      workerExitCode !== 125 &&
+      workerExitCode === state.exitCode &&
+      !state.signal
+    )
+      return { ...state, workerExitCode };
+  }
+  const signalProof = /^CS([1-9][0-9]{0,2})\n$/u.exec(marker ?? "");
+
+  if (signalProof) {
+    const workerSignal = Number(signalProof[1]);
+
+    if (
+      workerSignal >= 1 &&
+      workerSignal <= 127 &&
+      !state.signal &&
+      state.exitCode === 128 + workerSignal
+    )
+      return { ...state, workerExitCode: 128 + workerSignal };
+  }
+
+  throw new Error(
+    "Darwin workspace command lacks a matching worker exit witness",
+  );
 }
 
 async function checkIdentity(mode: LaunchMode): Promise<number> {
@@ -351,6 +371,7 @@ type DarwinOwnedProbe = Readonly<{
   facadeEnvironment?: DarwinOwnedFacadeEnvironment;
   gatePeerVerifier?: DarwinExecutableIdentity;
   commandEnvironment?: DarwinOwnedCommandEnvironment;
+  commandScript?: string;
   scopeServices?: readonly DarwinOwnedScopeService[];
 }>;
 
@@ -363,6 +384,17 @@ function assertOwnedDeveloperProbe(
         "A Darwin command cannot use session or façade authority",
       );
     assertDarwinOwnedCommandEnvironment(input.owner, input.commandEnvironment);
+    if (
+      !input.commandEnvironment.setupDirectory &&
+      (!input.commandScript ||
+        input.args?.length !== 3 ||
+        input.args[0] !== "--noprofile" ||
+        input.args[1] !== "--norc" ||
+        input.args[2] !== input.commandScript)
+    )
+      throw new Error(
+        "Darwin workspace command must execute via a private script file",
+      );
   } else {
     assertDarwinOwnedScopeOwner(input.owner);
   }
@@ -370,17 +402,18 @@ function assertOwnedDeveloperProbe(
     throw new Error(
       "The owned Darwin probe is limited to an offline developer fixture",
     );
+  if (!input.gatePeerVerifier)
+    throw new Error(
+      "The owned Darwin scope requires a private gate peer verifier",
+    );
   if (input.facadeEnvironment && input.protectedEnvironment)
     throw new Error("A native scope may run only one protected workload");
-  if (input.facadeEnvironment && !input.gatePeerVerifier)
-    throw new Error("The Darwin façade requires a private gate peer verifier");
   if (input.protectedEnvironment) {
     const { mcp, launch } = input.protectedEnvironment;
     assertDarwinOwnedProtectedEnvironment(input.owner, input.protectedEnvironment);
     if (
       Boolean(launch.scopedMcp) !== Boolean(mcp) ||
-      (mcp && (!input.gatePeerVerifier || input.scopeServices?.length !== 1 ||
-        input.scopeServices[0] !== mcp))
+      (mcp && (input.scopeServices?.length !== 1 || input.scopeServices[0] !== mcp))
     )
       throw new Error("Darwin protected MCP requires its original scoped service");
   }
@@ -469,22 +502,87 @@ export async function startOwnedDarwinSessionProbe(
   });
 }
 
+async function collectWorkspaceGitProtections(
+  workingDirectory: string,
+  protectedFiles: string[],
+  protectedRoots: string[],
+): Promise<void> {
+  const pending = [workingDirectory];
+
+  while (pending.length > 0) {
+    const current = pending.pop()!;
+    const entries = await readdir(current, { withFileTypes: true });
+
+    for (const entry of entries) {
+      const path = join(current, entry.name);
+
+      if (entry.name === ".git") {
+        const metadata = await lstat(path);
+
+        if (metadata.isDirectory()) protectedRoots.push(path);
+        else if (metadata.isFile()) protectedFiles.push(path);
+        else
+          throw new Error(
+            "Protected Darwin workspace has unsupported Git metadata",
+          );
+        continue;
+      }
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) pending.push(path);
+    }
+  }
+}
+
+async function assertPrivateCommandScript(path: string): Promise<void> {
+  const uid = process.geteuid?.();
+  const metadata = await lstat(path);
+  const resolved = await realpath(path);
+
+  if (
+    uid === undefined ||
+    resolved !== path ||
+    !metadata.isFile() ||
+    metadata.nlink !== 1 ||
+    metadata.uid !== uid ||
+    (metadata.mode & 0o077) !== 0
+  )
+    throw new Error(
+      "Darwin workspace command script must be a private regular file",
+    );
+}
+
 export async function prepareDarwinWorkspaceCommandProfile(
   workspace: WorkspaceFileRoot,
   executable: string,
   environment: DarwinOwnedCommandEnvironment,
+  commandScript?: string,
 ): Promise<Awaited<ReturnType<typeof prepareSeatbeltProfile>>> {
   const { home, temp, cache, output } = environment;
   const roots = [environment.setupDirectory ?? workspace, home, temp, cache, ...(output ? [output] : [])];
 
-  await Promise.all(roots.map((root) => verifyWorkspaceFileRoot(root)));
+  await Promise.all([
+    ...roots.map((root) => verifyWorkspaceFileRoot(root)),
+    ...(commandScript ? [assertPrivateCommandScript(commandScript)] : []),
+  ]);
+
+  const protectedFiles: string[] = [];
+  const protectedRoots: string[] = [];
+
+  await collectWorkspaceGitProtections(
+    workspace.realPath,
+    protectedFiles,
+    protectedRoots,
+  );
+  if (protectedFiles.length === 0 && protectedRoots.length === 0)
+    protectedFiles.push(join(workspace.realPath, ".git"));
 
   return prepareSeatbeltProfile({
     executables: [executable],
-    readFiles: [],
+    readFiles: commandScript ? [commandScript] : [],
     readOnlyRoots: [],
     writableRoots: roots.map(({ realPath }) => realPath),
-    protectedFiles: [join(workspace.realPath, ".git")],
+    protectedFiles,
+    protectedRoots,
   });
 }
 
@@ -498,6 +596,7 @@ async function verifyProtectedEnvironmentProfile(
       owned.owner.workspace,
       executable,
       owned.commandEnvironment,
+      owned.commandScript,
     );
 
     if (profile.sha256 !== owned.profileSha256)
@@ -530,17 +629,24 @@ export async function prepareDarwinProtectedSessionProfile(
   await validateProtectedCodexEnvironment(launch.home, env, launch.companions);
   const readOnlyRoots =
     intent.policy.workspace === "repo_read" ? [workingDirectory] : [];
-  if (
-    (executable.startsWith("/opt/homebrew/") ||
-      mcp?.profile.node.path.startsWith("/opt/homebrew/")) &&
-    !readOnlyRoots.includes("/opt/homebrew")
-  ) {
-    readOnlyRoots.push("/opt/homebrew");
-  }
   const writableRoots = [env.HOME, dirname(env.TMPDIR)];
   const readFiles = launch.companions
     ? [launch.companions.profile.path, launch.companions.instructions.path]
     : [];
+
+  if (
+    executable.startsWith("/opt/homebrew/") ||
+    mcp?.profile.node.path.startsWith("/opt/homebrew/")
+  ) {
+    const homebrew = await collectHomebrewReadGrants();
+
+    for (const root of homebrew.readOnlyRoots) {
+      if (!readOnlyRoots.includes(root)) readOnlyRoots.push(root);
+    }
+    for (const file of homebrew.readFiles) {
+      if (!readFiles.includes(file)) readFiles.push(file);
+    }
+  }
   if (mcp) {
     await Promise.all([
       verifyExecutableIdentity(mcp.profile.node.path, mcp.profile.node),
@@ -569,20 +675,12 @@ export async function prepareDarwinProtectedSessionProfile(
       );
     (name === "config.toml" ? readFiles : protectedFiles).push(file);
   }
-  if (intent.policy.workspace !== "none") {
-    const git = join(workingDirectory, ".git");
-    const metadata = await lstat(git).catch((error: unknown) => {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-      throw error;
-    });
-
-    if (metadata?.isDirectory()) protectedRoots.push(git);
-    else if (metadata?.isFile()) protectedFiles.push(git);
-    else if (metadata)
-      throw new Error(
-        "Protected Darwin workspace has unsupported Git metadata",
-      );
-  }
+  if (intent.policy.workspace !== "none")
+    await collectWorkspaceGitProtections(
+      workingDirectory,
+      protectedFiles,
+      protectedRoots,
+    );
 
   const profile = await prepareSeatbeltProfile({
     executables: [executable, ...(mcp ? [mcp.profile.node.path] : [])],
@@ -601,6 +699,41 @@ export async function prepareDarwinProtectedSessionProfile(
     mcp.seatbeltRule,
   ].join("\n");
   return { ...profile, source, sha256: createHash("sha256").update(source).digest("hex") };
+}
+
+function singleLineSeatbeltProfile(profile: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+
+  for (let index = 0; index < profile.length; index++) {
+    const ch = profile[index]!;
+
+    if (inString) {
+      if (ch === "\n" || ch === "\r" || ch === "\0")
+        throw new Error(
+          "Darwin fixture profile string contains a control character",
+        );
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === ";") {
+      while (index < profile.length && profile[index] !== "\n") index++;
+      out += " ";
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    out += ch === "\n" || ch === "\r" || ch === "\t" ? " " : ch;
+  }
+
+  return out;
 }
 
 function startProbe(
@@ -698,7 +831,7 @@ async function startProbe(
       )
     : undefined;
   let recoveryRecorded = false;
-  let gateChannelsConfirmed = !owned?.facadeEnvironment;
+  let gateChannelsConfirmed = !owned;
   const scopeServices = owned?.scopeServices ?? [];
 
   function revokeScopeServices(): void {
@@ -711,8 +844,8 @@ async function startProbe(
       (lease ?? channels[2]?.socket())?.destroy();
       if (bootstrapAttempted) {
         try {
-          if (owned?.output === "session" && gateChannelsConfirmed) {
-            // Disposal owns both streams once the consumer relinquishes them.
+          if (gateChannelsConfirmed) {
+            // Disposal owns both streams once the consumer relinquishes them or startup failed pre-capture.
             channels[0]?.socket()?.resume();
             channels[1]?.socket()?.resume();
           }
@@ -767,14 +900,16 @@ async function startProbe(
   try {
     await writeFile(retirementPath, "", { flag: "wx", mode: 0o600 });
     for (const name of ["io", "err", "ctrl"])
-      channels.push(
-        await listen(join(channelRoot, name), !!owned?.facadeEnvironment),
-      );
+      channels.push(await listen(join(channelRoot, name), true));
     await verifyExecutableIdentity(input.executable, input.executableIdentity);
     if (owned)
       await verifyExecutableIdentity(input.gatePath, owned.gateIdentity);
     deadline?.signal.throwIfAborted();
     const remainingMs = deadline?.remainingMs() ?? input.timeoutMs;
+    const bootstrapProfile =
+      input.mode.kind === "developer"
+        ? singleLineSeatbeltProfile(profile)
+        : profile;
 
     bootstrapAttempted = true;
 
@@ -788,7 +923,7 @@ async function startProbe(
         workingDirectory,
         ...(deadline ? ["--deadline-ms", String(deadline.expiresAtMs)] : []),
         ...(owned?.commandEnvironment ? ["--command-exit-proof"] : []),
-        profile,
+        bootstrapProfile,
         executable,
         ...(input.args ?? []),
       ],
@@ -808,10 +943,10 @@ async function startProbe(
     let privateGate:
       Awaited<ReturnType<typeof bindDarwinPrivateGate>> | undefined;
 
-    if (owned?.facadeEnvironment) {
+    if (owned) {
       if (!owned.gatePeerVerifier || !deadline || !recoveryAddress)
         throw new Error(
-          "The Darwin façade gate cannot confirm its native peer",
+          "The Darwin owned gate cannot confirm its native peer",
         );
       let coalitionId: string | undefined;
       const inspectMonitor = async () =>
@@ -826,7 +961,7 @@ async function startProbe(
       const monitorPid = await inspectMonitor();
 
       if (monitorPid === null)
-        throw new Error("The Darwin façade gate is not running");
+        throw new Error("The Darwin owned gate is not running");
       privateGate = await bindDarwinPrivateGate({
         verifier: owned.gatePeerVerifier,
         monitorPid,
@@ -836,7 +971,7 @@ async function startProbe(
       });
       coalitionId = privateGate.coalitionId;
       if ((await inspectMonitor()) !== monitorPid)
-        throw new Error("The Darwin façade gate launchd job changed");
+        throw new Error("The Darwin owned gate launchd job changed");
       deadline.signal.throwIfAborted();
       gateChannelsConfirmed = true;
     }
@@ -853,8 +988,6 @@ async function startProbe(
       io.pause();
       errors.pause();
     }
-    const stdout = owned?.output === "session" ? undefined : capture(io);
-    const stderr = owned?.output === "session" ? undefined : capture(errors);
     let application = "";
     let registration: DarwinOwnedScopeRegistration | undefined;
 
@@ -865,7 +998,7 @@ async function startProbe(
         async () => {
           const command = owned?.commandEnvironment;
           const marker = command
-            ? await readRetirementMarker(retirementPath, uid, 7)
+            ? await readRetirementMarker(retirementPath, uid, 16)
             : await markerObserved(retirementPath, uid);
 
           if (!marker) return undefined;
@@ -906,9 +1039,16 @@ async function startProbe(
         terminal = { exitCode: null, signal: "SIGKILL" };
       else if (
         !observed.signal &&
-        (observed.exitCode === 0 || observed.exitCode === 137)
+        observed.exitCode !== null &&
+        Number.isInteger(observed.exitCode) &&
+        observed.exitCode >= 0 &&
+        observed.exitCode <= 255 &&
+        observed.exitCode !== 125
       )
-        terminal = { exitCode: observed.exitCode, signal: null };
+        terminal =
+          observed.exitCode === 0 || observed.exitCode === 137
+            ? { exitCode: observed.exitCode, signal: null }
+            : { exitCode: observed.exitCode, signal: null, workerExit: true };
       else throw new Error("Darwin fixture did not verify its terminal status");
       lifecycle.recordVerifiedRetirement({
         scope,
@@ -1002,11 +1142,14 @@ async function startProbe(
       application = "C";
     }
 
+    const stdout = owned?.output === "session" ? undefined : capture(io);
+    const stderr = owned?.output === "session" ? undefined : capture(errors);
+
     controlSocket.on("data", (bytes: Buffer) => {
       application += bytes.toString("utf8");
       if (application !== "C") controlSocket.destroy();
     });
-    if (privateGate) controlSocket.resume();
+    controlSocket.resume();
     await waitUntil(
       async () => {
         if (application === "C") return true;
@@ -1070,12 +1213,21 @@ async function startProbe(
 
           if (workerExitCode !== undefined)
             return { exitCode: workerExitCode, signal: null, workerExit: true };
-          if (signal || (exitCode !== 0 && exitCode !== 137))
+          if (
+            signal ||
+            exitCode === null ||
+            !Number.isInteger(exitCode) ||
+            exitCode < 0 ||
+            exitCode > 255 ||
+            exitCode === 125
+          )
             throw new Error(
               `Unconfirmed Darwin session retirement: ${signal ?? exitCode ?? "no terminal status"}`,
             );
 
-          return { exitCode, signal: null };
+          return exitCode === 0 || exitCode === 137
+            ? { exitCode, signal: null }
+            : { exitCode, signal: null, workerExit: true };
         });
 
         return result;
@@ -1427,7 +1579,13 @@ async function observeOwnedRetirement(
       );
 
       if (terminal.pid !== null) return undefined;
-      if (terminal.exitCode !== 0 && terminal.exitCode !== 137)
+      if (
+        terminal.exitCode === null ||
+        !Number.isInteger(terminal.exitCode) ||
+        terminal.exitCode < 0 ||
+        terminal.exitCode > 255 ||
+        terminal.exitCode === 125
+      )
         throw new Error(
           `Unconfirmed Darwin owned retirement status: ${terminal.exitCode ?? "missing"}`,
         );
@@ -1446,7 +1604,13 @@ async function observeOwnedRetirement(
       if (counts[1] !== counts[2]) return undefined;
 
       return {
-        terminal: { exitCode: terminal.exitCode, signal: null } as const,
+        terminal: (terminal.exitCode === 0 || terminal.exitCode === 137
+          ? { exitCode: terminal.exitCode, signal: null }
+          : {
+              exitCode: terminal.exitCode,
+              signal: null,
+              workerExit: true,
+            }) as DarwinOwnedSessionRetirement,
         counts: [counts[1], counts[2]] as const,
       };
     },

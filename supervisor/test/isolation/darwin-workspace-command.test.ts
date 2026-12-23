@@ -64,6 +64,9 @@ for (const fixture of [
   "qualified",
   "missing_artifact",
   "failed_check",
+  "exit_42",
+  "signal_term",
+  "exit_125",
   "timeout",
   "cancelled",
   "owner_revoked",
@@ -190,6 +193,9 @@ for (const fixture of [
             ? ['printf "%4194304s" ""; printf overflow >&2; while :; do :; done']
             : []),
           ...(fixture === "failed_check" ? ["exit 1"] : []),
+          ...(fixture === "exit_42" ? ["exit 42"] : []),
+          ...(fixture === "signal_term" ? ["kill -TERM $$"] : []),
+          ...(fixture === "exit_125" ? ["exit 125"] : []),
         ].join("\n");
         const script = [
           '#!/bin/bash',
@@ -406,18 +412,34 @@ for (const fixture of [
         }
 
         const gatePath = join(root, "gate");
+        const verifierPath = join(root, "verifier");
 
-        await execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          fileURLToPath(
-            new URL("../../native/maister-seatbelt-exec.c", import.meta.url),
-          ),
-          "-o",
-          gatePath,
+        await Promise.all([
+          execute("/usr/bin/clang", [
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            fileURLToPath(
+              new URL("../../native/maister-seatbelt-exec.c", import.meta.url),
+            ),
+            "-o",
+            gatePath,
+          ]),
+          execute("/usr/bin/clang", [
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wno-unused-function",
+            "-lbsm",
+            fileURLToPath(
+              new URL("../../native/maister-darwin-egress-peer.c", import.meta.url),
+            ),
+            "-o",
+            verifierPath,
+          ]),
         ]);
         const gate = await captureDarwinExecutableIdentity(gatePath);
+        const verifier = await captureDarwinExecutableIdentity(verifierPath);
         const shell = await captureDarwinExecutableIdentity("/bin/bash");
 
         if (addressed) {
@@ -450,7 +472,7 @@ for (const fixture of [
               offlineWorkspaceCommand: {
                 createCommand(input) {
                   launches++;
-                  return qualifyDarwinWorkspaceCommand({ root, gate, shell, ...input });
+                  return qualifyDarwinWorkspaceCommand({ root, gate, shell, verifier, ...input });
                 },
               },
             }),
@@ -710,6 +732,7 @@ for (const fixture of [
             intent,
             gate,
             shell,
+            verifier,
             assertCapability() {
               if (!capabilityCurrent) throw new Error("Fixture revoked command authority");
             },
@@ -731,6 +754,16 @@ for (const fixture of [
           if (fixture === "cancelled") controller.abort();
           else capabilityCurrent = false;
         }
+        if (fixture === "exit_125") {
+          await assert.rejects(running);
+          assert.equal(state.isolation.getCommand(commandId)?.phase, "held");
+          assert.equal(
+            state.isolation.getCommand(commandId)?.retirement_kind,
+            null,
+          );
+
+          return;
+        }
         const result = await running;
 
         assert.equal(
@@ -739,7 +772,11 @@ for (const fixture of [
             ? null
             : fixture === "failed_check"
               ? 1
-              : 0,
+              : fixture === "exit_42"
+                ? 42
+                : fixture === "signal_term"
+                  ? 143
+                  : 0,
         );
         assert.equal(result.quiescence, "proved");
         assert.equal(
@@ -771,7 +808,11 @@ for (const fixture of [
 
           return;
         }
-        if (fixture === "failed_check") {
+        if (
+          fixture === "failed_check" ||
+          fixture === "exit_42" ||
+          fixture === "signal_term"
+        ) {
           assert.equal(result.processOutcome, "exited");
           assert.equal(result.outputState, "unavailable");
           assert.deepEqual(result.objects, []);

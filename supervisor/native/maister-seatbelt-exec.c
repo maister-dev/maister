@@ -39,6 +39,103 @@ static int refuse(const char *stage) {
     return 125;
 }
 
+static int64_t clock_milliseconds(clockid_t clock) {
+    struct timespec now;
+    if (clock_gettime(clock, &now) != 0) return -1;
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static int read_exact(int descriptor, void *target, size_t remaining) {
+    unsigned char *bytes = target;
+    while (remaining > 0) {
+        const ssize_t count = read(descriptor, bytes, remaining);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) return -1;
+        bytes += count;
+        remaining -= (size_t)count;
+    }
+    return 0;
+}
+
+static int write_exact(int descriptor, const void *source, size_t remaining) {
+    const unsigned char *bytes = source;
+    while (remaining > 0) {
+        const ssize_t count = write(descriptor, bytes, remaining);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) return -1;
+        bytes += count;
+        remaining -= (size_t)count;
+    }
+    return 0;
+}
+
+static int pwrite_exact(int descriptor, const void *source, size_t remaining, off_t offset) {
+    const unsigned char *bytes = source;
+    while (remaining > 0) {
+        const ssize_t count = pwrite(descriptor, bytes, remaining, offset);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) return -1;
+        bytes += count;
+        remaining -= (size_t)count;
+        offset += count;
+    }
+    return 0;
+}
+
+static int poll_until_deadline(int descriptor, short events, int timeout_ms, short *revents_out) {
+    const int64_t started = clock_milliseconds(CLOCK_MONOTONIC_RAW);
+    if (started < 0) return -1;
+    const int64_t deadline = started + timeout_ms;
+    for (;;) {
+        const int64_t now = clock_milliseconds(CLOCK_MONOTONIC_RAW);
+        if (now < 0) return -1;
+        const int64_t remaining = deadline - now;
+        const int wait_ms = remaining <= 0 ? 0 : remaining > INT_MAX ? INT_MAX : (int)remaining;
+        struct pollfd pfd = { .fd = descriptor, .events = events };
+        const int rc = poll(&pfd, 1, wait_ms);
+        if (rc < 0 && errno == EINTR) continue;
+        if (rc < 0) return -1;
+        if (rc == 0) return 0;
+        *revents_out = pfd.revents;
+        return 1;
+    }
+}
+
+static int write_pipe_with_deadline(int descriptor, const void *source, size_t total,
+        int64_t deadline_ms, int64_t monotonic_deadline) {
+    const int flags = fcntl(descriptor, F_GETFL);
+    if (flags < 0 || fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) != 0) return -1;
+    const unsigned char *bytes = source;
+    size_t sent = 0;
+    while (sent < total) {
+        const ssize_t count = write(descriptor, bytes + sent, total - sent);
+        if (count > 0) {
+            sent += (size_t)count;
+            continue;
+        }
+        if (count < 0 && errno == EINTR) continue;
+        if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            const int64_t wall_now = clock_milliseconds(CLOCK_REALTIME);
+            const int64_t mono_now = clock_milliseconds(CLOCK_MONOTONIC_RAW);
+            if (wall_now < 0 || mono_now < 0) return -1;
+            const int64_t rem_wall = deadline_ms - wall_now;
+            const int64_t rem_mono = monotonic_deadline - mono_now;
+            const int64_t rem = rem_wall < rem_mono ? rem_wall : rem_mono;
+            if (rem <= 0) return -2;
+            const int wait_ms = rem > INT_MAX ? INT_MAX : (int)rem;
+            struct pollfd pfd = { .fd = descriptor, .events = POLLOUT };
+            const int rc = poll(&pfd, 1, wait_ms);
+            if (rc < 0 && errno == EINTR) continue;
+            if (rc == 0) return -2;
+            if (rc < 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0 ||
+                (pfd.revents & POLLOUT) == 0) return -1;
+            continue;
+        }
+        return -1;
+    }
+    return 0;
+}
+
 static int enter_sandbox(const char *profile) {
     const int stderr_copy = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
     if (stderr_copy < 0) return -1;
@@ -193,7 +290,7 @@ static int execute_confined(char **arguments, char **environment,
     if (scope != UNMONITORED) {
         // Keep the installed single-process ABI distinct from coalition evidence.
         const char *proof = scope == MONITORED_SINGLE ? "1" : "C";
-        if (write(APPLIED_FD, proof, 1) != 1)
+        if (write_exact(APPLIED_FD, proof, 1) != 0)
             return refuse("application evidence");
         close(APPLIED_FD);
     }
@@ -209,7 +306,7 @@ static int watch_coalition(int monitor, int witness,
     int confirmed = 0;
     if (signal(SIGPIPE, SIG_IGN) != SIG_ERR &&
         retire_coalition_members(coalition, coordinator, deadline) == 0 &&
-        write(witness, "C", 1) == 1) {
+        write_exact(witness, "C", 1) == 0) {
         char acknowledgement;
         ssize_t received;
         do { received = read(monitor, &acknowledgement, 1); }
@@ -221,7 +318,7 @@ static int watch_coalition(int monitor, int witness,
         deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + 1000000000ULL;
         if (retire_coalition_members(coalition, getpid(), deadline) != 0) return 125;
     }
-    if (pwrite(RETIRED_FD, "C", 1, 0) != 1 || fsync(RETIRED_FD) != 0) return 125;
+    if (pwrite_exact(RETIRED_FD, "C", 1, 0) != 0 || fsync(RETIRED_FD) != 0) return 125;
     return 0;
 }
 
@@ -238,7 +335,7 @@ static int watch_worker_scope(pid_t worker, int monitor, int armed, int witness,
     EV_SET(&changes[0], monitor, EVFILT_READ, EV_ADD, 0, 0, NULL);
     EV_SET(&changes[1], worker, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, NULL);
     if (kevent(queue, changes, 2, NULL, 0, NULL) != 0 ||
-        write(armed, "1", 1) != 1) return 125;
+        write_exact(armed, "1", 1) != 0) return 125;
     close(armed);
 
     struct kevent event;
@@ -255,7 +352,8 @@ static int watch_worker_scope(pid_t worker, int monitor, int armed, int witness,
 }
 
 static int protect_worker(int monitor, int watcher,
-        const struct darwin_coalition *coalition, pid_t coordinator, int registration_ready) {
+        const struct darwin_coalition *coalition, pid_t coordinator,
+        int registration_ready, int barrier_read) {
     const pid_t worker = getpid();
     int armed[2];
     if (setsid() != worker || pipe(armed) != 0) return -1;
@@ -263,6 +361,7 @@ static int protect_worker(int monitor, int watcher,
     if (starter < 0) return -1;
     if (starter == 0) {
         close(armed[0]);
+        if (barrier_read >= 0) close(barrier_read);
         if (registration_ready >= 0) close(registration_ready);
         const pid_t protection = fork();
         if (protection < 0) _exit(125);
@@ -282,21 +381,23 @@ static int protect_worker(int monitor, int watcher,
         close(armed[0]);
         return -1;
     }
-    char ready;
-    const ssize_t got = read(armed[0], &ready, 1);
+    char ready = 0;
+    const int got = read_exact(armed[0], &ready, 1);
     close(armed[0]);
-    return got == 1 && ready == '1' ? 0 : -1;
+    return got == 0 && ready == '1' ? 0 : -1;
 }
 
 static int witness_scope_retired(pid_t group, int watcher) {
     enum { RETIREMENT_WAIT_MS = 1000, GROUP_RECHECK_MS = 10 };
     const uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) +
         RETIREMENT_WAIT_MS * 1000000ULL;
-    struct pollfd event = { .fd = watcher, .events = POLLIN };
-    if (poll(&event, 1, RETIREMENT_WAIT_MS) != 1 ||
-        (event.revents & (POLLIN | POLLHUP)) == 0) return -1;
+    short revents = 0;
+    if (poll_until_deadline(watcher, POLLIN, RETIREMENT_WAIT_MS, &revents) != 1 ||
+        (revents & (POLLIN | POLLHUP)) == 0) return -1;
     char unused;
-    if (read(watcher, &unused, 1) != 0) return -1;
+    ssize_t eof;
+    do { eof = read(watcher, &unused, 1); } while (eof < 0 && errno == EINTR);
+    if (eof != 0) return -1;
 
     // The watcher may close its descriptor before the group has disappeared.
     // Check presence only, since the worker's numeric group can now be reused.
@@ -307,7 +408,10 @@ static int witness_scope_retired(pid_t group, int watcher) {
             // Darwin can report EPERM while the last member is exiting.
             if (errno != EPERM) return -1;
         }
-        if (nanosleep(&recheck, NULL) != 0) return -1;
+        struct timespec remaining = recheck;
+        while (nanosleep(&remaining, &remaining) != 0) {
+            if (errno != EINTR) return -1;
+        }
     } while (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) < deadline);
     return -1;
 }
@@ -330,18 +434,6 @@ static int receive_authorization(unsigned char *frame, size_t *used, intptr_t av
     const uint32_t size = owned_environment_size(frame);
     if (size > OWNED_ENV_MAX_BYTES || *used > OWNED_ENV_HEADER + size) return -1;
     return *used == OWNED_ENV_HEADER + size;
-}
-
-static int read_exact(int descriptor, void *target, size_t remaining) {
-    unsigned char *bytes = target;
-    while (remaining > 0) {
-        const ssize_t count = read(descriptor, bytes, remaining);
-        if (count < 0 && errno == EINTR) continue;
-        if (count <= 0) return -1;
-        bytes += count;
-        remaining -= (size_t)count;
-    }
-    return 0;
 }
 
 static int environment_name_valid(const char *entry, const char *separator) {
@@ -380,12 +472,6 @@ static int read_owned_environment(int descriptor, char *payload, char **environm
     return 0;
 }
 
-static int64_t clock_milliseconds(clockid_t clock) {
-    struct timespec now;
-    if (clock_gettime(clock, &now) != 0) return -1;
-    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
-}
-
 static enum scope_event wait_for_scope_event(int queue, pid_t child,
         int watcher, int release, int registration_ready, int timeout_ms, int64_t deadline_ms,
         enum launch_scope scope, const struct darwin_coalition *coalition) {
@@ -414,9 +500,9 @@ static enum scope_event wait_for_scope_event(int queue, pid_t child,
         return SCOPE_ERROR;
     }
     if (scope != MONITORED_OWNED_COALITION) {
-        const ssize_t opened = write(release, "1", 1);
+        const int opened = write_exact(release, "1", 1);
         close(release);
-        if (opened != 1) return SCOPE_ERROR;
+        if (opened != 0) return SCOPE_ERROR;
         release = -1;
     }
 
@@ -430,19 +516,19 @@ static enum scope_event wait_for_scope_event(int queue, pid_t child,
         while (observed < 0 && errno == EINTR);
         if (!registered && observed == 1 && event.filter == EVFILT_READ &&
             event.ident == (uintptr_t)registration_ready && (event.flags & EV_ERROR) == 0) {
-            char ready;
+            char ready = 0;
             const int64_t wall_now = clock_milliseconds(CLOCK_REALTIME);
             const int64_t monotonic_now = clock_milliseconds(CLOCK_MONOTONIC_RAW);
             if (wall_now < 0 || monotonic_now < 0) observed = -1;
             else if (wall_now >= deadline_ms || monotonic_now >= monotonic_deadline)
                 event.filter = EVFILT_TIMER;
-            else if (read(registration_ready, &ready, 1) == 1 && ready == '1') {
+            else if (read_exact(registration_ready, &ready, 1) == 0 && ready == '1') {
                 // Only the launchd monitor writes to the control peer before release.
                 char registration[64];
                 const int length = snprintf(registration, sizeof(registration),
                     "R %d %d %llu\n", getpid(), child, (unsigned long long)coalition->resource_id);
                 if (length > 0 && length < (int)sizeof(registration) &&
-                    write(LEASE_FD, registration, (size_t)length) == length) {
+                    write_exact(LEASE_FD, registration, (size_t)length) == 0) {
                     registered = true;
                     continue;
                 }
@@ -462,12 +548,12 @@ static enum scope_event wait_for_scope_event(int queue, pid_t child,
                     // A lease event can arrive alongside a timer event.
                     event.filter = EVFILT_TIMER;
                 } else {
-                    const int flags = fcntl(release, F_GETFL);
-                    const ssize_t opened = flags >= 0 && fcntl(release, F_SETFL, flags | O_NONBLOCK) == 0
-                        ? write(release, authorization, authorization_bytes) : -1;
+                    const int wrote = write_pipe_with_deadline(release, authorization,
+                        authorization_bytes, deadline_ms, monotonic_deadline);
                     close(release);
                     release = -1;
-                    if (opened != (ssize_t)authorization_bytes) return SCOPE_ERROR;
+                    if (wrote == -2) return SCOPE_DEADLINE;
+                    if (wrote != 0) return SCOPE_ERROR;
                     continue;
                 }
             }
@@ -524,12 +610,13 @@ static int same_coalition_workspace(const char *workspace) {
 
 static int acknowledge_coalition_retirement(struct darwin_coalition coalition,
         int watcher, int monitor) {
-    struct pollfd ready = { .fd = watcher, .events = POLLIN };
-    char witnessed;
+    short revents = 0;
+    char witnessed = 0;
     // The watcher remains alive until the two trusted processes are all that remain.
-    if (poll(&ready, 1, 1000) != 1 || (ready.revents & POLLIN) == 0 ||
-        read(watcher, &witnessed, 1) != 1 || witnessed != 'C' ||
-        coalition_task_count(coalition) != 2 || write(monitor, "C", 1) != 1)
+    if (poll_until_deadline(watcher, POLLIN, 1000, &revents) != 1 ||
+        (revents & POLLIN) == 0 ||
+        read_exact(watcher, &witnessed, 1) != 0 || witnessed != 'C' ||
+        coalition_task_count(coalition) != 2 || write_exact(monitor, "C", 1) != 0)
         return -1;
     return 0;
 }
@@ -561,12 +648,13 @@ static int supervise(char **arguments, char **environment, int timeout_ms, int64
         close(queue);
         if (scope == MONITORED_OWNED_COALITION) {
             close(registration_ready[0]);
-            if (protect_worker(monitor[0], watcher[1], coalition, coordinator, registration_ready[1]) != 0)
+            if (protect_worker(monitor[0], watcher[1], coalition, coordinator,
+                    registration_ready[1], barrier[0]) != 0)
                 _exit(refuse("worker session protection"));
             if (enter_coalition_workspace(view) != 0)
                 _exit(refuse("owned workspace"));
             // Arm the independent watcher before signaling the monitor to publish readiness.
-            if (write(registration_ready[1], "1", 1) != 1)
+            if (write_exact(registration_ready[1], "1", 1) != 0)
                 _exit(refuse("scope registration channel"));
             close(registration_ready[1]);
         }
@@ -577,12 +665,12 @@ static int supervise(char **arguments, char **environment, int timeout_ms, int64
                 _exit(refuse("scope environment authorization"));
             environment = owned_environment;
         } else {
-            char start;
-            if (read(barrier[0], &start, 1) != 1 || start != '1') _exit(125);
+            char start = 0;
+            if (read_exact(barrier[0], &start, 1) != 0 || start != '1') _exit(125);
         }
         close(barrier[0]);
         if (scope != MONITORED_OWNED_COALITION &&
-            protect_worker(monitor[0], watcher[1], coalition, coordinator, -1) != 0)
+            protect_worker(monitor[0], watcher[1], coalition, coordinator, -1, -1) != 0)
             _exit(refuse("worker session protection"));
         if (coalition != NULL) close(RETIRED_FD);
         if (scope == MONITORED_OWNED_COALITION) {
@@ -620,18 +708,26 @@ static int supervise(char **arguments, char **environment, int timeout_ms, int64
         return refuse("scope retirement");
     if (coalition != NULL && coalition_task_count(*coalition) != 1)
         return refuse("coalition retirement");
+    if (event == SCOPE_ERROR)
+        return refuse("scope event");
     const int expired = event == SCOPE_DEADLINE &&
         WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL;
-    if (coalition == NULL && write(RETIRED_FD, expired ? "T" : "1", 1) != 1) {
+    if (coalition == NULL && write_exact(RETIRED_FD, expired ? "T" : "1", 1) != 0) {
         return refuse("retirement evidence");
     }
-    if (command_exit_proof && event == SCOPE_EXIT && WIFEXITED(status) && WEXITSTATUS(status) != 125) {
+    if (command_exit_proof && event == SCOPE_EXIT) {
         // The watcher proved emptiness and the monitor checked its final membership.
         // Gate refusals reserve status 125 and never acquire a command exit witness.
-        char proof[8];
-        const int length = snprintf(proof, sizeof(proof), "E%d\n", WEXITSTATUS(status));
-        if (length < 1 || length >= (int)sizeof(proof) ||
-            pwrite(RETIRED_FD, proof, (size_t)length, 1) != length || fsync(RETIRED_FD) != 0)
+        char proof[16];
+        int length = 0;
+        if (WIFEXITED(status) && WEXITSTATUS(status) != 125) {
+            length = snprintf(proof, sizeof(proof), "E%d\n", WEXITSTATUS(status));
+        } else if (WIFSIGNALED(status)) {
+            length = snprintf(proof, sizeof(proof), "S%d\n", WTERMSIG(status));
+        }
+        if (length > 0 &&
+            (length >= (int)sizeof(proof) ||
+            pwrite_exact(RETIRED_FD, proof, (size_t)length, 1) != 0 || fsync(RETIRED_FD) != 0))
             return refuse("workspace command retirement");
     }
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
@@ -712,13 +808,28 @@ static int close_extra_descriptors(int min_fd) {
     const int needed = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, NULL, 0);
     if (needed < 0) return -1;
     if (needed == 0) return 0;
-    const size_t capacity = (size_t)needed + sizeof(struct proc_fdinfo) * 16;
-    struct proc_fdinfo *fds = malloc(capacity);
-    if (fds == NULL) return -1;
-    const int bytes = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, fds, (int)capacity);
-    if (bytes < 0) {
-        free(fds);
-        return -1;
+    size_t capacity = (size_t)needed + sizeof(struct proc_fdinfo) * 16;
+    if (capacity > (size_t)INT_MAX) capacity = (size_t)INT_MAX;
+    struct proc_fdinfo *fds = NULL;
+    int bytes = 0;
+    for (;;) {
+        struct proc_fdinfo *grown = realloc(fds, capacity);
+        if (grown == NULL) {
+            free(fds);
+            return -1;
+        }
+        fds = grown;
+        bytes = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, fds, (int)capacity);
+        if (bytes < 0 || (size_t)bytes % sizeof(struct proc_fdinfo) != 0) {
+            free(fds);
+            return -1;
+        }
+        if ((size_t)bytes + sizeof(struct proc_fdinfo) <= capacity) break;
+        if (capacity >= (size_t)INT_MAX) {
+            free(fds);
+            return -1;
+        }
+        capacity = capacity > (size_t)INT_MAX / 2 ? (size_t)INT_MAX : capacity * 2;
     }
     const size_t count = (size_t)bytes / sizeof(struct proc_fdinfo);
     for (size_t index = 0; index < count; index++) {

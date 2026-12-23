@@ -137,6 +137,7 @@ export function createOwnedDarwinSessionProcess(
           },
           "owned-darwin-session-retirement-unconfirmed",
         );
+        events.emit("exit", null, null);
       },
     )
     .finally(() => transport.dispose())

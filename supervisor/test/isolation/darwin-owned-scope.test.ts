@@ -80,6 +80,7 @@ test(
 
     try {
       const gatePath = join(root, "gate");
+      const verifierPath = join(root, "verifier");
       const executable = join(root, "effect");
 
       await Promise.all([
@@ -97,6 +98,21 @@ test(
           "-Wall",
           "-Wextra",
           "-Werror",
+          "-Wno-unused-function",
+          "-lbsm",
+          fileURLToPath(
+            new URL(
+              "../../native/maister-darwin-egress-peer.c",
+              import.meta.url,
+            ),
+          ),
+          "-o",
+          verifierPath,
+        ]),
+        execute("/usr/bin/clang", [
+          "-Wall",
+          "-Wextra",
+          "-Werror",
           fileURLToPath(
             new URL("../fixtures/seatbelt-retirement.c", import.meta.url),
           ),
@@ -107,6 +123,8 @@ test(
       const executableIdentity =
         await captureDarwinExecutableIdentity(executable);
       const gateIdentity = await captureDarwinExecutableIdentity(gatePath);
+      const gatePeerVerifier =
+        await captureDarwinExecutableIdentity(verifierPath);
 
       async function fixture(name: string) {
         const workingDirectory = join(root, name);
@@ -157,6 +175,7 @@ test(
           input: {
             gatePath,
             gateIdentity,
+            gatePeerVerifier,
             workingDirectory,
             fixtureRoot: root,
             executable,
@@ -825,9 +844,19 @@ test(
                   assert.ok(entry && child);
                   child.stdin.write("Q");
                   await assert.rejects(retired, /125/u);
+                  assert.equal(await exited.promise, null);
                   assert.equal(child.exitCode, null);
-                  assert.equal(entry.record.outputTerminal, undefined);
-                  assert.deepEqual(registry.snapshotEvents(hostSessionId), []);
+                  drained.resolve();
+                  await entry.record.outputTerminal;
+                  assert.equal(entry.record.status, "crashed");
+                  assert.deepEqual(
+                    registry.snapshotEvents(hostSessionId).map((evt) => ({
+                      type: evt.type,
+                      exitCode: "exitCode" in evt ? evt.exitCode : undefined,
+                      signal: "signal" in evt ? evt.signal : undefined,
+                    })),
+                    [{ type: "session.crashed", exitCode: null, signal: null }],
+                  );
                   assert.equal(
                     state.isolation.get(reservation.executionId)?.phase,
                     "held",

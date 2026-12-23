@@ -291,14 +291,29 @@ async function applySetup(
 
       if (marker) return complete();
       let executed = false;
-      const rejectSetup = async (renameDir: boolean) => {
-        if (!executed) isolation?.noStart();
+      let rejecting = false;
+      const rejectSetup = async (
+        renameDir: boolean,
+        retirement?: Parameters<typeof state.isolation.retire>[0],
+      ) => {
+        rejecting = true;
         if (renameDir) {
-          await rename(cwd, join(generation, "failed-" + claim.operationId));
+          await rename(cwd, join(generation, "failed-" + claim.operationId)).catch(
+            async () => {
+              await rm(cwd, { recursive: true, force: true }).catch(
+                () => undefined,
+              );
+            },
+          );
         } else {
           await rm(cwd, { recursive: true, force: true }).catch(
             () => undefined,
           );
+        }
+        if (retirement) {
+          state.isolation.retire(retirement);
+        } else if (!executed) {
+          isolation?.noStart();
         }
         const failure = receipts.reject(claim, {
           code: "PRECONDITION",
@@ -346,9 +361,7 @@ async function applySetup(
 
         if (protectedResult) {
           if (protectedResult.timedOut || protectedResult.exitCode !== 0) {
-            state.isolation.retire(protectedResult.completion.retirement);
-
-            return rejectSetup(true);
+            return rejectSetup(true, protectedResult.completion.retirement);
           }
         } else {
           if (!shellBinary) invalid();
@@ -377,10 +390,7 @@ async function applySetup(
             error instanceof SupervisorError &&
             error.code === "PRECONDITION"
           ) {
-            if (protectedResult)
-              state.isolation.retire(protectedResult.completion.retirement);
-
-            return rejectSetup(true);
+            return rejectSetup(true, protectedResult?.completion.retirement);
           }
           throw error;
         }
@@ -392,19 +402,20 @@ async function applySetup(
           mode: 0o400,
           flush: true,
         });
+        let receipt: ProjectReceipt;
         try {
           isolation?.assertCompletionAuthority();
+          receipt = complete(protectedResult?.completion);
         } catch (error) {
-          await unlink(completePath);
+          await unlink(completePath).catch(() => undefined);
           throw error;
         }
-        const receipt = complete(protectedResult?.completion);
 
-        await unlink(owner);
+        await unlink(owner).catch(() => undefined);
 
         return receipt;
       } catch (error) {
-        if (!executed && error instanceof SupervisorError)
+        if (!rejecting && !executed && error instanceof SupervisorError)
           return rejectSetup(false);
         isolation?.hold();
         if (receipts.lookup(claim)?.phase === "accepted")

@@ -123,7 +123,7 @@ export function prepareProtectedSessionCreated(
     envelope.fence.hostKey !== evidence.target.hostKey ||
     (request.data.runner?.adapter ?? request.data.executor.agent) !==
       record.adapter ||
-    request.data.sessionName !== record.sessionName ||
+    (request.data.sessionName ?? "default") !== record.sessionName ||
     request.data.executionWorkspaceId !== record.executionWorkspaceId ||
     evidence.owner.runId !== record.runId ||
     evidence.owner.assignmentId !== record.assignmentId ||

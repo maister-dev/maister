@@ -6,6 +6,10 @@ import type { HostProcessContext } from "./session-process-context";
 import type { SessionContentReference } from "./runtime-events";
 
 import { z } from "zod";
+import {
+  parseIsolationRetirement,
+  type IsolationRetirement,
+} from "../../runtime/execution-isolation";
 
 import {
   isMcpDistribution,
@@ -1125,6 +1129,16 @@ export const CommandReceiptSchema = z
     // Missing in-memory execution is not process retirement proof. A create
     // with unconfirmed durable ownership remains accepted across restart.
     inflight: z.boolean(),
+    isolationRetirement: z
+      .custom<IsolationRetirement>((value) => {
+        try {
+          parseIsolationRetirement(value);
+          return true;
+        } catch {
+          return false;
+        }
+      }, "invalid isolation retirement")
+      .optional(),
   })
   .strict();
 

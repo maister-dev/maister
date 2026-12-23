@@ -246,6 +246,9 @@ def capture_view(grant: WorkspaceGrant) -> WorkspaceView:
             require(root in path.parents and not any(
                 prior.source in path.parents or path in prior.source.parents for prior in mounts[1:]
             ), "Protected checkout overlays must be disjoint")
+            if grant.mode == "worktree":
+                require(len(path.relative_to(root).parts) == 1,
+                        "Worktree protected paths must be top-level entries under checkout")
             add(path, "/workspace/" + str(path.relative_to(root)), False)
 
     remaining = MAX_BYTES

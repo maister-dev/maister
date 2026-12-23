@@ -439,6 +439,7 @@ test(
     const probeSrc = join(root, "boundary-probe.c");
     const probeBin = join(root, "boundary-probe");
     const gateBin = join(root, "maister-seatbelt-exec");
+    const verifierBin = join(root, "maister-darwin-egress-peer");
 
     await writeFile(probeSrc, BOUNDARY_PROBE_C, { mode: 0o600 });
     await Promise.all([
@@ -461,6 +462,18 @@ test(
         "-o",
         gateBin,
       ]),
+      execute("/usr/bin/clang", [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-Wno-unused-function",
+        "-lbsm",
+        fileURLToPath(
+          new URL("../../native/maister-darwin-egress-peer.c", import.meta.url),
+        ),
+        "-o",
+        verifierBin,
+      ]),
     ]);
 
     const state = openHostState({ stateDir });
@@ -475,12 +488,14 @@ test(
         installedRelease,
         homeParent,
         gateIdentity,
+        verifierIdentity,
         probeIdentity,
       ] = await Promise.all([
         createDarwinOfflineWorktree(root),
         fixtureSupervisorRelease(root),
         assertCanonicalDirectoryNoFollow(homeRoot),
         captureDarwinExecutableIdentity(gateBin),
+        captureDarwinExecutableIdentity(verifierBin),
         captureDarwinExecutableIdentity(probeBin),
       ]);
       const workspace = await assertCanonicalDirectoryNoFollow(
@@ -535,6 +550,7 @@ test(
             return startOwnedDarwinSessionProbe({
               gatePath: gateBin,
               gateIdentity,
+              gatePeerVerifier: verifierIdentity,
               executable: probeBin,
               executableIdentity: probeIdentity,
               fixtureRoot: root,

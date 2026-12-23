@@ -47,7 +47,6 @@ import { RepositoryReadFailure } from "./repository-read";
 import { registerRepositoryReads } from "./repository-read-spool";
 import { applyProjectMcpProbe } from "./project-mcp-probe";
 import { applyProtectedMcpProbe } from "./protected-mcp-probe";
-import { parseIsolationIntent } from "../../runtime/execution-isolation";
 import { applyProjectSetup, applyProtectedProjectSetup } from "./project-dependency-setup";
 import { applyManagedConfig } from "./managed-project-config";
 import { disposeManagedCheckout } from "./managed-checkout-disposal";
@@ -374,6 +373,7 @@ export function registerProjectOperations(
       } catch {
         return reply.code(400).send(invalid);
       }
+      if (claim.isolationIntent) return reply.code(400).send(invalid);
       try {
         if (state.isolation.getOperation(claim.operationId)) {
           throw new SupervisorError(
@@ -407,33 +407,20 @@ export function registerProjectOperations(
     "/v1/projects/:id/mcp-probe",
     { onRequest, bodyLimit: 16384 },
     async (request, reply) => {
-      if (
-        !request.body ||
-        typeof request.body !== "object" ||
-        Array.isArray(request.body) ||
-        !Object.hasOwn(request.body, "isolationIntent")
-      ) {
-        return reply.code(400).send(invalid);
-      }
-      const { isolationIntent: rawIntent, ...probeBody } = request.body as Record<
-        string,
-        unknown
-      >;
       let claim;
-      let intent;
       try {
-        claim = readProjectMcpProbe(probeBody);
-        intent = parseIsolationIntent(rawIntent);
+        claim = readProjectMcpProbe(request.body);
       } catch {
         return reply.code(400).send(invalid);
       }
+      if (!claim.isolationIntent) return reply.code(400).send(invalid);
       if (claim.projectId !== request.params.id)
         return reply.code(409).send(conflict);
       try {
         const receipt = await applyProtectedMcpProbe({
           state,
           claim,
-          intent,
+          intent: claim.isolationIntent,
           approved,
           runtimeRoot,
           driver: protectedMcpProbe,

@@ -347,6 +347,17 @@ test(
           ...claim,
           requestDigest: setupOperationDigest({ ...claim, isolationIntent: foreign }),
         }, foreign, driver),
+        /does not match operation ownership/,
+      );
+      const foreignHost = {
+        ...intent,
+        target: { ...intent.target, hostKey: "other-host" },
+      } as IsolationIntent;
+      await assert.rejects(
+        applyProtectedProjectSetup(state, {
+          ...claim,
+          requestDigest: setupOperationDigest({ ...claim, isolationIntent: foreignHost }),
+        }, foreignHost, driver),
         /is unavailable/,
       );
       assert.equal(runs, 0);
@@ -356,6 +367,7 @@ test(
         routeDriver?: ProtectedProjectSetupDriver,
         requestIntent: IsolationIntent | null = intent,
         requestDigest = claim.requestDigest,
+        claimOverrides: Partial<ProjectSetup> = {},
       ) => {
         const app = Fastify();
         registerWorkloadProjectBindings(app, state, () => undefined, root, routeDriver);
@@ -366,6 +378,7 @@ test(
             headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
             payload: {
               ...claim,
+              ...claimOverrides,
               requestDigest,
               ...(requestIntent && { isolationIntent: requestIntent }),
             },
@@ -418,13 +431,19 @@ test(
       const replay = await sendSetup();
       assert.equal(replay.statusCode, 202, replay.body);
       assert.deepEqual(replay.json(), receipt);
-      const changedIntent = { ...intent, expiresAt: new Date(Date.parse(deadline) + 1).toISOString() };
+      const changedDeadline = new Date(Date.parse(deadline) + 1).toISOString();
+      const changedIntent = { ...intent, expiresAt: changedDeadline };
       const changedExpiry = await sendSetup(undefined, changedIntent);
       assert.equal(changedExpiry.statusCode, 400, changedExpiry.body);
       const rehashed = await sendSetup(
         undefined,
         changedIntent,
-        setupOperationDigest({ ...material, isolationIntent: changedIntent }),
+        setupOperationDigest({
+          ...material,
+          deadline: changedDeadline,
+          isolationIntent: changedIntent,
+        }),
+        { deadline: changedDeadline },
       );
       assert.equal(rehashed.statusCode, 409, rehashed.body);
       assert.equal(runs, 1);

@@ -25,7 +25,11 @@ import { readProjectMcpProbe } from "../../runtime/execution-host-project-operat
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 
 import { readProjectInput } from "./managed-project-input";
-import { resolveMcpMap } from "./mcp-values";
+import {
+  operatorApprovedMcpEnvAllowlist,
+  resolveProtectedMcpEnv,
+  validateProtectedMcpEnv,
+} from "./mcp-values";
 import { workloadMcpServer } from "./mcp-workload";
 import { McpProbeRequestSchema, SupervisorError } from "./types";
 
@@ -377,9 +381,12 @@ export async function applyProtectedMcpProbe(
     approved: ApprovedRunner;
     runtimeRoot: string;
     driver: ProtectedMcpProbeDriver | undefined;
+    allowedEnvNames?: ReadonlySet<string>;
   }>,
 ): Promise<ProjectReceipt> {
   const { state, approved, runtimeRoot, driver } = input;
+  const allowedEnvNames =
+    input.allowedEnvNames ?? operatorApprovedMcpEnvAllowlist();
   const claim = readProjectMcpProbe(input.claim);
   const intent = parseIsolationIntent(input.intent);
   const ledger = state.projectOperations;
@@ -443,6 +450,8 @@ export async function applyProtectedMcpProbe(
     );
   }
 
+  validateProtectedMcpEnv(target.env, allowedEnvNames);
+
   assertCurrent();
   qualification.assertCapability();
   const replay = ledger.acceptMcpProbe(claim, qualification.reservation);
@@ -480,7 +489,9 @@ export async function applyProtectedMcpProbe(
     const spec: ProtectedMcpProbeSpec = {
       command: server.command,
       args: server.args ?? [],
-      ...(server.env ? { env: resolveMcpMap(server.env) } : {}),
+      ...(server.env
+        ? { env: resolveProtectedMcpEnv(server.env, allowedEnvNames) }
+        : {}),
       ...(effectiveRequiredTools ? { requiredTools: effectiveRequiredTools } : {}),
     };
     const result = await qualification.run(spec, () => {

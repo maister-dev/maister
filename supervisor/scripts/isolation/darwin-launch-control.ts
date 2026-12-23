@@ -26,8 +26,110 @@ export type InstalledDarwinLaunchControl = Readonly<{
   bootout: (label: string) => Promise<void>;
 }>;
 
+export type LaunchctlPrintSummary = Readonly<{
+  pid: number | null;
+  exitCode: number | null;
+  terminatingSignal: string | null;
+  path: string | null;
+  runs: number | null;
+  coalitionId: string | null;
+}>;
+
+export function parseLaunchctlPrint(
+  stdout: string,
+  target: string,
+): LaunchctlPrintSummary {
+  const lines = stdout.split("\n");
+
+  if (lines[0] !== `${target} = {`)
+    throw new Error("Unexpected launchd fixture identity");
+
+  let depth = 1;
+  let currentBlock: string | null = null;
+  let ignoredBlockDepth = 0;
+  let pid: number | null = null;
+  let exitCode: number | null = null;
+  let terminatingSignal: string | null = null;
+  let path: string | null = null;
+  let runs: number | null = null;
+  let coalitionId: string | null = null;
+
+  for (let index = 1; index < lines.length; index++) {
+    const line = lines[index]!;
+
+    if (depth === 0) {
+      if (line === "") continue;
+      throw new Error("Unexpected trailing content in launchctl print output");
+    }
+
+    if (ignoredBlockDepth > 0) {
+      if (line === "\t}") {
+        depth = 1;
+        ignoredBlockDepth = 0;
+        currentBlock = null;
+      }
+      continue;
+    }
+
+    if (line === "}") {
+      depth--;
+      currentBlock = null;
+      continue;
+    }
+
+    const closeMatch = /^(\t+)\}$/u.exec(line);
+
+    if (closeMatch && closeMatch[1]!.length === depth - 1) {
+      depth--;
+      if (depth === 1) currentBlock = null;
+      continue;
+    }
+
+    const openMatch = /^(\t+)([^=\t][^=]*) = \{$/u.exec(line);
+
+    if (openMatch && openMatch[1]!.length === depth) {
+      const blockName = openMatch[2]!;
+
+      depth++;
+      if (depth === 2) {
+        currentBlock = blockName;
+        if (blockName === "arguments" || blockName === "environment")
+          ignoredBlockDepth = depth;
+      }
+      continue;
+    }
+
+    if (depth === 1) {
+      const field = /^\t([^=\t][^=]*) = (.*)$/u.exec(line);
+
+      if (!field) continue;
+      const [, key, value] = field;
+
+      if (key === "pid" && /^[0-9]+$/u.test(value!)) pid = Number(value);
+      else if (key === "last exit code" && /^-?[0-9]+$/u.test(value!))
+        exitCode = Number(value);
+      else if (key === "last terminating signal") terminatingSignal = value!;
+      else if (key === "path") path = value!;
+      else if (key === "runs" && /^[0-9]+$/u.test(value!))
+        runs = Number(value);
+      continue;
+    }
+
+    if (depth === 2 && currentBlock === "resource coalition") {
+      const field = /^\t\t([^=\t][^=]*) = (.*)$/u.exec(line);
+
+      if (field && field[1] === "ID" && /^[1-9][0-9]*$/u.test(field[2]!))
+        coalitionId = field[2]!;
+    }
+  }
+
+  if (depth !== 0) throw new Error("Truncated launchctl print output");
+
+  return { pid, exitCode, terminatingSignal, path, runs, coalitionId };
+}
+
 function xml(value: string): string {
-  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/u.test(value))
+  if (/[\u0000-\u001f\u007f]/u.test(value))
     throw new Error(
       "Fixture launch argument contains an invalid XML character",
     );
@@ -84,17 +186,12 @@ export function createDeveloperDarwinLaunchControl(
         ["print", target],
         commandOptions,
       );
-
-      if (!stdout.startsWith(`${target} = {`))
-        throw new Error("Unexpected launchd fixture identity");
-      const pid = /^\s*pid = ([0-9]+)$/mu.exec(stdout);
-      const exit = /^\s*last exit code = ([0-9]+)$/mu.exec(stdout);
-      const killed = /^\s*last terminating signal = Killed: 9$/mu.test(stdout);
+      const parsed = parseLaunchctlPrint(stdout, target);
 
       return {
-        pid: pid ? Number(pid[1]) : null,
-        exitCode: exit ? Number(exit[1]) : null,
-        signal: killed ? "SIGKILL" : null,
+        pid: parsed.pid,
+        exitCode: parsed.exitCode,
+        signal: parsed.terminatingSignal === "Killed: 9" ? "SIGKILL" : null,
       };
     },
     async bootout(label) {

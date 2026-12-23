@@ -50,17 +50,20 @@ for (const phase of ["accepted", "completed"] as const) {
       assert.equal(process.platform, "darwin");
       const root = await realpath(await mkdtemp("/tmp/ms-recover."));
       const gate = join(root, "gate");
+      const verifier = join(root, "verifier");
       const worker = join(root, "worker");
       const observer = join(root, "observer");
 
       async function compile(
         source: string,
         executable: string,
+        extraFlags: readonly string[] = [],
       ): Promise<void> {
         await execute("/usr/bin/clang", [
           "-Wall",
           "-Wextra",
           "-Werror",
+          ...extraFlags,
           fileURLToPath(new URL(source, import.meta.url)),
           "-o",
           executable,
@@ -71,6 +74,10 @@ for (const phase of ["accepted", "completed"] as const) {
         ...(phase === "accepted"
           ? [
               compile("../../native/maister-seatbelt-exec.c", gate),
+              compile("../../native/maister-darwin-egress-peer.c", verifier, [
+                "-lbsm",
+                "-Wno-unused-function",
+              ]),
               compile("../fixtures/seatbelt-retirement.c", worker),
               mkdir(join(root, "work"), { mode: 0o700 }),
             ]

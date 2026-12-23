@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { ACP_CONTEXT_UPDATE_TYPES } from "../../runtime/acp-context";
 import { parseCommandEventPayloadV2 } from "../../runtime/command-evidence";
+import { redactEvidenceText } from "../../runtime/evidence-redaction";
 import { parseIsolationApplied } from "../../runtime/execution-isolation";
 import { containsHostFilesystemPath } from "../../runtime/host-path-safety";
 import { isWorkspaceTerminalEnvelope, type WorkspaceTerminalEnvelope } from "../../runtime/workspace-prepare";
@@ -396,7 +397,9 @@ function assertJsonValue(
 
 function redactValue(value: JsonValue): JsonValue {
   if (typeof value === "string") {
-    return containsHostFilesystemPath(value) ? "[REDACTED_HOST_PATH]" : value;
+    return containsHostFilesystemPath(value)
+      ? "[REDACTED_HOST_PATH]"
+      : redactEvidenceText(value).text;
   }
   if (Array.isArray(value)) return value.map(redactValue);
   if (value && typeof value === "object") {

@@ -185,6 +185,23 @@ export async function rejectProtectedSpawn(input: {
     } catch (error) {
       failures.push(error);
     }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    try {
+      await Promise.race([
+        transport.waitForRetirement(),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(
+            () => reject(new Error("Protected spawn retirement timed out")),
+            Math.max(1, input.killGraceMs),
+          );
+        }),
+      ]);
+    } catch (error) {
+      failures.push(error);
+    } finally {
+      clearTimeout(timer);
+    }
     try {
       await transport.dispose();
     } catch (error) {

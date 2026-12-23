@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { lstat } from "node:fs/promises";
 import { connect, type Socket } from "node:net";
+import { dirname } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -23,8 +25,8 @@ const loopback = [
   '.listen(process.argv[1] * 1, "127.0.0.1", () => console.log("READY"));',
 ].join("");
 
-async function echo(relayPort: number): Promise<Socket> {
-  const socket = connect(relayPort, "127.0.0.1");
+async function echo(socketPath: string): Promise<Socket> {
+  const socket = connect(socketPath);
 
   try {
     const reply = once(socket, "data", { signal: AbortSignal.timeout(3_000) });
@@ -38,6 +40,38 @@ async function echo(relayPort: number): Promise<Socket> {
   } catch (error) {
     socket.destroy();
     throw error;
+  }
+}
+
+async function assertNoProcessTcpListeners(): Promise<void> {
+  try {
+    const { stdout } = await docker("lsof", [
+      "-nP",
+      "-a",
+      "-p",
+      String(process.pid),
+      "-iTCP",
+      "-sTCP:LISTEN",
+    ]);
+
+    assert.equal(stdout.trim(), "", `Unexpected listening TCP sockets:\n${stdout}`);
+  } catch (error) {
+    // lsof exits 1 when no matching files/sockets exist.
+    if (error && typeof error === "object" && "code" in error && error.code === 1)
+      return;
+  }
+}
+
+async function assertNoDockerExecForContainer(containerId: string): Promise<void> {
+  try {
+    const { stdout } = await docker("ps", ["-ww", "-o", "pid=,command="]);
+    const matches = stdout
+      .split("\n")
+      .filter((line) => line.includes("docker") && line.includes(containerId));
+
+    assert.deepEqual(matches, [], `Expected SIGKILL cleanup of docker exec:\n${matches.join("\n")}`);
+  } catch {
+    // Ignore if ps is unavailable
   }
 }
 
@@ -112,7 +146,11 @@ test(
     );
 
     t.after(abortable.close);
-    const first = await echo(abortable.port);
+    assert.equal("port" in abortable, false);
+    assert.equal((await lstat(dirname(abortable.socketPath))).mode & 0o777, 0o700);
+    assert.equal((await lstat(abortable.socketPath)).mode & 0o777, 0o600);
+    await assertNoProcessTcpListeners();
+    const first = await echo(abortable.socketPath);
     const aborted = once(first, "close", {
       signal: AbortSignal.timeout(2_000),
     });
@@ -123,16 +161,17 @@ test(
     const active = await openLivePreviewRelay(lease, id, port);
 
     t.after(active.close);
-    const second = await echo(active.port);
+    const second = await echo(active.socketPath);
     const idle = await openLivePreviewRelay(lease, id, port);
 
     t.after(idle.close);
     assert.ok(Date.now() < expires && !second.destroyed);
     await delay(expires - Date.now() + 300);
     assert.ok(second.destroyed, "An established relay must close at expiry");
-    await assert.rejects(once(connect(idle.port, "127.0.0.1"), "connect"), {
-      code: "ECONNREFUSED",
-    });
+    await assertNoDockerExecForContainer(id);
+    await assert.rejects(once(connect(idle.socketPath), "connect"), (err: NodeJS.ErrnoException) =>
+      err.code === "ENOENT" || err.code === "ECONNREFUSED",
+    );
     await assert.rejects(openLivePreviewRelay(lease, id, port), /expired/);
   },
 );
@@ -259,7 +298,7 @@ test(
     const relay = await openLivePreviewRelay(lease, id, port);
 
     t.after(relay.close);
-    const sock = await echo(relay.port);
+    const sock = await echo(relay.socketPath);
 
     sock.destroy();
     relay.close();

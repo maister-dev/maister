@@ -1,6 +1,7 @@
 import type { Logger } from "pino";
 import type { HostState } from "./host-state";
 import type { PendingPermissionRegistry } from "./pending-permissions";
+import type { PendingProtectedCreate } from "./protected-create-admission";
 import type { RegistryEntry, SessionRegistry } from "./registry";
 import type { CommandFence, SupervisorErrorDetails } from "./types";
 import type { SessionRecord } from "./types";
@@ -119,8 +120,63 @@ export async function evictLowerEpochSessions(args: {
   killGraceMs: number;
   logger: Logger;
   pendingPermissions?: PendingPermissionRegistry;
+  pendingCreates?: Iterable<PendingProtectedCreate>;
 }): Promise<string[]> {
   const pending = args.pendingPermissions ?? defaultPendingPermissions;
+  const evictedIds: string[] = [];
+
+  for (const create of Array.from(args.pendingCreates ?? [])) {
+    if (
+      create.fence.runId !== args.runId ||
+      create.fence.assignmentEpoch >= args.epoch
+    )
+      continue;
+
+    args.logger.info(
+      {
+        sessionId: create.hostSessionId,
+        commandId: create.commandId,
+        runId: args.runId,
+        sessionEpoch: create.fence.assignmentEpoch,
+        commandEpoch: args.epoch,
+      },
+      "pending-protected-create-fence-eviction-started",
+    );
+    const stopped = await create.stop({ fencedByEpoch: args.epoch });
+
+    if (stopped) {
+      evictedIds.push(create.hostSessionId);
+      args.logger.info(
+        {
+          sessionId: create.hostSessionId,
+          commandId: create.commandId,
+          runId: args.runId,
+          commandEpoch: args.epoch,
+        },
+        "pending-protected-create-evicted-by-fence",
+      );
+      continue;
+    }
+    const registered = args.registry.get(create.hostSessionId);
+
+    if (!registered || registered.record.createdByCommandId !== create.commandId) {
+      throw new SupervisorError(
+        "EXECUTOR_UNAVAILABLE",
+        "The previous assignment still has an unconfirmed pending protected create; reconcile before dispatching the current epoch",
+        {
+          details: {
+            reason: "session_eviction_exit_unconfirmed",
+            runId: args.runId,
+            sessionId: create.hostSessionId,
+            commandEpoch: args.epoch,
+            stage: "process_exit",
+            killGraceMs: args.killGraceMs,
+          },
+        },
+      );
+    }
+  }
+
   const victims: RegistryEntry[] = [];
 
   args.registry.forEach((entry) => {
@@ -182,9 +238,10 @@ export async function evictLowerEpochSessions(args: {
       { sessionId, runId: args.runId, commandEpoch: args.epoch },
       "session-evicted-by-fence",
     );
+    evictedIds.push(sessionId);
   }
 
-  return victims.map((entry) => entry.record.sessionId);
+  return evictedIds;
 }
 
 export function waitForChildExit(
@@ -198,6 +255,14 @@ export function waitForChildExit(
       resolveP(exited);
     };
     const onExit = (): void => {
+      if (
+        isOwnedDarwinSessionProcess(entry.child) &&
+        entry.child.exitCode === null &&
+        entry.child.signalCode === null
+      ) {
+        finish(false);
+        return;
+      }
       void Promise.resolve(entry.record.outputTerminal).then(
         () => finish(true),
         () => finish(false),

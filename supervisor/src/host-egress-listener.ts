@@ -6,6 +6,7 @@ import type {
 } from "./host-egress-lease";
 
 import { once } from "node:events";
+import { chmod } from "node:fs/promises";
 import { createServer } from "node:net";
 import { isAbsolute } from "node:path";
 
@@ -153,7 +154,7 @@ async function openEgress(
   const owner = structuredClone(input.owner);
   const catalogue = structuredClone(input.catalogue);
   const clients = new Set<Socket>();
-  const server = createServer({ pauseOnConnect: true });
+  const server = createServer({ pauseOnConnect: true, allowHalfOpen: true });
   let lease: HostEgressLease | undefined;
   let closing: Promise<void> | undefined;
   let refusals = 0;
@@ -259,6 +260,7 @@ async function openEgress(
     if (endpoint.kind === "tcp") server.listen(0, loopback);
     else server.listen({ path: endpoint.socketPath });
     await once(server, "listening");
+    if (endpoint.kind === "unix") await chmod(endpoint.socketPath, 0o600);
     const address = server.address();
     const bound:
       | Pick<HostEgressListener, "port">

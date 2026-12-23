@@ -78,6 +78,17 @@ function decodeFrame(frame: Buffer) {
   }
 }
 
+function encodeFrame(message: ReturnType<typeof decodeFrame>): Buffer {
+  const encoded = Buffer.from(`${JSON.stringify(message)}\n`, "utf8");
+
+  if (encoded.byteLength > maxFrameBytes)
+    throw new ProtectedMcpBridgeError(
+      "Protected MCP frame exceeds its size limit",
+    );
+
+  return encoded;
+}
+
 function writeFrame(stream: Writable, frame: Buffer): Promise<void> {
   return new Promise((resolve, reject) => {
     stream.write(frame, (error) => (error ? reject(error) : resolve()));
@@ -153,7 +164,7 @@ export async function runProtectedMcpBridge(
       assertOwner();
       if (isJSONRPCRequest(message) && message.method === "tools/call")
         assertToolGrant();
-      await writeFrame(facade.stdin, frame);
+      await writeFrame(facade.stdin, encodeFrame(message));
     }
   }
 
@@ -179,7 +190,7 @@ export async function runProtectedMcpBridge(
       assertOwner();
       if (writingToolResponse) assertToolGrant();
       try {
-        await writeFrame(peer, frame);
+        await writeFrame(peer, encodeFrame(message));
       } finally {
         writingToolResponse = false;
       }

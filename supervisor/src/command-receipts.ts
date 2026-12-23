@@ -23,6 +23,7 @@ import {
 } from "../../runtime/command-json";
 
 import { WORKSPACE_COMMAND_SCHEMA } from "../../runtime/workspace-prepare";
+import { redactEvidenceText } from "../../runtime/evidence-redaction";
 
 import { HostRuntimeEventError } from "./host-runtime-errors";
 import { redactRuntimeEventPayload } from "./runtime-events";
@@ -441,10 +442,17 @@ export class CommandReceipts {
     const { envelope } = args;
     const rejection = (error: SupervisorError): CommandOutcome => {
       const body = errorBody(error);
+      const redactedBody: SupervisorErrorBody = {
+        ...body,
+        message: redactEvidenceText(body.message).text,
+      };
 
       return {
         status: httpStatusForCode(error.code),
-        body: args.receiptVersion === 2 ? redactRuntimeEventPayload(body) : body,
+        body:
+          args.receiptVersion === 2
+            ? redactRuntimeEventPayload(redactedBody)
+            : redactedBody,
       };
     };
 
@@ -483,7 +491,6 @@ export class CommandReceipts {
 
         return rejected;
       }
-      this.state.reportRuntimeStorageFailure(err);
       if (err instanceof UnsettledSessionCreateError) {
         try {
           this.writeReceipt(
@@ -499,9 +506,11 @@ export class CommandReceipts {
             state: this.state,
             logger: this.logger,
           });
+          this.state.reportRuntimeStorageFailure(err);
         }
         throw err;
       }
+      this.state.reportRuntimeStorageFailure(err);
       if (
         envelope.command.kind === "runtime_object.upload" &&
         classifyUploadFailure(err) === "retryable_interrupted"
@@ -584,25 +593,27 @@ export class CommandReceipts {
 
       if (callbacks.persistReceipt) {
         callbacks.persistReceipt(transition);
+      } else if (phase === "accepted" && prior?.phase === "accepted") {
+        this.state.updateAcceptedReceipt(row);
       } else {
         this.state.putReceipt(row, transition.admission);
       }
       callbacks.afterReceipt?.(transition);
     } catch (err) {
       if (err instanceof HostRuntimeEventError) throw err;
+      const safeMessage =
+        err instanceof Error ? redactEvidenceText(err.message).text : String(err);
       this.logger.error(
         {
           commandId: envelope.command.id,
           phase,
-          err: err instanceof Error ? err.message : String(err),
+          err: safeMessage,
         },
         "command-receipt-write-failed",
       );
       throw new SupervisorError(
         "ACP_PROTOCOL",
-        `command receipt write failed for ${envelope.command.id}: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
+        `command receipt write failed for ${envelope.command.id}: ${safeMessage}`,
         { cause: err },
       );
     }

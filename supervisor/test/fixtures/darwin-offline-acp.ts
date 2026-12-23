@@ -86,6 +86,7 @@ type CompanionProbe = Readonly<{
 type DarwinOfflineAcpFixture = Readonly<{
   gatePath: string;
   gateIdentity: DarwinExecutableIdentity;
+  verifierIdentity: DarwinExecutableIdentity;
   executable: string;
   executableIdentity: DarwinExecutableIdentity;
   outsideFile: string;
@@ -98,16 +99,22 @@ export async function createDarwinOfflineAcpFixture(
   companionProbe?: CompanionProbe,
 ): Promise<DarwinOfflineAcpFixture> {
   const gatePath = join(root, "gate");
+  const verifierPath = join(root, "verifier");
   const executable = join(root, "offline-acp");
   const outsideFile = join(root, "neighbor");
 
-  async function compile(source: string, destination: string): Promise<void> {
+  async function compile(
+    source: string,
+    destination: string,
+    extraFlags: readonly string[] = [],
+  ): Promise<void> {
     await execute("/usr/bin/clang", [
       "-std=c11",
       "-Wall",
       "-Wextra",
       "-Werror",
       "-O2",
+      ...extraFlags,
       fileURLToPath(new URL(source, import.meta.url)),
       "-o",
       destination,
@@ -116,17 +123,24 @@ export async function createDarwinOfflineAcpFixture(
 
   await Promise.all([
     compile("../../native/maister-seatbelt-exec.c", gatePath),
+    compile("../../native/maister-darwin-egress-peer.c", verifierPath, [
+      "-lbsm",
+      "-Wno-unused-function",
+    ]),
     compile("./darwin-offline-acp.c", executable),
     writeFile(outsideFile, "parent only\n", { flag: "wx", mode: 0o600 }),
   ]);
-  const [gateIdentity, executableIdentity] = await Promise.all([
-    captureDarwinExecutableIdentity(gatePath),
-    captureDarwinExecutableIdentity(executable),
-  ]);
+  const [gateIdentity, verifierIdentity, executableIdentity] =
+    await Promise.all([
+      captureDarwinExecutableIdentity(gatePath),
+      captureDarwinExecutableIdentity(verifierPath),
+      captureDarwinExecutableIdentity(executable),
+    ]);
 
   return {
     gatePath,
     gateIdentity,
+    verifierIdentity,
     executable,
     executableIdentity,
     outsideFile,
@@ -167,6 +181,7 @@ export async function createDarwinOfflineAcpFixture(
       return startOwnedDarwinSessionProbe({
         gatePath,
         gateIdentity,
+        gatePeerVerifier: verifierIdentity,
         executable,
         executableIdentity,
         fixtureRoot: root,
@@ -178,8 +193,8 @@ export async function createDarwinOfflineAcpFixture(
           String(loopbackPort ?? 1),
           ...(companionProbe
             ? [
-                companionProbe.profile,
-                companionProbe.instructions,
+                Buffer.from(companionProbe.profile, "utf8").toString("hex"),
+                Buffer.from(companionProbe.instructions, "utf8").toString("hex"),
                 companionProbe.siblingPath,
               ]
             : []),

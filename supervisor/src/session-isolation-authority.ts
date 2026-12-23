@@ -42,6 +42,7 @@ export function assertSessionIsolationEffect(
   state: HostState,
   entry: RegistryEntry,
   binding: unknown,
+  options?: Readonly<{ checkpoint?: boolean }>,
 ): void {
   const { record } = entry;
   const {
@@ -70,6 +71,46 @@ export function assertSessionIsolationEffect(
     return;
 
   if (!scope) return unavailable();
+  const expiresAt = Date.parse(record.isolationExpiresAt ?? "");
+
+  if (options?.checkpoint) {
+    const assertOptionalBindingMatches = (): void => {
+      if (binding === undefined) return;
+      const effect = readBinding(binding);
+
+      if (
+        effect.createCommandId !== createdByCommandId ||
+        effect.executionId !== scope.execution_id ||
+        effect.policyDigest !== scope.policy_digest
+      )
+        return unavailable();
+    };
+
+    if (
+      record.status !== "live" ||
+      entry.child.exitCode !== null ||
+      entry.child.signalCode !== null
+    ) {
+      assertOptionalBindingMatches();
+
+      return;
+    }
+
+    if (
+      entry.intentionalShutdown ||
+      record.outputTeardownStarted ||
+      entry.child.killed ||
+      record.terminalPublished ||
+      scope.phase === "retiring" ||
+      !Number.isFinite(expiresAt) ||
+      expiresAt <= Date.now()
+    ) {
+      assertOptionalBindingMatches();
+
+      return;
+    }
+  }
+
   const fence = state.getFence(runId);
 
   if (
@@ -87,7 +128,6 @@ export function assertSessionIsolationEffect(
   }
 
   const effect = readBinding(binding);
-  const expiresAt = Date.parse(record.isolationExpiresAt ?? "");
   const process = processes.find((row) => row.commandId === createdByCommandId);
 
   if (
