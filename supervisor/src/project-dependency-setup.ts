@@ -19,9 +19,10 @@ import {
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import { canonicalCommandJson } from "../../runtime/command-json";
-import { parseIsolationIntent } from "../../runtime/execution-isolation";
-import { readProjectSetup, readProjectSetupRequest } from "../../runtime/execution-host-project-operation";
+import {
+  readProjectSetup,
+  readProjectSetupRequest,
+} from "../../runtime/execution-host-project-operation";
 import { exactRecord } from "../../runtime/execution-host-reads";
 import {
   isWorkspaceInputPath,
@@ -31,6 +32,10 @@ import {
 
 import { readProjectInput } from "./managed-project-input";
 import { privateDirectory } from "./prepare-owned-workspace";
+import {
+  isolationUnavailable,
+  verifyProtectedOperationReplay,
+} from "./protected-isolation-pipeline";
 import { withSqliteFileLock } from "./sqlite-file-lock";
 import {
   completedFingerprint,
@@ -51,6 +56,7 @@ function invalid(): never {
 
 function readFiles(bytes: Buffer, scriptDigest: string) {
   let parsed: unknown;
+
   try {
     parsed = JSON.parse(bytes.toString("utf8"));
   } catch {
@@ -60,6 +66,7 @@ function readFiles(bytes: Buffer, scriptDigest: string) {
     invalid();
   const files = parsed.map((value: unknown) => {
     const row = exactRecord(value, ["path", "bytes", "executable"]);
+
     if (
       !row ||
       typeof row.path !== "string" ||
@@ -69,16 +76,20 @@ function readFiles(bytes: Buffer, scriptDigest: string) {
     )
       invalid();
     const content = Buffer.from(row.bytes, "base64");
+
     if (content.toString("base64") !== row.bytes) invalid();
+
     return { path: row.path, content, executable: row.executable };
   });
   const script = files.find((f) => f.path === "setup.sh");
+
   if (
     hasWorkspaceInputPathCollision(files.map((f) => f.path)) ||
     !script ||
     createHash("sha256").update(script.content).digest("hex") !== scriptDigest
   )
     invalid();
+
   return files;
 }
 
@@ -92,11 +103,14 @@ async function reconcileSetupWriter(
     if (error.code === "ENOENT") return null;
     throw error;
   });
+
   if (!info) return;
   if (!info.isFile() || info.size > 65536) invalid();
   const metadata = await readFile(owner, "utf8");
+
   if (metadata.startsWith("{")) {
     let writer: ProjectSetup | undefined;
+
     try {
       writer = readProjectSetupRequest(JSON.parse(metadata));
     } catch {
@@ -108,11 +122,13 @@ async function reconcileSetupWriter(
       writer.hostId === claim.hostId
     ) {
       const receipt = state.projectOperations.lookup(writer);
+
       if (
         receipt &&
         ["completed", "rejected", "retired"].includes(receipt.phase)
       ) {
         await unlink(owner);
+
         return;
       }
     }
@@ -133,7 +149,10 @@ export async function applyProtectedProjectSetup(
   intent: IsolationIntent,
   driver: ProtectedProjectSetupDriver | undefined,
 ): Promise<ProjectReceipt> {
-  const request = readProjectSetupRequest({ ...claim, isolationIntent: intent });
+  const request = readProjectSetupRequest({
+    ...claim,
+    isolationIntent: intent,
+  });
   const prior = state.projectOperations.lookup(request);
 
   if (prior) return protectedSetupReplay(state, claim, intent, prior);
@@ -163,48 +182,21 @@ function protectedSetupReplay(
   value: IsolationIntent,
   receipt: ProjectReceipt,
 ): ProjectReceipt {
-  const intent = parseIsolationIntent(value);
-  const scope = state.isolation.getOperation(claim.operationId);
-
-  const absence = receipt.isolationRetirement;
-  if (
-    !scope &&
-    (receipt.phase === "rejected" || receipt.phase === "retired") &&
-    absence?.reason === "no_start" &&
-    absence.policyDigest === intent.policyDigest &&
-    canonicalCommandJson(absence.owner) === canonicalCommandJson(intent.owner) &&
-    canonicalCommandJson(absence.target) === canonicalCommandJson(intent.target)
-  )
-    return receipt;
-
-  if (
-    !scope ||
-    scope.owner_kind !== "project_setup" ||
-    intent.owner.kind !== "project_setup" ||
-    intent.owner.operationId !== claim.operationId ||
-    intent.owner.scope.projectId !== claim.projectId ||
-    scope.request_digest !== claim.requestDigest ||
-    intent.target.workspace !== null ||
-    intent.expiresAt !== claim.deadline ||
-    intent.authorityDigest !== claim.authorityDigest ||
-    scope.authority_digest !== intent.authorityDigest ||
-    scope.policy_digest !== intent.policyDigest ||
-    scope.capability_digest !== intent.target.capabilityDigest ||
-    scope.host_key !== intent.target.hostKey ||
-    scope.store_id !== intent.target.storeId ||
-    scope.supervisor_boot_id !== intent.target.bootId ||
-    (receipt.phase === "completed" &&
-      (scope.phase !== "retired" || scope.retirement_kind !== "scope_empty"))
-  )
-    throw new SupervisorError(
-      "PRECONDITION",
-      "Retained setup lacks this operation's isolation evidence",
-      {
-        details: { reason: "isolation_unavailable" },
-      },
-    );
-
-  return receipt;
+  return verifyProtectedOperationReplay({
+    state,
+    ownerKind: "project_setup",
+    operationId: claim.operationId,
+    projectId: claim.projectId,
+    requestDigest: claim.requestDigest,
+    authorityDigest: claim.authorityDigest,
+    deadline: claim.deadline,
+    intent: value,
+    receipt,
+    fail: (message) =>
+      isolationUnavailable(
+        message ?? "Retained setup lacks this operation's isolation evidence",
+      ),
+  });
 }
 
 async function applySetup(
@@ -217,13 +209,15 @@ async function applySetup(
 ): Promise<ProjectReceipt> {
   const isolation = protection?.qualification;
   const replayReceipt = (receipt: ProjectReceipt): ProjectReceipt => {
-    if (protection) return protectedSetupReplay(state, claim, protection.intent, receipt);
+    if (protection)
+      return protectedSetupReplay(state, claim, protection.intent, receipt);
     if (state.isolation.getOperation(claim.operationId))
       throw new SupervisorError(
         "PRECONDITION",
         "Protected setup requires its original isolation request",
         { details: { reason: "isolation_unavailable" } },
       );
+
     return receipt;
   };
 
@@ -298,13 +292,14 @@ async function applySetup(
       ) => {
         rejecting = true;
         if (renameDir) {
-          await rename(cwd, join(generation, "failed-" + claim.operationId)).catch(
-            async () => {
-              await rm(cwd, { recursive: true, force: true }).catch(
-                () => undefined,
-              );
-            },
-          );
+          await rename(
+            cwd,
+            join(generation, "failed-" + claim.operationId),
+          ).catch(async () => {
+            await rm(cwd, { recursive: true, force: true }).catch(
+              () => undefined,
+            );
+          });
         } else {
           await rm(cwd, { recursive: true, force: true }).catch(
             () => undefined,
@@ -403,6 +398,7 @@ async function applySetup(
           flush: true,
         });
         let receipt: ProjectReceipt;
+
         try {
           isolation?.assertCompletionAuthority();
           receipt = complete(protectedResult?.completion);

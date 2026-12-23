@@ -1475,7 +1475,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       [["readInstalledAgentDefinition", "node:fs/promises.readFile", "read"]],
     ),
     ...classified(
-      "lib/execution-host/session-isolation.ts",
+      "lib/execution-host/session-isolation-admission.ts",
       "repository-worktree",
       "Read installed project agent definition markdown from DB-resolved sourcePath during offline admission to verify platform MCP grants",
       [["readOfflineAdmission", "node:fs/promises.readFile", "read"]],
@@ -4698,10 +4698,14 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["openImportManifestStore", true],
     ["readImportManifestRows", true],
   ]),
-  ...wrappers("lib/execution-host/session-isolation.ts", "repository-worktree", [
-    ["assertCurrentSessionIsolation", false],
-    ["readOfflineAdmission", false],
-  ]),
+  ...wrappers(
+    "lib/execution-host/session-isolation-admission.ts",
+    "repository-worktree",
+    [
+      ["assertCurrentSessionIsolation", false],
+      ["readOfflineAdmission", false],
+    ],
+  ),
 ];
 
 export const pathGenericWrappers: ReadonlySet<string> = new Set(

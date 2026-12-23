@@ -1,25 +1,20 @@
 import type {
-  IsolationApplied,
   IsolationCapability,
   IsolationIntent,
 } from "../../runtime/execution-isolation";
 import type { ProjectSetup } from "../../runtime/execution-host-project-operation";
 import type { HostState } from "./host-state";
-import type {
-  IsolationRegistration,
-  IsolationReservation,
-} from "./isolation-store";
+import type { IsolationRegistration } from "./isolation-store";
 import type { WorkspaceFileRoot } from "./workspace-file-root";
 
-import { randomUUID } from "node:crypto";
+import { parseIsolationIntent } from "../../runtime/execution-isolation";
 
 import {
-  isolationCapabilityDigest,
-  parseIsolationIntent,
-} from "../../runtime/execution-isolation";
-import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
-
-import { SupervisorError } from "./types";
+  createDarwinIsolationReservation,
+  createProtectedOperationQualification,
+  hasEmptyOfflinePolicyGrants,
+  isolationUnavailable,
+} from "./protected-isolation-pipeline";
 
 type SetupWitness = Extract<
   IsolationRegistration["witness"],
@@ -47,14 +42,8 @@ export type ProtectedProjectSetupDriver = Readonly<{
   >;
 }>;
 
-function unavailable(): SupervisorError {
-  return new SupervisorError(
-    "PRECONDITION",
-    "Protected dependency setup is unavailable",
-    {
-      details: { reason: "isolation_unavailable" },
-    },
-  );
+function unavailable(): never {
+  return isolationUnavailable("Protected dependency setup is unavailable");
 }
 
 /** Bind a sealed setup claim to a current native capability and independent operation receipt. */
@@ -69,7 +58,6 @@ export function qualifyProtectedProjectSetup(
   const { state, claim, driver } = input;
   const intent = parseIsolationIntent(input.intent);
   const { owner, target, policy } = intent;
-  const deadline = Date.parse(intent.expiresAt);
 
   if (
     owner.kind !== "project_setup" ||
@@ -84,186 +72,53 @@ export function qualifyProtectedProjectSetup(
     intent.expiresAt !== claim.deadline ||
     policy.workspace !== "none" ||
     policy.network !== "none" ||
-    [
-      policy.hardLimits,
-      policy.toolIds,
-      policy.mcpIds,
-      policy.destinationIds,
-      policy.serviceIds,
-      policy.readOnlyRootIds,
-      policy.writableRootIds,
-    ].some((values) => values.length)
+    !hasEmptyOfflinePolicyGrants(policy)
   )
-    throw unavailable();
+    unavailable();
 
-  function assertCapability(): void {
-    const capability = driver.readCurrentCapability();
-
-    if (
-      deadline <= Date.now() ||
-      !capability ||
-      capability.driver !== "darwin_seatbelt" ||
-      capability.hostKey !== target.hostKey ||
-      capability.storeId !== target.storeId ||
-      capability.bootId !== target.bootId ||
-      isolationCapabilityDigest(capability) !== target.capabilityDigest ||
-      !capability.profiles.some(
-        (profile) =>
-          profile.workloadClass === "project_setup" &&
-          profile.workspace === "none" &&
-          profile.network === "none",
-      )
-    )
-      throw unavailable();
-  }
-
-  assertCapability();
-  const reservation: IsolationReservation = Object.freeze({
-    executionId: randomUUID(),
-    owner: Object.freeze({
-      kind: "project_setup",
-      operationId: claim.operationId,
-    }),
-    driver: "darwin_seatbelt",
+  const reservation = createDarwinIsolationReservation({
+    owner: { kind: "project_setup", operationId: claim.operationId },
     capabilityDigest: target.capabilityDigest,
     policyDigest: intent.policyDigest,
     authorityDigest: intent.authorityDigest,
     requestDigest: claim.requestDigest,
-    physical: Object.freeze({
+    physical: {
       key: claim.physicalKey,
       generation: claim.installGeneration,
-    }),
-    nextRetryAt: new Date().toISOString(),
+    },
   });
-  const proof = {
-    executionId: reservation.executionId,
-    requestDigest: reservation.requestDigest,
-    policyDigest: reservation.policyDigest,
-    capabilityDigest: reservation.capabilityDigest,
-  };
-  let witness: SetupWitness | undefined;
-  let applied: IsolationApplied | undefined;
 
-  function assertAuthority(): void {
-    assertCapability();
-    state.projectOperations.requireProtectedSetup(claim, reservation);
-  }
-
-  function assertRegistered(): void {
-    const current = state.isolation.get(reservation.executionId);
-
-    if (
-      !witness ||
-      current?.phase !== "registered" ||
-      current.native_scope_key !== witness.scopeKey
-    )
-      throw unavailable();
-  }
+  const pipeline = createProtectedOperationQualification({
+    state,
+    intent,
+    reservation,
+    maxTimeoutMs: 60_000,
+    noStartProtocol: "project-setup-no-start.v1",
+    readCurrentCapability: driver.readCurrentCapability,
+    workloadClass: "project_setup",
+    assertOperationAuthority(res) {
+      state.projectOperations.requireProtectedSetup(claim, res);
+    },
+    fail: unavailable,
+  });
 
   return Object.freeze({
-    reservation,
-    assertCapability,
-    assertCompletionAuthority(): void {
-      assertAuthority();
-      assertRegistered();
-    },
+    reservation: pipeline.reservation,
+    assertCapability: pipeline.assertCapability,
+    assertCompletionAuthority: pipeline.assertCompletionAuthority,
     async run(directory: WorkspaceFileRoot, enteringNative: () => void) {
-      assertAuthority();
-      const launchStartedAt = performance.now();
-      const timeoutMs = Math.min(
-        60_000,
-        policy.limits.timeoutMs,
-        deadline - Date.now(),
+      const outcome = await pipeline.execute(
+        (ctx) => driver.run({ directory, ...ctx }),
+        enteringNative,
       );
 
-      if (timeoutMs <= 0) throw unavailable();
-      const launchDeadline = launchStartedAt + timeoutMs;
-      const signal = AbortSignal.timeout(timeoutMs);
-
-      function launchExpired(): boolean {
-        return signal.aborted || performance.now() >= launchDeadline;
-      }
-
-      function assertLaunchAuthority(): void {
-        assertAuthority();
-        if (launchExpired()) throw unavailable();
-      }
-
-      enteringNative();
-      const result = await driver.run({
-        directory,
-        timeoutMs,
-        signal,
-        register(next) {
-          assertLaunchAuthority();
-          if (witness) throw unavailable();
-          state.isolation.registerCommand({ ...proof, witness: next });
-          witness = Object.freeze({ ...next });
-        },
-        assertReleaseAuthority() {
-          assertRegistered();
-          assertLaunchAuthority();
-          applied ??= Object.freeze({
-            version: 1,
-            owner,
-            target,
-            policyDigest: intent.policyDigest,
-            authorityDigest: intent.authorityDigest,
-            executionId: reservation.executionId,
-            driver: "darwin_seatbelt",
-            class: "isolated",
-            appliedAt: new Date().toISOString(),
-          });
-        },
-      });
-
-      if (
-        !applied ||
-        !witness ||
-        result.scopeKey !== witness.scopeKey ||
-        !/^[0-9a-f]{64}$/u.test(result.retirementDigest) ||
-        !Number.isInteger(result.exitCode) ||
-        result.exitCode < 0 ||
-        result.exitCode > 255
-      )
-        throw unavailable();
-
       return {
-        exitCode: result.exitCode,
-        timedOut: launchExpired(),
-        completion: {
-          application: {
-            ...proof,
-            appliedDigest: workspaceEvidenceDigest(applied),
-          },
-          evidence: applied,
-          retirement: {
-            ...proof,
-            kind: "scope_empty" as const,
-            nativeScopeKey: result.scopeKey,
-            retirementDigest: result.retirementDigest,
-          },
-        },
+        exitCode: outcome.result.exitCode,
+        timedOut: outcome.timedOut,
+        completion: outcome.completion,
       };
     },
-    noStart() {
-      state.isolation.retire({
-        ...proof,
-        kind: "no_start",
-        retirementDigest: workspaceEvidenceDigest({
-          protocol: "project-setup-no-start.v1",
-          ...proof,
-          target,
-        }),
-      });
-    },
-    hold() {
-      if (state.isolation.get(reservation.executionId)?.phase !== "retired")
-        state.isolation.hold({
-          ...proof,
-          reason: "scope_unverified",
-          nextRetryAt: new Date().toISOString(),
-        });
-    },
+    noStart: pipeline.noStart,
+    hold: pipeline.hold,
   });
 }

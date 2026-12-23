@@ -5,26 +5,41 @@ import type {
 } from "../../runtime/execution-isolation";
 import type { WorkspaceWorkloadRequest } from "../../runtime/workspace-prepare";
 import type { AppendRuntimeEventInput, HostState } from "./host-state";
-import type { IsolationReservation, IsolationRetirement } from "./isolation-store";
+import type {
+  IsolationReservation,
+  IsolationRetirement,
+} from "./isolation-store";
 import type { QualifiedWorkspaceCommand } from "./workspace-workload-process";
 
-import { randomUUID } from "node:crypto";
+import { isOfflineWorktreeCommandPolicy } from "../../runtime/execution-isolation";
 
-import { isOfflineWorktreeCommandPolicy, isolationCapabilityDigest } from "../../runtime/execution-isolation";
-import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 import { workspaceIsolationKey } from "./isolation-store";
+import {
+  buildIsolatedAppliedEvidence,
+  createDarwinIsolationReservation,
+  holdUnretiredIsolationScope,
+  isolationOwnerProof,
+  isolationUnavailable,
+  noStartRetirementEvidence,
+  verifyDarwinIsolationCapability,
+} from "./protected-isolation-pipeline";
 import { SupervisorError } from "./types";
 import { supportsQualifiedOfflineWorkload } from "./workspace-workload-process";
 
 /** Host composition only. The assigned intent never selects a driver. */
 export type OfflineWorkspaceCommandDriver = Readonly<{
-  createCommand(input: Readonly<{
-    state: HostState;
-    intent: IsolationIntent;
-    reservation: IsolationReservation;
-    assertCapability: () => void;
-    recordRetirement: (retirement: IsolationRetirement, appliedAt?: string) => void;
-  }>): QualifiedWorkspaceCommand;
+  createCommand(
+    input: Readonly<{
+      state: HostState;
+      intent: IsolationIntent;
+      reservation: IsolationReservation;
+      assertCapability: () => void;
+      recordRetirement: (
+        retirement: IsolationRetirement,
+        appliedAt?: string,
+      ) => void;
+    }>,
+  ): QualifiedWorkspaceCommand;
 }>;
 
 export function offlineWorkspaceUnavailable(): SupervisorError {
@@ -35,21 +50,37 @@ export function offlineWorkspaceUnavailable(): SupervisorError {
   );
 }
 
-export function prepareOfflineWorkspaceCommand(input: Readonly<{
-  request: WorkspaceWorkloadRequest;
-  handle: string;
-  requestDigest: string;
-  state: HostState;
-  driver: OfflineWorkspaceCommandDriver | undefined;
-  readCurrentCapability: () => IsolationCapability | undefined;
-}>) {
-  const { request, handle, requestDigest, state, driver, readCurrentCapability } = input;
+function unavailable(): never {
+  return isolationUnavailable(
+    "The assigned offline workspace command is unavailable on this host",
+  );
+}
+
+export function prepareOfflineWorkspaceCommand(
+  input: Readonly<{
+    request: WorkspaceWorkloadRequest;
+    handle: string;
+    requestDigest: string;
+    state: HostState;
+    driver: OfflineWorkspaceCommandDriver | undefined;
+    readCurrentCapability: () => IsolationCapability | undefined;
+  }>,
+) {
+  const {
+    request,
+    handle,
+    requestDigest,
+    state,
+    driver,
+    readCurrentCapability,
+  } = input;
   const intent = request.payload.isolationIntent;
   const workspace = state.getWorkspace(handle);
   const retained = state.getWorkspaceExecutionState(handle);
   const assignment = request.owner;
   const generation = request.payload.generation;
   const fence = state.getFence(assignment.runId);
+
   if (
     process.platform !== "darwin" ||
     !intent ||
@@ -69,9 +100,11 @@ export function prepareOfflineWorkspaceCommand(input: Readonly<{
     !supportsQualifiedOfflineWorkload(request.payload.workload) ||
     request.payload.templateContext ||
     request.payload.answerFiles?.length
-  ) throw offlineWorkspaceUnavailable();
+  )
+    unavailable();
 
   const { owner, target, policy } = intent;
+
   if (
     owner.kind !== "workspace_command" ||
     owner.commandId !== request.command.id ||
@@ -84,29 +117,31 @@ export function prepareOfflineWorkspaceCommand(input: Readonly<{
     target.workspace?.id !== handle ||
     target.workspace.generation !== generation ||
     !isOfflineWorktreeCommandPolicy(policy)
-  ) throw offlineWorkspaceUnavailable();
+  )
+    unavailable();
 
   const deadline = Date.parse(intent.expiresAt);
+
   function assertCapability(): OfflineWorkspaceCommandDriver {
-    const capability = readCurrentCapability();
     if (
       !driver ||
-      deadline <= Date.now() ||
-      capability?.driver !== "darwin_seatbelt" ||
-      capability.os !== "darwin" ||
-      capability.arch !== process.arch ||
-      isolationCapabilityDigest(capability) !== target.capabilityDigest ||
-      !capability.profiles.some((profile) =>
-        profile.workloadClass === "workspace_command" &&
-        profile.workspace === "worktree" &&
-        profile.network === "none",
-      )
-    ) throw offlineWorkspaceUnavailable();
+      !verifyDarwinIsolationCapability({
+        capability: readCurrentCapability(),
+        capabilityDigest: target.capabilityDigest,
+        expiresAtMs: deadline,
+        checkOsArch: true,
+        matchProfile: (profile) =>
+          profile.workloadClass === "workspace_command" &&
+          profile.workspace === "worktree" &&
+          profile.network === "none",
+      })
+    )
+      unavailable();
+
     return driver;
   }
 
-  const reservation: IsolationReservation = {
-    executionId: randomUUID(),
+  const reservation = createDarwinIsolationReservation({
     owner: {
       kind: "workspace_command",
       commandId: owner.commandId,
@@ -120,15 +155,8 @@ export function prepareOfflineWorkspaceCommand(input: Readonly<{
     policyDigest: intent.policyDigest,
     authorityDigest: intent.authorityDigest,
     requestDigest,
-    driver: "darwin_seatbelt",
-    nextRetryAt: new Date().toISOString(),
-  };
-  const proof = {
-    executionId: reservation.executionId,
-    capabilityDigest: reservation.capabilityDigest,
-    policyDigest: reservation.policyDigest,
-    requestDigest,
-  };
+  });
+  const proof = isolationOwnerProof(reservation);
   let enteredDriver = false;
   let retirement: IsolationRetirement | undefined;
   let applied: IsolationApplied | undefined;
@@ -136,7 +164,9 @@ export function prepareOfflineWorkspaceCommand(input: Readonly<{
 
   const command: QualifiedWorkspaceCommand = async (commandInput) => {
     const currentDriver = assertCapability();
+
     enteredDriver = true;
+
     return currentDriver.createCommand({
       state,
       intent,
@@ -150,33 +180,25 @@ export function prepareOfflineWorkspaceCommand(input: Readonly<{
           evidence.policyDigest !== proof.policyDigest ||
           evidence.requestDigest !== proof.requestDigest ||
           (evidence.kind !== "scope_empty" && evidence.kind !== "no_start")
-        ) throw offlineWorkspaceUnavailable();
+        )
+          unavailable();
         retirement = evidence;
         if (appliedAt && evidence.kind === "scope_empty") {
-          applied = {
-            version: 1,
+          applied = buildIsolatedAppliedEvidence({
             owner,
             target,
             executionId: proof.executionId,
             policyDigest: proof.policyDigest,
             authorityDigest: intent.authorityDigest,
-            driver: "darwin_seatbelt",
-            class: "isolated",
             appliedAt,
-          };
+          });
         }
       },
     })(commandInput);
   };
 
   function holdIfUnretired(): void {
-    const scope = state.isolation.get(reservation.executionId);
-    if (scope && scope.phase !== "retired" && scope.phase !== "held")
-      state.isolation.hold({
-        ...proof,
-        reason: "scope_unverified",
-        nextRetryAt: new Date().toISOString(),
-      });
+    holdUnretiredIsolationScope(state, proof, { skipIfHeld: true });
   }
 
   return {
@@ -196,18 +218,18 @@ export function prepareOfflineWorkspaceCommand(input: Readonly<{
       if (retirement) return retirement;
       if (enteredDriver) {
         holdIfUnretired();
+
         return undefined;
       }
-      return {
+
+      return noStartRetirementEvidence(proof, {
+        protocol: "workspace-command-no-start.v1",
         ...proof,
-        kind: "no_start",
-        retirementDigest: workspaceEvidenceDigest({
-          protocol: "workspace-command-no-start.v1",
-          ...proof,
-        }),
-      };
+      });
     },
   };
 }
 
-export type PreparedOfflineWorkspaceCommand = ReturnType<typeof prepareOfflineWorkspaceCommand>;
+export type PreparedOfflineWorkspaceCommand = ReturnType<
+  typeof prepareOfflineWorkspaceCommand
+>;

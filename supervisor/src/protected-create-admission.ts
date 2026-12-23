@@ -22,13 +22,8 @@ import pino from "pino";
 import { ZodError } from "zod";
 
 import { canonicalCommandJson } from "../../runtime/command-json";
-import {
-  IsolationCapabilitySchema,
-  isolationCapabilityDigest,
-  parseIsolationIntent,
-} from "../../runtime/execution-isolation";
+import { parseIsolationIntent } from "../../runtime/execution-isolation";
 import { IsolationPolicyError } from "../../runtime/isolation-access-policy";
-import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 
 import { commandRequestDigest } from "./command-receipts";
@@ -39,6 +34,14 @@ import {
 import { terminateSessionProcess } from "./execution-fence";
 import { HostRuntimeEventError } from "./host-runtime-errors";
 import { workspaceIsolationKey } from "./isolation-store";
+import {
+  createDarwinIsolationReservation,
+  holdUnretiredIsolationScope,
+  isolationOwnerProof,
+  isolationUnavailable,
+  retireNoStartIsolationScope,
+  verifyDarwinIsolationCapability,
+} from "./protected-isolation-pipeline";
 import { sessionHomeRequest } from "./protected-session-home";
 import { persistProtectedCreateRejection } from "./protected-create-rejection";
 import {
@@ -95,10 +98,7 @@ export type QualifiedProtectedCreateInput = Readonly<{
 const defaultLog = pino({ name: "protected-create-admission" });
 
 function unavailable(message: string, cause?: unknown): never {
-  throw new SupervisorError("PRECONDITION", message, {
-    cause,
-    details: { reason: "isolation_unavailable" },
-  });
+  return isolationUnavailable(message, cause);
 }
 
 export function readOfflineIntent(value: unknown): IsolationIntent {
@@ -115,25 +115,12 @@ export function readOfflineIntent(value: unknown): IsolationIntent {
   }
 }
 
-function ownerProof(reservation: IsolationReservation) {
-  const { executionId, capabilityDigest, policyDigest, requestDigest } =
-    reservation;
-
-  return { executionId, capabilityDigest, policyDigest, requestDigest };
-}
-
 /** Compose validated offline qualification with the original receipt owner. */
 export async function executeQualifiedProtectedCreate(
   input: QualifiedProtectedCreateInput,
 ): Promise<ExecutedCommand> {
-  const {
-    state,
-    receipts,
-    registry,
-    qualification,
-    killGraceMs,
-    launch,
-  } = input;
+  const { state, receipts, registry, qualification, killGraceMs, launch } =
+    input;
   const stopController = new AbortController();
   const signal = AbortSignal.any([input.signal, stopController.signal]);
   const envelope = structuredClone(input.envelope);
@@ -166,21 +153,21 @@ export async function executeQualifiedProtectedCreate(
 
   function isCapabilityCurrent(intent: IsolationIntent): boolean {
     const { target, policy } = intent;
-    const capability = IsolationCapabilitySchema.safeParse(
-      qualification.readCurrentCapability(),
-    );
-    return capability.success &&
-      capability.data.driver === "darwin_seatbelt" &&
-      capability.data.hostKey === target.hostKey &&
-      capability.data.storeId === target.storeId &&
-      capability.data.bootId === target.bootId &&
-      isolationCapabilityDigest(capability.data) === target.capabilityDigest &&
-      capability.data.profiles.some((profile) =>
+
+    return verifyDarwinIsolationCapability({
+      capability: qualification.readCurrentCapability(),
+      hostKey: target.hostKey,
+      storeId: target.storeId,
+      bootId: target.bootId,
+      capabilityDigest: target.capabilityDigest,
+      expiresAtMs: Date.parse(intent.expiresAt),
+      nowMs: now().getTime(),
+      matchProfile: (profile) =>
         profile.workloadClass === "acp_session" &&
         profile.workspace === policy.workspace &&
         profile.network === policy.network &&
         (!qualification.scopedMcp || profile.projectRunMcp === true),
-      );
+    });
   }
 
   function assertWorkspaceAndCapability(intent: IsolationIntent) {
@@ -205,9 +192,15 @@ export async function executeQualifiedProtectedCreate(
       execution?.generation !== address.generation ||
       execution.operationClaimId !== null ||
       (policy.workspace === "repo_read" &&
-        (workspace.kind !== "git_worktree" || workspace.companyId != null ||
+        (workspace.kind !== "git_worktree" ||
+          workspace.companyId != null ||
           execution.preparationMode !== "readOnlyCheckout" ||
-          !GIT_OBJECT_ID.test(state.workspacePreparationBaseline(address.id, address.generation) ?? ""))) ||
+          !GIT_OBJECT_ID.test(
+            state.workspacePreparationBaseline(
+              address.id,
+              address.generation,
+            ) ?? "",
+          ))) ||
       !isCapabilityCurrent(intent)
     )
       return unavailable(
@@ -248,6 +241,7 @@ export async function executeQualifiedProtectedCreate(
           )
             return false;
           const parsed = new URL(server.url);
+
           return (
             parsed.protocol === "https:" &&
             parsed.username === "" &&
@@ -257,22 +251,24 @@ export async function executeQualifiedProtectedCreate(
         }));
     const facade = facadeServers[0];
     const facadeToolset = facade?.env?.MAISTER_MCP_TOOLSET;
-    const validFacade = request.success && Boolean(
-      facade &&
-      facadeServers.length === 1 &&
-      policy.mcpIds.length === 1 &&
-      policy.mcpIds[0] === "maister" &&
-      ((facadeToolset === "project-run" && policy.workspace === "worktree") ||
-        (facadeToolset === "flow-node" &&
-          policy.workspace === "worktree" &&
-          request.data.nodeAttemptId !== undefined &&
-          facade.env?.MAISTER_ASK_HUMAN_ORIGIN === "flow-node" &&
-          facade.env?.MAISTER_SCOPED_ASK_VERSION === "2") ||
-        (facadeToolset === "company" &&
-          policy.workspace === "none" &&
-          request.data.agentKind === "operational" &&
-          request.data.readOnlySession === true)),
-    );
+    const validFacade =
+      request.success &&
+      Boolean(
+        facade &&
+        facadeServers.length === 1 &&
+        policy.mcpIds.length === 1 &&
+        policy.mcpIds[0] === "maister" &&
+        ((facadeToolset === "project-run" && policy.workspace === "worktree") ||
+          (facadeToolset === "flow-node" &&
+            policy.workspace === "worktree" &&
+            request.data.nodeAttemptId !== undefined &&
+            facade.env?.MAISTER_ASK_HUMAN_ORIGIN === "flow-node" &&
+            facade.env?.MAISTER_SCOPED_ASK_VERSION === "2") ||
+          (facadeToolset === "company" &&
+            policy.workspace === "none" &&
+            request.data.agentKind === "operational" &&
+            request.data.readOnlySession === true)),
+      );
     const validNetwork =
       (policy.network === "none" &&
         policy.serviceIds.length === 0 &&
@@ -297,7 +293,8 @@ export async function executeQualifiedProtectedCreate(
         request.data.runner.adapter !== "codex") ||
       Boolean(request.data.outputObjects?.length) ||
       (policy.workspace === "repo_read" &&
-        (request.data.agentKind !== "operational" || request.data.readOnlySession !== true)) ||
+        (request.data.agentKind !== "operational" ||
+          request.data.readOnlySession !== true)) ||
       !validHttpServers ||
       (qualification.scopedMcp
         ? !validFacade
@@ -317,6 +314,7 @@ export async function executeQualifiedProtectedCreate(
       );
 
     const { address, workspace } = assertWorkspaceAndCapability(intent);
+
     if (
       request.data.resumeSessionId !== undefined &&
       !state.protectedSessionHomes.findResume(
@@ -324,30 +322,30 @@ export async function executeQualifiedProtectedCreate(
         request.data.resumeSessionId,
       )
     )
-      unavailable("Protected resume requires the original confirmed checkpoint");
-    const reservation: IsolationReservation = Object.freeze({
-      executionId: randomUUID(),
-      owner: Object.freeze({
+      unavailable(
+        "Protected resume requires the original confirmed checkpoint",
+      );
+    const reservation = createDarwinIsolationReservation({
+      owner: {
         kind: "acp_session",
         commandId: command.id,
         slot: owner.slot,
         runId: fence.runId,
         assignmentId: fence.assignmentId,
         epoch: fence.assignmentEpoch,
-      }),
-      driver: "darwin_seatbelt",
+      },
       capabilityDigest: target.capabilityDigest,
       policyDigest: intent.policyDigest,
       authorityDigest: intent.authorityDigest,
       requestDigest: commandRequestDigest(envelope, null),
-      workspace: Object.freeze({
+      workspace: {
         handle: address.id,
         generation: address.generation,
-      }),
-      physical: Object.freeze({
+      },
+      physical: {
         key: workspaceIsolationKey(workspace.realPath),
         generation: address.generation,
-      }),
+      },
       nextRetryAt: now().toISOString(),
     });
     const assertCurrent = (): void => {
@@ -370,6 +368,7 @@ export async function executeQualifiedProtectedCreate(
     };
 
     const hostSessionId = randomUUID();
+
     native = {
       intent,
       reservation,
@@ -399,12 +398,11 @@ export async function executeQualifiedProtectedCreate(
   }
 
   function holdUncertainOwner(current: QualifiedProtectedCreateLaunch): void {
-    if (state.isolation.hasCommandHold(command.id))
-      state.isolation.hold({
-        ...ownerProof(current.reservation),
-        reason: "scope_unverified",
-        nextRetryAt: now().toISOString(),
-      });
+    holdUnretiredIsolationScope(
+      state,
+      isolationOwnerProof(current.reservation),
+      { commandId: command.id, nextRetryAt: now().toISOString() },
+    );
   }
 
   function trackPending(
@@ -445,13 +443,16 @@ export async function executeQualifiedProtectedCreate(
           scope?.execution_id !== current.reservation.executionId
         )
           return false;
-        stopController.abort(new SupervisorError(
-          "PRECONDITION",
-          "Stop cancelled the protected create",
-          { details: { reason: "isolation_unavailable" } },
-        ));
+        stopController.abort(
+          new SupervisorError(
+            "PRECONDITION",
+            "Stop cancelled the protected create",
+            { details: { reason: "isolation_unavailable" } },
+          ),
+        );
         const reachedTerminal = await new Promise<boolean>((resolve) => {
           const timer = setTimeout(() => resolve(false), killGraceMs);
+
           void finished.then(() => {
             clearTimeout(timer);
             resolve(true);
@@ -460,7 +461,8 @@ export async function executeQualifiedProtectedCreate(
 
         return (
           reachedTerminal &&
-          state.isolation.get(current.reservation.executionId)?.phase === "retired" &&
+          state.isolation.get(current.reservation.executionId)?.phase ===
+            "retired" &&
           state.getReceipt(command.id)?.phase === "rejected"
         );
       },
@@ -532,18 +534,14 @@ export async function executeQualifiedProtectedCreate(
       scope?.registered_at === null &&
       scope.phase !== "retired"
     ) {
-      const proof = ownerProof(current.reservation);
+      const proof = isolationOwnerProof(current.reservation);
 
       if (current.mcpFacade)
         retireUnstartedProtectedMcpFacade(state, current.mcpFacade);
-      state.isolation.retire({
+      retireNoStartIsolationScope(state, proof, {
         ...proof,
         kind: "no_start",
-        retirementDigest: workspaceEvidenceDigest({
-          ...proof,
-          kind: "no_start",
-          source: "session_create_no_process",
-        }),
+        source: "session_create_no_process",
       });
     }
     const entry = nativeEntry(current, original?.retainedSession);
@@ -607,7 +605,13 @@ export async function executeQualifiedProtectedCreate(
     if (row.phase === "accepted") {
       if (!acceptedHere) {
         const current = currentNative();
-        state.putReceipt(row, transition.admission, current.reservation, current.mcpFacade);
+
+        state.putReceipt(
+          row,
+          transition.admission,
+          current.reservation,
+          current.mcpFacade,
+        );
         acceptedHere = true;
       } else {
         if (
@@ -697,6 +701,7 @@ export async function executeQualifiedProtectedCreate(
       }
     },
   });
+
   try {
     return await execution;
   } finally {

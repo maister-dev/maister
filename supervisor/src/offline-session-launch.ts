@@ -29,6 +29,10 @@ import {
   resolveProtectedCapabilityCompanions,
 } from "./protected-capability-companions";
 import {
+  buildIsolatedAppliedEvidence,
+  isolationUnavailable,
+} from "./protected-isolation-pipeline";
+import {
   resolveProtectedSessionHome,
   retainProtectedSessionHome,
 } from "./protected-session-home";
@@ -39,7 +43,6 @@ import {
   protectedSessionMcpAuthority,
   requireProtectedMcpSelection,
 } from "./protected-session-mcp";
-import { SupervisorError } from "./types";
 import { verifyWorkspaceSessionInputs } from "./workspace-input-materialization";
 import { verifyWorkspaceFileRoot } from "./workspace-file-root";
 import { executeWorkspaceGit, repositoryGitPolicy } from "./workspace-source";
@@ -79,13 +82,7 @@ export type OfflineIsolationDriver = Readonly<{
 }>;
 
 function unavailable(): never {
-  throw new SupervisorError(
-    "PRECONDITION",
-    "The requested offline session is unavailable",
-    {
-      details: { reason: "isolation_unavailable" },
-    },
-  );
+  return isolationUnavailable("The requested offline session is unavailable");
 }
 
 function egressMcpOptions(
@@ -587,16 +584,12 @@ export function offlineApplication(
 
   admission.assertCurrent();
 
-  return {
-    version: 1,
+  return buildIsolatedAppliedEvidence({
     executionId: reservation.executionId,
     hostSessionId,
-    driver: "darwin_seatbelt",
-    class: "isolated",
-    appliedAt: new Date().toISOString(),
     authorityDigest: intent.authorityDigest,
     policyDigest: intent.policyDigest,
     owner: intent.owner,
     target: intent.target,
-  };
+  });
 }
