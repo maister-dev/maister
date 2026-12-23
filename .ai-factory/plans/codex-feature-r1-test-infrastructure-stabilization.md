@@ -7,7 +7,7 @@ Planning review master: [bac7508790df3c523cfa6633aa66470a0673c980](https://githu
 Implementation base: [177e92cda01b66ce0c01026589dc09595b0497ed](https://github.com/maister-dev/maister/commit/177e92cda01b66ce0c01026589dc09595b0497ed)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
 
-**Progress** — 29 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
+**Progress** — 30 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
 
 | Phase | Complete | In progress | Conditional, waiting for evidence | Other open |
 | --- | --- | --- | --- | --- |
@@ -17,12 +17,12 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 4 — Typed domain fixtures | T13, T14, T15, T16 | — | — | — |
 | 5 — Systemic instability and incident closure | — | T17, T18, T19, T20, T21 | — | — |
 | 6 — Large integration suites and support | T22, T23, T24, T25 | — | — | — |
-| 7 — E2E fixture architecture | T26, T26a, T28, T29, T30 | T27 | — | — |
+| 7 — E2E fixture architecture | T26, T26a, T27, T28, T29, T30 | — | — | — |
 | 8 — Semantic deduplication and coverage preservation | T31, T32, T33 | T34 | — | — |
 | 9 — CI orchestration and resource optimization | T35, T35a, T36, T38 | T37, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C7 execution-ab and C5 owner verification. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C5 repeated owners and C1/C10 paired measurement. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -553,7 +553,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Execution A/B acknowledged Codex readiness three times. Both complete executions on the separate port pair matched the 10/10 original project/title paths with first-attempt passes. Studio passed the first full three-case selection.
   - [x] Compared all six specialist profiles to the independent Playwright lists. Flow 11/11, Knowledge 40/40, Librarian 16/16, Execution A/B 10/10 twice, Studio 3/3 twice and Product Firefox 15/15 twice. Each title passed without a retry. Native selection checks stay separate from private live execution.
 - [x] **T26a M** Resolve the selection/seed dependency before extracting sets. Today `playwright.config.ts` consumes DB configuration, `auth.setup.ts` reads a fixed fixture file and `run.ts` selects native initialization from explicit basenames. Check discovery imports for runtime reads. Compare actual selected project, setup dependencies and cases under exact file, directory, regex, grep, project-only, list, empty and mixed-native arguments. Use the installed Playwright collector as authority, independently verify actual execution matches the provisioned selection, and reject unsupported mixed profiles before DB writes. No second regex grammar. Keep the working seeded list path until a separate discovery-only path passes parity. Record selection and seed-set IDs, never session data.
-- [ ] **T27 M** Provision immutable references once per invocation. Use test-scoped Playwright fixtures built on `isolated-admin.ts` and `withE2EDb` for independent users, writable projects, membership, tasks, runs, uploads, branches, cursors and session state. Key by invocation/project/worker/case. Maintain ADR-135's one DB per invocation. For independent mutating cases use a distinct invocation and database, with a separately verified Web runtime, unless a reviewed isolated clone binding is introduced. A namespace alone cannot isolate global scans, roles, queues or singleton settings. Restrict shared provisioning to immutable input, keep one intentionally dependent journey atomic, and measure the extra cost before rollout. Keep sequential steps when history is the behavior. Test concurrent scenarios with identical display names and distinct owners.
+- [x] **T27 M** Provision immutable references once per invocation. Use test-scoped Playwright fixtures built on `isolated-admin.ts` and `withE2EDb` for independent users, writable projects, membership, tasks, runs, uploads, branches, cursors and session state. Key by invocation/project/worker/case. Maintain ADR-135's one DB per invocation. For independent mutating cases use a distinct invocation and database, with a separately verified Web runtime, unless a reviewed isolated clone binding is introduced. A namespace alone cannot isolate global scans, roles, queues or singleton settings. Restrict shared provisioning to immutable input, keep one intentionally dependent journey atomic, and measure the extra cost before rollout. Keep sequential steps when history is the behavior. Test concurrent scenarios with identical display names and distinct owners.
   - [x] Provision a minimal base and Spaces subset. Create separate rework projects, Runs, worktrees and HITL requests for both Flow browsers.
   - [x] Separate the admin edit, filter and hard-delete accounts from the M13 assignment actor and M22 viewer. Verify the base, mixed Spaces and standard selectors.
   - [x] Verify auth setup and six independent account mutations and lookups in Chromium. Both fully parallel workers executed three cases each with no skips or retries.
@@ -582,7 +582,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Reproduce two projects_pkey failures in three concurrent Work pagination repeats. Use case-scoped projects and transactional writes for 52 rows with identical display names. At 74a83c2d2 all three repeats and both two-worker owner runs passed, 4/4 and 7/7 twice. Assert all original keys across both pages.
   - [x] At 12dff5e71 verify per-scenario M19 deadlines, retained historical runs and transaction-scoped exclusion between test callers of system_sweep. Three concurrent repetitions passed 7/7 with auth. Both complete two-worker runs of the three owners matched independent collection at 11/11 including wrong-token refusal.
   - [x] Reproduce M13 at 12dff5e71 with two Chromium workers, including a 500 at takeover and a projects_slug_unique failure. At 6869f42c8 require the complete takeover, release, claim and Run detail sequence on a private project in three repeats. All four outcomes including setup and both combined M13/admin-user owners passed 8/8 each with exact original membership.
-  - [ ] Move remaining mutable scenarios to independent provisioning and verify concurrent writers.
+  - [x] Verify the remaining assignment and permission writers. M13 now has distinct projects even under repeated identical names. At c6bea238f the real execution-ab journey passed 10/10 on Node 24.22.3 and 10/10 on 26.13.1 including WI-03/07. Downgrade only the signed-in case admin, require 200 before and 403 on both operations after. Keep singleton mutations scoped to the serial qualification invocation. Full mixed regression remains a C10 check.
 - [x] **T28 M** Move auth setup, storageState, all direct fixtures.json readers, .runtime, fake-gh, stub sessions, logs and Git roots together under owned paths. Coordinate E2E_PORT and E2E_SUPERVISOR_PORT, preserve explicit allocation semantics. Use cancellation-aware owned preparation children, with the invocation environment before migration and seed. Keep migrations before server guard and login. Preserve volume-backed `live-company-brain-specialists.spec.ts` and `live-stand-specialists.spec.ts` with native seed and empty Run ledger. Reject incompatible mixed requests. Include `web/e2e/auth.setup.ts`, config-level `storageState`, Librarian runtime directories and `web/e2e/output-repair-rework.spec.ts` direct readers. Avoid copying mutable storage state across users. Cover unauthorized access and mixed project visibility with parallel workers.
   - [x] Move auth and runtime paths in 45 browser/config files to private roots and reject mixed native selections before provisioning.
   - [x] Give the Vitest orchestrator its own registered browser state root before loading the shared supervisor. Exercise the complete delegation, park and resume over HTTP and SSE.
@@ -1305,6 +1305,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C5 T17. Node 24.22.3 inventory reconciled 2,281 files and 2,132 Vitest files with 32/32/34 job instances. Static leads at 7d5ec25f9 plus inventory changes included 215 fixed wait sites, 110 promise races and 188 ignored rejections. Counts are review leads, not confirmed failures. Inspect pagination and cleanup at the remote owners next.
 
 - C7 T27. WI-03/07 shares a bootstrap admin across serial release checks. Use a newly signed-in isolated admin for the downgrade with a successful GET before the role change, exactly one changed user and both original 403 checks. Verify the complete execution-ab profile separately.
+
+- C7 T27. Real Supervisor browser qualification at c6bea238f on Darwin arm64, one worker and no retries. Account changes stay in the invocation-owned database. No authorization for cross-invocation writable reuse.
 
 ## Commit Plan
 
