@@ -7,7 +7,7 @@ Planning review master: [bac7508790df3c523cfa6633aa66470a0673c980](https://githu
 Implementation base: [177e92cda01b66ce0c01026589dc09595b0497ed](https://github.com/maister-dev/maister/commit/177e92cda01b66ce0c01026589dc09595b0497ed)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
 
-**Progress** — 25 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
+**Progress** — 26 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
 
 | Phase | Complete | In progress | Conditional, waiting for evidence | Other open |
 | --- | --- | --- | --- | --- |
@@ -17,12 +17,12 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 4 — Typed domain fixtures | T13, T15 | T14, T16 | — | — |
 | 5 — Systemic instability and incident closure | — | T17, T18, T19, T20, T21 | — | — |
 | 6 — Large integration suites and support | T22, T23, T24, T25 | — | — | — |
-| 7 — E2E fixture architecture | T26a, T29, T30 | T26, T27, T28 | — | — |
+| 7 — E2E fixture architecture | T26, T26a, T29, T30 | T27, T28 | — | — |
 | 8 — Semantic deduplication and coverage preservation | T31, T32, T33 | T34 | — | — |
 | 9 — CI orchestration and resource optimization | T35, T35a, T36, T38 | T37, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: isolated history witness and complete Company shuffles. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: remote harness and complete browser replays. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -520,7 +520,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
 
 **Objective and owners.** After C2–C5, provision only selected journeys. `web/e2e/run.ts` mints a fresh invocation and starts bare PG even for listing. `_seed/prepare-db.ts` runs main, Brain and synchronous seed before production startup. `_seed/seed-e2e.ts` eagerly constructs unrelated domains. Auth, runtime, stub and fake Git state have checkout-local readers. Default fullyParallel execution can overlap mutations.
 
-- [ ] **T26 M** Build a typed project/spec-to-fixture dependency map using all nine `web/playwright*.config.ts` selectors, grep, setup dependencies and actual Playwright collection. Keep minimal migration-compatible installation, auth users and required references. Split `_seed/fixtures.ts` into validated narrow result shapes. Extract existing Scratch, knowledge, specialist, Studio and task helpers, then packages/Git, graph, agent, Run, media and recovery sets. Encode m43 → m22 and recursive harness → shared package prerequisites. Fail unmapped selections explicitly.
+- [x] **T26 M** Build a typed project/spec-to-fixture dependency map using all nine `web/playwright*.config.ts` selectors, grep, setup dependencies and actual Playwright collection. Keep minimal migration-compatible installation, auth users and required references. Split `_seed/fixtures.ts` into validated narrow result shapes. Extract existing Scratch, knowledge, specialist, Studio and task helpers, then packages/Git, graph, agent, Run, media and recovery sets. Encode m43 → m22 and recursive harness → shared package prerequisites. Fail unmapped selections explicitly.
   - [x] Collect all nine Playwright configurations and dispatch native, Spaces, base and standard seeds from selected owners.
   - [x] Join eleven Playwright lists to 119 specs and 136 project/file pairs. Validate the admin, native and Spaces result shapes. Distinguish declaring helpers from collecting specs.
   - [x] Verify mixed minimal sets in a real browser. The auth setup, rework and four Spaces journeys pass together on the admin, platform and Spaces sets.
@@ -548,7 +548,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Run both Flow browsers including E2E-RWS-06 (11/11). Diagnose the Settings reconciliation of e2e-codex-sol against a Claude-only Supervisor in WI-03. Configure both local fixture adapters and check the exact runner in the UI.
   - [x] Match the reference title and project multisets with first-attempt passes for Knowledge Firefox (40), Librarian on default and four alternate ports (16 each) and WI-03/WI-07 with auth on alternate Web and Supervisor ports (2). Check three real Studio races and the setup on separate Studio endpoints.
   - [x] Execution A/B acknowledged Codex readiness three times. Both complete executions on the separate port pair matched the 10/10 original project/title paths with first-attempt passes. Studio passed the first full three-case selection.
-  - [ ] Verify remaining specialist profiles after aggregate seed removal.
+  - [x] Compared all six specialist profiles to the independent Playwright lists. Flow 11/11, Knowledge 40/40, Librarian 16/16, Execution A/B 10/10 twice, Studio 3/3 twice and Product Firefox 15/15 twice. Each title passed without a retry. Native selection checks stay separate from private live execution.
 - [x] **T26a M** Resolve the selection/seed dependency before extracting sets. Today `playwright.config.ts` consumes DB configuration, `auth.setup.ts` reads a fixed fixture file and `run.ts` selects native initialization from explicit basenames. Check discovery imports for runtime reads. Compare actual selected project, setup dependencies and cases under exact file, directory, regex, grep, project-only, list, empty and mixed-native arguments. Use the installed Playwright collector as authority, independently verify actual execution matches the provisioned selection, and reject unsupported mixed profiles before DB writes. No second regex grammar. Keep the working seeded list path until a separate discovery-only path passes parity. Record selection and seed-set IDs, never session data.
 - [ ] **T27 M** Provision immutable references once per invocation. Use test-scoped Playwright fixtures built on `isolated-admin.ts` and `withE2EDb` for independent users, writable projects, membership, tasks, runs, uploads, branches, cursors and session state. Key by invocation/project/worker/case. Maintain ADR-135's one DB per invocation. For independent mutating cases use a distinct invocation and database, with a separately verified Web runtime, unless a reviewed isolated clone binding is introduced. A namespace alone cannot isolate global scans, roles, queues or singleton settings. Restrict shared provisioning to immutable input, keep one intentionally dependent journey atomic, and measure the extra cost before rollout. Keep sequential steps when history is the behavior. Test concurrent scenarios with identical display names and distinct owners.
   - [x] Provision a minimal base and Spaces subset. Create separate rework projects, Runs, worktrees and HITL requests for both Flow browsers.
@@ -574,6 +574,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Run E2E-ROE-06 cleanup rearm three times and both operational files twice on two Chromium workers at 5b164fd36, each 11/11 on the first attempt with a clean sweep. Include the viewer refusal and verify the rearm receipt at revision 7.
   - [x] Trace Firefox SPC-08 through confirmation and NS_BINDING_ABORTED during history reload. Check the exact 201 receipt and initiative URL across three consumers. Require a successful full document request followed by the same heading and links in SPC-08.
   - [x] Reproduced NS_BINDING_ABORTED on a direct same-tab document GET as well as history reload. At faf171edc checked the SPA heading and 201 ID, read the committed URL in a fresh signed-in tab, reloaded it with HTTP 200 and rechecked the heading, then used all original task links. Three focused Firefox repetitions and two complete Product runs passed 15/15 each.
+  - [x] On ef2e4a2fb the two-worker Firefox replay ran three publications and three release reviews in one invocation with distinct project pairs, task counters, Space IDs and receipts. All seven outcomes including authenticated setup passed without a retry.
   - [ ] Move remaining mutable scenarios to independent provisioning and verify concurrent writers.
 - [ ] **T28 M** Move auth setup, storageState, all direct fixtures.json readers, .runtime, fake-gh, stub sessions, logs and Git roots together under owned paths. Coordinate E2E_PORT and E2E_SUPERVISOR_PORT, preserve explicit allocation semantics. Use cancellation-aware owned preparation children, with the invocation environment before migration and seed. Keep migrations before server guard and login. Preserve volume-backed `live-company-brain-specialists.spec.ts` and `live-stand-specialists.spec.ts` with native seed and empty Run ledger. Reject incompatible mixed requests. Include `web/e2e/auth.setup.ts`, config-level `storageState`, Librarian runtime directories and `web/e2e/output-repair-rework.spec.ts` direct readers. Avoid copying mutable storage state across users. Cover unauthorized access and mixed project visibility with parallel workers.
   - [x] Move auth and runtime paths in 45 browser/config files to private roots and reject mixed native selections before provisioning.
@@ -1277,6 +1278,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 rechecked the SPA document load across Firefox and Execution A/B catalog against the pre-change lists. The subsequent independent delivery project migration has its own verification.
 
 - C5 reproduction 12053, one remaining historical dependence in IT-CBS-02. Retain reader revocation, status and cursor binding, hidden project and post-snapshot insert checks. Web typecheck and scoped ESLint passed with existing warnings. Repeat under the final catalog owner.
+
+- C7 all six specialist selections match their independent lists. Focused Firefox cross-project writers pass with two workers at ef2e4a2fb. The isolated Company page witness passed with a closed clone at ef70eb5eb.
 
 ## Commit Plan
 
