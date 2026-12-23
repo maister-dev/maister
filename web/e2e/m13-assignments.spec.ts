@@ -1,20 +1,17 @@
 import { randomUUID } from "node:crypto";
 
-import { Pool } from "pg";
-import { test, expect } from "@playwright/test";
+import { test as base, expect } from "@playwright/test";
 
 import {
-  createE2EDbPool,
+  withE2ETransaction,
   e2eClaudeRunnerSnapshot,
   seedDefaultRunSession,
 } from "./_seed/db";
 import { activeMemberForCase } from "./_seed/account";
 import { loadBrowserBase, type E2EUserFixture } from "./_seed/fixtures";
 import { PLATFORM_DEFAULT_RUNNER_ID } from "./_seed/run-session";
+import { scenarioNamespace } from "./_seed/scenario-namespace";
 
-import { resolvePostgresDbUrl } from "@/lib/db/postgres-url";
-
-const PROJECT_SLUG = "e2e-m13-assignments";
 const BRANCH = "maister/e2e-assignments";
 
 const REVIEW_SCHEMA = {
@@ -45,23 +42,16 @@ const FLOW_MANIFEST = {
 };
 
 type SeededAssignmentFixture = {
+  slug: string;
   assignmentId: string;
   runId: string;
 };
 
-async function withDb<T>(fn: (pool: Pool) => Promise<T>): Promise<T> {
-  const pool = createE2EDbPool(resolvePostgresDbUrl());
-
-  try {
-    return await fn(pool);
-  } finally {
-    await pool.end();
-  }
-}
-
 async function seedAssignmentFixture(
+  namespace: string,
   editTarget: E2EUserFixture,
 ): Promise<SeededAssignmentFixture> {
+  const slug = `e2e-m13-assignments-${namespace}`;
   const admin = loadBrowserBase().users.admin;
   const ids = {
     project: randomUUID(),
@@ -82,17 +72,17 @@ async function seedAssignmentFixture(
   const repoPath = `/tmp/maister-e2e/${ids.project}`;
   const worktreePath = `${repoPath}/.worktrees/e2e-assignments`;
 
-  await withDb(async (pool) => {
-    await pool.query(`DELETE FROM projects WHERE slug = $1`, [PROJECT_SLUG]);
+  await withE2ETransaction(async (pool) => {
     await pool.query(
       `INSERT INTO projects (id, slug, name, repo_path, maister_yaml_path, task_key)
-       VALUES ($1, $2, $3, $4, $5, 'E' || upper(substr(md5(random()::text), 1, 8)))`,
+       VALUES ($1, $2, $3, $4, $5, $6)`,
       [
         ids.project,
-        PROJECT_SLUG,
+        slug,
         "MAIster E2E Assignments",
         repoPath,
         `${repoPath}/maister.yaml`,
+        `E${namespace.slice(0, 8).toUpperCase()}`,
       ],
     );
     await pool.query(
@@ -206,16 +196,23 @@ async function seedAssignmentFixture(
     );
   });
 
-  return { assignmentId: ids.assignment, runId: ids.run };
+  return { slug, assignmentId: ids.assignment, runId: ids.run };
 }
+
+// The invocation database owns the assignment history and its actor references.
+const test = base.extend<{ assignment: SeededAssignmentFixture }>({
+  assignment: async ({}, provide, info) => {
+    const actor = await activeMemberForCase(info);
+
+    await provide(await seedAssignmentFixture(scenarioNamespace(info), actor));
+  },
+});
 
 test("assignment queue actions: take over → release → claim stay consistent across inbox and run detail", async ({
   page,
-}, info) => {
-  const actor = await activeMemberForCase(info);
-  const fx = await seedAssignmentFixture(actor);
-
-  await page.goto(`/projects/${PROJECT_SLUG}`);
+  assignment: fx,
+}) => {
+  await page.goto(`/projects/${fx.slug}`);
 
   await expect(page.getByRole("heading", { name: "HITL inbox" })).toBeVisible();
 

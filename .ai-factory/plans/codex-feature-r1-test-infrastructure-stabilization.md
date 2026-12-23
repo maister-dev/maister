@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36, T38 | T37, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C5 remote preparation and C10 qualification. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: M13 concurrent verification and C5 transport controls. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -1294,6 +1294,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 · T27. Work repeated selection on ef2e4a2fb failed twice on projects_pkey. Matched both independent seven-title reports on 74a83c2d2 with the revised ownership, all first-attempt passes.
 
 - C7 T27. M19, scheduler and execution-host contract verified locally at 12dff5e71 without a retry or a global deadline reset.
+
+- C7 T27. At 12dff5e71 three repeats of m13-assignments on two Chromium workers yielded one 500 instead of 200 and one projects_slug_unique conflict. Replace the shared slug deletion with a case-owned project and one transaction. Keep the existing UI and status checks.
 
 ## Commit Plan
 
