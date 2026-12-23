@@ -32,17 +32,11 @@
 import { test, expect } from "@playwright/test";
 
 import { loadRunFixture } from "./_seed/run-fixtures";
-import { withE2EDb } from "./_seed/db";
+import { withRemovalDeadlines, withSystemSweep } from "./_seed/system-sweep";
 
 // Must match playwright.config.ts webServer env MAISTER_CRON_TOKEN.
 const CRON_TOKEN = process.env.MAISTER_CRON_TOKEN ?? "e2e-cron-token-change-me";
 const CRON_HEADER = "X-Maister-Cron-Token";
-
-// Run this file's tests serially (the suite is fullyParallel). The cron-GC test
-// (d) runs a GLOBAL GC sweep that prunes the past-deadline "due" workspace that
-// the TTL-badge test (c) asserts; serial ordering keeps (c) before (d) so the
-// destructive sweep can't race the read-only UI assertions.
-test.describe.configure({ mode: "serial" });
 
 test.describe("M19 reconcile + GC UI", () => {
   test("(a) Crashed run-detail shows recover/discard + a re-run warning in the Recover confirm", async ({
@@ -175,41 +169,27 @@ test.describe("M19 reconcile + GC UI", () => {
   }) => {
     const fx = loadRunFixture("m19");
 
-    // The two TTL workspaces are consumables: ANY global `system_sweep` in the
-    // parallel authed lane (another spec ticking the scheduler — e.g. the
-    // execution-host contract spec's keep-alive step) collects the past-
-    // deadline "due" row before the project page reads it. The GC only
-    // tombstones the row (`removed_at` + the drop record), so re-arm the seeded
-    // shape right before reading.
-    await withE2EDb((pool) =>
-      pool.query(
-        `UPDATE workspaces
-            SET removed_at = NULL, removal_kind = NULL, preservation_outcome = NULL,
-                archived_branch = NULL, archived_at = NULL, archived_commit = NULL
-          WHERE run_id IN ($1, $2)`,
-        [fx.warningRunId, fx.dueRunId],
-      ),
-    );
+    await withRemovalDeadlines(fx, async () => {
+      await page.goto(`/projects/${fx.projectSlug}`);
 
-    await page.goto(`/projects/${fx.projectSlug}`);
+      await page.getByRole("link", { name: "Runs and working copies" }).click();
+      const panel = page
+        .getByTestId("project-workspaces")
+        .filter({ visible: true });
 
-    await page.getByRole("link", { name: "Runs and working copies" }).click();
-    const panel = page
-      .getByTestId("project-workspaces")
-      .filter({ visible: true });
+      for (const [taskTitle, runId, label] of [
+        ["E2E ttl due", fx.dueRunId, "Removal due"],
+        ["E2E ttl warning", fx.warningRunId, "Removing soon"],
+      ]) {
+        await panel.getByRole("link", { name: new RegExp(taskTitle) }).click();
+        const run = panel.locator(`a[href="/runs/${runId}"]`);
 
-    for (const [taskTitle, runId, label] of [
-      ["E2E ttl due", fx.dueRunId, "Removal due"],
-      ["E2E ttl warning", fx.warningRunId, "Removing soon"],
-    ]) {
-      await panel.getByRole("link", { name: new RegExp(taskTitle) }).click();
-      const run = panel.locator(`a[href="/runs/${runId}"]`);
-
-      await expect(run.locator("..")).toContainText(label);
-      await expect(page.locator(`aside a[href="/runs/${runId}"]`)).toHaveCount(
-        0,
-      );
-    }
+        await expect(run.locator("..")).toContainText(label);
+        await expect(
+          page.locator(`aside a[href="/runs/${runId}"]`),
+        ).toHaveCount(0);
+      }
+    });
   });
 });
 
@@ -234,9 +214,11 @@ test.describe("M19 cron GC auth gate", () => {
     // A valid token makes the canonical durable system job due. It returns 200
     // when claimed, 202 while another worker owns the claim, or 207 when the
     // job attempt failed.
-    const ok = await request.post("/api/cron/gc", {
-      headers: { [CRON_HEADER]: CRON_TOKEN },
-    });
+    const ok = await withSystemSweep(() =>
+      request.post("/api/cron/gc", {
+        headers: { [CRON_HEADER]: CRON_TOKEN },
+      }),
+    );
 
     expect([200, 202, 207]).toContain(ok.status());
 

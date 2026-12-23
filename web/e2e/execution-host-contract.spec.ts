@@ -14,6 +14,7 @@
 import { test, expect } from "@playwright/test";
 
 import { singleValue, withE2EDb } from "./_seed/db";
+import { withSystemSweep } from "./_seed/system-sweep";
 import { loadExecutionProject } from "./_seed/fixtures";
 import {
   readTaskLaunchReceipt,
@@ -288,26 +289,28 @@ test("execution-host contract: board launch places the run; checkpoint + resume 
   );
   expect(launched.every((c) => c.epoch === 1)).toBe(true);
 
-  // ---- U2: keep-alive expiry → sweeper checkpoint → idle. --------------
-  await withE2EDb((pool) =>
-    pool.query(
-      `UPDATE runs SET keepalive_until = now() - interval '1 second' WHERE id = $1`,
-      [runId],
-    ),
-  );
-  // The system sweep (which hosts the keep-alive sweeper) is a scheduler job
-  // on a 60 s cadence; make it due and tick it through the real cron route.
-  await withE2EDb((pool) =>
-    pool.query(
-      `UPDATE scheduler_jobs SET next_run_at = now(), lease_expires_at = NULL
+  await withSystemSweep(async () => {
+    // ---- U2: keep-alive expiry → sweeper checkpoint → idle. --------------
+    await withE2EDb((pool) =>
+      pool.query(
+        `UPDATE runs SET keepalive_until = now() - interval '1 second' WHERE id = $1`,
+        [runId],
+      ),
+    );
+    // The system sweep (which hosts the keep-alive sweeper) is a scheduler job
+    // on a 60 s cadence; make it due and tick it through the real cron route.
+    await withE2EDb((pool) =>
+      pool.query(
+        `UPDATE scheduler_jobs SET next_run_at = now(), lease_expires_at = NULL
         WHERE job_kind = 'system_sweep'`,
-    ),
-  );
-  const tick = await request.post("/api/cron/tick?jobKind=system_sweep", {
-    headers: { [CRON_HEADER]: CRON_TOKEN },
-  });
+      ),
+    );
+    const tick = await request.post("/api/cron/tick?jobKind=system_sweep", {
+      headers: { [CRON_HEADER]: CRON_TOKEN },
+    });
 
-  expect([200, 207]).toContain(tick.status());
+    expect([200, 207]).toContain(tick.status());
+  });
 
   await expect
     .poll(() => runStatus(runId), { timeout: 60_000 })

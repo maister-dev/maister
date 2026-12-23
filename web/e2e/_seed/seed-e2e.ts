@@ -3517,18 +3517,10 @@ async function seedM19Fixture(
     notRecoverableAttempt: randomUUID(),
     warningTask: randomUUID(),
     warningRun: randomUUID(),
-    warningWorkspace: randomUUID(),
     dueTask: randomUUID(),
     dueRun: randomUUID(),
-    dueWorkspace: randomUUID(),
   };
   const repoPath = `${RUNTIME_ROOT}/${ids.project}`;
-  const now = Date.now();
-  const DAY_MS = 86_400_000;
-  // gcWarningDays defaults to 2 → warning deadline 1 day out (inside window).
-  const warningRemovalAt = new Date(now + 1 * DAY_MS).toISOString();
-  // due deadline already past → ttlState "due".
-  const dueRemovalAt = new Date(now - 1 * DAY_MS).toISOString();
 
   await pool.query(`DELETE FROM projects WHERE slug = $1`, [M19_SLUG]);
 
@@ -3670,67 +3662,28 @@ async function seedM19Fixture(
     ],
   );
 
-  // (2) Abandoned run, workspace removal inside the warning window.
-  await pool.query(
-    `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id, status, stage)
-     VALUES ($1, $2, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = $2), $3, $4, $5, 'Abandoned', 'Backlog')`,
-    [ids.warningTask, ids.project, "E2E ttl warning", "do the thing", ids.flow],
-  );
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at, ended_at)
-     VALUES ($1, $2, $3, $4, 'Abandoned', $5, 'v0.0.1', now(), now())`,
-    [ids.warningRun, ids.warningTask, ids.project, ids.flow, M19_AGENT_NODE],
-  );
-  await seedDefaultRunSession(pool, {
-    capabilityAgent: "claude",
-    runId: ids.warningRun,
-    runnerId: ids.runner,
-    runnerSnapshot: e2eClaudeRunnerSnapshot(ids.runner),
-  });
-  await pool.query(
-    `INSERT INTO workspaces (id, run_id, project_id, branch, worktree_path, parent_repo_path, scheduled_removal_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-    [
-      ids.warningWorkspace,
-      ids.warningRun,
-      ids.project,
-      M19_WARNING_BRANCH,
-      `${repoPath}/.worktrees/m19-warning`,
-      repoPath,
-      warningRemovalAt,
-    ],
-  );
-
-  // (3) Abandoned run, workspace removal deadline already past (due).
-  await pool.query(
-    `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id, status, stage)
-     VALUES ($1, $2, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = $2), $3, $4, $5, 'Abandoned', 'Backlog')`,
-    [ids.dueTask, ids.project, "E2E ttl due", "do the thing", ids.flow],
-  );
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at, ended_at)
-     VALUES ($1, $2, $3, $4, 'Abandoned', $5, 'v0.0.1', now(), now())`,
-    [ids.dueRun, ids.dueTask, ids.project, ids.flow, M19_AGENT_NODE],
-  );
-  await seedDefaultRunSession(pool, {
-    capabilityAgent: "claude",
-    runId: ids.dueRun,
-    runnerId: ids.runner,
-    runnerSnapshot: e2eClaudeRunnerSnapshot(ids.runner),
-  });
-  await pool.query(
-    `INSERT INTO workspaces (id, run_id, project_id, branch, worktree_path, parent_repo_path, scheduled_removal_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-    [
-      ids.dueWorkspace,
-      ids.dueRun,
-      ids.project,
-      M19_DUE_BRANCH,
-      `${repoPath}/.worktrees/m19-due`,
-      repoPath,
-      dueRemovalAt,
-    ],
-  );
+  // Terminal history only. The TTL reader owns both disposable workspaces.
+  for (const [taskId, runId, title] of [
+    [ids.warningTask, ids.warningRun, "E2E ttl warning"],
+    [ids.dueTask, ids.dueRun, "E2E ttl due"],
+  ] as const) {
+    await pool.query(
+      `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id, status, stage)
+       VALUES ($1, $2, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = $2), $3, $4, $5, 'Abandoned', 'Backlog')`,
+      [taskId, ids.project, title, "do the thing", ids.flow],
+    );
+    await pool.query(
+      `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at, ended_at)
+       VALUES ($1, $2, $3, $4, 'Abandoned', $5, 'v0.0.1', now(), now())`,
+      [runId, taskId, ids.project, ids.flow, M19_AGENT_NODE],
+    );
+    await seedDefaultRunSession(pool, {
+      capabilityAgent: "claude",
+      runId,
+      runnerId: ids.runner,
+      runnerSnapshot: e2eClaudeRunnerSnapshot(ids.runner),
+    });
+  }
 
   return {
     projectId: ids.project,
