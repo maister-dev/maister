@@ -110,8 +110,10 @@ test("a public ceiling preserves named allowlist and assigned authority boundari
     demand: { workspace: "none" },
   });
   assert.ok(unselected.allowed);
-  assert.equal(unselected.policy.network, "none");
-  assert.deepEqual(unselected.policy.serviceIds, []);
+  assert.equal(unselected.policy.network, "public");
+  assert.deepEqual(unselected.policy.serviceIds, ["preview"]);
+  assert.deepEqual(unselected.policy.destinationIds, []);
+  assert.equal(unselected.limitingLayer, "platform");
 
   const empty = resolveIsolationPolicy({
     ...input,
@@ -254,5 +256,183 @@ test("policy parsers bound shape, finite values, opaque grants and total bytes",
         toolIds: ["b", "a"],
       }),
     IsolationPolicyError,
+  );
+});
+
+test("platform.network allowlist/public inherits when lower restrictions omit network without inventing grants", () => {
+  const allowlistInherited = resolveIsolationPolicy({
+    platform: {
+      required: true,
+      network: "allowlist",
+      toolIds: ["codex"],
+      destinationIds: ["api-a", "api-b"],
+      serviceIds: ["preview"],
+    },
+    restrictions: [{ layer: "runner", restriction: { toolIds: ["codex"] } }],
+    assignedGrants: {
+      toolIds: ["codex"],
+      destinationIds: ["api-a"],
+      serviceIds: ["preview"],
+    },
+    demand: {
+      workspace: "worktree",
+      requiredGrants: { toolIds: ["codex"], destinationIds: ["api-a"] },
+    },
+  });
+  assert.ok(allowlistInherited.allowed);
+  assert.equal(allowlistInherited.policy.network, "allowlist");
+  assert.deepEqual(allowlistInherited.policy.destinationIds, ["api-a"]);
+  assert.deepEqual(allowlistInherited.policy.serviceIds, ["preview"]);
+  assert.equal(allowlistInherited.limitingLayer, "platform");
+
+  // platform.network = "allowlist" without explicit destinationIds/serviceIds never invents grants.
+  const noInventedGrants = resolveIsolationPolicy({
+    platform: { required: true, network: "allowlist" },
+    restrictions: [
+      {
+        layer: "project",
+        restriction: { destinationIds: ["api-a"], serviceIds: ["preview"] },
+      },
+    ],
+    assignedGrants: { destinationIds: ["api-a"], serviceIds: ["preview"] },
+    demand: { workspace: "worktree" },
+  });
+  assert.ok(noInventedGrants.allowed);
+  assert.equal(noInventedGrants.policy.network, "allowlist");
+  assert.deepEqual(noInventedGrants.policy.destinationIds, []);
+  assert.deepEqual(noInventedGrants.policy.serviceIds, []);
+
+  assert.deepEqual(
+    resolveIsolationPolicy({
+      platform: { required: true, network: "allowlist" },
+      restrictions: [
+        { layer: "project", restriction: { destinationIds: ["api-a"] } },
+      ],
+      assignedGrants: { destinationIds: ["api-a"] },
+      demand: {
+        workspace: "worktree",
+        requiredGrants: { destinationIds: ["api-a"] },
+      },
+    }),
+    {
+      allowed: false,
+      required: true,
+      reason: "access_exceeds_ceiling",
+      field: "destinationIds",
+      limitingLayer: "platform",
+    },
+  );
+});
+
+test("network narrowing, refusal limitingLayer attribution, and empty destination/service intersections", () => {
+  // Lower layer narrows platform.network = "public" to "none", causing refusal attributed to "project".
+  assert.deepEqual(
+    resolveIsolationPolicy({
+      platform: { required: true, network: "public" },
+      restrictions: [
+        {
+          layer: "runner",
+          restriction: { network: "allowlist", destinationIds: ["api-a"] },
+        },
+        { layer: "project", restriction: { network: "none" } },
+      ],
+      assignedGrants: { destinationIds: ["api-a"] },
+      demand: { workspace: "worktree", network: "allowlist" },
+    }),
+    {
+      allowed: false,
+      required: true,
+      reason: "access_exceeds_ceiling",
+      field: "network",
+      limitingLayer: "project",
+    },
+  );
+
+  // Lower layer cannot widen above platform.network = "none"; refusal attributes to "platform".
+  assert.deepEqual(
+    resolveIsolationPolicy({
+      platform: { network: "none" },
+      restrictions: [{ layer: "project", restriction: { network: "allowlist" } }],
+      assignedGrants: {},
+      demand: { workspace: "worktree", network: "allowlist" },
+    }),
+    {
+      allowed: false,
+      required: false,
+      reason: "access_exceeds_ceiling",
+      field: "network",
+      limitingLayer: "platform",
+    },
+  );
+
+  // Demand exceeding inherited platform.network = "allowlist" attributes refusal to "platform".
+  assert.deepEqual(
+    resolveIsolationPolicy({
+      platform: { network: "allowlist", destinationIds: ["api-a"] },
+      restrictions: [],
+      assignedGrants: { destinationIds: ["api-a"] },
+      demand: { workspace: "worktree", network: "public" },
+    }),
+    {
+      allowed: false,
+      required: false,
+      reason: "access_exceeds_ceiling",
+      field: "network",
+      limitingLayer: "platform",
+    },
+  );
+
+  // Workload demand narrowing inherited platform.network = "public" attributes limitingLayer to "workload".
+  const workloadNarrowed = resolveIsolationPolicy({
+    platform: { required: true, network: "public" },
+    restrictions: [],
+    assignedGrants: {},
+    demand: { workspace: "none", network: "none" },
+  });
+  assert.ok(workloadNarrowed.allowed);
+  assert.equal(workloadNarrowed.policy.network, "none");
+  assert.equal(workloadNarrowed.limitingLayer, "workload");
+
+  // Explicit empty destinationIds / serviceIds in lower layer empties the intersection.
+  const emptied = resolveIsolationPolicy({
+    platform: {
+      network: "allowlist",
+      destinationIds: ["api-a"],
+      serviceIds: ["preview"],
+    },
+    restrictions: [
+      {
+        layer: "project",
+        restriction: { destinationIds: [], serviceIds: ["preview"] },
+      },
+    ],
+    assignedGrants: { destinationIds: ["api-a"], serviceIds: ["preview"] },
+    demand: { workspace: "worktree" },
+  });
+  assert.ok(emptied.allowed);
+  assert.deepEqual(emptied.policy.destinationIds, []);
+  assert.deepEqual(emptied.policy.serviceIds, ["preview"]);
+
+  assert.deepEqual(
+    resolveIsolationPolicy({
+      platform: {
+        network: "allowlist",
+        destinationIds: ["api-a"],
+        serviceIds: ["preview"],
+      },
+      restrictions: [{ layer: "runner", restriction: { serviceIds: [] } }],
+      assignedGrants: { destinationIds: ["api-a"], serviceIds: ["preview"] },
+      demand: {
+        workspace: "worktree",
+        requiredGrants: { serviceIds: ["preview"] },
+      },
+    }),
+    {
+      allowed: false,
+      required: false,
+      reason: "access_exceeds_ceiling",
+      field: "serviceIds",
+      limitingLayer: "runner",
+    },
   );
 });

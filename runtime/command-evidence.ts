@@ -86,6 +86,7 @@ export class CommandEvidenceError extends Error {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SHA256 = /^[a-f0-9]{64}$/;
+const RUN_ID = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/u;
 const MAX_SEQUENCE = 9_223_372_036_854_775_807n;
 const OBJECT_KEYS = ["objectId", "generation", "sizeBytes", "sha256"] as const;
 const OUTPUT_KEYS = [
@@ -320,7 +321,8 @@ export function parseCommandOutputManifestV2(
   requireValue(
     text(manifest.hostKey, 64) &&
       /^[A-Za-z0-9_-]{8,64}$/.test(manifest.hostKey) &&
-      text(manifest.runId, 128) &&
+      typeof manifest.runId === "string" &&
+      RUN_ID.test(manifest.runId) &&
       text(manifest.hostSessionId, 128) &&
       integer(manifest.assignmentEpoch, 1, 2_147_483_647) &&
       digest(manifest.requestSha256),
@@ -375,7 +377,8 @@ export function parseCommandReceiptV2(value: unknown): CommandReceiptV2 {
     uuid(receipt.commandId) &&
       uuid(receipt.assignmentId) &&
       text(receipt.kind, 64) &&
-      text(receipt.runId, 128) &&
+      typeof receipt.runId === "string" &&
+      RUN_ID.test(receipt.runId) &&
       integer(receipt.assignmentEpoch, 1, 2_147_483_647),
     "receipt_identity",
   );
@@ -433,6 +436,7 @@ function validateCreateRetirement(receipt: Record<string, unknown>): void {
         proof.target.hostKey === receipt.hostKey,
       "retirement_owner",
     );
+    requireValue(receipt.phase !== "accepted", "retirement_phase");
     if (receipt.phase !== "completed") return;
     requireValue(receipt.httpStatus === 201 && proof.reason !== "no_start", "retirement_phase");
     const terminal = object(receipt.terminal, "retirement_terminal");

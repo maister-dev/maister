@@ -12,7 +12,7 @@ x-implementation-status: Designed
 x-negotiation:
   token: execution.isolation.v1
   requiredForLegacy: false
-  optionalMethods: [capabilities, createSession, startPrompt, deliverInput, steer, checkpointSession, cancelPrompt, deleteSession, sendWorkspaceWorkload, cancelWorkspaceWorkload, runProjectSetup, getCommandReceipt, getWorkspaceCommandReceipt, getProjectOperationReceipt, streamRuntimeEvents]
+  optionalMethods: [capabilities, createSession, startPrompt, deliverInput, steer, checkpointSession, cancelPrompt, deleteSession, sendWorkspaceWorkload, cancelWorkspaceWorkload, probeProjectMcp, runProjectSetup, settleProjectOperation, getCommandReceipt, getWorkspaceCommandReceipt, getProjectOperationReceipt, streamRuntimeEvents]
   capabilityProfileHeader: { name: x-maister-capability-profile, value: "2" }
   optInHeader: { name: x-maister-execution-isolation, value: "1" }
   vary: [x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-operational-workspace, x-maister-workspace-output-verification, x-maister-execution-host-key, x-maister-execution-isolation]
@@ -105,7 +105,11 @@ x-operations:
     method: POST
     path: /sessions/{id}/checkpoint
     actor: current_assignment_or_retained_teardown_owner
-    description: Protected reuse requires a matching applied binding and current authority. Retained teardown may finish an already-owned stop or checkpoint without granting continued execution.
+    description: >
+      Protected reuse requires a matching applied `isolationBinding` and current
+      authority. Retained teardown may finish an already-owned stop or
+      checkpoint without granting continued execution, and already-exited
+      sessions preserve idempotent `alreadyCheckpointed: true` completion.
     request: { jsonPointer: /payload/isolationBinding, schema: IsolationBinding }
     successStatus: 200
   cancelSessionTurn:
@@ -139,6 +143,21 @@ x-operations:
     actor: current_assignment_or_retained_teardown_owner
     retirementEvidence: stageCGetCommandReceipt
     acceptedStatus: 202
+  probeProtectedProjectMcp:
+    catalogMethod: probeProjectMcp
+    method: POST
+    path: /v1/projects/{id}/mcp-probe
+    actor: approved_project_runner_operation
+    description: >
+      Protected project MCP probe operation (`mcp_probe`). Requires
+      `isolationIntent` bound to the sealed probe request digest, approved
+      runner profile, and current host capability; completed and retired
+      receipts carry `isolationApplied` and `isolationRetirement`.
+    request: { jsonPointer: /isolationIntent, schema: IsolationIntent }
+    acceptedStatus: 202
+    terminalEvidence: { jsonPointer: /isolationApplied, schema: IsolationApplied }
+    retirementEvidence: { jsonPointer: /isolationRetirement, schema: IsolationRetirement }
+    workloadClass: mcp_probe
   runProjectSetup:
     catalogMethod: runProjectSetup
     method: POST
@@ -321,7 +340,11 @@ definitions:
     pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$'
     description: Frozen admission slot key, such as consensus:decide:architect.
   Uuid: { type: string, format: uuid }
-  Timestamp: { type: string, format: date-time }
+  Timestamp:
+    type: string
+    format: date-time
+    pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$'
+    description: Strict UTC-Z ISO-8601 timestamp matching PostgreSQL `valid_isolation_dispatch_intent` and `runtime/execution-isolation.ts`.
   Revision: { type: integer, minimum: 1, maximum: 2147483647 }
   Digest: { type: string, pattern: '^[0-9a-f]{64}$' }
   HostKey: { type: string, pattern: '^[A-Za-z0-9_-]{8,64}$' }
@@ -334,9 +357,11 @@ definitions:
     uniqueItems: true
     maxItems: 32
     items: { $ref: '#/definitions/GrantId' }
+    description: Canonical effective policy arrays must be strictly unique and sorted in ascending UTF-16 code-unit order (`isSorted`).
   Policy:
     type: object
     additionalProperties: false
+    description: Effective policy v1. All six grant reference arrays and `hardLimits` must satisfy canonical `isSorted` ascending uniqueness before digesting.
     required: [version, workspace, network, destinationIds, serviceIds, toolIds, mcpIds, readOnlyRootIds, writableRootIds, limits, hardLimits]
     properties:
       version: { const: 1 }
@@ -564,11 +589,11 @@ definitions:
           then:
             properties:
               workloadClass: { const: acp_session }
-              workspace: { const: worktree }
-              network: { const: none }
+              workspace: { enum: [none, worktree] }
+              network: { enum: [none, allowlist] }
           properties:
             projectRunMcp:
-              description: The reviewed driver pairs a project-run facade with the isolated session through a private local endpoint. Omission gives no MCP authority.
+              description: The reviewed driver pairs a MAIster MCP facade (project-run, flow-node, or company toolset) with the isolated ACP session through a private local endpoint across `none` or `worktree` workspaces and `none` or `allowlist` egress. Omission gives no MCP authority.
               const: true
             workloadClass: { $ref: '#/definitions/WorkloadClass' }
             workspace: { $ref: '#/definitions/WorkspaceAccess' }
@@ -587,6 +612,57 @@ definitions:
     else:
       properties:
         driver: { const: linux_bwrap }
+  ProtectedMcpProbe:
+    type: object
+    additionalProperties: false
+    description: Protected project MCP probe request (`POST /v1/projects/{id}/mcp-probe`) binding `isolationIntent` to the sealed probe request digest.
+    required: [operationId, hostId, storeId, requestDigest, authorityDigest, deadline, projectId, grantRevision, sourceRevision, runnerId, runnerRevision, approvedProfile, bindingId, serverId, transport, projection, isolationIntent]
+    properties:
+      operationId: { $ref: '#/definitions/Uuid' }
+      hostId: { $ref: '#/definitions/OpaqueId' }
+      storeId: { type: string, pattern: '^[A-Za-z0-9_-]{1,128}$' }
+      requestDigest: { $ref: '#/definitions/Digest' }
+      authorityDigest: { $ref: '#/definitions/Digest' }
+      deadline: { $ref: '#/definitions/Timestamp' }
+      projectId: { $ref: '#/definitions/OpaqueId' }
+      grantRevision: { type: string, pattern: '^[1-9][0-9]{0,18}$' }
+      sourceRevision: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+      runnerId: { $ref: '#/definitions/OpaqueId' }
+      runnerRevision: { $ref: '#/definitions/Digest' }
+      approvedProfile: { $ref: '#/definitions/Digest' }
+      bindingId: { $ref: '#/definitions/OpaqueId' }
+      serverId: { $ref: '#/definitions/OpaqueId' }
+      transport: { enum: [stdio, sse, http] }
+      projection:
+        type: object
+        additionalProperties: false
+        required: [objectId, sha256, byteLength]
+        properties:
+          objectId: { $ref: '#/definitions/Uuid' }
+          sha256: { $ref: '#/definitions/Digest' }
+          byteLength: { type: integer, minimum: 1, maximum: 65536 }
+      requiredTools:
+        type: array
+        minItems: 1
+        maxItems: 32
+        items: { type: string, pattern: '^[A-Za-z0-9_.:-]{1,128}$' }
+      isolationIntent:
+        allOf:
+          - $ref: '#/definitions/IsolationIntent'
+          - type: object
+            properties:
+              owner:
+                type: object
+                properties:
+                  kind: { const: mcp_probe }
+                  scope:
+                    type: object
+                    properties:
+                      kind: { const: project }
+              target:
+                type: object
+                properties:
+                  workspace: { type: 'null' }
   IsolationRetirement:
     type: object
     allOf: *assignedWorkspace

@@ -170,13 +170,19 @@ The agent attachment editor uses the shared large modal. Its controls have label
 ### Project execution isolation restrictions (Implemented)
 
 Project administrators and owners can edit **Project execution isolation
-restrictions** in the Settings tab. The editor shows the saved revision. Choose
-**Inherit** to clear the project policy or **Set restrictions** to narrow
-network and workspace access. Omitted fields inherit and explicit empty grant
-lists deny all entries. The project settings mutation rechecks current edit
-authority and the expected revision. After a conflict, reload the committed
-policy before making a new edit. Required isolation stays disabled and the
-editor asks the user to omit `required` until the installation is qualified.
+restrictions** on the project **Settings** tab (`?tab=settings`, rendered by
+`web/components/board/panels/settings-panel.tsx` via `ProjectIsolationSettings`
+in `web/components/settings/execution-isolation-settings.tsx` and
+`IsolationPolicyField` in `web/components/settings/isolation-policy-field.tsx`).
+The editor shows the saved revision. Choose **Inherit** (`value: null`) to clear
+the project override or **Set restrictions** (initialized to a valid non-empty
+restriction) to narrow network and workspace access. Omitted fields inherit and
+explicit empty grant lists deny all entries. The project settings mutation
+(`PATCH /api/projects/{slug}/settings`) rechecks current `editSettings`
+authority and `expectedRevision`; on `409 isolation_settings_revision_changed`,
+use **Reload** to fetch the committed revision before editing again. Required
+isolation remains disabled (`409 isolation_settings_unavailable`) until
+installed qualification closes.
 [Platform and runner settings](../settings-acp-runners.md#execution-isolation-settings-implemented) · [Execution isolation contract](../../system-analytics/execution-isolation.md)
 
 ## States

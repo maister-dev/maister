@@ -40,7 +40,7 @@ until an eligible supervisor is available.
 
 ## Process flows
 
-**Designed under [ADR-253](../decisions/adr-253.md).** For a required workload, reject candidates that cannot enforce the full [admitted policy](execution-isolation.md#policy-resolution-and-limits) before reserving a slot. Recheck the selected store and live capability at delivery. A retained session cannot move to a different host to recover readiness.
+**Implemented under [ADR-253](../decisions/adr-253.md) (`ISO-02`, `EDGE-ISO-16`; installed-service qualification remains `Planned`).** For a required workload, reject candidates that cannot enforce the full [admitted policy](execution-isolation.md#policy-resolution-and-limits) before reserving a slot. Recheck the selected store and live capability at delivery. A retained session cannot move to a different host to recover readiness.
 
 An owner who [connects a personal computer](execution-host-browser-authorization.md) can start the existing project-offer flow. A Run still requires project consent, current applied source and runner readiness, and a valid selection through the normal admission path.
 

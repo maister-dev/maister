@@ -38,6 +38,7 @@ export const COVERAGE_GROUPS = {
     prefixes: ["ISO"],
     matrixPath: "docs/system-analytics/execution-isolation-traceability.md",
     implementationPhases: /^T\d+[a-z]?$/,
+    requireCheckedTasks: true,
     testRoots: ["runtime", "web", "supervisor", "mcp", "scripts"],
     validateInventory: executionIsolationInventory,
   },
@@ -447,11 +448,24 @@ function suiteTestIds(roots, prefixes) {
   return found;
 }
 
+// Task definitions only — the bold header that opens a task body. Prose
+// cross-references elsewhere in the plan must not be mistaken for one.
+const PLAN_TASK_RE =
+  /(?:^\*\*(T\d+\.\d+)\s*\[([ x])\]\s*—|^- \[([ x])\] \*\*((?:UX-)?T\d+[a-z]?)(?:\.\s|\s+[—·]\s))/gm;
+
 export function planTaskIds(src) {
-  // Task definitions only — the bold header that opens a task body. Prose
-  // cross-references elsewhere in the plan must not be mistaken for one.
-  return [...src.matchAll(/(?:^\*\*(T\d+\.\d+)\s*\[[ x]\]\s*—|^- \[[ x]\] \*\*((?:UX-)?T\d+[a-z]?)(?:\.\s|\s+[—·]\s))/gm)]
-    .map((match) => match[1] ?? match[2]);
+  return [...src.matchAll(PLAN_TASK_RE)]
+    .map((match) => match[1] ?? match[4]);
+}
+
+export function planTaskStates(src) {
+  const states = new Map();
+  for (const match of src.matchAll(PLAN_TASK_RE)) {
+    const id = match[1] ?? match[4];
+    const checked = (match[2] ?? match[3]) === "x";
+    states.set(id, (states.get(id) ?? true) && checked);
+  }
+  return states;
 }
 
 // Pure: every input is supplied, so fixtures exercise it without the repo.
@@ -459,6 +473,7 @@ export function evaluateCoverage({
   ids,
   rows,
   tasks,
+  taskStates,
   suiteIds,
   prefixes,
   implementationPhases,
@@ -505,6 +520,13 @@ export function evaluateCoverage({
             `${id}: primary test ${cited} resolves to no test in the suite — ` +
               `rename the test to carry the id, or cite the id the suite actually has`,
           );
+        }
+      }
+    }
+    if (taskStates && row.status === "Implemented") {
+      for (const task of row.tasks) {
+        if (taskStates.get(task) === false) {
+          failures.push(`${id}: Implemented row references unchecked task ${task}`);
         }
       }
     }
@@ -787,7 +809,9 @@ export function checkGroupCoverage(group) {
     );
     return { failures, ids, rows, tasks: [], suiteIds: new Set() };
   }
-  const tasks = planTaskIds(readFileSync(planFile, "utf8"));
+  const planSource = readFileSync(planFile, "utf8");
+  const tasks = planTaskIds(planSource);
+  const taskStates = group.requireCheckedTasks ? planTaskStates(planSource) : undefined;
   const suiteIds = suiteTestIds(group.testRoots, group.prefixes);
   if (group === COVERAGE_GROUPS["remote-project-execution"]) {
     failures.push(...evaluateRemoteProjectCoverage(ids, rows));
@@ -801,6 +825,7 @@ export function checkGroupCoverage(group) {
       ids,
       rows,
       tasks,
+      taskStates,
       suiteIds,
       prefixes: group.prefixes,
       implementationPhases: group.implementationPhases,
@@ -808,7 +833,7 @@ export function checkGroupCoverage(group) {
       validateInventory: group.validateInventory,
     }),
   );
-  return { failures, ids, rows, tasks, suiteIds };
+  return { failures, ids, rows, tasks, taskStates, suiteIds };
 }
 
 function main(argv) {

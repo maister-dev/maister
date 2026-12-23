@@ -44,7 +44,7 @@ stateDiagram-v2
 
 ## Process flows
 
-**Designed under [ADR-253](../decisions/adr-253.md).** Freeze [isolation decisions](../db/execution-isolation.md#postgresql-policy-and-admission) by admission slot. Bind the source-pending request to the original revisions and grant definitions. Compare them again on promotion before creating a Run. Accepted retries keep their original owner.
+**Implemented under [ADR-253](../decisions/adr-253.md) (`ISO-04`, `EDGE-ISO-14`, `EDGE-ISO-21`).** Freeze [isolation decisions](../db/execution-isolation.md#postgresql-policy-and-admission) by admission slot. Bind the source-pending request to the original revisions and grant definitions. Compare them again on promotion before creating a Run. Accepted retries keep their original owner.
 
 Acceptance persists authority before a worker performs Git/host effects.
 

@@ -1,92 +1,11 @@
 # Execution isolation on assigned hosts
 
 **Partially implemented.** The [implementation plan](../../.ai-factory/plans/codex-multihost-agent-isolation.md)
-defines the release checkpoints. The [settings API](../api/web.openapi.yaml)
-stores versioned restrictions on the platform, a runner or a project. A write
-that would require protection returns `409 isolation_settings_unavailable`.
-The supervisor has no production qualification source. The following contract
-defines the intended launch and recovery behavior. Release qualification
-requires the witnesses in the
-[traceability matrix](execution-isolation-traceability.md).
-
-The [developer checks](../supervisor.md#offline-session-isolation-on-darwin)
-use a deterministic ACP adapter, a pinned executable, a linked Git worktree
-and a no-network Seatbelt profile. The [native session test](../../supervisor/test/isolation/darwin-offline-http.test.ts)
-exercises admission, Stop during startup and checkpoint recovery across
-supervisor boots. The [Web recovery test](../../web/test-support/darwin-isolation/owned-session.native.mts)
-starts with an assigned Run, loses the create response and checks the
-review diff through the selected host. The [board test](../../web/test-support/darwin-isolation/board.native.mts)
-starts at the authenticated launch options and task routes. Archiving after
-Review preserves the reviewed Git tree with the selected base as its parent.
-The preservation receipt authorizes release of that checkout and its Git
-registration. A replay must leave the archive, source refs and dirty sibling
-worktree unchanged. A checkpoint that requires an active Run is refused in
-Review. Local-only promotion is unavailable for this addressed workspace.
-For a separate clean checkout with a precommitted source, manual merge
-publication uses the reviewed head, fingerprint and old target commit.
-After verified retirement the assigned supervisor updates the approved
-target exactly once. The test uses a temporary local Git repository.
-It does not authorize committing a dirty agent worktree.
-Both Web tests require the original command receipt after the terminal event
-acknowledgement to confirm retirement independently of the Run result.
-The installed service, other transports and external network access need
-independent qualification.
-
-After native registration the [release gate](../../supervisor/src/darwin-owned-scope.ts)
-rechecks the private configuration and approved skill contents. No asynchronous
-work may separate the final check of the admitted assignment, materialization
-and registered receipt from the release write. If the files change or the
-assignment is withdrawn during verification, retire the scope without
-starting the adapter. The [developer test](../../supervisor/test/isolation/darwin-owned-environment.test.ts)
-uses an approved skill view. The current Web path still refuses package skills.
-
-### Offline Flow repair qualification
-
-The [repair check](../../web/test-support/darwin-isolation/repair.native.mts)
-starts with a user-authorized task and a pinned
-Flow containing one `ai_coding` node on the default Codex session. A retained
-Run selects exactly one source authority by Run kind. The current assignment,
-project, source revision, runner, policy and checkout must match at preparation
-and delivery. A stale or missing source refuses the operation. The agent and
-Flow authorities cannot substitute for each other.
-
-The base repair fixture uses no network, provider reference, custom environment,
-setup, commands, hooks, package skills or MCP. Separate tests cover probes,
-setup, checks and CLI actions. A Flow without a capability bundle
-receives no companion files. A supplied bundle must contain both immutable
-capability files for its own node attempt. The child may read those two files
-only. No parent listing, sibling access or write is granted. The
-[producer test](../../supervisor/test/isolation/darwin-output-producers.test.ts)
-uses one private linked checkout and two exact output paths. The same
-native worker edits the checkout and writes the outputs. The host verifies
-retirement before sealing each revision. A capability bundle and producer
-outputs in the same protected ACP session remain unsupported.
-
-The first turn leaves the declared worktree file absent. The normal output
-reader must observe that failure before the corrective turn edits the file.
-The reader then verifies the actual bytes in the same checkout and attempt.
-Live reuse keeps the applied incarnation. Resume retains the handle and needs
-a new applied incarnation. Only an explicit fresh-session policy can select
-a new handle with an empty private home. Each mode requires distinct native
-evidence and eventual retirement of every started scope.
-
-The resume case also requires a repository change. Before the first session
-starts, the host captures one Git checkpoint for the active node attempt.
-Its private ref records the original base and tree. The host receipt must
-match the Web command, owner and generation. Both `changes_missing` and
-`file_missing` are present before correction. Resuming the ACP session
-retains that Git checkpoint without restoring or replacing it.
-
-Before issuing a successor create, Web checks the original supervisor's
-receipt outside the Run transaction. It then rechecks the slot under the
-current owner lock. A pending, leased or contradictory observation never
-releases the slot. A refused resume can leave an exit record with no ACP
-handle. That record cannot own an applied binding or receive a prompt.
-The [checkpoint fixture](../../web/test-support/darwin-isolation/checkpoint.mts)
-observes the actual receipt lookup before the next create. The
-[restart fixture](../../web/test-support/darwin-isolation/compaction.mts)
-checks the independent recovery of an acknowledged receipt after the
-supervisor compacted it and the Web transaction failed.
+defines the release checkpoints and the [traceability matrix](execution-isolation-traceability.md)
+tracks the 10 Implemented and 14 Planned requirements. The [settings API](../api/web.openapi.yaml)
+stores versioned restrictions on the platform, a runner or a project, while writes
+that require protection return `409 isolation_settings_unavailable` until installed-host
+qualification closes.
 
 ## Purpose
 
@@ -448,9 +367,7 @@ The frozen record stays immutable.
   separate intents. Git hooks and configuration from the workload cannot run
   in a trusted host operation. Any required project-controlled setup or probe
   must have its own qualified scope before its first effect.
-- Begin with `none` for network and empty optional grant sets when the platform
-  or owner provides no approved grant. Policies must explicitly enable more
-  access. Intersect the ordered network modes `none`, `allowlist` and `public`.
+- Begin with `platform?.network ?? "none"` for network and empty optional grant sets when the platform or owner provides no approved grant. When Runner, Project, or lower restriction layers omit `network`, they inherit `platform.network` (defaulting to `"none"` only when `platform` is null or itself omits `network`); lower layers may only narrow the inherited ceiling along `public` → `allowlist` → `none`, and `limitingLayer` attributes the tightest ceiling layer (including `"platform"` when platform set the ceiling). Intersect the ordered network modes `none`, `allowlist` and `public` while keeping `destinationIds` and `serviceIds` strictly intersected across explicitly approved grants in each layer (inheriting `platform.network` never synthesizes destination or service IDs).
   A narrower `allowlist` under a `public` ceiling grants only reviewed
   destination IDs that satisfy every applicable ceiling. An empty destination
   list in `allowlist` prevents all general egress. Reviewed `serviceIds` can
@@ -536,7 +453,14 @@ at `GET /api/runs/{runId}/isolation` uses the Run inspector's viewer checks
 before and after reading the projection and returns a private, non-cacheable
 response. Slot aliases are stable within a Run. A prior unretired assignment
 continues to show a hold even when the current assignment changes. Missing
-proof cannot turn a legacy slot into a verified one.
+proof cannot turn a legacy slot into a verified one. When a held scope on
+`/runs/{runId}` surfaces `action: "retry_verification"` (Flow and agent Runs;
+`/scratch-runs/{runId}` does not mount the isolation inspector), an authorized
+operator with recovery authority (`recoverRun` / `assignments:recover`) can
+request an immediate bounded verification lookup against the original held host
+and store via `POST /api/runs/{runId}/isolation/retry-verification`, receiving
+the refreshed `{ isolation }` projection without acquiring contended Run locks
+or deleting unverified scopes.
 
 The inspector subscribes with `isolation=1` on the existing streams.
 The manager appends `execution.isolation_changed` for binding transitions
@@ -545,6 +469,87 @@ binding lock sends the inspector wake without acquiring a contended Run
 lock. Both paths invalidate the authorized snapshot. On reconnect read
 again, ignore older reads that finish late, and remove displayed evidence
 when access is refused. A terminal Run can still await native retirement.
+
+### Direct Darwin developer qualification
+
+The [developer checks](../supervisor.md#offline-session-isolation-on-darwin)
+use a deterministic ACP adapter, a pinned executable, a linked Git worktree
+and a no-network Seatbelt profile. The [native session test](../../supervisor/test/isolation/darwin-offline-http.test.ts)
+exercises admission, Stop during startup and checkpoint recovery across
+supervisor boots. The [Web recovery test](../../web/test-support/darwin-isolation/owned-session.native.mts)
+starts with an assigned Run, loses the create response and checks the
+review diff through the selected host. The [board test](../../web/test-support/darwin-isolation/board.native.mts)
+starts at the authenticated launch options and task routes. Archiving after
+Review preserves the reviewed Git tree with the selected base as its parent.
+The preservation receipt authorizes release of that checkout and its Git
+registration. A replay must leave the archive, source refs and dirty sibling
+worktree unchanged. A checkpoint that requires an active Run is refused in
+Review. Local-only promotion is unavailable for this addressed workspace.
+For a separate clean checkout with a precommitted source, manual merge
+publication uses the reviewed head, fingerprint and old target commit.
+After verified retirement the assigned supervisor updates the approved
+target exactly once. The test uses a temporary local Git repository.
+It does not authorize committing a dirty agent worktree.
+Both Web tests require the original command receipt after the terminal event
+acknowledgement to confirm retirement independently of the Run result.
+The installed service, other transports and external network access need
+independent qualification.
+
+After native registration the [release gate](../../supervisor/src/darwin-owned-scope.ts)
+rechecks the private configuration and approved skill contents. No asynchronous
+work may separate the final check of the admitted assignment, materialization
+and registered receipt from the release write. If the files change or the
+assignment is withdrawn during verification, retire the scope without
+starting the adapter. The [developer test](../../supervisor/test/isolation/darwin-owned-environment.test.ts)
+uses an approved skill view. The current Web path still refuses package skills.
+
+### Offline Flow repair qualification
+
+The [repair check](../../web/test-support/darwin-isolation/repair.native.mts)
+starts with a user-authorized task and a pinned
+Flow containing one `ai_coding` node on the default Codex session. A retained
+Run selects exactly one source authority by Run kind. The current assignment,
+project, source revision, runner, policy and checkout must match at preparation
+and delivery. A stale or missing source refuses the operation. The agent and
+Flow authorities cannot substitute for each other.
+
+The base repair fixture uses no network, provider reference, custom environment,
+setup, commands, hooks, package skills or MCP. Separate tests cover probes,
+setup, checks and CLI actions. A Flow without a capability bundle
+receives no companion files. A supplied bundle must contain both immutable
+capability files for its own node attempt. The child may read those two files
+only. No parent listing, sibling access or write is granted. The
+[producer test](../../supervisor/test/isolation/darwin-output-producers.test.ts)
+uses one private linked checkout and two exact output paths. The same
+native worker edits the checkout and writes the outputs. The host verifies
+retirement before sealing each revision. A capability bundle and producer
+outputs in the same protected ACP session remain unsupported.
+
+The first turn leaves the declared worktree file absent. The normal output
+reader must observe that failure before the corrective turn edits the file.
+The reader then verifies the actual bytes in the same checkout and attempt.
+Live reuse keeps the applied incarnation. Resume retains the handle and needs
+a new applied incarnation. Only an explicit fresh-session policy can select
+a new handle with an empty private home. Each mode requires distinct native
+evidence and eventual retirement of every started scope.
+
+The resume case also requires a repository change. Before the first session
+starts, the host captures one Git checkpoint for the active node attempt.
+Its private ref records the original base and tree. The host receipt must
+match the Web command, owner and generation. Both `changes_missing` and
+`file_missing` are present before correction. Resuming the ACP session
+retains that Git checkpoint without restoring or replacing it.
+
+Before issuing a successor create, Web checks the original supervisor's
+receipt outside the Run transaction. It then rechecks the slot under the
+current owner lock. A pending, leased or contradictory observation never
+releases the slot. A refused resume can leave an exit record with no ACP
+handle. That record cannot own an applied binding or receive a prompt.
+The [checkpoint fixture](../../web/test-support/darwin-isolation/checkpoint.mts)
+observes the actual receipt lookup before the next create. The
+[restart fixture](../../web/test-support/darwin-isolation/compaction.mts)
+checks the independent recovery of an acknowledged receipt after the
+supervisor compacted it and the Web transaction failed.
 
 ### Linux workload view
 

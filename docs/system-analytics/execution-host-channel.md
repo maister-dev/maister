@@ -34,7 +34,7 @@ The HTTPS profile can activate after three Upgrade-only refusals, resets or time
 
 ## Process flows
 
-**Designed under [ADR-253](../decisions/adr-253.md).** Intersect the optional `execution.isolation.v1` capability and each operation independently. Require an active authenticated lease for protected WSS and HTTPS poll dispatch. A poll acknowledgement never proves application. See the [transport and receipt profile](../api/execution-isolation.schema.yaml).
+**Implemented under [ADR-253](../decisions/adr-253.md) (`EDGE-ISO-16`; installed-service qualification remains `Planned`).** Intersect the optional `execution.isolation.v1` capability and each operation independently. Require an active authenticated lease for protected WSS and HTTPS poll dispatch. A poll acknowledgement never proves application. See the [transport and receipt profile](../api/execution-isolation.schema.yaml).
 
 [Personal browser enrollment](execution-host-browser-authorization.md) and invitation enrollment establish the same connector credential. Each uses the existing signed channel challenge to request a fresh lease after enrollment or restart.
 

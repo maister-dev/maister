@@ -41,7 +41,7 @@ stateDiagram-v2
 
 ## Process flows
 
-**Designed under [ADR-253](../decisions/adr-253.md).** Recheck [isolation authority](execution-isolation.md#commands-and-independent-authorities) before any workload-controlled setup, initial prompt or resumed effect. Stop and receipt recovery remain with the original owner after revocation.
+**Partially implemented for direct Darwin developer sessions under [ADR-253](../decisions/adr-253.md) (installed-host and protected setup/probe gates remain `Planned`).** Recheck [isolation authority](execution-isolation.md#commands-and-independent-authorities) before any workload-controlled setup, initial prompt or resumed effect. Stop and receipt recovery remain with the original owner after revocation.
 
 This sequence shows remote operational admission, `Pending` baseline capture/advance, `pre_create` verification, and ACP session startup without holding SQL locks across host I/O.
 

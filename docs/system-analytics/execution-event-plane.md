@@ -326,7 +326,7 @@ rather than failing the page.
 
 ## Process flows
 
-**Designed under [ADR-253](../decisions/adr-253.md).** A protected `session.created` event can arrive first. Validate its [applied proof](../api/execution-isolation.schema.yaml) against the original owner and target in the same transaction as the incarnation. Reconcile the eventual reply without a second bind. Keep the private evidence off viewer streams.
+**Implemented under [ADR-253](../decisions/adr-253.md) (`EDGE-ISO-15`; installed-host qualification remains `Planned`).** A protected `session.created` event can arrive first. Validate its [applied proof](../api/execution-isolation.schema.yaml) against the original owner and target in the same transaction as the incarnation. Reconcile the eventual reply without a second bind. Keep the private evidence off viewer streams.
 
 ```mermaid
 sequenceDiagram

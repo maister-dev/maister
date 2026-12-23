@@ -4,7 +4,8 @@
 - **Route:** `/settings` (the ACP runner catalog section requires a global admin).
 - **Status:** Implemented.
 - **Source:** `web/app/(app)/settings/page.tsx`,
-  `web/components/settings/{acp-runners-panel,acp-runner-modal}.tsx`.
+  `web/components/settings/{acp-runners-panel,acp-runner-modal,execution-isolation-settings,isolation-policy-field}.tsx`,
+  `web/lib/execution-isolation/settings.ts`.
 
 ## JTBD
 
@@ -215,6 +216,9 @@ disabled-reason copy from the `librarian` namespace, EN + RU.
   [`../system-analytics/librarian-conversation.md`](../system-analytics/librarian-conversation.md).
 - Source: `web/components/settings/acp-runners-panel.tsx`,
   `web/components/settings/acp-runner-modal.tsx`,
+  `web/components/settings/execution-isolation-settings.tsx`,
+  `web/components/settings/isolation-policy-field.tsx`,
+  `web/lib/execution-isolation/settings.ts`,
   `web/lib/acp-runners/runner-form.ts`,
   `supervisor/src/runner-provisioner.ts`.
 

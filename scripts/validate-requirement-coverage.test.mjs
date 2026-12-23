@@ -14,6 +14,7 @@ import {
   evaluateUiComplianceCoverage,
   matrixRows,
   planTaskIds,
+  planTaskStates,
   repoRoot,
   testIdsInSource,
 } from "./validate-requirement-coverage.mjs";
@@ -46,10 +47,48 @@ test("execution isolation keeps 24 fixed requirements and 44 owners even if both
     /ISO-01: unsupported status/);
   const implemented = changeFirst({ status: "Implemented" });
   const titles = new Set(inventory.suiteIds);
+  assert.match(failures({ rows: implemented, suiteIds: titles }),
+    /ISO-01: Implemented row references unchecked task T13/);
+  const checkedT13 = new Map(inventory.taskStates).set("T13", true);
   titles.delete("IT-ISO-01");
-  assert.match(failures({ rows: implemented, suiteIds: titles }), /ISO-01: primary test IT-ISO-01 resolves to no test/);
+  assert.match(failures({ rows: implemented, suiteIds: titles, taskStates: checkedT13 }),
+    /ISO-01: primary test IT-ISO-01 resolves to no test/);
   titles.add("IT-ISO-01");
-  assert.equal(failures({ rows: implemented, suiteIds: titles }), "");
+  assert.equal(failures({ rows: implemented, suiteIds: titles, taskStates: checkedT13 }), "");
+});
+
+test("rejects Implemented rows with unchecked plan tasks and accepts when all owning tasks are checked", () => {
+  const uncheckedPlan = "- [x] **T1. Done**\n- [ ] **T2. Open**\n";
+  const checkedPlan = "- [x] **T1. Done**\n- [x] **T2. Closed**\n";
+  const ids = ["LCV-01"];
+  const rows = matrixRows(row("LCV-01", "T1, T2", "IT-LCV-01", "Implemented"), PREFIXES);
+  const suiteIds = new Set(["IT-LCV-01"]);
+
+  assert.deepEqual([...planTaskStates(uncheckedPlan)], [["T1", true], ["T2", false]]);
+  assert.deepEqual(
+    evaluateCoverage({
+      ids,
+      rows,
+      tasks: planTaskIds(uncheckedPlan),
+      taskStates: planTaskStates(uncheckedPlan),
+      suiteIds,
+      prefixes: PREFIXES,
+      implementationPhases: /^T\d+$/,
+    }),
+    ["LCV-01: Implemented row references unchecked task T2"],
+  );
+  assert.deepEqual(
+    evaluateCoverage({
+      ids,
+      rows,
+      tasks: planTaskIds(checkedPlan),
+      taskStates: planTaskStates(checkedPlan),
+      suiteIds,
+      prefixes: PREFIXES,
+      implementationPhases: /^T\d+$/,
+    }),
+    [],
+  );
 });
 
 test("remote operational agents coverage discovers all 56 requirements and all 41 implementation tasks", () => {

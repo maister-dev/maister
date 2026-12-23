@@ -648,7 +648,7 @@ contents. The external API retains its own [public subset](api/external/operatio
 | --- | --- | --- | --- |
 | Settings | 422 `CONFIG` | `isolation_settings_invalid` | Correct the value, combination or limit. |
 | Settings | 409 `CONFLICT` | `isolation_settings_revision_changed` | Reload the authorized revision before editing. |
-| Settings | 409 `PRECONDITION` | `isolation_settings_unavailable` | Confirm rollout state and host support before requiring protection. |
+| Settings | 409 `CONFLICT` | `isolation_settings_unavailable` | Confirm rollout state and host support before requiring protection. |
 | Launch | 409 `CONFLICT` | `launch_settings_changed` | Refresh preview. Preserve an already accepted receipt. |
 | Launch | 409 `PRECONDITION` | `launch_isolation_unavailable`, `launch_isolation_access_exceeds_ceiling` | Select an eligible host or revise the authorized restrictions before new admission. |
 | Launch | 503 `EXECUTOR_UNAVAILABLE` | `launch_isolation_executor_unavailable` | Refresh readiness. Reconcile uncertain acceptance under the same key. |

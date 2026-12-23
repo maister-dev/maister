@@ -17558,6 +17558,77 @@ paths:
           description: Run unavailable to the current reader
         "409":
           description: Current knowledge source unavailable
+  /api/runs/{runId}/isolation/retry-verification:
+    post:
+      tags: [runs]
+      security:
+        - sessionCookie: []
+      summary: Request immediate bounded verification of held isolation scopes
+      operationId: retryRunIsolationVerification
+      description: |
+        Requires an active interactive session, same-origin mutation header,
+        UUID `runId`, and `recoverRun` project authority (or
+        `assignments:recover` for company Runs), concealing unknown or
+        unauthorized Runs as `404`. Triggers an immediate bounded verification
+        lookup against the original held host and store without acquiring
+        contended Run locks or deleting unverified scopes, and returns the
+        refreshed `{ isolation }` projection.
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Verification completed; current Run isolation snapshot
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["private, no-store"] }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [isolation]
+                properties:
+                  isolation: { $ref: "#/components/schemas/ExecutionIsolationRunProjection" }
+        "202":
+          description: Verification scheduled or still pending; current Run isolation snapshot
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["private, no-store"] }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [isolation]
+                properties:
+                  isolation: { $ref: "#/components/schemas/ExecutionIsolationRunProjection" }
+        "400":
+          description: Invalid Run identifier
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Run unavailable to the current reader
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "409":
+          description: Held isolation state or current source authority conflict
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "503":
+          description: Original execution host temporarily unavailable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
   /api/runs/{runId}/stream:
     get:
       tags: [runs]
@@ -41526,17 +41597,17 @@ components:
               network: { type: string, enum: [none] }
               serviceIds: { type: array, minItems: 1 }
     ExecutionIsolationGrantIds:
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       type: array
       maxItems: 32
       uniqueItems: true
       items: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$' }
     ExecutionIsolationWorkspace:
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       type: string
       enum: [none, repo_read, worktree]
     ExecutionIsolationAdmissionSlot:
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       type: string
       pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$'
       description: Frozen admission slot key, such as consensus:gate:reviewer.
@@ -41555,7 +41626,7 @@ components:
           properties:
             reason: { type: string, enum: [isolation_settings_invalid, isolation_settings_revision_changed, isolation_settings_unavailable] }
     ExecutionIsolationLaunchError:
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       type: object
       additionalProperties: false
       required: [code, message, details]
@@ -41571,12 +41642,12 @@ components:
               type: string
               enum: [launch_settings_changed, launch_isolation_unavailable, launch_isolation_access_exceeds_ceiling, launch_isolation_executor_unavailable]
     ExecutionIsolationLimitingLayer:
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       type: string
       nullable: true
       enum: [platform, runner, project, company, personal, workspace, workload, host, null]
     ExecutionIsolationAction:
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       type: string
       nullable: true
       enum: [choose_host, refresh_settings, adjust_settings, wait_for_host, retry_verification, null]
@@ -41595,7 +41666,7 @@ components:
         Legacy means a connected outbound host has no negotiated isolation operation, or a ready direct host has no isolation capability.
         Exact workload, runner and grants are evaluated at preview and admission.
     ExecutionIsolationLaunchPreview:
-      x-implementation-status: Designed
+      x-implementation-status: Implemented
       type: object
       additionalProperties: false
       required: [version, slots]

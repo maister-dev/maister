@@ -292,7 +292,7 @@ validate:docs` enforces stub ↔ body equality and the file bijection.
 | [ADR-250](#adr-250-personal-notification-destinations-and-delivery-revisions) | Personal notification destinations and delivery revisions | Implemented | 2026-12-16 |
 | [ADR-251](#adr-251-remote-operational-agent-execution-supervisor-owned-integrity-and-company-host-authorization) | Remote operational agent execution, supervisor-owned integrity, and company host authorization | Partially implemented | 2026-12-19 |
 | [ADR-252](#adr-252-ai-output-repair-and-session-aware-rework) | AI output repair and session-aware rework | Partially implemented | 2026-12-18 |
-| [ADR-253](#adr-253-bind-workload-isolation-to-the-assigned-execution-owner) | Bind workload isolation to the assigned execution owner | Accepted | 2026-12-21 |
+| [ADR-253](#adr-253-bind-workload-isolation-to-the-assigned-execution-owner) | Bind workload isolation to the assigned execution owner | Partially implemented | 2026-12-21 |
 | [ADR-197](#adr-197-explicit-fenced-agent-retry-admission) | Explicit fenced agent retry admission | Accepted | 2026-10-30 |
 | [ADR-196](#adr-196-agent-activity-history-and-grouped-incidents) | Agent activity history and grouped incidents | Accepted | 2026-10-30 |
 
@@ -2847,7 +2847,7 @@ Full record: [`decisions/adr-252.md`](decisions/adr-252.md)
 
 ### ADR-253: Bind workload isolation to the assigned execution owner
 
-**Status:** Accepted (design, disabled by default)
+**Status:** Partially implemented (10 of 24 traceability requirements `Implemented`; 14 rows remain `Planned`, production protection disabled by default)
 **Date:** 2026-12-21
 
 Full record: [`decisions/adr-253.md`](decisions/adr-253.md)

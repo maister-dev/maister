@@ -132,7 +132,7 @@ function parsePolicy<T>(schema: z.ZodType<T>, value: unknown): T {
     );
   }
   if (
-    Buffer.byteLength(canonicalCommandJson(result.data), "utf8") >
+    new TextEncoder().encode(canonicalCommandJson(result.data)).byteLength >
     MAX_POLICY_BYTES
   ) {
     throw new IsolationPolicyError(
@@ -303,10 +303,10 @@ export function resolveIsolationPolicy(
     restrictions,
     (restriction) => restriction?.network,
   );
-  const networkSelected = restrictions.some(
-    ({ restriction }) => restriction?.network !== undefined,
-  );
-  const authorizedNetwork = networkSelected ? networkCeiling.value : "none";
+  const networkConfigured =
+    platform?.network !== undefined ||
+    restrictions.some(({ restriction }) => restriction?.network !== undefined);
+  const authorizedNetwork = networkCeiling.value;
   if (
     demand.network !== undefined &&
     NETWORK_ORDER[demand.network] > NETWORK_ORDER[authorizedNetwork]
@@ -373,7 +373,7 @@ export function resolveIsolationPolicy(
     required,
     policy,
     policyDigest: isolationPolicyDigest(policy),
-    limitingLayer: networkSelected
+    limitingLayer: networkConfigured
       ? networkLayer
       : workspaceCeiling.value !== "worktree"
         ? workspaceCeiling.layer

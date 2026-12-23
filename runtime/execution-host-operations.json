@@ -42,6 +42,8 @@
     "isolationWorkload": { "method": "sendWorkspaceWorkload", "token": "execution.isolation.v1", "required": false },
     "isolationWorkloadCancel": { "method": "cancelWorkspaceWorkload", "token": "execution.isolation.v1", "required": false },
     "isolationSetup": { "method": "runProjectSetup", "token": "execution.isolation.v1", "required": false },
+    "isolationMcpProbe": { "method": "probeProjectMcp", "token": "execution.isolation.v1", "required": false },
+    "isolationSettle": { "method": "settleProjectOperation", "token": "execution.isolation.v1", "required": false },
     "isolationReceipt": { "method": "getCommandReceipt", "token": "execution.isolation.v1", "required": false },
     "isolationWorkspaceReceipt": { "method": "getWorkspaceCommandReceipt", "token": "execution.isolation.v1", "required": false },
     "isolationProjectReceipt": { "method": "getProjectOperationReceipt", "token": "execution.isolation.v1", "required": false },

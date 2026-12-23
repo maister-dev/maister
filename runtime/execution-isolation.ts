@@ -13,7 +13,7 @@ const opaqueId = z.string().regex(/^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/u);
 const revision = z.number().int().min(1).max(2_147_483_647);
 const digest = z.string().regex(/^[0-9a-f]{64}$/u);
 const version = z.literal(1);
-const timestamp = z.iso.datetime({ offset: true });
+const timestamp = z.iso.datetime();
 const driver = z.enum(["darwin_seatbelt", "linux_bwrap"]);
 const identity = {
   hostKey: z.string().regex(EXECUTION_HOST_KEY_PATTERN),
@@ -25,7 +25,9 @@ const profile = z.strictObject({
   projectRunMcp: z.literal(true).optional(),
   ...isolationProfileShape,
 }).refine(value => !value.projectRunMcp ||
-  (value.workloadClass === "acp_session" && value.workspace === "worktree" && value.network === "none")
+  (value.workloadClass === "acp_session" &&
+    (value.workspace === "worktree" || value.workspace === "none") &&
+    (value.network === "none" || value.network === "allowlist"))
 ).readonly();
 
 export const IsolationCapabilitySchema = z.strictObject({

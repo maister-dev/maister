@@ -35,7 +35,7 @@ stateDiagram-v2
 
 ## Process flows
 
-**Designed under [ADR-253](../decisions/adr-253.md).** [Isolation](execution-isolation.md#commands-and-independent-authorities) keeps company and project authority separate. Resolve a company workload from its own grant, assignment and approved runner. Independently admit a successor Flow even when the same physical host is eligible.
+**Partially implemented under [ADR-253](../decisions/adr-253.md) (full Triager and downstream Flow isolation qualification remains `Planned` under `EDGE-ISO-23`).** [Isolation](execution-isolation.md#commands-and-independent-authorities) keeps company and project authority separate. Resolve a company workload from its own grant, assignment and approved runner. Independently admit a successor Flow even when the same physical host is eligible.
 
 This sequence shows a remote company coordinator Flow (`stand-maintenance`) executing on projectless remote supervisor Host B while routing `stand_operation_*` calls to the target stand's direct connector owner on Host A.
 

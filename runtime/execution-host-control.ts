@@ -170,6 +170,10 @@ type StartPromptPayload = BoundPayload & Readonly<{
   readOnlyTurn?: unknown;
 }>;
 
+const RUN_ID_PATTERN = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/u;
+const ISO_INSTANT_PATTERN =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u;
+
 function parseFencedCommand<Kind extends FencedCommandKind>(
   value: unknown,
   kind: Kind,
@@ -188,6 +192,7 @@ function parseFencedCommand<Kind extends FencedCommandKind>(
     !executionHostCommandIdPattern.test(command.id) ||
     typeof command.issuedAt !== "string" ||
     command.issuedAt.length > 40 ||
+    !ISO_INSTANT_PATTERN.test(command.issuedAt) ||
     !Number.isFinite(Date.parse(command.issuedAt)) ||
     !fence ||
     typeof fence.hostKey !== "string" ||
@@ -199,7 +204,7 @@ function parseFencedCommand<Kind extends FencedCommandKind>(
     fence.assignmentEpoch < 1 ||
     fence.assignmentEpoch > 2_147_483_647 ||
     typeof fence.runId !== "string" ||
-    !/^[A-Za-z0-9_-]{1,128}$/u.test(fence.runId)
+    !RUN_ID_PATTERN.test(fence.runId)
   ) {
     throw new Error("Invalid execution-host command envelope");
   }
@@ -600,6 +605,7 @@ function parseWorkspaceCommand<
     !executionHostCommandIdPattern.test(command.id) ||
     typeof command.issuedAt !== "string" ||
     command.issuedAt.length > 35 ||
+    !ISO_INSTANT_PATTERN.test(command.issuedAt) ||
     !Number.isFinite(Date.parse(command.issuedAt)) ||
     !payload ||
     typeof payload !== "object" ||
@@ -1113,10 +1119,13 @@ export function permitsExecutionHostControl(
       effective.includes(connectorCapabilities.slots)
     );
   if (request.operation === "probeProjectMcp")
-    return effective.includes(connectorCapabilities.slots);
+    return (!request.arguments[0].isolationIntent || negotiatedExecutionIsolation(effective)) &&
+      effective.includes(connectorCapabilities.slots);
   if (request.operation === "runProjectSetup")
     return (!request.arguments[0].isolationIntent || negotiatedExecutionIsolation(effective)) &&
       effective.includes(workloadVariants.runProjectSetup.token) && effective.includes(connectorCapabilities.slots);
+  if (request.operation === "settleProjectOperation")
+    return !request.arguments[0].setupRequest?.isolationIntent || negotiatedExecutionIsolation(effective);
   if (request.operation === "manageProjectRemotes" || request.operation === "disposeProjectCheckout" || request.operation === "persistProjectConfig" || request.operation === "pushProjectConfig")
     return effective.includes(workloadVariants.manageProjectRemotes.token) && effective.includes(connectorCapabilities.slots);
   if (request.operation === "checkProjectRunner")
@@ -1189,7 +1198,7 @@ function captureArguments(value: unknown): WorkspaceCaptureControl["arguments"] 
   const payload = exactRecord(input?.payload, fields) ?? exactRecord(input?.payload, [...fields, "declaredOutput"]);
   if (!input || !payload || (retained && "declaredOutput" in payload) ||
       typeof input.commandId !== "string" || !executionHostCommandIdPattern.test(input.commandId) ||
-      typeof input.runId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/u.test(input.runId) ||
+      typeof input.runId !== "string" || !RUN_ID_PATTERN.test(input.runId) ||
       typeof input.assignmentId !== "string" || !executionHostCommandIdPattern.test(input.assignmentId) ||
       typeof input.assignmentEpoch !== "number" || !Number.isInteger(input.assignmentEpoch) ||
       input.assignmentEpoch < 1 || input.assignmentEpoch > 2_147_483_647 ||

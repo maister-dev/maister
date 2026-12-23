@@ -4,7 +4,7 @@ import test from "node:test";
 
 import { parse } from "yaml";
 
-import { parseCommandEventPayloadV2, parseCommandReceiptV2, type CommandReceiptV2 } from "../command-evidence.ts";
+import { CommandEvidenceError, parseCommandEventPayloadV2, parseCommandReceiptV2, type CommandReceiptV2 } from "../command-evidence.ts";
 import { CAPABILITY_PROFILE_V2 } from "../execution-host-address.ts";
 import {
   effectiveExecutionHostOperations,
@@ -15,8 +15,16 @@ import {
 import catalog from "../execution-host-operations.json" with { type: "json" };
 import { connectorCapabilities, intersectOperations, workloadTokens } from "../execution-host-profile.ts";
 import {
+  projectLookup,
+  projectMcpProbeDigest,
+  setupMaterialKey,
+  setupOperationDigest,
+  setupResourceKey,
+} from "../execution-host-project-operation.ts";
+import {
   isolationCapabilityDigest,
   parseIsolationApplied,
+  parseIsolationCapability,
   parseIsolationIntent,
   parseIsolationRetirement,
   type IsolationApplied,
@@ -146,10 +154,29 @@ test("protected receipt retirement preserves the result and binds proof to the o
     ...read, terminal: { ...original.terminal, result: { ...original.terminal.result, sessionId: request.command.id } },
   }));
   const compacted = { ...read, terminal: { ...original.terminal, result: { retired: true } } };
-  const noStart = { ...proofAbsent, isolationRetirement: noStartConfirmed.isolationRetirement };
+  const acceptedWithRetirement = { ...proofAbsent, isolationRetirement: noStartConfirmed.isolationRetirement };
+  const rejectedNoStart = {
+    ...original,
+    phase: "rejected",
+    httpStatus: 409,
+    terminal: {
+      outcomeVersion: 2,
+      status: "failed",
+      eventId: original.terminal.eventId,
+      streamId: original.terminal.streamId,
+      sequence: original.terminal.sequence,
+      result: null,
+      error: { code: "PRECONDITION", message: "Isolation unavailable" },
+    },
+    isolationRetirement: noStartConfirmed.isolationRetirement,
+  };
 
   assert.deepEqual(parseCommandReceiptV2(compacted), compacted);
-  assert.deepEqual(parseCommandReceiptV2(noStart), noStart);
+  assert.throws(
+    () => parseCommandReceiptV2(acceptedWithRetirement),
+    (err: unknown) => err instanceof CommandEvidenceError && err.reason === "retirement_phase",
+  );
+  assert.deepEqual(parseCommandReceiptV2(rejectedNoStart), rejectedNoStart);
 });
 
 test("a v2 command event can reject a protected create before a session exists", () => {
@@ -266,4 +293,201 @@ test("applied and retirement evidence for assigned commands cannot lose the work
   assert.throws(() => parseIsolationRetirement({ ...retirement, owner: workload, target: workspaceTarget }));
   assert.doesNotThrow(() => parseIsolationApplied({ ...commandProof, owner: setupOwner, target: workspaceTarget }));
   assert.doesNotThrow(() => parseIsolationRetirement({ ...retirement, owner: setupOwner, target: workspaceTarget }));
+});
+
+test("IsolationCapabilitySchema relaxes projectRunMcp for allowlist egress and company workspace none", () => {
+  const withProfiles = (profiles: IsolationCapability["profiles"]) =>
+    parseIsolationCapability({ ...capability, profiles });
+
+  for (const valid of [
+    { workloadClass: "acp_session", workspace: "worktree", network: "none", hardLimits: [], projectRunMcp: true },
+    { workloadClass: "acp_session", workspace: "worktree", network: "allowlist", hardLimits: [], projectRunMcp: true },
+    { workloadClass: "acp_session", workspace: "none", network: "none", hardLimits: [], projectRunMcp: true },
+    { workloadClass: "acp_session", workspace: "none", network: "allowlist", hardLimits: [], projectRunMcp: true },
+  ] as const) {
+    assert.deepEqual(withProfiles([valid]).profiles, [valid]);
+  }
+
+  for (const invalid of [
+    { workloadClass: "acp_session", workspace: "repo_read", network: "none", hardLimits: [], projectRunMcp: true },
+    { workloadClass: "acp_session", workspace: "worktree", network: "public", hardLimits: [], projectRunMcp: true },
+    { workloadClass: "workspace_command", workspace: "worktree", network: "none", hardLimits: [], projectRunMcp: true },
+    { workloadClass: "project_setup", workspace: "none", network: "none", hardLimits: [], projectRunMcp: true },
+    { workloadClass: "mcp_probe", workspace: "none", network: "none", hardLimits: [], projectRunMcp: true },
+  ]) {
+    assert.throws(() => parseIsolationCapability({ ...capability, profiles: [invalid] }));
+  }
+});
+
+test("execution-isolation, command-evidence, and control envelopes enforce aligned runId and strict UTC-Z timestamps", () => {
+  const intent = parseIsolationIntent(request.payload.isolationIntent);
+  const applied = parseIsolationApplied(protectedCreate.response.body.isolationApplied);
+  const retirement = parseIsolationRetirement(stopConfirmed.isolationRetirement);
+
+  // Valid UTC-Z timestamps (with or without fractional seconds) and runId with dots/underscores/dashes
+  assert.doesNotThrow(() => parseIsolationIntent({ ...intent, expiresAt: "2026-12-20T11:00:01Z" }));
+  assert.doesNotThrow(() => parseIsolationApplied({ ...applied, appliedAt: "2026-12-20T11:00:01.123456Z" }));
+  assert.doesNotThrow(() => parseIsolationRetirement({ ...retirement, observedAt: "2026-12-20T11:00:01Z" }));
+  assert.doesNotThrow(() => parseIsolationIntent({ ...intent, owner: { ...intent.owner, runId: "run_abc.1-2" } }));
+
+  // Reject timezone offsets, lowercase z, missing timezone, or invalid calendar dates
+  for (const badTime of [
+    "2026-12-20T11:00:01+00:00",
+    "2026-12-20T11:00:01+02:00",
+    "2026-12-20T11:00:01-05:00",
+    "2026-12-20T11:00:01z",
+    "2026-12-20T11:00:01",
+    "2026-02-30T11:00:01Z",
+  ]) {
+    assert.throws(() => parseIsolationIntent({ ...intent, expiresAt: badTime }), badTime);
+    assert.throws(() => parseIsolationApplied({ ...applied, appliedAt: badTime }), badTime);
+    assert.throws(() => parseIsolationRetirement({ ...retirement, observedAt: badTime }), badTime);
+  }
+
+  // Reject invalid runId segments across isolation, command receipts, and WSS envelopes
+  for (const badRunId of ["", ".", "..", "run/bad", "run:bad", "a".repeat(129)]) {
+    assert.throws(() => parseIsolationIntent({ ...intent, owner: { ...intent.owner, runId: badRunId } }), badRunId);
+    assert.throws(() => parseCommandReceiptV2({ ...protectedCreate.receipt, runId: badRunId }), badRunId);
+    assert.throws(
+      () =>
+        readWssCommand({
+          ...wssCommand,
+          payload: {
+            operation: "cancelPrompt",
+            arguments: ["session-1", { ...request, command: { ...request.command, kind: "session.cancel" }, fence: { ...request.fence, runId: badRunId }, payload: {} }],
+          },
+        }),
+      badRunId,
+    );
+  }
+
+  // Accept dotted runId in WSS command fences
+  assert.doesNotThrow(() =>
+    readWssCommand({
+      ...wssCommand,
+      payload: {
+        operation: "cancelPrompt",
+        arguments: ["session-1", { ...request, command: { ...request.command, kind: "session.cancel" }, fence: { ...request.fence, runId: "run_abc.1-2" }, payload: {} }],
+      },
+    }),
+  );
+  // Reject non-ISO command.issuedAt
+  assert.throws(() =>
+    readWssCommand({
+      ...wssCommand,
+      payload: {
+        operation: "cancelPrompt",
+        arguments: ["session-1", { ...request, command: { ...request.command, kind: "session.cancel", issuedAt: "Dec 20 2026" }, payload: {} }],
+      },
+    }),
+  );
+});
+
+test("settleProjectOperation and probeProjectMcp gate isolated variants on negotiatedExecutionIsolation", () => {
+  const opId = "4c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f";
+  const deadline = "2026-12-20T11:00:01.000Z";
+  const sha = "a".repeat(64);
+  const setupBase = {
+    operationId: opId,
+    hostId: "host-1",
+    storeId: capability.storeId,
+    authorityDigest: sha,
+    projectId: "proj-1",
+    deadline,
+    grantRevision: "1",
+    sourceRevision: "2",
+    installGeneration: 1,
+    trustRevision: 1,
+    physicalKey: setupResourceKey("proj-1", "cap"),
+    scriptDigest: sha,
+    packageId: "pkg-1",
+    memberId: "mem-1",
+    memberRef: "cap",
+    runnerDigest: sha,
+    projection: { objectId: opId, byteLength: 16, sha256: sha },
+  };
+  const setupMaterial = { ...setupBase, materialKey: setupMaterialKey(setupBase) };
+  const intent = parseIsolationIntent({
+    ...request.payload.isolationIntent,
+    owner: { kind: "project_setup", operationId: opId, scope: { kind: "project", projectId: "proj-1" } },
+    target: { ...request.payload.isolationIntent.target, workspace: null },
+    expiresAt: deadline,
+  });
+  const setupRequest = {
+    ...setupMaterial,
+    isolationIntent: intent,
+    requestDigest: setupOperationDigest({ ...setupMaterial, isolationIntent: intent }),
+  };
+
+  const legacySettlement = {
+    operation: "settleProjectOperation" as const,
+    arguments: [{
+      ...projectLookup({ ...setupMaterial, requestDigest: setupOperationDigest(setupMaterial) }),
+      purpose: "dependency_setup" as const,
+      ownerId: "proj-1",
+      authorityDigest: sha,
+    }],
+  };
+  const protectedSettlement = {
+    operation: "settleProjectOperation" as const,
+    arguments: [{
+      ...projectLookup(setupRequest),
+      purpose: "dependency_setup" as const,
+      ownerId: "proj-1",
+      authorityDigest: sha,
+      setupRequest,
+    }],
+  };
+
+  const baseEffective = ["settleProjectOperation", "probeProjectMcp", connectorCapabilities.slots];
+  const isolatedEffective = [...baseEffective, "capabilities", CAPABILITY_PROFILE_V2, token];
+
+  assert.equal(permitsExecutionHostControl(baseEffective, legacySettlement), true);
+  assert.equal(permitsExecutionHostControl(baseEffective, protectedSettlement), false);
+  assert.equal(permitsExecutionHostControl(isolatedEffective, protectedSettlement), true);
+
+  const probeBase = {
+    operationId: opId,
+    hostId: "host-1",
+    storeId: capability.storeId,
+    authorityDigest: sha,
+    deadline,
+    projectId: "proj-1",
+    grantRevision: "1",
+    sourceRevision: "2",
+    runnerId: "runner-1",
+    runnerRevision: sha,
+    approvedProfile: sha,
+    bindingId: "binding-1",
+    serverId: "server-1",
+    transport: "stdio" as const,
+    projection: { objectId: opId, byteLength: 16, sha256: sha },
+  };
+  const legacyProbe = {
+    operation: "probeProjectMcp" as const,
+    arguments: [{ ...probeBase, requestDigest: projectMcpProbeDigest(probeBase) }],
+  };
+  const probeIntent = parseIsolationIntent({
+    ...intent,
+    owner: { kind: "mcp_probe", operationId: opId, scope: { kind: "project", projectId: "proj-1" } },
+  });
+  const protectedProbe = {
+    operation: "probeProjectMcp" as const,
+    arguments: [{
+      ...probeBase,
+      isolationIntent: probeIntent,
+      requestDigest: projectMcpProbeDigest({ ...probeBase, isolationIntent: probeIntent }),
+    }],
+  };
+
+  assert.equal(permitsExecutionHostControl(baseEffective, legacyProbe), true);
+  assert.equal(permitsExecutionHostControl(baseEffective, protectedProbe), false);
+  assert.equal(permitsExecutionHostControl(isolatedEffective, protectedProbe), true);
+
+  // Catalog optional variants include isolationMcpProbe and isolationSettle
+  const isolationMethods = Object.values(catalog.additionalWorkloadVariants)
+    .filter((v) => v.token === token)
+    .map((v) => v.method);
+  assert.ok(isolationMethods.includes("probeProjectMcp"));
+  assert.ok(isolationMethods.includes("settleProjectOperation"));
 });

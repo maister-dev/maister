@@ -37,12 +37,12 @@ test("isolation edits are accepted only on settings owners and runner creation r
   assert.equal(create({ ...runner, ...edit }), false);
 });
 
-test("designed isolation binds all 18 catalog methods and rejects missing or stale evidence", () => {
+test("designed isolation binds all 19 catalog methods and rejects missing or stale evidence", () => {
   const profile = YAML.parse(read("docs/api/execution-isolation.schema.yaml"));
   const supervisor = YAML.parse(read("docs/api/supervisor.openapi.yaml"));
   const catalog = JSON.parse(read("runtime/execution-host-operations.json"));
   const validate = () => validateExecutionIsolationContract(profile, supervisor, catalog);
-  assert.equal(validate(), 18);
+  assert.equal(validate(), 19);
   const variants = catalog.additionalWorkloadVariants;
   const create = variants.isolationCreate;
   delete variants.isolationCreate;

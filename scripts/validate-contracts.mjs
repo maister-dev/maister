@@ -940,7 +940,8 @@ const ISOLATION_METHODS = {
   acceptSessionPrompt: "startPrompt", deliverInput: "deliverInput", steerSession: "steer",
   checkpointSession: "checkpointSession", cancelSessionTurn: "cancelPrompt", deleteSession: "deleteSession",
   stageCRunWorkload: "sendWorkspaceWorkload", stageCCancelWorkload: "cancelWorkspaceWorkload",
-  runProjectSetup: "runProjectSetup", getCommandReceipt: "getCommandReceipt",
+  probeProtectedProjectMcp: "probeProjectMcp", runProjectSetup: "runProjectSetup",
+  getCommandReceipt: "getCommandReceipt",
   stageCGetCommandReceipt: "getWorkspaceCommandReceipt", getProjectOperationReceipt: "getProjectOperationReceipt",
   retireCommand: "retireCommand", retireProjectOperation: "retireProjectOperation",
   settleProjectOperation: "settleProjectOperation", streamExecutionHostRuntimeEvents: "streamRuntimeEvents",
@@ -968,7 +969,7 @@ function validateIsolationOperations(profile, supervisor, catalog) {
     if (!Object.hasOwn(catalog.operations, catalogMethod) || (status && !route.responses[status]))
       throw new Error(`${id}: missing catalog method or documented status`);
   }
-  const unchanged = ["retireCommand", "settleProjectOperation", "retireProjectOperation"];
+  const unchanged = ["retireCommand", "retireProjectOperation"];
   const optional = Object.values(ISOLATION_METHODS).filter(method => !unchanged.includes(method));
   const negotiation = profile["x-negotiation"];
   expectIsolationFields(negotiation, {

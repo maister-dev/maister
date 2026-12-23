@@ -330,7 +330,7 @@ export function readProjectReceipt(value: unknown): ProjectReceipt {
   for (const proof of [retirement, applied]) {
     if (
       proof && (
-        proof.owner.kind !== "project_setup" ||
+        (proof.owner.kind !== "project_setup" && proof.owner.kind !== "mcp_probe") ||
         proof.owner.operationId !== receipt.operationId ||
         proof.target.storeId !== receipt.storeId ||
         proof.target.workspace !== null
@@ -653,11 +653,27 @@ export function setupOperationDigest(
 }
 
 export function readProjectSetupRequest(value: unknown): ProjectSetupRequest {
-  if (typeof value !== "object" || value === null || !Object.hasOwn(value, "isolationIntent"))
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    Array.isArray(value) ||
+    !Object.hasOwn(value, "isolationIntent")
+  )
     return readProjectSetup(value);
 
   const { isolationIntent, ...fields } = value as Record<string, unknown>;
-  const claim = { ...readProjectSetupFields(fields), isolationIntent: parseIsolationIntent(isolationIntent) };
+  const intent = parseIsolationIntent(isolationIntent);
+  const claim = { ...readProjectSetupFields(fields), isolationIntent: intent };
+  if (
+    intent.owner.kind !== "project_setup" ||
+    intent.owner.operationId !== claim.operationId ||
+    intent.owner.scope.projectId !== claim.projectId ||
+    intent.target.storeId !== claim.storeId ||
+    intent.target.workspace !== null ||
+    intent.authorityDigest !== claim.authorityDigest ||
+    intent.expiresAt !== claim.deadline
+  )
+    throw new Error("Protected dependency setup isolation intent does not match operation ownership");
   if (claim.requestDigest !== setupOperationDigest(claim))
     throw new Error("Invalid protected dependency setup digest");
   return claim;
@@ -749,6 +765,7 @@ export type ProjectMcpProbe = ProjectLookup &
     transport: "stdio" | "sse" | "http";
     projection: ProjectObject;
     requiredTools?: readonly string[];
+    isolationIntent?: IsolationIntent;
   }>;
 
 const MCP_REQUIRED_TOOL_NAME = /^[A-Za-z0-9_.:-]{1,128}$/u;
@@ -756,13 +773,15 @@ const MCP_REQUIRED_TOOL_NAME = /^[A-Za-z0-9_.:-]{1,128}$/u;
 export function projectMcpProbeDigest(
   input: Omit<ProjectMcpProbe, "requestDigest"> & { requestDigest?: string },
 ): string {
-  const { requestDigest: _, ...payload } = input;
-  return workspaceEvidenceDigest([
-    "project-operation.v1",
-    "mcp_probe",
-    payload,
-  ]);
+  const { requestDigest: _, isolationIntent, ...payload } = input;
+  return workspaceEvidenceDigest(
+    isolationIntent === undefined
+      ? ["project-operation.v1", "mcp_probe", payload]
+      : ["project-operation.v1", "protected_mcp_probe", payload, isolationIntent],
+  );
 }
+export const projectMcpProbeRequestDigest = projectMcpProbeDigest;
+
 export function readProjectMcpProbe(value: unknown): ProjectMcpProbe {
   const baseKeys = [
     ...lookupFields,
@@ -779,15 +798,15 @@ export function readProjectMcpProbe(value: unknown): ProjectMcpProbe {
     "transport",
     "projection",
   ] as const;
-  const hasTools =
-    value !== null &&
-    typeof value === "object" &&
-    !Array.isArray(value) &&
-    Object.hasOwn(value, "requiredTools");
-  const r = exactRecord(
-    value,
-    hasTools ? [...baseKeys, "requiredTools"] : baseKeys,
-  );
+  const isObject =
+    value !== null && typeof value === "object" && !Array.isArray(value);
+  const hasTools = isObject && Object.hasOwn(value, "requiredTools");
+  const hasIsolationIntent = isObject && Object.hasOwn(value, "isolationIntent");
+  const r = exactRecord(value, [
+    ...baseKeys,
+    ...(hasTools ? ["requiredTools"] : []),
+    ...(hasIsolationIntent ? ["isolationIntent"] : []),
+  ]);
   if (
     !r ||
     !matches(r.authorityDigest, digest) ||
@@ -822,6 +841,10 @@ export function readProjectMcpProbe(value: unknown): ProjectMcpProbe {
       throw new Error("Invalid project MCP probe");
     requiredTools = r.requiredTools;
   }
+  let isolationIntent: IsolationIntent | undefined;
+  if (hasIsolationIntent) {
+    isolationIntent = parseIsolationIntent(r.isolationIntent);
+  }
   const command: ProjectMcpProbe = {
     ...lookupFromFields(r),
     authorityDigest: r.authorityDigest,
@@ -837,7 +860,20 @@ export function readProjectMcpProbe(value: unknown): ProjectMcpProbe {
     transport: r.transport,
     projection: readProjectObject(r.projection),
     ...(requiredTools ? { requiredTools } : {}),
+    ...(isolationIntent ? { isolationIntent } : {}),
   };
+  if (
+    isolationIntent &&
+    (isolationIntent.owner.kind !== "mcp_probe" ||
+      isolationIntent.owner.operationId !== command.operationId ||
+      isolationIntent.owner.scope.kind !== "project" ||
+      isolationIntent.owner.scope.projectId !== command.projectId ||
+      isolationIntent.target.storeId !== command.storeId ||
+      isolationIntent.target.workspace !== null ||
+      isolationIntent.authorityDigest !== command.authorityDigest ||
+      isolationIntent.expiresAt !== command.deadline)
+  )
+    throw new Error("Protected MCP probe isolation intent does not match operation ownership");
   if (
     command.projection.objectId !== command.operationId ||
     !command.projection.byteLength ||

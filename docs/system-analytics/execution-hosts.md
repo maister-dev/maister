@@ -308,7 +308,7 @@ stateDiagram-v2
 
 ## Process flows
 
-**Designed under [ADR-253](../decisions/adr-253.md).** On a protected create, require the selected supervisor to bind the original command, store, boot and capability digest to a native execution. A positive handshake alone cannot make the session usable. See [intent and proof](execution-isolation.md#native-application-and-public-evidence).
+**Implemented for direct Darwin developer sessions under [ADR-253](../decisions/adr-253.md) (installed-service and Linux qualification remain `Planned`).** On a protected create, require the selected supervisor to bind the original command, store, boot and capability digest to a native execution. A positive handshake alone cannot make the session usable. See [intent and proof](execution-isolation.md#native-application-and-public-evidence).
 
 ### Bootstrap and registration
 

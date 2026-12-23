@@ -1066,7 +1066,7 @@ paths:
       tags: [execution-host]
       operationId: probeProjectMcp
       summary: Initialize an approved external MCP server on the selected host
-      description: Require a durable claim for the exact binding, runner and sealed material before process creation or network access. Resolve references on the host and return only the scoped receipt.
+      description: Require a durable claim for the exact binding, runner and sealed material before process creation or network access. Resolve references on the host and return only the scoped receipt. Refuses protected operationIds that already carry an isolation scope (`409 PRECONDITION isolation_unavailable`).
       x-remote-project-request: remote-project-execution.schema.yaml#/definitions/McpProbe
       x-remote-project-response: remote-project-execution.schema.yaml#/definitions/Receipt
       parameters:
@@ -1085,6 +1085,38 @@ paths:
         "400": { description: Malformed project operation. }
         "403": { description: Incorrect workload identity. }
         "409": { description: Operation scope or digest conflict. }
+  /v1/projects/{id}/mcp-probe:
+    post:
+      tags: [execution-host]
+      operationId: probeProtectedProjectMcp
+      x-designed-execution-isolation-operation: execution-isolation.schema.yaml#/x-operations/probeProtectedProjectMcp
+      summary: Initialize an approved external MCP server inside an isolated host scope
+      description: |
+        Protected project MCP probe variant (`execution.isolation.v1`). Requires
+        `isolationIntent` (`owner.kind = "mcp_probe"`, `owner.scope.kind = "project"`,
+        `target.workspace = null`) matching the path `id`, sealed `McpProbe` request
+        digest, approved runner profile, and current host capability before launching
+        the probe. Completed and retired receipts carry `isolationApplied` and
+        `isolationRetirement` proof fields on `Receipt`.
+      x-remote-project-request: remote-project-execution.schema.yaml#/definitions/McpProbe
+      x-remote-project-response: remote-project-execution.schema.yaml#/definitions/Receipt
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 128 } }
+        - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/McpProbe' }
+      responses:
+        "202":
+          description: Scoped non-Run receipt with isolation proof fields (`isolationApplied` / `isolationRetirement`) when settled or retired.
+          content:
+            application/json:
+              schema: { type: object, x-json-schema: 'remote-project-execution.schema.yaml#/definitions/Receipt' }
+        "400": { description: Malformed project operation or missing isolationIntent. }
+        "403": { description: Incorrect workload identity. }
+        "409": { description: "Operation scope/digest conflict, or the requested protected probe is unavailable (`isolation_unavailable` / `mcp_probe_failed`)." }
   /_workload/company-bindings:
     post:
       tags: [execution-host]
@@ -1433,11 +1465,12 @@ paths:
         races; all three must appear together whenever any profile-2 identity
         field or flag (`multiWindowUploadV2`, `workspaceFileRefV1`,
         `workspaceGitRecovery`, `operationalWorkspace`,
-        `workspaceOutputVerification`) is present.
+        `workspaceOutputVerification`, `isolation`) is present.
         Responses vary on `x-maister-capability-profile`,
         `x-maister-workspace-git-recovery`, `x-maister-operational-workspace`,
-        `x-maister-workspace-output-verification`, and
-        `x-maister-execution-host-key`. A 404 is the only bounded legacy signal.
+        `x-maister-workspace-output-verification`,
+        `x-maister-execution-host-key`, and
+        `x-maister-execution-isolation`. A 404 is the only bounded legacy signal.
         Malformed `MAISTER_STRUCTURED_ASK_FILE_RUNNERS` degrades fail-closed
         (omitting AI file-runner qualification with WARN logging, never HTTP
         500). Malformed or partial documents fail closed and cannot select
@@ -1478,16 +1511,32 @@ paths:
             Opt in to workspaceOutputVerification with capability profile 2 (ADR-252).
             Connectors require an active lease that negotiated session.output-verification.v1.
             Earlier profile 2 clients continue receiving their original shape.
+        - name: x-maister-execution-host-key
+          in: header
+          required: false
+          schema: { type: string, pattern: "^[A-Za-z0-9_-]{8,64}$" }
+          description: |
+            Addressed host key required alongside `x-maister-capability-profile: 2`
+            to receive host-scoped `workspaceProtocol`, `workspaceSyncResolver`,
+            `workspaceGitRecovery`, `operationalWorkspace`, or `isolation`.
+        - name: x-maister-execution-isolation
+          in: header
+          required: false
+          schema: { type: string, enum: ["1"] }
+          description: |
+            Opt in to `isolation` (`IsolationCapability`) with capability profile 2
+            and matching `x-maister-execution-host-key` (ADR-253). Connectors send it
+            only when their active lease negotiated `execution.isolation.v1`.
       responses:
         "200":
           description: Versioned features and fixed negotiated limits.
           headers:
             Vary:
               required: true
-              description: Always `x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-operational-workspace, x-maister-workspace-output-verification, x-maister-execution-host-key`.
+              description: Always `x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-operational-workspace, x-maister-workspace-output-verification, x-maister-execution-host-key, x-maister-execution-isolation`.
               schema:
                 type: string
-                enum: ["x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-operational-workspace, x-maister-workspace-output-verification, x-maister-execution-host-key"]
+                enum: ["x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-operational-workspace, x-maister-workspace-output-verification, x-maister-execution-host-key, x-maister-execution-isolation"]
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ExecutionHostCapabilities" }
@@ -3541,6 +3590,11 @@ paths:
         steps and emits the same terminal (plus an advisory
         `cause: "permission_cap"`), with NO command, NO fence and NO receipt —
         so no `session.command` admission event exists for that checkpoint.
+
+        For protected isolated sessions (`execution.isolation.v1`), callers may
+        include `payload.isolationBinding`. Live sessions verify that it matches
+        the active scope; already-exited sessions and retained-teardown
+        checkpoints preserve idempotent `alreadyCheckpointed: true` completion.
       operationId: checkpointSession
       x-designed-execution-isolation-operation: execution-isolation.schema.yaml#/x-operations/checkpointSession
       parameters:
@@ -7164,10 +7218,11 @@ components:
       description: |
         Additive Stage B execution-host capability payload. The profile-2 fields
         (`hostKey`, `bootId`, `storeId`, `multiWindowUploadV2`,
-        `workspaceFileRefV1`, `workspaceGitRecovery`, `operationalWorkspace`)
+        `workspaceFileRefV1`, `workspaceGitRecovery`, `operationalWorkspace`,
+        `workspaceOutputVerification`, `isolation`)
         remain optional at top level for legacy v1 peers, but `hostKey`, `bootId`,
         and `storeId` are coupled and MUST all be present together whenever any
-        of those seven fields appears.
+        of those fields appears.
       anyOf:
         - not:
             anyOf:
@@ -7179,6 +7234,7 @@ components:
               - required: [workspaceGitRecovery]
               - required: [operationalWorkspace]
               - required: [workspaceOutputVerification]
+              - required: [isolation]
         - required: [hostKey, bootId, storeId]
       properties:
         dataPlaneVersion: { type: string, enum: ["execution-host-data-plane.v1"] }
@@ -7205,6 +7261,10 @@ components:
             worktreeBranch: { type: boolean }
             companyWorkspace: { type: boolean }
         workspaceOutputVerification: { type: integer, enum: [1], description: "Supports host-authoritative session.output-verification.v1 (ADR-252)." }
+        isolation:
+          type: object
+          x-json-schema: 'execution-isolation.schema.yaml#/definitions/IsolationCapability'
+          description: "Opt-in host isolation capability (`execution.isolation.v1`) returned when `x-maister-capability-profile: 2`, `x-maister-execution-isolation: 1`, and matching `x-maister-execution-host-key` are supplied and a verified driver is available."
         workspaceSyncResolver:
           type: integer
           enum: [1]
@@ -8233,11 +8293,21 @@ components:
         payload:
           type: object
           additionalProperties: false
+    SessionIsolationBinding:
+      x-designed-execution-isolation-schema: execution-isolation.schema.yaml#/definitions/IsolationBinding
+      type: object
+      additionalProperties: false
+      required: [version, createCommandId, executionId, policyDigest]
+      properties:
+        version: { type: integer, enum: [1] }
+        createCommandId: { type: string, format: uuid }
+        executionId: { type: string, format: uuid }
+        policyDigest: { type: string, pattern: '^[0-9a-f]{64}$' }
     CheckpointCommand:
       type: object
       required: [command, fence, payload]
       additionalProperties: false
-      description: (Implemented — ADR-166) Enveloped `POST /sessions/{id}/checkpoint` body; `payload` is `{}`.
+      description: (Implemented — ADR-166) Enveloped `POST /sessions/{id}/checkpoint` body; `payload` is `{}` for legacy sessions or `{ isolationBinding }` for protected sessions (`execution.isolation.v1`).
       properties:
         command:
           type: object
@@ -8251,6 +8321,8 @@ components:
         payload:
           type: object
           additionalProperties: false
+          properties:
+            isolationBinding: { $ref: "#/components/schemas/SessionIsolationBinding" }
     DeleteSessionCommand:
       type: object
       required: [command, fence, payload]
@@ -8535,7 +8607,7 @@ components:
         schema: { type: string, enum: [maister.command-output.v2] }
         commandId: { type: string, format: uuid }
         hostKey: { type: string, pattern: '^[A-Za-z0-9_-]{8,64}$' }
-        runId: { type: string, minLength: 1, maxLength: 128 }
+        runId: { type: string, minLength: 1, maxLength: 128, pattern: '^(?!\.{1,2}$)[A-Za-z0-9._-]+$' }
         assignmentId: { type: string, format: uuid }
         assignmentEpoch: { type: integer, minimum: 1, maximum: 2147483647 }
         hostSessionId: { type: string, minLength: 1, maxLength: 128 }
@@ -8597,7 +8669,7 @@ components:
         commandId: { type: string, format: uuid }
         kind: { $ref: '#/components/schemas/CommandKind' }
         hostKey: { type: string, pattern: '^[A-Za-z0-9_-]{8,64}$' }
-        runId: { type: string, minLength: 1, maxLength: 128 }
+        runId: { type: string, minLength: 1, maxLength: 128, pattern: '^(?!\.{1,2}$)[A-Za-z0-9._-]+$' }
         assignmentId: { type: string, format: uuid }
         assignmentEpoch: { type: integer, minimum: 1, maximum: 2147483647 }
         hostSessionId: { type: string, nullable: true, minLength: 1, maxLength: 128 }
@@ -8635,7 +8707,7 @@ components:
           properties:
             kind: { type: string, enum: [acp_session] }
             commandId: { type: string, format: uuid }
-            runId: { type: string, pattern: '^(?!\.{1,2}$)[A-Za-z0-9._:-]{1,128}$' }
+            runId: { type: string, pattern: '^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$' }
             assignmentId: { type: string, format: uuid }
             assignmentEpoch: { type: integer, minimum: 1, maximum: 2147483647 }
             slot: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$' }
@@ -8659,7 +8731,7 @@ components:
         executionId: { type: string, format: uuid }
         policyDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
         evidenceDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
-        observedAt: { type: string, format: date-time }
+        observedAt: { type: string, format: date-time, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$' }
       oneOf:
         - properties:
             reason: { type: string, enum: [no_start] }

@@ -606,6 +606,26 @@ definitions:
       serverId: {"$ref":"#/definitions/Id"}
       transport: {"enum":["stdio","sse","http"]}
       projection: {"$ref":"#/definitions/ProjectObject"}
+      requiredTools:
+        type: array
+        minItems: 1
+        maxItems: 32
+        items:
+          type: string
+          pattern: "^[A-Za-z0-9_.:-]{1,128}$"
+      isolationIntent:
+        description: >
+          Optional protected MCP probe intent required on `POST /v1/projects/{id}/mcp-probe`.
+          Must bind `owner.kind = mcp_probe` under project scope with `target.workspace = null`
+          and contribute to `requestDigest`.
+        allOf:
+          - $ref: "execution-isolation.schema.yaml#/definitions/IsolationIntent"
+          - properties:
+              owner:
+                properties:
+                  kind: { const: mcp_probe }
+                  scope: { properties: { kind: { const: project } } }
+              target: { properties: { workspace: { type: "null" } } }
     allOf:
       - {"properties":{"projection":{"properties":{"byteLength":{"minimum":1,"maximum":65536}}}}}
   Presence:
@@ -764,13 +784,13 @@ definitions:
         allOf:
           - $ref: "execution-isolation.schema.yaml#/definitions/IsolationApplied"
           - properties:
-              owner: { properties: { kind: { const: project_setup } } }
+              owner: { properties: { kind: { enum: [project_setup, mcp_probe] } } }
               target: { properties: { workspace: { type: "null" } } }
       isolationRetirement:
         allOf:
           - $ref: "execution-isolation.schema.yaml#/definitions/IsolationRetirement"
           - properties:
-              owner: { properties: { kind: { const: project_setup } } }
+              owner: { properties: { kind: { enum: [project_setup, mcp_probe] } } }
               target: { properties: { workspace: { type: "null" } } }
     allOf:
       - if: { required: [isolationApplied] }
