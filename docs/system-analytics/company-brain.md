@@ -266,9 +266,11 @@ revalidated under the token lock before current scope, role and source checks.
 Revocation during admission refuses disclosure without widening its capture.
 Native admission also disables PostgreSQL JIT for that transaction. Fresh or
 small policy tables can overestimate recursive authorization work and otherwise
-spend seconds compiling it while holding the Run lock. Stand operations use
-the same execution setting when they resolve an exact runbook inside a
-transaction with a tighter lock budget. The setting restores the pooled
+spend seconds compiling it while holding the Run lock. Record history applies
+the same transaction-local setting before filtering revisions by source access,
+including when the record page reads history in a separate transaction.
+Stand operations use the same setting when they resolve an exact runbook
+inside a transaction with a tighter lock budget. The setting restores the pooled
 session's prior value after commit or rollback. The separate company-history
 policy is outside this admission path; its populated-history performance is
 not qualified by the native query measurements.

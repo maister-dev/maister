@@ -13,6 +13,7 @@ import {
   parseKnowledgeCursor,
   signKnowledgeCursor,
 } from "./knowledge-cursor";
+import { configureKnowledgeReadExecution } from "./knowledge-disclosure";
 import { knowledgeRevisionReadPolicyCte } from "./knowledge-query-policy";
 import { authorizeKnowledgeRecordRead } from "./knowledge-restrictions";
 import { knowledgeTimestamp } from "./knowledge-witnesses";
@@ -58,6 +59,7 @@ export async function listKnowledgeRevisions(
     return await db.transaction(async (tx) => {
       await tx.execute(sql`SET LOCAL statement_timeout='10s'`);
       await tx.execute(sql`SET LOCAL lock_timeout='5s'`);
+      await configureKnowledgeReadExecution(tx, principal.kind);
       const identity = await resolveKnowledgePrincipal(
         tx,
         principal,

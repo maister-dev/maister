@@ -9,13 +9,14 @@ import { randomUUID } from "node:crypto";
 
 import { sql } from "drizzle-orm";
 import pino from "pino";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 
 import { rankedKnowledgeCte } from "../knowledge-search";
 import { ensureEmbeddingIndex } from "../embedding-index";
 import { knowledgeConflictEdges } from "../knowledge-conflict-query";
 import { lockKnowledgeReadConsumer } from "../knowledge-disclosure";
 import { knowledgeRevisionReadPolicyCte } from "../knowledge-query-policy";
+import { listKnowledgeRevisions } from "../knowledge-revisions";
 
 import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
 import {
@@ -119,11 +120,15 @@ beforeAll(async () => {
 
   candidates = sql`SELECT e.record_id,e.revision FROM (${edges}) e`;
   // Force compilation regardless of table statistics; no wall-clock threshold is part of this regression.
-  await database.pool.query("SET jit=on");
   await database.pool.query("SET jit_above_cost=0");
   await database.pool.query("SET jit_inline_above_cost=-1");
   await database.pool.query("SET jit_optimize_above_cost=-1");
 }, 180_000);
+
+beforeEach(async () => {
+  // The populated index cases switch JIT off on this single pooled session.
+  await database.pool.query("SET jit=on");
+});
 
 afterAll(async () => {
   await database?.stop();
@@ -189,6 +194,23 @@ it("human admission applies the same query policy before its early return and re
   ).rejects.toBe(rollback);
   expect(plan).toBeDefined();
   expect(plan!.JIT).toBeUndefined();
+  expect(
+    (await database.pool.query<{ jit: string }>("SHOW jit")).rows[0]!.jit,
+  ).toBe("on");
+});
+
+it("interprets the record history policy for a non-admin reader without changing the pooled session", async () => {
+  await database.db.transaction(async (tx) => {
+    const history = await listKnowledgeRevisions(
+      tx,
+      { kind: "user", userId: "planning-reader" },
+      allowedId,
+      { limit: 20 },
+    );
+
+    expect(history.items).toMatchObject([{ recordId: allowedId, revision: 1 }]);
+    expect((await tx.execute(sql`SHOW jit`)).rows).toEqual([{ jit: "off" }]);
+  });
   expect(
     (await database.pool.query<{ jit: string }>("SHOW jit")).rows[0]!.jit,
   ).toBe("on");
