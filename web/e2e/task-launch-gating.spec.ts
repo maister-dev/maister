@@ -12,6 +12,7 @@ import { readFakeGhState } from "./_seed/fake-gh";
 import {
   seedManualTaskLaunchFixture,
   holdManualTaskLaunchRepository,
+  holdBusyManualLaunch,
   MANUAL_QUALIFICATION_MARKER,
   MANUAL_REVIEW_MARKER,
   type ManualTaskLaunchFixture,
@@ -1098,19 +1099,11 @@ test.describe("Manual task admission through the real browser and controlled pro
             lineage.find((row) => row.id === receipt.intentId)?.state,
           ).toBe("cancelled");
         }
-        await expect
-          .poll(
-            async () =>
-              (await launchRows(task.taskId)).find(
-                (row) => row.id === cancellationIntentId,
-              ),
-            { timeout: 20_000 },
-          )
-          .toMatchObject({
-            state: "queued",
-            reason: "operation_busy",
-            run_id: null,
-          });
+        const queuedVersion = await holdBusyManualLaunch(
+          task.taskId,
+          cancellationIntentId,
+          test.info().timeout,
+        );
         let staleCancellationKey: string | null = null;
 
         if (task === failed) {
@@ -1150,95 +1143,61 @@ test.describe("Manual task admission through the real browser and controlled pro
           holdFirstObservation = false;
           releaseObservation();
         }
-        let cancellationResponse: Awaited<
-          ReturnType<typeof page.waitForResponse>
-        > | null = null;
-        let cancellationBody = "";
-        let refreshedReceipt: TaskLaunchReceipt | null = null;
+        const intentPath = `/api/task-launch-intents/${cancellationIntentId}`;
+        const refreshed = page.waitForRequest(
+          (request) =>
+            request.method() === "GET" && request.url().endsWith(intentPath),
+        );
 
-        for (let attempt = 0; attempt < 4; attempt += 1) {
-          const refreshed = page.waitForRequest(
-            (request) =>
-              request.method() === "GET" &&
-              request
-                .url()
-                .endsWith(`/api/task-launch-intents/${cancellationIntentId}`),
-          );
+        await dialog
+          .getByRole("button", { name: "Обновить статус", exact: true })
+          .click();
+        const refreshResponse = await (await refreshed).response();
 
-          await dialog
-            .getByRole("button", { name: "Обновить статус", exact: true })
-            .click();
-          const refreshResponse = await (await refreshed).response();
+        expect(refreshResponse?.status()).toBe(200);
+        expect(await refreshResponse!.json()).toMatchObject({
+          intentId: cancellationIntentId,
+          taskId: task.taskId,
+          state: "queued",
+          stateVersion: queuedVersion,
+          reason: "operation_busy",
+          runId: null,
+        });
+        await expect(dialog).toContainText(
+          "Техническая проверка препятствует выполнению.",
+        );
+        const cancelled = page.waitForResponse(
+          (response) =>
+            response.url().endsWith(`${intentPath}/cancel`) &&
+            response.request().method() === "POST",
+        );
 
-          expect(refreshResponse?.status()).toBe(200);
-          refreshedReceipt =
-            (await refreshResponse!.json()) as TaskLaunchReceipt;
+        await dialog
+          .getByRole("button", {
+            name: "Отменить запуск в очереди",
+            exact: true,
+          })
+          .click();
+        const cancellationResponse = await cancelled;
 
-          expect(refreshedReceipt).toMatchObject({
-            intentId: cancellationIntentId,
-            state: "queued",
-            reason: "operation_busy",
-            runId: null,
-          });
-          await expect(dialog).toContainText(
-            "Техническая проверка препятствует выполнению.",
-          );
-          const cancelled = page.waitForResponse(
-            (result) =>
-              result.url().includes("/api/task-launch-intents/") &&
-              result.url().endsWith("/cancel") &&
-              result.request().method() === "POST",
-          );
-
-          await dialog
-            .getByRole("button", {
-              name: "Отменить запуск в очереди",
-              exact: true,
-            })
-            .click();
-          const response = await cancelled;
-          const bodyText = await response.text();
-
-          // The background task-launch-worker continues polling an
-          // operation_busy queued intent and increments stateVersion on each
-          // recheck. Retry the refresh->cancel cycle if a tick raced between
-          // "Обновить статус" and "Отменить запуск в очереди".
-          if (response.status() === 409 && attempt < 3) {
-            let reason: string | undefined;
-
-            try {
-              reason = (
-                JSON.parse(bodyText) as { details?: { reason?: string } }
-              ).details?.reason;
-            } catch {
-              reason = undefined;
-            }
-            if (reason === "launch_state_changed") {
-              await expect(dialog.getByRole("alert")).toContainText(
-                "Состояние запуска изменилось. Обновите статус перед новым решением.",
-              );
-              continue;
-            }
-          }
-
-          cancellationResponse = response;
-          cancellationBody = bodyText;
-          break;
-        }
-
-        expect(cancellationResponse).not.toBeNull();
-        expect(refreshedReceipt).not.toBeNull();
-        expect(cancellationResponse!.status(), cancellationBody).toBe(200);
         expect(
-          cancellationResponse!.request().postDataJSON().expectedStateVersion,
-        ).toBeGreaterThanOrEqual(refreshedReceipt!.stateVersion);
+          cancellationResponse.status(),
+          await cancellationResponse.text(),
+        ).toBe(200);
+        expect(cancellationResponse.request().postDataJSON()).toEqual({
+          expectedStateVersion: queuedVersion,
+        });
+        expect(await cancellationResponse.json()).toMatchObject({
+          intentId: cancellationIntentId,
+          state: "cancelled",
+          stateVersion: queuedVersion + 1,
+          runId: null,
+        });
         if (task === failed) {
           expect(
-            cancellationResponse!.request().headers()["idempotency-key"],
+            cancellationResponse.request().headers()["idempotency-key"],
           ).not.toBe(staleCancellationKey);
-          expect(
-            cancellationResponse!.request().postDataJSON().expectedStateVersion,
-          ).toBeGreaterThan(receipt.stateVersion);
+          expect(queuedVersion).toBeGreaterThan(receipt.stateVersion);
         }
         await expect(dialog).toContainText("Запуск отменён");
         expect(

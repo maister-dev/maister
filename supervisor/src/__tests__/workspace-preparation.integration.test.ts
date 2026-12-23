@@ -371,6 +371,34 @@ it("IT-RPW-05 IT-EDGE-RPW-03 IT-EDGE-RPC-02 C-07/C-08 materializes sealed inputs
     expect((await stat(sibling)).isDirectory()).toBe(true);
     expect(host.hostState.getWorkspaceExecutionState(handle)?.materializationDigest).toBeNull();
   }
+  // Interrupt after atomic publication but before the generation is recorded.
+  // Recovery must verify that directory under the same command and assignment.
+  const interruptedRecord = vi
+    .spyOn(host.hostState, "recordWorkspaceMaterialization")
+    .mockImplementationOnce(() => {
+      throw Object.assign(new Error("materialization write interrupted"), {
+        code: "EIO",
+      });
+    });
+
+  try {
+    const first = await addressedRequest(host, route, request);
+
+    expect(first.status).toBe(202);
+    await first.body?.cancel();
+    await vi.waitFor(() => expect(interruptedRecord).toHaveBeenCalledOnce(), {
+      timeout: 10_000,
+    });
+    expect(host.hostState.getReceipt(commandId)).toMatchObject({
+      phase: "accepted",
+      body: { inputStagingId: expect.any(String) },
+    });
+    expect(
+      host.hostState.getWorkspaceExecutionState(handle)?.materializationDigest,
+    ).toBeNull();
+  } finally {
+    interruptedRecord.mockRestore();
+  }
   const accepted = await addressedRequest(host, route, request);
   expect(accepted.status).toBe(202);
   await accepted.body?.cancel();

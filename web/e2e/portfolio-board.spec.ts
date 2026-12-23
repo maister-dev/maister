@@ -4,6 +4,8 @@ import { test, expect } from "@playwright/test";
 
 import { withE2EDb } from "./_seed/db";
 import { loadReviewBoard } from "./_seed/fixtures";
+import { insertProjectRecord } from "./_seed/project-record";
+import { scenarioNamespace } from "./_seed/scenario-namespace";
 
 // `E2E-NAV-03` (ADR-172 D2): the portfolio moved from `/` to `/projects` and
 // must render exactly what `/` rendered before — the same heading, the same
@@ -144,19 +146,28 @@ test("P1 keeps the closed project header the same with fifty retained working co
 }) => {
   const projectId = randomUUID();
   const taskId = randomUUID();
-  const slug = `compact-${projectId.slice(0, 8)}`;
+  const namespace = scenarioNamespace(test.info());
+  const slug = `compact-${namespace}`;
+  const taskKey = "CP" + namespace.slice(0, 8).toUpperCase();
   const title = "Canonical grouped task";
 
-  await withE2EDb(async (pool) => {
-    await pool.query(
-      "INSERT INTO projects(id,slug,name,task_key,repo_path) VALUES($1,$2,'Compact project','CMPCT','/tmp/compact-project')",
-      [projectId, slug],
-    );
+  const repoPath = await withE2EDb(async (pool) => {
+    const path = await insertProjectRecord(pool, {
+      id: projectId,
+      slug,
+      name: "Compact project",
+      taskKey,
+      nextTaskNumber: 2,
+    });
+
     await pool.query(
       "INSERT INTO tasks(id,project_id,number,title,prompt) VALUES($1,$2,1,$3,'Retained work')",
       [taskId, projectId, title],
     );
+
+    return path;
   });
+
   await page.setViewportSize({ width: 1366, height: 768 });
   await page.goto(`/projects/${slug}`);
   const header = page
@@ -185,8 +196,8 @@ test("P1 keeps the closed project header the same with fifty retained working co
     );
     await pool.query(
       `INSERT INTO workspaces(id,project_id,run_id,branch,worktree_path,parent_repo_path)
-       SELECT id,$1,id,'copy-' || id,'/tmp/compact-' || id,'/tmp/compact-project' FROM runs WHERE project_id=$1`,
-      [projectId],
+       SELECT id,$1,id,'copy-' || id,$2 || '/.worktrees/' || id,$2 FROM runs WHERE project_id=$1`,
+      [projectId, repoPath],
     );
     await pool.query(
       "INSERT INTO runs(id,project_id,run_kind,status,flow_version) VALUES($1,$2,'flow','Running','v1')",
@@ -215,7 +226,7 @@ test("P1 keeps the closed project header the same with fifty retained working co
 
   await expect(runs).toHaveCount(10);
   await expect(
-    panel.getByRole("link", { name: new RegExp(`CMPCT-1 · ${title}`) }),
+    panel.getByRole("link", { name: new RegExp(`${taskKey}-1 · ${title}`) }),
   ).toBeVisible();
   expect((await panel.boundingBox())?.height).toBeLessThan(420);
   const individualRun = runs.first();

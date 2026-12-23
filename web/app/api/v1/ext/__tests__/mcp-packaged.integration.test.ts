@@ -39,6 +39,7 @@ import {
 import { createSpace } from "@/lib/spaces/store";
 import { releaseObservationFixture } from "@/test-support/release-observation";
 import { issueOrchestratorRunToken } from "@/lib/agents/tokens";
+import { poll } from "@/test-support/durable-workers-ledger";
 import { readAcrossWriters } from "@/test-support/fault-barriers";
 import { seedRun, seedProject } from "@/test-support/execution-host-seed";
 import { createTask } from "@/lib/services/tasks";
@@ -738,7 +739,11 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
       .object({ state: z.literal("empty"), draftVersion: z.number() })
       .parse(await call(writer, "hitl_media_upload_status", field));
     const draft = z
-      .object({ contentPath: z.string(), uploadId: z.string() })
+      .object({
+        contentPath: z.string(),
+        uploadId: z.string(),
+        draftVersion: z.number(),
+      })
       .parse(
         await call(writer, "hitl_media_upload_reserve", {
           ...reserve,
@@ -761,14 +766,35 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
     });
 
     expect(uploadResult.status, await uploadResult.text()).toBe(200);
-    const sealed = z
-      .object({ state: z.literal("sealed"), attachmentId: z.string() })
-      .parse(
-        await call(writer, "hitl_media_upload_status", {
-          ...field,
-          uploadId: draft.uploadId,
-        }),
-      );
+    // PUT can finish before the host's canonical object event is projected.
+    const receipt = z.object({
+      uploadId: z.literal(draft.uploadId),
+      draftVersion: z.literal(draft.draftVersion),
+    });
+    const status = z.discriminatedUnion("state", [
+      receipt.extend({
+        state: z.literal("uploading"),
+        attachmentId: z.never().optional(),
+      }),
+      receipt.extend({
+        state: z.literal("sealed"),
+        attachmentId: z.string().min(1),
+      }),
+    ]);
+    const sealed = await poll(
+      async () => {
+        const current = status.parse(
+          await call(writer, "hitl_media_upload_status", {
+            ...field,
+            uploadId: draft.uploadId,
+          }),
+        );
+
+        return current.state === "uploading" ? null : current;
+      },
+      30_000,
+      `IT-EXTH-08 upload ${draft.uploadId} to seal at version ${draft.draftVersion}`,
+    );
     const answer = {
       ...item,
       response: {

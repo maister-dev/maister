@@ -823,6 +823,11 @@ test("expands the live canvas and preserves history and focus @flow-controls", a
   const fx = loadWorkbench();
 
   await page.setViewportSize({ width: 1440, height: 1000 });
+  const liveRefresh = waitForRouteRefresh(
+    page,
+    (url) => url.pathname === `/runs/${fx.runId}`,
+  );
+
   await page.goto(`/runs/${fx.runId}?node=${fx.currentNode}&inspector=closed`);
   const shell = page.getByTestId("run-shell").filter({ visible: true });
   const enter = shell.getByTestId("flow-run-fullscreen");
@@ -873,6 +878,8 @@ test("expands the live canvas and preserves history and focus @flow-controls", a
     }),
     contentType: "application/json",
   });
+  // Traverse as the workbench catches up with its live stream.
+  await liveRefresh;
   await page.goBack();
   await expect(enter).toBeFocused();
   await expect

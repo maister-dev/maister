@@ -10,6 +10,13 @@ import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 
+import { invocationFromEnvironment } from "../test-support/process-invocation";
+
+import {
+  browserNetwork,
+  browserServerErrors,
+  browserSteps,
+} from "./browser-failure";
 import { browserStatePath } from "./_seed/state";
 
 function owningFile(test: TestCase): string {
@@ -23,6 +30,8 @@ function owningFile(test: TestCase): string {
 // Playwright uses the same reporter interface for discovery and execution.
 // Never copy test payloads, credentials or traces into selection receipts.
 export default class SelectionReporter implements Reporter {
+  private failures = 0;
+
   onBegin(config: FullConfig, suite: Suite): void {
     const tests = suite.allTests();
     const owners = new Set<string>();
@@ -64,6 +73,16 @@ export default class SelectionReporter implements Reporter {
     // Keep source coordinates without assertion data, URLs or request bodies.
     if (result.status !== "passed" && result.status !== "skipped") {
       const failure = result.error?.location;
+      const index = this.failures++;
+      const invocation = index < 5 ? invocationFromEnvironment() : null;
+      const server = invocation
+        ? browserServerErrors(
+            path.join(invocation.directory, "e2e-web.log"),
+            result,
+          )
+        : undefined;
+      const network = index < 5 ? browserNetwork(result) : undefined;
+      const steps = index < 5 ? browserSteps(result) : undefined;
 
       process.stderr.write(
         JSON.stringify({
@@ -76,8 +95,27 @@ export default class SelectionReporter implements Reporter {
           durationMs: result.duration,
           failureFile: failure && path.basename(failure.file),
           failureLine: failure?.line,
+          steps,
+          network,
+          server,
         }) + "\n",
       );
+      if (index === 0 && process.env.MAISTER_TEST_CI_RECEIPT === "1") {
+        if (!invocation) throw new Error("Missing browser failure owner");
+        writeFileSync(
+          path.join(invocation.directory, "browser-failure.json"),
+          JSON.stringify({
+            invocation: invocation.id,
+            declaration: test.location.line,
+            durationMs: result.duration,
+            status: result.status,
+            steps,
+            server,
+            ...network,
+          }),
+          { flag: "wx", mode: 0o600 },
+        );
+      }
     }
     if (
       test.parent.project()?.name === "setup" &&

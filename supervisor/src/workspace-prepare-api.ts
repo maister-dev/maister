@@ -552,6 +552,27 @@ export function registerWorkspacePreparation(args: {
   }
 
   function retainsReconciliationOwner(row: CommandReceiptRow, effect: WorkspaceEffect): boolean {
+    // An interrupted materialization still owns its private staging directory.
+    // The identical request verifies any published bytes under the generation
+    // lock. Never reopen an indeterminate terminal receipt.
+    if (
+      row.kind === "workspace.materialize" &&
+      row.phase === "accepted" &&
+      effect.binding.target.kind === "workspace"
+    ) {
+      const { handle, generation } = effect.binding.target;
+      const workspace = state.getWorkspace(handle);
+      const execution = state.getWorkspaceExecutionState(handle);
+      const stagingId = (row.body as { inputStagingId?: unknown })
+        .inputStagingId;
+
+      return (
+        typeof stagingId === "string" &&
+        workspace?.runId === row.runId &&
+        workspace.releasedAt === null &&
+        execution?.generation === generation
+      );
+    }
     if (!canReconcileWorkspaceCommand(row.kind)) return false;
     if (row.kind === "workspace.cancel")
       return isWorkspaceCancelTarget(effect.binding.target) && row.assignmentId !== null;
@@ -658,7 +679,18 @@ export function registerWorkspacePreparation(args: {
         (unconfirmed && !(error instanceof UnprovenWorkspaceRemoval) &&
           request.command.kind !== "workspace.run" && retainsReconciliationOwner(row, effect)))) {
         logger.warn(
-          { commandId: row.commandId, runId: row.runId },
+          {
+            commandId: row.commandId,
+            runId: row.runId,
+            kind: row.kind,
+            errorType: error instanceof Error ? error.name : typeof error,
+            code:
+              error instanceof Error &&
+              "code" in error &&
+              typeof error.code === "string"
+                ? error.code
+                : undefined,
+          },
           "workspace operation awaiting same-command reconciliation",
         );
 

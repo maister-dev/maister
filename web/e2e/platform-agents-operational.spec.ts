@@ -11,6 +11,7 @@ import path from "node:path";
 
 import { expect, test } from "@playwright/test";
 
+import { expectActionAfterHydration } from "./helpers/action-hydration";
 import { readStubSessionRecords } from "./_seed/session-records";
 import {
   E2E_HOLD_TURN_MARKER,
@@ -411,18 +412,25 @@ test.describe("operational results, history and attention", () => {
       },
       { times: 1 },
     );
-    const [stale] = await Promise.all([
-      page.waitForResponse(
-        (response) =>
-          response.request().method() === "POST" &&
-          response
-            .url()
-            .endsWith(`/api/runs/${failedId}/operational/cleanup/retry`),
-      ),
-      page
-        .getByRole("button", { name: "Retry workspace cleanup", exact: true })
-        .click(),
-    ]);
+    const cleanupButton = page.getByRole("button", {
+      name: "Retry workspace cleanup",
+      exact: true,
+    });
+    const retryCleanup = async () => {
+      const [response] = await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            response.request().method() === "POST" &&
+            response
+              .url()
+              .endsWith(`/api/runs/${failedId}/operational/cleanup/retry`),
+        ),
+        cleanupButton.click(),
+      ]);
+
+      return response;
+    };
+    const stale = await retryCleanup();
 
     expect(stale.status()).toBe(409);
     const failure = "Action failed. Refresh and review the current revision.";
@@ -435,20 +443,14 @@ test.describe("operational results, history and attention", () => {
         .getByRole("region", { name: /notification/i })
         .getByText(failure, { exact: true }),
     ).toBeVisible();
-    await page.reload();
-    const [retry] = await Promise.all([
-      page.waitForResponse(
-        (response) =>
-          response.request().method() === "POST" &&
-          response
-            .url()
-            .endsWith(`/api/runs/${failedId}/operational/cleanup/retry`),
-      ),
-      page
-        .getByRole("button", { name: "Retry workspace cleanup", exact: true })
-        .click(),
-    ]);
+    await expectActionAfterHydration(cleanupButton, () =>
+      page.reload({ waitUntil: "commit" }),
+    );
+    const retry = await retryCleanup();
 
+    expect(retry.request().postDataJSON()).toMatchObject({
+      expectedRevision: 7,
+    });
     await expect(
       page.getByText("Workspace cleanup scheduled.", { exact: true }),
     ).toBeVisible();

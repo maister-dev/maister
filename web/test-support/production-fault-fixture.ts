@@ -1,3 +1,4 @@
+import type { TestContext } from "vitest";
 import type { FlowYamlV1 } from "@/lib/config.schema";
 import type { DatabaseFaultBarrier } from "./fault-barriers";
 import type { RealSupervisor, RealSupervisorOptions } from "./real-supervisor";
@@ -199,6 +200,23 @@ export async function postgresDiagnostics(
   });
 }
 
+/** Capture the live container before another worker case or suite teardown. */
+export function retainWorkerPostgresDiagnostics(
+  { onTestFailed, task }: TestContext,
+  database: StartedPostgresTestDb,
+  logs: string,
+): void {
+  onTestFailed(async () => {
+    const diagnostics = await postgresDiagnostics(database);
+
+    await writeFile(
+      path.join(logs, `durable-workers-postgres-${task.id}.json`),
+      JSON.stringify({ test: task.name, ...diagnostics }, null, 2),
+      { mode: 0o600 },
+    );
+  }, 30_000);
+}
+
 const FIXTURE_LOG_BYTES = 16 * 1024;
 
 type FaultLog = Readonly<{ tail: string; truncated: boolean }>;
@@ -348,8 +366,48 @@ async function startProductionFaultFixture(
   let web: RealWeb | undefined;
   const barriers: DatabaseFaultBarrier[] = [];
 
-  async function close(): Promise<void> {
+  const restarting = new Map<
+    "Web" | "Supervisor",
+    Promise<RealWeb | RealSupervisor>
+  >();
+  let closing: Promise<void> | undefined;
+
+  async function restart<T extends RealWeb | RealSupervisor>(
+    role: "Web" | "Supervisor",
+    replace: () => Promise<T>,
+  ): Promise<T> {
+    if (closing) throw new Error(role + " restart after fixture cleanup began");
+    if (restarting.has(role))
+      throw new Error(role + " restart already in progress");
+    const pending = replace();
+
+    restarting.set(role, pending);
+    try {
+      const handle = await pending;
+
+      if (closing)
+        throw new Error(role + " restart interrupted by fixture cleanup");
+
+      return handle;
+    } finally {
+      restarting.delete(role);
+    }
+  }
+
+  function close(): Promise<void> {
+    closing ??= release();
+
+    return closing;
+  }
+
+  async function release(): Promise<void> {
     const errors: unknown[] = [];
+
+    // Vitest can start teardown while a replacement is still proving readiness.
+    // Join its publication before stopping clients and dropping the clone.
+    for (const result of await Promise.allSettled(restarting.values())) {
+      if (result.status === "rejected") errors.push(result.reason);
+    }
 
     const actions: { stage: string; close: () => Promise<void> | undefined }[] =
       [
@@ -466,18 +524,18 @@ async function startProductionFaultFixture(
           headers: { "X-Maister-Cron-Token": cronToken },
         });
       },
-      async restartWeb(): Promise<RealWeb> {
-        web = await web!.restart();
+      restartWeb: () =>
+        restart("Web", async () => {
+          web = await web!.restart();
 
-        return web;
-      },
-      async restartSupervisor(
-        overrides?: Partial<RealSupervisorOptions>,
-      ): Promise<RealSupervisor> {
-        supervisor = await supervisor!.restart(overrides);
+          return web;
+        }),
+      restartSupervisor: (overrides) =>
+        restart("Supervisor", async () => {
+          supervisor = await supervisor!.restart(overrides);
 
-        return supervisor;
-      },
+          return supervisor;
+        }),
       async holdWrite(
         input: Omit<Parameters<typeof holdDatabaseWrite>[0], "pool">,
       ): Promise<DatabaseFaultBarrier> {

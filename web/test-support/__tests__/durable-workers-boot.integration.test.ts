@@ -42,7 +42,7 @@ import {
   startMainAndBrainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
-import { postgresDiagnostics } from "@/test-support/production-fault-fixture";
+import { retainWorkerPostgresDiagnostics } from "@/test-support/production-fault-fixture";
 import {
   startRealSupervisor,
   type RealSupervisor,
@@ -226,17 +226,8 @@ const domains: DomainRow[] = [
 ];
 
 describe("P0-2 durable workers in the production web boot", () => {
-  beforeEach(({ onTestFailed, task }) => {
-    onTestFailed(async () => {
-      if (!testDatabase) return;
-      const diagnostics = await postgresDiagnostics(testDatabase);
-
-      await writeFile(
-        path.join(logs, `durable-workers-postgres-${task.id}.json`),
-        JSON.stringify({ test: task.name, ...diagnostics }, null, 2),
-        { mode: 0o600 },
-      );
-    }, 30_000);
+  beforeEach((context) => {
+    retainWorkerPostgresDiagnostics(context, testDatabase, logs);
   });
 
   beforeAll(async () => {

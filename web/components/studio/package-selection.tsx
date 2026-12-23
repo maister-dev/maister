@@ -4,7 +4,7 @@ import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 import { notFound, redirect } from "next/navigation";
 
-import { requireActiveSession } from "@/lib/authz";
+import { requireActiveSession, requireSession } from "@/lib/authz";
 import { isMaisterError } from "@/lib/errors";
 import { resolveStudioPackageByRef } from "@/lib/studio/load";
 import {
@@ -17,12 +17,20 @@ export async function loadStudioPackagePage(
   segments: string[],
   query: Record<string, string | string[] | undefined>,
 ) {
-  const user = await requireActiveSession().catch((error: unknown) => {
+  const user = await requireActiveSession().catch(async (error: unknown) => {
     if (isMaisterError(error)) {
       if (error.code === "PASSWORD_CHANGE_REQUIRED")
         redirect("/change-password");
       if (error.code === "UNAUTHENTICATED") redirect("/login");
-      if (error.code === "ACCOUNT_INACTIVE") notFound();
+      if (error.code === "ACCOUNT_INACTIVE") {
+        // Navigation can reuse the layout. Invalidate the session here too,
+        // using the same request-cached identity as requireActiveSession.
+        const session = await requireSession();
+        const reason =
+          session.accountStatus === "disabled" ? "disabled" : "pending";
+
+        redirect(`/api/auth/session-invalidated?reason=${reason}`);
+      }
     }
     throw error;
   });

@@ -212,9 +212,23 @@ test("assignment queue actions: take over → release → claim stay consistent 
   page,
   assignment: fx,
 }) => {
-  await page.goto(`/projects/${fx.slug}`);
+  async function postAssignment(
+    action: "take-over" | "release" | "claim",
+    activate: () => Promise<void>,
+  ): Promise<void> {
+    const [request] = await Promise.all([
+      page.waitForRequest(
+        (r) =>
+          r.url().endsWith(`/api/assignments/${fx.assignmentId}/${action}`) &&
+          r.method() === "POST",
+      ),
+      activate(),
+    ]);
+    const response = await request.response();
 
-  await expect(page.getByRole("heading", { name: "HITL inbox" })).toBeVisible();
+    expect(response, request.failure()?.errorText ?? action).not.toBeNull();
+    expect(response?.status(), action).toBe(200);
+  }
 
   // The inbox does NOT name the claim owner — no surface on the board does for
   // an ASSIGNMENT claim. (`flight-card` renders "claimed by" only for an
@@ -229,42 +243,52 @@ test("assignment queue actions: take over → release → claim stay consistent 
     name: "Human-in-the-loop inbox",
   });
 
-  const takeOverResponse = page.waitForResponse(
-    (r) =>
-      r.url().endsWith(`/api/assignments/${fx.assignmentId}/take-over`) &&
-      r.request().method() === "POST",
+  const takeOver = inbox.getByRole("button", {
+    name: "Take over",
+    exact: true,
+  });
+  const release = inbox.getByRole("button", { name: "Release", exact: true });
+  const claim = inbox.getByRole("button", { name: "Claim", exact: true });
+
+  // The page observes checkout state asynchronously. Hold just that read
+  // until the assignment control can receive a real pointer press.
+  const checkout = Promise.withResolvers<void>();
+
+  await page.route(
+    `**/api/projects/${fx.slug}/persist-config?view=workflow`,
+    async (route) => {
+      await checkout.promise;
+      await route.continue();
+    },
+    { times: 1 },
   );
+  try {
+    await page.goto(`/projects/${fx.slug}`);
+    await expect(
+      page.getByRole("heading", { name: "HITL inbox" }),
+    ).toBeVisible();
+    await expect(takeOver).toBeEnabled();
+    await takeOver.hover();
+    await postAssignment("take-over", async () => {
+      await page.mouse.down();
+      try {
+        checkout.resolve();
+        await expect(
+          page.getByRole("main").getByTestId("config-persist-status"),
+        ).toBeVisible();
+      } finally {
+        await page.mouse.up();
+      }
+    });
+  } finally {
+    checkout.resolve();
+  }
 
-  // Seeded as claimed by another actor → the only offered action is Take over.
-  await inbox.getByRole("button", { name: "Take over", exact: true }).click();
-  expect((await takeOverResponse).status()).toBe(200);
-  await expect(
-    inbox.getByRole("button", { name: "Release", exact: true }),
-  ).toBeVisible();
-
-  const releaseResponse = page.waitForResponse(
-    (r) =>
-      r.url().endsWith(`/api/assignments/${fx.assignmentId}/release`) &&
-      r.request().method() === "POST",
-  );
-
-  await inbox.getByRole("button", { name: "Release", exact: true }).click();
-  expect((await releaseResponse).status()).toBe(200);
-  await expect(
-    inbox.getByRole("button", { name: "Claim", exact: true }),
-  ).toBeVisible();
-
-  const claimResponse = page.waitForResponse(
-    (r) =>
-      r.url().endsWith(`/api/assignments/${fx.assignmentId}/claim`) &&
-      r.request().method() === "POST",
-  );
-
-  await inbox.getByRole("button", { name: "Claim", exact: true }).click();
-  expect((await claimResponse).status()).toBe(200);
-  await expect(
-    inbox.getByRole("button", { name: "Release", exact: true }),
-  ).toBeVisible();
+  await expect(release).toBeVisible();
+  await postAssignment("release", () => release.click());
+  await expect(claim).toBeVisible();
+  await postAssignment("claim", () => claim.click());
+  await expect(release).toBeVisible();
 
   await page.goto(`/runs/${fx.runId}`);
   await expect(

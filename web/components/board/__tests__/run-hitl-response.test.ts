@@ -17,6 +17,9 @@ vi.mock("next-intl", () => ({
     `${namespace}.${key}`,
 }));
 
+// Render the interactive state so hydration cannot mask a missing claim lock.
+vi.mock("@/lib/use-is-client", () => ({ useIsClient: () => true }));
+
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
 }));

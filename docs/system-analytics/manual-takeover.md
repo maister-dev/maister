@@ -308,7 +308,11 @@ delta, so neither file restates the other.
   `action_completion.source = 'human_rework'`); `reconcile.ts` excludes only
   actively pending S1/S2/S3 windows so post-return crashes on later nodes still
   reconcile normally.
-- `abandonRun`'s `releaseHumanWorking` path (guarded by `workbenchClaimHoldsTree` under `workspaces → runs` row locks).
+- The abandon route checks `workbenchClaimHoldsTree` before releasing a
+  human takeover. It locks the workspace `FOR UPDATE`, then the Run
+  `FOR NO KEY UPDATE`. The latter serializes status changes while allowing
+  an in-flight command to verify its Run foreign key and release its shared
+  lock on the execution assignment.
 
 **Differs from the ADR-030 takeover:**
 

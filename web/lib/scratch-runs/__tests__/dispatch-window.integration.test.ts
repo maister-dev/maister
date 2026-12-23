@@ -858,6 +858,9 @@ it("S3 transport: a held parked exit is fenced before the canonical scratch cons
       );
 
     expect((await oldInput.awaitReached(15_000)).status).toBe(410);
+    // The short permission cap is the epoch-1 fault. Restore the normal host
+    // policy before releasing the refusal that admits the recovery prompt.
+    await fixture.restartSupervisor({ env: {} });
     const foreignKeyReader = await fixture.database.pool.connect();
 
     try {

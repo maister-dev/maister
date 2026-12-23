@@ -117,6 +117,21 @@ test("External browser diagnostics match the exact built invocation, selection a
   assert.equal(failed.phase, "playwright");
   assert.equal(failed.passed, null);
   assert.equal(failed.exitCode, 7);
+
+  const request = { method: "POST", operation: "take-over", startMs: 412, durationMs: null, status: null, failure: null };
+  const serverError = { atMs: 370, source: "api-run-abandon", level: 50, status: 500, sqlState: "40P01" };
+  const server = { log: "read", omitted: 0, errors: [serverError] };
+  const diagnostic = { steps: [], declaration: 211, durationMs: 30000, status: "timedOut", trace: "read", omitted: 0, requests: [request], server };
+  const record = { ...diagnostic, invocation, url: "private", requests: [{ ...request, headers: "secret" }],
+    server: { ...server, errors: [{ ...serverError, err: "private", query: "private" }] } };
+  const failure = browserFailure => ciTestReceipt(context, { ...sample, exitCode: 1 },
+    { ...lane, phase: "playwright", browserFailure });
+  assert.deepEqual(failure(record).firstBrowserFailure, diagnostic);
+  assert.throws(() => failure({ ...record, invocation: "other" }), /owner mismatch/);
+  assert.throws(() => failure({ ...record, requests: Array(13).fill(request) }));
+  assert.throws(() => failure({ ...record, requests: [{ ...request, failure: "secret" }] }));
+  assert.throws(() => failure({ ...record, server: { ...server, errors: Array(7).fill(serverError) } }));
+  assert.throws(() => failure({ ...record, server: { ...server, errors: [{ ...serverError, source: "secret" }] } }));
 });
 
 test("browser lanes retain only their own bounded diagnostics across sequential builds", () => {
@@ -529,6 +544,9 @@ test("missing routine and mandatory paths fail independently", () => {
 
   assert.equal(measured.length, 1);
   assert.equal(measured[0].env.MAISTER_TEST_CI_RECEIPT, "1");
+  // The remainder builds the full Web app for the scheduler clock fixture.
+  assert.equal(measured[0].env.MAISTER_BUILD_PROFILE, "cold-no-maps");
+  assert.equal(measured[0].env.TURBO_TASKS_AVAILABLE_PARALLELISM, "2");
   assert(measured[0].run.trim().endsWith("node scripts/observe-tests.mjs cold pnpm --filter maister-web test:integration:remainder"));
   assert(job.steps.some(step => step.run === "node scripts/ci-test-receipt.mjs" && step.if.includes("always()")));
   const uploads = job.steps.filter(step => step.uses?.startsWith("actions/upload-artifact@"));

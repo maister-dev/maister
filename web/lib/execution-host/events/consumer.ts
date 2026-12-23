@@ -101,13 +101,27 @@ function activeClaimPredicate(now: Date, owner: string) {
 // Claims serialize host ACK ownership. Delivery is still at-least-once (a
 // claim can expire while a web process is paused), so ingest remains the sole
 // exactly-once boundary.
-export async function claimRuntimeEventStream(input: {
+type StreamClaimInput = {
   db: Db;
   executionHostId: string;
   owner: string;
   now?: Date;
   leaseMs?: number;
-}): Promise<RuntimeEventStreamClaim | null> {
+};
+
+export async function claimRuntimeEventStream(
+  input: StreamClaimInput,
+): Promise<RuntimeEventStreamClaim | null> {
+  return (await openStreamCursor(input))?.claim ?? null;
+}
+
+// A contested ACK lease does not invalidate the durable replay cursor.
+// Read both under the same lock, including the gap-safe contiguous prefix.
+async function openStreamCursor(input: StreamClaimInput): Promise<{
+  claim: RuntimeEventStreamClaim | null;
+  afterSequence: string | undefined;
+  contestedUntil: Date | null;
+} | null> {
   const now = input.now ?? new Date();
   const leaseMs = input.leaseMs ?? CLAIM_LEASE_MS;
   const expiresAt = new Date(now.getTime() + leaseMs);
@@ -118,6 +132,7 @@ export async function claimRuntimeEventStream(input: {
         id: executionEventStreams.id,
         streamId: executionEventStreams.streamId,
         lastContiguousSequence: executionEventStreams.lastContiguousSequence,
+        claimExpiresAt: executionEventStreams.claimExpiresAt,
         lastAckConfirmedSequence:
           executionEventStreams.lastAckConfirmedSequence,
       })
@@ -144,13 +159,24 @@ export async function claimRuntimeEventStream(input: {
       )
       .returning({ id: executionEventStreams.id });
 
-    if (!updated[0]) return null;
+    const afterSequence = stream.lastContiguousSequence?.toString();
+
+    if (!updated[0])
+      return {
+        claim: null,
+        afterSequence,
+        contestedUntil: stream.claimExpiresAt,
+      };
 
     return {
-      streamRowId: stream.id,
-      streamId: stream.streamId,
-      afterSequence: stream.lastContiguousSequence?.toString(),
-      acknowledgedThrough: stream.lastAckConfirmedSequence?.toString(),
+      claim: {
+        streamRowId: stream.id,
+        streamId: stream.streamId,
+        afterSequence,
+        acknowledgedThrough: stream.lastAckConfirmedSequence?.toString(),
+      },
+      afterSequence,
+      contestedUntil: null,
     };
   });
 }
@@ -317,13 +343,22 @@ export async function consumeRuntimeEventStreamOnce(input: {
     reconnectRequired: false,
     reconnectReason: null,
   };
-  let claim = await claimRuntimeEventStream({
+  const cursor = await openStreamCursor({
     db: input.db,
     executionHostId: input.executionHostId,
     owner: input.owner,
     now: now(),
   });
+  let claim = cursor?.claim ?? null;
   const controller = new AbortController();
+  // An idle follower may see no new frame after a crashed holder's last
+  // commit. Reopen at lease expiry to claim and ACK that committed tail.
+  const takeover = cursor?.contestedUntil
+    ? setTimeout(
+        () => controller.abort(),
+        Math.max(0, cursor.contestedUntil.getTime() - now().getTime()),
+      )
+    : undefined;
   const stop = (): void => controller.abort();
 
   input.signal?.addEventListener("abort", stop, { once: true });
@@ -399,7 +434,7 @@ export async function consumeRuntimeEventStreamOnce(input: {
 
       try {
         for await (const envelope of input.transport.streamRuntimeEvents({
-          afterSequence: claim?.afterSequence,
+          afterSequence: cursor?.afterSequence,
           signal: controller.signal,
         })) {
           if (buffer.isClosed) break;
@@ -450,9 +485,10 @@ export async function consumeRuntimeEventStreamOnce(input: {
         summary.staleEpochs += result.staleEpochCount;
         input.onProgress?.();
 
-        // A bootstrap connection has no stream row to claim until its first
-        // durable insert. Claim before ACK so only one manager owns the
-        // durable acknowledgement watermark thereafter.
+        // Wake projection for committed work even if another reader still
+        // owns the ACK. Only the holder may advance the host watermark.
+        if (result.acceptedCount > 0) runEventWakeBus.wakeProjection();
+        clearTimeout(takeover);
         claim ??= await claimRuntimeEventStream({
           db: input.db,
           executionHostId: input.executionHostId,
@@ -490,10 +526,6 @@ export async function consumeRuntimeEventStreamOnce(input: {
           }
           lastAck = BigInt(result.contiguousThrough);
         }
-        // ACK is deliberately independent from every read-model reducer. The
-        // durable ingest row is sufficient for replay; a projection failure is
-        // retried through its own cursor and cannot trap the host outbox.
-        if (result.acceptedCount > 0) runEventWakeBus.wakeProjection();
         if (summary.received >= maxEvents) break;
       }
     } finally {
@@ -519,6 +551,7 @@ export async function consumeRuntimeEventStreamOnce(input: {
     });
     throw error;
   } finally {
+    clearTimeout(takeover);
     controller.abort();
     input.signal?.removeEventListener("abort", stop);
   }

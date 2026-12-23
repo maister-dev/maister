@@ -908,6 +908,14 @@ the pass as `claim_lost` after the commit and logs
 after every committed batch and confirmed ACK, so a healthy pass that stays open
 longer than the 300 s stall window is not replaced.
 
+When another manager holds the ACK lease, a reader still resumes after the
+committed contiguous sequence read under the stream lock. Starting from the
+beginning could fill every bounded batch with the same duplicates while a
+later command waited for delivery. A competing reader may commit a batch and
+wake projection. It must acquire the lease before sending an ACK. If the
+stream stays idle, the reader reopens at the observed lease expiry so a
+survivor can acknowledge the committed tail after the previous holder exits.
+
 **Host subscriber pump.** `GET /runtime-events` keeps its open contract: the
 `Last-Event-ID` grammar, the first page read before the headers so a lost floor
 or a replaced stream still answers `409`, and the frame format

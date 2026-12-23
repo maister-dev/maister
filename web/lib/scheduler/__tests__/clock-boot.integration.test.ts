@@ -35,10 +35,12 @@ describe("scheduler clock in a production web", () => {
   let worktreesRoot = "";
 
   beforeAll(async () => {
+    root = await mkdtempReal("scheduler-clock-boot-");
+    // The full build needs neither a live database nor a running Supervisor.
+    await buildProductionWeb(path.join(root, "next-build.log"));
     database = await startMainAndBrainPostgresTestDb({
       databaseName: "scheduler_clock_boot",
     });
-    root = await mkdtempReal("scheduler-clock-boot-");
     runtimeRoot = path.join(root, "web");
     worktreesRoot = path.join(root, "worktrees");
     const supervisorRoot = path.join(root, "supervisor");
@@ -55,7 +57,6 @@ describe("scheduler clock in a production web", () => {
     });
     await seedAdmin(database.db);
     await seedMember(database.db);
-    await buildProductionWeb(path.join(root, "next-build.log"));
   }, 900_000);
 
   afterAll(async () => {

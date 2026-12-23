@@ -85,6 +85,7 @@ import {
 } from "@/lib/execution-host/project-placement";
 import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import { reservedHostOccupancy } from "@/lib/execution-host/host-capacity-evidence";
+import { driveRemotePreparation } from "@/test-support/remote-agent-case";
 import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-preparation";
 import {
   recoverWorkspacePreparation,
@@ -1509,7 +1510,15 @@ describe("Phase 2 — Remote Operational Execution (workspace: none)", () => {
       .update(executionCommands)
       .set({ state: "accepted", attempts: 1 })
       .where(eq(executionCommands.id, prepCmd.id));
-    expect((await readPoolWork(db, "agent")).due).toBe(false);
+    // Neither pool has a future deadline. Sleep until a wake or the normal
+    // reconciliation interval, even with an accepted host command in flight.
+    expect([
+      await readPoolWork(db, "agent"),
+      await readPoolWork(db, "flow"),
+    ]).toEqual([
+      { due: false, waitMs: 1_000 },
+      { due: false, waitMs: 1_000 },
+    ]);
 
     // 4. Even after materialization gen=1 + V3 baseline gen=0 (before advance(1)), still NOT ready!
     const wsHandle = `ws_${randomUUID().replaceAll("-", "")}`;
@@ -6856,44 +6865,32 @@ describe("T20 — Slice S1 repository-free operational qualification (direct, WS
       .onConflictDoNothing();
   }
 
-  async function driveOperationalPreparationToReady(
+  async function prepareAcrossCaptureRestart(
     db: Db,
     pair: RemoteOperationalHostPair,
     runId: string,
-    opts?: {
-      restartAfterCapture?: boolean;
-      dropCaptureAckOnce?: boolean;
-    },
   ): Promise<void> {
-    let restarted = false;
     let droppedCaptureAck = false;
     const deadline = Date.now() + 60_000;
     while (Date.now() < deadline) {
       const [run] = await db.select().from(runs).where(eq(runs.id, runId));
       if (!run) throw new Error(`Run ${runId} disappeared during preparation`);
-      if (run.status !== "Pending") return;
+      if (run.status !== "Pending")
+        throw new Error(`Run ${runId} left preparation before restart`);
 
-      const openCmds = await db
+      const pending = await db
         .select()
         .from(executionCommands)
-        .where(eq(executionCommands.runId, runId));
-      const pending = openCmds.filter(
-        (c) =>
-          (c.kind === "workspace.prepare" ||
-            c.kind === "workspace.materialize" ||
-            c.kind === "workspace.integrity.capture" ||
-            c.kind === "workspace.integrity.advance") &&
-          c.state !== "succeeded" &&
-          c.state !== "failed",
-      );
+        .where(
+          and(
+            eq(executionCommands.runId, runId),
+            eq(executionCommands.executionHostId, pair.hostId),
+            eq(executionCommands.state, "queued"),
+          ),
+        );
 
       for (const cmd of pending) {
-        if (
-          opts?.dropCaptureAckOnce &&
-          !droppedCaptureAck &&
-          cmd.kind === "workspace.integrity.capture" &&
-          pair.mode !== "direct"
-        ) {
+        if (cmd.kind === "workspace.integrity.capture" && !droppedCaptureAck) {
           droppedCaptureAck = true;
           pair.dropNextCommandReply("sendWorkspaceIntegrityCommand");
           // Delivery returns false (unknown_outcome/timeout) because reply was dropped after accept.
@@ -6929,49 +6926,29 @@ describe("T20 — Slice S1 repository-free operational qualification (direct, WS
           }
           continue;
         }
-        await recoverWorkspacePreparation(db, cmd, pair.transport, new Date());
+        if (cmd.kind === "workspace.prepare")
+          await recoverWorkspacePreparation(
+            db,
+            cmd,
+            pair.transport,
+            new Date(),
+          );
       }
 
       await pair.drainEvents(runId);
+      const [current] = await db.select().from(runs).where(eq(runs.id, runId));
+      const baseline = current?.operationalIntegrityBaseline;
 
-      // Optional real supervisor restart right after capture(0) commits!
-      if (opts?.restartAfterCapture && !restarted) {
-        const [checkRun] = await db.select().from(runs).where(eq(runs.id, runId));
-        if (
-          checkRun?.operationalIntegrityBaseline &&
-          "version" in checkRun.operationalIntegrityBaseline &&
-          checkRun.operationalIntegrityBaseline.version === 3 &&
-          checkRun.operationalIntegrityBaseline.generation === 0
-        ) {
-          restarted = true;
-          await pair.restartSupervisor();
-        }
-      }
+      if (
+        baseline &&
+        "version" in baseline &&
+        baseline.version === 3 &&
+        baseline.generation === 0
+      ) {
+        expect(droppedCaptureAck).toBe(true);
+        await pair.restartSupervisor();
+        await driveRemotePreparation(db, pair, runId, deadline - Date.now());
 
-      // Publish workspace input captures (uploads packaged skill bundle via real transport)
-      await recoverWorkspaceInputCaptures(
-        db,
-        pair.transport,
-        (rid, err) => {
-          throw new Error(
-            `T20 recoverWorkspaceInputCaptures failed for ${rid}: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        },
-        runId,
-      );
-
-      // Check if workspace preparation is now ready (gen === 1 clean)
-      const [readyRow] = await db
-        .select({ id: runs.id })
-        .from(runs)
-        .where(
-          and(
-            eq(runs.id, runId),
-            eq(runs.status, "Pending"),
-            workspacePreparationReadySql(sql`${runs.id}`),
-          ),
-        );
-      if (readyRow) {
         return;
       }
       await new Promise((r) => setTimeout(r, 30));
@@ -7143,10 +7120,9 @@ describe("T20 — Slice S1 repository-free operational qualification (direct, WS
         }
         const cleanRunId = launchedClean.runId;
 
-        await driveOperationalPreparationToReady(db, pair, cleanRunId, {
-          restartAfterCapture: mode === "wss",
-          dropCaptureAckOnce: mode === "wss",
-        });
+        if (mode === "wss")
+          await prepareAcrossCaptureRestart(db, pair, cleanRunId);
+        else await driveRemotePreparation(db, pair, cleanRunId, 60_000);
 
         await runSingleOperationalTurn(db, pair, cleanRunId);
 
@@ -7301,7 +7277,7 @@ describe("T20 — Slice S1 repository-free operational qualification (direct, WS
         if (!("runId" in launchedDirty)) throw new Error("Expected dirty runId");
         const dirtyRunId = launchedDirty.runId;
 
-        await driveOperationalPreparationToReady(db, pair, dirtyRunId);
+        await driveRemotePreparation(db, pair, dirtyRunId, 60_000);
         await runSingleOperationalTurn(db, pair, dirtyRunId);
 
         const [dirtyRun] = await db
@@ -7412,7 +7388,7 @@ describe("T20 — Slice S1 repository-free operational qualification (direct, WS
         if (!("runId" in launchedIndet)) throw new Error("Expected indet runId");
         const indetRunId = launchedIndet.runId;
 
-        await driveOperationalPreparationToReady(db, pair, indetRunId);
+        await driveRemotePreparation(db, pair, indetRunId, 60_000);
         // Lower entry ceiling to 1 right before turn: pre_create/pre_prompt have 0 entries (clean),
         // then agent creates 2 files -> terminal verify exceeds limit (2 > 1) -> indeterminate!
         await db

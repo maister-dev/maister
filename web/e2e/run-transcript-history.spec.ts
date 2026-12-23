@@ -7,6 +7,7 @@ import { expect } from "@playwright/test";
 import { retireFixtureRuns, withE2EDb, withE2ETransaction } from "./_seed/db";
 import { loadWorkbench } from "./_seed/fixtures";
 import { test as base } from "./_seed/isolated-admin";
+import { waitForRouteRefresh } from "./helpers/route-refresh";
 
 type HistoryFixture = {
   agentRunId: string;
@@ -742,6 +743,7 @@ for (const surface of ["agent", "node"] as const) {
     await scrollWithinDocument(reading, 0.35);
     await expect(reading).toBeInViewport();
     const before = (await reading.boundingBox())!.y;
+    const documentStart = await page.evaluate(() => performance.timeOrigin);
 
     await compact.evaluate((button: HTMLButtonElement) =>
       button.focus({ preventScroll: true }),
@@ -764,6 +766,12 @@ for (const surface of ["agent", "node"] as const) {
     await detailed.press("Space");
     await expect(detailed).toHaveAttribute("aria-pressed", "true");
     await expect(transcript).toContainText("first boundary result");
+    expect(new URL(page.url()).searchParams.get("transcriptView")).toBe(
+      "detailed",
+    );
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(
+      documentStart,
+    );
   });
 }
 
@@ -920,7 +928,12 @@ for (const surface of ["agent", "node"] as const) {
     const runId = surface === "node" ? fixture.flowRunId : fixture.agentRunId;
 
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-    await page.goto(`/runs/${runId}`);
+    const liveRefresh = waitForRouteRefresh(
+      page,
+      (url) => url.pathname === `/runs/${runId}`,
+    );
+
+    await page.goto(`/runs/${runId}?unrelated=value#anchor`);
     const first = userRow(page, ids[0]);
     const repeat = userRow(page, ids[2]);
     const preview = first.getByTestId("user-message-preview");
@@ -949,6 +962,12 @@ for (const surface of ["agent", "node"] as const) {
       compactPrompt,
     );
     const summary = first.locator("summary").first();
+    // Seed history once before toggling, without starting another router update.
+    const entry = await page.evaluate(() => {
+      window.history.replaceState({ ...window.history.state, retained: 7 }, "");
+
+      return { origin: performance.timeOrigin, length: window.history.length };
+    });
 
     await summary.focus();
     await page.keyboard.press("Enter");
@@ -961,16 +980,17 @@ for (const surface of ["agent", "node"] as const) {
     await expect(skills).toContainText("workspace/skill-20/SKILL.md");
     await expect(first).toContainText("Task <unsafe>");
     await expect(first.locator("unsafe")).toHaveCount(0);
-    await page.evaluate(() => {
-      const url = new URL(window.location.href);
-
-      url.searchParams.set("unrelated", "value");
-      url.hash = "anchor";
-      window.history.replaceState({ retained: 7 }, "", url);
-    });
+    await liveRefresh;
+    await expect(skills).toHaveAttribute("open", "");
     await summary.click();
     await expect(first.locator("details").first()).not.toHaveAttribute("open");
-    expect(await page.evaluate(() => window.history.state.retained)).toBe(7);
+    expect(
+      await page.evaluate(() => ({
+        origin: performance.timeOrigin,
+        length: window.history.length,
+        retained: window.history.state.retained,
+      })),
+    ).toEqual({ ...entry, retained: 7 });
     expect(new URL(page.url()).searchParams.get("unrelated")).toBe("value");
     expect(new URL(page.url()).hash).toBe("#anchor");
     await summary.click();

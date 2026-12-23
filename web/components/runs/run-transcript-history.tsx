@@ -314,6 +314,19 @@ export function RunTranscriptHistory({
 
     return owner instanceof HTMLElement ? owner : null;
   }, []);
+  // Resize and live refresh can precede the native scroll event. Do not
+  // overwrite a reader's move or consume its delta before onScroll sees it.
+  const canFollowTail = useCallback(
+    (owner: HTMLElement): boolean => {
+      return (
+        !parentPeekOpen.current &&
+        following.current &&
+        (!positioned.current ||
+          Math.abs(owner.scrollTop - scrollPosition.current) < 1)
+      );
+    },
+    [parentPeekOpen],
+  );
   const viewport = useCallback((): { top: number; bottom: number } => {
     const nested = host.current?.closest<HTMLElement>(
       '[data-testid="run-peek-scroll"]',
@@ -1198,14 +1211,15 @@ export function RunTranscriptHistory({
     // While a child peek is open, its navigation owns the parent scroll.
     if (
       pendingBottom.current &&
-      (!parentPeekOpen.current || pendingBottom.current === "requested") &&
       owner &&
-      end.current
+      end.current &&
+      (pendingBottom.current === "requested" || canFollowTail(owner))
     ) {
       const bounds = viewport();
 
       owner.scrollTop +=
         end.current.getBoundingClientRect().bottom - bounds.bottom;
+      scrollPosition.current = owner.scrollTop;
       positioned.current = true;
     } else if (
       pendingAnchor.current &&
@@ -1231,9 +1245,8 @@ export function RunTranscriptHistory({
           element.getBoundingClientRect().top - saved.top + movement;
         if (readingKey) positioned.current = true;
       }
-    }
-    if (owner && (pendingBottom.current || pendingAnchor.current))
       scrollPosition.current = owner.scrollTop;
+    }
     pendingBottom.current = null;
     pendingAnchor.current = null;
     // Native scroll events can coalesce with a refresh's anchor restoration.
@@ -1248,7 +1261,7 @@ export function RunTranscriptHistory({
     viewport,
     maybeLoadEarlier,
     maybeLoadLater,
-    parentPeekOpen,
+    canFollowTail,
     readingKey,
   ]);
 
@@ -1333,12 +1346,7 @@ export function RunTranscriptHistory({
     const onViewportChange = (): void => {
       if (nested instanceof HTMLElement && host.current)
         host.current.style.paddingBottom = `${Math.max(0, nested.getBoundingClientRect().bottom - window.innerHeight)}px`;
-      if (
-        !parentPeekOpen.current &&
-        following.current &&
-        positioned.current &&
-        end.current
-      ) {
+      if (positioned.current && end.current && canFollowTail(owner)) {
         owner.scrollTop +=
           end.current.getBoundingClientRect().bottom - viewport().bottom;
         scrollPosition.current = owner.scrollTop;
@@ -1363,7 +1371,7 @@ export function RunTranscriptHistory({
     publish,
     maybeLoadEarlier,
     maybeLoadLater,
-    parentPeekOpen,
+    canFollowTail,
   ]);
 
   const pages = history.pages;

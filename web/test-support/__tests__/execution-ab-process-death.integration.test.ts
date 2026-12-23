@@ -124,6 +124,16 @@ describe("condition wait recovery", () => {
     ],
   });
 
+  let preparedRunId: string;
+
+  // Both fault scenarios start from the same prerequisite, each in its own
+  // stack. Charge real admission and the ACP turn to setup, not to recovery.
+  beforeEach(async () => {
+    if (!fixture) throw new Error("condition wait fixture was not provisioned");
+    preparedRunId = await fixture.launchFlow(manifest);
+    await completedPrompt(preparedRunId);
+  }, 180_000);
+
   async function createWaitSignalSender(
     current: ProductionFaultFixture,
   ): Promise<(runId: string, waitId: string) => Promise<Response>> {
@@ -154,10 +164,7 @@ describe("condition wait recovery", () => {
 
     if (!current) throw new Error("condition wait fixture was not provisioned");
 
-    const runId = await current.launchFlow(manifest);
-
-    // Start the parking deadline after the preparatory ACP prompt has settled.
-    await completedPrompt(runId);
+    const runId = preparedRunId;
     const readWait = async () =>
       (
         await current.database.pool.query<{
@@ -355,9 +362,7 @@ describe("condition wait recovery", () => {
     const current = fixture;
 
     if (!current) throw new Error("condition wait fixture was not provisioned");
-    const cancelledRunId = await current.launchFlow(manifest);
-
-    await completedPrompt(cancelledRunId);
+    const cancelledRunId = preparedRunId;
     const readStoppedWait = async () =>
       (
         await current.database.pool.query<{
@@ -1004,14 +1009,31 @@ it("D1: supervisor death during NeedsInput preserves the 503 response intent and
     },
   });
   const runId = await fixture.launchFlow();
+  // A bound Run can still be preparing its workspace and session. Start the
+  // permission deadline only once the initial prompt has a durable target.
+  const initialPrompt = await poll(
+    async () => {
+      const [prompt] = await commands(runId, "session.prompt");
+
+      if (!prompt) return null;
+      expect(prompt.assignment_epoch).toBe(1);
+      expect(prompt.target_session_id).toBeTruthy();
+      expect(["failed", "fenced"]).not.toContain(prompt.state);
+
+      return prompt;
+    },
+    90_000,
+    "initial Flow prompt bound to its first host session",
+  );
   const pending = await poll(
     async () => {
       const rows = await fixture!.database.pool.query<{
         id: string;
         status: string;
         acp_session_id: string;
+        host_session_id: string;
       }>(
-        "SELECT h.id, r.status, s.acp_session_id FROM hitl_requests h JOIN runs r ON r.id=h.run_id JOIN run_sessions s ON s.run_id=r.id WHERE r.id=$1 AND h.kind='permission' AND h.responded_at IS NULL",
+        "SELECT h.id, r.status, s.acp_session_id, s.host_session_id FROM hitl_requests h JOIN runs r ON r.id=h.run_id JOIN run_sessions s ON s.run_id=r.id WHERE r.id=$1 AND h.kind='permission' AND h.responded_at IS NULL",
         [runId],
       );
 
@@ -1021,6 +1043,7 @@ it("D1: supervisor death during NeedsInput preserves the 503 response intent and
     "production permission request and NeedsInput",
   );
 
+  expect(pending.host_session_id).toBe(initialPrompt.target_session_id);
   expect(pending.acp_session_id).toBeTruthy();
   const checkpoint = fixture.proxy.arm(
     {
@@ -1231,6 +1254,7 @@ it("D1: supervisor death during NeedsInput preserves the 503 response intent and
   const prompts = await commands(runId, "session.prompt");
 
   expect(prompts).toHaveLength(2);
+  expect(prompts[0]!.id).toBe(initialPrompt.id);
   const resumedPrompt = prompts.find(
     (command) => command.assignment_epoch === 2,
   )!;

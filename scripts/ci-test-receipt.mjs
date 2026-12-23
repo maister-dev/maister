@@ -5,6 +5,7 @@ import { glob, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { browserFailure } from "../web/e2e/browser-failure.ts";
 import { defaultBrowserOwners } from "../web/e2e/browser-fixture-profiles.ts";
 import { caseInventory } from "./vitest-case-inventory.mjs";
 import { assertCurrentReport, laneSuites, webRemainderFiles, webShardFiles } from "./run-stage-ab-tests.mjs";
@@ -208,6 +209,13 @@ export function ciTestReceipt(context, sample, recordedLane, build, report) {
     buildDigest = createHash("sha256").update(build.buildId).digest("hex");
   }
 
+  let firstBrowserFailure;
+  if (browser && exitCode !== 0 && lane?.browserFailure) {
+    assert.match(lane.invocation, /^[a-f0-9-]{36}$/u, "Missing browser failure owner");
+    assert(lane.browserFailure.invocation === lane.invocation, "Browser failure owner mismatch");
+    firstBrowserFailure = browserFailure.parse(lane.browserFailure);
+  }
+
   const metrics = {};
   for (const key of ["samples", "failedSamples", "missedTicks", "elapsedMs", "peakTreeKiB", "peakProcesses",
     "dockerSamples", "dockerFailures", "dockerStatsFailures", "dockerDeparturesOnFailure", "dockerRecheckFailures",
@@ -218,6 +226,7 @@ export function ciTestReceipt(context, sample, recordedLane, build, report) {
   return {
     schema: 1, job, group, revision, run, attempt, node, shard, observation: sample.observation,
     expectedSuites: files.length, passed, digest, buildDigest, phase, phaseMs, cleanupErrors, exitCode, moduleMs, timingProfile,
+    ...(firstBrowserFailure && { firstBrowserFailure }),
     complete: sample.complete, truncated: sample.truncated === true, metrics,
   };
 }
@@ -238,6 +247,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const browser = browserAttempt(env.GITHUB_JOB, group);
   const lane = await readOne(root, browser ? "test-resources-*/maister-e2e/processes/*/browser.json"
     : "test-resources-*/maister-ab-*/lane.json");
+  if (browser && lane && sample?.exitCode !== 0)
+    lane.browserFailure = await readOne(root, "test-resources-*/maister-e2e/processes/*/browser-failure.json");
   const unit = unitJobs.has(env.GITHUB_JOB);
   const reportFile = unit ? join(root, "vitest.json") : join(env.RUNNER_TEMP, "external-browser" + suffix + ".json");
   const report = (unit || browser) && sample?.exitCode === 0

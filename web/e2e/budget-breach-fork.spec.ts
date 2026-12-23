@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 
+import { expectActionAfterHydration } from "./helpers/action-hydration";
 import { browserBaseURL } from "./_seed/browser-address";
 import { loadRunFixture } from "./_seed/run-fixtures";
 
@@ -79,14 +80,16 @@ test.describe("Budget breach fork HITL surface", () => {
       },
     ]);
 
-    await page.goto(`/runs/${fx.runId}`);
-
     const panel = page
       .getByTestId("budget-breach-card")
       .filter({ visible: true });
 
-    await expect(panel).toBeVisible();
+    const raise = panel.getByTestId("budget-breach-raise");
 
+    await expectActionAfterHydration(raise, () =>
+      page.goto(`/runs/${fx.runId}`, { waitUntil: "commit" }),
+    );
+    await expect(panel).toBeVisible();
     const responsePromise = page.waitForResponse(
       (response) =>
         response
@@ -95,7 +98,7 @@ test.describe("Budget breach fork HITL surface", () => {
         response.request().method() === "POST",
     );
 
-    await panel.getByTestId("budget-breach-raise").click();
+    await raise.click();
 
     const response = await responsePromise;
 

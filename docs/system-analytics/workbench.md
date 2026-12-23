@@ -235,8 +235,9 @@ Compact groups routine tool activity and technical events into expandable
 summaries. User prompts, assistant replies, actionable questions, failed
 operations and attachments remain available. Detailed restores the individual
 entries and their disclosures in transcript order. Both views use the same
-authorized messages, pagination and live stream. The URL records an explicit
-choice so a reload restores the view.
+authorized messages, pagination and live stream. Switching views updates the
+current URL in place, preserving loaded pages, open disclosures and the reading
+position. An explicit reload restores the selected view.
 
 ## Compact USER presentation (Designed)
 
@@ -266,6 +267,10 @@ event, using closed SSR snapshots. User toggles replace the current entry,
 preserving unrelated query parameters, URL hash and `history.state`; restoration
 does not write history. Unloaded IDs remain in the URL. Shared links and
 back/forward restore each entry's choices without creating messages or fetching.
+Live Run refreshes preserve the current entry's transcript mode and disclosures,
+including edits made while the response is pending. Browser traversal supersedes
+that entry. The fullscreen graph follows traversal immediately so Back can
+restore focus to its opener while the server view is refreshing.
 
 ## Diff preparation, caching, and bounded git reads (Implemented)
 

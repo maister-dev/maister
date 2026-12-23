@@ -129,6 +129,64 @@ describe("RunMemorySummary & RunInspector integration", () => {
     }
   });
 
+  it("reconciles a stale mark after an older inspector snapshot replaces the row", async () => {
+    vi.useFakeTimers();
+    const root = createRoot(container);
+    const context = {
+      runId: "run-done",
+      blocks: [sampleBlock],
+      agentMemoryHash: null,
+    };
+    const show = (): void =>
+      root.render(
+        createElement(RunMemorySummary, {
+          runId: context.runId,
+          runStatus: "Done",
+          initialMemoryContext: structuredClone(context),
+        }),
+      );
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(
+        Response.json({
+          ...context,
+          blocks: [
+            {
+              ...sampleBlock,
+              items: [{ ...sampleBlock.items[0], statusBadge: "stale" }],
+            },
+          ],
+        }),
+      );
+
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await act(async () => show());
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!
+          .click(),
+      );
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>('[data-action="mark-stale"]')!
+          .click(),
+      );
+      expect(container.textContent).toContain("disclosure.badge.stale");
+      await act(async () => show());
+      await act(async () => vi.advanceTimersByTimeAsync(350));
+      expect(container.textContent).toContain("disclosure.badge.stale");
+      expect(fetchMock).toHaveBeenLastCalledWith(
+        "/api/runs/run-done/memory-context",
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      );
+    } finally {
+      await act(async () => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
   it("drops previously visible memory when a live read loses authority", async () => {
     vi.useFakeTimers();
     const root = createRoot(container);

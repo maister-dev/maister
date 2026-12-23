@@ -310,9 +310,10 @@ reconciles at startup and after its next database deadline even if a wake is
 lost, emitted by another process or arrives before waiting. Waiting uses the
 continuation workers' abortable `runEventWakeBus.waitForProjection` convention,
 with a one-second maximum reconciliation wait and at most 25 scheduler services
-per drain pass. A full pass without durable progress waits before resetting its
-scan; already-due but ineligible work does
-not create a tight loop. There is no `setInterval`, client polling or filesystem
+per drain pass. Without a future deadline the pool waits up to the full
+second for a wake. Only a known deadline can shorten that interval to as little
+as one millisecond. A full pass without durable progress waits before resetting
+its scan so that already-due but ineligible work cannot create a tight loop. There is no `setInterval`, client polling or filesystem
 polling. HTTP `after` callbacks and the existing 60-second scheduler and host
 reconciliation backstops remain useful but are not required for this worker's
 progress.

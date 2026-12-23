@@ -23,14 +23,18 @@ import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 
 import { and, eq, gt, isNotNull, isNull, sql } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { readLaunchResult } from "@/e2e/_seed/launch-stream";
+import {
+  readLaunchResult,
+  type LaunchStreamResult,
+} from "@/e2e/_seed/launch-stream";
 import * as schema from "@/lib/db/schema";
 import {
   startMainAndBrainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { retainWorkerPostgresDiagnostics } from "@/test-support/production-fault-fixture";
 import {
   startRealSupervisor,
   type RealSupervisor,
@@ -110,7 +114,7 @@ async function launchScratchToAdmission(
   runId: string;
   commandId: string;
   command: PromptCommandRow;
-  launched: Promise<unknown>;
+  launched: Promise<PromiseSettledResult<LaunchStreamResult>>;
 }> {
   const before = await promptIdsForKind(testDatabase.db, "scratch_message");
   const form = new FormData();
@@ -126,21 +130,19 @@ async function launchScratchToAdmission(
       attachments: [],
     }),
   );
-  const launched = apiFor(target)("/api/scratch-runs", {
+  const launch = apiFor(target)("/api/scratch-runs", {
     method: "POST",
     body: form,
-  })
-    .then(async (res) => {
-      if (res.status !== 200)
-        throw new Error(
-          `scratch launch answered ${res.status}: ${await res.text()}`,
-        );
+  }).then(async (res) => {
+    if (res.status !== 200)
+      throw new Error(
+        `scratch launch answered ${res.status}: ${await res.text()}`,
+      );
 
-      return readLaunchResult(res);
-    })
-    // The web under this launch is about to be signalled; a rejected stream is
-    // expected and must not surface as an unhandled rejection.
-    .catch(() => undefined);
+    return readLaunchResult(res);
+  });
+  // D2 and E deliberately kill the issuer. D1 must also prove the live result.
+  const launched = Promise.allSettled([launch]).then(([result]) => result);
   const accepted = await awaitOwnedPrompt(
     testDatabase.db,
     "scratch_message",
@@ -192,6 +194,10 @@ async function startedWorkerCount(target: RealWeb): Promise<number> {
 }
 
 describe("P0-2 durable worker concurrency and shutdown", () => {
+  beforeEach((context) => {
+    retainWorkerPostgresDiagnostics(context, testDatabase, logs);
+  });
+
   beforeAll(async () => {
     testDatabase = await startMainAndBrainPostgresTestDb({
       databaseName: "durable_workers_concurrency",
@@ -252,7 +258,7 @@ describe("P0-2 durable worker concurrency and shutdown", () => {
       "no durable owner runs in this boot, so the live-waiter/worker race is unreachable",
     ).toBeGreaterThanOrEqual(1);
 
-    const { runId } = await launchScratchToAdmission(web, {
+    const { runId, launched } = await launchScratchToAdmission(web, {
       terminalDelayMs: 2_000,
     });
 
@@ -261,6 +267,10 @@ describe("P0-2 durable worker concurrency and shutdown", () => {
       EVIDENCE_BUDGET_MS,
       "the single application of the raced command",
     );
+    const result = await launched;
+
+    if (result.status === "rejected") throw result.reason;
+    expect(result.value.runId).toBe(runId);
     // Hold past the worker's idle wake so a second applier would have landed.
     await new Promise((r) => setTimeout(r, 5_000));
     expect(await appliedPromptCount(runId)).toBe(1);

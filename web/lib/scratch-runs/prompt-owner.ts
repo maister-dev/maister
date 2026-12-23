@@ -511,11 +511,12 @@ export async function waitForScratchPrompt(
       command.applicationState === "applied"
     )
       return { errorReason };
-    if (command?.state === "failed" || command?.state === "fenced") throw cause;
-    if (isUnsettledPromptQuarantine(command ?? null))
+    if (!command || command.state === "failed" || command.state === "fenced")
+      throw cause;
+    if (isUnsettledPromptQuarantine(command))
       throw new ScratchPromptQuarantined(
         commandId,
-        command?.applicationError?.causeCode ?? null,
+        command.applicationError?.causeCode ?? null,
         cause,
       );
     throw new ScratchPromptContinuationPending(commandId, cause);

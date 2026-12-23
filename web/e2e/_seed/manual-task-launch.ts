@@ -13,6 +13,7 @@ import {
   PLATFORM_DEFAULT_RUNNER_ID,
 } from "./run-session";
 
+import { poll } from "@/test-support/durable-workers-ledger";
 import { git, initRepo } from "@/test-support/git-fixture";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 
@@ -213,6 +214,35 @@ export async function holdManualTaskLaunchRepository(
     await import("@/lib/project-config-persistence/repository-lock");
 
   return acquireRepositoryMutationFence(repo);
+}
+
+/** Leave the real busy receipt intact while the browser cancels this exact revision. */
+export async function holdBusyManualLaunch(
+  taskId: string,
+  intentId: string,
+  holdMs: number,
+): Promise<number> {
+  return withE2EDb((pool) =>
+    poll(
+      async () => {
+        // The worker rechecks due_at under this row's lock before claiming it.
+        const result = await pool.query<{ state_version: number }>(
+          `UPDATE task_launch_intents
+             SET due_at = clock_timestamp() + $3 * interval '1 millisecond'
+           WHERE id = $1 AND task_id = $2 AND basis->>'kind' = 'manual'
+             AND state = 'queued' AND reason = 'operation_busy'
+             AND run_id IS NULL AND dispatch_committed_at IS NULL
+           RETURNING state_version`,
+          [intentId, taskId, holdMs],
+        );
+
+        return result.rows[0]?.state_version;
+      },
+      20_000,
+      `manual launch ${intentId} deferred by the repository fence`,
+      100,
+    ),
+  );
 }
 
 /** Preparation may fail before publishing a workspace row; resolve its real owned checkout identity. */

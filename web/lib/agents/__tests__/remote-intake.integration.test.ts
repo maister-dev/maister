@@ -730,25 +730,14 @@ ${body}
             .select()
             .from(executionCommands)
             .where(eq(executionCommands.id, siblingPrepCmd!.id));
-          if (
-            currentPrep &&
-            currentPrep.state !== "succeeded" &&
-            currentPrep.state !== "failed"
-          ) {
+
+          if (currentPrep?.state === "queued") {
             await recoverWorkspacePreparation(
               db,
               currentPrep,
               pair.transport,
               new Date(),
-            ).catch((err: unknown) => {
-              if (
-                err instanceof MaisterError &&
-                err.details?.reason === "execution_host_command_not_owned"
-              ) {
-                return;
-              }
-              throw err;
-            });
+            );
           }
           await pair.drainEvents(siblingFlowRunId);
           [siblingWs] = await db

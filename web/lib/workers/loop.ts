@@ -27,7 +27,10 @@ export function runWorkerLoop(
 
       resource.runInAsyncScope(() => {
         Promise.resolve()
-          .then(work)
+          .then(() => {
+            // stop() can abort after scheduling but before this microtask runs.
+            if (!signal.aborted) return work();
+          })
           .then(
             () => {
               resource.emitDestroy();

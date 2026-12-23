@@ -269,6 +269,8 @@ jobs:
       - name: Integration tests outside the mandatory A/B and isolation jobs
         id: measured_integration
         env:
+          MAISTER_BUILD_PROFILE: cold-no-maps
+          TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
           MAISTER_TEST_CI_RECEIPT: "1"
           MAISTER_TEST_EVIDENCE_DIR: ${{ runner.temp }}/maister-observation
         run: |
@@ -791,6 +793,10 @@ jobs:
           MAISTER_BUILD_PROFILE: cold-no-maps
           TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
           MAISTER_TEST_WEB_ON_DEMAND_ROUTES: "1"
+          # Server-only lanes exercise production handlers and the login probe.
+          MAISTER_TEST_ISOLATION_SERVER_ROUTES: ${{ (matrix.part == 2 || matrix.part == 3) && '1' || '0' }}
+          # Parts 2 and 4 keep PostgreSQL live across Web and Supervisor restarts.
+          MAISTER_TEST_PRODUCTION_DB_STORAGE: ${{ (matrix.part == 2 || matrix.part == 4) && 'tmpfs' || 'volume' }}
         run: |
           set -o pipefail
           trap 'status=$?; printf "isolation_exit_code=%s\nisolation_end_seconds=%s\n" "$status" "$(( $(date +%s) - S52_JOB_STARTED_AT ))" >> "$MAISTER_TEST_EVIDENCE_DIR/timing.txt"' EXIT

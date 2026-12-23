@@ -224,9 +224,17 @@ for (const [locale, recovery] of [["en", "browser"], ["ru", "direct"], ["en", "p
         },
       ]);
       await page.goto("/inbox");
-      const inbox = page.getByTestId("hitl-card").filter({ hasText: title });
+      // During streaming the same card can also exist in a hidden server
+      // fragment outside main. Keep both visits scoped to the active Inbox.
+      const inbox = page
+        .getByRole("main")
+        .getByTestId("hitl-card")
+        .filter({ hasText: title, visible: true });
+      const disclosure = inbox.getByRole("button", { name: title });
 
-      await inbox.locator("button[aria-expanded]").first().click();
+      await expect(inbox).toHaveCount(1);
+      await disclosure.click();
+      await expect(disclosure).toHaveAttribute("aria-expanded", "true");
       const card = inbox.getByTestId("structured-ask-card");
 
       await card.getByTestId("structured-ask-recommendations").click();
@@ -426,27 +434,23 @@ for (const [locale, recovery] of [["en", "browser"], ["ru", "direct"], ["en", "p
             await staleTab.close();
           }
           await page.goto("/inbox", { waitUntil: "domcontentloaded" });
-          const pending = page
-            .getByTestId("hitl-card")
-            .filter({ hasText: title });
-
-          await pending.locator("button[aria-expanded]").first().click();
+          await expect(inbox).toHaveCount(1);
+          await disclosure.click();
+          await expect(disclosure).toHaveAttribute("aria-expanded", "true");
           await expect(
-            pending.getByTestId("structured-ask-answered"),
+            inbox.getByTestId("structured-ask-answered"),
           ).toContainText("via API token");
-          await pending
+          await inbox
             .getByTestId("structured-ask-answered")
             .locator("summary")
             .click();
           await expect(
-            pending
+            inbox
               .getByTestId("structured-ask-answered")
               .locator("dd")
               .getByText(taskTitle, { exact: true }),
           ).toBeVisible();
-          await expect(pending.getByTestId("structured-ask-card")).toHaveCount(
-            0,
-          );
+          await expect(inbox.getByTestId("structured-ask-card")).toHaveCount(0);
           if (recovery === "personal") {
             const identity = { runId, hitlRequestId: questionId };
             const receipt = await call("hitl_answer_get", identity);
@@ -455,9 +459,22 @@ for (const [locale, recovery] of [["en", "browser"], ["ru", "direct"], ["en", "p
             expect(retry).toMatchObject({ acceptedId: receipt.acceptedId, delivery: "delivered", retryAllowed: false });
             await page.reload();
           } else {
-            await pending.getByRole("button", { name: "Retry delivery" }).click();
+            const [delivery] = await Promise.all([
+              page.waitForResponse(
+                (response) =>
+                  response.request().method() === "POST" &&
+                  new URL(response.url()).pathname ===
+                    `/api/runs/${runId}/hitl/${questionId}/respond`,
+              ),
+              inbox.getByRole("button", { name: "Retry delivery" }).click(),
+            ]);
+
+            expect(delivery.status()).toBe(200);
           }
-          await expect(pending).toHaveCount(0);
+          await expect(
+            page.getByRole("heading", { name: "Inbox", level: 1 }),
+          ).toBeVisible();
+          await expect(inbox).toHaveCount(0);
           await page.goto(runUrl);
         } finally {
           await close();

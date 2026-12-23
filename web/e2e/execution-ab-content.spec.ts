@@ -662,6 +662,36 @@ test("E2E-MRV-03 switches an addressed CSV between a literal table and Raw", asy
   await expect(page.locator("pre").getByText(/=1\+1,"quoted, value"/u)).toBeVisible();
 });
 
+async function openDecisionCorrection(
+  page: Page,
+  question: string,
+): Promise<void> {
+  // Streamed HTML may still be staged outside the active history landmark.
+  const decision = page
+    .getByRole("main")
+    .getByRole("article")
+    .getByTestId("structured-ask-answered")
+    .filter({ hasText: question });
+
+  await expect(decision).toHaveCount(1);
+  await expect(decision).toBeVisible();
+  await decision.locator("summary").click();
+  const correction = decision
+    .locator("dl > div")
+    .filter({ hasText: "Correction" });
+
+  await correction
+    .getByRole("button", { name: "Open attachment" })
+    .press("Enter");
+  await expect
+    .poll(() =>
+      correction
+        .locator("img")
+        .evaluate((node: HTMLImageElement) => node.naturalWidth),
+    )
+    .toBeGreaterThan(0);
+}
+
 test("E2E-MQ-02 E2E-MQ-08 E2E-MRV-02 opens pinned context and shares a correction across Run, Inbox and decisions", async ({ baseURL, browser, page, request }) => {
   test.setTimeout(120_000);
   const layout = randomUUID();
@@ -866,11 +896,7 @@ test("E2E-MQ-02 E2E-MQ-08 E2E-MRV-02 opens pinned context and shares a correctio
 
   const historyPath = `/work/runs/${runId}/decisions`;
   await page.goto(historyPath);
-  const decision = page.getByTestId("structured-ask-answered").filter({ hasText: question });
-  await decision.locator("summary").click();
-  const correction = decision.locator("dl > div").filter({ hasText: "Correction" });
-  await correction.getByRole("button", { name: "Open attachment" }).press("Enter");
-  await expect.poll(() => correction.locator("img").evaluate((node: HTMLImageElement) => node.naturalWidth)).toBeGreaterThan(0);
+  await openDecisionCorrection(page, question);
 
   const observer = await browser.newContext({ storageState: EMPTY_STORAGE });
   try {
@@ -891,13 +917,7 @@ test("E2E-MQ-02 E2E-MQ-08 E2E-MRV-02 opens pinned context and shares a correctio
     try {
       expect((await changeVisibility("project")).status()).toBe(200);
       await viewer.goto(historyPath);
-      const shared = viewer.getByTestId("structured-ask-answered").filter({ hasText: question });
-      await expect(shared).toBeVisible();
-      await shared.locator("summary").click();
-      const sharedCorrection = shared.locator("dl > div").filter({ hasText: "Correction" });
-      await sharedCorrection.getByRole("button", { name: "Open attachment" }).press("Enter");
-      await expect.poll(() => sharedCorrection.locator("img").evaluate((img: HTMLImageElement) => img.naturalWidth))
-        .toBeGreaterThan(0);
+      await openDecisionCorrection(viewer, question);
     } finally {
       expect((await changeVisibility("private")).status()).toBe(200);
     }

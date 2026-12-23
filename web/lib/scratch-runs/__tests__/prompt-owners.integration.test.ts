@@ -20,6 +20,7 @@ import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import * as schema from "@/lib/db/schema";
+import * as deliverer from "@/lib/execution-host/deliverer";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { canonicalProjectors } from "@/lib/execution-host/events/projection-runtime";
 import { startProjectionWorker } from "@/lib/execution-host/events/projection-worker";
@@ -43,7 +44,10 @@ import {
 import { appendScratchMessage } from "@/lib/scratch-runs/messages";
 import { redriveRunningScratchPrompt } from "@/lib/scratch-runs/dispatch-recovery";
 import { sendScratchPromptAndProjectEvents } from "@/lib/scratch-runs/events";
-import { failScratchMessageTurn } from "@/lib/scratch-runs/service";
+import {
+  failScratchMessageTurn,
+  launchScratchRun,
+} from "@/lib/scratch-runs/service";
 import { retireEligibleCommands } from "@/lib/execution-host/retirement";
 import {
   startMainPostgresTestDb,
@@ -654,6 +658,54 @@ describe("Scratch prompt owners through the production service", () => {
     });
     expect(await promptCommands(runId)).toHaveLength(2);
   }, 240_000);
+  it("returns the admitted Scratch Run when its initial prompt waiter loses contact", async () => {
+    const waiter = vi
+      .spyOn(deliverer, "waitForPromptCompletion")
+      .mockRejectedValueOnce(new Error("lost foreground prompt waiter"));
+    let runId: string;
+
+    try {
+      const launched = await launchScratchRun({
+        body: launchBody('fixture-output:{"bytes":0,"text":"retained"}'),
+        userId: USER_ID,
+      });
+
+      runId = launched.runId;
+      expect(launched.status).toMatchObject({
+        runId,
+        runStatus: "Running",
+        dialogStatus: "Running",
+      });
+      expect(waiter).toHaveBeenCalledTimes(1);
+    } finally {
+      waiter.mockRestore();
+    }
+    const [command] = await promptCommands(runId);
+
+    expect(command.ownerRef).toMatchObject({
+      variant: "initial",
+      scratchRunId: runId,
+    });
+    expect(command.completionAppliedAt).toBeNull();
+    const execution = await createExecutionHosts({
+      db: db as unknown as Db,
+    }).executionFor(runId);
+
+    await execution.client.waitForPrompt(
+      { commandId: command.id },
+      { owners: scratchPromptOwners },
+    );
+    expect(await promptCommands(runId)).toMatchObject([
+      { id: command.id, applicationState: "applied" },
+    ]);
+    const [scratch] = await db
+      .select()
+      .from(schema.scratchRuns)
+      .where(eq(schema.scratchRuns.runId, runId));
+
+    expect(scratch.dialogStatus).toBe("WaitingForUser");
+  }, 240_000);
+
   it("owner-scratch-initial: the launch turn owns its WaitingForUser transition", async () => {
     const runId = await launch('fixture-output:{"bytes":0,"text":"hello"}');
     const [command] = await promptCommands(runId);

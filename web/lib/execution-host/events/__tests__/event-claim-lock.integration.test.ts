@@ -16,6 +16,7 @@ import {
   startRuntimeEventConsumer,
   stopRuntimeEventConsumers,
 } from "@/lib/execution-host/events/consumer";
+import { RuntimeEventWireEnvelopeSchema } from "@/lib/execution-host/runtime-events";
 import { mintAssignment } from "@/lib/execution-host/assignments";
 import { projectRuntimeObject } from "@/lib/execution-host/events/runtime-object-projector";
 import {
@@ -226,6 +227,111 @@ describe("Event ingestion and assignment claim locks", () => {
       await db
         .delete(executionEventStreams)
         .where(eq(executionEventStreams.id, streamRowId));
+    }
+  });
+
+  it("fills a replay gap behind another ACK owner without replaying the committed prefix", async () => {
+    const streamId = randomUUID();
+    const id = randomUUID();
+    const frames = [0, 1, 2].map((sequence) =>
+      event(String(sequence), {
+        streamId,
+        runId: randomUUID(),
+        assignmentId: randomUUID(),
+        hostSessionId: randomUUID(),
+        eventType: "session.update",
+        payloadSchema: "maister.session.update.v1",
+        payload: { update: { state: "working" } },
+      }),
+    );
+
+    await db.insert(executionEventStreams).values({
+      id,
+      executionHostId: hostId,
+      streamId,
+      state: "active",
+    });
+    try {
+      for (const envelope of [frames[0], frames[2]])
+        await ingestRuntimeEvent({ db, executionHostId: hostId, envelope });
+      const now = new Date();
+      const owner = await claimRuntimeEventStream({
+        db,
+        executionHostId: hostId,
+        owner: "live",
+        now,
+        leaseMs: 100,
+      });
+
+      expect(owner?.afterSequence).toBe("0");
+      const pass = await consumeRuntimeEventStreamOnce({
+        db,
+        executionHostId: hostId,
+        owner: "contender",
+        maxEvents: 1,
+        now: () => now,
+        transport: {
+          async *streamRuntimeEvents({ afterSequence } = {}) {
+            for (const frame of frames.slice(Number(afterSequence ?? -1) + 1))
+              yield RuntimeEventWireEnvelopeSchema.parse(frame);
+          },
+          async acknowledgeRuntimeEvents() {
+            throw new Error("contender cannot ACK");
+          },
+        },
+      });
+
+      expect(pass).toMatchObject({
+        received: 1,
+        duplicates: 0,
+        acknowledged: 0,
+        reconnectReason: "claim_lost",
+      });
+      const [stream] = await db
+        .select()
+        .from(executionEventStreams)
+        .where(eq(executionEventStreams.id, id));
+
+      expect(stream).toMatchObject({
+        claimOwner: "live",
+        lastContiguousSequence: 2n,
+        lastAckConfirmedSequence: null,
+      });
+      // No more frames arrive. The follower must leave the idle read when
+      // the holder's lease ends so the next pass can ACK the committed tail.
+      const idle = await consumeRuntimeEventStreamOnce({
+        db,
+        executionHostId: hostId,
+        owner: "contender",
+        now: () => now,
+        transport: {
+          async *streamRuntimeEvents({ signal, afterSequence } = {}) {
+            expect(afterSequence).toBe("2");
+            if (!signal) throw new Error("missing stream cancellation");
+            await new Promise<void>((resolve) => {
+              if (signal.aborted) return resolve();
+              signal.addEventListener("abort", () => resolve(), { once: true });
+            });
+          },
+          async acknowledgeRuntimeEvents() {
+            throw new Error("idle contender cannot ACK");
+          },
+        },
+      });
+
+      expect(idle).toMatchObject({ received: 0, acknowledged: 0 });
+      expect(
+        await claimRuntimeEventStream({
+          db,
+          executionHostId: hostId,
+          owner: "contender",
+          now: new Date(now.getTime() + 101),
+        }),
+      ).toMatchObject({ afterSequence: "2", acknowledgedThrough: undefined });
+    } finally {
+      await db
+        .delete(executionEventStreams)
+        .where(eq(executionEventStreams.id, id));
     }
   });
 

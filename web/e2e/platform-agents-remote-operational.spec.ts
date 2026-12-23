@@ -686,19 +686,27 @@ test.describe("E2E-ROE-06 remote operational Slice S1 UX, localization, redactio
 });
 
 test.describe("E2E-ROC-10 remote company operational host grants, personal offers, preferences, and admin surface", () => {
-  test.describe.configure({ mode: "serial" });
+  test.describe.configure({ mode: "default" });
 
   let companyId = "";
   let admin: E2EUserFixture;
   let member: E2EUserFixture;
-  const companyGrantHostId = randomUUID();
-  const companyPersonalHostId = randomUUID();
-  const companyForbiddenHostId = randomUUID();
+  let companyGrantHostId: string;
+  let companyPersonalHostId: string;
+  let companyForbiddenHostId: string;
+
+  type Placement = { host: string | null; automatic: boolean };
+
+  let originalPlacement: Placement | undefined;
   const COMPANY_GRANT_HOST_NAME = "Company Granted Remote Host C";
   const COMPANY_PERSONAL_HOST_NAME = "Company Member Personal Host P";
   const COMPANY_FORBIDDEN_HOST_NAME = "Company Unbound Secret Host Q";
 
-  test.beforeAll(async () => {
+  test.beforeEach(async () => {
+    companyGrantHostId = randomUUID();
+    companyPersonalHostId = randomUUID();
+    companyForbiddenHostId = randomUUID();
+    originalPlacement = undefined;
     // Policy changes must never grant capabilities to another journey's principal.
     [admin, member] = await withE2EDb(
       async (pool) =>
@@ -735,6 +743,13 @@ test.describe("E2E-ROC-10 remote company operational host grants, personal offer
         await client.query(`INSERT INTO companies (id) VALUES ($1)`, [companyId]);
       }
 
+      const placement = await client.query<Placement>(
+        `SELECT default_execution_host_id AS host, execution_host_auto_placement AS automatic
+         FROM companies WHERE id = $1`,
+        [companyId],
+      );
+
+      originalPlacement = placement.rows[0];
       for (const action of [
         "hosts:manage",
         "specialists:read",
@@ -774,7 +789,10 @@ test.describe("E2E-ROC-10 remote company operational host grants, personal offer
     });
   });
 
-  test.afterAll(async () => {
+  test.afterEach(async () => {
+    const placement = originalPlacement;
+
+    if (!placement) return;
     await withStageDHostFixtureTransaction(async (client) => {
       await client.query(
         `DELETE FROM execution_host_company_grants WHERE host_id = ANY($1::text[])`,
@@ -785,8 +803,17 @@ test.describe("E2E-ROC-10 remote company operational host grants, personal offer
         [[companyGrantHostId, companyPersonalHostId, companyForbiddenHostId]],
       );
       await client.query(
-        `UPDATE companies SET default_execution_host_id = NULL WHERE id = $1 AND default_execution_host_id = ANY($2::text[])`,
-        [companyId, [companyGrantHostId, companyPersonalHostId, companyForbiddenHostId]],
+        `UPDATE companies SET default_execution_host_id = $2,
+           execution_host_auto_placement = $3,
+           execution_host_preference_revision = execution_host_preference_revision + 1
+         WHERE id = $1 AND (default_execution_host_id IS NULL OR default_execution_host_id = $4)
+           AND (default_execution_host_id, execution_host_auto_placement) IS DISTINCT FROM ($2, $3)`,
+        [companyId, placement.host, placement.automatic, companyGrantHostId],
+      );
+      await client.query(
+        `DELETE FROM company_grants WHERE company_id = $1 AND principal_type = 'user'
+           AND principal_id = ANY($2::text[]) AND created_by = $3`,
+        [companyId, [admin.id, member.id], admin.id],
       );
       await client.query(
         `DELETE FROM execution_host_enrollments WHERE host_id = ANY($1::text[])`,
@@ -799,16 +826,11 @@ test.describe("E2E-ROC-10 remote company operational host grants, personal offer
     });
   });
 
-  test("E2E-ROC-10 manages company execution host grants, personal offers, preferences with CAS, denies unauthorized member, and renders host inventory in EN and RU", async ({
-    browser,
-    page,
-    context,
-    baseURL,
-  }) => {
+  test.beforeEach(async ({ page, context, baseURL }) => {
     await context.clearCookies();
     await signIn(page, admin);
 
-    // 1. Authorized admin grants shared company host (rev 1) and stale CAS returns 409
+    // 1. Authorized admin grants shared company host (rev 1)
     const grantRes = await page.request.put(
       `/api/admin/execution-hosts/${encodeURIComponent(companyGrantHostId)}/company-grants/${encodeURIComponent(companyId)}`,
       {
@@ -818,7 +840,13 @@ test.describe("E2E-ROC-10 remote company operational host grants, personal offer
     );
     expect(grantRes.status()).toBe(200);
     expect(grantRes.headers()["etag"]).toBe('"1"');
+  });
 
+  test("E2E-ROC-10 enforces grant and preference revisions, personal offers and member access", async ({
+    browser,
+    page,
+    baseURL,
+  }) => {
     const staleGrantRes = await page.request.delete(
       `/api/admin/execution-hosts/${encodeURIComponent(companyGrantHostId)}/company-grants/${encodeURIComponent(companyId)}`,
       {
@@ -990,8 +1018,15 @@ test.describe("E2E-ROC-10 remote company operational host grants, personal offer
     } finally {
       await memberPage.context().close();
     }
+  });
 
-    // 5. Admin execution-hosts inventory & interactive company grants panel in EN and RU:
+  test("E2E-ROC-10 persists grants, placement and personal offers through the EN and RU host inventory", async ({
+    browser,
+    page,
+    context,
+    baseURL,
+  }) => {
+    // Admin execution-hosts inventory and interactive company grants panel:
     //    - CAS revoke & re-authorize through real UI buttons with reload preservation
     //    - Error path (403 company_host_offer_required on unoffered personal host) shows role="alert" AND restores keyboard focus
     for (const locale of ["en", "ru"] as const) {

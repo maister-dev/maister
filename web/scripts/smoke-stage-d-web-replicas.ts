@@ -8,6 +8,7 @@ import { Agent, createServer as httpsServer, request as httpsRequest } from "nod
 import { connect, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { backup, DatabaseSync } from "node:sqlite";
 import type { Duplex } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
@@ -435,11 +436,14 @@ async function qualifyBetweenReplicas(): Promise<string> {
     MAISTER_LOCAL_PACKAGES_ROOT: join(root, "web-local-packages"),
     MAISTER_EVALUATION_EVIDENCE_ROOT: join(root, "web-evaluation-evidence"),
     MAISTER_SUPERVISOR_URL: directOrigin,
-    // Compatibility drives recovery explicitly. Scratch also uses ordinary background sweeps during delivery.
+    // A cron token alone selects external ticks. Placement and Scratch rely
+    // on periodic receipt recovery. Compatibility drives its own fault windows.
     ...(cronToken ? { MAISTER_CRON_TOKEN: cronToken } : {}),
-    ...(values["narrow-profile-release-dir"] || values["scratch-inputs"] ? {
-      MAISTER_SCHEDULER_TIMER_ENABLED: values["scratch-inputs"] ? "true" : "false",
-    } : {}),
+    ...(values["narrow-profile-release-dir"]
+      ? { MAISTER_SCHEDULER_TIMER_ENABLED: "false" }
+      : values["scratch-inputs"] || concurrentAdmission
+        ? { MAISTER_SCHEDULER_TIMER_ENABLED: "true" }
+        : {}),
     ...(directProject ? {
       MAISTER_SELECTED_EXECUTION_HOST_KEY: directProject.hostKey,
       MAISTER_SELECTED_EXECUTION_HOST_PROJECT_IDS: JSON.stringify([directProject.id]),
@@ -1244,8 +1248,11 @@ async function qualifyBetweenReplicas(): Promise<string> {
     }, "python3");
     children.push(child);
     const ready = Promise.withResolvers<void>();
-    child.stdout.on("data", (chunk: Buffer) => {
-      if (chunk.toString().includes("supervisor-workload-listening")) ready.resolve();
+    const output = createInterface({ input: child.stdout });
+    output.on("line", (line: string) => {
+      if (line.includes("supervisor-workload-listening")) ready.resolve();
+      if (/"msg":"(?:workspace-preparation-unsettled|workspace operation awaiting same-command reconciliation)"/u.test(line))
+        process.stdout.write(line + "\n");
     });
     child.once("exit", (code) => ready.reject(new Error(`Archived workload exited (${code})`)));
     const timer = setTimeout(() => ready.reject(new Error("Archived workload did not become ready")), 10_000);

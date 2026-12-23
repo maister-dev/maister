@@ -230,8 +230,32 @@ Look for `browser-case-failed` and `vitest-case-failed` in the live log
 when cancellation interrupts a suite before its final summary. The browser
 wrapper and CI receipt lanes using the A/B Vitest runner emit the case file,
 duration and available source coordinates at failure time. These events
-omit assertion values, titles and request data. They cannot establish a
+omit assertion values, titles and request content. They cannot establish a
 successful run or replace collection and cleanup receipts.
+
+For the first five failed browser cases, correlate the last six Playwright
+steps by source line and time with up to twelve network records. The first
+failure also appears as `firstBrowserFailure` in the command's CI diagnostic.
+The reporter reads only network entries from local Playwright traces up to
+32 MiB with up to 4 MiB of expanded network data. Writes take priority over reads, and
+cancelled background prefetches come last. URLs, headers, bodies, raw errors, step
+titles and trace archives stay out of the summary.
+
+Times are milliseconds from test start. A recorded request with a null
+status has no observed HTTP response. Check `failure` for a transport error.
+An absent operation is inconclusive if records were omitted or the trace was
+missing, oversized or unreadable. Browser observation alone cannot prove
+that the server committed an operation.
+
+The same receipt includes `server` for the owning Web process. On failure
+the reporter reads at most the last 512 KiB of `e2e-web.log`. Within the
+case time window it records structured errors, fatal events and warnings
+with HTTP 5xx. If more than six qualify, it keeps the first and the last
+five. Match `atMs` against the request window. Only known source labels,
+levels, domain error codes, HTTP status and SQLSTATE are exported.
+The source `other` includes unrecognized loggers. Parallel cases can overlap,
+and a partial or unavailable log cannot establish that no error occurred.
+Never upload the raw server log, SQL parameters or request bodies.
 
 Isolation, the combined gate, image, native install and Stage D keep their
 mandatory reports at their original paths. `observe-tests.mjs cold
@@ -312,8 +336,13 @@ module durations rounded up to milliseconds, including test hooks and
 excluding imports. The JSON reporter's first-to-last case span omits file
 hooks. Keep setup, build and runner overhead separate when evaluating
 shards. Failed or incomplete attempts have no usable module timings.
-The full Chromium job and its External subset both build with `cold-no-maps`
-and two Turbopack threads. The signed Stage D candidate keeps its own build profile.
+The Web integration remainder, full Chromium job and External browser subset
+build with `cold-no-maps` and two Turbopack threads. The scheduler clock
+fixture builds the full application before starting PostgreSQL and Supervisor.
+The remainder logs aggregate process-tree RSS by role on the first successful
+sample and every 60 samples so a runner shutdown can leave evidence even
+when the final upload is skipped. The signed Stage D candidate keeps its own
+build profile.
 The Web timing profile records the cache declaration, OS, architecture
 and worker count from the lane. From the matching clean checkout, use
 `node scripts/compare-web-shards.mjs part1.json part2.json part3.json`
@@ -365,6 +394,12 @@ setting the schedule due. A prior tick can have advanced its next run.
 Web uses the same bind event with a unique preload ID and port before
 probing `/login`. A Linux launcher and the isolated Node process can see
 different PIDs. Keep the launcher handshake and the bind check independent.
+
+Use the production fault fixture's `restartWeb()` and `restartSupervisor()`
+when replacing its processes. Await each restart before using its handle.
+If teardown starts during readiness, `close()` joins the restart, stops the
+replacement and only then releases the database clone. The interrupted
+caller cannot continue with a handle owned by teardown.
 
 Remote Company, operational, Intake and Triager suites, Scratch lifecycle,
 event ingest, batch ingest, Portfolio and its Inbox clone a frozen template
@@ -511,8 +546,11 @@ request. A focused `admin-users.spec.ts` run uses the same base. Account
 edits and deletions target case-owned users created by `insertUser`.
 Use `scenarioNamespace(testInfo)` for mutable identities so different
 projects, tests and repeat indices cannot overwrite each other's data.
-Plan Review also starts from this base. The test owns a project and both
-blocking decisions. Keep the validated questions and options on the parent.
+Plan Review also starts from this base. The test owns a project, a real Git
+worktree and both blocking decisions. Keep the validated questions, options
+and rework comments variable on the parent. The last answer may start
+rework before cleanup abandons the Run. Exercise that overlap in the
+abandon route integration suite with the runtime upload admission barrier.
 Create children in reverse order to check that Inbox follows the plan order.
 The active workspace rail also uses the base installation. Each case owns
 a project and a runner. Only the task-link case provisions a Flow and task.
@@ -571,11 +609,12 @@ Disposable PostgreSQL containers default to a 512 MiB `tmpfs` for their data
 directory. The installed Company Brain package qualification selects an
 anonymous Docker data volume for its real recursive session transcripts and
 execution events. Container teardown removes that volume.
-For a local production fault suite with a full Docker volume filesystem,
-`MAISTER_TEST_PRODUCTION_DB_STORAGE=tmpfs` places PostgreSQL's disposable data
-directory in the existing 512 MiB tmpfs. PostgreSQL remains up while the test
-kills Web or supervisor processes. Record this storage choice in the result.
-CI and tests of volume-backed capacity continue to use the Docker volume.
+The production fault fixture defaults to a Docker volume. Intel isolation
+parts 2 and 4 set `MAISTER_TEST_PRODUCTION_DB_STORAGE=tmpfs` to keep checkpoint
+writes off the Colima disk. The same 512 MiB cap applies locally with this
+setting. PostgreSQL stays live while Web or Supervisor dies. Each scenario
+still owns a separate clone. Record storage mode when comparing runs.
+The other fault suites in CI and volume capacity checks keep their volumes.
 Each container starts a fresh PostgreSQL 16/pgvector server, uses the existing
 allocation ownership and reaper lifecycle, and retains `fsync`,
 `full_page_writes` and `synchronous_commit` enabled. The helper promises data
@@ -887,6 +926,12 @@ and blocking its receipt route until explicit release; each matched attempt is
 counted without consuming the partition. Duplicate single-shot consumption is
 an error; repeated matches on a persistent partition are expected. No boolean
 multi-mode helper: use typed actions with separate handlers.
+
+P1 follows the application claim observed at B2 through the single committed
+write. Each token identifies one attempt. The disposable database records
+committed token changes so a successor must prove lease expiry or a service
+retry with a due retry deadline. The command ID and request digest remain
+fixed, with one adapter prompt, one application and one transcript result.
 
 D3's fault frontier holds the exact seal event while
 the real upload command completes successfully. ACK evidence records seal
@@ -1251,10 +1296,21 @@ The macOS split keeps each owning suite whole. Part 5 runs the upload,
 receipt and replay partitions. Part 6 runs AT-16 kernel isolation and P4
 checkpoint fencing. Every Intel part uses the `cold-no-maps` profile to
 compile production Web with `TURBO_TASKS_AVAILABLE_PARALLELISM=2` while the
-two-vCPU Colima guest is running. Fixture servers load built routes on
-demand, finish production startup and answer `/login` before reporting
-readiness. Each nested cleanup control starts its own real PostgreSQL
-container, supervisor and Web process.
+two-vCPU Colima guest is running. For this profile, fixture builds with
+`MAISTER_TEST_WEB_ON_DEMAND_ROUTES=1` use Turbopack nested async chunking
+on the server to reduce duplication across dynamically imported modules.
+These short-lived fixtures skip server minification. This trades a larger
+`.next/server` directory for a shorter cold build. Intel parts 2 and 3 set
+`MAISTER_TEST_ISOLATION_SERVER_ROUTES=1`. Their production Next build uses
+`--debug-build-paths` with the login probe and the Route Handler paths in
+`web/test-support/real-web.ts`. When a worker or fault case needs another
+endpoint, extend that list and run both parts. Other parts, Linux and
+browser lanes retain the complete route tree. Client assets and release
+builds keep their normal minification settings.
+Fixture servers load built routes on demand, finish production startup
+and answer `/login` before reporting readiness. Each
+nested cleanup control starts its own real PostgreSQL container, supervisor
+and Web process.
 
 | Part | Owning suites | Required cases |
 | --- | --- | --- |
@@ -2142,6 +2198,14 @@ the dump inside the guest to limit transfer time. The workflow
 uses the recorded image and matching PGDG build ID to symbolize it before runtime
 cleanup. The diagnostics artifact contains the bounded backtrace without frame
 arguments or local variables. Core files stay outside the artifact directory.
+
+The durable worker boot and concurrency suites record the live container
+state and a bounded PostgreSQL log tail in `durable-workers-postgres-<task-id>.json`
+on failure, before the next case can displace the server log. A client refusal
+with SQLSTATE `57P03` during recovery identifies when admission failed. Use
+the earlier server entries to determine what initiated recovery. D1 also
+requires the live launch stream and the admitted command to identify the
+same Run. Only D2 and E deliberately stop the issuing Web process.
 
 Admin browser specs are opt-in alternatives in `AUTHED_SPEC`; discovery is a
 contract because any omitted filename falls into the unauthenticated Chromium

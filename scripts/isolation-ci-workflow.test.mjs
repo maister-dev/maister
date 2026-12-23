@@ -55,6 +55,8 @@ test("isolation CI uses six independent serial VM parts and a failure-closed com
   assert.equal(production.env.MAISTER_BUILD_PROFILE, "cold-no-maps");
   assert.equal(production.env.TURBO_TASKS_AVAILABLE_PARALLELISM, "2");
   assert.equal(production.env.MAISTER_TEST_WEB_ON_DEMAND_ROUTES, "1");
+  assert.equal(production.env.MAISTER_TEST_ISOLATION_SERVER_ROUTES, "${{ (matrix.part == 2 || matrix.part == 3) && '1' || '0' }}");
+  assert.equal(production.env.MAISTER_TEST_PRODUCTION_DB_STORAGE, "${{ (matrix.part == 2 || matrix.part == 4) && 'tmpfs' || 'volume' }}");
   const coreCapture = job.steps.find((step) => step.run?.includes("kernel.core_pattern=postgres.core.%p"));
   const symbolize = job.steps.find((step) => step.run?.includes("capture-postgres-backtrace.sh"));
 

@@ -204,6 +204,11 @@ without a session incarnation and reuses the original command and assignment.
 The acknowledged create hands off the frozen prompt to the normal prompt owner,
 or moves an empty launch to `WaitingForUser` without sending a prompt.
 
+Once the initial prompt has a durable command, losing the foreground wait
+returns the existing Run ID and current dialog state. The prompt owner can
+finish that same command. This response acknowledges launch only. A missing,
+failed, fenced, or quarantined command cannot take this path.
+
 Recover and idle resume freeze their source message and attachment references
 before creating the replacement session, and retain that recovery assignment
 while inventory is pending. Package continuations also retain their

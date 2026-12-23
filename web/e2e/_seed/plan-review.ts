@@ -7,6 +7,7 @@ import path from "node:path";
 import { expect, test as base } from "@playwright/test";
 
 import { withE2EDb, withE2ETransaction } from "./db";
+import { provisionWorktree } from "./git-worktree";
 import { insertProjectRecord } from "./project-record";
 import { insertUnpinnedFlowRun } from "./flow-run-record";
 import { M17_MANIFEST } from "./hitl-manifest";
@@ -20,6 +21,8 @@ import { scenarioNamespace } from "./scenario-namespace";
 import { planReviewContractSchema } from "@/lib/flows/plan-review-contract";
 import { isLiveRunStatus } from "@/lib/runs/live-inspector";
 import { resolveTestWorktreesRoot } from "@/test-support/worktree-test-root";
+
+const branch = "maister/e2e-plan-review";
 
 type PlanReview = Readonly<{
   projectName: string;
@@ -59,6 +62,8 @@ async function seedPlanReviewFixture(
     nextTaskNumber: 2,
   });
   const worktreePath = `${repoPath}/.worktrees/e2e-plan-review`;
+
+  await provisionWorktree(repoPath, worktreePath, branch);
   const contract = planReviewContractSchema.parse({
     schemaVersion: 1,
     plan: { title: taskTitle, documentArtifact: "plan-document" },
@@ -94,6 +99,7 @@ async function seedPlanReviewFixture(
     transitions: { approve: "done", rework: "implement" },
     reworkTargets: ["implement"],
     workspacePolicies: ["keep"],
+    commentsVar: "review_comments",
     planReview: {
       sourceArtifactId: ids.artifact,
       answersVar: "plan_answers",
@@ -135,8 +141,8 @@ async function seedPlanReviewFixture(
   });
   await pool.query(
     `INSERT INTO workspaces (id, run_id, project_id, branch, worktree_path, parent_repo_path)
-     VALUES ($1, $2, $3, 'maister/e2e-plan-review', $4, $5)`,
-    [ids.workspace, ids.run, ids.project, worktreePath, repoPath],
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    [ids.workspace, ids.run, ids.project, branch, worktreePath, repoPath],
   );
   await pool.query(
     `INSERT INTO artifact_instances (

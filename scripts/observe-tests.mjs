@@ -246,6 +246,14 @@ async function sample(root) {
     peakRoleKiB.set(role, Math.max(peakRoleKiB.get(role) ?? 0, kib));
   peakProcesses = Math.max(peakProcesses, queue.length);
   samples++;
+  // A hosted runner shutdown can skip both the final summary and artifact upload.
+  if (identity.job === "integration" && (samples === 1 || samples % 60 === 0)) {
+    console.error(JSON.stringify({
+      event: "integration-resource-sample", observation: identity.observation,
+      elapsedMs: now, samples, processes: queue.length, treeKiB: rss,
+      rssKiB: Object.fromEntries(byRole), peakTreeKiB, peakContainerBytes,
+    }));
+  }
 }
 
 // Registrations include short-lived clients that sampling can miss. Never

@@ -1836,10 +1836,19 @@ test("E2E-PKN-04 E2E-PKN-10: a tall inspector cannot clamp the parent scroll whe
   });
   const trigger = list.locator(`[data-child-run-id="${fixture.child}"] a`);
 
-  await trigger.scrollIntoViewIfNeeded();
-  const before = await page.evaluate(() => window.scrollY);
+  // A viewport change can be delivered before the browser reports the
+  // reader's scroll. The transcript must not reclaim the page in that gap.
+  const before = await trigger.evaluate((link) => {
+    link.scrollIntoView({ block: "center", behavior: "instant" });
+    const position = window.scrollY;
+
+    window.dispatchEvent(new Event("resize"));
+
+    return position;
+  });
 
   expect(before).toBeGreaterThan(2000);
+  expect(await page.evaluate(() => window.scrollY)).toBe(before);
   await trigger.click();
   await expect(peek(page)).toContainText("Conversation of Researcher Alpha");
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(before);

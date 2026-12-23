@@ -375,6 +375,7 @@ export async function startRemoteOperationalHostPair(
     { startRealSupervisor },
     { requireInvitationRedemption },
     { ensureLocalExecutionHost },
+    supervisorWire,
     { createLocalDirectTransport },
     { createOutboundExecutionHostTransport },
     { createExecutionHostWssGateway },
@@ -417,6 +418,7 @@ export async function startRemoteOperationalHostPair(
     import("./real-supervisor"),
     import("./retained-outbound-host"),
     import("@/lib/execution-host/registrar"),
+    import("@/lib/supervisor-client"),
     import("@/lib/execution-host/transports/local-direct"),
     import("@/lib/execution-host/transports/outbound"),
     import("@/lib/execution-host/transports/wss-gateway"),
@@ -810,38 +812,61 @@ export async function startRemoteOperationalHostPair(
         const [{ streamId, afterSequence }] = args as [
           { streamId: string | null; afterSequence: string | null },
         ];
-        const directEv = createLocalDirectTransport({
-          endpoint: { url: sup.url, hostKey: identity.hostKey },
-        });
-        let resolvedStreamId = streamId;
-        if (!resolvedStreamId) {
-          // Readiness omits the stream block. An idle host has no envelope
-          // from which to learn the stream ID, so request the full snapshot.
-          const status = await directEv.platformStatus();
+        // The pair is already enrolled. Pin each SSE request to its host key
+        // and discover the stream once, not via a readiness probe per page.
+        const endpoint = { url: sup.url, hostKey: identity.hostKey };
 
-          if (status.kind === "ready" && status.health.stream) {
-            resolvedStreamId = status.health.stream.streamId;
-          }
-        }
-        const events: unknown[] = [];
-        const idle = AbortSignal.timeout(120);
+        return supervisorWire.withPinnedSupervisorEndpoint(
+          endpoint,
+          async () => {
+            let resolvedStreamId = streamId;
 
-        try {
-          for await (const ev of directEv.streamRuntimeEvents({
-            afterSequence: afterSequence ?? undefined,
-            signal: idle,
-          })) {
-            resolvedStreamId ??= ev.streamId;
-            events.push(ev);
-            if (events.length >= 200) break;
-          }
-        } catch (error) {
-          if (!isStreamIdle(error, idle)) throw error;
-        }
-        if (!resolvedStreamId) {
-          return { status: 503, body: { message: "stream unavailable" } };
-        }
-        return { status: 200, body: { streamId: resolvedStreamId, events } };
+            if (!resolvedStreamId) {
+              const status = await supervisorWire.checkSupervisorHealth({
+                includeStream: true,
+              });
+
+              if (status.kind !== "ready" || !status.health.stream) {
+                return { status: 503, body: { message: "stream unavailable" } };
+              }
+              assert.equal(
+                status.health.host?.hostKey,
+                endpoint.hostKey,
+                "Unexpected event host",
+              );
+              resolvedStreamId = status.health.stream.streamId;
+            }
+            const events: unknown[] = [];
+            const idle = AbortSignal.timeout(120);
+
+            try {
+              for await (const event of supervisorWire.streamRuntimeEvents({
+                afterSequence: afterSequence ?? undefined,
+                signal: idle,
+              })) {
+                assert.equal(
+                  event.hostKey,
+                  endpoint.hostKey,
+                  "Unexpected event host",
+                );
+                assert.equal(
+                  event.streamId,
+                  resolvedStreamId,
+                  "Unexpected event stream",
+                );
+                events.push(event);
+                if (events.length >= 200) break;
+              }
+            } catch (error) {
+              if (!isStreamIdle(error, idle)) throw error;
+            }
+
+            return {
+              status: 200,
+              body: { streamId: resolvedStreamId, events },
+            };
+          },
+        );
       }
       case "acknowledgeRuntimeEvents":
         method = "POST";

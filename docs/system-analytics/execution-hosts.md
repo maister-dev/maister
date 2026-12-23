@@ -1000,6 +1000,13 @@ Web applies the result under the Run, host, assignment, generation and
 digest checks after committing and acknowledging the event. The
 materialization generation separately gates model dispatch.
 
+If input publication is interrupted while the accepted command still owns
+its staging directory and workspace generation, the supervisor retains that
+acceptance. The recovery sweep resubmits the same command with its original
+digest. Under the generation lock the supervisor verifies already published
+files before recording the generation. A definitive refusal, a stopped
+preparation or a terminal receipt cannot authorize a fresh publication.
+
 The addressed workload operation selects a command from the sealed input
 generation by declaration ID and workload class. The request carries the
 Run's assignment and the opaque workspace handle. The supervisor registers
