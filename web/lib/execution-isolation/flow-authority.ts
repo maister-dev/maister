@@ -114,6 +114,36 @@ const nodeKeys = [
   "transitions",
   "session_policy",
 ] as const;
+const humanNodeKeys = [
+  "id",
+  "type",
+  "action",
+  "finish",
+  "rework",
+  "transitions",
+  "settings",
+] as const;
+const humanSettingsKeys = [
+  "roles",
+  "assignees",
+  "decisions",
+  "allowFurtherTracks",
+  "allowTakeover",
+  "slaHours",
+  "stalenessHint",
+  "returnRequires",
+  "criticality",
+] as const;
+const humanReworkKeys = [
+  "allowedTargets",
+  "workspacePolicies",
+  "maxLoops",
+  "commentsVar",
+  "session_policy",
+  "allow_session_override",
+  "onExhaustion",
+  "resetTargets",
+] as const;
 const artifactKeys = [
   "id",
   "kind",
@@ -139,6 +169,45 @@ function relativeAssetPath(value: string): boolean {
     .every((segment) => /^[A-Za-z0-9_][A-Za-z0-9._-]*$/u.test(segment));
 }
 
+function hasOfflineHumanReviewNode(
+  node: FlowYamlV1["nodes"][number],
+  authorId: string,
+): boolean {
+  if (
+    node.type !== "human" ||
+    !onlyKeys(node, humanNodeKeys) ||
+    (node.action && !onlyKeys(node.action, []))
+  )
+    return false;
+  if (
+    node.settings &&
+    (!onlyKeys(node.settings, humanSettingsKeys) ||
+      node.settings.plan_review !== undefined)
+  )
+    return false;
+  if (
+    node.finish &&
+    (!onlyKeys(node.finish, ["human"]) ||
+      (node.finish.human &&
+        !onlyKeys(node.finish.human, ["role", "decisions", "commentsVar"])))
+  )
+    return false;
+  if (
+    node.rework &&
+    (!onlyKeys(node.rework, humanReworkKeys) ||
+      node.rework.allowedTargets.some((target) => target !== authorId) ||
+      node.rework.resetTargets?.some((target) => target !== authorId))
+  )
+    return false;
+
+  const targets = Object.values(node.transitions ?? {});
+
+  return (
+    targets.length > 0 &&
+    targets.every((target) => target === "done" || target === authorId)
+  );
+}
+
 function hasOfflineManifest(
   manifest: FlowYamlV1,
   runner: RunnerSnapshot,
@@ -154,10 +223,13 @@ function hasOfflineManifest(
     manifest.gates?.length ||
     !manifest.sessions ||
     Object.keys(manifest.sessions).length !== 1 ||
-    !Object.hasOwn(manifest.sessions, "default") ||
-    !offlineCommandPrefix(manifest)
+    !Object.hasOwn(manifest.sessions, "default")
   )
     return false;
+
+  const commands = offlineCommandPrefix(manifest);
+
+  if (!commands) return false;
 
   const declared = manifest.sessions.default.runner;
   const profiles = manifest.runner_profiles ?? {};
@@ -183,12 +255,21 @@ function hasOfflineManifest(
   )
     return false;
 
-  const node = manifest.nodes[manifest.nodes.length - 1];
+  const authorIndex = commands.length;
+  const node = manifest.nodes[authorIndex];
+  const trailingHuman =
+    manifest.nodes.length === authorIndex + 2
+      ? manifest.nodes[authorIndex + 1]
+      : undefined;
+
+  if (trailingHuman && !hasOfflineHumanReviewNode(trailingHuman, node.id))
+    return false;
 
   const allowedSettingsKeys =
     platformMcp?.enabled && platformMcp.agentId !== undefined
       ? ["runner_type", "workspaceAccess", "mcps", "agent"]
       : ["runner_type", "workspaceAccess", "mcps"];
+  const authorTargets = Object.values(node.transitions ?? {});
 
   if (
     node.type !== "ai_coding" ||
@@ -201,7 +282,10 @@ function hasOfflineManifest(
       node.settings?.agent !== platformMcp.agentId) ||
     (node.settings?.workspaceAccess !== undefined &&
       node.settings.workspaceAccess !== "write") ||
-    Object.values(node.transitions ?? {}).some((target) => target !== "done")
+    authorTargets.some(
+      (target) => target !== "done" && target !== trailingHuman?.id,
+    ) ||
+    (trailingHuman && !authorTargets.includes(trailingHuman.id))
   )
     return false;
 

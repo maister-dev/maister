@@ -50,7 +50,10 @@ function assertOptionalCompanyIsolation(
   if (
     settings.platform.policy?.required ||
     runner?.policy?.required ||
-    (!runner && settings.admissionState !== "prepare")
+    (settings.admissionState !== "prepare" &&
+      (!runner ||
+        Boolean(settings.platform.policy?.hardLimits?.length) ||
+        Boolean(runner.policy?.hardLimits?.length)))
   )
     companyAgentIsolationUnavailable();
 }
@@ -100,12 +103,17 @@ export async function captureCompanyAgentIsolation(
         authorityDigest: contentDigest(snapshot),
         grants: {},
       },
-      workload: { demand: { workspace: "none" } },
+      workload: { demand: { workspace: "none", network: "none" } },
     },
     "none",
   );
 
-  if (!isolationDecision || isolationDecision.required)
+  if (
+    !isolationDecision ||
+    isolationDecision.required ||
+    isolationDecision.policy.network !== "none" ||
+    isolationDecision.policy.hardLimits.length > 0
+  )
     companyAgentIsolationUnavailable();
 
   return { slots: [isolationDecision], workspace: null };

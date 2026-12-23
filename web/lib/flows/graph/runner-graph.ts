@@ -1762,6 +1762,7 @@ async function executeNodeAction(
     planReviewOutputBindings?: PlanReviewOutputBindings;
     sealMode?: "fail_fast" | "report_all";
     keepOpenForRepair?: boolean;
+    checkpointOnComplete?: boolean;
     reuseKeptSession?: KeptAgentSession;
     repairPromptOverride?: RepairPromptOverride;
     db: Db;
@@ -2112,6 +2113,7 @@ async function executeNodeAction(
             // supervisor interceptor.
             hooksConfig,
             keepOpenForRepair: ctx.keepOpenForRepair,
+            checkpointOnComplete: ctx.checkpointOnComplete,
             reuseKeptSession: ctx.reuseKeptSession,
             repairPromptOverride: ctx.repairPromptOverride,
             actionResumeKind: actionAttempt.actionResume?.kind,
@@ -2948,15 +2950,61 @@ export async function runGraph(
       ];
       let aiFilesPromoted = false;
 
+      let checkpointOnComplete = false;
+      if (node.nodeType === "ai_coding") {
+        const nodePolicy = (
+          node.source.node as { session_policy?: SessionPolicy } | undefined
+        )?.session_policy;
+        const flowDefault = (
+          loaded.manifest as { defaults?: { session_policy?: SessionPolicy } }
+        ).defaults?.session_policy;
+        const mayResumeViaNamedSession =
+          usesNamedSession && nodeSessionName === declaredSessionName;
+        const mayResumeViaHumanRework = loaded.manifest.nodes.some(
+          (candidate) => {
+            if (candidate.type !== "human" || !candidate.rework) return false;
+            const rework = candidate.rework;
+            if (!rework.allowedTargets.includes(node.id)) return false;
+            if (
+              rework.workspacePolicies?.length &&
+              !rework.workspacePolicies.some(
+                (policy) => policy !== "fresh-attempt",
+              )
+            ) {
+              return false;
+            }
+
+            return (
+              rework.allow_session_override === true ||
+              resolveSessionPolicy({
+                reworkPolicy: rework.session_policy,
+                nodePolicy,
+                flowDefault,
+              }).policy === "resume"
+            );
+          },
+        );
+
+        if (mayResumeViaNamedSession || mayResumeViaHumanRework) {
+          const { isolation } = await readRetainedIsolationDemand(db, runId);
+
+          checkpointOnComplete = requiresIsolation(isolation);
+        }
+      }
+
       const dropKeptSession = async (): Promise<void> => {
         const toClose = keptSession;
 
         keptSession = null;
-        await releaseKeptSession(toClose, {
-          runId,
-          nodeId: node.id,
-          nodeAttemptId,
-        });
+        await releaseKeptSession(
+          toClose,
+          {
+            runId,
+            nodeId: node.id,
+            nodeAttemptId,
+          },
+          { deleteOnly: true },
+        );
       };
 
       const closeRepairUnavailable = async (
@@ -3697,6 +3745,7 @@ export async function runGraph(
                   keepOpenForRepair:
                     isRepairEligibleAiNode &&
                     (repairPolicy.enabled || repairPendingResume !== null),
+                  checkpointOnComplete,
                   reuseKeptSession: turnReuseKept,
                   repairPromptOverride: turnRepairOverride,
                   db,
@@ -4152,7 +4201,14 @@ export async function runGraph(
           };
 
           if (evaluated.classified.ok) {
-            await dropKeptSession();
+            const toRelease = keptSession;
+
+            keptSession = null;
+            await releaseKeptSession(toRelease, {
+              runId,
+              nodeId: node.id,
+              nodeAttemptId,
+            });
             if (currentOutputRepair) {
               const { resolvedCodes } = diffRoundDeficiencyCodes(
                 currentOutputRepair.rounds[

@@ -17,6 +17,7 @@ import * as fullSchema from "@/lib/db/schema";
 import { compileManifest } from "@/lib/flows/graph/compile";
 import { validateReviewDecision } from "@/lib/flows/hitl-validate";
 import { applyFreshAttemptContextFilter, reduceLedger } from "@/lib/flows/context";
+import * as worktree from "@/lib/worktree";
 import { seedMember } from "@/test-support/durable-workers-seed";
 import { fakeGraphHosts } from "@/test-support/fake-execution-host";
 import {
@@ -526,6 +527,46 @@ describe("Phase 5 T23 — HITL sessionPolicy & fresh-attempt rework", () => {
   });
 
   it("IT-RWS-05 applies rewind session default 3.18.0 vs legacy <3.18.0 and downgrades to new_session with sessionFallback when eligibility is lost at runtime", async () => {
+    const legacyRespond = await seedGraphAndHitl({
+      engineMin: "1.4.0",
+      withPriorImplement: true,
+      workspacePolicies: ["rewind-to-node-checkpoint"],
+    });
+    const legacyPreview = await buildReviewFeedbackPreview({
+      db,
+      runId: legacyRespond.runId,
+      hitlRequestId: legacyRespond.hitlRequestId,
+      response: {
+        decision: "rework",
+        comments: "fix",
+        workspacePolicy: "rewind-to-node-checkpoint",
+      },
+    });
+    const legacyRes = await respondToHitl(
+      {
+        runId: legacyRespond.runId,
+        hitlRequestId: legacyRespond.hitlRequestId,
+        body: {
+          response: {
+            decision: "rework",
+            comments: "fix",
+            workspacePolicy: "rewind-to-node-checkpoint",
+            confirmationFingerprint: legacyPreview.confirmationFingerprint,
+          },
+          reviewSourceFingerprint: legacyPreview.reviewSource.fingerprint,
+          reviewFeedbackFingerprint: legacyPreview.feedback.fingerprint,
+        },
+      },
+      { kind: "user", userId: reviewerId, label: "Reviewer" },
+      { db },
+    );
+    expect(legacyRes.status).toBe(200);
+    await expect(legacyRes.json()).resolves.toMatchObject({
+      ok: true,
+      sessionPolicy: null,
+      workspacePolicy: "rewind-to-node-checkpoint",
+    });
+
     const legacy = await seedGraphAndHitl({
       runStatus: "Running",
       engineMin: "1.4.0",
@@ -653,35 +694,51 @@ describe("Phase 5 T23 — HITL sessionPolicy & fresh-attempt rework", () => {
       details: { reason: "session_policy_locked" },
     });
 
-    // Stale confirmationFingerprint on destructive workspacePolicy -> 409 stale_review_preview_fingerprint
-    await expect(
-      respondToHitl(
-        {
-          runId: fx.runId,
-          hitlRequestId: fx.hitlRequestId,
-          body: {
-            response: {
-              ...baseResponse,
-              sessionPolicy: "new_session",
-              confirmationFingerprint: "0".repeat(64),
-            },
-            reviewSourceFingerprint: preview.reviewSource.fingerprint,
-            reviewFeedbackFingerprint: preview.feedback.fingerprint,
-          },
-        },
-        { kind: "user", userId: reviewerId, label: "Reviewer" },
-        { db },
-      ),
-    ).rejects.toMatchObject({
-      code: "CONFLICT",
-      details: { reason: "stale_review_preview_fingerprint" },
+    // Stale confirmationFingerprint on destructive workspacePolicy -> 409 CONFLICT
+    // (stale_review_preview_fingerprint) before inspecting workspace dirtiness.
+    await writeFile(join(fx.worktree, "dirty.txt"), "uncommitted\n");
+    const dirtyPreview = await buildReviewFeedbackPreview({
+      db,
+      runId: fx.runId,
+      hitlRequestId: fx.hitlRequestId,
+      response: baseResponse,
     });
+    const dirtinessSpy = vi.spyOn(worktree, "statusPorcelain");
 
-    // Valid first submit succeeds
+    try {
+      await expect(
+        respondToHitl(
+          {
+            runId: fx.runId,
+            hitlRequestId: fx.hitlRequestId,
+            body: {
+              response: {
+                ...baseResponse,
+                sessionPolicy: "new_session",
+                confirmationFingerprint: "0".repeat(64),
+              },
+              reviewSourceFingerprint: dirtyPreview.reviewSource.fingerprint,
+              reviewFeedbackFingerprint: dirtyPreview.feedback.fingerprint,
+            },
+          },
+          { kind: "user", userId: reviewerId, label: "Reviewer" },
+          { db },
+        ),
+      ).rejects.toMatchObject({
+        code: "CONFLICT",
+        details: { reason: "stale_review_preview_fingerprint" },
+      });
+      expect(dirtinessSpy).not.toHaveBeenCalled();
+    } finally {
+      dirtinessSpy.mockRestore();
+    }
+
+    // Valid first submit succeeds using the refreshed preview.
+    const freshPreview = dirtyPreview;
     const validResponse = {
       ...baseResponse,
       sessionPolicy: "new_session",
-      confirmationFingerprint: preview.confirmationFingerprint,
+      confirmationFingerprint: freshPreview.confirmationFingerprint,
     };
     const ok1 = await respondToHitl(
       {
@@ -689,8 +746,8 @@ describe("Phase 5 T23 — HITL sessionPolicy & fresh-attempt rework", () => {
         hitlRequestId: fx.hitlRequestId,
         body: {
           response: validResponse,
-          reviewSourceFingerprint: preview.reviewSource.fingerprint,
-          reviewFeedbackFingerprint: preview.feedback.fingerprint,
+          reviewSourceFingerprint: freshPreview.reviewSource.fingerprint,
+          reviewFeedbackFingerprint: freshPreview.feedback.fingerprint,
         },
       },
       { kind: "user", userId: reviewerId, label: "Reviewer" },
@@ -698,7 +755,68 @@ describe("Phase 5 T23 — HITL sessionPolicy & fresh-attempt rework", () => {
     );
     expect(ok1.status).toBe(200);
 
-    // Same-payload replay WITHOUT preview fingerprints still returns 200 OK (checked before fingerprints)
+    const [afterFirst] = await db
+      .select({
+        respondedAt: schema.hitlRequests.respondedAt,
+        response: schema.hitlRequests.response,
+      })
+      .from(schema.hitlRequests)
+      .where(eq(schema.hitlRequests.id, fx.hitlRequestId));
+    const attemptsBeforeReplay = await db
+      .select({ id: schema.nodeAttempts.id })
+      .from(schema.nodeAttempts)
+      .where(eq(schema.nodeAttempts.runId, fx.runId));
+
+    // Induce preview drift in BOTH the workspace and open review threads after authorization.
+    await writeFile(join(fx.worktree, "post-auth-drift.txt"), "drifted\n");
+    await db.insert(schema.reviewComments).values({
+      id: randomUUID(),
+      runId: fx.runId,
+      hitlRequestId: fx.hitlRequestId,
+      nodeId: "review",
+      gateAttempt: 1,
+      authorUserId: reviewerId,
+      authorLabel: "Reviewer",
+      filePath: "base.txt",
+      side: "new",
+      line: 1,
+      lineContent: "base",
+      body: "Post-authorization comment causing feedback drift",
+      status: "open",
+    });
+    const driftedPreview = await buildReviewFeedbackPreview({
+      db,
+      runId: fx.runId,
+      hitlRequestId: fx.hitlRequestId,
+      response: baseResponse,
+    });
+    expect(driftedPreview.reviewSource.fingerprint).not.toBe(
+      freshPreview.reviewSource.fingerprint,
+    );
+    expect(driftedPreview.feedback.fingerprint).not.toBe(
+      freshPreview.feedback.fingerprint,
+    );
+    expect(driftedPreview.confirmationFingerprint).not.toBe(
+      freshPreview.confirmationFingerprint,
+    );
+
+    // Same-payload replay WITH the original (now-stale) fingerprints returns 200 without a new effect.
+    const okWithStaleFingerprints = await respondToHitl(
+      {
+        runId: fx.runId,
+        hitlRequestId: fx.hitlRequestId,
+        body: {
+          response: validResponse,
+          reviewSourceFingerprint: freshPreview.reviewSource.fingerprint,
+          reviewFeedbackFingerprint: freshPreview.feedback.fingerprint,
+        },
+      },
+      { kind: "user", userId: reviewerId, label: "Reviewer" },
+      { db },
+    );
+    expect(okWithStaleFingerprints.status).toBe(200);
+
+    // Same-payload replay WITHOUT preview fingerprints also returns 200 OK (checked before fingerprints)
     const ok2 = await respondToHitl(
       {
         runId: fx.runId,
@@ -711,6 +829,20 @@ describe("Phase 5 T23 — HITL sessionPolicy & fresh-attempt rework", () => {
       { db },
     );
     expect(ok2.status).toBe(200);
+
+    const [afterReplays] = await db
+      .select({
+        respondedAt: schema.hitlRequests.respondedAt,
+        response: schema.hitlRequests.response,
+      })
+      .from(schema.hitlRequests)
+      .where(eq(schema.hitlRequests.id, fx.hitlRequestId));
+    expect(afterReplays).toEqual(afterFirst);
+    const attemptsAfterReplay = await db
+      .select({ id: schema.nodeAttempts.id })
+      .from(schema.nodeAttempts)
+      .where(eq(schema.nodeAttempts.runId, fx.runId));
+    expect(attemptsAfterReplay).toEqual(attemptsBeforeReplay);
 
     // Changed payload on already-delivered HITL returns 409 CONFLICT
     await expect(

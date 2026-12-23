@@ -273,7 +273,7 @@ async function assertOfflineFlowCompanions(
   );
 
   if (companion) refuseUnqualifiedCompanion(companion);
-  return workspace ? manifest.nodes.length - 1 : 0;
+  return workspace ? (offlineCommandPrefix(manifest)?.length ?? 0) : 0;
 }
 
 /** Conservative classification from the exact compiled Flow that owns the workload. */

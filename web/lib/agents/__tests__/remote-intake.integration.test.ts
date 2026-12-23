@@ -42,6 +42,8 @@ import {
   agentTriggerAttempts,
   agents,
   capabilityRecords,
+  companies,
+  companyGrants,
   domainEvents,
   executionAssignments,
   executionCommands,
@@ -91,7 +93,8 @@ import { createHash as sha256Hash } from "node:crypto";
 import { pgErrorOf } from "@/lib/db/pg-error";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { MaisterError } from "@/lib/errors";
-import { createExecutionHosts } from "@/lib/execution-host";
+import { createExecutionHosts, setDefaultTransportForTests } from "@/lib/execution-host";
+import { companyAgentWorkdirPath } from "@/lib/agents/workspace-paths";
 import {
   mintAssignment,
   releaseAssignmentForRun,
@@ -125,6 +128,21 @@ import {
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 import { driveRemotePreparation, startRemoteAgentCase } from "@/test-support/remote-agent-case";
+import { declareCurrentTestDatabaseWriter, startMainPostgresTestDb } from "@/test-support/pg-container";
+import { parseAgentDefinitionSource } from "@/lib/agents/definition";
+import {
+  captureCompanyAgentIsolation,
+  preflightCompanyAgentIsolation,
+  supportsCompanyAgentIsolationCapture,
+} from "@/lib/execution-isolation/company-agent-admission";
+import { runnerCatalogEntry } from "@/lib/agents/runner-catalog";
+import { snapshotRunner } from "@/lib/acp-runners/resolve";
+import { reserveCompanyManualAssignment } from "@/lib/specialist-assignments/company-manual-intake";
+import {
+  driveCompanyWorkspaceToReady,
+  grantAndBindCompanyHost,
+  seedCompanySpecialistPackage,
+} from "@/test-support/remote-company";
 import {
   REMOTE_OPERATIONAL_TRANSPORT_MODES,
   startRemoteOperationalHostPair,
@@ -4334,5 +4352,434 @@ ${body}
       },
       180_000,
     );
+  });
+
+  describe("T36 Intake retry and company admission under protected isolation settings", () => {
+    it("enforces company admission network/hardLimits guards and Intake retry behavior under active isolation settings", async () => {
+      const isolatedPg = await startMainPostgresTestDb({
+        databaseName: "maister_t36_intake_protected",
+      });
+      const prevHoistedDb = hoistedDbState.db;
+      const isolatedPairs: RemoteOperationalHostPair[] = [];
+      try {
+        await declareCurrentTestDatabaseWriter(isolatedPg);
+        const isoDb = isolatedPg.db as unknown as Db;
+        hoistedDbState.db = isoDb;
+
+        const isoUserId = randomUUID();
+        await isoDb.insert(users).values({
+          id: isoUserId,
+          email: `t36-intake-${isoUserId.slice(0, 8)}@test.local`,
+          role: "admin",
+          accountStatus: "active",
+          mustChangePassword: false,
+        });
+        const [existingCo] = await isoDb.select({ id: companies.id }).from(companies).limit(1);
+        const isoCompanyId = existingCo?.id ?? randomUUID();
+        if (!existingCo) {
+          await isoDb.insert(companies).values({ id: isoCompanyId });
+        }
+
+        const runnerId = randomUUID();
+        const [runnerRow] = await isoDb
+          .insert(platformAcpRunners)
+          .values({
+            ...testPlatformRunnerRow(runnerId, "codex"),
+            model: "gpt-5-codex",
+          })
+          .returning();
+        await isoDb
+          .insert(platformRuntimeSettings)
+          .values({ id: "singleton", defaultRunnerId: runnerId })
+          .onConflictDoUpdate({
+            target: platformRuntimeSettings.id,
+            set: { defaultRunnerId: runnerId },
+          });
+
+        const { parsed: standaloneDef } = parseAgentDefinitionSource(
+          "pkg:co-spec",
+          `---
+name: co-spec
+description: Standalone company specialist
+kind: operational
+mode: session
+risk_tier: read_only
+workspace: none
+completion:
+  contract: operational_v1
+triggers:
+  - manual
+---
+Inspect company state.
+`,
+        );
+        const { parsed: worktreeDef } = parseAgentDefinitionSource(
+          "pkg:wt-spec",
+          `---
+name: wt-spec
+description: Worktree operational specialist
+kind: operational
+mode: session
+risk_tier: standard
+workspace: worktree
+completion:
+  contract: operational_v1
+triggers:
+  - manual
+---
+Inspect worktree.
+`,
+        );
+        expect(supportsCompanyAgentIsolationCapture(standaloneDef, false)).toBe(true);
+        expect(supportsCompanyAgentIsolationCapture(standaloneDef, true)).toBe(false);
+        expect(supportsCompanyAgentIsolationCapture(worktreeDef, false)).toBe(false);
+
+        const runnerSnap = snapshotRunner(runnerCatalogEntry(runnerRow!));
+        const companySnapshot = {
+          schemaVersion: 1 as const,
+          owner: { kind: "company" as const, companyId: isoCompanyId },
+          assignmentRevision: 1,
+          assignment: {
+            id: randomUUID(),
+            inputRevision: 1,
+            inputSha256: "a".repeat(64),
+          },
+          specialistBinding: {
+            id: randomUUID(),
+            revision: 1,
+            snapshotSha256: "b".repeat(64),
+          },
+          authority: {
+            actor: {
+              kind: "user" as const,
+              id: isoUserId,
+              runId: null,
+              attemptId: null,
+            },
+            witness: {
+              kind: "company_grant" as const,
+              owner: { kind: "company" as const, companyId: isoCompanyId },
+              authorityId: randomUUID(),
+              revision: 1,
+              action: "assignments:update" as const,
+            },
+          },
+        };
+
+        // Activate protected isolation admission on this isolated DB
+        await isoDb
+          .update(platformRuntimeSettings)
+          .set({ isolationAdmissionState: "active" })
+          .where(eq(platformRuntimeSettings.id, "singleton"));
+
+        // 1. Non-required runner network: allowlist must NOT leak allowlist onto optional company capture
+        await isoDb
+          .update(platformAcpRunners)
+          .set({
+            isolationRevision: 1n,
+            isolationPolicy: { network: "allowlist" },
+          })
+          .where(eq(platformAcpRunners.id, runnerId));
+        const capturedNetwork = await isoDb.transaction((tx) =>
+          captureCompanyAgentIsolation(tx, {
+            runner: runnerSnap,
+            snapshot: companySnapshot,
+            definition: standaloneDef,
+            installationGrant: false,
+          }),
+        );
+        expect(capturedNetwork?.slots[0]).toMatchObject({
+          required: false,
+          policy: { workspace: "none", network: "none", hardLimits: [] },
+        });
+
+        // 2. hardLimits on runner or platform policy must be refused under active admission
+        await isoDb
+          .update(platformAcpRunners)
+          .set({
+            isolationRevision: 2n,
+            isolationPolicy: { hardLimits: ["memoryBytes"] },
+          })
+          .where(eq(platformAcpRunners.id, runnerId));
+        await expect(
+          preflightCompanyAgentIsolation(isoDb, runnerId),
+        ).rejects.toMatchObject({
+          code: "PRECONDITION",
+          details: { reason: "launch_isolation_unavailable" },
+        });
+        await expect(
+          isoDb.transaction((tx) =>
+            captureCompanyAgentIsolation(tx, {
+              runner: runnerSnap,
+              snapshot: companySnapshot,
+              definition: standaloneDef,
+              installationGrant: false,
+            }),
+          ),
+        ).rejects.toMatchObject({
+          code: "PRECONDITION",
+          details: { reason: "launch_isolation_unavailable" },
+        });
+
+        // Reset runner isolation policy to null for Intake retry checks
+        await isoDb
+          .update(platformAcpRunners)
+          .set({ isolationRevision: 3n, isolationPolicy: null })
+          .where(eq(platformAcpRunners.id, runnerId));
+
+        // 3. Company specialist Intake & retry under active settings (succeeds with optional capture, refuses when required: true)
+        const origin = await createBareOrigin(tmpRoot, "t36-intake-retry");
+        const projectId = randomUUID();
+        const [existingInst] = await isoDb
+          .select({ origin: executionHostInstances.origin })
+          .from(executionHostInstances)
+          .limit(1);
+        const webOrigin = existingInst?.origin ?? "https://maister.example.test";
+        vi.stubEnv("AUTH_URL", webOrigin);
+        vi.stubEnv("MAISTER_API_BASE_URL", webOrigin);
+        vi.stubEnv("MAISTER_MCP_FACADE_COMMAND", process.execPath);
+        vi.stubEnv("MAISTER_MCP_FACADE_ARGS", "--version");
+
+        const directCompanyRoot = path.dirname(
+          path.dirname(companyAgentWorkdirPath(isoCompanyId, "probe")),
+        );
+        await mkdir(directCompanyRoot, { recursive: true });
+        const pair = await startRemoteOperationalHostPair({
+          db: isoDb,
+          pool: isolatedPg.pool,
+          databaseUrl: isolatedPg.databaseUrl,
+          actorId: isoUserId,
+          mode: "direct",
+          webOrigin: webOrigin,
+          ownerSlots: 4,
+          env: {
+            MAISTER_API_BASE_URL: webOrigin,
+            MAISTER_MCP_FACADE_COMMAND: process.execPath,
+            MAISTER_MCP_FACADE_ARGS: "--version",
+            MAISTER_WORKSPACE_ROOTS: directCompanyRoot,
+          },
+          workspaceRepositories: { [projectId]: origin.barePath },
+        });
+        isolatedPairs.push(pair);
+        setDefaultTransportForTests(pair.transport);
+
+        const coPkg = await seedCompanySpecialistPackage({
+          db: isoDb,
+          companyId: isoCompanyId,
+          actorId: isoUserId,
+          runnerId,
+        });
+        await grantAndBindCompanyHost(isoDb, pair, {
+          companyId: isoCompanyId,
+          actorId: isoUserId,
+          runnerIds: [runnerId],
+        });
+        const coHosts = createExecutionHosts({ db: isoDb, transport: pair.transport });
+        const coIntake = await reserveCompanyManualAssignment(
+          isoDb,
+          isoUserId,
+          {
+            owner: { kind: "company", companyId: isoCompanyId },
+            specialistBindingId: coPkg.bindingId,
+            objective: "T36 protected company intake retry",
+            expectedOutcome: "Valid operational_v1",
+            input: "Inspect company state",
+            targetIds: [],
+            inputRefs: [],
+            constraints: [],
+            verification: [],
+            idempotencyKey: `t36-co-intake-${randomUUID().slice(0, 8)}`,
+          },
+          coHosts,
+        );
+        const coFailedRunId = coIntake.assignment.runIds[0]!;
+        const [coInitialRun] = await isoDb
+          .select({
+            isolationCaptureVersion: runs.isolationCaptureVersion,
+            isolationDecisions: runs.isolationDecisions,
+          })
+          .from(runs)
+          .where(eq(runs.id, coFailedRunId));
+        expect(coInitialRun?.isolationCaptureVersion).toBe(1);
+        expect(coInitialRun?.isolationDecisions?.slots[0]?.required).toBe(false);
+
+        await isoDb.transaction((tx) =>
+          settlePendingOperationalFailureInTx(tx, {
+            runId: coFailedRunId,
+            status: "Failed",
+            reason: "operational_integrity_probe_failed",
+          }),
+        );
+        const coRetryOpts = await getAgentRetryOptions(isoDb, coFailedRunId, isoUserId);
+        expect(coRetryOpts.eligible).toBe(true);
+        const coRetryAccepted = await acceptAgentRetry(isoDb, coFailedRunId, isoUserId, {
+          requestKey: randomUUID(),
+          previewFingerprint: coRetryOpts.previewFingerprint,
+          runnerId,
+        });
+        expect(coRetryAccepted.intentState).toBe("launched");
+        expect(coRetryAccepted.runId).toBeTruthy();
+        const [coSuccRun] = await isoDb
+          .select({
+            isolationCaptureVersion: runs.isolationCaptureVersion,
+            isolationDecisions: runs.isolationDecisions,
+          })
+          .from(runs)
+          .where(eq(runs.id, coRetryAccepted.runId!));
+        expect(coSuccRun?.isolationCaptureVersion).toBe(1);
+        expect(coSuccRun?.isolationDecisions?.slots[0]?.required).toBe(false);
+
+        await finalizeAgentRun(coRetryAccepted.runId!, "Abandoned", {
+          db: isoDb,
+          undispatchedCancellation: true,
+          reason: "t36_co_retry_cleanup",
+        });
+
+        // 4. Project Intake under active settings refuses uncaptured admission with zero orphan runs/workspaces,
+        //    and requiring isolation on runner refuses company Intake cleanly as well.
+        const repoUrl = `https://github.com/acme/t36-intake-${projectId.slice(0, 8)}.git`;
+        const [project] = await isoDb
+          .insert(projects)
+          .values({
+            id: projectId,
+            slug: `t36-intake-${projectId.slice(0, 8)}`,
+            name: "T36 Intake Retry Project",
+            taskKey: `T36I${projectId.replace(/-/g, "").slice(0, 2).toUpperCase()}`,
+            sourceKind: "remote",
+            repoPath: null,
+            repoUrl,
+            sourceLocatorDigest: createHash("sha256").update(repoUrl).digest("hex"),
+            mainBranch: "main",
+            defaultExecutionHostId: pair.hostId,
+          })
+          .returning();
+        await isoDb.insert(projectMembers).values({
+          projectId,
+          userId: isoUserId,
+          role: "owner",
+        });
+
+        const pkgDir = path.join(tmpRoot, `t36-intake-pkg-${randomUUID().slice(0, 6)}`);
+        await mkdir(path.join(pkgDir, "maister-agents"), { recursive: true });
+        await writeFile(
+          path.join(pkgDir, "maister-agents", "intake-spec.md"),
+          `---
+name: intake-spec
+description: T36 intake specialist
+kind: operational
+mode: session
+risk_tier: standard
+workspace: worktree
+completion:
+  contract: operational_v1
+triggers:
+  - manual
+specialist:
+  responsibilities:
+    - Inspect repository worktree
+  targetClasses:
+    - project
+---
+Inspect worktree under active settings.
+`,
+        );
+        const packageInstallId = randomUUID();
+        const pkgName = `pkg-t36-intake-${packageInstallId.slice(0, 6)}`;
+        await isoDb.insert(packageInstalls).values({
+          id: packageInstallId,
+          sourceUrl: `github.com/maister-dev/${pkgName}`,
+          name: pkgName,
+          versionLabel: "v1.0.0",
+          resolvedRevision: "rev-1",
+          manifest: { spec: { compat: { engine_min: "3.10.0" } } },
+          manifestDigest: createHash("sha256").update(pkgName).digest("hex"),
+          installedPath: pkgDir,
+          packageStatus: "Installed",
+          trustStatus: "trusted",
+        });
+        await isoDb.insert(projectPackageAttachments).values({
+          id: randomUUID(),
+          projectId,
+          packageInstallId,
+          packageName: pkgName,
+        });
+        await registerPackageAgents(packageInstallId, isoDb);
+        const agentId = `${pkgName}:intake-spec`;
+        await isoDb.insert(agentProjectLinks).values({
+          id: randomUUID(),
+          agentId,
+          projectId,
+          enabled: true,
+          runnerOverrideId: runnerId,
+        });
+
+        await expect(
+          submitProjectRoutedManualAssignment(
+            isoDb,
+            isoUserId,
+            projectId,
+            agentId,
+            {
+              schemaVersion: 1,
+              idempotencyKey: `t36-intake-refuse-${randomUUID().slice(0, 8)}`,
+              assignment: {
+                objective: "Refused uncaptured intake under active settings",
+                expectedOutcome: "Refused",
+                input: "Run worktree check",
+                targetIds: [],
+                inputRefs: [],
+                constraints: [],
+                verification: [{ kind: "result", referenceId: null, required: true }],
+              },
+            },
+          ),
+        ).rejects.toMatchObject({
+          code: "PRECONDITION",
+          details: { reason: "launch_isolation_unavailable" },
+        });
+        expect(
+          await isoDb.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.projectId, projectId)),
+        ).toHaveLength(0);
+
+        await isoDb
+          .update(platformAcpRunners)
+          .set({
+            isolationRevision: 4n,
+            isolationPolicy: { required: true },
+          })
+          .where(eq(platformAcpRunners.id, runnerId));
+        await expect(
+          reserveCompanyManualAssignment(
+            isoDb,
+            isoUserId,
+            {
+              owner: { kind: "company", companyId: isoCompanyId },
+              specialistBindingId: coPkg.bindingId,
+              objective: "Refused required company intake",
+              expectedOutcome: "Refused",
+              input: "Inspect company state",
+              targetIds: [],
+              inputRefs: [],
+              constraints: [],
+              verification: [],
+              idempotencyKey: `t36-co-refuse-${randomUUID().slice(0, 8)}`,
+            },
+            coHosts,
+          ),
+        ).rejects.toMatchObject({
+          code: "PRECONDITION",
+          details: { reason: "launch_isolation_unavailable" },
+        });
+        await rm(coPkg.tmpDir, { recursive: true, force: true }).catch(() => {});
+      } finally {
+        setDefaultTransportForTests(null);
+        hoistedDbState.db = prevHoistedDb;
+        vi.unstubAllEnvs();
+        while (isolatedPairs.length > 0) {
+          await isolatedPairs.pop()!.close().catch(() => {});
+        }
+        await isolatedPg.stop();
+      }
+    }, 180_000);
   });
 });

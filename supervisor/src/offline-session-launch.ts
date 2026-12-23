@@ -20,6 +20,8 @@ import type {
 import type { McpServerInput, StartSessionRequest } from "./types";
 import type { WorkspaceFileRoot } from "./workspace-file-root";
 
+import { readdir } from "node:fs/promises";
+
 import { assertDarwinOwnedProtectedEnvironment } from "./darwin-owned-scope";
 import { createDurableDarwinScopeOwner } from "./isolation-darwin-bridge";
 import {
@@ -171,6 +173,42 @@ export function assertOfflineReady(
   );
 }
 
+async function assertPlainOperationalWorkspace(
+  input: Readonly<{
+    state: HostState;
+    workspaceId: string;
+    generation: number;
+    root: WorkspaceFileRoot;
+    materializationDigest: string;
+  }>,
+): Promise<void> {
+  const { state, workspaceId, generation, root, materializationDigest } = input;
+  const execution = state.getWorkspaceExecutionState(workspaceId);
+
+  if (execution?.preparationMode !== "emptyDirectory") unavailable();
+  await verifyWorkspaceFileRoot(root);
+  const [baseline, entries] = await Promise.all([
+    state.operationalIntegrity.loadLatestSnapshot(
+      workspaceId,
+      generation,
+      "primary",
+      0,
+    ),
+    readdir(root.realPath),
+  ]);
+
+  if (
+    !baseline.ok ||
+    baseline.snapshot.generation !== 1 ||
+    baseline.snapshot.materializationDigest !== materializationDigest ||
+    baseline.baseline.version !== 3 ||
+    baseline.baseline.resourceKind !== "plain_directory" ||
+    baseline.baseline.source.length > 0 ||
+    entries.length > 0
+  )
+    unavailable();
+}
+
 async function assertPinnedOperationalRepository(
   input: Readonly<{
     state: HostState;
@@ -320,6 +358,21 @@ export async function offlineSessionOptions(
     return unavailable();
   if (!retained?.inputDigest || !retained.materializationDigest)
     return unavailable();
+  const ownerCommandId = reservation.owner.commandId;
+  const ownerRunId = intent.owner.runId;
+  const operationalResume =
+    request.agentKind === "operational" &&
+    request.resumeSessionId !== undefined;
+
+  if (operationalResume) {
+    if (request.stepId !== "agent") return unavailable();
+    if (
+      state
+        .sessionProcessesForRun(ownerRunId)
+        .some((record) => record.phase !== "released")
+    )
+      return unavailable();
+  }
   assertCurrent();
   const mode = intent.policy.workspace;
   const operationalRepository =
@@ -335,9 +388,21 @@ export async function offlineSessionOptions(
           mode,
         } as const)
       : undefined;
+  const operationalPlainWorkspace =
+    mode === "none" && operationalResume
+      ? ({
+          state,
+          workspaceId: address.id,
+          generation: address.generation,
+          root,
+          materializationDigest: retained.materializationDigest,
+        } as const)
+      : undefined;
 
   if (operationalRepository)
     await assertPinnedOperationalRepository(operationalRepository);
+  if (operationalPlainWorkspace)
+    await assertPlainOperationalWorkspace(operationalPlainWorkspace);
   assertApprovedOfflineEgress(driver, intent);
   const facade = requireProtectedMcpSelection(
     driver.mcp,
@@ -419,6 +484,20 @@ export async function offlineSessionOptions(
           unavailable();
         await assertPinnedOperationalRepository(operationalRepository);
       }
+      if (operationalPlainWorkspace) {
+        await assertPlainOperationalWorkspace(operationalPlainWorkspace);
+      }
+      if (
+        operationalResume &&
+        state
+          .sessionProcessesForRun(ownerRunId)
+          .some(
+            (record) =>
+              record.phase !== "released" &&
+              record.commandId !== ownerCommandId,
+          )
+      )
+        unavailable();
       if (companions)
         await recheckProtectedCapabilityCompanions(companionInput, companions);
     },

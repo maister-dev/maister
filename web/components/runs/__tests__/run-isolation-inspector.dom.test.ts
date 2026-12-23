@@ -10,6 +10,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { RunIsolationInspector } from "@/components/runs/run-isolation-inspector";
 import { RunWorkbenchStreamProvider } from "@/components/runs/run-workbench-stream-provider";
 import messages from "@/messages/en.json";
+import messagesRu from "@/messages/ru.json";
 
 class Stream {
   static active: Stream | undefined;
@@ -180,4 +181,190 @@ it("refreshes mixed isolation history on the shared stream and clears evidence a
     "Choose a host that supports the requested protection.",
   );
   expect(div.textContent).not.toContain("macOS");
+});
+
+function expectNoLeakedHostPathsOrPolicy(
+  container: HTMLElement,
+  slotKey: string,
+): void {
+  const html = container.innerHTML;
+  const text = container.textContent ?? "";
+
+  expect(html).not.toContain(slotKey);
+  for (const forbidden of [
+    "/Users/",
+    "/private/",
+    "/tmp/",
+    "/var/",
+    "/home/",
+    "/etc/",
+    "darwin_seatbelt",
+    "linux_bwrap",
+    "seatbelt",
+    "bwrap",
+    "hardLimits",
+    "isolationIntent",
+    "egress",
+    "network",
+  ]) {
+    expect(html).not.toContain(forbidden);
+    expect(text).not.toContain(forbidden);
+  }
+}
+
+function renderInspectorOnce(
+  runId: string,
+  initial: RunIsolationProjection,
+  labels: typeof messages.run.isolation,
+  check: (container: HTMLElement) => void,
+): void {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("EventSource", Stream);
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true,
+    value: "visible",
+  });
+
+  const container = document.createElement("div");
+
+  document.body.append(container);
+  const localRoot = createRoot(container);
+
+  const providerProps = {
+    anchorRunId: runId,
+    selectedRunId: null,
+    isolation: true,
+    children: createElement(RunIsolationInspector, {
+      runId,
+      initial,
+      labels,
+    }),
+  };
+
+  try {
+    act(() =>
+      localRoot.render(
+        createElement(RunWorkbenchStreamProvider, providerProps),
+      ),
+    );
+    check(container);
+  } finally {
+    act(() => localRoot.unmount());
+    container.remove();
+  }
+}
+
+it("renders company specialist Run projection distinctly as legacy/unverified in EN and RU without leaking paths or raw policy", () => {
+  const slotKey =
+    "slot-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  // RunIsolationSlot omits "not_applicable" in the projection contract; legacy slots carry
+  // retirement: "unknown" and RunIsolationInspector suppresses the retirement line for class: "legacy".
+  const specialistProjection: RunIsolationProjection = {
+    version: 1,
+    slots: [
+      {
+        slotKey,
+        class: "legacy",
+        status: "unverified",
+        os: null,
+        workspace: "none",
+        retirement: "unknown",
+        limitingLayer: null,
+        action: null,
+      },
+    ],
+  };
+
+  renderInspectorOnce(
+    "run-company-specialist",
+    specialistProjection,
+    messages.run.isolation,
+    (container) => {
+      const text = container.textContent ?? "";
+
+      expect(text).toContain("Execution isolation");
+      expect(text).toContain("Legacy execution · Unverified");
+      expect(text).toContain("No repository access");
+      expect(text).not.toContain("Protected execution");
+      expect(text).not.toContain("Applied and verified");
+      expect(text).not.toContain("Scope ");
+      expectNoLeakedHostPathsOrPolicy(container, slotKey);
+    },
+  );
+
+  renderInspectorOnce(
+    "run-company-specialist",
+    specialistProjection,
+    messagesRu.run.isolation,
+    (container) => {
+      const text = container.textContent ?? "";
+
+      expect(text).toContain("Изоляция выполнения");
+      expect(text).toContain("Выполнение в прежнем режиме · Не подтверждена");
+      expect(text).toContain("Без доступа к репозиторию");
+      expect(text).not.toContain("Защищённое выполнение");
+      expect(text).not.toContain("Применена и подтверждена");
+      expect(text).not.toContain("Изолированная среда");
+      expect(text).not.toContain("Завершение изолированной среды");
+      expectNoLeakedHostPathsOrPolicy(container, slotKey);
+    },
+  );
+});
+
+it("renders company Flow Run projection as verified isolation in EN and RU without disclosing host paths", () => {
+  const slotKey =
+    "slot-fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+  const flowProjection: RunIsolationProjection = {
+    version: 1,
+    slots: [
+      {
+        slotKey,
+        class: "isolated",
+        os: "darwin",
+        workspace: "worktree",
+        status: "verified",
+        retirement: "verified",
+        limitingLayer: null,
+        action: null,
+      },
+    ],
+  };
+
+  renderInspectorOnce(
+    "run-company-flow",
+    flowProjection,
+    messages.run.isolation,
+    (container) => {
+      const text = container.textContent ?? "";
+
+      expect(text).toContain("Execution isolation");
+      expect(text).toContain("Protected execution · Applied and verified");
+      expect(text).toContain("macOS");
+      expect(text).toContain("Writable worktree");
+      expect(text).toContain("Scope retirement verified");
+      expect(text).not.toContain("Legacy execution");
+      expect(text).not.toContain("Unverified");
+      expectNoLeakedHostPathsOrPolicy(container, slotKey);
+    },
+  );
+
+  renderInspectorOnce(
+    "run-company-flow",
+    flowProjection,
+    messagesRu.run.isolation,
+    (container) => {
+      const text = container.textContent ?? "";
+
+      expect(text).toContain("Изоляция выполнения");
+      expect(text).toContain(
+        "Защищённое выполнение · Применена и подтверждена",
+      );
+      expect(text).toContain("macOS");
+      expect(text).toContain("Рабочее дерево с правом записи");
+      expect(text).toContain("Завершение изолированной среды подтверждено");
+      expect(text).not.toContain("Выполнение в прежнем режиме");
+      expect(text).not.toContain("Не подтверждена");
+      expectNoLeakedHostPathsOrPolicy(container, slotKey);
+    },
+  );
 });

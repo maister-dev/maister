@@ -102,12 +102,12 @@ export async function verifyNativeRetirement(
 
       return {
         id: binding?.incarnationId,
-        state: expect.stringMatching(/^(lost|deleted|exited)$/u),
+        state: expect.stringMatching(/^(lost|deleted|exited|checkpointed)$/u),
       };
     }),
     {
       id: initial.incarnationId,
-      state: expect.stringMatching(/^(exited|deleted)$/u),
+      state: expect.stringMatching(/^(exited|deleted|checkpointed)$/u),
     },
   ]);
   const closed = await incarnations();

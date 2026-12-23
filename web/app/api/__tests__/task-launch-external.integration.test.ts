@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { rm } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi, onTestFinished } from "vitest";
 
 import { POST } from "@/app/api/v1/ext/task-launch-intents/route";
@@ -33,6 +35,7 @@ import {
 } from "@/test-support/task-launch-admission";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 import {
+  declareCurrentTestDatabaseWriter,
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
@@ -49,12 +52,17 @@ vi.mock("next/server", async (original) => ({
   after: vi.fn(),
 }));
 
+vi.mock("@/auth", () => ({
+  auth: vi.fn(async () => null),
+}));
+
 vi.mock("@/lib/db/client", () => ({ getDb: () => database.db }));
 
 beforeAll(async () => {
   database = await startMainPostgresTestDb({
     databaseName: "task_launch_external",
   });
+  await declareCurrentTestDatabaseWriter(database);
   root = await mkdtempReal("task-launch-external-");
   fixture = await seedTaskLaunchFixture(database, root);
 }, 180_000);
@@ -1024,3 +1032,810 @@ it("IT-EDGE-ISO-21 binds a v2 source-pending replay to its issuer and rechecks l
   expect((await lookup(issuer.secret)).status).toBe(401);
   expect((await submit()).status).toBe(401);
 });
+
+it(
+  "IT-EDGE-ISO-21 enforces protected external task launch ownership, lost-202 replay, reauthorization, and native retirement",
+  async () => {
+    const bootHostForPlatform = async (
+      hostRoot: string,
+      runnerId: string,
+    ): Promise<{
+      url: string;
+      capability: { hostKey: string; bootId: string; storeId: string };
+      launches: () => number;
+      stop: () => Promise<void>;
+    }> => {
+      if (process.platform === "darwin") {
+        const nativeHostModule = fileURLToPath(
+          new URL(
+            "../../../test-support/darwin-isolation/host.mts",
+            import.meta.url,
+          ),
+        );
+        const { bootNativeHost } = (await import(
+          /* @vite-ignore */ nativeHostModule
+        )) as typeof import("@/test-support/darwin-isolation/host-contract.d.mts");
+
+        return bootNativeHost(hostRoot, runnerId);
+      }
+      const { startRealSupervisor } = await import(
+        "@/test-support/real-supervisor"
+      );
+      const sup = await startRealSupervisor({
+        runtimeRoot: path.join(hostRoot, "runtime"),
+        stateDir: path.join(hostRoot, "db"),
+        workspaceRoots: [path.join(hostRoot, "worktrees"), fixture.repo],
+        fixtureAdapters: ["codex"],
+      });
+      const health = (await (
+        await fetch(new URL("/health?includeStream=false", sup.url))
+      ).json()) as {
+        identity: { hostKey: string; bootId: string; storeId: string };
+      };
+
+      return {
+        url: sup.url,
+        capability: health.identity,
+        launches: () => 0,
+        stop: () => sup.stop(),
+      };
+    };
+    const { declareExecutionHostRegistryWriter } = await import(
+      "@/lib/db/stage-d-writer-capability"
+    );
+    const { ensurePrimaryExecutionDataPlane } = await import(
+      "@/lib/execution-host/event-plane"
+    );
+    const { stopRuntimeEventConsumers } = await import(
+      "@/lib/execution-host/events/consumer"
+    );
+    const { canonicalProjectors } = await import(
+      "@/lib/execution-host/events/projection-runtime"
+    );
+    const { startProjectionWorker } = await import(
+      "@/lib/execution-host/events/projection-worker"
+    );
+    const { resetRegistrarStateForTests } = await import(
+      "@/lib/execution-host/registrar"
+    );
+    const { resetResolverForTests } = await import(
+      "@/lib/execution-host/resolver"
+    );
+    const {
+      platformRuntimeSettings,
+      projects,
+      runs,
+      taskLaunchIntents,
+      taskLaunchRequests,
+    } = await import("@/lib/db/schema");
+    const { acceptVersionedInteractiveTaskLaunch, taskLaunchV2Preview } =
+      await import("@/lib/tasks/launch-v2");
+    const { reconcilePendingTaskLaunchSources } = await import(
+      "@/lib/tasks/launch-v2-source"
+    );
+    const { dispatchTaskLaunchIntent } = await import(
+      "@/lib/tasks/launch-dispatch"
+    );
+    const { POST: launchAgentExt } = await import(
+      "@/app/api/v1/ext/projects/[slug]/agents/[agentId]/launches/route"
+    );
+    const { POST: opLookup } = await import(
+      "@/app/api/v1/ext/operations/lookup/route"
+    );
+    const { GET: opGet } = await import(
+      "@/app/api/v1/ext/operations/[operationId]/route"
+    );
+    const { operationIdentity } = await import(
+      "@/lib/tokens/external-operation-key"
+    );
+
+    const { mkdtemp, realpath } = await import("node:fs/promises");
+    const nativeRoot = await realpath(await mkdtemp("/tmp/ms-t33."));
+
+    await mkdir(path.join(nativeRoot, "worktrees"), { recursive: true });
+    await mkdir(path.join(nativeRoot, "runtime"), { recursive: true });
+
+    vi.stubEnv("DB_URL", database.databaseUrl);
+    vi.stubEnv(
+      "MAISTER_WORKSPACE_REPOSITORIES",
+      JSON.stringify({ [fixture.projectId]: fixture.repo }),
+    );
+    vi.stubEnv("MAISTER_WORKTREES_ROOT", path.join(nativeRoot, "worktrees"));
+    vi.stubEnv("MAISTER_RUNTIME_ROOT", path.join(nativeRoot, "runtime"));
+
+    const host = await bootHostForPlatform(nativeRoot, fixture.runnerId);
+    const projection = startProjectionWorker({
+      db: database.db,
+      projectors: canonicalProjectors,
+    });
+    const [baselineSettings] = await database.db
+      .select()
+      .from(platformRuntimeSettings)
+      .where(eq(platformRuntimeSettings.id, "singleton"));
+    const [baselineProject] = await database.db
+      .select({
+        defaultExecutionHostId: projects.defaultExecutionHostId,
+        isolationPolicy: projects.isolationPolicy,
+        isolationRevision: projects.isolationRevision,
+      })
+      .from(projects)
+      .where(eq(projects.id, fixture.projectId));
+
+    try {
+      resetRegistrarStateForTests();
+      resetResolverForTests();
+      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.capability.hostKey);
+      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1");
+      vi.stubEnv("MAISTER_SUPERVISOR_URL", host.url);
+
+      const registered = await ensurePrimaryExecutionDataPlane({
+        db: database.db,
+        refreshDirectRunners: false,
+      });
+
+      expect(registered.status).toBe("registered");
+      if (registered.status !== "registered")
+        throw new Error("Expected native host registration");
+      const [runner] = await database.db
+        .select()
+        .from(platformAcpRunners)
+        .where(eq(platformAcpRunners.id, fixture.runnerId));
+
+      await database.db.transaction(async (tx) => {
+        await declareExecutionHostRegistryWriter(tx);
+        await tx
+          .update(executionHosts)
+          .set({
+            capabilities: {
+              ...registered.host.capabilities,
+              directProjectRunners: {
+                checkedAt: new Date().toISOString(),
+                revisions: { [runner.id]: projectRunnerRevision(runner) },
+              },
+            },
+          })
+          .where(eq(executionHosts.id, registered.host.id));
+      });
+      await database.db
+        .update(projects)
+        .set({ defaultExecutionHostId: registered.host.id })
+        .where(eq(projects.id, fixture.projectId));
+
+      const v1Token = await issueToken(
+        {
+          projectId: fixture.projectId,
+          name: "T33 v1 token",
+          scopes: ["runs:launch", "runs:read"],
+        },
+        database.db,
+      );
+      const launchOnlyToken = await issueToken(
+        {
+          projectId: fixture.projectId,
+          name: "T33 launch only",
+          scopes: ["runs:launch"],
+        },
+        database.db,
+      );
+      const outsideUser = await seedActiveUser(database.db);
+      const outsideToken = await issueToken(
+        {
+          projectId: null,
+          tokenKind: "user",
+          ownerUserId: outsideUser,
+          name: "T33 outside",
+          scopes: ["runs:read", "runs:launch"],
+        },
+        database.db,
+      );
+      const userLaunchToken = await issueToken(
+        {
+          tokenKind: "user",
+          ownerUserId: fixture.userId,
+          projectId: null,
+          name: "T33 user agent launch",
+          scopes: [
+            "agents:launch",
+            "agents:read",
+            "runs:launch",
+            "runs:read",
+            "tasks:update",
+          ],
+        },
+        database.db,
+      );
+      const { agentId } = await seedAgentDefinition(database.db, {
+        projectId: fixture.projectId,
+        installedPath: path.join(nativeRoot, "t33-agent-pkg"),
+        terminalDelayMs: 0,
+      });
+      const {
+        items: [catalogAgent],
+      } = await readAgentCatalog(
+        database.db,
+        fixture.projectId,
+        await verifyToken(userLaunchToken.secret, database.db),
+        { agentId, limit: 1 },
+      );
+
+      // 1. Admit v1 intent, v2 request, and task-bound external agent launch prior to active protection.
+      const v1Input = await input();
+      const v2Input = await input();
+      const agentTaskInput = await input();
+
+      await ready(v1Input.taskId);
+      await ready(v2Input.taskId);
+      await ready(agentTaskInput.taskId);
+
+      const v1Key = randomUUID();
+      const v1Res = await POST(request(v1Input, v1Token.secret, v1Key));
+
+      expect(v1Res.status, await v1Res.clone().text()).toBe(202);
+      const v1Receipt = await v1Res.json();
+
+      const v2Url = "http://localhost/api/v1/ext/task-launch-intents";
+      const v2Headers = (secret: string) => ({
+        Accept: TASK_LAUNCH_V2_MEDIA_TYPE,
+        Authorization: `Bearer ${secret}`,
+      });
+      const v2Preview = await OPTIONS(
+        new Request(
+          `${v2Url}/options?${new URLSearchParams({
+            taskId: v2Input.taskId,
+            flowId: fixture.flowId,
+            runnerId: fixture.runnerId,
+            placement: "pinned",
+            executionHostId: registered.host.id,
+          })}`,
+          { headers: v2Headers(v1Token.secret) },
+        ),
+      );
+
+      expect(v2Preview.status, await v2Preview.clone().text()).toBe(200);
+      const v2Options = await v2Preview.json();
+      const v2Body = {
+        taskId: v2Input.taskId,
+        flowId: fixture.flowId,
+        runnerId: fixture.runnerId,
+        placement: v2Options.placement,
+        expectedTaskRevision: v2Options.taskRevision,
+        expectedSettingsToken: v2Options.settingsToken,
+      };
+      const v2Key = randomUUID();
+      const v2Req = (
+        pathSuffix: string,
+        secret: string,
+        key: string,
+        payload: unknown,
+      ) =>
+        new Request(v2Url + pathSuffix, {
+          method: "POST",
+          headers: {
+            ...v2Headers(secret),
+            "Content-Type": TASK_LAUNCH_V2_MEDIA_TYPE,
+            "Idempotency-Key": key,
+          },
+          body: JSON.stringify(payload),
+        });
+      const v2Res = await POST(v2Req("", v1Token.secret, v2Key, v2Body));
+
+      expect(v2Res.status, await v2Res.clone().text()).toBe(202);
+      const v2Receipt = await v2Res.json();
+
+      const agentKey = randomUUID();
+      const agentDestination = `/api/v1/ext/projects/${fixture.projectId}/agents/${encodeURIComponent(agentId)}/launches`;
+      const agentBody = {
+        taskId: agentTaskInput.taskId,
+        schemaVersion: 2,
+        expectedTaskRevision: 0,
+        intent: "automatic",
+        effectiveRevision: catalogAgent.effectiveRevision,
+      };
+      const agentRes = await launchAgentExt(
+        request(agentBody, userLaunchToken.secret, agentKey),
+        { params: Promise.resolve({ slug: fixture.projectId, agentId }) },
+      );
+
+      expect(agentRes.status, await agentRes.clone().text()).toBe(202);
+      const agentReceipt = await agentRes.json();
+      const expectedOpIdentity = operationIdentity(userLaunchToken.tokenId, {
+        kind: "externalAgentLaunch",
+        version: 1,
+        destination: agentDestination,
+        key: agentKey,
+      });
+
+      const [opRow] = (
+        await database.pool.query(
+          `SELECT integration_scope_key, operation_kind, operation_version, destination_key, idempotency_key
+           FROM external_operations WHERE id = $1`,
+          [agentReceipt.operationId],
+        )
+      ).rows;
+
+      expect(opRow).toEqual({
+        integration_scope_key: expectedOpIdentity.integrationScopeKey,
+        operation_kind: "externalAgentLaunch",
+        operation_version: 1,
+        destination_key: agentDestination,
+        idempotency_key: expectedOpIdentity.idempotencyKey,
+      });
+
+      // 2. Activate platform & project isolation on the real Darwin native host.
+      await database.db.transaction(async (tx) => {
+        await tx.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
+        await tx.execute(sql`
+          UPDATE platform_runtime_settings
+          SET isolation_admission_state = 'active'
+          WHERE id = 'singleton'
+        `);
+        await tx.execute(sql`
+          UPDATE projects
+          SET isolation_revision = ${baselineProject.isolationRevision + 1n},
+              isolation_policy = '{"required":true,"network":"none"}'::jsonb
+          WHERE id = ${fixture.projectId}
+        `);
+      });
+
+      // Fresh external v1 and v2 task launches refuse pre-checkout with 409 launch_isolation_unavailable.
+      const freshV1 = await input();
+      const freshV2 = await input();
+
+      await ready(freshV1.taskId);
+      await ready(freshV2.taskId);
+      const refusedV1 = await POST(request(freshV1, v1Token.secret));
+
+      expect(refusedV1.status).toBe(409);
+      expect(await refusedV1.json()).toMatchObject({
+        details: { reason: "launch_isolation_unavailable" },
+      });
+      const refusedV2Preview = await OPTIONS(
+        new Request(
+          `${v2Url}/options?${new URLSearchParams({
+            taskId: freshV2.taskId,
+            flowId: fixture.flowId,
+            runnerId: fixture.runnerId,
+            placement: "pinned",
+            executionHostId: registered.host.id,
+          })}`,
+          { headers: v2Headers(v1Token.secret) },
+        ),
+      );
+      const refusedV2Opts = await refusedV2Preview.json();
+      const refusedV2 = await POST(
+        v2Req("", v1Token.secret, randomUUID(), {
+          taskId: freshV2.taskId,
+          flowId: fixture.flowId,
+          runnerId: fixture.runnerId,
+          placement: refusedV2Opts.placement,
+          expectedTaskRevision: refusedV2Opts.taskRevision,
+          expectedSettingsToken: refusedV2Opts.settingsToken,
+        }),
+      );
+
+      expect(refusedV2.status).toBe(409);
+      expect(await refusedV2.json()).toMatchObject({
+        details: { reason: "launch_isolation_unavailable" },
+      });
+      expect(host.launches()).toBe(0);
+      expect(
+        (
+          await database.pool.query(
+            "SELECT id FROM runs WHERE task_id = ANY($1::text[])",
+            [[freshV1.taskId, freshV2.taskId]],
+          )
+        ).rowCount,
+      ).toBe(0);
+
+      // Lost-202 replay & changed-content 409 under active isolation.
+      expect(await (await POST(request(v1Input, v1Token.secret, v1Key))).json()).toEqual(
+        v1Receipt,
+      );
+      expect(
+        (
+          await POST(
+            request({ ...v1Input, autoPromote: true }, v1Token.secret, v1Key),
+          )
+        ).status,
+      ).toBe(409);
+      expect(
+        await (await POST(v2Req("", v1Token.secret, v2Key, v2Body))).json(),
+      ).toEqual(v2Receipt);
+      expect(
+        (
+          await POST(
+            v2Req("", v1Token.secret, v2Key, {
+              ...v2Body,
+              expectedTaskRevision: v2Body.expectedTaskRevision + 1,
+            }),
+          )
+        ).status,
+      ).toBe(409);
+      expect(
+        await (
+          await launchAgentExt(
+            request(agentBody, userLaunchToken.secret, agentKey),
+            { params: Promise.resolve({ slug: fixture.projectId, agentId }) },
+          )
+        ).json(),
+      ).toEqual(agentReceipt);
+      expect(
+        (
+          await launchAgentExt(
+            request(
+              { ...agentBody, expectedTaskRevision: 1 },
+              userLaunchToken.secret,
+              agentKey,
+            ),
+            { params: Promise.resolve({ slug: fixture.projectId, agentId }) },
+          )
+        ).status,
+      ).toBe(409);
+
+      // Lookup reauthorization: 403 missing scope, 404 outside/role-downgraded, 401 revoked.
+      expect((await read(v1Receipt.intentId, launchOnlyToken.secret)).status).toBe(403);
+      expect((await read(v1Receipt.intentId, outsideToken.secret)).status).toBe(404);
+      expect(
+        (
+          await GET(
+            new Request(`${v2Url}/${v2Receipt.requestId}`, {
+              headers: v2Headers(launchOnlyToken.secret),
+            }),
+            { params: Promise.resolve({ intentId: v2Receipt.requestId }) },
+          )
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await GET(
+            new Request(`${v2Url}/${v2Receipt.requestId}`, {
+              headers: v2Headers(outsideToken.secret),
+            }),
+            { params: Promise.resolve({ intentId: v2Receipt.requestId }) },
+          )
+        ).status,
+      ).toBe(404);
+
+      const lookupTuple = {
+        kind: "externalAgentLaunch",
+        version: 1,
+        destination: agentDestination,
+        key: agentKey,
+      };
+      const lookupOp = (secret: string) =>
+        opLookup(
+          new Request("http://localhost/api/v1/ext/operations/lookup", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${secret}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(lookupTuple),
+          }),
+        );
+      const getOp = (secret: string) =>
+        opGet(
+          new Request(
+            `http://localhost/api/v1/ext/operations/${agentReceipt.operationId}`,
+            { headers: { Authorization: `Bearer ${secret}` } },
+          ),
+          { params: Promise.resolve({ operationId: agentReceipt.operationId }) },
+        );
+
+      expect((await lookupOp(userLaunchToken.secret)).status).toBe(200);
+      expect((await getOp(outsideToken.secret)).status).toBe(404);
+
+      const [{ role: originalGlobalRole }] = (
+        await database.pool.query("SELECT role FROM users WHERE id=$1", [
+          fixture.userId,
+        ])
+      ).rows;
+      await database.pool.query(
+        "UPDATE users SET role='member' WHERE id=$1",
+        [fixture.userId],
+      );
+      await database.pool.query(
+        "UPDATE project_members SET role='viewer' WHERE user_id=$1 AND project_id=$2",
+        [fixture.userId, fixture.projectId],
+      );
+      try {
+        expect((await lookupOp(userLaunchToken.secret)).status).toBe(404);
+        expect((await getOp(userLaunchToken.secret)).status).toBe(404);
+      } finally {
+        await database.pool.query(
+          "UPDATE project_members SET role='admin' WHERE user_id=$1 AND project_id=$2",
+          [fixture.userId, fixture.projectId],
+        );
+        await database.pool.query(
+          "UPDATE users SET role=$1 WHERE id=$2",
+          [originalGlobalRole, fixture.userId],
+        );
+      }
+
+      // Cancel v1 intent & v2 request cleanly.
+      const v1Cancel = await CANCEL(
+        request({ expectedStateVersion: v1Receipt.stateVersion }, v1Token.secret),
+        { params: Promise.resolve({ intentId: v1Receipt.intentId }) },
+      );
+
+      expect(v1Cancel.status).toBe(200);
+      expect(await v1Cancel.json()).toMatchObject({ state: "cancelled" });
+
+      const v2Cancel = await CANCEL(
+        v2Req(`/${v2Receipt.requestId}/cancel`, v1Token.secret, randomUUID(), {
+          expectedStateVersion: 1,
+        }),
+        { params: Promise.resolve({ intentId: v2Receipt.requestId }) },
+      );
+
+      expect(v2Cancel.status).toBe(200);
+      const [cancelledV2] = await database.db
+        .select({ state: taskLaunchRequests.state })
+        .from(taskLaunchRequests)
+        .where(eq(taskLaunchRequests.id, v2Receipt.requestId));
+
+      expect(cancelledV2.state).toBe("cancelled");
+
+      // Revoke tokens -> 401 on subsequent lookup & replay.
+      await database.pool.query(
+        "UPDATE project_tokens SET revoked_at = clock_timestamp() WHERE id = ANY($1::text[])",
+        [[v1Token.tokenId, userLaunchToken.tokenId]],
+      );
+      expect((await read(v1Receipt.intentId, v1Token.secret)).status).toBe(401);
+      expect((await lookupOp(userLaunchToken.secret)).status).toBe(401);
+      expect((await POST(request(v1Input, v1Token.secret, v1Key))).status).toBe(401);
+
+      // 3. Protected interactive v2 Flow launch executes on the real Darwin native host and retires cleanly.
+      const authzModule = await import("@/lib/authz");
+      const { interactiveTaskLaunchPrincipal } = await import(
+        "@/lib/tasks/admission-types"
+      );
+      const { recoverExecutionCommands } = await import(
+        "@/lib/execution-host/recovery"
+      );
+      const { mkdir: mkdirFs, writeFile } = await import("node:fs/promises");
+
+      const offlinePkgInstallId = randomUUID();
+      const offlinePkgDir = path.join(nativeRoot, "offline-package");
+      const offlineAgentSource = path.join(
+        offlinePkgDir,
+        "maister-agents",
+        "coder.md",
+      );
+      const offlineAgentId = "offline-qualification:coder";
+
+      await mkdirFs(path.dirname(offlineAgentSource), { recursive: true });
+      await writeFile(
+        offlineAgentSource,
+        "---\nname: Coder\ndescription: Qualification editor\nkind: code_delivery\nmode: session\nworkspace: worktree\nplatform_mcp: false\ntriggers: [manual]\nrisk_tier: read_only\n---\nEdit the assigned workspace.\n",
+      );
+      await database.pool.query(
+        "INSERT INTO package_installs(id,source_url,name,version_label,resolved_revision,manifest,manifest_digest,installed_path,package_status,trust_status) VALUES($1,'local','offline-qualification','v1','fixture-revision','{}','fixture',$2,'Installed','trusted')",
+        [offlinePkgInstallId, offlinePkgDir],
+      );
+      await database.pool.query(
+        "INSERT INTO project_package_attachments(id,project_id,package_install_id,package_name) VALUES($1,$2,$3,'offline-qualification')",
+        [randomUUID(), fixture.projectId, offlinePkgInstallId],
+      );
+      await database.pool.query(
+        "INSERT INTO agents(id,package_name,version_label,origin,name,description,workspace,mode,triggers,risk_tier,source_path,enabled) VALUES($1,'offline-qualification','v1','authored','Coder','Qualification editor','worktree','session','[\"manual\"]','read_only',$2,true)",
+        [offlineAgentId, offlineAgentSource],
+      );
+      await database.pool.query(
+        "INSERT INTO agent_project_links(id,agent_id,project_id) VALUES($1,$2,$3)",
+        [randomUUID(), offlineAgentId, fixture.projectId],
+      );
+
+      vi.spyOn(authzModule, "requireActiveSession").mockResolvedValueOnce({
+        id: fixture.userId,
+        accountStatus: "active",
+        role: "admin",
+        mustChangePassword: false,
+      });
+      const interactivePrincipal = await interactiveTaskLaunchPrincipal();
+      const protectedTaskId = randomUUID();
+
+      await database.db.insert(tasks).values({
+        id: protectedTaskId,
+        projectId: fixture.projectId,
+        number: ++sequence,
+        title: "Protected interactive launch",
+        prompt: "Edit the assigned file.",
+        qualificationMode: "required",
+      });
+      await ready(protectedTaskId);
+
+      const protectedSelection = {
+        agentId: offlineAgentId,
+        runnerId: fixture.runnerId,
+        workspace: "worktree" as const,
+        placement: {
+          kind: "pinned" as const,
+          executionHostId: registered.host.id,
+        },
+      };
+      const protectedPreview = await taskLaunchV2Preview(
+        database.db,
+        protectedTaskId,
+        protectedSelection,
+      );
+
+      if (process.platform === "darwin") {
+        expect(
+          protectedPreview.isolation.slots[0],
+          JSON.stringify({
+            isolation: protectedPreview.isolation,
+            workspaceProtocol: registered.host.capabilities.workspaceProtocol,
+          }),
+        ).toMatchObject({ eligible: true });
+        const protectedReceipt = await acceptVersionedInteractiveTaskLaunch(
+          database.db,
+          interactivePrincipal,
+          {
+            taskId: protectedTaskId,
+            agentId: offlineAgentId,
+            runnerId: fixture.runnerId,
+            workspace: "worktree",
+            placement: protectedPreview.placement,
+            expectedTaskRevision: protectedPreview.taskRevision,
+            expectedSettingsToken: protectedPreview.settingsToken,
+          },
+          randomUUID(),
+        );
+
+        await reconcilePendingTaskLaunchSources(database.db);
+        await dispatchTaskLaunchIntent(
+          database.db,
+          protectedReceipt.requestId,
+        );
+        const [protectedIntent] = await database.db
+          .select({ runId: taskLaunchIntents.runId })
+          .from(taskLaunchIntents)
+          .where(eq(taskLaunchIntents.id, protectedReceipt.requestId));
+
+        expect(protectedIntent.runId).toBeTruthy();
+        const protectedRunId = protectedIntent.runId!;
+
+        await vi.waitUntil(
+          async () => {
+            const [row] = await database.db
+              .select({ status: runs.status })
+              .from(runs)
+              .where(eq(runs.id, protectedRunId));
+
+            if (row?.status === "Pending") {
+              await recoverExecutionCommands({ db: database.db, graceMs: 0 });
+              await dispatchTaskLaunchIntent(
+                database.db,
+                protectedReceipt.requestId,
+              );
+
+              return false;
+            }
+
+            return row?.status === "Review" || row?.status === "Done";
+          },
+          { timeout: 25_000, interval: 150 },
+        );
+
+        const retirementModule = fileURLToPath(
+          new URL(
+            "../../../test-support/darwin-isolation/retirement.mts",
+            import.meta.url,
+          ),
+        );
+        const { verifyNativeRetirement } = (await import(
+          /* @vite-ignore */ retirementModule
+        )) as {
+          verifyNativeRetirement: (
+            db: typeof database.db,
+            supervisor: typeof host,
+            runId: string,
+          ) => Promise<void>;
+        };
+
+        await verifyNativeRetirement(database.db, host, protectedRunId);
+        expect(host.launches()).toBeGreaterThanOrEqual(1);
+
+        // Outside principal cannot read the protected interactive receipt (404 concealment),
+        // and a same-project read-only token reads 200 without mutation rights.
+        const validReadToken = await issueToken(
+          {
+            projectId: fixture.projectId,
+            name: "T33 valid read",
+            scopes: ["runs:read"],
+          },
+          database.db,
+        );
+        const foreignRead = await GET(
+          new Request(`${v2Url}/${protectedReceipt.requestId}`, {
+            headers: v2Headers(outsideToken.secret),
+          }),
+          { params: Promise.resolve({ intentId: protectedReceipt.requestId }) },
+        );
+
+        expect(foreignRead.status).toBe(404);
+        const sameProjectRead = await GET(
+          new Request(`${v2Url}/${protectedReceipt.requestId}`, {
+            headers: v2Headers(validReadToken.secret),
+          }),
+          { params: Promise.resolve({ intentId: protectedReceipt.requestId }) },
+        );
+
+        expect(sameProjectRead.status).toBe(200);
+        expect(
+          (
+            await CANCEL(
+              v2Req(
+                `/${protectedReceipt.requestId}/cancel`,
+                validReadToken.secret,
+                randomUUID(),
+                { expectedStateVersion: 1 },
+              ),
+              {
+                params: Promise.resolve({
+                  intentId: protectedReceipt.requestId,
+                }),
+              },
+            )
+          ).status,
+        ).toBe(403);
+      } else {
+        expect(protectedPreview.isolation.slots[0]).toMatchObject({
+          eligible: false,
+          reason: "launch_isolation_unavailable",
+        });
+        expect((await GET(new Request(`${v2Url}/${v2Receipt.requestId}`, { headers: v2Headers(outsideToken.secret) }), { params: Promise.resolve({ intentId: v2Receipt.requestId }) })).status).toBe(404);
+      }
+    } finally {
+      await stopRuntimeEventConsumers().catch(() => {});
+      await projection.stop().catch(() => {});
+      await host.stop().catch(() => {});
+      resetRegistrarStateForTests();
+      resetResolverForTests();
+      try {
+        await database.db.transaction(async (tx) => {
+          const [currentProject] = await tx
+            .select({
+              isolationRevision: projects.isolationRevision,
+              isolationPolicy: projects.isolationPolicy,
+              defaultExecutionHostId: projects.defaultExecutionHostId,
+            })
+            .from(projects)
+            .where(eq(projects.id, fixture.projectId));
+
+          if (currentProject) {
+            await tx.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
+            const policyChanged =
+              currentProject.isolationPolicy !== null ||
+              baselineProject.isolationPolicy !== null;
+            if (policyChanged) {
+              await tx.execute(sql`
+                UPDATE projects
+                SET default_execution_host_id = ${baselineProject.defaultExecutionHostId},
+                    isolation_revision = ${currentProject.isolationRevision + 1n},
+                    isolation_policy = ${baselineProject.isolationPolicy === null ? null : JSON.stringify(baselineProject.isolationPolicy)}::jsonb
+                WHERE id = ${fixture.projectId}
+              `);
+            } else if (
+              currentProject.defaultExecutionHostId !==
+              baselineProject.defaultExecutionHostId
+            ) {
+              await tx.execute(sql`
+                UPDATE projects
+                SET default_execution_host_id = ${baselineProject.defaultExecutionHostId}
+                WHERE id = ${fixture.projectId}
+              `);
+            }
+          }
+          await tx.execute(sql`TRUNCATE platform_runtime_settings`);
+          await tx.insert(platformRuntimeSettings).values(baselineSettings);
+        });
+      } finally {
+        vi.unstubAllEnvs();
+        await rm(nativeRoot, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+  },
+  120_000,
+);

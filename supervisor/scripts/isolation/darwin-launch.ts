@@ -530,6 +530,13 @@ export async function prepareDarwinProtectedSessionProfile(
   await validateProtectedCodexEnvironment(launch.home, env, launch.companions);
   const readOnlyRoots =
     intent.policy.workspace === "repo_read" ? [workingDirectory] : [];
+  if (
+    (executable.startsWith("/opt/homebrew/") ||
+      mcp?.profile.node.path.startsWith("/opt/homebrew/")) &&
+    !readOnlyRoots.includes("/opt/homebrew")
+  ) {
+    readOnlyRoots.push("/opt/homebrew");
+  }
   const writableRoots = [env.HOME, dirname(env.TMPDIR)];
   const readFiles = launch.companions
     ? [launch.companions.profile.path, launch.companions.instructions.path]

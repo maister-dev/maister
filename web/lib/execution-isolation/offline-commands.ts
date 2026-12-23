@@ -8,6 +8,17 @@ export type OfflineCommand = Readonly<{
   gateIds?: readonly string[];
 }>;
 
+function authorNodeIndex(manifest: FlowYamlV1): number {
+  if (
+    manifest.nodes.length >= 2 &&
+    manifest.nodes.at(-1)?.type === "human"
+  ) {
+    return manifest.nodes.length - 2;
+  }
+
+  return manifest.nodes.length - 1;
+}
+
 /** Qualify the entire prefix before the first effect. The final author is checked separately. */
 export function offlineCommandPrefix(
   manifest: FlowYamlV1,
@@ -19,8 +30,9 @@ export function offlineCommandPrefix(
     !command.includes("\0");
 
   if (manifest.requirements?.some(({ probe }) => !literal(probe))) return null;
-  if (manifest.nodes.at(-1)?.type !== "ai_coding") return null;
-  for (const [index, node] of manifest.nodes.slice(0, -1).entries()) {
+  const authorIndex = authorNodeIndex(manifest);
+  if (authorIndex < 0 || manifest.nodes[authorIndex]?.type !== "ai_coding") return null;
+  for (const [index, node] of manifest.nodes.slice(0, authorIndex).entries()) {
     if (
       (node.type !== "cli" && node.type !== "check") ||
       Object.keys(node).some(
@@ -61,5 +73,7 @@ export function offlineCommandPrefix(
 }
 
 export function hasWorkspaceCommands(manifest: FlowYamlV1): boolean {
-  return Boolean(manifest.setup || manifest.requirements?.length || manifest.nodes.length > 1);
+  const authorIndex = authorNodeIndex(manifest);
+
+  return Boolean(manifest.setup || manifest.requirements?.length || authorIndex > 0);
 }

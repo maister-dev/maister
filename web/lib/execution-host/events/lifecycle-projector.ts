@@ -680,8 +680,21 @@ export async function reconcileHistoricalAgentLifecycle(
       .where(
         and(
           eq(runSessionIncarnations.runId, runId),
-          ne(executionAssignments.state, "active"),
-          inArray(runSessionIncarnations.state, ["created", "active", "lost"]),
+          or(
+            and(
+              ne(executionAssignments.state, "active"),
+              inArray(runSessionIncarnations.state, [
+                "created",
+                "active",
+                "lost",
+              ]),
+            ),
+            and(
+              eq(executionAssignments.state, "active"),
+              eq(runSessionIncarnations.state, "lost"),
+              sql`${runSessionIncarnations.terminalReason}->>'reason' = 'session_superseded'`,
+            ),
+          ),
           eq(executionEvents.source, "host"),
           inArray(executionEvents.ingestDisposition, [
             "accepted",

@@ -10,7 +10,7 @@ import type { RunnerSnapshot } from "@/lib/db/schema";
 
 import { createHash } from "node:crypto";
 
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { getAdapterSupportById } from "@/lib/acp-runners/adapter-support";
@@ -41,6 +41,7 @@ export {
 
 // FIXME(any): dual drizzle-orm peer-dep variants (matches feedback-packet.ts).
 const {
+  executionIsolationBindings,
   flowRevisions,
   flows,
   nodeAttempts,
@@ -375,6 +376,7 @@ export async function evaluateTargetSessionEligibility(
   // Verify the producing incarnation's logical session runner matches the target.
   const [incarnation] = (await db
     .select({
+      id: runSessionIncarnations.id,
       runSessionId: runSessionIncarnations.runSessionId,
       state: runSessionIncarnations.state,
     })
@@ -386,7 +388,7 @@ export async function evaluateTargetSessionEligibility(
       ),
     )
     .orderBy(desc(runSessionIncarnations.createdAt))
-    .limit(1)) as Array<{ runSessionId: string; state: string }>;
+    .limit(1)) as Array<{ id: string; runSessionId: string; state: string }>;
 
   if (incarnation) {
     const sourceSessionRow = sessionById.get(incarnation.runSessionId);
@@ -405,6 +407,33 @@ export async function evaluateTargetSessionEligibility(
         reason: "runner_incompatible",
         ...baseSource,
       };
+    }
+
+    if (incarnation.state !== "checkpointed") {
+      const [isolatedBinding] = (await db
+        .select({ id: executionIsolationBindings.id })
+        .from(executionIsolationBindings)
+        .where(
+          and(
+            eq(executionIsolationBindings.runId, input.runId),
+            or(
+              eq(executionIsolationBindings.incarnationId, incarnation.id),
+              and(
+                eq(executionIsolationBindings.ownerKind, "acp_session"),
+                isNull(executionIsolationBindings.incarnationId),
+              ),
+            ),
+          ),
+        )
+        .limit(1)) as Array<{ id: string }>;
+
+      if (isolatedBinding) {
+        return {
+          eligible: false,
+          reason: "session_unavailable",
+          ...baseSource,
+        };
+      }
     }
   }
 

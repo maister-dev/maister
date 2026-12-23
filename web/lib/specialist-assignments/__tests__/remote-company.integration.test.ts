@@ -1,5 +1,6 @@
-import { createHash, randomUUID } from "node:crypto";
-import { access, mkdir, rm, writeFile } from "node:fs/promises";
+import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { access, lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -25,6 +26,10 @@ import {
   assertCompanyToolsetAllowedOnHost,
 } from "@/lib/agents/company-remote-workspace";
 import {
+  acceptAgentRetry,
+  getAgentRetryOptions,
+} from "@/lib/agents/retry";
+import {
   acceptCompanyAgentRetry,
   companyAgentRetryOptions,
 } from "@/lib/agents/company-retry";
@@ -48,6 +53,7 @@ import {
   executionHostCredentials,
   executionHostDelivery,
   executionHostEnrollments,
+  executionHostInstances,
   executionHostObservations,
   executionHostProjectGrants,
   executionHosts,
@@ -136,6 +142,7 @@ import {
   type RemoteOperationalHostPairOptions,
   REMOTE_OPERATIONAL_TRANSPORT_MODES,
   startRemoteOperationalHostPair,
+  type RemoteOperationalHostPair,
 } from "@/test-support/remote-operational";
 import {
   defaultTransport,
@@ -153,6 +160,14 @@ import { disposeOperationalRun } from "@/lib/gc/operational-disposition";
 import { runWorkspaceGcSweep } from "@/lib/gc/workspace-gc";
 import { finalizeCompanyFlowRun } from "@/lib/run-results/company-flow-terminal";
 import { inspectOperationalOutcomes } from "@/lib/run-results/operational-projection";
+import {
+  captureCompanyAgentIsolation,
+  preflightCompanyAgentIsolation,
+} from "@/lib/execution-isolation/company-agent-admission";
+import { issueEnrollmentChallenge, redeemInvitation } from "@/lib/execution-host/enrollment/redemption";
+import { issueInvitation } from "@/lib/execution-host/enrollment/invitations";
+import { ensureLocalExecutionHost } from "@/lib/execution-host/registrar";
+import { pinStructuredAskAuthorMedia } from "@/lib/services/structured-ask-media";
 import { createOrActivateAssignmentQuestion } from "@/lib/services/assignment-question";
 import { recoverPendingAgentQuestions } from "@/lib/services/agent-question";
 import {
@@ -189,9 +204,11 @@ import { applicationLifecycle, registerApplicationLifecycle } from "@/lib/server
 import { startAgentSession } from "@/lib/agents/launch";
 import * as scheduler from "@/lib/scheduler";
 import {
+  assertCompanyStandTargetsRoutable,
   resolveStandTargetTransport,
   saveStandTarget,
 } from "@/lib/stand-operations/target-registry";
+import { enrollmentProofBytes, parseEnrollmentInvitation } from "../../../../runtime/execution-host-enrollment";
 import { verifyStandHealth } from "@/lib/stand-operations/verify";
 import { TokenAuthError, verifyToken } from "@/lib/tokens/verify";
 import {
@@ -230,6 +247,7 @@ vi.mock("@/lib/db/client", async (importOriginal) => {
   };
 });
 
+import { GET as getRunIsolationRoute } from "@/app/api/runs/[runId]/isolation/route";
 import {
   DELETE as deleteCompanyHostGrantRoute,
   PUT as putCompanyHostGrantRoute,
@@ -4755,4 +4773,814 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       await pairs.disposeAsync();
     }
   }, 90_000);
+
+  it("T36 validates emptyDirectory specialist & Flow isolation snapshots, personal host offer lifecycle, scoped answer media visibility/refusal, Intake retry, and stand-connector boundary under protected settings", async () => {
+    const prevActor = mockedAuthState.actor;
+    const prevDb = mockedAuthState.db;
+    const prevOrigin = process.env.AUTH_URL;
+    const isoDatabase = await startMainAndBrainPostgresTestDb({
+      databaseName: "t36_remote_company_iso",
+      lane: "integration",
+    });
+    const isoPairs: RemoteOperationalHostPair[] = [];
+    const isoCleanupDirs: string[] = [];
+
+    try {
+      await declareCurrentTestDatabaseWriter(isoDatabase);
+      const isoDb = isoDatabase.db as unknown as Db;
+      mockedAuthState.db = isoDb;
+
+      const webOrigin = "https://maister.example.test";
+      vi.stubEnv("AUTH_URL", webOrigin);
+      vi.stubEnv("MAISTER_API_BASE_URL", webOrigin);
+      vi.stubEnv("MAISTER_R3_SPECIALIST_FILE_QUESTIONS", "1");
+
+      await isoDb.insert(companies).values({}).onConflictDoNothing();
+      const [companyRow] = await isoDb.select().from(companies).limit(1);
+      const isoCompanyId = companyRow!.id;
+
+      const isoAdminId = randomUUID();
+      const isoPersonalOwnerId = randomUUID();
+      const isoOutsiderId = randomUUID();
+      await isoDb.insert(users).values([
+        {
+          id: isoAdminId,
+          email: `t36-rc-admin-${isoAdminId.slice(0, 8)}@test.local`,
+          name: "T36 RC Admin",
+          role: "admin",
+          accountStatus: "active",
+          mustChangePassword: false,
+        },
+        {
+          id: isoPersonalOwnerId,
+          email: `t36-rc-owner-${isoPersonalOwnerId.slice(0, 8)}@test.local`,
+          name: "T36 RC Personal Owner",
+          role: "member",
+          accountStatus: "active",
+          mustChangePassword: false,
+        },
+        {
+          id: isoOutsiderId,
+          email: `t36-rc-outsider-${isoOutsiderId.slice(0, 8)}@test.local`,
+          name: "T36 RC Outsider",
+          role: "member",
+          accountStatus: "active",
+          mustChangePassword: false,
+        },
+      ]);
+      for (const action of COMPANY_ACTIONS) {
+        await isoDb
+          .insert(companyGrants)
+          .values({
+            id: randomUUID(),
+            companyId: isoCompanyId,
+            principalType: "user",
+            principalId: isoAdminId,
+            action,
+            createdBy: isoAdminId,
+          })
+          .onConflictDoNothing();
+      }
+      await isoDb.insert(companyGrants).values({
+        id: randomUUID(),
+        companyId: isoCompanyId,
+        principalType: "user",
+        principalId: isoPersonalOwnerId,
+        action: "knowledge:read",
+        createdBy: isoAdminId,
+      });
+
+      const coPkg = await seedCompanySpecialistPackage({
+        db: isoDb as never,
+        companyId: isoCompanyId,
+        actorId: isoAdminId,
+        includeFlow: true,
+      });
+      isoCleanupDirs.push(coPkg.tmpDir);
+
+      // Initialize platformRuntimeSettings in prepare state first
+      await isoDb
+        .insert(platformRuntimeSettings)
+        .values({ id: "singleton", defaultRunnerId: coPkg.runnerId })
+        .onConflictDoNothing();
+
+      // 1. Personal host owner offer & withdrawal
+      const [existingInst] = await isoDb
+        .select({ instanceId: executionHostInstances.instanceId })
+        .from(executionHostInstances)
+        .limit(1);
+      const instId = existingInst?.instanceId ?? randomUUID();
+      await isoDb
+        .insert(executionHostInstances)
+        .values({
+          id: "singleton",
+          instanceId: instId,
+          origin: webOrigin,
+          personalRegistrationEnabled: true,
+        })
+        .onConflictDoUpdate({
+          target: executionHostInstances.id,
+          set: { personalRegistrationEnabled: true },
+        });
+      const {
+        body: { invitation, instanceOrigin },
+      } = await issueInvitation(isoDb, isoAdminId, {
+        label: "T36 RC Personal Host",
+        owner: { kind: "personal", userId: isoPersonalOwnerId },
+        ttlSeconds: 300,
+      });
+      const parsedInvite = parseEnrollmentInvitation(invitation);
+      if (!parsedInvite) throw new Error("Failed to parse enrollment invitation");
+      const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+      const publicKeyB64 = publicKey
+        .export({ type: "spki", format: "der" })
+        .toString("base64url");
+      const enrollAttemptId = randomUUID();
+      const challenge = await issueEnrollmentChallenge(isoDb, {
+        instanceId: parsedInvite.instanceId,
+        attemptId: enrollAttemptId,
+        action: "enroll",
+      });
+      const regPayload = {
+        instanceId: parsedInvite.instanceId,
+        attemptId: enrollAttemptId,
+        challengeId: challenge.challengeId,
+        hostKey: `eh_${randomUUID()}`,
+        storeId: randomUUID(),
+        publicKey: publicKeyB64,
+      };
+      const { body: personalHost } = await redeemInvitation(isoDb, {
+        ...regPayload,
+        invitation,
+        signature: sign(
+          null,
+          enrollmentProofBytes({
+            ...regPayload,
+            instanceOrigin,
+            nonce: challenge.nonce,
+            invitationDigest: parsedInvite.digest,
+          }),
+          privateKey,
+        ).toString("base64url"),
+      });
+
+      await expect(
+        offerPersonalHostToCompany(isoDb, {
+          hostId: personalHost.hostId,
+          companyId: isoCompanyId,
+          actorId: isoOutsiderId,
+          expectedRevision: 0n,
+        }),
+      ).rejects.toMatchObject({
+        code: "UNAUTHORIZED",
+        details: { reason: "host_owner_required" },
+      });
+      const offered = await offerPersonalHostToCompany(isoDb, {
+        hostId: personalHost.hostId,
+        companyId: isoCompanyId,
+        actorId: isoPersonalOwnerId,
+        expectedRevision: 0n,
+      });
+      expect(offered.revision).toBe(1);
+      await upsertCompanyHostGrant(isoDb, {
+        hostId: personalHost.hostId,
+        companyId: isoCompanyId,
+        actorId: isoAdminId,
+        expectedRevision: 0n,
+      });
+      expect(
+        await isHostGrantedToCompany(isoDb, isoCompanyId, personalHost.hostId),
+      ).toBe(true);
+      await withdrawPersonalHostCompanyOffer(isoDb, {
+        hostId: personalHost.hostId,
+        companyId: isoCompanyId,
+        actorId: isoPersonalOwnerId,
+        expectedRevision: BigInt(offered.revision),
+      });
+      expect(
+        await isHostGrantedToCompany(isoDb, isoCompanyId, personalHost.hostId),
+      ).toBe(false);
+
+      // 2. Stand-connector boundary on local_direct BEFORE remote WSS host
+      const standPair = await startRemoteOperationalHostPair({
+        db: isoDb as never,
+        pool: isoDatabase.pool,
+        databaseUrl: isoDatabase.databaseUrl,
+        actorId: isoAdminId,
+        mode: "direct",
+        ownerSlots: 2,
+      });
+      isoPairs.push(standPair);
+      vi.stubEnv("MAISTER_SUPERVISOR_URL", standPair.supervisor.url);
+
+      const localHost = await ensureLocalExecutionHost();
+      expect(localHost.host?.id).toBe(standPair.hostId);
+      const companyOwner = { kind: "company" as const, companyId: isoCompanyId };
+      const adminPrincipal = { kind: "user" as const, userId: isoAdminId };
+      const runbookSource = await captureKnowledgeSource(
+        isoDb as never,
+        adminPrincipal,
+        {
+          owner: companyOwner,
+          title: "T36 RC stand runbook",
+          content: "Inspect maister-t36-rc.service via stand connector.",
+          idempotencyKey: `t36-rc-src-${randomUUID().slice(0, 12)}`,
+        },
+      );
+      const runbookProposal = await createKnowledgeProposal(isoDb as never, {
+        owner: companyOwner,
+        principal: adminPrincipal,
+        kind: "knowledge_add",
+        idempotencyKey: `t36-rc-prop-${randomUUID().slice(0, 12)}`,
+        draft: {
+          title: "T36 RC stand runbook",
+          kind: "procedure",
+          assertion: "Inspect maister-t36-rc.service via stand connector.",
+          basis: "observed",
+          evidence: [
+            {
+              relation: "supports",
+              reference: {
+                kind: "witness",
+                id: runbookSource.witness.id,
+                sha256: runbookSource.witness.sha256!,
+                version: runbookSource.witness.sourceVersion!,
+              },
+            },
+          ],
+          missingEvidence: [],
+          limitations: [],
+        },
+      });
+      const acceptedRunbook = await reviewKnowledgeProposal(isoDb as never, {
+        principal: adminPrincipal,
+        proposalId: runbookProposal.id,
+        expectedRevision: 1,
+        decision: "accept",
+        reason: "Approve T36 RC stand runbook",
+        idempotencyKey: `t36-rc-acc-${randomUUID().slice(0, 12)}`,
+      });
+      const standTarget = await saveStandTarget(
+        isoDb,
+        isoAdminId,
+        `stand-t36-rc-${randomUUID().slice(0, 8)}`,
+        {
+          owner: companyOwner,
+          incarnationId: randomUUID(),
+          endpoint: "https://stand-rc.internal:8443",
+          serverIdentity: "stand-rc.internal",
+          caEnv: "env:STAND_CA",
+          certificateEnv: "env:STAND_CERT",
+          keyEnv: "env:STAND_KEY",
+          platformCredentialEnv: "env:STAND_PLAT",
+          helperCredentialEnv: "env:STAND_HELPER",
+          helperCertificateSha256: "3".repeat(64),
+          enabled: true,
+          components: [
+            {
+              id: `comp-${randomUUID().slice(0, 8)}`,
+              serviceManager: "systemd",
+              scope: "system",
+              user: null,
+              unit: "maister-t36-rc.service",
+              actions: ["inspect", "logs", "restart", "verify"],
+              runbook: {
+                recordId: acceptedRunbook.acceptedRecordId!,
+                revision: acceptedRunbook.acceptedRecordRevision!,
+                witnessId: runbookSource.witness.id,
+              },
+              healthProbe: {
+                kind: "systemd",
+                expectedState: "active",
+              },
+            },
+          ],
+        },
+      );
+      const standTargetId = standTarget.target.id;
+      const resolvedStand = await resolveStandTargetTransport(isoDb, standTargetId);
+      expect(resolvedStand.host?.kind).toBe("local_direct");
+      expect(resolvedStand.host?.id).toBe(localHost.host?.id);
+      await expect(
+        assertCompanyStandTargetsRoutable(isoDb, isoCompanyId, [standTargetId]),
+      ).resolves.toBeUndefined();
+
+      // 3. Remote WSS company host: Flow projection under prepare -> active refuses Flow -> emptyDirectory specialist succeeds
+      const pair = await startRemoteOperationalHostPair({
+        db: isoDb as never,
+        pool: isoDatabase.pool,
+        databaseUrl: isoDatabase.databaseUrl,
+        actorId: isoAdminId,
+        mode: "wss",
+        webOrigin,
+        ownerSlots: 4,
+        env: {
+          MAISTER_API_BASE_URL: webOrigin,
+          MAISTER_STRUCTURED_ASK_FILE_RUNNERS: "claude:claude-sonnet-4-5",
+          MAISTER_MCP_FACADE_COMMAND: process.execPath,
+          MAISTER_MCP_FACADE_ARGS: "--version",
+        },
+      });
+      isoPairs.push(pair);
+      setDefaultTransportForTests(pair.transport);
+      await grantAndBindCompanyHost(isoDb as never, pair, {
+        companyId: isoCompanyId,
+        actorId: isoAdminId,
+        runnerIds: [coPkg.runnerId],
+      });
+      const hosts = createExecutionHosts({ db: isoDb, transport: pair.transport });
+
+      const flowAssign = await coPkg.createFlowAssignment!();
+      const flowReserved = await reserveCompanyFlowRun(
+        isoDb as never,
+        isoAdminId,
+        {
+          companyId: isoCompanyId,
+          assignmentId: flowAssign.assignmentId,
+          assignmentRevision: 1,
+          inputRevision: 1,
+          bindingId: coPkg.flowSpecialistBindingId!,
+          bindingRevision: 1,
+          coordinatorBindingId: coPkg.flowBindingId!,
+          coordinatorBindingRevision: 1,
+          triggerSource: "manual",
+        },
+        hosts,
+      );
+      const flowRunId = flowReserved.runId;
+
+      await isoDb
+        .update(platformRuntimeSettings)
+        .set({ isolationAdmissionState: "active" })
+        .where(eq(platformRuntimeSettings.id, "singleton"));
+
+      const blockedFlowAssign = await coPkg.createFlowAssignment!();
+      await expect(
+        reserveCompanyFlowRun(
+          isoDb as never,
+          isoAdminId,
+          {
+            companyId: isoCompanyId,
+            assignmentId: blockedFlowAssign.assignmentId,
+            assignmentRevision: 1,
+            inputRevision: 1,
+            bindingId: coPkg.flowSpecialistBindingId!,
+            bindingRevision: 1,
+            coordinatorBindingId: coPkg.flowBindingId!,
+            coordinatorBindingRevision: 1,
+            triggerSource: "manual",
+          },
+          hosts,
+        ),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "launch_isolation_unavailable" },
+      });
+
+      const specIntake = await reserveCompanyManualAssignment(
+        isoDb,
+        isoAdminId,
+        {
+          owner: { kind: "company", companyId: isoCompanyId },
+          specialistBindingId: coPkg.bindingId,
+          objective: "T36 RC emptyDirectory specialist",
+          expectedOutcome: "Valid operational_v1",
+          input: "Inspect stand logs",
+          targetIds: [standTargetId],
+          inputRefs: [],
+          constraints: [],
+          verification: [],
+          idempotencyKey: `t36-rc-spec-${randomUUID().slice(0, 8)}`,
+        },
+        hosts,
+      );
+      const specRunId = specIntake.assignment.runIds[0]!;
+      const [specWs] = await isoDb
+        .select()
+        .from(workspaces)
+        .where(eq(workspaces.runId, specRunId));
+      expect(specWs).toMatchObject({
+        ownershipKind: "host_owned",
+        executionHostId: pair.hostId,
+        worktreePath: null,
+      });
+      await expect(
+        lstat(companyAgentWorkdirPath(isoCompanyId, specRunId)),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+
+      const [specRunRow] = await isoDb
+        .select({
+          isolationCaptureVersion: runs.isolationCaptureVersion,
+          isolationDecisions: runs.isolationDecisions,
+        })
+        .from(runs)
+        .where(eq(runs.id, specRunId));
+      expect(specRunRow?.isolationCaptureVersion).toBe(1);
+      expect(specRunRow?.isolationDecisions?.slots[0]).toMatchObject({
+        required: false,
+        policy: { workspace: "none", network: "none", hardLimits: [] },
+      });
+      expect(JSON.stringify(specRunRow?.isolationDecisions)).not.toContain(
+        "stand-rc.internal",
+      );
+
+      // Run isolation UI snapshot: 200 for authorized company admin, 404 for foreign outsider
+      mockedAuthState.actor = {
+        id: isoAdminId,
+        email: "t36-rc-admin@test.local",
+        name: "T36 RC Admin",
+        role: "admin",
+      };
+      const specIsoRes = await getRunIsolationRoute(
+        new Request(`http://localhost/api/runs/${specRunId}/isolation`),
+        { params: Promise.resolve({ runId: specRunId }) },
+      );
+      expect(specIsoRes.status).toBe(200);
+      expect(await specIsoRes.json()).toMatchObject({
+        isolation: {
+          version: 1,
+          slots: [{ class: "legacy", status: "unverified", retirement: "unknown" }],
+        },
+      });
+      const flowIsoRes = await getRunIsolationRoute(
+        new Request(`http://localhost/api/runs/${flowRunId}/isolation`),
+        { params: Promise.resolve({ runId: flowRunId }) },
+      );
+      expect(flowIsoRes.status).toBe(200);
+      expect(await flowIsoRes.json()).toMatchObject({
+        isolation: { version: 1, slots: expect.any(Array) },
+      });
+
+      mockedAuthState.actor = {
+        id: isoOutsiderId,
+        email: "t36-rc-outsider@test.local",
+        name: "T36 RC Outsider",
+        role: "member",
+      };
+      for (const runId of [specRunId, flowRunId]) {
+        const deniedRes = await getRunIsolationRoute(
+          new Request(`http://localhost/api/runs/${runId}/isolation`),
+          { params: Promise.resolve({ runId }) },
+        );
+        expect(deniedRes.status).toBe(404);
+      }
+
+      // 4. Scoped Structured Ask v2 answer media visibility & foreign-owner refusal via direct company host transport
+      await pair.close().catch(() => {});
+      await revokeCompanyHostGrant(isoDb, {
+        hostId: pair.hostId,
+        companyId: isoCompanyId,
+        actorId: isoAdminId,
+        expectedRevision: 1n,
+      }).catch(() => {});
+      resetResolverForTests();
+      const directCompanyRoot = path.dirname(
+        path.dirname(companyAgentWorkdirPath(isoCompanyId, "probe")),
+      );
+      await mkdir(directCompanyRoot, { recursive: true });
+      const directPair = await startRemoteOperationalHostPair({
+        db: isoDb as never,
+        pool: isoDatabase.pool,
+        databaseUrl: isoDatabase.databaseUrl,
+        actorId: isoAdminId,
+        mode: "direct",
+        webOrigin,
+        ownerSlots: 4,
+        env: {
+          MAISTER_API_BASE_URL: webOrigin,
+          MAISTER_STRUCTURED_ASK_FILE_RUNNERS: "claude:claude-sonnet-4-5",
+          MAISTER_WORKSPACE_ROOTS: directCompanyRoot,
+          MAISTER_MCP_FACADE_COMMAND: process.execPath,
+          MAISTER_MCP_FACADE_ARGS: "--version",
+        },
+      });
+      isoPairs.push(directPair);
+      setDefaultTransportForTests(directPair.transport);
+      await grantAndBindCompanyHost(isoDb as never, directPair, {
+        companyId: isoCompanyId,
+        actorId: isoAdminId,
+        runnerIds: [coPkg.runnerId],
+      });
+      const directHosts = createExecutionHosts({
+        db: isoDb,
+        transport: directPair.transport,
+      });
+
+      const mediaIntake = await reserveCompanyManualAssignment(
+        isoDb,
+        isoAdminId,
+        {
+          owner: { kind: "company", companyId: isoCompanyId },
+          specialistBindingId: coPkg.bindingId,
+          objective: "T36 RC media probe",
+          expectedOutcome: "Valid operational_v1",
+          input: "Collect diagnostic upload",
+          targetIds: [standTargetId],
+          inputRefs: [],
+          constraints: [],
+          verification: [],
+          idempotencyKey: `t36-rc-media-${randomUUID().slice(0, 8)}`,
+        },
+        directHosts,
+      );
+      const mediaRunId = mediaIntake.assignment.runIds[0]!;
+      await isoDb
+        .update(runs)
+        .set({ status: "NeedsInputIdle" })
+        .where(
+          and(
+            ne(runs.id, mediaRunId),
+            sql`${runs.status} IN ('Pending', 'Running')`,
+          ),
+        );
+      const promoted = await promoteNextPending({
+        db: isoDb as never,
+        pool: "agent",
+        startAgentRun: async () => {},
+      });
+      expect(promoted.promotedRunId).toBe(mediaRunId);
+      const [promotedRow] = await isoDb
+        .select({ executionAssignmentId: runs.executionAssignmentId })
+        .from(runs)
+        .where(eq(runs.id, mediaRunId));
+
+      const stopMediaPump = new AbortController();
+      const mediaPump = (async () => {
+        while (!stopMediaPump.signal.aborted) {
+          await directPair.drainEvents(mediaRunId).catch(() => {});
+          await new Promise((r) => setTimeout(r, 40));
+        }
+      })();
+      const mediaSessionPromise = startAgentSession(mediaRunId, {
+        db: isoDb as never,
+        assignmentId: promotedRow!.executionAssignmentId!,
+        executionHosts: directHosts,
+      });
+      let questionId: string;
+      try {
+        let activePromptReady = false;
+        for (let i = 0; i < 100; i++) {
+          const [inc] = await isoDb
+            .select()
+            .from(runSessionIncarnations)
+            .where(eq(runSessionIncarnations.runId, mediaRunId));
+          const [cmd] = await isoDb
+            .select()
+            .from(executionCommands)
+            .where(
+              and(
+                eq(executionCommands.runId, mediaRunId),
+                eq(executionCommands.kind, "session.prompt"),
+              ),
+            );
+          if (inc?.acpSessionId && cmd) {
+            activePromptReady = true;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        expect(activePromptReady).toBe(true);
+        const specToken = await issueCompanyAgentRunToken({
+          db: isoDb as never,
+          runId: mediaRunId,
+        });
+        const v2Question = await createOrActivateAssignmentQuestion(
+          isoDb as never,
+          { kind: "token", tokenId: specToken.tokenId },
+          mediaIntake.assignment.id,
+          {
+            idempotencyKey: `t36-rc-ask-${randomUUID().slice(0, 8)}`,
+            expectedRevision: 3,
+            inputRevision: 1,
+            question: "Attach diagnostic file",
+            schema: {
+              kind: "structured_ask",
+              version: 2,
+              sections: [
+                {
+                  title: "Diagnostics",
+                  questions: [
+                    { id: "evidence", type: "file", label: "Diagnostic log", required: false },
+                  ],
+                },
+              ],
+            },
+          },
+          { executionHosts: directHosts },
+        );
+        questionId = v2Question.hitlRequestId;
+        await Promise.race([
+          mediaSessionPromise.catch(() => {}),
+          new Promise((r) => setTimeout(r, 10_000)),
+        ]);
+      } finally {
+        stopMediaPump.abort();
+        await mediaPump;
+      }
+
+      const fileBytes = Buffer.from("t36-rc-diag-ok\n");
+      const fileSha256 = createHash("sha256").update(fileBytes).digest("hex");
+      const uploadDecl = {
+        intentKey: `t36-rc-up-${randomUUID().slice(0, 8)}`,
+        expectedDraftVersion: 0,
+        name: "diag.txt",
+        byteSize: fileBytes.byteLength,
+        sha256: fileSha256,
+        declaredMediaType: "text/plain",
+      };
+      const reservedUpload = await reserveStructuredAskUpload(
+        isoDb as never,
+        { runId: mediaRunId, requestId: questionId, fieldId: "evidence", userId: isoAdminId },
+        uploadDecl,
+      );
+      expect(reservedUpload.receipt.state).toBe("reserved");
+      await withCompanyEventDrain(directPair, mediaRunId, () =>
+        uploadStructuredAskMedia(
+          isoDb as never,
+          { runId: mediaRunId, requestId: questionId, fieldId: "evidence", userId: isoAdminId },
+          reservedUpload.receipt.uploadId!,
+          new Request("https://maister.example.test/upload", {
+            method: "PUT",
+            headers: {
+              "content-type": "application/octet-stream",
+              "content-digest": `sha-256=:${Buffer.from(fileSha256, "hex").toString("base64")}:`,
+            },
+            body: new Uint8Array(fileBytes),
+          }),
+          directHosts,
+        ),
+      );
+      const visibleDraft = await readStructuredAskUpload(isoDb as never, {
+        runId: mediaRunId,
+        requestId: questionId,
+        fieldId: "evidence",
+        userId: isoAdminId,
+      });
+      expect(visibleDraft.uploadId).toBe(reservedUpload.receipt.uploadId);
+
+      // Foreign owner refused on read, reserve, upload, and cross-run author media pinning
+      await expect(
+        readStructuredAskUpload(isoDb as never, {
+          runId: mediaRunId,
+          requestId: questionId,
+          fieldId: "evidence",
+          userId: isoOutsiderId,
+        }),
+      ).rejects.toMatchObject({ code: "PRECONDITION" });
+      await expect(
+        reserveStructuredAskUpload(
+          isoDb as never,
+          { runId: mediaRunId, requestId: questionId, fieldId: "evidence", userId: isoOutsiderId },
+          uploadDecl,
+        ),
+      ).rejects.toMatchObject({ code: "PRECONDITION" });
+      await expect(
+        uploadStructuredAskMedia(
+          isoDb as never,
+          { runId: mediaRunId, requestId: questionId, fieldId: "evidence", userId: isoOutsiderId },
+          reservedUpload.receipt.uploadId!,
+          new Request("http://localhost/upload", { method: "PUT", body: fileBytes }),
+          directHosts,
+        ),
+      ).rejects.toMatchObject({ code: "PRECONDITION" });
+      await expect(
+        pinStructuredAskAuthorMedia(isoDb as never, flowRunId, questionId, {
+          kind: "structured_ask",
+          version: 2,
+          sections: [
+            {
+              title: "Author refs",
+              questions: [
+                {
+                  id: "q1",
+                  type: "boolean",
+                  label: "Proceed?",
+                  required: true,
+                  attachments: [{ kind: "run_attachment", attachmentId: randomUUID() }],
+                },
+              ],
+            },
+          ],
+        } as never),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "author_material_unavailable" },
+      });
+
+      // 5. Intake retry under active isolation settings + hardLimits guard
+      const retryProbe = await reserveCompanyManualAssignment(
+        isoDb,
+        isoAdminId,
+        {
+          owner: { kind: "company", companyId: isoCompanyId },
+          specialistBindingId: coPkg.bindingId,
+          objective: "T36 RC retry probe",
+          expectedOutcome: "Valid operational_v1",
+          input: "Retry stand inspection",
+          targetIds: [standTargetId],
+          inputRefs: [],
+          constraints: [],
+          verification: [],
+          idempotencyKey: `t36-rc-retry-${randomUUID().slice(0, 8)}`,
+        },
+        directHosts,
+      );
+      const retryProbeRunId = retryProbe.assignment.runIds[0]!;
+      await isoDb.transaction((tx) =>
+        settlePendingOperationalFailureInTx(tx as never, {
+          runId: retryProbeRunId,
+          status: "Failed",
+          reason: "t36_rc_retry",
+        }),
+      );
+      const retryOpts = await getAgentRetryOptions(isoDb as never, retryProbeRunId, isoAdminId);
+      expect(retryOpts.eligible).toBe(true);
+      const retried = await acceptAgentRetry(isoDb as never, retryProbeRunId, isoAdminId, {
+        requestKey: randomUUID(),
+        previewFingerprint: retryOpts.previewFingerprint,
+        runnerId: coPkg.runnerId,
+      });
+      expect(retried.intentState).toBe("launched");
+      const [retriedRun] = await isoDb
+        .select({
+          isolationCaptureVersion: runs.isolationCaptureVersion,
+          isolationDecisions: runs.isolationDecisions,
+        })
+        .from(runs)
+        .where(eq(runs.id, retried.runId!));
+      expect(retriedRun?.isolationCaptureVersion).toBe(1);
+      expect(retriedRun?.isolationDecisions?.slots[0]?.required).toBe(false);
+
+      const [curRunner] = await isoDb
+        .select({ isolationRevision: platformAcpRunners.isolationRevision })
+        .from(platformAcpRunners)
+        .where(eq(platformAcpRunners.id, coPkg.runnerId));
+      const nextRev = (curRunner?.isolationRevision ?? 0n) + 1n;
+      await isoDb
+        .update(platformAcpRunners)
+        .set({ isolationRevision: nextRev, isolationPolicy: { hardLimits: ["memoryBytes"] } })
+        .where(eq(platformAcpRunners.id, coPkg.runnerId));
+      await expect(
+        preflightCompanyAgentIsolation(isoDb, coPkg.runnerId),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "launch_isolation_unavailable" },
+      });
+      await expect(
+        isoDb.transaction((tx) =>
+          captureCompanyAgentIsolation(tx as never, {
+            runner: {
+              id: coPkg.runnerId,
+              adapter: "claude",
+              model: "claude-sonnet-4-5",
+              isolationRevision: nextRev,
+              isolationPolicy: { hardLimits: ["memoryBytes"] },
+            } as never,
+            snapshot: {
+              schemaVersion: 1,
+              owner: { kind: "company", companyId: isoCompanyId },
+              assignmentRevision: 1,
+              assignment: { id: randomUUID(), inputRevision: 1, inputSha256: "a".repeat(64) },
+              specialistBinding: { id: coPkg.bindingId, revision: 1, snapshotSha256: "b".repeat(64) },
+              authority: {
+                actor: { kind: "user", id: isoAdminId, runId: null, attemptId: null },
+                witness: {
+                  kind: "company_grant",
+                  owner: { kind: "company", companyId: isoCompanyId },
+                  authorityId: randomUUID(),
+                  revision: 1,
+                  action: "assignments:update",
+                },
+              },
+            },
+            definition: {
+              kind: "operational",
+              workspace: "emptyDirectory",
+              mode: "session",
+              riskTier: "read_only",
+            } as never,
+            installationGrant: false,
+          }),
+        ),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "launch_isolation_unavailable" },
+      });
+    } finally {
+      mockedAuthState.actor = prevActor;
+      mockedAuthState.db = prevDb;
+      if (prevOrigin !== undefined) process.env.AUTH_URL = prevOrigin;
+      vi.unstubAllEnvs();
+      setDefaultTransportForTests(null);
+      resetResolverForTests();
+      while (isoPairs.length > 0) {
+        await isoPairs.pop()!.close().catch(() => {});
+      }
+      for (const dir of isoCleanupDirs) {
+        await rm(dir, { recursive: true, force: true }).catch(() => {});
+      }
+      await declareCurrentTestDatabaseWriter(database);
+      await isoDatabase.stop();
+    }
+  }, 180_000);
 });

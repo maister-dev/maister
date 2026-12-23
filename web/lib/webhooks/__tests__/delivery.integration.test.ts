@@ -1311,3 +1311,242 @@ describe("302 redirect — never followed, classified retryable", () => {
     }
   });
 });
+
+// ===========================================================================
+// 13. IT-EDGE-ISO-21 — webhook delivery stays Web-side with its own
+//     authorization and grants zero sandbox egress destination.
+// ===========================================================================
+
+describe("IT-EDGE-ISO-21 — Web-side webhook boundary", () => {
+  it("IT-EDGE-ISO-21 keeps webhook delivery Web-side with independent authorization and grants zero sandbox egress destination", async () => {
+    const { projectRunnerIsolation } = await import(
+      "@/lib/acp-runners/isolation-policy"
+    );
+    const { loadRunnerIsolationSettings } = await import(
+      "@/lib/acp-runners/isolation-settings"
+    );
+    const { contentDigest } = await import("@/lib/evaluations/digest");
+
+    const run = await seedRun("Review");
+    const runnerId = randomUUID();
+    const isoRunId = randomUUID();
+
+    await db
+      .insert(schema.platformAcpRunners)
+      .values(testPlatformRunnerRow(runnerId, "claude"));
+    await db.execute(sql`
+      INSERT INTO platform_runtime_settings(id, default_runner_id, webhooks_enabled)
+      VALUES ('singleton', ${runnerId}, true)
+      ON CONFLICT (id) DO UPDATE SET default_runner_id = ${runnerId}
+    `);
+
+    let decision!: NonNullable<
+      ReturnType<typeof projectRunnerIsolation>["isolationDecision"]
+    >;
+
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
+      await tx.execute(sql`
+        UPDATE platform_runtime_settings
+        SET isolation_admission_state = 'active'
+        WHERE id = 'singleton'
+      `);
+      await tx.execute(sql`
+        UPDATE projects
+        SET isolation_revision = 1,
+            isolation_policy = '{"required":true,"network":"none"}'::jsonb
+        WHERE id = ${run.projectId}
+      `);
+      const settings = await loadRunnerIsolationSettings(
+        { projectId: run.projectId, runnerIds: [runnerId] },
+        tx,
+      );
+      const projected = projectRunnerIsolation(
+        { id: runnerId, capabilityAgent: "claude" },
+        "default",
+        {
+          settings,
+          authority: {
+            kind: "project",
+            ownerId: run.projectId,
+            authorityDigest: contentDigest({ projectId: run.projectId }),
+            grants: {},
+          },
+          workload: { demand: { workspace: "worktree" } },
+        },
+        "worktree",
+      );
+
+      if (!projected.isolationDecision)
+        throw new Error("Expected projected isolation decision");
+      decision = projected.isolationDecision;
+
+      await tx.insert(schema.runs).values({
+        id: isoRunId,
+        taskId: run.taskId,
+        projectId: run.projectId,
+        flowId: run.flowId,
+        runnerId,
+        capabilityAgent: "claude",
+        flowVersion: "v1.0.0",
+        status: "Review",
+        isolationCaptureVersion: 1,
+        isolationDecisions: { slots: [decision], workspace: null },
+      });
+      await tx.insert(schema.workspaces).values({
+        id: randomUUID(),
+        runId: isoRunId,
+        projectId: run.projectId,
+        branch: `maister/${isoRunId.slice(0, 8)}`,
+        worktreePath: `/tmp/wt-${isoRunId.slice(0, 8)}`,
+        parentRepoPath: `/tmp/${run.projectSlug}`,
+      });
+    });
+    const isoRun = {
+      ...run,
+      runId: isoRunId,
+      branch: `maister/${isoRunId.slice(0, 8)}`,
+    };
+    const lockedPolicy = decision.policy;
+
+    try {
+      await seedSubscription({
+        projectId: run.projectId,
+        eventTypes: ["run.review"],
+        url: stub.url,
+      });
+
+      const eventId = await seedEvent(isoRun, "run.review");
+
+      stub.setMode({ kind: "status", status: 200 });
+
+      const summary = await runWebhookDeliveryJob({ db });
+
+      expect(summary.delivered).toBe(1);
+      expect(stub.requests).toHaveLength(1);
+      const sent = stub.requests[0]!;
+      const delivery = await fetchDeliveryByEvent(eventId);
+
+      expect(
+        verifySignatureHeader(
+          sent.headers["x-maister-signature"]!,
+          delivery!.id,
+          sent.rawBody,
+          SECRET,
+        ),
+      ).toBe(true);
+
+      // Webhook subscription & delivery never grant any sandbox egress destination.
+      const [afterRun] = (
+        await db.execute(
+          sql`SELECT isolation_decisions FROM runs WHERE id = ${isoRun.runId}`,
+        )
+      ).rows as Array<{ isolation_decisions: { slots: Array<{ policy: typeof lockedPolicy }> } }>;
+
+      expect(afterRun.isolation_decisions.slots[0]?.policy).toEqual(
+        lockedPolicy,
+      );
+
+      const settings = await db.transaction((tx) =>
+        loadRunnerIsolationSettings(
+          { projectId: isoRun.projectId, runnerIds: [runnerId] },
+          tx,
+        ),
+      );
+      const projected = projectRunnerIsolation(
+        { id: runnerId, capabilityAgent: "claude" },
+        "default",
+        {
+          settings,
+          authority: {
+            kind: "project",
+            ownerId: isoRun.projectId,
+            authorityDigest: contentDigest({ projectId: isoRun.projectId }),
+            grants: {},
+          },
+          workload: { demand: { workspace: "worktree" } },
+        },
+        "worktree",
+      );
+
+      expect(projected.isolationDecision?.policy).toMatchObject({
+        workspace: "worktree",
+        network: "none",
+        destinationIds: [],
+        serviceIds: [],
+      });
+
+      // Web-side egress policy enforces its own destination allowlist independently.
+      const prevAllow = process.env.MAISTER_WEBHOOK_ALLOW_HOSTS;
+
+      delete process.env.MAISTER_WEBHOOK_ALLOW_HOSTS;
+      try {
+        const blockedEventId = await seedEvent(isoRun, "run.review");
+        const blockedSummary = await runWebhookDeliveryJob({ db });
+
+        expect(blockedSummary.delivered).toBe(0);
+        expect(blockedSummary.failed).toBe(1);
+        expect(stub.requests).toHaveLength(1);
+        const blockedDelivery = await fetchDeliveryByEvent(blockedEventId);
+
+        expect(blockedDelivery?.last_error_kind).toBe("config");
+      } finally {
+        if (prevAllow === undefined)
+          delete process.env.MAISTER_WEBHOOK_ALLOW_HOSTS;
+        else process.env.MAISTER_WEBHOOK_ALLOW_HOSTS = prevAllow;
+      }
+
+      // Web-side authorization suppresses private Scratch events even when destination is allowlisted.
+      const privateScratchId = randomUUID();
+      const scratchOwnerId = randomUUID();
+
+      await db.insert(schema.users).values({
+        id: scratchOwnerId,
+        email: `wh-${scratchOwnerId.slice(0, 8)}@test.local`,
+        role: "member",
+        accountStatus: "active",
+      });
+      await db.transaction(async (tx) => {
+        await tx.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
+        await tx.insert(schema.runs).values({
+          id: privateScratchId,
+          projectId: run.projectId,
+          runnerId,
+          capabilityAgent: "claude",
+          flowVersion: "scratch",
+          status: "Running",
+          runKind: "scratch",
+          createdByUserId: scratchOwnerId,
+          isolationCaptureVersion: 1,
+          isolationDecisions: { slots: [decision], workspace: null },
+        });
+      });
+      await db.insert(schema.scratchRuns).values({
+        runId: privateScratchId,
+        projectId: run.projectId,
+        initialPrompt: "Private scratch",
+        baseBranch: "main",
+        baseCommit: "deadbeef",
+        createdByUserId: scratchOwnerId,
+        visibility: "private",
+      });
+      const privateEventId = randomUUID();
+
+      await db.execute(sql`
+        INSERT INTO webhook_events(id, project_id, run_id, type, data, occurred_at)
+        VALUES(${privateEventId}, ${run.projectId}, ${privateScratchId}, 'run.review', '{}'::jsonb, now())
+      `);
+      const suppressedSummary = await runWebhookDeliveryJob({ db });
+
+      expect(suppressedSummary.delivered).toBe(0);
+      expect(stub.requests).toHaveLength(1);
+      expect(await fetchDeliveryByEvent(privateEventId)).toBeUndefined();
+      expect((await fetchEventPayload(privateEventId)).fanout_at).not.toBeNull();
+    } finally {
+      await db.transaction(async (tx) => {
+        await tx.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
+        await tx.execute(sql`TRUNCATE platform_runtime_settings`);
+      });
+    }
+  });
+});

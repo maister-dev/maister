@@ -483,6 +483,7 @@ export async function assertAgentExecutionQuiescent(
 ): Promise<void> {
   if (!run.executionAssignmentId) return;
   await projectCanonicalSessionLifecycle({ db, runId: run.id });
+  await reconcileHistoricalAgentLifecycle(db, run.id);
   await assertAgentSessionBindingsQuiescent(db, run, applicationCommandId);
   await assertNoLiveAgentSessions(db, run, hosts);
 }
