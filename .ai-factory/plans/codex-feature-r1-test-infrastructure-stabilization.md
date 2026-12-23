@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36, T38 | T37, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C5 remote teardown and C7 assignment validation. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C7 execution-ab and C5 owner verification. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -581,6 +581,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Rejoin Product Firefox twice (15/15 each) and Chromium Spaces (5/5) with the new project counters at ef2e4a2fb. Match every title, project and attempt to independent collection.
   - [x] Reproduce two projects_pkey failures in three concurrent Work pagination repeats. Use case-scoped projects and transactional writes for 52 rows with identical display names. At 74a83c2d2 all three repeats and both two-worker owner runs passed, 4/4 and 7/7 twice. Assert all original keys across both pages.
   - [x] At 12dff5e71 verify per-scenario M19 deadlines, retained historical runs and transaction-scoped exclusion between test callers of system_sweep. Three concurrent repetitions passed 7/7 with auth. Both complete two-worker runs of the three owners matched independent collection at 11/11 including wrong-token refusal.
+  - [x] Reproduce M13 at 12dff5e71 with two Chromium workers, including a 500 at takeover and a projects_slug_unique failure. At 6869f42c8 require the complete takeover, release, claim and Run detail sequence on a private project in three repeats. All four outcomes including setup and both combined M13/admin-user owners passed 8/8 each with exact original membership.
   - [ ] Move remaining mutable scenarios to independent provisioning and verify concurrent writers.
 - [x] **T28 M** Move auth setup, storageState, all direct fixtures.json readers, .runtime, fake-gh, stub sessions, logs and Git roots together under owned paths. Coordinate E2E_PORT and E2E_SUPERVISOR_PORT, preserve explicit allocation semantics. Use cancellation-aware owned preparation children, with the invocation environment before migration and seed. Keep migrations before server guard and login. Preserve volume-backed `live-company-brain-specialists.spec.ts` and `live-stand-specialists.spec.ts` with native seed and empty Run ledger. Reject incompatible mixed requests. Include `web/e2e/auth.setup.ts`, config-level `storageState`, Librarian runtime directories and `web/e2e/output-repair-rework.spec.ts` direct readers. Avoid copying mutable storage state across users. Cover unauthorized access and mixed project visibility with parallel workers.
   - [x] Move auth and runtime paths in 45 browser/config files to private roots and reject mixed native selections before provisioning.
@@ -1302,6 +1303,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C5 T17/T18. Capture 53,551 deliveries for 90 distinct events with 55 claim losses from two competing readers. With Gateway ownership the WSS replay had no duplicates or claim losses. Run the five real owners 61/61. Preserve the shuffled 59/61 result, both remote-company errors wrapped the bridge's own pre-header read cancellation. Reproduce the wrapper failure in the existing test-support suite, then pass 5/5 including foreign timeout and protocol controls. Complete real owner replays separately.
 
 - C5 T17. Node 24.22.3 inventory reconciled 2,281 files and 2,132 Vitest files with 32/32/34 job instances. Static leads at 7d5ec25f9 plus inventory changes included 215 fixed wait sites, 110 promise races and 188 ignored rejections. Counts are review leads, not confirmed failures. Inspect pagination and cleanup at the remote owners next.
+
+- C7 T27. WI-03/07 shares a bootstrap admin across serial release checks. Use a newly signed-in isolated admin for the downgrade with a successful GET before the role change, exactly one changed user and both original 403 checks. Verify the complete execution-ab profile separately.
 
 ## Commit Plan
 

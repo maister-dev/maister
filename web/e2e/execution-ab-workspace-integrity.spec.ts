@@ -4,13 +4,13 @@ import { join } from "node:path";
 
 import { expect, test } from "@playwright/test";
 
-import { git } from "@/test-support/git-fixture";
-
 import { withE2EDb } from "./_seed/db";
 import { activeMemberForCase } from "./_seed/account";
-import { loadBrowserBase } from "./_seed/fixtures";
+import { signInIsolatedAdmin } from "./_seed/isolated-admin";
 import { seedManualTaskLaunchFixture } from "./_seed/manual-task-launch";
 import { seedOperationalStopAgent } from "./_seed/operational-stop-agent";
+
+import { git } from "@/test-support/git-fixture";
 
 const url = "/api/admin/platform/workspace-integrity";
 
@@ -22,6 +22,7 @@ test("WI-03 WI-07 saves, diagnoses, and resets workspace limits without restarti
   test.setTimeout(120_000);
   const fixture = await seedManualTaskLaunchFixture();
   const agent = await seedOperationalStopAgent(fixture);
+
   await writeFile(join(fixture.repo, "large.bin"), Buffer.alloc(1536 * 1024));
   await git(fixture.repo, "add", "large.bin");
   await git(
@@ -32,6 +33,7 @@ test("WI-03 WI-07 saves, diagnoses, and resets workspace limits without restarti
   );
   await git(fixture.repo, "push", "origin", "main");
   const member = await activeMemberForCase(test.info());
+
   await withE2EDb(async (pool) => {
     await pool.query(
       "INSERT INTO project_members (id,project_id,user_id,role) VALUES ($1,$2,$3,'owner')",
@@ -60,10 +62,13 @@ test("WI-03 WI-07 saves, diagnoses, and resets workspace limits without restarti
       `/api/projects/${fixture.slug}/agents/${encodeURIComponent(agent)}/launch`,
       { headers: { Origin: new URL(baseURL!).origin }, data: {} },
     );
+
     expect(response.status(), await response.text()).toBe(202);
+
     return (await response.json()).runId;
   };
   const context = page.context();
+
   await context.addCookies([
     { name: "NEXT_LOCALE", value: "en", url: baseURL! },
   ]);
@@ -99,6 +104,7 @@ test("WI-03 WI-07 saves, diagnoses, and resets workspace limits without restarti
 
   await expect(runner.getByRole("img", { name: /^Available\b/ })).toBeVisible();
   const failed = await launch();
+
   await expect
     .poll(
       async () =>
@@ -146,6 +152,7 @@ test("WI-03 WI-07 saves, diagnoses, and resets workspace limits without restarti
   ).toHaveValue("1000");
 
   const duration = page.getByLabel("Duration (seconds)", { exact: true });
+
   await duration.fill("90");
   await save.click();
   await expect(
@@ -159,6 +166,7 @@ test("WI-03 WI-07 saves, diagnoses, and resets workspace limits without restarti
   ).toBeVisible();
 
   const passed = await launch();
+
   await expect
     .poll(
       async () =>
@@ -186,6 +194,7 @@ test("WI-03 WI-07 saves, diagnoses, and resets workspace limits without restarti
   const localizedEntries = page.getByLabel("Объекты файловой системы", {
     exact: true,
   });
+
   await localizedEntries.fill("0");
   await page.getByRole("button", { name: "Сохранить лимиты" }).click();
   await expect(
@@ -201,6 +210,7 @@ test("WI-03 WI-07 saves, diagnoses, and resets workspace limits without restarti
     baseURL,
     storageState: { cookies: [], origins: [] },
   });
+
   try {
     expect((await memberContext.request.get(url)).status()).toBe(401);
     expect(
@@ -209,6 +219,7 @@ test("WI-03 WI-07 saves, diagnoses, and resets workspace limits without restarti
       ).status(),
     ).toBe(401);
     const memberPage = await memberContext.newPage();
+
     await memberPage.goto("/login");
     await memberPage.locator('input[name="email"]').fill(member.email);
     await memberPage.locator('input[name="password"]').fill(member.password);
@@ -225,6 +236,7 @@ test("WI-03 WI-07 saves, diagnoses, and resets workspace limits without restarti
       ).status(),
     ).toBe(403);
     const settingsResponse = await memberPage.goto("/settings");
+
     await expect(
       memberPage.locator("#workspace-integrity-heading"),
     ).toHaveCount(0);
@@ -252,6 +264,7 @@ test("WI-03 WI-07 saves, diagnoses, and resets workspace limits without restarti
       const notice = memberPage
         .getByTestId("workspace-integrity-refusal")
         .first();
+
       await expect(notice).toContainText(
         locale === "en"
           ? "Ask a global administrator"
@@ -263,23 +276,28 @@ test("WI-03 WI-07 saves, diagnoses, and resets workspace limits without restarti
   } finally {
     await memberContext.close();
   }
+  // Exercise live revocation without changing the bootstrap session used by other journeys.
+  const adminId = await signInIsolatedAdmin(page);
+
+  expect((await page.request.get(url)).status()).toBe(200);
   await withE2EDb(async (pool) => {
-    const admin = loadBrowserBase().users.admin;
-    await pool.query("UPDATE users SET role='member' WHERE id=$1", [admin.id]);
-    try {
-      expect((await page.request.get(url)).status()).toBe(403);
-      expect(
-        (await page.request.patch(url, { data: { maxEntries: 1 } })).status(),
-      ).toBe(403);
-    } finally {
-      await pool.query("UPDATE users SET role='admin' WHERE id=$1", [admin.id]);
-    }
+    const change = await pool.query(
+      "UPDATE users SET role='member' WHERE id=$1 AND role='admin'",
+      [adminId],
+    );
+
+    expect(change.rowCount).toBe(1);
+    expect((await page.request.get(url)).status()).toBe(403);
+    expect(
+      (await page.request.patch(url, { data: { maxEntries: 1 } })).status(),
+    ).toBe(403);
     const { rows } = await pool.query(`
       SELECT workspace_integrity_max_size_mib AS size,
         workspace_integrity_max_duration_seconds AS duration,
         workspace_integrity_max_entries AS entries
       FROM platform_runtime_settings WHERE id='singleton'
     `);
+
     expect(rows).toEqual([{ size: null, duration: null, entries: 1000 }]);
   });
   await test.info().attach("workspace-integrity-run-ids", {
