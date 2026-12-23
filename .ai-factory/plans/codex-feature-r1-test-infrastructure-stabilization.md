@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36, T38 | T37, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C1 untouched reference and C10 local qualification. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C1 untouched browser and warm references before matched C10 trials. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -158,6 +158,7 @@ Commands are run separately from the repository root after `pnpm install --froze
   - [ ] Calibrate VM, longer-duration overhead and lost samples across comparable hosts.
 - [ ] **T04 M** Capture raw baseline for representative unit, PG, A/B, isolation and browser cases and run the complete current local partitions specified in Phase 10 now. Use authorized historical installed receipts only for the values they actually supply. Record two baselines when blocked, one as-found for failure and one corrected reference with only proven repairs for performance. Use identical instrumentation on both arms. Never compare a shortened failed run with a full passing run. Publish the frozen comparison recipe in the existing analytics. Record incomplete hosted strata for the first separately authorized instrumented base. Do not apply optimizations to a stratum before the relevant baseline and thresholds exist.
   - [x] Capture six original PG runs, the 39-suite External run with its failure, browser setup and local regression results.
+  - [x] On clean 177e92cda, Node 24.22.3 Darwin arm64, cold-no-maps, Turbopack 2, 4 GiB per Node and one worker and slot, verify the original A/B shards (398, 501 and 392 passes) and preflight plus all 57 native cases. Keep the original remainder failure with 46 failed assertions in 14 of 781 files and five unhandled errors. Do not compare its wall time to an accepted trial.
   - [ ] Finish the untouched reference partitions and equivalent cold and warm samples before accepting performance claims.
 
 | Metric | Source and interpretation |
@@ -1312,6 +1313,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C5 T17/T18. Resolve the enrollment singleton by primary key. Require a single persisted session with the chosen runner in IT-ROC-09 and P2 instead of repairing a missing reservation in the test. Join HTTPS poll, direct reader and projectors before closing their owners. Preserve transport faults and all receipt assertions. Focused lint completed with existing style warnings.
 
 - C5 T17–18 local. Compare 59/61 with 61/61 on 12079 after fixing pre-header cancellation identity. Complete follow-up runs 61/61 and 17/17 on 12080. These are diagnostic replays, not comparable performance samples. T19–21 remain separate for authorized live, installed and Intel evidence.
+
+- C1 T04. Clean reference 177e92cda by external observer schema 4. Build elapsed 249.3 s and tree peak 15,403,152 KiB. A/B 967.2, 3,774.8 and 973.5 s, peaks 2,725,616, 3,273,632 and 2,729,584 KiB. Remainder (includes External) 6,500/6,546 in 7,228.6 s, peak 16,285,376 KiB. Prior failures include Scratch visibility, authz fixtures, stale Company context and SSE disconnect. Preflight 4.2 s and isolation 1,075.3 s, 15,662,912 KiB peak for isolation. No missing process samples. Container counts unavailable on the old allocation labels.
 
 ## Commit Plan
 
