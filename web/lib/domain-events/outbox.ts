@@ -253,7 +253,8 @@ export async function emitDomainEvent(
     actorType: input.actor?.type ?? null,
     actorId: input.actor?.id ?? null,
     payload,
-    occurredAt: input.occurredAt ?? new Date(),
+    // Compare implicit event times with database-clock opt-ins at full precision.
+    occurredAt: input.occurredAt ?? sql`clock_timestamp()`,
   });
 
   log.debug(
