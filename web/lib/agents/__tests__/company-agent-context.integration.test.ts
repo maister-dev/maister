@@ -89,6 +89,7 @@ import {
 } from "../company-agent-launch";
 import {
   acceptAgentRetry,
+  type AgentRetryReceipt,
   getAgentRetryOptions,
   getAgentRetryReceipt,
   runAgentRetryAdmissionSweep,
@@ -11988,10 +11989,35 @@ describe("observation guards, source-bound replacement and execution handoff", (
       recoverGrant = restored.page.items.find(
         (grant) => grant.action === "assignments:recover",
       )!;
-      const receipts = await Promise.all([
-        acceptAgentRetry(db, source.runId, userId, retry),
-        acceptAgentRetry(db, source.runId, userId, retry),
-      ]);
+      // A preview can expire while authority is being revoked and restored.
+      const clock = vi
+        .spyOn(Date, "now")
+        .mockReturnValue(Date.parse(preview.expiresAt));
+
+      let receipts: [AgentRetryReceipt, AgentRetryReceipt];
+
+      try {
+        await expect(
+          acceptAgentRetry(db, source.runId, userId, retry),
+        ).rejects.toMatchObject({ details: { reason: "retry_preview_stale" } });
+        const refreshed = await getAgentRetryOptions(db, source.runId, userId);
+
+        expect(refreshed).toMatchObject({
+          eligible: true,
+          selectedRunnerId: retry.runnerId,
+        });
+        const currentRetry = {
+          ...retry,
+          previewFingerprint: refreshed.previewFingerprint,
+        };
+
+        receipts = await Promise.all([
+          acceptAgentRetry(db, source.runId, userId, currentRetry),
+          acceptAgentRetry(db, source.runId, userId, currentRetry),
+        ]);
+      } finally {
+        clock.mockRestore();
+      }
 
       expect(receipts[0]).toMatchObject({
         intentState: "launched",
