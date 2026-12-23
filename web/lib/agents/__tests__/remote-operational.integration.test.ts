@@ -128,6 +128,7 @@ import {
   createCanaryTokenSet,
   REMOTE_OPERATIONAL_TRANSPORT_MODES,
   startRemoteOperationalHostPair,
+  withEventPump,
   type RemoteOperationalHostPair,
   type RemoteOperationalTransportMode,
 } from "@/test-support/remote-operational";
@@ -6983,21 +6984,10 @@ describe("T20 — Slice S1 repository-free operational qualification (direct, WS
     });
     expect(promoted.promotedRunId).toBe(runId);
 
-    const stopPump = new AbortController();
-    const pump = (async () => {
-      while (!stopPump.signal.aborted) {
-        await pair.drainEvents(runId).catch(() => undefined);
-        await new Promise((r) => setTimeout(r, 25));
-      }
-    })();
-
-    try {
+    await withEventPump(pair, runId, async () => {
       await startAgentSession(runId, { db });
       await pair.drainEvents(runId);
-    } finally {
-      stopPump.abort();
-      await pump.catch(() => undefined);
-    }
+    });
   }
 
   it.each(REMOTE_OPERATIONAL_TRANSPORT_MODES)(

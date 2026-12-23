@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36, T38 | T37, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: M13 concurrent verification and C5 transport controls. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C5 WSS repeats, Company order verification and C7 M13. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -388,6 +388,7 @@ This is a disposition by boundary. It does not certify that every existing row i
   - [x] Complete ten consecutive focused IT-CBA-05 invocations at 89e8a76dd. Keep all 32 answers in each invocation with the original deadline and the deliberate projection interruption.
   - [x] Reproduced 49/69 and 39/69 failures when seeds 12053/12054 exposed revoked shared grants, quarantine, active Runs and nonempty counts. Verified 4/4 hostile grant, quarantine, denial and preflight controls in four isolated catalog clones with one migration lineage and a clean sweep.
   - [x] At 40ae02f71 the 12053 shuffle improved from 20/69 to 68/69. All 69 clones closed. The real 32-answer history passed in 239711 ms. The only failure was a null cursor after two visible rows and one denied row at limit two. Seed a named third visible witness and require its exact ID and a terminal cursor on page two.
+  - [x] Reproduce order-dependent direct host registration and tamper failures under seed 12079. Clone the template per operational profile, remove cross-case Run mutations and verify 7/7. Reuse this ownership in Intake and Triager. Keep WSS and HTTPS event intake exclusive to the Gateway.
   - [ ] Verify the combined schedule in all three complete Company owners, including seeded shuffles.
   - [ ] Finish order, pagination, cache and teardown classification for the other owners.
 - [ ] **T18 M** Extend existing wait helpers with separate typed receipt, durable state, readiness, stream and physical-exit predicates. Subscribe before triggering or replay from a cursor. Use read-only bounded DB observations when no event exists. Fail immediately on terminal mismatch or owner death. On deadline retain last safe value, sequence, expected identity and pending owners. Cancel and await losers, remove listeners and drain timers. No test poll drives product progress.
@@ -404,6 +405,7 @@ This is a disposition by boundary. It does not certify that every existing row i
   - [x] Complete ten consecutive focused C3 selections, with three selected checks per invocation and successful shutdown after both prompt states.
   - [x] Replayed the delivery predicates after the fix. All ten focused runs passed 3/3 and the complete owner passed 36/36 in ordinary order and with seeds 12053 and 12054.
   - [x] Reproduce a masked event_identity_conflict for an outbound host. Verify the selected host is marked unavailable with the exact reason and the caller receives the original CONFLICT. Ingestion and the Stage D upgrade guard passed 25/25.
+  - [x] For IT-ROE-09/10/11 and IT-EDGE-ROI-08 require the current assignment and incarnation before activating a question. Verify projected terminal evidence and checkpointed slot release for resume, or supersession after the answer and crash. All three focused runs passed 4/4 including seed 12079. Reject revoked input before materialization using an explicit capture witness.
   - [ ] Complete typed stream, persisted outcome and physical exit predicates for other incident families.
 - [ ] **T19 M** Execute both External experiments and the gallery experiment from the ledger. For IT-EXSG-01 replace the first-item assumption in the diagnostic by finding the exact seeded agent across pages. Attribute both U and S Run IDs, reconcile their distinct duplicate outcomes and capture membership changes in the guarded impact sets. Freeze both admissions through update, then force settlement across preview/update to prove the intended 409. Require successful stable update and denied reader without advancing a stale operation. Never loop until a 200. Check stale conflict vs valid uninterrupted flow, authorization before and after preview, and committed visible browser selection. Separately force stale epochs in `live-remote-operational.spec.ts:256–288`. Require host and strictly advanced epoch in one observation before accepting recovery. Use actual authorized live execution only for live claims.
   - [x] Select the seeded project and agent, verify the entire External lane and pair the browser epoch with the expected owner.
@@ -1296,6 +1298,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 T27. M19, scheduler and execution-host contract verified locally at 12dff5e71 without a retry or a global deadline reset.
 
 - C7 T27. At 12dff5e71 three repeats of m13-assignments on two Chromium workers yielded one 500 instead of 200 and one projects_slug_unique conflict. Replace the shared slug deletion with a case-owned project and one transaction. Keep the existing UI and status checks.
+
+- C5 T17/T18. Capture 53,551 deliveries for 90 distinct events with 55 claim losses from two competing readers. With Gateway ownership the WSS replay had no duplicates or claim losses. Run the five real owners 61/61. Preserve the shuffled 59/61 result, both remote-company errors wrapped the bridge's own pre-header read cancellation. Reproduce the wrapper failure in the existing test-support suite, then pass 5/5 including foreign timeout and protocol controls. Complete real owner replays separately.
 
 ## Commit Plan
 

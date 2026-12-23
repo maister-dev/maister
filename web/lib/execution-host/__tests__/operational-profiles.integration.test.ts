@@ -4,15 +4,14 @@ import type { RealSupervisor } from "@/test-support/real-supervisor";
 import { execFile } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { createServer, type Server } from "node:http";
-import { chmod, mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
 import { DatabaseSync } from "node:sqlite";
 import { and, eq, sql } from "drizzle-orm";
 import { Client } from "pg";
-import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import WebSocket from "ws";
 
 import { canonicalCommandJson } from "../../../../runtime/command-json";
@@ -66,7 +65,6 @@ import {
   projectPackageAttachments,
   projects,
   runs,
-  runSessionIncarnations,
   tasks,
   users,
   workspaces,
@@ -136,10 +134,16 @@ import {
 } from "@/lib/server-lifecycle";
 import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
 import { seedActiveUser } from "@/test-support/librarian-seed";
-import { startMainPostgresTestDb } from "@/test-support/pg-container";
+import {
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
+  type StartedPostgresTestDb,
+} from "@/test-support/pg-container";
 import { startRealSupervisor } from "@/test-support/real-supervisor";
 import { requireInvitationRedemption } from "@/test-support/retained-outbound-host";
-import { startRemoteOperationalHostPair } from "@/test-support/remote-operational";
+import { startRemoteOperationalHostPair, withEventPump } from "@/test-support/remote-operational";
+import { driveRemotePreparation, startRemoteHostCase, withParkedPrompt } from "@/test-support/remote-agent-case";
+import { poll } from "@/test-support/durable-workers-ledger";
 import { initRepo } from "@/test-support/git-fixture";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
@@ -148,7 +152,6 @@ import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session
 import { bindingDigest, projectSource } from "@/lib/execution-host/project-binding-authority";
 import { projectRunnerSmokeDigest } from "@/lib/execution-host/project-readiness-predicate";
 import { recoverWorkspaceInputCaptures } from "@/lib/execution-host/workspace-input-recovery";
-import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-preparation";
 import { createExecutionHosts } from "@/lib/execution-host";
 import { finalizeAgentRun, launchAgentRun, startAgentSession } from "@/lib/agents/launch";
 import { registerPackageAgents } from "@/lib/agents/registry";
@@ -159,37 +162,33 @@ import { claimAgentResumeSlot, respondToHitl } from "@/lib/services/hitl";
 
 const execFileAsync = promisify(execFile);
 
-let database: Awaited<ReturnType<typeof startMainPostgresTestDb>>;
-let supervisor: RealSupervisor;
+let template: PostgresTestDbTemplate;
+let database: StartedPostgresTestDb;
 let tempRoot: string;
 
 beforeAll(async () => {
-  tempRoot = await mkdtemp(join(tmpdir(), "operational-profiles-it-"));
-  database = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "operational_profiles_it",
-  });
-  supervisor = await startRealSupervisor({
-    env: {
-      MAISTER_WORKSPACE_DIRECTORIES: JSON.stringify({
-        empty: tempRoot,
-      }),
-    },
   });
 }, 180_000);
 
-afterAll(async () => {
-  await supervisor?.kill();
-  await database?.stop();
-  if (tempRoot) await rm(tempRoot, { recursive: true, force: true });
+afterAll(() => template?.stop());
+
+beforeEach(async () => {
+  ({ database, tmpRoot: tempRoot } = await startRemoteHostCase(template));
 });
 
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-  delete (globalThis as Record<symbol, unknown>)[
-    Symbol.for("maister.application-lifecycle.v1")
-  ];
-});
+async function startProfileSupervisor(): Promise<RealSupervisor> {
+  const supervisor = await startRealSupervisor({
+    env: {
+      MAISTER_WORKSPACE_DIRECTORIES: JSON.stringify({ empty: tempRoot }),
+    },
+  });
+
+  onTestFinished(() => supervisor.stop());
+
+  return supervisor;
+}
 
 function genKeys() {
   const pair = generateKeyPairSync("ed25519");
@@ -656,6 +655,7 @@ async function createPgListener(connectionString: string) {
 }
 
 it("IT-ROI-09 delivers workspace integrity commands identically across direct, WSS, and HTTPS poll with timeout reconciliation, lost-reply recovery, and lease rotation", async () => {
+  const supervisor = await startProfileSupervisor();
   const db = database.db as unknown as Db;
   const identity = await readSupervisorIdentity(supervisor);
   const userId = await seedActiveUser(database.db, { role: "admin" });
@@ -1159,6 +1159,7 @@ it("IT-ROI-09 delivers workspace integrity commands identically across direct, W
 }, 90_000);
 
 it("IT-EDGE-ROI-04 enforces retained cleanup verify authorization, rejects unclaimed released assignments, surfaces 409 CONFLICT on changed payload, and refuses unnegotiated peers", async () => {
+  const supervisor = await startProfileSupervisor();
   const db = database.db as unknown as Db;
   const identity = await readSupervisorIdentity(supervisor);
   const userId = await seedActiveUser(database.db, { role: "admin" });
@@ -1483,6 +1484,7 @@ it("IT-EDGE-ROI-04 enforces retained cleanup verify authorization, rejects uncla
 }, 90_000);
 
 it("IT-ROI-10 projects canonical integrity observations, CAS-advances V3 baseline, ACKs supervisor private blobs only post-commit, and recovers Web+supervisor restart mid-scan", async () => {
+  const supervisor = await startProfileSupervisor();
   const db = database.db as unknown as Db;
   const restartSup = await startRealSupervisor({
     env: {
@@ -1845,6 +1847,7 @@ it("IT-ROI-10 projects canonical integrity observations, CAS-advances V3 baselin
 }, 90_000);
 
 it("IT-EDGE-ROI-05 rejects forged hostKey/storeId/bootId/receiptDigest and records superseded or stopped integrity observations as historical-only without mutating active baseline", async () => {
+  const supervisor = await startProfileSupervisor();
   const db = database.db as unknown as Db;
   const edgeSup = supervisor;
 
@@ -2636,7 +2639,10 @@ it("IT-EDGE-ROI-08 refuses missing sibling grants before prepare, rejects duplic
     },
   });
 
-  try {
+  {
+    await using resources = new AsyncDisposableStack();
+
+    resources.defer(() => pair.close());
     const seedProj = async (id: string, slugPrefix: string) => {
       const suffix = id.replace(/-/g, "").slice(0, 6);
       const slug = `${slugPrefix}-${suffix}`;
@@ -2837,7 +2843,10 @@ ${promptBody}
     const matRunId = matLaunched.runId;
 
     // Drive stageCPrepare + capture(0) ONLY, then revoke sibling consent before materialize
-    for (let i = 0; i < 15; i++) {
+    // Use the same preparation deadline for each Run. Capture follows the
+    // asynchronous prepare receipt, and only its queued successor needs sending.
+    const preparationBudgetMs = 25_000;
+    const captured = await poll(async () => {
       const cmds = await db
         .select()
         .from(executionCommands)
@@ -2845,7 +2854,7 @@ ${promptBody}
           and(
             eq(executionCommands.runId, matRunId),
             sql`${executionCommands.kind} IN ('workspace.prepare', 'workspace.integrity.capture')`,
-            sql`${executionCommands.state} IN ('queued', 'delivering', 'accepted')`,
+            eq(executionCommands.state, "queued"),
           ),
         );
       for (const cmd of cmds) {
@@ -2853,14 +2862,21 @@ ${promptBody}
       }
       await pair.drainEvents(matRunId);
       const [r] = await db.select().from(runs).where(eq(runs.id, matRunId));
-      if (r?.operationalIntegrityBaseline !== null) break;
-      await new Promise((res) => setTimeout(res, 80));
-    }
+      return r?.operationalIntegrityBaseline;
+    }, preparationBudgetMs, "generation zero for " + matRunId, 80);
+    expect(captured).toMatchObject({ version: 3, generation: 0 });
     await db
       .update(agentProjectLinks)
       .set({ contextRepos: [] })
       .where(eq(agentProjectLinks.id, revokeMatAgent.linkId));
-    await recoverWorkspaceInputCaptures(db, pair.transport, () => {});
+    const refusals: unknown[] = [];
+    await recoverWorkspaceInputCaptures(db, pair.transport, (id, error) => {
+      expect(id).toBe(matRunId);
+      refusals.push(error);
+    }, matRunId);
+    expect(refusals).toMatchObject([
+      { details: { reason: "workspace_context_authority_required" } },
+    ]);
     // Materialization must NOT have succeeded when sibling consent was revoked
     const [matCmd] = await db
       .select()
@@ -2878,47 +2894,6 @@ ${promptBody}
       reason: "cleanup_revoke_mat",
     });
 
-    const drivePrep = async (runId: string) => {
-      const deadline = Date.now() + 25_000;
-      while (Date.now() < deadline) {
-        const cmds = await db
-          .select()
-          .from(executionCommands)
-          .where(
-            and(
-              eq(executionCommands.runId, runId),
-              sql`${executionCommands.kind} IN ('workspace.prepare', 'workspace.materialize', 'workspace.integrity.capture', 'workspace.integrity.advance')`,
-              sql`${executionCommands.state} IN ('queued', 'delivering', 'accepted')`,
-            ),
-          );
-        for (const cmd of cmds) {
-          await recoverWorkspacePreparation(
-            db,
-            cmd,
-            pair.transport,
-            new Date(),
-          ).catch((err: unknown) => {
-            if (
-              err instanceof MaisterError &&
-              err.details?.reason === "execution_host_command_not_owned"
-            ) {
-              return;
-            }
-            throw err;
-          });
-        }
-        await recoverWorkspaceInputCaptures(db, pair.transport, () => {});
-        await pair.drainEvents(runId);
-        const [ready] = await db
-          .select({ ready: workspacePreparationReadySql(sql`${runs.id}`) })
-          .from(runs)
-          .where(eq(runs.id, runId));
-        if (ready?.ready) return;
-        await new Promise((res) => setTimeout(res, 80));
-      }
-      throw new Error(`Timed out preparing ${runId}`);
-    };
-
     const getRunDir = (handle: string): string => {
       const sqlite = new DatabaseSync(
         join(pair.supervisor.stateDir, "state.sqlite"),
@@ -2932,22 +2907,6 @@ ${promptBody}
         return row!.run_dir;
       } finally {
         sqlite.close();
-      }
-    };
-
-    const withPump = async <T>(runId: string, fn: () => Promise<T>): Promise<T> => {
-      const stop = new AbortController();
-      const pump = (async () => {
-        while (!stop.signal.aborted) {
-          await pair.drainEvents(runId).catch(() => {});
-          await new Promise((res) => setTimeout(res, 40));
-        }
-      })();
-      try {
-        return await fn();
-      } finally {
-        stop.abort();
-        await pump.catch(() => {});
       }
     };
 
@@ -2966,8 +2925,9 @@ ${promptBody}
     expect("runId" in tamperLaunched).toBe(true);
     if (!("runId" in tamperLaunched)) throw new Error("Expected runId");
     const tamperRunId = tamperLaunched.runId;
-    await drivePrep(tamperRunId);
-    await promoteNextPending({ db, pool: "agent", startAgentRun: async () => {} });
+    await driveRemotePreparation(db, pair, tamperRunId, preparationBudgetMs);
+    const promotion = await promoteNextPending({ db, pool: "agent", startAgentRun: async () => {} });
+    expect(promotion.promotedRunId).toBe(tamperRunId);
 
     const [tamperWs] = await db
       .select()
@@ -2985,7 +2945,7 @@ ${promptBody}
     await writeFile(join(tamperCtxDir, "tampered-context.txt"), tamperPayload);
 
     const hosts = createExecutionHosts({ db, transport: pair.transport });
-    await withPump(tamperRunId, () =>
+    await withEventPump(pair, tamperRunId, () =>
       finalizeAgentRun(tamperRunId, "Done", {
         db,
         executionHosts: hosts,
@@ -3021,7 +2981,7 @@ ${promptBody}
 
     // Dispose tampered run -> context checkout packed in diagnostic_archive AND pruned cleanly!
     if (tamperRun?.operationalCleanup?.state !== "released") {
-      const disposedTamper = await withPump(tamperRunId, () =>
+      const disposedTamper = await withEventPump(pair, tamperRunId, () =>
         disposeOperationalRun(tamperRunId, {
           db,
           hosts,
@@ -3122,100 +3082,50 @@ ${promptBody}
       expect("runId" in launched).toBe(true);
       if (!("runId" in launched)) throw new Error("Expected runId");
       const runId = launched.runId;
-      await drivePrep(runId);
-      await promoteNextPending({ db, pool: "agent", startAgentRun: async () => {} });
+      await driveRemotePreparation(db, pair, runId, preparationBudgetMs);
+      const promotion = await promoteNextPending({ db, pool: "agent", startAgentRun: async () => {} });
+      expect(promotion.promotedRunId).toBe(runId);
       const [promotedRow] = await db
         .select({ assignmentId: runs.executionAssignmentId })
         .from(runs)
         .where(eq(runs.id, runId));
 
-      const stopPump = new AbortController();
-      const pump = (async () => {
-        while (!stopPump.signal.aborted) {
-          await pair.drainEvents(runId).catch(() => {});
-          await new Promise((r) => setTimeout(r, 40));
-        }
-      })();
-      const sessionPromise = startAgentSession(runId, {
-        db,
-        assignmentId: promotedRow!.assignmentId,
-        executionHosts: hosts,
-      });
-
-      let acpReady = false;
-      for (let i = 0; i < 100; i++) {
-        const [inc] = await db
-          .select()
-          .from(runSessionIncarnations)
-          .where(eq(runSessionIncarnations.runId, runId));
-        const [cmd] = await db
-          .select()
-          .from(executionCommands)
-          .where(
-            and(
-              eq(executionCommands.runId, runId),
-              eq(executionCommands.kind, "session.prompt"),
-              eq(executionCommands.state, "accepted"),
-            ),
-          );
-        if (inc?.acpSessionId && cmd) {
-          acpReady = true;
-          break;
-        }
-        await new Promise((r) => setTimeout(r, 100));
-      }
-      expect(acpReady).toBe(true);
-
-      let hitlRequestId = "";
-      try {
-        const ask = await createOrActivateAgentQuestion(
-          {
-            projectId: mainProj.id,
-            taskId,
-            sourceRunId: runId,
-            sourceAgentId: seeded.agentId,
-            question: args.question,
-            schema: {
-              schemaVersion: 1,
-              fields: [
-                {
-                  name: args.fieldName,
-                  label: args.fieldName,
-                  type: "enum",
-                  required: true,
-                  options: ["yes", "no"],
-                },
-              ],
+      const hitlRequestId = await withParkedPrompt(
+        {
+          db,
+          pair,
+          runId,
+          assignmentId: promotedRow!.assignmentId,
+          executionHosts: hosts,
+        },
+        async () => {
+          const ask = await createOrActivateAgentQuestion(
+            {
+              projectId: mainProj.id,
+              taskId,
+              sourceRunId: runId,
+              sourceAgentId: seeded.agentId,
+              question: args.question,
+              schema: {
+                schemaVersion: 1,
+                fields: [
+                  {
+                    name: args.fieldName,
+                    label: args.fieldName,
+                    type: "enum",
+                    required: true,
+                    options: ["yes", "no"],
+                  },
+                ],
+              },
+              reTriggerMode: "agent",
             },
-            reTriggerMode: "agent",
-          },
-          { db, executionHosts: hosts },
-        );
-        expect(ask.activationState).toBe("active");
-        hitlRequestId = ask.hitlRequestId;
-        await Promise.race([
-          sessionPromise.catch(() => {}),
-          new Promise((r) => setTimeout(r, 5_000)),
-        ]);
-        for (let i = 0; i < 60; i++) {
-          await pair.drainEvents(runId).catch(() => {});
-          const [openPrompt] = await db
-            .select({ id: executionCommands.id })
-            .from(executionCommands)
-            .where(
-              and(
-                eq(executionCommands.runId, runId),
-                eq(executionCommands.kind, "session.prompt"),
-                sql`${executionCommands.state} IN ('queued', 'delivering', 'accepted')`,
-              ),
-            );
-          if (!openPrompt) break;
-          await new Promise((r) => setTimeout(r, 50));
-        }
-      } finally {
-        stopPump.abort();
-        await pump.catch(() => {});
-      }
+            { db, executionHosts: hosts },
+          );
+          expect(ask.activationState).toBe("active");
+          return ask.hitlRequestId;
+        },
+      );
 
       const [parked] = await db.select().from(runs).where(eq(runs.id, runId));
       expect(parked?.status).toBe("NeedsInputIdle");
@@ -3264,7 +3174,7 @@ ${promptBody}
       .select({ assignmentId: runs.executionAssignmentId })
       .from(runs)
       .where(eq(runs.id, resumeRunId));
-    await withPump(resumeRunId, () =>
+    await withEventPump(pair, resumeRunId, () =>
       startAgentSession(resumeRunId, {
         db,
         assignmentId: resumedRow!.assignmentId,
@@ -3330,7 +3240,7 @@ ${promptBody}
       .select({ assignmentId: runs.executionAssignmentId })
       .from(runs)
       .where(eq(runs.id, revResRunId));
-    await withPump(revResRunId, () =>
+    await withEventPump(pair, revResRunId, () =>
       startAgentSession(revResRunId, {
         db,
         assignmentId: resumedRow2!.assignmentId,
@@ -3360,8 +3270,6 @@ ${promptBody}
         )
     ).length;
     expect(createCountAfterRevoke).toBe(createCountBeforeRevoke);
-  } finally {
-    await pair.close().catch(() => {});
   }
 }, 180_000);
 
@@ -3394,8 +3302,10 @@ it("T38 (EDGE-ROE-08): continuation-worker yields cleanly on >5s slow remote int
     fixtureAdapters: ["claude"],
     fixtureArgs: ["--hang-prompt", "--supports-resume"],
   });
-  let worker: ReturnType<typeof startAgentContinuationWorker> | null = null;
-  try {
+  {
+    await using resources = new AsyncDisposableStack();
+
+    resources.defer(() => pair.close());
     const projectId = randomUUID();
     const suffix = projectId.replace(/-/g, "").slice(0, 6);
     const slug = `t38-slow-${suffix}`;
@@ -3536,52 +3446,7 @@ Inspect cleanly.
     if (!("runId" in launched)) throw new Error("Expected runId");
     const runId = launched.runId;
 
-    // Drive workspace preparation (prepare -> capture -> materialize -> advance) to Ready!
-    const deadline = Date.now() + 30_000;
-    while (Date.now() < deadline) {
-      await pair.drainEvents(runId);
-      const openCmds = await db
-        .select()
-        .from(executionCommands)
-        .where(
-          and(
-            eq(executionCommands.runId, runId),
-            sql`${executionCommands.state} IN ('queued', 'delivering', 'accepted')`,
-          ),
-        );
-      for (const cmd of openCmds) {
-        await recoverWorkspacePreparation(db, cmd, pair.transport, new Date()).catch(() => {});
-      }
-      await recoverWorkspaceInputCaptures(
-        db,
-        pair.transport,
-        () => {},
-        runId,
-      ).catch(() => {});
-      await pair.drainEvents(runId);
-      const [ready] = await db
-        .select({ id: runs.id })
-        .from(runs)
-        .where(
-          and(
-            eq(runs.id, runId),
-            workspacePreparationReadySql(sql`${runs.id}`),
-          ),
-        );
-      if (ready) break;
-      await new Promise((r) => setTimeout(r, 80));
-    }
-
-    // Park other runs so promotion selects our test run cleanly
-    await db
-      .update(runs)
-      .set({ status: "NeedsInputIdle" })
-      .where(
-        and(
-          sql`${runs.id} <> ${runId}`,
-          sql`${runs.status} IN ('Pending', 'Running')`,
-        ),
-      );
+    await driveRemotePreparation(db, pair, runId, 30_000);
     const promoted = await promoteNextPending({
       db,
       pool: "agent",
@@ -3589,10 +3454,12 @@ Inspect cleanly.
     });
     expect(promoted.promotedRunId).toBe(runId);
 
-    worker = startAgentContinuationWorker({
+    const worker = startAgentContinuationWorker({
       db,
       executionHosts: createExecutionHosts({ db, transport: pair.transport }),
     });
+
+    resources.defer(() => worker.stop());
 
     // Wait until the first `workspace.integrity.verify` is accepted by the supervisor
     let firstVerifyCommandId: string | null = null;
@@ -3678,13 +3545,11 @@ Inspect cleanly.
       );
     expect(preCreateVerifyCmds).toHaveLength(1);
     expect(OperationalIntegrityVerifyPendingError).toBeDefined();
-  } finally {
-    await worker?.stop();
-    await pair.close().catch(() => {});
   }
 }, 90_000);
 
 it("T38 (EDGE-ROI-05 / EDGE-ROE-08): verifies retirement.ts workspace-integrity protection, >8 MiB multi-window operational uploads across direct/WSS/HTTPS, 4-combination mixed-version matrix, and isolation/K8s seam invariants", async () => {
+  const supervisor = await startProfileSupervisor();
   const db = database.db as unknown as Db;
   const userId = await seedActiveUser(database.db, { role: "admin" });
   const [existingInstance] = await db
@@ -3885,7 +3750,10 @@ it("T38 (EDGE-ROI-05 / EDGE-ROE-08): verifies retirement.ts workspace-integrity 
       actorId: userId,
       mode,
     });
-    try {
+    {
+      await using resources = new AsyncDisposableStack();
+
+      resources.defer(() => pair.close());
       const mwProject = await seedProjectRow(database.db, {
         slug: `t38-mw-${mode}-${randomUUID().slice(0, 8)}`,
       });
@@ -4004,8 +3872,6 @@ it("T38 (EDGE-ROI-05 / EDGE-ROE-08): verifies retirement.ts workspace-integrity 
       const st = await stat(integrityStoreDir);
       expect(st.isDirectory()).toBe(true);
       expect(st.mode & 0o777).toBe(0o700);
-    } finally {
-      await pair.close().catch(() => {});
     }
   }
 }, 180_000);

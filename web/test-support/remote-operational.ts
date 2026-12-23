@@ -13,11 +13,26 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 
+import { poll } from "./durable-workers-ledger";
+
 import {
   parseAgentDefinition,
   type ParsedAgentDefinition,
 } from "@/lib/agents/definition";
 import { buildOperationalContract } from "@/lib/agents/launch-contract";
+import { isMaisterError } from "@/lib/errors";
+
+// The initial fetch wraps cancellation. A body read rejects with the reason directly.
+export function isStreamIdle(error: unknown, idle: AbortSignal): boolean {
+  if (!idle.aborted) return false;
+
+  return (
+    error === idle.reason ||
+    (isMaisterError(error) &&
+      error.code === "EXECUTOR_UNAVAILABLE" &&
+      error.cause === idle.reason)
+  );
+}
 
 export type RemoteOperationalTransportMode = "direct" | ExecutionHostMode;
 
@@ -284,13 +299,42 @@ export type RemoteOperationalHostPair = {
   readonly forwardedCounts: Map<string, number>;
   /** Drop the next control reply for an operation after supervisor accepts it (simulating lost ACK). */
   dropNextCommandReply(operation: string): void;
-  /** Consume runtime events from the real supervisor and project them through canonical projectors. */
+  /** Project committed events. Direct mode also owns consumption. */
   drainEvents(runId?: string): Promise<number>;
+  /** Await real lease closure, then return the operation that attaches a new generation. */
+  disconnectWss?(): Promise<() => Promise<void>>;
   /** Restart the real supervisor process on the exact same SQLite stateDir. */
   restartSupervisor(overrides?: Partial<RealSupervisorOptions>): Promise<RealSupervisor>;
   /** Cleanly shut down gateway, sockets, loops, and supervisor process. */
   close(): Promise<void>;
 };
+
+/** Keep canonical projection running for exactly one foreground operation. */
+export async function withEventPump<T>(
+  pair: Pick<RemoteOperationalHostPair, "drainEvents">,
+  runId: string,
+  operation: () => Promise<T>,
+): Promise<T> {
+  await using resources = new AsyncDisposableStack();
+  const stop = new AbortController();
+  const project = async (): Promise<void> => {
+    while (!stop.signal.aborted) {
+      await pair.drainEvents(runId);
+      if (!stop.signal.aborted) await new Promise<void>((resolve) => setTimeout(resolve, 40));
+    }
+  };
+  // Observe rejection immediately, then join the in-flight pass on every exit.
+  const outcome = Promise.allSettled([project()]);
+
+  resources.defer(async () => {
+    stop.abort();
+    const [result] = await outcome;
+
+    if (result.status === "rejected") throw result.reason;
+  });
+
+  return await operation();
+}
 
 /**
  * Reusable real distributed-pair harness for Slice S1–S4 qualification.
@@ -424,13 +468,11 @@ export async function startRemoteOperationalHostPair(
   const forwardedCounts = new Map<string, number>();
   const dropNextOperations = new Set<string>();
 
-  async function drainEventsFor(
+  async function drainDirectEvents(
     hostId: string,
     directEventTransport: ExecutionHostTransport,
     targetRunId?: string,
   ) {
-    const lease =
-      mode === "direct" ? undefined : (await readActiveDeliveryLease(db, hostId)) ?? undefined;
     let total = 0;
     const ac = new AbortController();
     let idleTimer = setTimeout(() => ac.abort(), 200);
@@ -446,19 +488,26 @@ export async function startRemoteOperationalHostPair(
           streamRuntimeEvents: (opts) => directEventTransport.streamRuntimeEvents(opts),
           acknowledgeRuntimeEvents: (wm) => directEventTransport.acknowledgeRuntimeEvents(wm),
         },
-        delivery: lease,
         owner: `remote-op-harness:${randomUUID()}`,
         maxEvents: 500,
         signal: ac.signal,
         onProgress: bumpIdle,
       });
       total += consumed.received;
-    } catch {
-      // Expected timeout once the supervisor SSE stream goes idle with no remaining events.
+    } catch (error) {
+      if (!ac.signal.aborted || error !== ac.signal.reason) throw error;
     } finally {
       clearTimeout(idleTimer);
     }
 
+    return total + (await projectReceivedEvents(hostId, targetRunId));
+  }
+
+  async function projectReceivedEvents(
+    hostId: string,
+    targetRunId?: string,
+  ): Promise<number> {
+    let total = 0;
     const runIds = targetRunId
       ? [targetRunId]
       : Array.from(
@@ -530,7 +579,7 @@ export async function startRemoteOperationalHostPair(
         dropNextOperations.add(operation);
       },
       async drainEvents(runId?: string) {
-        return drainEventsFor(hostId, baseDirect, runId);
+        return drainDirectEvents(hostId, baseDirect, runId);
       },
       async restartSupervisor(overrides) {
         sup = await sup.restart(overrides);
@@ -649,7 +698,6 @@ export async function startRemoteOperationalHostPair(
     helloVersion: 1 as const,
     instanceId: token.instanceId,
     ...identity,
-    observationId: randomUUID(),
     supportedWireVersions: [1],
     capabilities: negotiatedCaps,
     ownerSlots,
@@ -662,18 +710,30 @@ export async function startRemoteOperationalHostPair(
         }
       : {}),
   };
-  const offered = await prepareSessionOffer(
-    db,
-    scope,
-    sessionOfferInput.parse({
-      kind: "offer",
-      mode,
-      hello,
-      ...(await signProof(helloRuntime.helloOfferDigest(mode, hello))),
-    }),
-  );
-  assert("offerId" in offered.body, "Expected offerId from prepareSessionOffer");
-  const offerId = offered.body.offerId;
+  const channelMode = mode;
+
+  async function offerSession(): Promise<string> {
+    const observation = { ...hello, observationId: randomUUID() };
+    const offered = await prepareSessionOffer(
+      db,
+      scope,
+      sessionOfferInput.parse({
+        kind: "offer",
+        mode: channelMode,
+        hello: observation,
+        ...(await signProof(
+          helloRuntime.helloOfferDigest(channelMode, observation),
+        )),
+      }),
+    );
+
+    assert(
+      "offerId" in offered.body,
+      "Expected offerId from prepareSessionOffer",
+    );
+
+    return offered.body.offerId;
+  }
 
   const gateway = createExecutionHostWssGateway(
     db,
@@ -694,6 +754,8 @@ export async function startRemoteOperationalHostPair(
 
   const stagedProjectInputs = new Map<string, Buffer>();
   const projectReceipts = new Map<string, Record<string, unknown>>();
+
+  let restarting = false;
 
   async function forwardJsonControl(
     payload: { operation: string; arguments: readonly unknown[] },
@@ -733,6 +795,7 @@ export async function startRemoteOperationalHostPair(
         break;
       }
       case "streamRuntimeEvents": {
+        if (restarting) return { status: 503, body: { message: "supervisor restarting" } };
         const [{ streamId, afterSequence }] = args as [
           { streamId: string | null; afterSequence: string | null },
         ];
@@ -741,23 +804,28 @@ export async function startRemoteOperationalHostPair(
         });
         let resolvedStreamId = streamId;
         if (!resolvedStreamId) {
-          const health = await directEv.health();
-          if (health.kind === "ready" && health.stream?.streamId) {
-            resolvedStreamId = health.stream.streamId;
+          // Readiness omits the stream block. An idle host has no envelope
+          // from which to learn the stream ID, so request the full snapshot.
+          const status = await directEv.platformStatus();
+
+          if (status.kind === "ready" && status.health.stream) {
+            resolvedStreamId = status.health.stream.streamId;
           }
         }
         const events: unknown[] = [];
+        const idle = AbortSignal.timeout(120);
+
         try {
           for await (const ev of directEv.streamRuntimeEvents({
             afterSequence: afterSequence ?? undefined,
-            signal: AbortSignal.timeout(120),
+            signal: idle,
           })) {
             resolvedStreamId ??= ev.streamId;
             events.push(ev);
             if (events.length >= 200) break;
           }
-        } catch {
-          // Expected short idle timeout once buffered events are read.
+        } catch (error) {
+          if (!isStreamIdle(error, idle)) throw error;
         }
         if (!resolvedStreamId) {
           return { status: 503, body: { message: "stream unavailable" } };
@@ -1205,21 +1273,21 @@ export async function startRemoteOperationalHostPair(
   }
 
   let httpServer: ReturnType<typeof createServer> | undefined;
-  let wssClient: InstanceType<typeof WebSocket> | undefined;
+  let currentSocket: InstanceType<typeof WebSocket> | undefined;
   const httpsAbort = new AbortController();
   let pollLoop: Promise<void> | undefined;
+  let transportFailure: Error | undefined;
+  const replies = new Set<Promise<void>>();
 
-  if (mode === "wss") {
-    httpServer = createServer();
-    httpServer.on("upgrade", (req, socket, head) => {
-      void gateway.upgrade(req, socket, head);
+  function recordTransportFailure(error: unknown): void {
+    transportFailure ??= new Error("Remote operational transport failed", {
+      cause: error,
     });
-    await new Promise<void>((resolve) =>
-      httpServer!.listen(0, "127.0.0.1", resolve),
-    );
-    const addr = httpServer.address();
-    assert(addr && typeof addr !== "string", "No WSS listen address");
-    const wssUrl = `ws://127.0.0.1:${addr.port}${EXECUTION_HOST_WSS_PATH}`;
+  }
+
+  let disconnectWss: RemoteOperationalHostPair["disconnectWss"];
+
+  async function attachWss(wssUrl: string, offerId: string): Promise<void> {
     const deliveryKey = genKeys();
     const pendingOffers = new Map<
       string,
@@ -1246,7 +1314,7 @@ export async function startRemoteOperationalHostPair(
         buf.copy(assembled, offset);
       }
       const result = await putWorkloadUpload(state.envelope, assembled);
-      if (wssClient?.readyState === WebSocket.OPEN) {
+      if (wssClient.readyState === WebSocket.OPEN) {
         wssClient.send(
           JSON.stringify({
             kind: "reply",
@@ -1259,15 +1327,16 @@ export async function startRemoteOperationalHostPair(
       }
     }
 
-    wssClient = new WebSocket(wssUrl, controlRuntime.EXECUTION_HOST_CONTROL_PROTOCOL, {
+    const wssClient = new WebSocket(wssUrl, controlRuntime.EXECUTION_HOST_CONTROL_PROTOCOL, {
       headers: { authorization: `Bearer eho1.${offerId}` },
     });
+    currentSocket = wssClient;
     const openPromise = new Promise<void>((resolve, reject) => {
-      wssClient!.once("open", () => resolve());
-      wssClient!.once("error", reject);
+      wssClient.once("open", () => resolve());
+      wssClient.once("error", reject);
     });
     wssClient.on("message", (raw) => {
-      void (async () => {
+      const reply = (async () => {
         const frame = JSON.parse(raw.toString("utf8"));
         if (frame.kind === "ready") return;
         if (frame.kind === "transfer") {
@@ -1315,7 +1384,7 @@ export async function startRemoteOperationalHostPair(
             state.chunksByOffset.set(offsetNum, winBuf);
             state.receivedBytes += winBuf.byteLength;
           }
-          if (wssClient?.readyState === WebSocket.OPEN) {
+          if (wssClient.readyState === WebSocket.OPEN) {
             wssClient.send(
               JSON.stringify({
                 kind: "window_ack",
@@ -1382,7 +1451,7 @@ export async function startRemoteOperationalHostPair(
             cmd.payload.arguments[0] as Parameters<typeof putWorkloadUpload>[0],
             Buffer.concat(chunks),
           );
-          wssClient!.send(
+          wssClient.send(
             JSON.stringify({
               kind: "reply",
               sessionId: cmd.sessionId,
@@ -1412,7 +1481,7 @@ export async function startRemoteOperationalHostPair(
             },
           });
           await once(dataSocket, "open");
-          wssClient!.send(
+          wssClient.send(
             JSON.stringify({
               kind: "reply",
               sessionId: cmd.sessionId,
@@ -1443,7 +1512,7 @@ export async function startRemoteOperationalHostPair(
             ticket,
             deliveryKey.privateKey,
           );
-          if (wssClient?.readyState === WebSocket.OPEN) {
+          if (wssClient.readyState === WebSocket.OPEN) {
             wssClient.send(
               JSON.stringify({
                 kind: "reply",
@@ -1461,7 +1530,7 @@ export async function startRemoteOperationalHostPair(
         if (dropNextOperations.delete(op)) {
           return;
         }
-        if (wssClient?.readyState === WebSocket.OPEN) {
+        if (wssClient.readyState === WebSocket.OPEN) {
           wssClient.send(
             JSON.stringify({
               kind: "reply",
@@ -1472,7 +1541,10 @@ export async function startRemoteOperationalHostPair(
             }),
           );
         }
-      })().catch(() => undefined);
+      })().catch(recordTransportFailure);
+
+      replies.add(reply);
+      void reply.then(() => replies.delete(reply));
     });
     await openPromise;
 
@@ -1502,7 +1574,56 @@ export async function startRemoteOperationalHostPair(
       ...activateBody,
       ...(await signProof(activateDigest)),
     });
+  }
+
+  if (mode === "wss") {
+    httpServer = createServer();
+    httpServer.on("upgrade", (req, socket, head) => {
+      void gateway.upgrade(req, socket, head);
+    });
+    await new Promise<void>((resolve) =>
+      httpServer!.listen(0, "127.0.0.1", resolve),
+    );
+    const addr = httpServer.address();
+    assert(addr && typeof addr !== "string", "No WSS listen address");
+    const wssUrl = `ws://127.0.0.1:${addr.port}${EXECUTION_HOST_WSS_PATH}`;
+
+    await attachWss(wssUrl, await offerSession());
+    disconnectWss = async () => {
+      const socket = currentSocket;
+      const prior = await readActiveDeliveryLease(db, hostId);
+
+      assert(
+        socket && socket.readyState === WebSocket.OPEN && prior,
+        "Missing live WSS attachment",
+      );
+      const closed = once(socket, "close", {
+        signal: AbortSignal.timeout(10_000),
+      });
+
+      socket.close();
+      await closed;
+      await poll(
+        async () => ((await readActiveDeliveryLease(db, hostId)) ? null : true),
+        10_000,
+        "WSS delivery retirement for " + hostId,
+        25,
+      );
+
+      return async () => {
+        assert.equal(currentSocket, socket, "WSS connection already replaced");
+        await attachWss(wssUrl, await offerSession());
+        const next = await refreshCapabilities();
+
+        assert(
+          next.generation > prior.generation,
+          "WSS generation did not advance",
+        );
+        assert.notEqual(next.attachmentId, prior.attachmentId);
+      };
+    };
   } else {
+    const offerId = await offerSession();
     // httpsPoll mode
     const deliveryKey = genKeys();
     const activateBody = {
@@ -1550,7 +1671,8 @@ export async function startRemoteOperationalHostPair(
         let batch: Awaited<ReturnType<typeof receiveHttpsFrames>>;
         try {
           batch = await receiveHttpsFrames(db, recvAuth, recvBody, httpsAbort.signal);
-        } catch {
+        } catch (error) {
+          if (!httpsAbort.signal.aborted) throw error;
           break;
         }
         prevNonce = pollNonce;
@@ -1796,34 +1918,44 @@ export async function startRemoteOperationalHostPair(
           await acceptHttpsFrames(db, sendAuth, sendBody);
         }
       }
-    })();
+    })().catch(recordTransportFailure);
   }
 
-  // Run real outbound capability refresh over the active WSS/HTTPS poll channel so
-  // execution_hosts.capabilities (workspaceProtocol, operationalWorkspace, capabilityEvidence) is committed.
-  const activeLease = await readActiveDeliveryLease(db, hostId);
-  assert(activeLease, "Expected active delivery lease after activation");
-  const capRead = await gateway.read(hostId, {
-    operation: "capabilities",
-    arguments: [],
-  });
-  assert.equal(
-    capRead.status,
-    200,
-    `Failed to read capabilities over ${mode}: status ${capRead.status}`,
-  );
-  const refreshed = await applyOutboundCapabilityRefresh(
-    db,
-    activeLease,
-    capRead.body,
-  );
-  assert(
-    refreshed.applied,
-    `Capability refresh failed over ${mode}: ${refreshed.applied ? "" : refreshed.reason}`,
-  );
+  async function refreshCapabilities() {
+    // Run real outbound capability refresh over the active WSS/HTTPS poll channel so
+    // execution_hosts.capabilities (workspaceProtocol, operationalWorkspace, capabilityEvidence) is committed.
+    const activeLease = await readActiveDeliveryLease(db, hostId);
+
+    assert(activeLease, "Expected active delivery lease after activation");
+    const capRead = await gateway.read(hostId, {
+      operation: "capabilities",
+      arguments: [],
+    });
+
+    assert.equal(
+      capRead.status,
+      200,
+      `Failed to read capabilities over ${mode}: status ${capRead.status}`,
+    );
+    const refreshed = await applyOutboundCapabilityRefresh(
+      db,
+      activeLease,
+      capRead.body,
+    );
+
+    assert(
+      refreshed.applied,
+      `Capability refresh failed over ${mode}: ${refreshed.applied ? "" : refreshed.reason}`,
+    );
+
+    return activeLease;
+  }
+
+  await refreshCapabilities();
 
   return {
     mode,
+    disconnectWss,
     hostId,
     hostKey: identity.hostKey,
     storeId: identity.storeId,
@@ -1845,25 +1977,45 @@ export async function startRemoteOperationalHostPair(
       dropNextOperations.add(operation);
     },
     async drainEvents(runId?: string) {
-      const eventTransport = createLocalDirectTransport({
-        endpoint: { url: sup.url, hostKey: identity.hostKey },
-      });
-      return drainEventsFor(hostId, eventTransport, runId);
+      if (transportFailure) throw transportFailure;
+      // Both outbound transports own their authenticated consumer and ACK
+      // lease. A concurrent direct reader can replay from the stream floor.
+      return projectReceivedEvents(hostId, runId);
     },
     async restartSupervisor(overrides) {
-      sup = await sup.restart(overrides);
-      identity = await readIdentity(sup);
-      return sup;
+      // Finish the active SSE read before stopping its physical HTTP server.
+      // New reads see the maintenance boundary until the new boot is ready.
+      restarting = true;
+      try {
+        await Promise.all(replies);
+        if (transportFailure) throw transportFailure;
+        sup = await sup.restart(overrides);
+        identity = await readIdentity(sup);
+        return sup;
+      } finally {
+        restarting = false;
+      }
     },
     async close() {
-      httpsAbort.abort();
-      if (pollLoop) await pollLoop.catch(() => undefined);
-      wssClient?.close();
-      if (httpServer) {
-        await new Promise<void>((resolve) => httpServer!.close(() => resolve()));
+      await using shutdown = new AsyncDisposableStack();
+
+      shutdown.defer(() => sup.stop());
+      shutdown.defer(() => gateway.shutdown());
+      const server = httpServer;
+
+      if (server) {
+        shutdown.defer(
+          () =>
+            new Promise<void>((resolve, reject) =>
+              server.close((error) => (error ? reject(error) : resolve())),
+            ),
+        );
       }
-      await gateway.shutdown();
-      await sup.stop();
+      currentSocket?.close();
+      httpsAbort.abort();
+      await pollLoop;
+      await Promise.all(replies);
+      if (transportFailure) throw transportFailure;
     },
   };
 }

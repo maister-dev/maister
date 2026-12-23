@@ -347,9 +347,31 @@ Web uses the same bind event with a unique preload ID and port before
 probing `/login`. A Linux launcher and the isolated Node process can see
 different PIDs. Keep the launcher handshake and the bind check independent.
 
-Both remote suites, Scratch lifecycle, event ingest, batch ingest, Portfolio
-and its Inbox clone a frozen template for each case in a serial suite.
-Remote Company applies main and Brain migrations. The others use main.
+Remote Company, operational, Intake and Triager suites, Scratch lifecycle,
+event ingest, batch ingest, Portfolio and its Inbox clone a frozen template
+for each case in a serial suite. Remote Company applies main and Brain
+migrations. Company agent context uses `startSeededMainAndBrainTemplate`
+to install the catalog before cloning. Keep mutable assignments, permissions
+and dialogue history local to each clone.
+
+For remote Intake and Triager, `startRemoteAgentCase` owns the temporary
+root, administrator, database and lifecycle reset. Defer each host pair on
+its resource stack. On WSS and HTTPS polling the Gateway owns event intake
+and acknowledgements. Call `pair.drainEvents(runId)` to project committed
+events and check the persisted outcome for that Run. Only direct transport
+needs a fixture stream reader. A second reader can replay events while the
+Gateway holds the claim.
+
+For a pending Run without a preparation worker, `driveRemotePreparation`
+selects queued preparation commands by Run and host, drives the production
+recovery paths and requires the persisted readiness predicate. For a parked
+question, verify the accepted prompt against the session incarnation and
+assignment. `withParkedPrompt` yields the driver at `NeedsInputIdle`, then
+checks the terminal receipt, its projected event when present, and release
+of the checkpointed slot before resume. `withTerminalQuestion` keeps the
+driver through the answer and terminal outcome and joins it before returning
+the prompt ID. Assert the owner application against that ID.
+
 Use `portfolio-seed.ts` to create users, projects, installed Flow identities,
 tasks and runner sessions for read projections. Call the actual query with
 the intended viewer after seeding. Keep gate status, the live attempt and
