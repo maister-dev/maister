@@ -403,9 +403,11 @@ test("E2E-PKN-02 E2E-PKN-11: Russian entry labels, result availability and contr
   ]);
   await page.setViewportSize({ width: 767, height: 900 });
   await page.goto(`/runs/${fixture.anchor}?inspector=open`);
+  // The server-rendered desktop inspector moves into a dialog on mobile.
   const trigger = page
+    .getByTestId("run-shell-inspector")
+    .getByRole("dialog")
     .getByTestId("run-inspector-child-runs")
-    .filter({ visible: true })
     .locator(`[data-child-run-id="${fixture.child}"] a`);
 
   await trigger.click();
