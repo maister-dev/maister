@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36, T38 | T37, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: reconnect, Company ordering and parallel project checks. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: isolated history witness and complete Company shuffles. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -387,6 +387,7 @@ This is a disposition by boundary. It does not certify that every existing row i
   - [x] Reproduce the project-links first-attach conflict with seed 12055. Replace predecessor-dependent schedule state, eight suppressed detach failures and the shared writable database with 22 per-case clones. Recheck 22/22 with that seed. Explicitly seed and count both bindings before testing detach.
   - [x] Complete ten consecutive focused IT-CBA-05 invocations at 89e8a76dd. Keep all 32 answers in each invocation with the original deadline and the deliberate projection interruption.
   - [x] Reproduced 49/69 and 39/69 failures when seeds 12053/12054 exposed revoked shared grants, quarantine, active Runs and nonempty counts. Verified 4/4 hostile grant, quarantine, denial and preflight controls in four isolated catalog clones with one migration lineage and a clean sweep.
+  - [x] At 40ae02f71 the 12053 shuffle improved from 20/69 to 68/69. All 69 clones closed. The real 32-answer history passed in 239711 ms. The only failure was a null cursor after two visible rows and one denied row at limit two. Seed a named third visible witness and require its exact ID and a terminal cursor on page two.
   - [ ] Verify the combined schedule in all three complete Company owners, including seeded shuffles.
   - [ ] Finish order, pagination, cache and teardown classification for the other owners.
 - [ ] **T18 M** Extend existing wait helpers with separate typed receipt, durable state, readiness, stream and physical-exit predicates. Subscribe before triggering or replay from a cursor. Use read-only bounded DB observations when no event exists. Fail immediately on terminal mismatch or owner death. On deadline retain last safe value, sequence, expected identity and pending owners. Cancel and await losers, remove listeners and drain timers. No test poll drives product progress.
@@ -1274,6 +1275,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C9 no cache or worker expansion. APT transfer dominated the 442 s outlier. The existing store cache is configured in twenty setup blocks. A passing pair of development shards does not validate a new shard split.
 
 - C7 rechecked the SPA document load across Firefox and Execution A/B catalog against the pre-change lists. The subsequent independent delivery project migration has its own verification.
+
+- C5 reproduction 12053, one remaining historical dependence in IT-CBS-02. Retain reader revocation, status and cursor binding, hidden project and post-snapshot insert checks. Web typecheck and scoped ESLint passed with existing warnings. Repeat under the final catalog owner.
 
 ## Commit Plan
 

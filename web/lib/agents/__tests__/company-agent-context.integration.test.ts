@@ -15812,14 +15812,9 @@ describe("context disclosure and retained company execution reads", () => {
       "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
       [randomUUID(), project.id, userId],
     );
-    const first = await reserveCompanyFixtureRun();
-    const second = await reserveCompanyFixtureRun();
-    const hidden = await reserveCompanyFixtureRun({
-      ...assignmentInput,
-      sourceRestrictions: [{ kind: "project_context", projectId: project.id }],
-    });
-
-    for (const fixture of [first, second, hidden]) {
+    async function publishHistory(
+      fixture: Awaited<ReturnType<typeof reserveCompanyFixtureRun>>,
+    ): Promise<void> {
       await database.pool.query(
         "UPDATE runs SET knowledge_access=$2::jsonb WHERE id=$1",
         [
@@ -15840,6 +15835,20 @@ describe("context disclosure and retained company execution reads", () => {
         ],
       );
     }
+
+    // Two visible rows fill the page. The third must be visible to issue a
+    // cursor even after project access removes the newest row.
+    const older = await reserveCompanyFixtureRun();
+    const first = await reserveCompanyFixtureRun();
+    const second = await reserveCompanyFixtureRun();
+    const hidden = await reserveCompanyFixtureRun({
+      ...assignmentInput,
+      sourceRestrictions: [{ kind: "project_context", projectId: project.id }],
+    });
+
+    for (const fixture of [older, first, second, hidden]) {
+      await publishHistory(fixture);
+    }
     await database.pool.query(
       "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
       [project.id, userId],
@@ -15856,25 +15865,7 @@ describe("context disclosure and retained company execution reads", () => {
     expect(page.nextCursor).not.toBeNull();
     const later = await reserveCompanyFixtureRun();
 
-    await database.pool.query(
-      "UPDATE runs SET knowledge_access=$2::jsonb WHERE id=$1",
-      [
-        later.runId,
-        JSON.stringify({
-          schemaVersion: 1,
-          state: "complete",
-          generation: 1,
-          restrictions: [
-            {
-              kind: "assignment_input",
-              assignmentId: later.snapshot.assignment.id,
-              inputRevision: later.snapshot.assignment.inputRevision,
-              inputSha256: later.snapshot.assignment.inputSha256,
-            },
-          ],
-        }),
-      ],
-    );
+    await publishHistory(later);
     const next = await getCompanyAgentRunHistory(database.db, userId, {
       agentId,
       limit: 2,
@@ -15882,14 +15873,8 @@ describe("context disclosure and retained company execution reads", () => {
     });
 
     expect(next.asOf).toBe(page.asOf);
-    expect(
-      next.items.every(
-        (item) =>
-          ![first.runId, second.runId, hidden.runId, later.runId].includes(
-            item.runId,
-          ),
-      ),
-    ).toBe(true);
+    expect(next.items.map((item) => item.runId)).toEqual([older.runId]);
+    expect(next.nextCursor).toBeNull();
     await expect(
       getCompanyAgentRunHistory(database.db, administratorId, { agentId }),
     ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
