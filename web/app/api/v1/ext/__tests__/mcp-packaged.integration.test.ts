@@ -41,7 +41,7 @@ import { releaseObservationFixture } from "@/test-support/release-observation";
 import { issueOrchestratorRunToken } from "@/lib/agents/tokens";
 import { readAcrossWriters } from "@/test-support/fault-barriers";
 import { seedRun, seedProject } from "@/test-support/execution-host-seed";
-import { tasks } from "@/lib/db/schema";
+import { createTask } from "@/lib/services/tasks";
 import { createExecutionHosts } from "@/lib/execution-host";
 import { scratchQuestionFacade } from "@/lib/scratch-runs/question-facade";
 import { requestClarification } from "@/lib/tasks/clarification-requests";
@@ -245,8 +245,10 @@ async function releaseFixturePrompt(
   await signalInvocationProcess(invocation, adapter, "SIGUSR1");
 }
 
-async function publishScratchQuestion(runId: string) {
-  const [prompt] = await fixturePrompts(runId, 1);
+async function publishScratchQuestion(
+  runId: string,
+  prompt: Awaited<ReturnType<typeof fixturePrompts>>[number],
+) {
   const { client } = await createExecutionHosts({
     db: stack.database.db,
   }).executionFor(runId);
@@ -514,15 +516,12 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
       projectId,
       role: "member",
     });
-    const taskId = randomUUID();
+    const { taskId } = await createTask(
+      { title: "Choose region", prompt: "Choose" },
+      { projectId },
+      db,
+    );
 
-    await db.insert(tasks).values({
-      projectId,
-      id: taskId,
-      number: 1,
-      title: "Choose region",
-      prompt: "Choose",
-    });
     await requestClarification(
       {
         taskId,
@@ -646,6 +645,9 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
       }),
     );
 
+    // The forced project write must be the only contested transition.
+    // Hold the first turn before opening the repeatable-read snapshot.
+    const [prompt] = await fixturePrompts(runId, 1);
     const read = () => call(reader, "scratch_get", { slug, runId });
     const current = await readAcrossWriters(
       stack.database.db,
@@ -656,7 +658,7 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
 
     expect(current).toMatchObject({ runId, visibility: "private" });
     expect(await read()).toMatchObject({ runId, visibility: "private" });
-    await publishScratchQuestion(runId);
+    await publishScratchQuestion(runId, prompt);
     const inbox = await personal("hitl:inbox:read", "hitl:read");
     const pending = async () =>
       z
@@ -1061,13 +1063,11 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
     expect(await call(launcher, "agent_launch", request)).toMatchObject(
       receipt,
     );
-    await stack.database.db.insert(tasks).values({
-      id: randomUUID(),
-      projectId,
-      number: 50005,
-      title: "Protected",
-      prompt: "manual",
-    });
+    await createTask(
+      { title: "Protected", prompt: "manual" },
+      { projectId },
+      stack.database.db,
+    );
     const available = z
       .object({
         tasks: z.array(
@@ -1210,15 +1210,12 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
           ...consent,
         }),
       );
-    const taskId = randomUUID();
+    const { taskId } = await createTask(
+      { title: "Callback", prompt: "private-input" },
+      { projectId },
+      stack.database.db,
+    );
 
-    await stack.database.db.insert(tasks).values({
-      projectId,
-      id: taskId,
-      number: 50001,
-      title: "Callback",
-      prompt: "private-input",
-    });
     await runWebhookDeliveryJob({ db: stack.database.db });
     await expect.poll(() => receiver.requests.length).toBe(1);
     const [{ headers, rawBody }] = receiver.requests;
@@ -1279,15 +1276,11 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
 
   it("IT-EXSG-05 resumes a personal activity snapshot across transports and rejects a different integration", async () => {
     const { id: projectId } = await project();
-    const taskId = randomUUID();
-
-    await stack.database.db.insert(tasks).values({
-      id: taskId,
-      projectId,
-      number: 50002,
-      title: "Cursor",
-      prompt: "Track this",
-    });
+    const { taskId } = await createTask(
+      { title: "Cursor", prompt: "Track this" },
+      { projectId },
+      stack.database.db,
+    );
     const emit = () =>
       stack.database.pool.query(
         "INSERT INTO task_activity(id,task_id,project_id,actor_type,event_kind,payload) VALUES(gen_random_uuid()::text,$1,$2,'system','run_launched','{}')",
@@ -1328,13 +1321,11 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
   it("IT-EXAS-06 schedules a discovered task through a bound user and refuses a stale deletion", async () => {
     const { id: projectId, slug } = await project();
 
-    await stack.database.db.insert(tasks).values({
-      id: randomUUID(),
-      projectId,
-      number: 50003,
-      title: "Daily",
-      prompt: "Monitor",
-    });
+    await createTask(
+      { title: "Daily", prompt: "Monitor" },
+      { projectId },
+      stack.database.db,
+    );
     const reader = await connect(
       (await credential("U", ["tasks:read", "schedules:read"])).secret,
       "project-integration",
@@ -1624,13 +1615,11 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
     );
     const { id: projectId, slug } = await project();
 
-    await stack.database.db.insert(tasks).values({
-      id: randomUUID(),
-      projectId,
-      number: 50006,
-      title: "Space reference",
-      prompt: "Review",
-    });
+    await createTask(
+      { title: "Space reference", prompt: "Review" },
+      { projectId },
+      stack.database.db,
+    );
     const reader = await personal("spaces:read");
     const manager = await personal("spaces:read", "spaces:manage");
     const members = await personal("spaces:read", "spaces:members");

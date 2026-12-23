@@ -1318,6 +1318,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 
 - C9 T39, C10 T43. PR #81 at c1c5755bd, run 51269411995 attempt 1. Linux reported Node as MainThread. Reproduced the exact missing RSS assertion in a local Linux Node 24.22.2 container before the fix, then passed with a renamed process. Classify unknown titles by executable without recording arguments. Skip uploading the strict Supervisor report only if its producer never ran. Node 24.22.3 and 26.13.1 passed all 76 lane controls. The Chromium runner reported shutdown at a sampled tree peak of 15,160,364 KiB during build. Use the existing External cold-no-maps profile here. Causality remains unproven. Intel 4/6 timed out during both Colima boot attempts, before test execution.
 
+- C4/C5 T19 and C10 T43. Hosted 51269411995 reproduced IT-EXTH-08 with a 409 on both transports and IT-EXPW-06 with a duplicate project task number. Use production admission for all six packaged task writers and for the image's copies of the Flow task. Keep the deliberate contested GET with the first prompt held and the independent snapshot exhaustion control. Local packaged tests passed 26/26, typecheck passed and Stage D evidence passed 13/13. Image and hosted controls remain separate.
+
 ## Commit Plan
 
 Ranges include lettered subtasks. C1a is the separate conditional repair checkpoint after measurement. Each checkpoint includes its changed tests, collector mappings and current-state engineering documentation. Review per-domain batches separately when a task repeats. Keep a product repair isolated from fixture refactoring. Revert dependent consumers before their providers. Preserve evidence outside disposable resources.
