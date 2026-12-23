@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36, T38 | T37, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C5 retained prompt settlement and C7 global sweeps. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C5 remote preparation and C10 qualification. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -578,6 +578,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] On ef2e4a2fb the two-worker Firefox replay ran three publications and three release reviews in one invocation with distinct project pairs, task counters, Space IDs and receipts. All seven outcomes including authenticated setup passed without a retry.
   - [x] Rejoin Product Firefox twice (15/15 each) and Chromium Spaces (5/5) with the new project counters at ef2e4a2fb. Match every title, project and attempt to independent collection.
   - [x] Reproduce two projects_pkey failures in three concurrent Work pagination repeats. Use case-scoped projects and transactional writes for 52 rows with identical display names. At 74a83c2d2 all three repeats and both two-worker owner runs passed, 4/4 and 7/7 twice. Assert all original keys across both pages.
+  - [x] At 12dff5e71 verify per-scenario M19 deadlines, retained historical runs and transaction-scoped exclusion between test callers of system_sweep. Three concurrent repetitions passed 7/7 with auth. Both complete two-worker runs of the three owners matched independent collection at 11/11 including wrong-token refusal.
   - [ ] Move remaining mutable scenarios to independent provisioning and verify concurrent writers.
 - [x] **T28 M** Move auth setup, storageState, all direct fixtures.json readers, .runtime, fake-gh, stub sessions, logs and Git roots together under owned paths. Coordinate E2E_PORT and E2E_SUPERVISOR_PORT, preserve explicit allocation semantics. Use cancellation-aware owned preparation children, with the invocation environment before migration and seed. Keep migrations before server guard and login. Preserve volume-backed `live-company-brain-specialists.spec.ts` and `live-stand-specialists.spec.ts` with native seed and empty Run ledger. Reject incompatible mixed requests. Include `web/e2e/auth.setup.ts`, config-level `storageState`, Librarian runtime directories and `web/e2e/output-repair-rework.spec.ts` direct readers. Avoid copying mutable storage state across users. Cover unauthorized access and mixed project visibility with parallel workers.
   - [x] Move auth and runtime paths in 45 browser/config files to private roots and reject mixed native selections before provisioning.
@@ -1291,6 +1292,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C5 · T18. RED on an outbound ledger row and an envelope from another host. The readiness UPDATE lacked the transaction-local Stage D declaration, replacing the identity error with a database rejection. Use the existing Stage D declaration only for the readiness transaction and retain the permanent-loss fence, trigger and endpoint restrictions. GREEN on both full owners, Web typecheck and focused lint.
 
 - C7 · T27. Work repeated selection on ef2e4a2fb failed twice on projects_pkey. Matched both independent seven-title reports on 74a83c2d2 with the revised ownership, all first-attempt passes.
+
+- C7 T27. M19, scheduler and execution-host contract verified locally at 12dff5e71 without a retry or a global deadline reset.
 
 ## Commit Plan
 
