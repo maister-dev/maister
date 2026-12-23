@@ -1172,8 +1172,10 @@ test("CT-ROI-04 negotiates sendWorkspaceIntegrityCommand, opt-in operationalWork
   }
 
   // All 6 GET /capabilities sites wired cleanly
-  const httpApi = read("supervisor/src/http-api/routes-health-capabilities.ts");
-  assert.ok(httpApi.includes("OPERATIONAL_WORKSPACE_HEADER"));
+  const httpApi = read("supervisor/src/http-api.ts");
+  assert.ok(httpApi.includes("registerDiagnosticRoutes"));
+  const httpDiagnostics = read("supervisor/src/http-routes-diagnostics.ts");
+  assert.ok(httpDiagnostics.includes("OPERATIONAL_WORKSPACE_HEADER"));
   const readDispatch = read("supervisor/src/connector/read-dispatch.ts");
   assert.ok(readDispatch.includes("OPERATIONAL_WORKSPACE_HEADER"));
   const supervisorClient = read("web/lib/supervisor-client.ts");

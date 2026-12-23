@@ -1,8 +1,3 @@
-import { managedRemoteDigest } from "../../runtime/managed-remote";
-import {
-  readDiscovery,
-  type Discovery,
-} from "../../runtime/execution-host-registration";
 import type { DatabaseSync } from "node:sqlite";
 import type {
   ProjectMutation,
@@ -23,13 +18,17 @@ import type {
   IsolationApplied,
   IsolationRetirement as ProjectIsolationRetirement,
 } from "../../runtime/execution-isolation";
-import { workspaceIsolationKey, type IsolationApplication, type IsolationReservation, type IsolationRetirement, type IsolationStore } from "./isolation-store";
 
-import { parseIsolationRetirement } from "../../runtime/execution-isolation";
-import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 
+import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
+import { parseIsolationRetirement } from "../../runtime/execution-isolation";
+import {
+  readDiscovery,
+  type Discovery,
+} from "../../runtime/execution-host-registration";
+import { managedRemoteDigest } from "../../runtime/managed-remote";
 import {
   configDestinationDigest,
   readConfigCommit,
@@ -45,6 +44,14 @@ import {
   readProjectReceipt,
   readProjectSettlement,
 } from "../../runtime/execution-host-project-operation";
+
+import {
+  workspaceIsolationKey,
+  type IsolationApplication,
+  type IsolationReservation,
+  type IsolationRetirement,
+  type IsolationStore,
+} from "./isolation-store";
 import { SupervisorError } from "./types";
 
 export const PROJECT_RECEIPTS_SCHEMA = `
@@ -112,6 +119,10 @@ type ProtectedCompletion = Readonly<{
   evidence: IsolationApplied;
   retirement?: Extract<IsolationRetirement, { kind: "scope_empty" }>;
 }>;
+type ProtectedRejection = Readonly<{
+  retirement: IsolationRetirement;
+}>;
+type ProtectedSettlement = ProtectedCompletion | ProtectedRejection;
 type Acceptance =
   | { kind: "execute"; checkout: Checkout }
   | { kind: "replay"; receipt: ProjectReceipt };
@@ -123,26 +134,36 @@ function conflict(): never {
   );
 }
 
-function storedFailure(row: StoredReceipt): (ProjectFailure & {
-  isolationRetirement?: unknown;
-}) | null {
-  return row.error_json === null ? null : JSON.parse(row.error_json) as
-    ProjectFailure & { isolationRetirement?: unknown };
+function storedFailure(row: StoredReceipt):
+  | (ProjectFailure & {
+      isolationRetirement?: unknown;
+    })
+  | null {
+  return row.error_json === null
+    ? null
+    : (JSON.parse(row.error_json) as ProjectFailure & {
+        isolationRetirement?: unknown;
+      });
 }
 
 function receiptOf(row: StoredReceipt, key: ProjectLookup): ProjectReceipt {
-  const { isolationRetirement: _retirement, ...failure } = storedFailure(row) ?? {};
+  const { isolationRetirement: _retirement, ...failure } =
+    storedFailure(row) ?? {};
   const result =
     row.result_json === null
       ? null
       : (JSON.parse(row.result_json) as Record<string, unknown>);
+
   return readProjectReceipt({
     ...projectLookup(key),
     phase: row.phase,
     ...(result
       ? result.preview
         ? { result: result.result, preview: result.preview }
-        : { result: result.proof || result.isolationApplied ? result.result : result }
+        : {
+            result:
+              result.proof || result.isolationApplied ? result.result : result,
+          }
       : {}),
     ...(result?.isolationApplied &&
     (row.purpose === "dependency_setup" || row.purpose === "mcp_probe")
@@ -164,6 +185,7 @@ function checkoutForClaim(ctx: ReceiptContext, claim: Writer): Checkout {
       BigInt(claim.grantRevision),
       claim.sourceRevision,
     );
+
   if (
     typeof binding?.locator !== "string" ||
     typeof binding.ref !== "string" ||
@@ -189,6 +211,7 @@ function checkoutForClaim(ctx: ReceiptContext, claim: Writer): Checkout {
       "Project operations require durable host storage",
     );
   const projectKey = createHash("sha256").update(claim.projectId).digest("hex");
+
   return {
     locator: binding.locator,
     branch: binding.ref,
@@ -207,7 +230,8 @@ function reserveCheckout(
   checkout: Checkout,
   stamp: string,
 ): void {
-  if (ctx.isolation.hasWorkspaceHold(workspaceIsolationKey(checkout.path))) conflict();
+  if (ctx.isolation.hasWorkspaceHold(workspaceIsolationKey(checkout.path)))
+    conflict();
   const locatorDigest = createHash("sha256")
     .update(checkout.locator)
     .digest("hex");
@@ -231,6 +255,7 @@ function reserveCheckout(
       claim.fence,
       stamp,
     );
+
   if (result.changes !== 1) conflict();
 }
 
@@ -241,12 +266,15 @@ export function projectReceiptStore(ctx: ReceiptContext) {
       db.exec("BEGIN IMMEDIATE");
       try {
         const result = fn();
+
         db.exec("COMMIT");
+
         return result;
       } finally {
         if (db.isTransaction) db.exec("ROLLBACK");
       }
     });
+
   function load(key: ProjectLookup): StoredReceipt | undefined {
     if (key.storeId !== ctx.storeId)
       throw new SupervisorError(
@@ -256,6 +284,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
     const row = db
       .prepare("SELECT * FROM non_run_command_receipts WHERE operation_id=?")
       .get(key.operationId) as StoredReceipt | undefined;
+
     if (
       row &&
       (row.host_id !== key.hostId ||
@@ -264,15 +293,18 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         row.request_sha256 !== key.requestDigest)
     )
       conflict();
+
     return row;
   }
   function lookup(key: ProjectLookup): ProjectReceipt | null {
     const row = load(key);
+
     if (!row) return null;
     const receipt: ProjectReceipt = row.retired_at
       ? { ...projectLookup(key), phase: "retired" }
       : receiptOf(row, key);
     const isolationRetirement = operationRetirement(row, key);
+
     return isolationRetirement
       ? readProjectReceipt({ ...receipt, isolationRetirement })
       : receipt;
@@ -288,11 +320,14 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         : row.purpose === "mcp_probe"
           ? "mcp_probe"
           : undefined;
+
     if (!ownerKind || !row.project_id) return;
     const scope = ctx.isolation.getOperation(key.operationId);
     const rawAbsence = storedFailure(row)?.isolationRetirement;
+
     if (rawAbsence !== undefined) {
       const absence = parseIsolationRetirement(rawAbsence);
+
       if (
         scope ||
         row.phase !== "rejected" ||
@@ -306,6 +341,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         absence.target.workspace !== null
       )
         conflict();
+
       return absence;
     }
     if (
@@ -320,9 +356,11 @@ export function projectReceiptStore(ctx: ReceiptContext) {
       !scope.retired_at
     )
       return;
-    const reason = scope.retirement_kind === "os_boot_changed"
-      ? "boot_changed"
-      : scope.retirement_kind;
+    const reason =
+      scope.retirement_kind === "os_boot_changed"
+        ? "boot_changed"
+        : scope.retirement_kind;
+
     return {
       version: 1,
       owner: {
@@ -349,8 +387,10 @@ export function projectReceiptStore(ctx: ReceiptContext) {
   function settleMissing(input: ProjectSettlement): ProjectReceipt {
     const key = readProjectSettlement(input);
     const intent = key.setupRequest?.isolationIntent;
+
     return write(() => {
       const row = load(key);
+
       if (intent && intent.target.hostKey !== ctx.hostKey) conflict();
       if (row) {
         if (
@@ -360,28 +400,37 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         )
           conflict();
         const previous = lookup(key);
+
         if (!previous) conflict();
+
         return previous;
       }
       const stamp = now().toISOString();
       const inspection = key.purpose === "registration_inspect";
+
       if (intent && ctx.isolation.getOperation(key.operationId)) conflict();
-      const isolationRetirement = intent && parseIsolationRetirement({
-        version: 1,
-        owner: intent.owner,
-        target: intent.target,
-        policyDigest: intent.policyDigest,
-        reason: "no_start",
-        evidenceDigest: workspaceEvidenceDigest([
-          "project-setup-absent.v1", projectLookup(key), intent, stamp,
-        ]),
-        observedAt: stamp,
-      });
+      const isolationRetirement =
+        intent &&
+        parseIsolationRetirement({
+          version: 1,
+          owner: intent.owner,
+          target: intent.target,
+          policyDigest: intent.policyDigest,
+          reason: "no_start",
+          evidenceDigest: workspaceEvidenceDigest([
+            "project-setup-absent.v1",
+            projectLookup(key),
+            intent,
+            stamp,
+          ]),
+          observedAt: stamp,
+        });
       const error: ProjectFailure = {
         status: 503,
         code: "EXECUTOR_UNAVAILABLE",
         reason: "source_unavailable",
       };
+
       db.prepare(
         `INSERT INTO non_run_command_receipts
         (operation_id,purpose,host_key,host_id,store_id,project_id,registration_intent_id,authority_digest,request_sha256,phase,error_json,created_at,updated_at,expires_at)
@@ -396,11 +445,15 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         inspection ? key.ownerId : null,
         key.authorityDigest,
         key.requestDigest,
-        JSON.stringify({ ...error, ...(isolationRetirement ? { isolationRetirement } : {}) }),
+        JSON.stringify({
+          ...error,
+          ...(isolationRetirement ? { isolationRetirement } : {}),
+        }),
         stamp,
         stamp,
         stamp,
       );
+
       return lookup(key) ?? conflict();
     });
   }
@@ -410,6 +463,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
       code: "PRECONDITION",
       reason: "mcp_probe_failed",
     };
+
     return write(() =>
       db
         .prepare(
@@ -435,6 +489,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
       code: "EXECUTOR_UNAVAILABLE",
       reason: "source_unavailable",
     };
+
     return write(() =>
       db
         .prepare(
@@ -469,16 +524,26 @@ export function projectReceiptStore(ctx: ReceiptContext) {
   }
   function requireSetup(claim: ProjectSetup | ProjectMcpProbe): void {
     assertBoundSetup(claim);
-    if ("physicalKey" in claim && ctx.isolation.hasWorkspaceHold(claim.physicalKey))
-      throw new SupervisorError("PRECONDITION", "A project workload requires an active binding");
+    if (
+      "physicalKey" in claim &&
+      ctx.isolation.hasWorkspaceHold(claim.physicalKey)
+    )
+      throw new SupervisorError(
+        "PRECONDITION",
+        "A project workload requires an active binding",
+      );
   }
 
-  function requireProtectedSetup(claim: ProjectSetup, reservation: IsolationReservation): void {
+  function requireProtectedSetup(
+    claim: ProjectSetup,
+    reservation: IsolationReservation,
+  ): void {
     assertBoundSetup(claim);
     const scope = ctx.isolation.get(reservation.executionId);
 
     if (
-      !scope || scope.owner_kind !== "project_setup" ||
+      !scope ||
+      scope.owner_kind !== "project_setup" ||
       scope.operation_id !== claim.operationId ||
       scope.request_digest !== claim.requestDigest ||
       scope.authority_digest !== claim.authorityDigest ||
@@ -488,23 +553,39 @@ export function projectReceiptStore(ctx: ReceiptContext) {
       scope.physical_generation !== claim.installGeneration ||
       (scope.phase !== "pending" && scope.phase !== "registered") ||
       lookup(claim)?.phase !== "accepted" ||
-      ctx.isolation.hasOtherWorkspaceHold(claim.physicalKey, reservation.executionId)
-    ) conflict();
+      ctx.isolation.hasOtherWorkspaceHold(
+        claim.physicalKey,
+        reservation.executionId,
+      )
+    )
+      conflict();
   }
-  function acceptSetup(input: ProjectSetupRequest, isolation?: IsolationReservation): ProjectReceipt | null {
+  function acceptSetup(
+    input: ProjectSetupRequest,
+    isolation?: IsolationReservation,
+  ): ProjectReceipt | null {
     const claim = readProjectSetupRequest(input);
+
     if (
       Boolean(claim.isolationIntent) !== Boolean(isolation) ||
       (isolation && isolation.requestDigest !== claim.requestDigest)
-    ) conflict();
+    )
+      conflict();
+
     return acceptBoundInput(claim, isolation);
   }
-  function acceptMcpProbe(input: ProjectMcpProbe, isolation?: IsolationReservation): ProjectReceipt | null {
+  function acceptMcpProbe(
+    input: ProjectMcpProbe,
+    isolation?: IsolationReservation,
+  ): ProjectReceipt | null {
     const claim = readProjectMcpProbe(input);
+
     if (
       (!isolation && claim.isolationIntent) ||
       (isolation && isolation.requestDigest !== claim.requestDigest)
-    ) conflict();
+    )
+      conflict();
+
     return acceptBoundInput(claim, isolation);
   }
   function acceptBoundInput(
@@ -515,22 +596,33 @@ export function projectReceiptStore(ctx: ReceiptContext) {
       const prior = lookup(claim);
       const reserve = () => {
         if (!isolation) return;
-        if (!("operationId" in isolation.owner) || isolation.owner.operationId !== claim.operationId ||
-          (prior && !ctx.isolation.get(isolation.executionId)))
+        if (
+          !("operationId" in isolation.owner) ||
+          isolation.owner.operationId !== claim.operationId ||
+          (prior && !ctx.isolation.get(isolation.executionId))
+        )
           conflict();
-        const physical = "physicalKey" in claim
-          ? { key: claim.physicalKey, generation: claim.installGeneration }
-          : undefined;
+        const physical =
+          "physicalKey" in claim
+            ? { key: claim.physicalKey, generation: claim.installGeneration }
+            : undefined;
+
         ctx.isolation.reserveInTransaction(isolation, physical);
       };
+
       if (prior) {
-        if (prior.isolationRetirement?.reason === "no_start" &&
-            !ctx.isolation.getOperation(claim.operationId)) return prior;
+        if (
+          prior.isolationRetirement?.reason === "no_start" &&
+          !ctx.isolation.getOperation(claim.operationId)
+        )
+          return prior;
         reserve();
+
         return prior;
       }
       requireSetup(claim);
       const stamp = now().toISOString();
+
       db.prepare(
         `INSERT INTO non_run_command_receipts
         (operation_id,purpose,host_key,host_id,store_id,project_id,authority_digest,request_sha256,phase,created_at,updated_at,expires_at)
@@ -549,15 +641,19 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         claim.deadline,
       );
       reserve();
+
       return null;
     });
   }
   function acceptInspection(input: Discovery): ProjectReceipt | null {
     const claim = readDiscovery(input);
+
     return write(() => {
       const prior = lookup(claim);
+
       if (prior) return prior;
       const stamp = now().toISOString();
+
       if (stamp >= claim.deadline)
         throw new SupervisorError(
           "PRECONDITION",
@@ -580,6 +676,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         stamp,
         claim.deadline,
       );
+
       return null;
     });
   }
@@ -598,13 +695,17 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         : "projection" in claim
           ? "config_commit"
           : "config_push";
+
     return write(() => {
       const receipt = lookup(claim);
+
       if (receipt) return { kind: "replay", receipt };
       const stamp = now().toISOString();
+
       ctx.assertPhysicalAdmission();
       let checkout: Checkout | undefined;
       let rejection: ProjectFailure | null = null;
+
       try {
         if (stamp >= claim.deadline)
           throw new SupervisorError(
@@ -668,6 +769,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
           },
         };
       if (!checkout) conflict();
+
       return { kind: "execute", checkout };
     });
   }
@@ -708,24 +810,34 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         claim.fence - 1,
         claim.preservationDigest,
       );
+
     if (
       typeof row?.branch !== "string" ||
       typeof row.locatorDigest !== "string"
     )
       conflict();
+
     return { path, branch: row.branch, locatorDigest: row.locatorDigest };
   }
   function acceptDisposal(input: ProjectDisposal) {
     const claim = readProjectDisposal(input);
+
     return write(() => {
       const previous = lookup(claim);
+
       if (previous) return { kind: "replay" as const, receipt: previous };
       ctx.assertPhysicalAdmission();
       const stamp = now().toISOString();
       let refused = false;
+
       try {
         if (stamp >= claim.deadline) conflict();
-        if (ctx.isolation.hasWorkspaceHold(workspaceIsolationKey(disposalOwner(claim).path))) conflict();
+        if (
+          ctx.isolation.hasWorkspaceHold(
+            workspaceIsolationKey(disposalOwner(claim).path),
+          )
+        )
+          conflict();
         if (
           db
             .prepare(
@@ -751,6 +863,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         code: "CONFLICT",
         reason: "non_run_operation_conflict",
       } as const;
+
       db.prepare(
         `INSERT INTO non_run_command_receipts
         (operation_id,purpose,host_key,host_id,store_id,project_id,authority_digest,request_sha256,phase,error_json,created_at,updated_at,expires_at)
@@ -778,12 +891,15 @@ export function projectReceiptStore(ctx: ReceiptContext) {
             error: failure,
           },
         };
+
       return { kind: "execute" as const };
     });
   }
   function requireDisposal(input: ProjectDisposal) {
     const claim = readProjectDisposal(input);
+
     assertWriter(claim);
+
     return disposalOwner(claim);
   }
 
@@ -794,6 +910,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
   }
   function assertOriginalWriter(claim: Writer | ProjectDisposal): void {
     const active = lookup(claim);
+
     if (
       (active?.phase !== "accepted" && active?.phase !== "indeterminate") ||
       !db
@@ -812,24 +929,55 @@ export function projectReceiptStore(ctx: ReceiptContext) {
   }
   function requireWriter(claim: Writer): Checkout {
     assertWriter(claim);
+
     return checkoutForClaim(ctx, validateWriter(claim));
   }
-  function settle(value: ProjectReceipt, proof?: OriginProof, isolation?: ProtectedCompletion): ProjectReceipt {
+  function settle(
+    value: ProjectReceipt,
+    proof?: OriginProof,
+    isolation?: ProtectedSettlement,
+  ): ProjectReceipt {
     const receipt = readProjectReceipt(
-      isolation && value.phase === "completed" && value.isolationApplied === undefined
+      isolation &&
+        "application" in isolation &&
+        value.phase === "completed" &&
+        value.isolationApplied === undefined
         ? { ...value, isolationApplied: isolation.evidence }
         : value,
     );
+
     return write(() => {
       const previous = lookup(receipt);
+
       if (!previous) conflict();
       if (isolation) {
-        const scope = ctx.isolation.get(isolation.application.executionId);
-        if (receipt.phase !== "completed" || scope?.operation_id !== receipt.operationId)
-          conflict();
-        ctx.isolation.applyInTransaction(isolation.application, isolation.evidence);
-        if (isolation.retirement) {
-          if (isolation.retirement.executionId !== isolation.application.executionId)
+        if ("application" in isolation) {
+          const scope = ctx.isolation.get(isolation.application.executionId);
+
+          if (
+            receipt.phase !== "completed" ||
+            scope?.operation_id !== receipt.operationId
+          )
+            conflict();
+          ctx.isolation.applyInTransaction(
+            isolation.application,
+            isolation.evidence,
+          );
+          if (isolation.retirement) {
+            if (
+              isolation.retirement.executionId !==
+              isolation.application.executionId
+            )
+              conflict();
+            ctx.isolation.retireInTransaction(isolation.retirement);
+          }
+        } else {
+          const scope = ctx.isolation.get(isolation.retirement.executionId);
+
+          if (
+            receipt.phase !== "rejected" ||
+            scope?.operation_id !== receipt.operationId
+          )
             conflict();
           ctx.isolation.retireInTransaction(isolation.retirement);
         }
@@ -837,6 +985,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
       if (previous.phase !== "accepted" && previous.phase !== "indeterminate") {
         if (projectReceiptDigest(previous) !== projectReceiptDigest(receipt))
           conflict();
+
         return previous;
       }
       db.prepare(
@@ -847,8 +996,15 @@ export function projectReceiptStore(ctx: ReceiptContext) {
           ? JSON.stringify(
               receipt.preview
                 ? { result: receipt.result, preview: receipt.preview }
-                : proof || isolation
-                  ? { result: receipt.result, proof, isolationApplied: isolation?.evidence }
+                : proof || (isolation && "application" in isolation)
+                  ? {
+                      result: receipt.result,
+                      proof,
+                      isolationApplied:
+                        isolation && "application" in isolation
+                          ? isolation.evidence
+                          : undefined,
+                    }
                   : receipt.result,
             )
           : null,
@@ -873,15 +1029,21 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         db.prepare(
           "UPDATE managed_project_checkouts SET writer_claim_id=NULL WHERE writer_claim_id=?",
         ).run(receipt.operationId);
+
       return lookup(receipt) ?? conflict();
     });
   }
   function retire(ack: ProjectRetirement): ProjectReceipt {
     const stamp = now().toISOString();
+
     write(() => {
       const row = load(ack);
+
       if (ctx.isolation.hasOperationHold(ack.operationId))
-        throw new SupervisorError("CONFLICT", "Protected project operation has not retired");
+        throw new SupervisorError(
+          "CONFLICT",
+          "Protected project operation has not retired",
+        );
       if (
         !row ||
         !["completed", "rejected"].includes(row.phase) ||
@@ -895,12 +1057,15 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         "UPDATE non_run_command_receipts SET acknowledged_at=?,updated_at=? WHERE operation_id=? AND acknowledged_at IS NULL",
       ).run(stamp, stamp, ack.operationId);
     });
+
     return write(() => {
       db.prepare(
         "UPDATE non_run_command_receipts SET retired_at=?,updated_at=? WHERE operation_id=? AND acknowledged_at IS NOT NULL AND retired_at IS NULL",
       ).run(stamp, stamp, ack.operationId);
       const receipt = lookup(ack);
+
       if (receipt?.phase !== "retired") conflict();
+
       return receipt;
     });
   }
@@ -936,6 +1101,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
           registration_intent_id: string | null;
         }
       | undefined;
+
     if (!row) return null;
     if (
       row.purpose !== key.purpose ||
@@ -948,6 +1114,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         "SELECT real_path FROM managed_project_checkouts WHERE writer_claim_id=? AND removed_at IS NULL",
       )
       .get(key.operationId) as { real_path: string } | undefined;
+
     return {
       expired: now().toISOString() >= row.expires_at,
       checkoutPath: checkout?.real_path ?? null,
@@ -955,6 +1122,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
   }
   function retiredProjectInput(key: ProjectLookup): boolean {
     const row = load(key);
+
     return (
       !!row?.retired_at &&
       ["config_commit", "dependency_setup", "mcp_probe"].includes(row.purpose)
@@ -962,10 +1130,13 @@ export function projectReceiptStore(ctx: ReceiptContext) {
   }
   function retiredObject(key: ProjectLookup): ProjectObject | null {
     const row = load(key);
+
     if (!row?.retired_at) return null;
     const original = receiptOf(row, key);
+
     return original.phase === "completed" ? original.result : null;
   }
+
   return {
     resultHeld,
     retiredObject,
@@ -983,6 +1154,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
     rejectInterruptedMcpProbes,
     completeInspection: (receipt: ProjectReceipt) => {
       if (receipt.phase !== "completed" || !receipt.preview) conflict();
+
       return settle(receipt);
     },
     lookup,
@@ -992,6 +1164,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
     requireWriter,
     settlementCheckout(claim: Writer): Checkout {
       assertOriginalWriter(claim);
+
       return checkoutForClaim(ctx, validateWriter(claim));
     },
     complete: (
@@ -1010,8 +1183,16 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         proof,
         isolation,
       ),
-    reject: (key: ProjectLookup, error: ProjectFailure) =>
-      settle({ ...projectLookup(key), phase: "rejected", error }),
+    reject: (
+      key: ProjectLookup,
+      error: ProjectFailure,
+      isolationRetirement?: IsolationRetirement,
+    ) =>
+      settle(
+        { ...projectLookup(key), phase: "rejected", error },
+        undefined,
+        isolationRetirement ? { retirement: isolationRetirement } : undefined,
+      ),
     markIndeterminate: (key: ProjectLookup) =>
       settle({ ...projectLookup(key), phase: "indeterminate" }),
   };

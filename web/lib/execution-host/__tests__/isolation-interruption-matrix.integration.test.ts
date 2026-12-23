@@ -930,21 +930,6 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
   });
 
   describe("interrupts during cleanup (workspace.preserve / workspace.release) with single effect and no premature release", () => {
-    let runId!: string;
-    let wsId!: string;
-    let now!: Date;
-    let cleanupTransport!: ExecutionHostTransport;
-    let replica1Hosts!: ReturnType<typeof createExecutionHosts>;
-    let replica2Hosts!: ReturnType<typeof createExecutionHosts>;
-    let preserveSendCount = 0;
-    let releaseSendCount = 0;
-    let pass2Due!: Date;
-    let receiptServer!: ReturnType<typeof createServer>;
-    let prevHostKey: string | undefined;
-    let prevSupervisorUrl: string | undefined;
-    let projectionWorker: ReturnType<typeof startProjectionWorker> | null =
-      null;
-
     async function seedCleanupFixture() {
       const root = await newTempDir("iso-matrix-cleanup-");
       const {
@@ -967,12 +952,12 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
         isolationWorkspaceDecision: unknown;
       };
 
-      runId = randomUUID();
-      wsId = randomUUID();
+      const runId = randomUUID();
+      const wsId = randomUUID();
       const resourceId = randomUUID();
       const handle = asExecutionWorkspaceId(`ws_${wsId.replaceAll("-", "")}`);
       const generation = 1;
-      now = new Date();
+      const now = new Date();
       const prepCmdId = randomUUID();
       const inputDigest = workspaceEvidenceDigest([]);
       const baseline = {
@@ -1227,11 +1212,11 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
           .where(eq(runs.id, runId));
       });
 
-      return { host, bootId, storeId, handle, generation, baseline };
+      return { host, bootId, storeId, handle, generation, baseline, runId, wsId, now };
     }
 
-    beforeAll(async () => {
-      const { host, bootId, storeId, handle, generation, baseline } =
+    async function createCleanupHarness() {
+      const { host, bootId, storeId, handle, generation, baseline, runId, wsId, now } =
         await seedCleanupFixture();
 
       const fake = createFakeExecutionHost({
@@ -1245,6 +1230,8 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
       let nextOutboxSeq = 0;
       let dropNextPreserveReply = true;
       let dropNextReleaseReply = true;
+      let preserveSendCount = 0;
+      let releaseSendCount = 0;
 
       const emitWorkspaceTerminalEvent = async (
         receipt: Extract<WorkspaceCommandReceipt, { phase: "completed" }>,
@@ -1277,7 +1264,7 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
         });
       };
 
-      receiptServer = createServer(async (req, res) => {
+      const receiptServer = createServer(async (req, res) => {
         const url = new URL(req.url ?? "/", "http://127.0.0.1");
 
         if (url.pathname === "/health") {
@@ -1346,7 +1333,7 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
       const receiptPort =
         typeof receiptAddr === "object" && receiptAddr ? receiptAddr.port : 0;
 
-      cleanupTransport = {
+      const cleanupTransport: ExecutionHostTransport = {
         ...fake.transport,
         async capabilities(opts) {
           const caps = await fake.transport.capabilities(opts);
@@ -1579,11 +1566,11 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
         },
       };
 
-      replica1Hosts = createExecutionHosts({
+      const replica1Hosts = createExecutionHosts({
         db,
         transport: cleanupTransport,
       });
-      replica2Hosts = createExecutionHosts({
+      const replica2Hosts = createExecutionHosts({
         db,
         transport: cleanupTransport,
       });
@@ -1605,58 +1592,68 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
 
       primeResolverForTests(wsHostUpdated);
 
-      prevHostKey = process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY;
-      prevSupervisorUrl = process.env.MAISTER_SUPERVISOR_URL;
+      const prevHostKey = process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY;
+      const prevSupervisorUrl = process.env.MAISTER_SUPERVISOR_URL;
       process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY = host.hostKey;
       process.env.MAISTER_SUPERVISOR_URL = `http://127.0.0.1:${receiptPort}`;
-      projectionWorker = startProjectionWorker({
+      const projectionWorker = startProjectionWorker({
         db,
         projectors: canonicalProjectors,
       });
-    }, 120_000);
 
-    afterAll(async () => {
-      await projectionWorker?.stop();
-      if (receiptServer) {
-        await new Promise<void>((resolve) =>
-          receiptServer.close(() => resolve()),
-        );
-      }
-      if (prevHostKey === undefined)
-        delete process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY;
-      else process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY = prevHostKey;
-      if (prevSupervisorUrl === undefined)
-        delete process.env.MAISTER_SUPERVISOR_URL;
-      else process.env.MAISTER_SUPERVISOR_URL = prevSupervisorUrl;
-    });
+      return {
+        runId,
+        wsId,
+        now,
+        cleanupTransport,
+        replica1Hosts,
+        replica2Hosts,
+        getPreserveSendCount: () => preserveSendCount,
+        getReleaseSendCount: () => releaseSendCount,
+        async dispose() {
+          await projectionWorker.stop();
+          await new Promise<void>((resolve) =>
+            receiptServer.close(() => resolve()),
+          );
+          if (prevHostKey === undefined)
+            delete process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY;
+          else process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY = prevHostKey;
+          if (prevSupervisorUrl === undefined)
+            delete process.env.MAISTER_SUPERVISOR_URL;
+          else process.env.MAISTER_SUPERVISOR_URL = prevSupervisorUrl;
+        },
+      };
+    }
 
-    it("defers interrupted workspace.preserve without emitting release and reconciles the preserved receipt", async () => {
+    type CleanupHarness = Awaited<ReturnType<typeof createCleanupHarness>>;
+
+    async function runInterruptedPreservePhase(h: CleanupHarness) {
       // Pass 1: interrupted during workspace.preserve -> deferred, 0 workspace.release, workspace not removed
       await expect(
-        disposeOperationalRun(runId, {
+        disposeOperationalRun(h.runId, {
           db,
-          hosts: replica1Hosts,
-          transport: cleanupTransport,
-          now,
+          hosts: h.replica1Hosts,
+          transport: h.cleanupTransport,
+          now: h.now,
         }),
       ).resolves.toBe("deferred");
 
       const [wsAfterPreserveDrop] = await db
         .select()
         .from(workspaces)
-        .where(eq(workspaces.id, wsId));
+        .where(eq(workspaces.id, h.wsId));
 
       expect(wsAfterPreserveDrop.removedAt).toBeNull();
-      expect(preserveSendCount).toBe(1);
-      expect(releaseSendCount).toBe(0);
+      expect(h.getPreserveSendCount()).toBe(1);
+      expect(h.getReleaseSendCount()).toBe(0);
 
       // Expire cleanup lease to simulate worker 1 loss and let replica 2 resume the same preserve claim
       const [wsExpiredPreserve] = await db
         .update(workspaces)
         .set({
-          lifecycleOperationLeaseExpiresAt: new Date(now.getTime() - 1_000),
+          lifecycleOperationLeaseExpiresAt: new Date(h.now.getTime() - 1_000),
         })
-        .where(eq(workspaces.id, wsId))
+        .where(eq(workspaces.id, h.wsId))
         .returning();
       const resumable = await findResumableOperationalPreserveClaim(
         db,
@@ -1668,101 +1665,119 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
       const [runAfterPass1] = await db
         .select({ cleanup: runs.operationalCleanup })
         .from(runs)
-        .where(eq(runs.id, runId));
+        .where(eq(runs.id, h.runId));
 
       expect(runAfterPass1.cleanup?.state).toBe("retry");
-      pass2Due = new Date(runAfterPass1.cleanup!.dueAt!);
+      const pass2Due = new Date(runAfterPass1.cleanup!.dueAt!);
 
       // Replica 2's recovery sweep reconciles orphaned preserve receipt without re-sending preserve
       const pass2RecoveryAt = new Date(pass2Due.getTime() + 60_000);
       const rec1 = await recoverExecutionCommands({
         db,
-        transport: cleanupTransport,
+        transport: h.cleanupTransport,
         graceMs: 0,
         now: () => pass2RecoveryAt,
       });
 
       expect(rec1.errors).toEqual([]);
-      expect(preserveSendCount).toBe(1);
-    });
+      expect(h.getPreserveSendCount()).toBe(1);
+
+      return pass2Due;
+    }
+
+    it("defers interrupted workspace.preserve without emitting release and reconciles the preserved receipt", async () => {
+      const h = await createCleanupHarness();
+      try {
+        await runInterruptedPreservePhase(h);
+      } finally {
+        await h.dispose();
+      }
+    }, 120_000);
 
     it("reuses settled preserve receipt, defers interrupted workspace.release, and settles Pass 3 cleanly", async () => {
-      // Pass 2 (replica 2): reuses settled preserve receipt without re-sending preserve, then interrupted on release
-      await expect(
-        disposeOperationalRun(runId, {
+      const h = await createCleanupHarness();
+      try {
+        const pass2Due = await runInterruptedPreservePhase(h);
+
+        // Pass 2 (replica 2): reuses settled preserve receipt without re-sending preserve, then interrupted on release
+        await expect(
+          disposeOperationalRun(h.runId, {
+            db,
+            hosts: h.replica2Hosts,
+            transport: h.cleanupTransport,
+            now: pass2Due,
+          }),
+        ).resolves.toBe("deferred");
+
+        expect(h.getPreserveSendCount()).toBe(1);
+        expect(h.getReleaseSendCount()).toBe(1);
+        const [wsAfterReleaseDrop] = await db
+          .select()
+          .from(workspaces)
+          .where(eq(workspaces.id, h.wsId));
+
+        expect(wsAfterReleaseDrop.removedAt).toBeNull();
+
+        // Replica 2 expires lease, reconciles orphaned release receipt, and settles Pass 3 cleanly
+        await db
+          .update(workspaces)
+          .set({
+            lifecycleOperationLeaseExpiresAt: new Date(h.now.getTime() - 1_000),
+          })
+          .where(eq(workspaces.id, h.wsId));
+        const [runAfterPass2] = await db
+          .select({ cleanup: runs.operationalCleanup })
+          .from(runs)
+          .where(eq(runs.id, h.runId));
+        const pass3Due = new Date(runAfterPass2.cleanup!.dueAt!);
+        const pass3RecoveryAt = new Date(pass3Due.getTime() + 60_000);
+        const rec2 = await recoverExecutionCommands({
           db,
-          hosts: replica2Hosts,
-          transport: cleanupTransport,
-          now: pass2Due,
-        }),
-      ).resolves.toBe("deferred");
+          transport: h.cleanupTransport,
+          graceMs: 0,
+          now: () => pass3RecoveryAt,
+        });
 
-      expect(preserveSendCount).toBe(1);
-      expect(releaseSendCount).toBe(1);
-      const [wsAfterReleaseDrop] = await db
-        .select()
-        .from(workspaces)
-        .where(eq(workspaces.id, wsId));
+        expect(rec2.errors).toEqual([]);
+        expect(h.getReleaseSendCount()).toBe(1);
 
-      expect(wsAfterReleaseDrop.removedAt).toBeNull();
+        await expect(
+          disposeOperationalRun(h.runId, {
+            db,
+            hosts: h.replica2Hosts,
+            transport: h.cleanupTransport,
+            now: pass3Due,
+          }),
+        ).resolves.toBe("released");
 
-      // Replica 2 expires lease, reconciles orphaned release receipt, and settles Pass 3 cleanly
-      await db
-        .update(workspaces)
-        .set({
-          lifecycleOperationLeaseExpiresAt: new Date(now.getTime() - 1_000),
-        })
-        .where(eq(workspaces.id, wsId));
-      const [runAfterPass2] = await db
-        .select({ cleanup: runs.operationalCleanup })
-        .from(runs)
-        .where(eq(runs.id, runId));
-      const pass3Due = new Date(runAfterPass2.cleanup!.dueAt!);
-      const pass3RecoveryAt = new Date(pass3Due.getTime() + 60_000);
-      const rec2 = await recoverExecutionCommands({
-        db,
-        transport: cleanupTransport,
-        graceMs: 0,
-        now: () => pass3RecoveryAt,
-      });
+        expect(h.getPreserveSendCount()).toBe(1);
+        expect(h.getReleaseSendCount()).toBe(1);
+        const cleanupCmds = await db
+          .select()
+          .from(executionCommands)
+          .where(eq(executionCommands.runId, h.runId));
 
-      expect(rec2.errors).toEqual([]);
-      expect(releaseSendCount).toBe(1);
+        expect(
+          cleanupCmds.filter(({ kind }) => kind === "workspace.preserve"),
+        ).toHaveLength(1);
+        expect(
+          cleanupCmds.filter(({ kind }) => kind === "workspace.release"),
+        ).toHaveLength(1);
+        const [wsFinal] = await db
+          .select()
+          .from(workspaces)
+          .where(eq(workspaces.id, h.wsId));
+        const [resourceFinal] = await db
+          .select()
+          .from(operationalWorkspaceResources)
+          .where(eq(operationalWorkspaceResources.runId, h.runId));
 
-      await expect(
-        disposeOperationalRun(runId, {
-          db,
-          hosts: replica2Hosts,
-          transport: cleanupTransport,
-          now: pass3Due,
-        }),
-      ).resolves.toBe("released");
-
-      expect(preserveSendCount).toBe(1);
-      expect(releaseSendCount).toBe(1);
-      const cleanupCmds = await db
-        .select()
-        .from(executionCommands)
-        .where(eq(executionCommands.runId, runId));
-
-      expect(
-        cleanupCmds.filter(({ kind }) => kind === "workspace.preserve"),
-      ).toHaveLength(1);
-      expect(
-        cleanupCmds.filter(({ kind }) => kind === "workspace.release"),
-      ).toHaveLength(1);
-      const [wsFinal] = await db
-        .select()
-        .from(workspaces)
-        .where(eq(workspaces.id, wsId));
-      const [resourceFinal] = await db
-        .select()
-        .from(operationalWorkspaceResources)
-        .where(eq(operationalWorkspaceResources.runId, runId));
-
-      expect(wsFinal.removedAt).toBeInstanceOf(Date);
-      expect(resourceFinal.removedAt).toBeInstanceOf(Date);
-    });
+        expect(wsFinal.removedAt).toBeInstanceOf(Date);
+        expect(resourceFinal.removedAt).toBeInstanceOf(Date);
+      } finally {
+        await h.dispose();
+      }
+    }, 120_000);
   });
 
   it("handles outbox event pressure and watermark backpressure under mid-batch stream interruption without gaps or duplicate transitions", async () => {

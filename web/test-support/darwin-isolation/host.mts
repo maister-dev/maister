@@ -80,7 +80,7 @@ export const bootNativeHost: typeof NativeEntry = async (
       verifiedIsolation: () => capability,
       offlineWorkspaceCommand: {
         createCommand(input) {
-          return qualifyDarwinWorkspaceCommand({ root, gate: acp.gateIdentity, shell, ...input });
+          return qualifyDarwinWorkspaceCommand({ root, gate: acp.gateIdentity, verifier: acp.verifierIdentity, shell, ...input });
         },
       },
       offlineIsolation: {

@@ -848,20 +848,24 @@ const acpCPath = join(root, "detached-acp.c");
 const acpBin = join(root, "detached-acp");
 const gatePath = join(root, "gate");
 const observerPath = join(root, "observer");
+const verifierPath = join(root, "verifier");
 
 if (mode === "start") {
   const cFlags = ["-std=c11", "-Wall", "-Wextra", "-Werror"];
+  const verifierFlags = [...cFlags, "-Wno-unused-function", "-lbsm"];
   await Promise.all([
     compileDarwinBinary({ source: join(process.cwd(), "native/maister-seatbelt-exec.c"), output: gatePath, flags: cFlags }),
     compileDarwinBinary({ source: join(process.cwd(), "test/fixtures/darwin-coalition-observe.c"), output: observerPath, flags: cFlags }),
+    compileDarwinBinary({ source: join(process.cwd(), "native/maister-darwin-egress-peer.c"), output: verifierPath, flags: verifierFlags }),
     compileDarwinBinary({ source: acpCPath, output: acpBin, flags: cFlags }),
     mkdir(join(root, "homes"), { mode: 0o700 }),
   ]);
 }
-const [gateIdentity, executableIdentity, observerIdentity, shellIdentity, homeParent, installedRelease] = await Promise.all([
+const [gateIdentity, executableIdentity, observerIdentity, verifierIdentity, shellIdentity, homeParent, installedRelease] = await Promise.all([
   captureDarwinExecutableIdentity(gatePath),
   captureDarwinExecutableIdentity(acpBin),
   captureDarwinExecutableIdentity(observerPath),
+  captureDarwinExecutableIdentity(verifierPath),
   captureDarwinExecutableIdentity("/bin/bash"),
   assertCanonicalDirectoryNoFollow(join(root, "homes")),
   fixtureSupervisorRelease(root),
@@ -887,7 +891,7 @@ const supervisor = await bootHost({
   verifiedIsolation: () => capability,
   offlineWorkspaceCommand: {
     createCommand(input) {
-      return qualifyDarwinWorkspaceCommand({ root, gate: gateIdentity, shell: shellIdentity, ...input });
+      return qualifyDarwinWorkspaceCommand({ root, gate: gateIdentity, verifier: verifierIdentity, shell: shellIdentity, ...input });
     },
   },
   ...(mode === "start" ? {
@@ -912,6 +916,7 @@ const supervisor = await bootHost({
         const transport = await startOwnedDarwinSessionProbe({
           gatePath,
           gateIdentity,
+          gatePeerVerifier: verifierIdentity,
           executable: acpBin,
           executableIdentity,
           fixtureRoot: root,

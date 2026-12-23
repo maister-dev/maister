@@ -4,8 +4,9 @@ import type {
   ProjectReceipt,
 } from "../../runtime/execution-host-project-operation";
 import type { IsolationIntent } from "../../runtime/execution-isolation";
-import type { ProtectedProjectSetupDriver } from "./protected-project-setup";
 import type { HostState } from "./host-state";
+import type { IsolationRetirement } from "./isolation-store";
+import type { ProtectedProjectSetupDriver } from "./protected-project-setup";
 
 import { createHash } from "node:crypto";
 import {
@@ -29,6 +30,7 @@ import {
   hasWorkspaceInputPathCollision,
   WORKSPACE_INPUT_MAX_FILES,
 } from "../../runtime/workspace-input-policy";
+import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 
 import { readProjectInput } from "./managed-project-input";
 import { privateDirectory } from "./prepare-owned-workspace";
@@ -286,9 +288,30 @@ async function applySetup(
       if (marker) return complete();
       let executed = false;
       let rejecting = false;
+      let ownerCreated = false;
+      const noStartRetirement = (): IsolationRetirement | undefined => {
+        if (!protection) return undefined;
+        const proof = {
+          executionId: protection.qualification.reservation.executionId,
+          capabilityDigest:
+            protection.qualification.reservation.capabilityDigest,
+          policyDigest: protection.qualification.reservation.policyDigest,
+          requestDigest: protection.qualification.reservation.requestDigest,
+        };
+
+        return {
+          ...proof,
+          kind: "no_start",
+          retirementDigest: workspaceEvidenceDigest({
+            protocol: "project-setup-no-start.v1",
+            ...proof,
+            target: protection.intent.target,
+          }),
+        };
+      };
       const rejectSetup = async (
         renameDir: boolean,
-        retirement?: Parameters<typeof state.isolation.retire>[0],
+        retirement?: IsolationRetirement,
       ) => {
         rejecting = true;
         if (renameDir) {
@@ -305,16 +328,17 @@ async function applySetup(
             () => undefined,
           );
         }
-        if (retirement) {
-          state.isolation.retire(retirement);
-        } else if (!executed) {
-          isolation?.noStart();
-        }
-        const failure = receipts.reject(claim, {
-          code: "PRECONDITION",
-          status: 409,
-          reason: "host_setup_unverified",
-        });
+        const effectiveRetirement =
+          retirement ?? (!executed ? noStartRetirement() : undefined);
+        const failure = receipts.reject(
+          claim,
+          {
+            code: "PRECONDITION",
+            status: 409,
+            reason: "host_setup_unverified",
+          },
+          effectiveRetirement,
+        );
 
         await unlink(owner).catch(() => undefined);
 
@@ -326,12 +350,13 @@ async function applySetup(
       try {
         const remaining = Date.parse(claim.deadline) - Date.now();
 
-        if (remaining <= 0) return rejectSetup(false);
+        if (remaining <= 0) return await rejectSetup(false);
         await writeFile(owner, JSON.stringify(claim), {
           flag: "wx",
           mode: 0o600,
           flush: true,
         });
+        ownerCreated = true;
         await mkdir(cwd, { mode: 0o700 });
         for (const file of files) {
           const path = join(cwd, file.path);
@@ -344,7 +369,7 @@ async function applySetup(
         }
         const launchRemaining = Date.parse(claim.deadline) - Date.now();
 
-        if (launchRemaining <= 0) return rejectSetup(false);
+        if (launchRemaining <= 0) return await rejectSetup(false);
         const protectedResult = isolation
           ? await isolation.run(
               await assertCanonicalDirectoryNoFollow(cwd),
@@ -356,7 +381,10 @@ async function applySetup(
 
         if (protectedResult) {
           if (protectedResult.timedOut || protectedResult.exitCode !== 0) {
-            return rejectSetup(true, protectedResult.completion.retirement);
+            return await rejectSetup(
+              true,
+              protectedResult.completion.retirement,
+            );
           }
         } else {
           if (!shellBinary) invalid();
@@ -374,7 +402,7 @@ async function applySetup(
 
           if (!result.retired) return receipts.markIndeterminate(claim);
           if (result.processOutcome !== "exited" || result.exitCode !== 0)
-            return rejectSetup(true);
+            return await rejectSetup(true);
         }
         let fingerprint: string;
 
@@ -385,7 +413,10 @@ async function applySetup(
             error instanceof SupervisorError &&
             error.code === "PRECONDITION"
           ) {
-            return rejectSetup(true, protectedResult?.completion.retirement);
+            return await rejectSetup(
+              true,
+              protectedResult?.completion.retirement,
+            );
           }
           throw error;
         }
@@ -411,8 +442,20 @@ async function applySetup(
 
         return receipt;
       } catch (error) {
-        if (!rejecting && !executed && error instanceof SupervisorError)
-          return rejectSetup(false);
+        if (!rejecting && !executed && error instanceof SupervisorError) {
+          try {
+            return await rejectSetup(false);
+          } catch (rejectError) {
+            if (ownerCreated && !executed)
+              await unlink(owner).catch(() => undefined);
+            isolation?.hold();
+            if (receipts.lookup(claim)?.phase === "accepted")
+              receipts.markIndeterminate(claim);
+            throw rejectError;
+          }
+        }
+        if (ownerCreated && !executed)
+          await unlink(owner).catch(() => undefined);
         isolation?.hold();
         if (receipts.lookup(claim)?.phase === "accepted")
           receipts.markIndeterminate(claim);

@@ -99,15 +99,16 @@ export async function prepareProjectMcpHost(input: Readonly<{
       const profile = await prepareDarwinProtectedSessionProfile(node.path, workingDirectory, protectedEnvironment);
       const profilePath = join(root, `${owner.reservation.executionId}.sb`);
       await writeFile(profilePath, profile.source, { flag: "wx", mode: 0o600 });
+      const workerEval = `process.argv[process.argv.length-1]=Buffer.from(process.argv[process.argv.length-1],"base64").toString("utf8");eval(Buffer.from(${JSON.stringify(Buffer.from(worker, "utf8").toString("base64"))},"base64").toString("utf8"))`;
 
       return startOwnedDarwinSessionProbe({
         gatePath: gate.path, gateIdentity: gate, gatePeerVerifier: verifier,
         executable: node.path, executableIdentity: node,
         fixtureRoot: root, workingDirectory, profilePath, profileSha256: profile.sha256,
         args: [
-          "--input-type=commonjs", "--eval", worker,
+          "--input-type=commonjs", "--eval", workerEval,
           config.projectId, origin.port, join(root, `owned.${owner.reservation.executionId}`, "ctrl"),
-          offlineEdit,
+          Buffer.from(offlineEdit, "utf8").toString("base64"),
         ],
         mode: { kind: "developer" },
         timeoutMs: 15_000,

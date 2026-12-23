@@ -4755,6 +4755,39 @@ Inspect worktree under active settings.
             {
               owner: { kind: "company", companyId: isoCompanyId },
               specialistBindingId: coPkg.bindingId,
+              objective: "Refused required company intake without platform MCP ceiling",
+              expectedOutcome: "Refused",
+              input: "Inspect company state",
+              targetIds: [],
+              inputRefs: [],
+              constraints: [],
+              verification: [],
+              idempotencyKey: `t36-co-refuse-ceiling-${randomUUID().slice(0, 8)}`,
+            },
+            coHosts,
+          ),
+        ).rejects.toMatchObject({
+          code: "PRECONDITION",
+          details: {
+            reason: "launch_isolation_access_exceeds_ceiling",
+            field: "mcpIds",
+            limitingLayer: "platform",
+          },
+        });
+        await isoDb
+          .update(platformRuntimeSettings)
+          .set({
+            isolationRevision: 1n,
+            isolationPolicy: { mcpIds: ["maister"] },
+          })
+          .where(eq(platformRuntimeSettings.id, "singleton"));
+        await expect(
+          reserveCompanyManualAssignment(
+            isoDb,
+            isoUserId,
+            {
+              owner: { kind: "company", companyId: isoCompanyId },
+              specialistBindingId: coPkg.bindingId,
               objective: "Refused required company intake",
               expectedOutcome: "Refused",
               input: "Inspect company state",
