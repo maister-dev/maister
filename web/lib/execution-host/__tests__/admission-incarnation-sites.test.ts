@@ -20,6 +20,7 @@ const ADMISSION_SITES = [
   "lib/scratch-runs/prompt-owner.ts",
   "lib/agents/prompt-owner.ts",
   "lib/agents/launch.ts",
+  "lib/agents/session-consumer.ts",
   "lib/agents/turn-claim.ts",
 ] as const;
 

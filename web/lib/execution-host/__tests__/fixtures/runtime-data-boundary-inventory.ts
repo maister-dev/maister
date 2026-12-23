@@ -1494,10 +1494,21 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       "repository-worktree",
       "worktree, repository, package and capability materialization on the shared checkout — Stage C repository cut",
       [
-        ["packageSkillMaterializationRoots", "node:fs/promises.stat", "stat"],
-
         ["prepareAndDispatch", "node:fs/promises.mkdir", "write"],
         ["prepareAndDispatch", "node:fs/promises.lstat", "stat"],
+      ],
+    ),
+    ...classified(
+      "lib/agents/profile-mcp.ts",
+      "repository-worktree",
+      "worktree, repository, package and capability materialization on the shared checkout — Stage C repository cut",
+      [["packageSkillMaterializationRoots", "node:fs/promises.stat", "stat"]],
+    ),
+    ...classified(
+      "lib/agents/prompt-builder.ts",
+      "repository-worktree",
+      "worktree, repository, package and capability materialization on the shared checkout — Stage C repository cut",
+      [
         [
           "applyAgentMemoryForLaunch",
           "lib/atomic.ts#atomicWriteText",
@@ -4125,9 +4136,10 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
   ...wrappers("lib/agents/launch.ts", "repository-worktree", [
     ["launchAgentRun", false],
     ["launchConsensusDraftAgentRun", false],
-    ["reworkChildRun", false],
-    ["sendAgentMessage", false],
     ["startAgentSession", false],
+  ]),
+  ...wrappers("lib/agents/profile-mcp.ts", "repository-worktree", [
+    ["packageSkillMaterializationRoots", false],
   ]),
   ...wrappers("lib/agents/preparation-resource.ts", "repository-worktree", [
     ["canonicalPreparationPath", true],
