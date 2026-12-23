@@ -86,7 +86,7 @@ can request multiple keys. A conditional writer may never run.
 | `seedLaunchableProjectFixture` | Only `board`, `productBoardDeferral` and `productArtifactReview` request the pending review with a revision, session and worktree. Other project users must not inherit it. |
 | `seed-e2e.ts` other history | `humanAsk` retains a completed agent, `m19` retains crash and GC positions, `budgetFork` retains cost and age, `m27` retains both review kinds and actor. Keep `m22` execution policy, `scratchDetail` ownership and the `m23` observatory population explicit. |
 | `cutover-history.ts` | `m43Cutover` depends on the same workbench as `m22` and adds a separate legacy failure. |
-| Playwright extensions | `active-workspaces.ts` owns distinct Flow and Scratch rail rows. `consensus.ts` owns the participants under the parent. `plan-review.ts` owns the question and decisions. Each spec retires its own project. |
+| Playwright extensions | `active-workspaces.ts` owns distinct Flow and Scratch rail rows. `consensus.ts` owns the participants under the parent. Both retire their projects. `plan-review.ts` creates the parent and decisions atomically, abandons the Run through the application and verifies terminal state. The invocation database retains its protected commands until teardown. |
 | Browser helper and child | `memory-foundation-disclosure.ts` uses the three completed subjects in `memory-disclosure.ts` for scoped snapshot reads. `specialist-assignments.spec.ts` starts `seed-specialist-assignments.ts` for a running parent and paged history. |
 | `consensus-carrier.ts` | The dynamic import in `inherited-workspace.integration.test.ts` is specific to the graph option of IT-RPW-09 / IT-EDGE-RPW-06. Other workspace cases do not exercise that carrier. |
 

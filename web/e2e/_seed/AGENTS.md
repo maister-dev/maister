@@ -10,3 +10,4 @@
 - For company grants call `signInIsolatedAdmin(page)` and grant only the required actions to that ID. Use `seedInstallationBinding` with a case-owned agent stem for an installation specialist.
 - For Space publications use `deliveryProjects(test.info())` for separate task counters and a second visible origin. For mutable workspace projects follow `active-workspaces.ts`. Use a test-scoped Playwright fixture, provision only the requested Run kind and dispose by ID even after partial setup.
 - Use role or label locators and wait for a receipt or visible result. Keep EN/RU, authorization and recovery assertions in their owning journeys. Leave lookup popovers by keyboard and verify closure before focusing the next field.
+- When a real launch can create protected commands, follow `plan-review.ts`. End the Run through its lifecycle API, verify the persisted state and let invocation teardown remove the database. Cascading project deletes can violate command retention.

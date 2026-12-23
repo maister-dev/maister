@@ -1,23 +1,24 @@
 import type { PlanReviewDecisionRequestSchema } from "@/lib/flows/graph/plan-review-decisions";
-import type { Pool } from "pg";
+import type { PoolClient } from "pg";
 
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 
-import { test as base } from "@playwright/test";
+import { expect, test as base } from "@playwright/test";
 
-import { withE2EDb } from "./db";
+import { withE2EDb, withE2ETransaction } from "./db";
 import { insertProjectRecord } from "./project-record";
 import { insertUnpinnedFlowRun } from "./flow-run-record";
 import { M17_MANIFEST } from "./hitl-manifest";
 import {
   e2eClaudeRunnerSnapshot,
   PLATFORM_DEFAULT_RUNNER_ID,
-  seedDefaultRunSession,
+  insertDefaultRunSession,
 } from "./run-session";
 import { scenarioNamespace } from "./scenario-namespace";
 
 import { planReviewContractSchema } from "@/lib/flows/plan-review-contract";
+import { isLiveRunStatus } from "@/lib/runs/live-inspector";
 import { resolveTestWorktreesRoot } from "@/test-support/worktree-test-root";
 
 type PlanReview = Readonly<{
@@ -29,7 +30,7 @@ type PlanReview = Readonly<{
 }>;
 
 async function seedPlanReviewFixture(
-  pool: Pool,
+  pool: PoolClient,
   projectId: string,
   namespace: string,
 ): Promise<PlanReview> {
@@ -126,7 +127,7 @@ async function seedPlanReviewFixture(
     currentStepId: "review",
     flowVersion: "v0.0.1",
   });
-  await seedDefaultRunSession(pool, {
+  await insertDefaultRunSession(pool, randomUUID(), {
     capabilityAgent: "claude",
     runId: ids.run,
     runnerId: PLATFORM_DEFAULT_RUNNER_ID,
@@ -197,20 +198,37 @@ async function seedPlanReviewFixture(
 }
 
 export const test = base.extend<{ review: PlanReview }>({
-  review: async ({}, provide, info) => {
-    const projectId = randomUUID();
-
-    await using resources = new AsyncDisposableStack();
-
-    resources.defer(() =>
-      withE2EDb(async (pool) => {
-        await pool.query("DELETE FROM projects WHERE id = $1", [projectId]);
-      }),
-    );
-    const fixture = await withE2EDb((pool) =>
-      seedPlanReviewFixture(pool, projectId, scenarioNamespace(info)),
+  review: async ({ request }, provide, info) => {
+    const fixture = await withE2ETransaction((client) =>
+      seedPlanReviewFixture(client, randomUUID(), scenarioNamespace(info)),
     );
 
-    await provide(fixture);
+    // Rework may already own protected execution commands. End the Run via
+    // its lifecycle owner and leave its evidence to the invocation database.
+    try {
+      await provide(fixture);
+    } finally {
+      const response = await request.post(
+        `/api/runs/${fixture.runId}/abandon`,
+        { data: {} },
+      );
+
+      expect([200, 409], await response.text()).toContain(response.status());
+      const status = await withE2EDb(async (pool) => {
+        const result = await pool.query<{ status: string }>(
+          "SELECT status FROM runs WHERE id=$1",
+          [fixture.runId],
+        );
+
+        const run = result.rows[0];
+
+        if (!run) throw new Error("Plan review Run disappeared during cleanup");
+
+        return run.status;
+      });
+
+      if (response.ok()) expect(status).toBe("Abandoned");
+      else expect(isLiveRunStatus(status), status).toBe(false);
+    }
   },
 });
