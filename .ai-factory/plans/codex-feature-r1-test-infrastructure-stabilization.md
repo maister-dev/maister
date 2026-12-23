@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T38, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: recheck Firefox Product, delegation and shuffled owners. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: Company case isolation, activation and browser navigation. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -397,12 +397,14 @@ This is a disposition by boundary. It does not certify that every existing row i
   - [x] Trace the Studio assignment race through the 401, 202, 409 and both matching persisted and SSE receipts. The idle launch client reset exactly 6,000 ms after the initial response. Exercise the replay through the authenticated Run page, still requiring 200 and the exact delivered question.
   - [x] Reproduce two unhandled pool rejections after 399 passing A/B cases. Drain all five Scratch fake host paths before the database stack closes and verify the epoch 2 session.prompt command is durably succeeded with a completion time. Six focused runs passed without a late rejection.
   - [x] Complete ten consecutive focused C3 selections, with three selected checks per invocation and successful shutdown after both prompt states.
+  - [x] Replayed the delivery predicates after the fix. All ten focused runs passed 3/3 and the complete owner passed 36/36 in ordinary order and with seeds 12053 and 12054.
   - [ ] Complete typed stream, persisted outcome and physical exit predicates for other incident families.
 - [ ] **T19 M** Execute both External experiments and the gallery experiment from the ledger. For IT-EXSG-01 replace the first-item assumption in the diagnostic by finding the exact seeded agent across pages. Attribute both U and S Run IDs, reconcile their distinct duplicate outcomes and capture membership changes in the guarded impact sets. Freeze both admissions through update, then force settlement across preview/update to prove the intended 409. Require successful stable update and denied reader without advancing a stale operation. Never loop until a 200. Check stale conflict vs valid uninterrupted flow, authorization before and after preview, and committed visible browser selection. Separately force stale epochs in `live-remote-operational.spec.ts:256–288`. Require host and strictly advanced epoch in one observation before accepting recovery. Use actual authorized live execution only for live claims.
   - [x] Select the seeded project and agent, verify the entire External lane and pair the browser epoch with the expected owner.
   - [x] Hold both user and service agent prompts, verify authorized and denied updates, then settle the user prompt between preview and mutation. Verify the work set shrinks, the stale write fails and its revision remains unchanged on both packaged transports.
   - [x] Hold a real writer across the first Scratch GET on both packaged transports and distinguish transaction conflicts from an invalid cursor at the route.
   - [x] Delay the baseline preview until the alternate decodes. Verify both selected IDs, responses, decoded images and the delivered region on Node 24 and 26.
+  - [x] Bound clarification recovery to the latest assignment row before and after the answer. IT-ROE-10 with real Supervisors refused parked B at epoch 1 while C was available, then observed B at epoch 2. Private live execution remains separate.
   - [ ] Verify live recovery on an authorized target and compare against the historical failures.
 - [ ] **T20 M** Verify master’s new real HTTP controls in `supervisor/src/__tests__/workload-company-runner-check.test.ts` under the unit project. Compare against parent code with the same witness supplied in an isolated reproduction. Distinguish completed POST, disconnect before reply and already-destroyed response. Exercise A/B and installed Stage D separately. A passing control needs no new product change. Force two eligible runners, one stale or refused, an unapplied grant, then revocation and regrant while a probe is in flight. Observe demand, dispatch, response and fenced write on direct, WSS and HTTPS polling where supported. Compare fresh suite vs singleton-contaminated order. Keep manual and user-request denial and actual installed-peer evidence.
   - [x] Pass the two real HTTP disconnect controls and P2-C1 with the binding revision predicate.
@@ -1256,6 +1258,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C5/C7/C9. A colliding browser invocation on port 35873 belonged to the concurrent Knowledge Firefox Web server by ledger PID. Playwright refused it before the suite. Keep the failure and compare two clean operational memberships on 35911/35912, independent of other owners. The first A/B receipt has null module times as required after the Scratch teardown failure. No partial timing triplet or mixed SHA is eligible for balancing.
 
 - C7. First Firefox Product execution matched the 15 original titles. Fourteen passed. SPC-08 attempted a history reload 13 ms after observing the URL transition. Keep the navigation, new document, publication details and bidirectional task links. Require focused and full Firefox repetitions and Chromium verification. Lint and typecheck passed.
+
+- C5 IT-ROE-10 passed with real supervisors in 121949 ms. Web typecheck passed. The local control does not qualify private live execution.
 
 ## Commit Plan
 

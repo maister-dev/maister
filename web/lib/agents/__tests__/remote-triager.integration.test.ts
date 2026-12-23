@@ -96,6 +96,10 @@ import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source"
 import { prepareTaskQualification } from "@/lib/tasks/qualification";
 import { getTaskQualificationSummaries } from "@/lib/tasks/qualification-queries";
 import { initRepo } from "@/test-support/git-fixture";
+import {
+  latestAssignment,
+  observeAssignmentAdvance,
+} from "@/test-support/assignment-progress";
 import { qualificationFixture } from "@/test-support/task-qualification";
 import {
   startMainPostgresTestDb,
@@ -1760,6 +1764,11 @@ Hold slot briefly.
 
     // 1. Launch & park Triager on Host B, then submit human answer (202) + duplicate replay (200)
     const run1 = await launchAndParkTriager("Same-host resume happy path");
+    const parked = await latestAssignment(database.pool, run1.runId);
+
+    expect(parked).toEqual({ hostId: hostB.hostId, epoch: 1 });
+    const observeResume = () =>
+      observeAssignmentAdvance(database.pool, run1.runId, parked!);
     const ansResp1 = await respondToHitl(
       {
         runId: run1.runId,
@@ -1854,7 +1863,12 @@ Hold slot briefly.
     });
     expect(offlinePromo.promotedRunId).not.toBe(run1.runId);
     const [stillParkedOffline] = await db.select().from(runs).where(eq(runs.id, run1.runId));
+
     expect(stillParkedOffline?.status).toBe("NeedsInputIdle");
+    expect(await observeResume()).toEqual({
+      current: parked,
+      advancedOnHost: false,
+    });
 
     // Restore Host B's delivery lease -> C3 resumes on original Host B with epoch 2!
     await db
@@ -1878,6 +1892,10 @@ Hold slot briefly.
       .where(eq(executionAssignments.id, resumedRunRow!.executionAssignmentId!));
     expect(epoch2Assign?.executionHostId).toBe(hostB.hostId);
     expect(epoch2Assign?.epoch).toBe(2);
+    expect(await observeResume()).toEqual({
+      current: { hostId: hostB.hostId, epoch: 2 },
+      advancedOnHost: true,
+    });
 
     // Submit candidate qualification for run1 & write confirmed operational_v1 output before resumed turn 2
     const run1Token = await issueAgentRunToken({

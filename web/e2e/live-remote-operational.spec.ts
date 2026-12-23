@@ -13,7 +13,8 @@ import {
   resolveLiveRemoteOperationalConfig,
   type LiveRemoteHostCandidate,
 } from "../lib/execution-host/live-remote-operational-guard";
-import { singleValue } from "./_seed/db";
+import { latestAssignment, observeAssignmentAdvance } from "../test-support/assignment-progress";
+import { singleValue, withE2EDb } from "./_seed/db";
 import { loadBrowserBase } from "./_seed/fixtures";
 
 const LIVE_REMOTE_ENABLED = process.env.E2E_LIVE_REMOTE_OPERATIONAL === "1";
@@ -239,11 +240,14 @@ test.describe("T44 live-adapter remote operational qualification", () => {
         );
         if (hitlRow?.id && !answeredHitlIds.has(hitlRow.id)) {
           answeredHitlIds.add(hitlRow.id);
-          const epochBeforeAnswer =
-            (await singleValue<number>(
-              `SELECT max(epoch)::int AS value FROM execution_assignments WHERE run_id = $1`,
-              [runId],
-            )) ?? 1;
+          const previous = await withE2EDb((pool) =>
+            latestAssignment(pool, runId),
+          );
+
+          if (!previous || previous.hostId !== verifiedHost.id)
+            throw new Error(
+              `Run ${runId} lost its pinned assignment before clarification`,
+            );
           const answerResp = await page.request.post(
             `/api/runs/${encodeURIComponent(runId)}/hitl/${encodeURIComponent(hitlRow.id)}/respond`,
             {
@@ -253,33 +257,16 @@ test.describe("T44 live-adapter remote operational qualification", () => {
               },
             },
           );
-          expect([200, 202]).toContain(answerResp.status());
-          // Poll until continuation advances assignment epoch on the original verifiedHost.id
-          await expect
-            .poll(
-              async () => {
-                const latest = await singleValue<{
-                  hostId: string;
-                  epoch: number;
-                }>(
-                  `SELECT json_build_object('hostId', execution_host_id, 'epoch', epoch) AS value
-                   FROM execution_assignments
-                   WHERE run_id = $1
-                   ORDER BY epoch DESC LIMIT 1`,
-                  [runId],
-                );
 
-                return {
-                  hostId: latest?.hostId,
-                  advanced: (latest?.epoch ?? 0) > epochBeforeAnswer,
-                };
-              },
-              {
+          expect([200, 202]).toContain(answerResp.status());
+          await withE2EDb(async (pool) => {
+            await expect
+              .poll(() => observeAssignmentAdvance(pool, runId, previous), {
                 timeout: 60_000,
-                message: "Expected clarification resume to advance epoch on original host",
-              },
-            )
-            .toEqual({ hostId: verifiedHost.id, advanced: true });
+                message: `Expected Run ${runId} to advance past epoch ${previous.epoch} on its pinned host`,
+              })
+              .toMatchObject({ advancedOnHost: true });
+          });
         }
       }
       await page.waitForTimeout(1000);
