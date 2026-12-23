@@ -1360,7 +1360,8 @@ async function startQualifier(
   const response = await page.request.post(
     `/api/projects/${fixture.slug}/agents/${encodeURIComponent(fixture.qualifierId)}/launch`,
     {
-      headers: { Origin: new URL(baseURL).origin },
+      // DB waits between launches can outlive an idle socket. Never replay a launch.
+      headers: { Origin: new URL(baseURL).origin, Connection: "close" },
       data: { taskId: task.taskId, ...(runnerId ? { runnerId } : {}) },
     },
   );

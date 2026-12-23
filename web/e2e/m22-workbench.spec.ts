@@ -44,6 +44,7 @@ import { test, expect, type Page } from "@playwright/test";
 
 import { loadWorkbench } from "./_seed/fixtures";
 import { withE2EDb } from "./_seed/db";
+import { waitForRouteRefresh } from "./helpers/route-refresh";
 
 async function loginAs(
   page: Page,
@@ -399,19 +400,14 @@ test("theme toggle recolors the code-view without refetching the run/file route"
   await loginAs(page, fx.reader.email, fx.reader.password);
   const path = `/runs/${fx.runId}`;
   // The workbench refreshes its server layout when its stream first connects.
-  const connectedRefresh = page.waitForResponse((response) => {
-    const url = new URL(response.url());
-    const headers = response.request().headers();
-
-    return (
+  const connectedRefresh = waitForRouteRefresh(
+    page,
+    (url) =>
       url.pathname === path &&
       url.searchParams.get("file") === "src/app.ts" &&
       !url.searchParams.has("node") &&
-      !url.searchParams.has("flow") &&
-      headers.rsc === "1" &&
-      headers["next-router-prefetch"] !== "1"
-    );
-  });
+      !url.searchParams.has("flow"),
+  );
 
   await page.goto(`${path}?wb=files&file=src%2Fapp.ts`);
   await connectedRefresh;
@@ -526,7 +522,17 @@ test("run-diff renders the ADR-066 diff-view with line numbers + per-file +/− 
   const disclosure = page.getByTestId("workbench-disclosure");
   const diff = disclosure.getByTestId("run-diff");
 
-  await page.goto(`/runs/${fx.runId}?inspector=closed`);
+  const path = `/runs/${fx.runId}`;
+  const connectedRefresh = waitForRouteRefresh(
+    page,
+    (url) =>
+      url.pathname === path &&
+      url.searchParams.get("inspector") === "closed" &&
+      !url.searchParams.has("wb"),
+  );
+
+  await page.goto(`${path}?inspector=closed`);
+  await connectedRefresh;
 
   await expect(
     header.getByRole("link", { name: "Back to board" }),

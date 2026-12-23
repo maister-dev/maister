@@ -1030,8 +1030,14 @@ function startEventConsumer(
       }
     } catch (err) {
       if (abort.signal.aborted) return;
+      const error = redactQueryError(err);
+
       log.warn(
-        { err: (err as Error).message, sessionId },
+        {
+          sessionId,
+          ...queryErrorDiagnostics(err),
+          err: error instanceof Error ? error.message : String(error),
+        },
         "event-consumer error",
       );
       // Accepted owned prompts must yield to durable continuation when their

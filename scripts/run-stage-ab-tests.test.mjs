@@ -554,6 +554,16 @@ test("web shards are deterministic, disjoint, complete and retain manifest order
   assert.deepEqual([...first, ...second].sort(), [...laneSuites.web].sort());
 });
 
+test("hosted Web shards separate the two long prompt-owner suites", () => {
+  const shards = [1, 2, 3].map(i => parseLaneInvocation(["web", "--shard", `${i}/3`]).files);
+
+  assert.deepEqual(shards.flat().sort(), laneSuites.web.toSorted());
+  const agent = "lib/agents/__tests__/prompt-owners.integration.test.ts";
+  const flow = "lib/flows/graph/__tests__/prompt-owners.integration.test.ts";
+  assert.ok(shards[0].includes(flow), "Flow prompt owners belong to shard 1/3");
+  assert.ok(shards[1].includes(agent), "Agent prompt owners belong to shard 2/3");
+});
+
 test("CLI accepts only valid web shards and preserves unsharded slices", () => {
   assert.deepEqual(parseLaneInvocation(["web", "--shard", "2/2"]),
     { slice: "web", files: webShardFiles(laneSuites.web, 2, 2) });

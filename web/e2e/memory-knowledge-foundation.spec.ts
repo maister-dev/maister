@@ -546,6 +546,10 @@ test("a company reviewer can atomically confirm an agent proposal only after rec
 
   expect(updated.status()).toBe(200);
   expect(await updated.json()).toMatchObject({ freshness: { state: "stale" } });
+  // Wait for the refreshed actions to reflect the accepted mutation.
+  await main
+    .getByRole("button", { name: copy.markCurrent, exact: true })
+    .waitFor({ state: "visible" });
   await expect(badge).toHaveText(copy.disclosure.badge.stale);
   if ((await details.getAttribute("open")) === null) {
     await details.locator("summary").click();
@@ -1066,6 +1070,7 @@ test("E2E-KW-02 organizes existing lessons and exchanges the topic through the O
     await readerMain
       .getByRole("treeitem", { name: topicTitle, exact: true })
       .click();
+    await reader.waitForURL(`**/knowledge/${id}`);
     await expect(
       readerMain.getByRole("heading", { name: topicTitle, exact: true }),
     ).toBeVisible();

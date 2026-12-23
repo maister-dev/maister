@@ -27,6 +27,8 @@ export async function retainLaneReaper(
       "MAISTER_TEST_DOCKER_PROBE_TIMEOUT_MS must be an integer from 1 to 30000 for A/B reaper acquisition",
     );
   const acquisition = new AbortController();
+  let phase: "Docker runtime discovery" | "Ryuk acquisition" =
+    "Docker runtime discovery";
   const ownerAborted = (): void =>
     acquisition.abort(
       new LaneReaperUnavailableError(
@@ -38,7 +40,7 @@ export async function retainLaneReaper(
     () =>
       acquisition.abort(
         new LaneReaperUnavailableError(
-          `A/B runner reaper acquisition deadline expired after ${timeoutMs}ms`,
+          `A/B runner reaper acquisition deadline expired after ${timeoutMs}ms during ${phase}`,
         ),
       ),
     timeoutMs,
@@ -58,6 +60,7 @@ export async function retainLaneReaper(
     // Public runtime discovery has no cancellation API. A late resolution must
     // never start a new reaper after the owner/deadline has already rejected.
     acquisition.signal.throwIfAborted();
+    phase = "Ryuk acquisition";
     const reaper = await getReaper(client);
 
     acquisition.signal.throwIfAborted();

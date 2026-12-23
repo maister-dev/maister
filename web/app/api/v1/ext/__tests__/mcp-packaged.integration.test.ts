@@ -645,19 +645,8 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
       }),
     );
 
-    // The forced project write must be the only contested transition.
-    // Hold the first turn before opening the repeatable-read snapshot.
     const [prompt] = await fixturePrompts(runId, 1);
-    const read = () => call(reader, "scratch_get", { slug, runId });
-    const current = await readAcrossWriters(
-      stack.database.db,
-      "IT-EXTH-08",
-      [sql`UPDATE projects SET name=name WHERE id=${stack.projectId}`],
-      read,
-    );
 
-    expect(current).toMatchObject({ runId, visibility: "private" });
-    expect(await read()).toMatchObject({ runId, visibility: "private" });
     await publishScratchQuestion(runId, prompt);
     const inbox = await personal("hitl:inbox:read", "hitl:read");
     const pending = async () =>
@@ -675,6 +664,21 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
     const [item] = await pending();
 
     expect(item.runId).toBe(runId);
+    // Inbox visibility follows settlement of the first prompt. The adapter log
+    // alone precedes projection writes that can exhaust the snapshot budget.
+    const read = () => call(reader, "scratch_get", { slug, runId });
+    const current = await readAcrossWriters(
+      stack.database.db,
+      "IT-EXTH-08",
+      [sql`UPDATE projects SET name=name WHERE id=${stack.projectId}`],
+      read,
+    );
+
+    const expected = { runId, visibility: "private", status: "NeedsInput" };
+
+    expect(current).toMatchObject(expected);
+    expect(await read()).toMatchObject(expected);
+
     const detail = await call(inbox, "hitl_list", { runId: item.runId });
     const [question] = z
       .object({

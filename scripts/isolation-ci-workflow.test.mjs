@@ -53,6 +53,7 @@ test("isolation CI uses six independent serial VM parts and a failure-closed com
 
   assert.equal(production["timeout-minutes"], 40);
   assert.equal(production.env.MAISTER_BUILD_PROFILE, "cold-no-maps");
+  assert.equal(production.env.TURBO_TASKS_AVAILABLE_PARALLELISM, "2");
   assert.equal(production.env.MAISTER_TEST_WEB_ON_DEMAND_ROUTES, "1");
   const coreCapture = job.steps.find((step) => step.run?.includes("kernel.core_pattern=postgres.core.%p"));
   const symbolize = job.steps.find((step) => step.run?.includes("capture-postgres-backtrace.sh"));
@@ -598,7 +599,7 @@ test("an Intel guest stuck waiting for DHCP gets one bounded recovery before soc
   assert.deepEqual(commands[start + 2], commands[start]);
   assert.deepEqual(commands[start + 3], ["--profile", "maister-s52", "status", "--json"]);
   assert.deepEqual(result.events.filter((event) => event.command === "gtimeout").map((event) => event.deadline),
-    ["480s", "45s", "300s"]);
+    ["540s", "45s", "240s"]);
   assert(result.githubEnv.includes(`DOCKER_HOST=unix://${result.ownedSocket}\n`));
 });
 
@@ -612,7 +613,7 @@ test("an Intel guest stalled after a mid-start Docker restart gets one clean rec
   assert.deepEqual(commands[start + 2], commands[start]);
   assert.deepEqual(commands[start + 3], ["--profile", "maister-s52", "status", "--json"]);
   assert.deepEqual(result.events.filter((event) => event.command === "gtimeout").map((event) => event.deadline),
-    ["480s", "45s", "300s"]);
+    ["540s", "45s", "240s"]);
   assert(result.githubEnv.includes(`DOCKER_HOST=unix://${result.ownedSocket}\n`));
 });
 
@@ -636,7 +637,7 @@ test("retries an interrupted Colima image transfer once and preserves a checksum
     const recovered = await runSetup("owned", 103, { startup });
     assert.equal(recovered.status, 0, `${startup}: ${recovered.stderr}`);
     assert.deepEqual(recovered.events.filter((event) => event.command === "gtimeout").map((event) => event.deadline),
-      ["480s", "300s"], startup);
+      ["540s", "240s"], startup);
     assert.match(recovered.githubEnv, /DOCKER_HOST=/u, startup);
   }
 

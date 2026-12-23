@@ -245,7 +245,9 @@ async function catalogueContentIntent(
       createdAt: event.occurredAt,
       expiresAt: metadata.expiresAt ? new Date(metadata.expiresAt) : null,
     })
-    .onConflictDoNothing({ target: executionRuntimeObjects.id });
+    // Concurrent readers can race on both id and (run_id, id, generation).
+    // Arbitrate both indexes, then projectAvailable locks and validates the winner.
+    .onConflictDoNothing();
 }
 
 async function assertContentCommandFence(

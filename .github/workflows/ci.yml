@@ -789,6 +789,7 @@ jobs:
         env:
           # Each part compiles Web and loads only the built routes it exercises.
           MAISTER_BUILD_PROFILE: cold-no-maps
+          TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
           MAISTER_TEST_WEB_ON_DEMAND_ROUTES: "1"
         run: |
           set -o pipefail

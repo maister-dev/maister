@@ -41,11 +41,12 @@ export const laneSuites = {
     // mandatory owning controls alongside the existing prompt-owner seams.
     "lib/__tests__/permission-crash-boundary.integration.test.ts",
     "lib/__tests__/reconcile-sweep.integration.test.ts",
-    "lib/db/__tests__/migration-0192-scratch-prompt-intent.integration.test.ts",
+    // Separate the two long prompt-owner suites under the three-way modulo split.
+    "lib/flows/graph/__tests__/prompt-owners.integration.test.ts",
     "lib/agents/__tests__/prompt-owners.integration.test.ts",
     "lib/agents/__tests__/finalization-transaction.integration.test.ts",
     "lib/agents/__tests__/turn-admission.integration.test.ts",
-    "lib/flows/graph/__tests__/prompt-owners.integration.test.ts",
+    "lib/db/__tests__/migration-0192-scratch-prompt-intent.integration.test.ts",
     "lib/flows/graph/__tests__/consensus-prompt-owners.integration.test.ts",
     "lib/flows/graph/__tests__/permission-resume.integration.test.ts",
     "lib/flows/graph/__tests__/gate-permission-resume.integration.test.ts",

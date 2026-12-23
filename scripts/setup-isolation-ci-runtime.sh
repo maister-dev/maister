@@ -85,7 +85,9 @@ start=(colima --profile maister-s52 start
 # Retry only a DHCP stall, a stalled mid-start Docker VM restart, or a transient
 # image download failure before READY.
 boot_log="$runtime_dir/colima-start.log"
-if ! gtimeout --signal=TERM --kill-after=10s 480s "${start[@]}" 2>&1 | tee "$boot_log"; then
+# Cold Docker provisioning can require two VZ boots. Share the original
+# 780 seconds across the first start and the single eligible recovery.
+if ! gtimeout --signal=TERM --kill-after=10s 540s "${start[@]}" 2>&1 | tee "$boot_log"; then
   statuses=("${PIPESTATUS[@]}")
   if test "${statuses[1]}" -ne 0; then exit "${statuses[1]}"; fi
   if test "${statuses[0]}" -eq 124 && awk '
@@ -112,7 +114,7 @@ if ! gtimeout --signal=TERM --kill-after=10s 480s "${start[@]}" 2>&1 | tee "$boo
   else
     exit "${statuses[0]}"
   fi
-  gtimeout --signal=TERM --kill-after=10s 300s "${start[@]}"
+  gtimeout --signal=TERM --kill-after=10s 240s "${start[@]}"
 fi
 status_json="$(colima --profile maister-s52 status --json)"
 printf 'colima_status=%s\n' "$status_json"

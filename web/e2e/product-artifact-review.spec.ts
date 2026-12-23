@@ -223,21 +223,29 @@ test("PW-08/PW-10 opens a pinned preview on demand and checks current reader aut
     } finally {
       await recipient.close();
     }
-    await page.addInitScript(() => {
-      Object.defineProperty(navigator, "clipboard", {
-        configurable: true,
-        value: {
-          writeText: async () => {
-            throw new DOMException("Denied", "NotAllowedError");
-          },
-        },
-      });
-    });
     await page.goto(`/runs/${runId}`);
     const mode = page.getByTestId("workspace-mode-desktop");
 
     try {
-      await mode.getByRole("button", { name: "Product", exact: true }).click();
+      const product = mode.getByRole("button", {
+        name: "Product",
+        exact: true,
+      });
+
+      await product.click();
+      await expect(product).toHaveAttribute("aria-pressed", "true");
+      await expect(product).toBeEnabled();
+      // Install the denial on the active document after the mode refresh.
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: {
+            writeText: async () => {
+              throw new DOMException("Denied", "NotAllowedError");
+            },
+          },
+        });
+      });
       const share = page.getByTestId("product-run-transcript");
 
       await share.getByText("Share", { exact: true }).click();

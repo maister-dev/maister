@@ -1219,7 +1219,8 @@ claim acquisition; it does not extend shutdown or lease timeouts.
 
 The mandatory workflow runs the Web A/B inventory on Node 24.22.3 in
 three shards with a 75-minute limit each. The selector assigns files by
-manifest index modulo three. Runner tests check the disjoint union against
+manifest index modulo three. Flow and Agent prompt owners run on shards
+1 and 2 respectively to keep their long setups apart. Runner tests check the disjoint union against
 `laneSuites.web`. Runtime and supervisor A/B checks run on Node 24.22.3 and
 26.13.1. These five Linux legs run `runtime:check`, keep unique artifacts and
 upload their actual JSON reporter with `if-no-files-found: error`.
@@ -1242,7 +1243,8 @@ background use of the shared database pool during foreground calls.
 The macOS split keeps each owning suite whole. Part 5 runs the upload,
 receipt and replay partitions. Part 6 runs AT-16 kernel isolation and P4
 checkpoint fencing. Every Intel part uses the `cold-no-maps` profile to
-compile production Web with Turbopack. Fixture servers load built routes on
+compile production Web with `TURBO_TASKS_AVAILABLE_PARALLELISM=2` while the
+two-vCPU Colima guest is running. Fixture servers load built routes on
 demand, finish production startup and answer `/login` before reporting
 readiness. Each nested cleanup control starts its own real PostgreSQL
 container, supervisor and Web process.
@@ -1319,14 +1321,15 @@ receipt is logged. This job does not collect V8 coverage; other jobs and the
 Linux driver environment retain their existing configuration. These semantics
 follow the [pinned Node module-cache contract](https://nodejs.org/download/release/v24.19.0/docs/api/module.html#module-compile-cache).
 
-Within the 15-minute setup step, the first `colima start` has 480 seconds.
+The 15-minute setup step allocates 540 of its 780 startup seconds to the
+first `colima start`, including a possible guest restart during Docker setup.
 Recovery is allowed once before `READY` for a startup timeout with a
 Lima guest SSH warning about a DHCP lease deadline (stopping the profile with
 a 45-second bound first), a startup timeout after Colima restarts its guest
 during Docker startup without reaching `READY` again (deleting the profile
 with a 45-second bound first), or a transient image-download transport failure
 (`connection reset by peer`, `connection timed out`, `i/o timeout`, or
-`TLS handshake timeout`), followed by one bounded 300-second restart.
+`TLS handshake timeout`), followed by one bounded 240-second restart.
 Each command allows 10 seconds for forced termination. A different failure,
 failed stop/delete or failed second boot fails setup. Preflight and test
 execution are never retried.
@@ -1346,11 +1349,14 @@ refuses before Docker contact or environment publication. The VM declares
 and dnsmasq configuration. This replaces the implicit gateway resolver, without
 changing host or production DNS. Hosted reachability remains an executed gate;
 a daemon `info` response does not prove registry access. The Intel preflight
-pulls the fixture's pgvector image on the job-owned daemon and records the
-transfer within the 600-second stage budget. A failed pull stops the stage.
+pulls pgvector and the Ryuk image resolved by Web's installed Testcontainers
+on the job-owned daemon. Both transfers are timed separately within the
+600-second stage budget. Either pull failing stops the stage before workers.
+The runner then has 30 seconds for Docker discovery and real Ryuk acquisition
+combined. Deadline errors identify which of these operations was pending.
 The 360-second I-CI case still starts its own container via Testcontainers,
-migrates Main and Brain, queries PostgreSQL and closes the fixture. The real
-Ryuk pull remains in preflight. A missing URI/socket or failed `docker version`/`info`
+migrates Main and Brain, queries PostgreSQL and closes the fixture. A
+missing URI/socket or failed `docker version`/`info`
 fails with a recorded cause. Report uploads are mandatory after successful
 runtime setup, including on preflight or suite failure. If setup fails, the
 job retains diagnostics and skips uploading nonexistent test reports.

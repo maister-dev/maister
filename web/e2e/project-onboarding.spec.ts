@@ -475,6 +475,7 @@ test("E2E-CPC-03: RU stale review, lost receipt reload, explicit push failure an
       encoding: "utf8",
     }).trim(),
   ).toBe(committedSha);
+  await page.unroute(`**/api/projects/${slug}/persist-config/${operationId}`);
   await dialog.getByTestId("config-persist-close").click();
   await withE2EDb(async (pool) => {
     await pool.query("UPDATE projects SET name=$1 WHERE id=$2", [
@@ -482,13 +483,16 @@ test("E2E-CPC-03: RU stale review, lost receipt reload, explicit push failure an
       projectId,
     ]);
   });
+  const settings = page.getByRole("tab", { name: "Настройки", exact: true });
+
   await page.goto(`/projects/${slug}`);
   await page.getByRole("button", { name: "Скрыть", exact: true }).click();
   await page.reload();
   await expect(
     page.getByTestId("config-persist-open").filter({ visible: true }),
   ).toHaveCount(0);
-  await page.goto(`/projects/${slug}?tab=settings`);
+  await settings.click();
+  await expect(page).toHaveURL(`/projects/${slug}?tab=settings`);
   await expect(
     page.getByTestId("config-persist-open").filter({ visible: true }),
   ).toHaveCount(1);
@@ -498,7 +502,6 @@ test("E2E-CPC-03: RU stale review, lost receipt reload, explicit push failure an
   await expect(
     page.getByRole("main").getByTestId("config-persist-status"),
   ).toContainText("Изменения конфигурации для проверки");
-  await page.unroute(`**/api/projects/${slug}/persist-config/${operationId}`);
   const pendingReview = await page.request.post(
     `/api/projects/${slug}/persist-config/${operationId}/push/preview`,
     { data: {} },
@@ -523,11 +526,15 @@ test("E2E-CPC-03: RU stale review, lost receipt reload, explicit push failure an
   await expect(
     page.getByTestId("config-persist-open").filter({ visible: true }),
   ).toHaveCount(1);
-  await page.goto(`/projects/${slug}?tab=settings`);
-  await page
+  await settings.click();
+  await expect(page).toHaveURL(`/projects/${slug}?tab=settings`);
+  // Settings exposes the preview action before the workflow GET settles.
+  const resolve = page
     .getByTestId("config-persist-open")
-    .filter({ visible: true })
-    .click();
+    .filter({ visible: true });
+
+  await expect(resolve).toHaveText("Разрешить");
+  await resolve.click();
   await expect(dialog.getByTestId("config-push-state")).toContainText(
     "Результат push неизвестен",
   );

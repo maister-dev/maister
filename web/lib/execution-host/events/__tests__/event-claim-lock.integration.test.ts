@@ -387,13 +387,14 @@ describe("Event ingestion and assignment claim locks", () => {
 
     try {
       await barrier.query("SELECT pg_advisory_lock(260914, $1)", [key]);
+      // Shared waiters race the insert once the exclusive barrier is lifted.
       await testDatabase.pool.query(
-        `CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id = '${objectId}' THEN PERFORM pg_advisory_xact_lock(260914, ${key}); END IF; RETURN NEW; END $$`,
+        `CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id = '${objectId}' THEN PERFORM pg_advisory_xact_lock_shared(260914, ${key}); END IF; RETURN NEW; END $$`,
       );
       await testDatabase.pool.query(
         `CREATE TRIGGER ${trigger} BEFORE INSERT ON execution_runtime_objects FOR EACH ROW EXECUTE FUNCTION ${trigger}()`,
       );
-      projections = [0, 1].map(() =>
+      projections = Array.from({ length: 4 }, () =>
         db.transaction((tx) => projectRuntimeObject(tx, storedEvent)),
       );
       settled = Promise.allSettled(projections);
@@ -409,12 +410,9 @@ describe("Event ingestion and assignment claim locks", () => {
           },
           { timeout: 10_000, interval: 25 },
         )
-        .toBe(2);
+        .toBe(projections.length);
       await barrier.query("SELECT pg_advisory_unlock_all()");
-      expect(await settled).toEqual([
-        { status: "fulfilled", value: undefined },
-        { status: "fulfilled", value: undefined },
-      ]);
+      await Promise.all(projections);
       await expect(
         db.transaction((tx) =>
           projectRuntimeObject(tx, {

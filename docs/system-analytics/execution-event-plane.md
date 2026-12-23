@@ -823,7 +823,11 @@ transaction; an invalid one is recorded in `execution_event_ingest_failures`
 and the call fails `ACP_PROTOCOL`, as before. Inside one transaction, in order:
 
 1. Read the host row (plain read) and lock the stream row `FOR UPDATE`, with
-   its claim owner and expiry.
+   its claim owner and expiry. When first deliveries race, PostgreSQL arbitrates
+   both the host/stream pair and the single active stream per host. The losing
+   transaction locks the committed row in a fresh statement. A matching stream
+   continues through duplicate classification. A different active stream
+   triggers the existing stream identity conflict.
 2. With a claim, compare the locked owner to the pass's owner; a match arms the
    lease renewal that step 8 writes.
 3. Classify duplicates with set reads — skip ledger by event id,
