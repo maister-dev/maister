@@ -4,10 +4,10 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
-
+import { and, eq, isNull } from "drizzle-orm";
 import { onTestFinished } from "vitest";
 
+import { driveRemotePreparation } from "./remote-agent-case";
 import { mkdtempReal } from "./worktree-test-root";
 
 import { agentDefinitionSha256 } from "@/lib/agents/activity-snapshot";
@@ -21,7 +21,6 @@ import type { CompanyAction } from "@/lib/company/types";
 import {
   companies,
   companyGrants,
-  executionCommands,
   executionHostCompanyReadiness,
   executionHosts,
   flowRevisions,
@@ -40,9 +39,6 @@ import { updateCompanyHostPreferences } from "@/lib/execution-host/company-prefe
 import type { Db } from "@/lib/execution-host/db";
 import type { ExecutionHostTransport } from "@/lib/execution-host/contracts";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
-import { recoverWorkspaceInputCaptures } from "@/lib/execution-host/workspace-input-recovery";
-import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-preparation";
-import { recoverWorkspacePreparation } from "@/lib/execution-host/workspace-prepare-delivery";
 import type { RemoteOperationalHostPair } from "@/test-support/remote-operational";
 import {
   installPackageRevision,
@@ -787,57 +783,7 @@ export async function driveCompanyWorkspaceToReady(
   workspaceHandle: string;
   baselineGeneration: number;
 }> {
-  const deadline = Date.now() + 30_000;
-  while (Date.now() < deadline) {
-    const [runCheck] = await db
-      .select({
-        status: runs.status,
-        ready: sql<boolean>`${workspacePreparationReadySql(sql`"runs"."id"`)}`,
-      })
-      .from(runs)
-      .where(eq(runs.id, runId))
-      .limit(1);
-    if (!runCheck) {
-      throw new Error(`Company run ${runId} disappeared during preparation`);
-    }
-    if (runCheck.status !== "Pending") {
-      throw new Error(
-        `Company run ${runId} left Pending during preparation (${runCheck.status})`,
-      );
-    }
-    if (runCheck.ready) {
-      break;
-    }
-
-    const openCmds = await db
-      .select()
-      .from(executionCommands)
-      .where(
-        and(
-          eq(executionCommands.runId, runId),
-          sql`${executionCommands.kind} IN ('workspace.prepare', 'workspace.materialize', 'workspace.integrity.capture', 'workspace.integrity.advance')`,
-          sql`${executionCommands.state} IN ('queued', 'delivering', 'accepted')`,
-        ),
-      )
-      .orderBy(asc(executionCommands.createdAt));
-
-    for (const cmd of openCmds) {
-      await recoverWorkspacePreparation(db, cmd, pair.transport, new Date());
-    }
-
-    await recoverWorkspaceInputCaptures(
-      db,
-      pair.transport,
-      (_id, error) => {
-        throw error;
-      },
-      runId,
-    );
-
-    await pair.drainEvents(runId);
-    await new Promise((r) => setTimeout(r, 40));
-  }
-
+  const run = await driveRemotePreparation(db, pair, runId, 30_000);
   const [ws] = await db
     .select()
     .from(workspaces)
@@ -849,20 +795,16 @@ export async function driveCompanyWorkspaceToReady(
       ),
     )
     .limit(1);
-  const [runRow] = await db
-    .select({ baseline: runs.operationalIntegrityBaseline })
-    .from(runs)
-    .where(eq(runs.id, runId))
-    .limit(1);
+  const baseline = run.operationalIntegrityBaseline;
   if (!ws?.executionWorkspaceId) {
     throw new Error(`Expected bound company workspace handle for run ${runId}`);
   }
   const gen =
-    runRow?.baseline &&
-    typeof runRow.baseline === "object" &&
-    "generation" in runRow.baseline &&
-    typeof runRow.baseline.generation === "number"
-      ? runRow.baseline.generation
+    baseline &&
+    typeof baseline === "object" &&
+    "generation" in baseline &&
+    typeof baseline.generation === "number"
+      ? baseline.generation
       : -1;
   return {
     workspaceId: ws.id,

@@ -4,6 +4,8 @@ import type {
   ExecutionHostLedgerRelay,
 } from "../../../../runtime/execution-host-control";
 
+import { and, eq, gt, inArray, isNotNull, or } from "drizzle-orm";
+
 import {
   approvedDistribution,
   requirePreparedDistributions,
@@ -12,7 +14,6 @@ import { isWaitHeadRequest } from "../../../../runtime/wait-head";
 import { isOutboundPublication } from "../../../../runtime/workspace-publication";
 import { requireWorkspaceReadOwner } from "../workspace-read-authority";
 import { isMcpPreparationRequest } from "../../../../runtime/mcp-distribution";
-import { and, eq, gt, inArray } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
@@ -132,6 +133,20 @@ export async function readLedgerCommandIdentity(
   if (request.operation === "retireCommand")
     throw new Error("Receipt retirement requires a terminal command witness");
   const kind = ledgerCommandKinds[request.operation];
+  // A verified preparation receipt can resume the same command after restart.
+  // Acceptance alone is not a delivery claim. Recovery commits a new attempt
+  // with a backoff deadline while preserving the original acknowledgement.
+  const preparationReplay =
+    request.operation === "sendWorkspacePreparation" ||
+    request.operation === "sendWorkspaceMaterialization"
+      ? and(
+          eq(executionCommands.state, "accepted"),
+          eq(executionCommands.transportState, "acknowledged"),
+          isNotNull(executionCommands.acceptedAt),
+          gt(executionCommands.attempts, 1),
+          isNotNull(executionCommands.nextAttemptAt),
+        )
+      : undefined;
   const [owner] = await db
     .select({
       command: executionCommands,
@@ -168,7 +183,7 @@ export async function readLedgerCommandIdentity(
         typeof kind === "string" ? eq(executionCommands.kind, kind) : inArray(executionCommands.kind, [...kind]),
         request.operation === "stopWorkspacePreparation" || (typeof kind === "string" ? canReconcileWorkspaceCommand(kind) : kind.every(canReconcileWorkspaceCommand))
           ? inArray(executionCommands.state, ["delivering", "accepted"])
-          : eq(executionCommands.state, "delivering"),
+          : or(eq(executionCommands.state, "delivering"), preparationReplay),
         gt(executionCommands.attempts, 0),
       ),
     );

@@ -856,6 +856,14 @@ export async function recoverWorkspacePreparation(
       {
         attempts: command.attempts + 1,
         nextAttemptAt: retryAt,
+        // The matching receipt restores acknowledgement after a missing-receipt hold.
+        ...(command.state === "accepted" &&
+        (command.kind === "workspace.prepare" ||
+          command.kind === "workspace.materialize") &&
+        retained?.phase === "accepted" &&
+        command.transportState === "reconciliation_required"
+          ? { transportState: "acknowledged" as const, lastError: null }
+          : {}),
         // The previous refusal proves nothing about this new attempt after a worker crash.
         ...(host.kind === "outbound" && unsentBeforeClaim
           ? { transportState: "dispatching" as const, lastError: null, deliveringSince: at }

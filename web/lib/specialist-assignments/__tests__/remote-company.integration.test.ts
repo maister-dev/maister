@@ -91,6 +91,10 @@ import {
 } from "@/lib/execution-host/company-bindings";
 import { selectCompanyExecutionHost } from "@/lib/execution-host/company-placement";
 import { assertRetainedProjectDemand } from "@/lib/execution-host/project-admission";
+import { applicationLifecycle } from "@/lib/server-lifecycle";
+import { getCommand } from "@/lib/execution-host/commands";
+import { holdOutboundCommandForReceipt } from "@/lib/execution-host/outbound-command-continuity";
+import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
 import { readLedgerCommand } from "@/lib/execution-host/transports/ledger-control";
 import { assertWorkspaceRunAuthority } from "@/lib/execution-host/workspace-input-authority";
 import {
@@ -309,6 +313,108 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
 
   let template: PostgresTestDbTemplate;
   let pairs: AsyncDisposableStack;
+
+  async function verifyAcceptedPreparationRecovery(
+    pair: RemoteOperationalHostPair,
+    runId: string,
+  ): Promise<void> {
+    // Startup can see acceptance before the terminal event is projected.
+    const sweep = (at: Date) =>
+      recoverExecutionCommands({
+        db,
+        transport: pair.transport,
+        graceMs: 0,
+        now: () => at,
+      });
+
+    expect(await sweep(new Date())).toMatchObject({
+      errors: [],
+      redelivered: 1,
+    });
+    const [prepare] = await db
+      .select()
+      .from(executionCommands)
+      .where(
+        and(
+          eq(executionCommands.runId, runId),
+          eq(executionCommands.kind, "workspace.prepare"),
+        ),
+      );
+
+    expect(prepare).toMatchObject({ state: "accepted", attempts: 1 });
+    await expect(
+      readLedgerCommand(db, pair.hostId, {
+        operation: "sendWorkspacePreparation",
+        arguments: [prepare!.id],
+      }),
+    ).rejects.toMatchObject({
+      details: { reason: "execution_host_command_not_owned" },
+    });
+
+    const receipt = await pair.transport.getWorkspaceCommandReceipt!(
+      prepare!.id,
+    );
+
+    if (receipt?.operationId !== "stageCPrepare")
+      throw new Error("Missing supervisor preparation receipt");
+    const { commandId, requestSha256, operationId, target, owner } = receipt;
+    // A lost lookup must wait for the receipt before any replay is allowed.
+    const heldAt = new Date();
+
+    await holdOutboundCommandForReceipt(db, prepare!, heldAt);
+    expect(await sweep(heldAt)).toMatchObject({ errors: [], redelivered: 0 });
+    const held = await getCommand(db, commandId);
+
+    if (!held?.nextAttemptAt)
+      throw new Error("Missing receipt recovery deadline");
+
+    const lifecycle = applicationLifecycle()!;
+    const route = lifecycle.outboundExecutionHostTransport!;
+    const peer = vi
+      .spyOn(lifecycle, "outboundExecutionHostTransport")
+      .mockImplementation((hostId) => {
+        const transport = route(hostId);
+
+        return {
+          ...transport,
+          async getWorkspaceCommandReceipt(id, eventId) {
+            if (hostId !== pair.hostId || id !== commandId || eventId)
+              return transport.getWorkspaceCommandReceipt!(id, eventId);
+
+            return {
+              commandId,
+              requestSha256,
+              operationId,
+              target,
+              owner,
+              phase: "accepted",
+              status: 202,
+              acceptance: { commandId, state: "accepted" },
+            };
+          },
+        };
+      });
+
+    try {
+      expect(await sweep(held.nextAttemptAt)).toMatchObject({
+        errors: [],
+        redelivered: 1,
+      });
+      expect(await sweep(held.nextAttemptAt)).toMatchObject({
+        errors: [],
+        redelivered: 0,
+      });
+      expect(pair.forwardedCounts.get("sendWorkspacePreparation")).toBe(2);
+      expect(await getCommand(db, commandId)).toMatchObject({
+        state: "accepted",
+        attempts: 2,
+        transportState: "acknowledged",
+        acceptedAt: prepare!.acceptedAt,
+      });
+    } finally {
+      peer.mockRestore();
+    }
+  }
 
   async function startCompanyPair(
     options: Omit<
@@ -1657,7 +1763,8 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         resourceKind: "plain_directory",
       });
 
-      // Drive real supervisor prepare -> capture(0) -> materialize -> advance(1)
+      await verifyAcceptedPreparationRecovery(pair, reserved.runId);
+      // Project the real prepare result, then capture, materialize and advance.
       const ready = await driveCompanyWorkspaceToReady(
         db as never,
         pair,
@@ -3991,7 +4098,8 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
               eq(executionCommands.kind, "workspace.prepare"),
             ),
           );
-        if (prepCmd && prepCmd.state !== "succeeded") {
+
+        if (prepCmd?.state === "queued") {
           await recoverWorkspacePreparation(
             db as never,
             prepCmd,
@@ -4044,7 +4152,8 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
           .select()
           .from(executionCommands)
           .where(eq(executionCommands.id, captureCmd!.id));
-        if (cmdNow && cmdNow.state !== "succeeded" && cmdNow.state !== "failed") {
+
+        if (cmdNow?.state === "queued") {
           await recoverWorkspacePreparation(
             db as never,
             cmdNow,
