@@ -6,6 +6,7 @@ DECLARE
   capture jsonb;
   required boolean;
   session_slot text;
+  effective_create_intent jsonb;
   binding public.execution_isolation_bindings%ROWTYPE;
   owner_retired_at timestamptz;
 BEGIN
@@ -16,8 +17,12 @@ BEGIN
     SELECT * INTO binding FROM public.execution_isolation_bindings WHERE command_id=NEW.id;
     capture := public.isolation_run_decisions(NEW.run_id);
     IF NEW.kind='session.create' THEN
-      session_slot := (NEW.create_intent->>'requestCanonicalJson')::jsonb#>>'{payload,sessionName}';
-      required := (NEW.create_intent ? 'isolationIntent') OR (public.isolation_protected_slots(capture)
+      effective_create_intent := CASE
+        WHEN TG_OP = 'UPDATE' AND NEW.retired_at IS NOT NULL THEN COALESCE(NEW.create_intent, OLD.create_intent)
+        ELSE NEW.create_intent
+      END;
+      session_slot := (effective_create_intent->>'requestCanonicalJson')::jsonb#>>'{payload,sessionName}';
+      required := (effective_create_intent ? 'isolationIntent') OR (public.isolation_protected_slots(capture)
            AND public.isolation_run_slot(capture,session_slot)->'required' IS DISTINCT FROM 'false'::jsonb);
     ELSE
       required := capture#>'{workspace,required}'='true'::jsonb;

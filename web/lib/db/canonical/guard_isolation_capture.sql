@@ -6,6 +6,7 @@ DECLARE
   mode text;
   capture jsonb;
   old_capture jsonb;
+  owner_changed boolean := false;
   decisions jsonb;
   workspace jsonb;
   item jsonb;
@@ -27,7 +28,11 @@ BEGIN
     IF TG_OP = 'UPDATE' THEN old_capture := OLD.settings_snapshot; END IF;
   WHEN 'runs' THEN
     capture := NEW.isolation_decisions;
-    IF TG_OP = 'UPDATE' THEN old_capture := OLD.isolation_decisions; END IF;
+    IF TG_OP = 'UPDATE' THEN
+      old_capture := OLD.isolation_decisions;
+      owner_changed := NEW.company_id IS DISTINCT FROM OLD.company_id
+        OR NEW.task_launch_intent_id IS DISTINCT FROM OLD.task_launch_intent_id;
+    END IF;
   ELSE
     IF NEW.purpose NOT IN ('dependency_setup','mcp_probe') AND NEW.isolation_capture_version IS NULL THEN RETURN NEW; END IF;
     capture := NEW.isolation_decision;
@@ -39,8 +44,7 @@ BEGIN
        OR ((NEW.isolation_capture_version IS NOT NULL OR TG_TABLE_NAME = 'task_launch_requests')
           AND capture IS DISTINCT FROM old_capture)
        OR (NEW.isolation_capture_version IS NOT NULL AND (NEW.project_id IS DISTINCT FROM OLD.project_id
-          OR (to_jsonb(NEW)->'company_id') IS DISTINCT FROM (to_jsonb(OLD)->'company_id')
-          OR (to_jsonb(NEW)->'task_launch_intent_id') IS DISTINCT FROM (to_jsonb(OLD)->'task_launch_intent_id'))) THEN
+          OR owner_changed)) THEN
       RAISE EXCEPTION 'The admitted isolation capture is immutable'
         USING ERRCODE='23514', CONSTRAINT='isolation_capture_immutable';
     END IF;

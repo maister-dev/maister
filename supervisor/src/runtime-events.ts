@@ -9,6 +9,8 @@ import { parseIsolationApplied } from "../../runtime/execution-isolation";
 import { containsHostFilesystemPath } from "../../runtime/host-path-safety";
 import { isWorkspaceTerminalEnvelope, type WorkspaceTerminalEnvelope } from "../../runtime/workspace-prepare";
 
+import { ACP_SLOT_PATTERN } from "./isolation-sqlite-helpers";
+
 /** Exact host-owned session payload; the reference event is availability evidence. */
 export const SessionContentReferenceSchema = z
   .object({
@@ -127,7 +129,7 @@ export type ProtectedSessionCreateResult = z.infer<typeof ProtectedSessionCreate
 export const ProtectedSessionCreatedPayloadSchema = z.strictObject({
   createdByCommandId: z.uuid(),
   adapter: z.enum(["claude", "codex", "gemini", "opencode", "mimo", "agy"]),
-  sessionName: z.string().regex(/^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/u),
+  sessionName: z.string().regex(ACP_SLOT_PATTERN),
   windowAdvisory: z.literal("window_unverified").optional(),
   ...protectedCreationFields,
 }).refine(({ createdByCommandId, sessionName, isolationApplied }) =>

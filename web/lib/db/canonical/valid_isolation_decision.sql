@@ -8,12 +8,13 @@ AS $function$
     AND public.valid_isolation_sources(value->'sourceRevisions')
     AND (CASE WHEN witness THEN
       public.isolation_object(value, ARRAY['slot','sourceRevisions','decisionDigest'], ARRAY['slot','sourceRevisions','decisionDigest'])
-      AND value->>'decisionDigest' ~ '^[a-f0-9]{64}$'
+      AND jsonb_typeof(value->'decisionDigest') = 'string' AND value->>'decisionDigest' ~ '^[a-f0-9]{64}$'
     ELSE
       public.isolation_object(value, ARRAY['version','slot','runnerId','required','policy','policyDigest','sourceRevisions'], ARRAY['version','slot','runnerId','required','policy','policyDigest','sourceRevisions'])
       AND value->'version' = '1'::jsonb AND jsonb_typeof(value->'required') = 'boolean'
       AND (value->'runnerId' = 'null'::jsonb OR (jsonb_typeof(value->'runnerId') = 'string' AND length(value->>'runnerId') BETWEEN 1 AND 256))
       AND (value->>'runnerId' IS NOT DISTINCT FROM value#>>'{sourceRevisions,runner,id}')
-      AND value->>'policyDigest' ~ '^[a-f0-9]{64}$' AND public.valid_isolation_policy(value->'policy',true)
+      AND jsonb_typeof(value->'policyDigest') = 'string' AND value->>'policyDigest' ~ '^[a-f0-9]{64}$'
+      AND public.valid_isolation_policy(value->'policy',true)
     END)) IS TRUE
 $function$;

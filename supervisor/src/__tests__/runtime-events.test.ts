@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   MAX_RUNTIME_EVENT_BYTES,
+  ProtectedSessionCreatedPayloadSchema,
   RuntimeEventEnvelopeSchema,
   assertRuntimeEventPayloadSafe,
   deterministicRuntimeEventId,
@@ -230,6 +231,72 @@ describe("Stage B runtime event envelope", () => {
       expect(redactRuntimeEventPayload({ text })).toEqual({
         text: "[REDACTED_HOST_PATH]",
       });
+    }
+  });
+
+  it("validates ProtectedSessionCreatedPayloadSchema.sessionName against ACP_SLOT_PATTERN", () => {
+    const commandId = "6f63db3b-1843-5475-b293-b4b995a38a5d";
+    const hostSessionId = "5f3a8a2b-7e34-4f6d-9d2c-1d4e5f6a7b8c";
+    const digest = "a".repeat(64);
+    const buildPayload = (sessionName: string, ownerSlot = sessionName) => ({
+      createdByCommandId: commandId,
+      adapter: "codex" as const,
+      sessionName,
+      acpSessionId: "acp-slot-test",
+      steeringSupported: true,
+      isolationApplied: {
+        version: 1,
+        owner: {
+          kind: "acp_session",
+          commandId,
+          runId: "run-abc",
+          assignmentId: "6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d",
+          assignmentEpoch: 1,
+          slot: ownerSlot,
+        },
+        target: {
+          hostKey: "eh_0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+          storeId: "store-1",
+          bootId: "e2f7c57a-bb0d-4e78-99f9-70f34f3928ab",
+          capabilityDigest: digest,
+          workspace: {
+            id: "ws_0123456789abcdef0123456789abcdef",
+            generation: 1,
+          },
+        },
+        policyDigest: digest,
+        authorityDigest: digest,
+        executionId: "11111111-1111-4111-8111-111111111111",
+        hostSessionId,
+        driver: "darwin_seatbelt",
+        class: "isolated",
+        appliedAt: "2026-09-04T12:00:00.000Z",
+      },
+    });
+
+    expect(
+      ProtectedSessionCreatedPayloadSchema.safeParse(buildPayload("step:agent"))
+        .success,
+    ).toBe(true);
+    expect(
+      ProtectedSessionCreatedPayloadSchema.safeParse(
+        buildPayload(`s${"a".repeat(255)}`),
+      ).success,
+    ).toBe(true);
+
+    for (const invalidSlot of [
+      "",
+      ".",
+      "..",
+      "-leading",
+      ":leading",
+      `s${"a".repeat(256)}`,
+    ]) {
+      expect(
+        ProtectedSessionCreatedPayloadSchema.safeParse(
+          buildPayload(invalidSlot),
+        ).success,
+      ).toBe(false);
     }
   });
 });

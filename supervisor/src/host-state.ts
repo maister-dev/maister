@@ -23,12 +23,16 @@ import {
   ISOLATION_MCP_FACADE_INDEX,
   ISOLATION_MCP_FACADE_SCHEMA,
   ISOLATION_MCP_FACADE_TABLE,
+  ISOLATION_MCP_FACADE_TABLE_SCHEMA,
+  ISOLATION_MCP_FACADE_TRIGGERS_SCHEMA,
   createIsolationMcpFacadeStore,
   type IsolationMcpFacadeReservation,
   type IsolationMcpFacadeStore,
 } from "./isolation-mcp-facade-store";
 import {
   ISOLATION_SCOPE_TABLE,
+  ISOLATION_SCOPE_TABLE_AND_INDEXES_SCHEMA,
+  ISOLATION_SCOPE_TRIGGERS_SCHEMA,
   ISOLATION_STORE_SCHEMA,
   createIsolationStore,
   workspaceIsolationKey,
@@ -40,7 +44,9 @@ import {
   type IsolationStore,
 } from "./isolation-store";
 import {
+  PROTECTED_SESSION_HOME_ALTER_AND_TABLE_SCHEMA,
   PROTECTED_SESSION_HOME_SCHEMA,
+  PROTECTED_SESSION_HOME_TRIGGERS_SCHEMA,
   createProtectedSessionHomeStore,
   type ProtectedSessionHomeStore,
 } from "./protected-session-home-store";
@@ -1482,7 +1488,11 @@ PRAGMA user_version = 23;
 COMMIT;
 `;
 
-function assertSupportedHostStore(db: DatabaseSync, version: number): void {
+function assertSupportedHostStore(
+  db: DatabaseSync,
+  version: number,
+  strictTarget = false,
+): void {
   // The isolation pilot used overlapping user_version values for unrelated
   // tables. Keep its bytes and identity intact until an explicit migration.
   const objects = db.prepare(`
@@ -1513,6 +1523,8 @@ function assertSupportedHostStore(db: DatabaseSync, version: number): void {
   if (version >= 32)
     required.push(ISOLATION_SCOPE_TABLE, "isolation_active_native_scope_uq",
       "isolation_scope_recovery_idx", "isolation_scope_workspace_hold_idx");
+  if (strictTarget)
+    required.push("isolation_scope_active_run_idx", "isolation_scope_active_workspace_idx");
   if (version >= 33) required.push("protected_session_homes");
   const divergences = objects.filter(({ name }) =>
     name.startsWith("operation_") || name === "session_isolation_scopes" ||
@@ -1595,10 +1607,54 @@ function assertSupportedHostStore(db: DatabaseSync, version: number): void {
           AND on_delete='RESTRICT'
       `).get() !== undefined;
 
+  const targetChecks = !strictTarget || (
+    db.prepare("SELECT 1 FROM pragma_table_list WHERE name='protected_session_homes' AND strict=1").get() !== undefined &&
+    db.prepare("SELECT 1 FROM pragma_index_list('isolation_process_scopes') WHERE name='isolation_scope_active_run_idx' AND partial=1").get() !== undefined &&
+    db.prepare("SELECT 1 FROM pragma_index_list('isolation_process_scopes') WHERE name='isolation_scope_active_workspace_idx' AND partial=1").get() !== undefined &&
+    hasCurrentSlotChecks(db) &&
+    hasCoalesceHoldParentTrigger(db)
+  );
+
   if (divergences.length || missing.length || !workspaceFence || !sessionRunIndex || !scopeColumns ||
-    !scopeOwnerKeys || !scopeGuards || unexpectedScopeTable || !protectedHomeGuards || !facadeSchema) {
+    !scopeOwnerKeys || !scopeGuards || unexpectedScopeTable || !protectedHomeGuards || !facadeSchema || !targetChecks) {
     throw new HostRuntimeEventError("stream_corrupt", "unsupported host state schema fingerprint");
   }
+}
+
+function hasCurrentSlotChecks(db: DatabaseSync): boolean {
+  const scopeSql = (
+    db
+      .prepare(
+        "SELECT sql FROM sqlite_schema WHERE type='table' AND name='isolation_process_scopes'",
+      )
+      .get() as { sql?: string } | undefined
+  )?.sql;
+  const homeSql = (
+    db
+      .prepare(
+        "SELECT sql FROM sqlite_schema WHERE type='table' AND name='protected_session_homes'",
+      )
+      .get() as { sql?: string } | undefined
+  )?.sql;
+
+  return Boolean(
+    scopeSql?.includes("*[^A-Za-z0-9._:-]*") &&
+      scopeSql.includes("BETWEEN 1 AND 256") &&
+      homeSql?.includes("*[^A-Za-z0-9._:-]*") &&
+      homeSql.includes("BETWEEN 1 AND 256"),
+  );
+}
+
+function hasCoalesceHoldParentTrigger(db: DatabaseSync): boolean {
+  const triggerSql = (
+    db
+      .prepare(
+        "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='isolation_mcp_facade_hold_parent'",
+      )
+      .get() as { sql?: string } | undefined
+  )?.sql;
+
+  return Boolean(triggerSql?.includes("COALESCE(hold_reason,'scope_unverified')"));
 }
 
 function applySchema(
@@ -1720,7 +1776,139 @@ function applySchema(
     db.exec(`BEGIN IMMEDIATE; ${HOST_COMPANY_BINDING_SCHEMA} PRAGMA user_version = 31; COMMIT;`);
   }
   if (userVersion < 33) installIsolationSchema(db, "");
+  else reconcileIsolationSchema(db, userVersion);
   if (userVersion < 34) installIsolationMcpFacadeSchema(db);
+  assertSupportedHostStore(db, 34, true);
+}
+
+function tableColumns(db: DatabaseSync, tableName: string): string {
+  return (
+    db.prepare(`SELECT name FROM pragma_table_info(?) ORDER BY cid`).all(tableName) as Array<{
+      name: string;
+    }>
+  )
+    .map(({ name }) => name)
+    .join(",");
+}
+
+function reconcileIsolationSchema(db: DatabaseSync, version: number): void {
+  const needsRebuild =
+    db
+      .prepare(
+        "SELECT 1 FROM pragma_table_list WHERE name='protected_session_homes' AND strict=1",
+      )
+      .get() === undefined || !hasCurrentSlotChecks(db);
+  const needsIndexes =
+    db
+      .prepare(
+        "SELECT 1 FROM pragma_index_list('isolation_process_scopes') WHERE name='isolation_scope_active_run_idx' AND partial=1",
+      )
+      .get() === undefined ||
+    db
+      .prepare(
+        "SELECT 1 FROM pragma_index_list('isolation_process_scopes') WHERE name='isolation_scope_active_workspace_idx' AND partial=1",
+      )
+      .get() === undefined;
+  const needsFacadeTrigger =
+    version >= 34 && !hasCoalesceHoldParentTrigger(db);
+
+  if (!needsRebuild && !needsIndexes && !needsFacadeTrigger) return;
+
+  if (!needsRebuild) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS isolation_scope_active_run_idx
+          ON isolation_process_scopes(run_id)
+          WHERE phase <> 'retired' AND run_id IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS isolation_scope_active_workspace_idx
+          ON isolation_process_scopes(workspace_handle)
+          WHERE phase <> 'retired' AND workspace_handle IS NOT NULL;
+      `);
+      if (needsFacadeTrigger) {
+        db.exec(`
+          DROP TRIGGER isolation_mcp_facade_hold_parent;
+          CREATE TRIGGER isolation_mcp_facade_hold_parent AFTER UPDATE OF phase ON ${ISOLATION_MCP_FACADE_TABLE}
+            WHEN NEW.phase='held'
+            BEGIN UPDATE isolation_process_scopes SET phase='held',hold_reason=COALESCE(hold_reason,'scope_unverified')
+              WHERE execution_id=NEW.parent_execution_id AND phase<>'retired'; END;
+        `);
+      }
+      db.exec("COMMIT");
+    } catch (error) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw error;
+    }
+    return;
+  }
+
+  db.exec("PRAGMA foreign_keys = OFF");
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const scopeCols = tableColumns(db, "isolation_process_scopes");
+      const homeCols = tableColumns(db, "protected_session_homes");
+      const facadeCols =
+        version >= 34 ? tableColumns(db, ISOLATION_MCP_FACADE_TABLE) : null;
+
+      db.exec(`
+        CREATE TEMP TABLE _bak_isolation_process_scopes AS SELECT ${scopeCols} FROM isolation_process_scopes;
+        CREATE TEMP TABLE _bak_protected_session_homes AS SELECT ${homeCols} FROM protected_session_homes;
+      `);
+      if (facadeCols) {
+        db.exec(
+          `CREATE TEMP TABLE _bak_isolation_mcp_facades AS SELECT ${facadeCols} FROM ${ISOLATION_MCP_FACADE_TABLE};`,
+        );
+      }
+      const triggers = db
+        .prepare(
+          `SELECT name FROM sqlite_schema WHERE type='trigger'
+            AND (name GLOB 'isolation_scope_*' OR name GLOB 'protected_session_home_*' OR name GLOB 'isolation_mcp_facade_*')`,
+        )
+        .all() as Array<{ name: string }>;
+
+      for (const { name } of triggers) {
+        db.exec(`DROP TRIGGER IF EXISTS ${name}`);
+      }
+      if (facadeCols) {
+        db.exec(`DROP TABLE ${ISOLATION_MCP_FACADE_TABLE}`);
+      }
+      db.exec("DROP TABLE protected_session_homes; DROP TABLE isolation_process_scopes;");
+      db.exec(ISOLATION_SCOPE_TABLE_AND_INDEXES_SCHEMA);
+      db.exec(PROTECTED_SESSION_HOME_ALTER_AND_TABLE_SCHEMA);
+      if (facadeCols) {
+        db.exec(ISOLATION_MCP_FACADE_TABLE_SCHEMA);
+      }
+      db.exec(`
+        INSERT INTO isolation_process_scopes (${scopeCols}) SELECT ${scopeCols} FROM _bak_isolation_process_scopes;
+        INSERT INTO protected_session_homes (${homeCols}) SELECT ${homeCols} FROM _bak_protected_session_homes;
+        DROP TABLE _bak_protected_session_homes;
+        DROP TABLE _bak_isolation_process_scopes;
+      `);
+      if (facadeCols) {
+        db.exec(`
+          INSERT INTO ${ISOLATION_MCP_FACADE_TABLE} (${facadeCols}) SELECT ${facadeCols} FROM _bak_isolation_mcp_facades;
+          DROP TABLE _bak_isolation_mcp_facades;
+        `);
+      }
+      db.exec(ISOLATION_SCOPE_TRIGGERS_SCHEMA);
+      db.exec(PROTECTED_SESSION_HOME_TRIGGERS_SCHEMA);
+      if (facadeCols) {
+        db.exec(ISOLATION_MCP_FACADE_TRIGGERS_SCHEMA);
+      }
+      if (db.prepare("PRAGMA foreign_key_check").get())
+        throw new HostRuntimeEventError(
+          "stream_corrupt",
+          "Host store contains invalid isolation owner references",
+        );
+      db.exec("COMMIT");
+    } catch (error) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw error;
+    }
+  } finally {
+    db.exec("PRAGMA foreign_keys = ON");
+  }
 }
 
 function installIsolationSchema(db: DatabaseSync, predecessorSchema: string): void {
@@ -1742,7 +1930,7 @@ function installIsolationMcpFacadeSchema(db: DatabaseSync): void {
   db.exec("BEGIN IMMEDIATE");
   try {
     db.exec(ISOLATION_MCP_FACADE_SCHEMA);
-    assertSupportedHostStore(db, 34);
+    assertSupportedHostStore(db, 34, true);
     if (db.prepare("PRAGMA foreign_key_check").get())
       throw new HostRuntimeEventError("stream_corrupt", "Host store contains invalid MCP facade owner references");
     db.exec("PRAGMA user_version = 34; COMMIT;");

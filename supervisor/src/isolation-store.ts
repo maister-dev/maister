@@ -10,11 +10,15 @@ import { parseIsolationApplied } from "../../runtime/execution-isolation";
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 
 import { HostRuntimeEventError } from "./host-runtime-errors";
+import {
+  ACP_SLOT_PATTERN,
+  sqliteDigestCheck,
+  writeTx,
+} from "./isolation-sqlite-helpers";
 
 export const ISOLATION_SCOPE_TABLE = "isolation_process_scopes";
 
-const digestCheck = (column: string): string =>
-  `length(${column}) = 64 AND ${column} NOT GLOB '*[^a-f0-9]*'`;
+const digestCheck = sqliteDigestCheck;
 const textCheck = (column: string): string =>
   `length(${column}) BETWEEN 1 AND 256`;
 const stampCheck = (column: string): string =>
@@ -49,7 +53,7 @@ const immutableScope = immutableColumns
 
 // These triggers are retained across legacy fixture downgrades only when no
 // isolation scope was written. Existing primary keys and receipt owners stay intact.
-export const ISOLATION_STORE_SCHEMA = `
+export const ISOLATION_SCOPE_TABLE_AND_INDEXES_SCHEMA = `
 CREATE TABLE IF NOT EXISTS isolation_process_scopes (
   execution_id TEXT PRIMARY KEY NOT NULL CHECK (length(execution_id)=36 AND
     substr(execution_id,9,1)='-' AND substr(execution_id,14,1)='-' AND substr(execution_id,19,1)='-' AND substr(execution_id,24,1)='-' AND
@@ -125,6 +129,15 @@ CREATE INDEX IF NOT EXISTS isolation_scope_recovery_idx
 CREATE INDEX IF NOT EXISTS isolation_scope_workspace_hold_idx
   ON isolation_process_scopes(store_id,physical_key,physical_generation)
   WHERE phase <> 'retired' AND physical_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS isolation_scope_active_run_idx
+  ON isolation_process_scopes(run_id)
+  WHERE phase <> 'retired' AND run_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS isolation_scope_active_workspace_idx
+  ON isolation_process_scopes(workspace_handle)
+  WHERE phase <> 'retired' AND workspace_handle IS NOT NULL;
+`;
+
+export const ISOLATION_SCOPE_TRIGGERS_SCHEMA = `
 CREATE TRIGGER IF NOT EXISTS isolation_scope_insert_guard BEFORE INSERT ON isolation_process_scopes BEGIN
   SELECT CASE WHEN NEW.phase <> 'pending' OR NOT EXISTS (
     SELECT 1 FROM host_identity h JOIN host_channel_state c ON c.id=h.id
@@ -256,6 +269,8 @@ CREATE TRIGGER IF NOT EXISTS isolation_scope_managed_checkout_release BEFORE UPD
   ) BEGIN SELECT RAISE(ABORT,'Isolation process still holds the managed checkout'); END;
 `;
 
+export const ISOLATION_STORE_SCHEMA = `${ISOLATION_SCOPE_TABLE_AND_INDEXES_SCHEMA}${ISOLATION_SCOPE_TRIGGERS_SCHEMA}`;
+
 const identifier = z
   .string()
   .min(1)
@@ -277,7 +292,7 @@ const scopeOwner = z.union([
       runId: identifier,
       assignmentId: identifier,
       epoch: generation,
-      slot: z.string().regex(/^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/u).optional(),
+      slot: z.string().regex(ACP_SLOT_PATTERN).optional(),
     })
     .strict()
     .refine(({ kind, slot }) => kind === "acp_session" || slot === undefined),
@@ -442,19 +457,7 @@ export function createIsolationStore(context: IsolationStoreContext) {
   } = context;
 
   function write<Result>(operation: () => Result): Result {
-    return storage.write(() => {
-      db.exec("BEGIN IMMEDIATE");
-      try {
-        const result = operation();
-
-        db.exec("COMMIT");
-
-        return result;
-      } catch (error) {
-        if (db.isTransaction) db.exec("ROLLBACK");
-        throw error;
-      }
-    });
+    return writeTx(storage, db, operation);
   }
 
   function get(id: string): IsolationProcessScope | null {

@@ -74,7 +74,7 @@ CREATE FUNCTION public.valid_isolation_sources(value jsonb) RETURNS boolean
 LANGUAGE sql IMMUTABLE AS $$
   SELECT (public.isolation_object(value, ARRAY['platform','project','runner','authorityDigest'], ARRAY['platform','project','runner','authorityDigest'])
     AND public.isolation_uint(value->'platform',0,9007199254740991)
-    AND value->>'authorityDigest' ~ '^[a-f0-9]{64}$'
+    AND jsonb_typeof(value->'authorityDigest') = 'string' AND value->>'authorityDigest' ~ '^[a-f0-9]{64}$'
     AND NOT EXISTS (SELECT 1 FROM (VALUES (value->'project'),(value->'runner')) AS scoped(ref)
       WHERE (ref = 'null'::jsonb OR (public.isolation_object(ref,ARRAY['id','revision'],ARRAY['id','revision'])
         AND jsonb_typeof(ref->'id') = 'string' AND length(ref->>'id') BETWEEN 1 AND 256
@@ -88,13 +88,14 @@ LANGUAGE sql IMMUTABLE AS $$
     AND public.valid_isolation_sources(value->'sourceRevisions')
     AND (CASE WHEN witness THEN
       public.isolation_object(value, ARRAY['slot','sourceRevisions','decisionDigest'], ARRAY['slot','sourceRevisions','decisionDigest'])
-      AND value->>'decisionDigest' ~ '^[a-f0-9]{64}$'
+      AND jsonb_typeof(value->'decisionDigest') = 'string' AND value->>'decisionDigest' ~ '^[a-f0-9]{64}$'
     ELSE
       public.isolation_object(value, ARRAY['version','slot','runnerId','required','policy','policyDigest','sourceRevisions'], ARRAY['version','slot','runnerId','required','policy','policyDigest','sourceRevisions'])
       AND value->'version' = '1'::jsonb AND jsonb_typeof(value->'required') = 'boolean'
       AND (value->'runnerId' = 'null'::jsonb OR (jsonb_typeof(value->'runnerId') = 'string' AND length(value->>'runnerId') BETWEEN 1 AND 256))
       AND (value->>'runnerId' IS NOT DISTINCT FROM value#>>'{sourceRevisions,runner,id}')
-      AND value->>'policyDigest' ~ '^[a-f0-9]{64}$' AND public.valid_isolation_policy(value->'policy',true)
+      AND jsonb_typeof(value->'policyDigest') = 'string' AND value->>'policyDigest' ~ '^[a-f0-9]{64}$'
+      AND public.valid_isolation_policy(value->'policy',true)
     END)) IS TRUE
 $$;
 --> statement-breakpoint
@@ -122,11 +123,11 @@ LANGUAGE plpgsql IMMUTABLE AS $$
 DECLARE
   slots jsonb := settings->'sessions';
 BEGIN
-  IF jsonb_typeof(slots) IS DISTINCT FROM 'array' THEN RETURN version IS NULL AND NOT (settings ? 'isolationWorkspaceDecision'); END IF;
+  IF jsonb_typeof(slots) IS DISTINCT FROM 'array' THEN RETURN (version IS NULL AND NOT (settings ? 'isolationWorkspaceDecision')) IS TRUE; END IF;
   IF version IS NULL THEN
-    RETURN NOT (settings ? 'isolationWorkspaceDecision') AND NOT EXISTS (
+    RETURN (NOT (settings ? 'isolationWorkspaceDecision') AND NOT EXISTS (
       SELECT 1 FROM jsonb_array_elements(slots) item WHERE item ? 'isolationDecision'
-    );
+    )) IS TRUE;
   END IF;
   RETURN (version = 1 AND settings->'version' = '2'::jsonb AND jsonb_array_length(slots) BETWEEN 1 AND 64
     AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(slots) item WHERE
@@ -160,11 +161,18 @@ LANGUAGE sql IMMUTABLE AS $$
     ARRAY['version','policy','policyDigest','authorityDigest','owner','target','expiresAt'])
     AND octet_length(value::text) <= 20480 AND value->'version' = '1'::jsonb
     AND public.valid_isolation_policy(value->'policy',true)
-    AND value->>'policyDigest' ~ '^[a-f0-9]{64}$' AND value->>'authorityDigest' ~ '^[a-f0-9]{64}$'
+    AND jsonb_typeof(value->'policyDigest') = 'string' AND value->>'policyDigest' ~ '^[a-f0-9]{64}$'
+    AND jsonb_typeof(value->'authorityDigest') = 'string' AND value->>'authorityDigest' ~ '^[a-f0-9]{64}$'
     AND jsonb_typeof(value->'owner') = 'object'
+    AND (NOT (value->'owner' ? 'runId') OR (jsonb_typeof(value->'owner'->'runId') = 'string'
+      AND value->'owner'->>'runId' ~ '^[A-Za-z0-9._-]{1,128}$'
+      AND (value->'owner'->>'runId') NOT IN ('.', '..')))
+    AND ((value->'owner'->>'kind' NOT IN ('acp_session','workspace_command')) IS NOT FALSE
+      OR (value->'owner' ? 'runId'))
     AND public.isolation_object(value->'target',ARRAY['hostKey','storeId','bootId','capabilityDigest','workspace'],
       ARRAY['hostKey','storeId','bootId','capabilityDigest','workspace'])
-    AND value->>'expiresAt' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$') IS TRUE
+    AND jsonb_typeof(value->'expiresAt') = 'string'
+    AND value->>'expiresAt' ~ '^[0-9]{4}-((0[13578]|1[02])-(0[1-9]|[12][0-9]|3[01])|(0[469]|11)-(0[1-9]|[12][0-9]|30)|02-(0[1-9]|[12][0-9]))T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]+)?Z$') IS TRUE
 $$;
 --> statement-breakpoint
 CREATE TABLE "execution_isolation_bindings" (
@@ -267,8 +275,9 @@ CREATE UNIQUE INDEX "isolation_binding_operation_uq" ON "execution_isolation_bin
 CREATE UNIQUE INDEX "isolation_binding_incarnation_uq" ON "execution_isolation_bindings" USING btree ("incarnation_id") WHERE "execution_isolation_bindings"."incarnation_id" IS NOT NULL;--> statement-breakpoint
 CREATE UNIQUE INDEX "isolation_binding_execution_uq" ON "execution_isolation_bindings" USING btree ("execution_host_id","host_store_id","execution_id") WHERE "execution_isolation_bindings"."execution_id" IS NOT NULL;--> statement-breakpoint
 CREATE INDEX "isolation_binding_due_idx" ON "execution_isolation_bindings" USING btree ("execution_host_id","host_store_id","next_retry_at","id") WHERE "execution_isolation_bindings"."state" <> 'retired' AND "execution_isolation_bindings"."next_retry_at" IS NOT NULL;--> statement-breakpoint
-CREATE INDEX "isolation_binding_workspace_idx" ON "execution_isolation_bindings" USING btree ("execution_host_id","host_store_id","workspace_handle","workspace_generation") WHERE "execution_isolation_bindings"."state" <> 'retired' AND "execution_isolation_bindings"."workspace_handle" IS NOT NULL;--> statement-breakpoint
-CREATE INDEX "isolation_binding_run_idx" ON "execution_isolation_bindings" USING btree ("run_id","assignment_id","id") WHERE "execution_isolation_bindings"."command_id" IS NOT NULL AND "execution_isolation_bindings"."state" <> 'retired';--> statement-breakpoint
+CREATE INDEX "isolation_binding_workspace_idx" ON "execution_isolation_bindings" USING btree ("execution_host_id","workspace_handle","host_store_id","workspace_generation") WHERE "execution_isolation_bindings"."state" <> 'retired' AND "execution_isolation_bindings"."workspace_handle" IS NOT NULL;--> statement-breakpoint
+CREATE INDEX "isolation_binding_run_idx" ON "execution_isolation_bindings" USING btree ("run_id","assignment_id","id") WHERE "execution_isolation_bindings"."run_id" IS NOT NULL AND "execution_isolation_bindings"."state" <> 'retired';--> statement-breakpoint
+CREATE INDEX "isolation_binding_run_projection_idx" ON "execution_isolation_bindings" USING btree ("run_id","assignment_id","slot_key");--> statement-breakpoint
 ALTER TABLE "execution_assignments" ADD CONSTRAINT "isolation_assignment_owner_uq" UNIQUE("id","run_id","execution_host_id","epoch");--> statement-breakpoint
 ALTER TABLE "execution_commands" ADD CONSTRAINT "isolation_command_owner_uq" UNIQUE("id","run_id","execution_assignment_id","execution_host_id","assignment_epoch");--> statement-breakpoint
 ALTER TABLE "project_host_operations" ADD CONSTRAINT "isolation_operation_owner_uq" UNIQUE("id","execution_host_id","host_store_id");--> statement-breakpoint
@@ -352,15 +361,24 @@ ALTER TABLE "execution_commands" ADD CONSTRAINT "execution_commands_create_inten
         AND CASE WHEN "execution_commands"."create_intent"->'owner'->>'variant' IN ('agent', 'librarian', 'scratch', 'package_scratch', 'gate_chat', 'sync_resolver', 'flow_resume', 'scratch_resume', 'space_discussion') THEN
           NOT (("execution_commands"."create_intent"->>'requestCanonicalJson')::jsonb->'payload' ? 'nodeAttemptId')
         ELSE ("execution_commands"."create_intent"->>'requestCanonicalJson')::jsonb->'payload'->>'nodeAttemptId' = "execution_commands"."create_intent"->'owner'->>'nodeAttemptId' END
-      ) IS TRUE);--> statement-breakpoint
-ALTER TABLE "platform_acp_runners" ADD CONSTRAINT "runners_isolation_policy_ck" CHECK ("platform_acp_runners"."isolation_revision" BETWEEN 0 AND 9007199254740991 AND ("platform_acp_runners"."isolation_policy" IS NULL OR ("platform_acp_runners"."isolation_revision" > 0 AND public.valid_isolation_policy("platform_acp_runners"."isolation_policy", false))));--> statement-breakpoint
-ALTER TABLE "platform_runtime_settings" ADD CONSTRAINT "platform_isolation_policy_ck" CHECK ("platform_runtime_settings"."isolation_revision" BETWEEN 0 AND 9007199254740991 AND ("platform_runtime_settings"."isolation_policy" IS NULL OR ("platform_runtime_settings"."isolation_revision" > 0 AND public.valid_isolation_policy("platform_runtime_settings"."isolation_policy", false))));--> statement-breakpoint
-ALTER TABLE "platform_runtime_settings" ADD CONSTRAINT "platform_isolation_state_ck" CHECK (("platform_runtime_settings"."isolation_admission_state" IN ('prepare','active','drain') AND ("platform_runtime_settings"."id" = 'singleton' OR ("platform_runtime_settings"."isolation_admission_state" = 'prepare' AND "platform_runtime_settings"."isolation_revision" = 0))) IS TRUE);--> statement-breakpoint
-ALTER TABLE "project_host_operations" ADD CONSTRAINT "project_host_operations_isolation_capture_ck" CHECK (public.valid_isolation_operation_capture("project_host_operations"."isolation_capture_version", "project_host_operations"."purpose", "project_host_operations"."isolation_decision"));--> statement-breakpoint
-ALTER TABLE "projects" ADD CONSTRAINT "projects_isolation_policy_ck" CHECK ("projects"."isolation_revision" BETWEEN 0 AND 9007199254740991 AND ("projects"."isolation_policy" IS NULL OR ("projects"."isolation_revision" > 0 AND public.valid_isolation_policy("projects"."isolation_policy", false))));--> statement-breakpoint
-ALTER TABLE "runs" ADD CONSTRAINT "runs_isolation_capture_ck" CHECK (public.valid_isolation_run_capture("runs"."isolation_capture_version", "runs"."task_launch_intent_id", "runs"."isolation_decisions"));--> statement-breakpoint
-ALTER TABLE "task_launch_intents" ADD CONSTRAINT "task_launch_intents_isolation_capture_ck" CHECK (public.valid_isolation_task_settings("task_launch_intents"."isolation_capture_version", "task_launch_intents"."settings_snapshot"));--> statement-breakpoint
-ALTER TABLE "task_launch_requests" ADD CONSTRAINT "task_launch_requests_isolation_capture_ck" CHECK (public.valid_isolation_launch_witness("task_launch_requests"."isolation_capture_version", "task_launch_requests"."request_witness"->'isolation'));
+      ) IS TRUE) NOT VALID;--> statement-breakpoint
+ALTER TABLE "execution_commands" VALIDATE CONSTRAINT "execution_commands_create_intent_check";--> statement-breakpoint
+ALTER TABLE "platform_acp_runners" ADD CONSTRAINT "runners_isolation_policy_ck" CHECK ("platform_acp_runners"."isolation_revision" BETWEEN 0 AND 9007199254740991 AND ("platform_acp_runners"."isolation_policy" IS NULL OR ("platform_acp_runners"."isolation_revision" > 0 AND public.valid_isolation_policy("platform_acp_runners"."isolation_policy", false)))) NOT VALID;--> statement-breakpoint
+ALTER TABLE "platform_acp_runners" VALIDATE CONSTRAINT "runners_isolation_policy_ck";--> statement-breakpoint
+ALTER TABLE "platform_runtime_settings" ADD CONSTRAINT "platform_isolation_policy_ck" CHECK ("platform_runtime_settings"."isolation_revision" BETWEEN 0 AND 9007199254740991 AND ("platform_runtime_settings"."isolation_policy" IS NULL OR ("platform_runtime_settings"."isolation_revision" > 0 AND public.valid_isolation_policy("platform_runtime_settings"."isolation_policy", false)))) NOT VALID;--> statement-breakpoint
+ALTER TABLE "platform_runtime_settings" VALIDATE CONSTRAINT "platform_isolation_policy_ck";--> statement-breakpoint
+ALTER TABLE "platform_runtime_settings" ADD CONSTRAINT "platform_isolation_state_ck" CHECK (("platform_runtime_settings"."isolation_admission_state" IN ('prepare','active','drain') AND ("platform_runtime_settings"."id" = 'singleton' OR ("platform_runtime_settings"."isolation_admission_state" = 'prepare' AND "platform_runtime_settings"."isolation_revision" = 0))) IS TRUE) NOT VALID;--> statement-breakpoint
+ALTER TABLE "platform_runtime_settings" VALIDATE CONSTRAINT "platform_isolation_state_ck";--> statement-breakpoint
+ALTER TABLE "project_host_operations" ADD CONSTRAINT "project_host_operations_isolation_capture_ck" CHECK (public.valid_isolation_operation_capture("project_host_operations"."isolation_capture_version", "project_host_operations"."purpose", "project_host_operations"."isolation_decision")) NOT VALID;--> statement-breakpoint
+ALTER TABLE "project_host_operations" VALIDATE CONSTRAINT "project_host_operations_isolation_capture_ck";--> statement-breakpoint
+ALTER TABLE "projects" ADD CONSTRAINT "projects_isolation_policy_ck" CHECK ("projects"."isolation_revision" BETWEEN 0 AND 9007199254740991 AND ("projects"."isolation_policy" IS NULL OR ("projects"."isolation_revision" > 0 AND public.valid_isolation_policy("projects"."isolation_policy", false)))) NOT VALID;--> statement-breakpoint
+ALTER TABLE "projects" VALIDATE CONSTRAINT "projects_isolation_policy_ck";--> statement-breakpoint
+ALTER TABLE "runs" ADD CONSTRAINT "runs_isolation_capture_ck" CHECK (public.valid_isolation_run_capture("runs"."isolation_capture_version", "runs"."task_launch_intent_id", "runs"."isolation_decisions")) NOT VALID;--> statement-breakpoint
+ALTER TABLE "runs" VALIDATE CONSTRAINT "runs_isolation_capture_ck";--> statement-breakpoint
+ALTER TABLE "task_launch_intents" ADD CONSTRAINT "task_launch_intents_isolation_capture_ck" CHECK (public.valid_isolation_task_settings("task_launch_intents"."isolation_capture_version", "task_launch_intents"."settings_snapshot")) NOT VALID;--> statement-breakpoint
+ALTER TABLE "task_launch_intents" VALIDATE CONSTRAINT "task_launch_intents_isolation_capture_ck";--> statement-breakpoint
+ALTER TABLE "task_launch_requests" ADD CONSTRAINT "task_launch_requests_isolation_capture_ck" CHECK (public.valid_isolation_launch_witness("task_launch_requests"."isolation_capture_version", "task_launch_requests"."request_witness"->'isolation')) NOT VALID;--> statement-breakpoint
+ALTER TABLE "task_launch_requests" VALIDATE CONSTRAINT "task_launch_requests_isolation_capture_ck";
 --> statement-breakpoint
 ALTER TABLE "execution_isolation_bindings" ADD CONSTRAINT "isolation_binding_command_fk" FOREIGN KEY ("command_id","run_id","assignment_id","execution_host_id","assignment_epoch") REFERENCES "public"."execution_commands"("id","run_id","execution_assignment_id","execution_host_id","assignment_epoch") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "execution_isolation_bindings" ADD CONSTRAINT "isolation_binding_assignment_fk" FOREIGN KEY ("assignment_id","run_id","execution_host_id","assignment_epoch") REFERENCES "public"."execution_assignments"("id","run_id","execution_host_id","epoch") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
@@ -540,6 +558,7 @@ DECLARE
   mode text;
   capture jsonb;
   old_capture jsonb;
+  owner_changed boolean := false;
   decisions jsonb;
   workspace jsonb;
   item jsonb;
@@ -561,7 +580,11 @@ BEGIN
     IF TG_OP = 'UPDATE' THEN old_capture := OLD.settings_snapshot; END IF;
   WHEN 'runs' THEN
     capture := NEW.isolation_decisions;
-    IF TG_OP = 'UPDATE' THEN old_capture := OLD.isolation_decisions; END IF;
+    IF TG_OP = 'UPDATE' THEN
+      old_capture := OLD.isolation_decisions;
+      owner_changed := NEW.company_id IS DISTINCT FROM OLD.company_id
+        OR NEW.task_launch_intent_id IS DISTINCT FROM OLD.task_launch_intent_id;
+    END IF;
   ELSE
     IF NEW.purpose NOT IN ('dependency_setup','mcp_probe') AND NEW.isolation_capture_version IS NULL THEN RETURN NEW; END IF;
     capture := NEW.isolation_decision;
@@ -573,8 +596,7 @@ BEGIN
        OR ((NEW.isolation_capture_version IS NOT NULL OR TG_TABLE_NAME = 'task_launch_requests')
           AND capture IS DISTINCT FROM old_capture)
        OR (NEW.isolation_capture_version IS NOT NULL AND (NEW.project_id IS DISTINCT FROM OLD.project_id
-          OR (to_jsonb(NEW)->'company_id') IS DISTINCT FROM (to_jsonb(OLD)->'company_id')
-          OR (to_jsonb(NEW)->'task_launch_intent_id') IS DISTINCT FROM (to_jsonb(OLD)->'task_launch_intent_id'))) THEN
+          OR owner_changed)) THEN
       RAISE EXCEPTION 'The admitted isolation capture is immutable'
         USING ERRCODE='23514', CONSTRAINT='isolation_capture_immutable';
     END IF;
@@ -957,6 +979,7 @@ DECLARE
   capture jsonb;
   required boolean;
   session_slot text;
+  effective_create_intent jsonb;
   binding public.execution_isolation_bindings%ROWTYPE;
   owner_retired_at timestamptz;
 BEGIN
@@ -967,8 +990,12 @@ BEGIN
     SELECT * INTO binding FROM public.execution_isolation_bindings WHERE command_id=NEW.id;
     capture := public.isolation_run_decisions(NEW.run_id);
     IF NEW.kind='session.create' THEN
-      session_slot := (NEW.create_intent->>'requestCanonicalJson')::jsonb#>>'{payload,sessionName}';
-      required := (NEW.create_intent ? 'isolationIntent') OR (public.isolation_protected_slots(capture)
+      effective_create_intent := CASE
+        WHEN TG_OP = 'UPDATE' AND NEW.retired_at IS NOT NULL THEN COALESCE(NEW.create_intent, OLD.create_intent)
+        ELSE NEW.create_intent
+      END;
+      session_slot := (effective_create_intent->>'requestCanonicalJson')::jsonb#>>'{payload,sessionName}';
+      required := (effective_create_intent ? 'isolationIntent') OR (public.isolation_protected_slots(capture)
            AND public.isolation_run_slot(capture,session_slot)->'required' IS DISTINCT FROM 'false'::jsonb);
     ELSE
       required := capture#>'{workspace,required}'='true'::jsonb;
@@ -1026,7 +1053,7 @@ BEGIN
   RETURN NULL;
 END $$;
 --> statement-breakpoint
-CREATE CONSTRAINT TRIGGER isolation_incarnation_evidence_required AFTER INSERT OR UPDATE ON public.run_session_incarnations
+CREATE CONSTRAINT TRIGGER isolation_incarnation_evidence_required AFTER INSERT OR UPDATE OF state, run_session_id, host_boot_id, origin ON public.run_session_incarnations
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.check_isolation_incarnation_binding();
 --> statement-breakpoint
 CREATE CONSTRAINT TRIGGER isolation_binding_incarnation_match AFTER INSERT OR UPDATE OF incarnation_id ON public.execution_isolation_bindings

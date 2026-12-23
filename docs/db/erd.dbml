@@ -2553,8 +2553,9 @@ table execution_isolation_bindings {
     incarnation_id [name: 'isolation_binding_incarnation_uq', unique]
     (execution_host_id, host_store_id, execution_id) [name: 'isolation_binding_execution_uq', unique]
     (execution_host_id, host_store_id, next_retry_at, id) [name: 'isolation_binding_due_idx']
-    (execution_host_id, host_store_id, workspace_handle, workspace_generation) [name: 'isolation_binding_workspace_idx']
+    (execution_host_id, workspace_handle, host_store_id, workspace_generation) [name: 'isolation_binding_workspace_idx']
     (run_id, assignment_id, id) [name: 'isolation_binding_run_idx']
+    (run_id, assignment_id, slot_key) [name: 'isolation_binding_run_projection_idx']
 
 
 

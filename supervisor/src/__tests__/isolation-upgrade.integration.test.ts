@@ -1407,3 +1407,424 @@ it("accepts paired MCP facade and ACP retirement only after a modeled OS boot ch
     retirement_kind: "os_boot_changed", retired_os_boot_identity: osBootIdentity,
   });
 });
+
+it("enforces cross-store 256-char ':' acp_slot parity, STRICT protected_session_homes, and partial scope indexes", () => {
+  const root = fixtureRoot();
+  const file = join(root, HOST_STATE_FILE);
+  const state = openHostState({ stateDir: root, now: () => new Date(stamp) });
+  const maxSlot = `session:${"a".repeat(248)}`;
+
+  try {
+    expect(maxSlot.length).toBe(256);
+    state.setFence("run-isolation", assignmentId, 3);
+    state.insertWorkspace(workspace(root));
+
+    for (const invalidSlot of [".leading", "_leading", "-leading", ":leading", "a".repeat(257)]) {
+      expect(() =>
+        state.putReceipt(
+          {
+            ...receipt(state, "session.create"),
+            commandId: "72eb2cf1-2301-4d31-b286-374809bd8639",
+          },
+          { kind: "producer", outputBindingCount: 0 },
+          {
+            ...reservation(root, "acp_session"),
+            executionId: "82eb2cf1-2301-4d31-b286-374809bd8639",
+            owner: {
+              kind: "acp_session",
+              commandId: "72eb2cf1-2301-4d31-b286-374809bd8639",
+              runId: "run-isolation",
+              assignmentId,
+              epoch: 3,
+              slot: invalidSlot,
+            },
+          },
+        ),
+      ).toThrow();
+    }
+
+    const base = reservation(root, "acp_session");
+
+    state.putReceipt(
+      receipt(state, "session.create"),
+      { kind: "producer", outputBindingCount: 0 },
+      {
+        ...base,
+        owner: {
+          kind: "acp_session",
+          commandId,
+          runId: "run-isolation",
+          assignmentId,
+          epoch: 3,
+          slot: maxSlot,
+        },
+      },
+    );
+    expect(state.isolation.get(executionId)?.acp_slot).toBe(maxSlot);
+    expect(state.protectedSessionHomes.readBinding(commandId)).toEqual({
+      slot: maxSlot,
+      hostSessionId: null,
+    });
+
+    using raw = new DatabaseSync(file);
+
+    raw.exec(`
+      UPDATE workspace_execution_state
+      SET input_digest='${"1".repeat(64)}', materialization_generation=1, materialization_digest='${"2".repeat(64)}'
+      WHERE workspace_id='${workspaceId}';
+    `);
+
+    expect(
+      raw
+        .prepare(
+          "SELECT strict FROM pragma_table_list WHERE name='protected_session_homes'",
+        )
+        .get(),
+    ).toEqual({ strict: 1 });
+    // Test table-level STRICT and slot CHECK directly without trigger short-circuiting.
+    raw.exec("DROP TRIGGER protected_session_home_insert_guard;");
+    expect(() =>
+      raw
+        .prepare(
+          `INSERT INTO protected_session_homes
+           (sequence, command_id, origin_command_id, checkpoint_command_id, slot, runner_digest, workspace_digest, home_digest)
+           VALUES (?, ?, ?, NULL, ?, ?, ?, ?)`,
+        )
+        .run("not-an-int", commandId, commandId, maxSlot, "a".repeat(64), "b".repeat(64), "c".repeat(64)),
+    ).toThrow(/datatype mismatch|cannot store/iu);
+    expect(() =>
+      raw
+        .prepare(
+          `INSERT INTO protected_session_homes
+           (command_id, origin_command_id, checkpoint_command_id, slot, runner_digest, workspace_digest, home_digest)
+           VALUES (?, ?, NULL, ?, ?, ?, ?)`,
+        )
+        .run(commandId, commandId, maxSlot, Buffer.from("blob"), "b".repeat(64), "c".repeat(64)),
+    ).toThrow(/cannot store BLOB/iu);
+    for (const badHomeSlot of [".dot", "_under", "-dash", ":colon", "a".repeat(257)]) {
+      expect(() =>
+        raw
+          .prepare(
+            `INSERT INTO protected_session_homes
+             (command_id, origin_command_id, checkpoint_command_id, slot, runner_digest, workspace_digest, home_digest)
+             VALUES (?, ?, NULL, ?, ?, ?, ?)`,
+          )
+          .run(commandId, commandId, badHomeSlot, "a".repeat(64), "b".repeat(64), "c".repeat(64)),
+      ).toThrow(/CHECK constraint/iu);
+    }
+    raw.exec("DROP TRIGGER protected_session_home_slot_guard;");
+    for (const badScopeSlot of [".dot", "_under", "-dash", ":colon", "a".repeat(257)]) {
+      expect(() =>
+        raw
+          .prepare(
+            `UPDATE isolation_process_scopes SET acp_slot=? WHERE execution_id=?`,
+          )
+          .run(badScopeSlot, executionId),
+      ).toThrow(/CHECK constraint/iu);
+    }
+    // Restore dropped triggers via openHostState or verify before closing; reopen check is not needed on this disposable DB.
+    // Re-create triggers cleanly before calling state.protectedSessionHomes.retain:
+    raw.exec(`
+      CREATE TRIGGER protected_session_home_slot_guard BEFORE UPDATE OF acp_slot ON isolation_process_scopes
+        WHEN NEW.acp_slot IS NOT OLD.acp_slot
+        BEGIN SELECT RAISE(ABORT,'Protected ACP slot is immutable'); END;
+    `);
+    // Note: retain() does not rely on insert_guard, and we verify retain() with maxSlot (256 chars + ':') right below.
+
+    state.protectedSessionHomes.retain(
+      {
+        owner: {
+          kind: "acp_session",
+          commandId,
+          runId: "run-isolation",
+          assignmentId,
+          assignmentEpoch: 3,
+          slot: maxSlot,
+        },
+        target: {
+          hostKey: state.hostKey,
+          storeId: state.storeId,
+          bootId: state.bootId,
+          capabilityDigest: proof.capabilityDigest,
+          workspace: { id: workspaceId, generation: 1 },
+        },
+        policyDigest: proof.policyDigest,
+        authorityDigest: base.authorityDigest,
+        runnerDigest: "e".repeat(64),
+      },
+      {
+        originCommandId: commandId,
+        acpSessionId: null,
+        checkpointCommandId: null,
+        homeDigest: "f".repeat(64),
+      },
+    );
+    expect(state.protectedSessionHomes.readBinding(commandId)).toEqual({
+      slot: maxSlot,
+      hostSessionId: null,
+    });
+
+    const runPlan = raw
+      .prepare(
+        "EXPLAIN QUERY PLAN SELECT 1 FROM isolation_process_scopes WHERE phase<>'retired' AND run_id=?",
+      )
+      .all() as Array<{ detail: string }>;
+    const wsPlan = raw
+      .prepare(
+        "EXPLAIN QUERY PLAN SELECT 1 FROM isolation_process_scopes WHERE phase<>'retired' AND workspace_handle=?",
+      )
+      .all() as Array<{ detail: string }>;
+
+    expect(runPlan.some((row) => row.detail.includes("isolation_scope_active_run_idx"))).toBe(true);
+    expect(wsPlan.some((row) => row.detail.includes("isolation_scope_active_workspace_idx"))).toBe(true);
+  } finally {
+    state.close();
+  }
+});
+
+it("wraps isolation-mcp-facade-store mutations in BEGIN IMMEDIATE transactions and preserves owner_conflict on parent hold", () => {
+  const root = fixtureRoot();
+  const file = join(root, HOST_STATE_FILE);
+  const host = openHostState({ stateDir: root, now: () => new Date(stamp) });
+  const child = {
+    parentExecutionId: executionId,
+    executionId: "52eb2cf1-2301-4d31-b286-374809bd8639",
+    authorityDigest: "d".repeat(64),
+    hostSessionId: "62eb2cf1-2301-4d31-b286-374809bd8639",
+    expiresAt: "2026-12-21T12:01:00.000Z",
+  } as const;
+
+  try {
+    host.setFence("run-isolation", assignmentId, 3);
+    host.insertWorkspace(workspace(root));
+    host.putReceipt(
+      receipt(host, "session.create"),
+      { kind: "producer", outputBindingCount: 0 },
+      reservation(root, "acp_session"),
+      child,
+    );
+
+    // Verify BEGIN IMMEDIATE lock contention fails atomically before any update.
+    using lockHolder = new DatabaseSync(file);
+
+    lockHolder.exec("BEGIN IMMEDIATE");
+    try {
+      expect(() =>
+        host.isolationMcpFacades.register({
+          parentExecutionId: child.parentExecutionId,
+          executionId: child.executionId,
+          authorityDigest: child.authorityDigest,
+          workerPid: 304,
+          witness: { driver: "darwin_seatbelt", scopeKey: "102", monitorPid: 303 },
+        }),
+      ).toThrow(/database is locked/iu);
+      expect(host.isolationMcpFacades.get(executionId)?.phase).toBe("pending");
+    } finally {
+      if (lockHolder.isTransaction) lockHolder.exec("ROLLBACK");
+    }
+
+    // Verify mid-transaction trigger fault rolls back hold() cleanly.
+    using faultDb = new DatabaseSync(file);
+
+    faultDb.exec(`
+      CREATE TRIGGER test_facade_hold_fault AFTER UPDATE ON isolation_process_scopes
+      WHEN NEW.phase='held' AND NEW.hold_reason='scope_unverified'
+      BEGIN SELECT RAISE(ABORT, 'injected mid-tx fault'); END;
+    `);
+    try {
+      expect(() =>
+        host.isolationMcpFacades.hold({
+          parentExecutionId: child.parentExecutionId,
+          executionId: child.executionId,
+          authorityDigest: child.authorityDigest,
+        }),
+      ).toThrow(/injected mid-tx fault/u);
+      expect(host.isolationMcpFacades.get(executionId)?.phase).toBe("pending");
+      expect(host.isolation.get(executionId)?.phase).toBe("pending");
+    } finally {
+      faultDb.exec("DROP TRIGGER test_facade_hold_fault");
+    }
+
+    // Verify owner_conflict on parent is preserved when facade enters held.
+    host.isolation.hold({
+      ...proof,
+      reason: "owner_conflict",
+      nextRetryAt: stamp,
+    });
+    expect(host.isolation.get(executionId)).toMatchObject({
+      phase: "held",
+      hold_reason: "owner_conflict",
+    });
+    host.isolationMcpFacades.hold({
+      parentExecutionId: child.parentExecutionId,
+      executionId: child.executionId,
+      authorityDigest: child.authorityDigest,
+    });
+    expect(host.isolationMcpFacades.get(executionId)?.phase).toBe("held");
+    expect(host.isolation.get(executionId)).toMatchObject({
+      phase: "held",
+      hold_reason: "owner_conflict",
+    });
+  } finally {
+    host.close();
+  }
+});
+
+it("upgrades a pre-fix v34 store without STRICT, partial indexes, or 256-char ':' slots while preserving populated rows", () => {
+  const tempRoot = fixtureRoot();
+  const tempFile = join(tempRoot, HOST_STATE_FILE);
+  const child = {
+    parentExecutionId: executionId,
+    executionId: "52eb2cf1-2301-4d31-b286-374809bd8639",
+    authorityDigest: "d".repeat(64),
+    hostSessionId: "62eb2cf1-2301-4d31-b286-374809bd8639",
+    expiresAt: "2026-12-21T12:01:00.000Z",
+  } as const;
+  const seeded = openHostState({ stateDir: tempRoot, now: () => new Date(stamp) });
+  try {
+    seeded.setFence("run-isolation", assignmentId, 3);
+    seeded.insertWorkspace(workspace(tempRoot));
+    seeded.putReceipt(
+      receipt(seeded, "session.create"),
+      { kind: "producer", outputBindingCount: 0 },
+      {
+        ...reservation(tempRoot, "acp_session"),
+        owner: {
+          kind: "acp_session",
+          commandId,
+          runId: "run-isolation",
+          assignmentId,
+          epoch: 3,
+          slot: "default",
+        },
+      },
+      child,
+    );
+  } finally {
+    seeded.close();
+  }
+
+  using legacy = new DatabaseSync(tempFile);
+  const scopeSql = (
+    legacy
+      .prepare(
+        "SELECT sql FROM sqlite_schema WHERE type='table' AND name='isolation_process_scopes'",
+      )
+      .get() as { sql: string }
+  ).sql.replace(
+    /CHECK \(acp_slot IS NULL OR \(owner_kind='acp_session' AND [^)]+\)\)/u,
+    "CHECK (acp_slot IS NULL OR (owner_kind='acp_session' AND length(acp_slot) BETWEEN 1 AND 128 AND acp_slot NOT IN ('.','..') AND acp_slot NOT GLOB '*[^A-Za-z0-9._-]*'))",
+  );
+  const homeSql = (
+    legacy
+      .prepare(
+        "SELECT sql FROM sqlite_schema WHERE type='table' AND name='protected_session_homes'",
+      )
+      .get() as { sql: string }
+  ).sql
+    .replace(/\)\s*STRICT\s*$/iu, ")")
+    .replace(
+      "CHECK (length(slot) BETWEEN 1 AND 256 AND substr(slot, 1, 1) GLOB '[A-Za-z0-9]' AND slot NOT GLOB '*[^A-Za-z0-9._:-]*')",
+      "CHECK (length(slot) BETWEEN 1 AND 128)",
+    );
+  const facadeSql = (
+    legacy
+      .prepare(
+        "SELECT sql FROM sqlite_schema WHERE type='table' AND name='isolation_mcp_facades'",
+      )
+      .get() as { sql: string }
+  ).sql;
+  const triggers = legacy
+    .prepare(
+      `SELECT name, sql FROM sqlite_schema WHERE type='trigger'
+       AND (name GLOB 'isolation_scope_*' OR name GLOB 'protected_session_home_*' OR name GLOB 'isolation_mcp_facade_*')`,
+    )
+    .all() as Array<{ name: string; sql: string }>;
+
+  legacy.exec("PRAGMA foreign_keys = OFF;");
+  legacy.exec("BEGIN IMMEDIATE;");
+  legacy.exec(`
+    CREATE TEMP TABLE _bak_scopes AS SELECT * FROM isolation_process_scopes;
+    CREATE TEMP TABLE _bak_homes AS SELECT * FROM protected_session_homes;
+    CREATE TEMP TABLE _bak_facades AS SELECT * FROM isolation_mcp_facades;
+  `);
+  for (const { name } of triggers) {
+    legacy.exec(`DROP TRIGGER ${name};`);
+  }
+  legacy.exec(`
+    DROP TABLE isolation_mcp_facades;
+    DROP TABLE protected_session_homes;
+    DROP TABLE isolation_process_scopes;
+  `);
+  legacy.exec(scopeSql);
+  legacy.exec(homeSql);
+  legacy.exec(facadeSql);
+  legacy.exec(`
+    INSERT INTO isolation_process_scopes SELECT * FROM _bak_scopes;
+    INSERT INTO protected_session_homes SELECT * FROM _bak_homes;
+    INSERT INTO isolation_mcp_facades SELECT * FROM _bak_facades;
+    DROP TABLE _bak_facades;
+    DROP TABLE _bak_homes;
+    DROP TABLE _bak_scopes;
+    CREATE UNIQUE INDEX isolation_active_native_scope_uq
+      ON isolation_process_scopes(store_id,os_boot_identity,pid_namespace,driver,native_scope_key)
+      WHERE phase <> 'retired' AND native_scope_key IS NOT NULL;
+    CREATE INDEX isolation_scope_recovery_idx
+      ON isolation_process_scopes(store_id,next_retry_at,execution_id)
+      WHERE phase <> 'retired' AND next_retry_at IS NOT NULL;
+    CREATE INDEX isolation_scope_workspace_hold_idx
+      ON isolation_process_scopes(store_id,physical_key,physical_generation)
+      WHERE phase <> 'retired' AND physical_key IS NOT NULL;
+    CREATE INDEX isolation_mcp_facade_live_native_idx
+      ON isolation_mcp_facades(native_scope_key)
+      WHERE phase<>'retired' AND native_scope_key IS NOT NULL;
+  `);
+  for (const { name, sql } of triggers) {
+    if (name === "isolation_mcp_facade_hold_parent") {
+      legacy.exec(
+        sql.replace(
+          "COALESCE(hold_reason,'scope_unverified')",
+          "'scope_unverified'",
+        ),
+      );
+    } else {
+      legacy.exec(sql);
+    }
+  }
+  legacy.exec("COMMIT;");
+  legacy.exec("PRAGMA foreign_keys = ON;");
+  legacy.close();
+
+  const upgraded = openHostState({ stateDir: tempRoot, now: () => new Date(stamp) });
+
+  try {
+    expect(upgraded.isolation.get(executionId)).toMatchObject({
+      acp_slot: "default",
+      phase: "pending",
+    });
+    expect(upgraded.isolationMcpFacades.get(executionId)).toMatchObject({
+      execution_id: child.executionId,
+      phase: "pending",
+    });
+    using verifyDb = new DatabaseSync(tempFile, { readOnly: true });
+
+    expect(
+      verifyDb
+        .prepare("SELECT strict FROM pragma_table_list WHERE name='protected_session_homes'")
+        .get(),
+    ).toEqual({ strict: 1 });
+    expect(
+      verifyDb
+        .prepare(
+          "SELECT name FROM pragma_index_list('isolation_process_scopes') WHERE name IN ('isolation_scope_active_run_idx','isolation_scope_active_workspace_idx') ORDER BY name",
+        )
+        .all(),
+    ).toEqual([
+      { name: "isolation_scope_active_run_idx" },
+      { name: "isolation_scope_active_workspace_idx" },
+    ]);
+    expect(verifyDb.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+  } finally {
+    upgraded.close();
+  }
+});

@@ -4,6 +4,11 @@ import type { IsolationProcessScope } from "./isolation-store";
 
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 
+import {
+  sqliteDigestCheck,
+  sqliteSlotCheck,
+  writeTx,
+} from "./isolation-sqlite-helpers";
 import { SupervisorError } from "./types";
 
 export type ProtectedHomeOriginalOwner = Readonly<
@@ -34,23 +39,18 @@ export function protectedHomeUnavailable(message: string): never {
 }
 
 const table = "protected_session_homes";
-const digest = (column: string) =>
-  `length(${column})=64 AND ${column} NOT GLOB '*[^a-f0-9]*'`;
+const digest = sqliteDigestCheck;
 const opaque = (column: string) => `length(${column}) BETWEEN 1 AND 128`;
 
-export const PROTECTED_SESSION_HOME_SCHEMA = `
+export const PROTECTED_SESSION_HOME_ALTER_AND_TABLE_SCHEMA = `
 ALTER TABLE isolation_process_scopes ADD COLUMN acp_slot TEXT
-  CHECK (acp_slot IS NULL OR (owner_kind='acp_session' AND length(acp_slot) BETWEEN 1 AND 128
-    AND acp_slot NOT IN ('.','..') AND acp_slot NOT GLOB '*[^A-Za-z0-9._-]*'));
-CREATE TRIGGER protected_session_home_slot_guard BEFORE UPDATE OF acp_slot ON isolation_process_scopes
-  WHEN NEW.acp_slot IS NOT OLD.acp_slot
-  BEGIN SELECT RAISE(ABORT,'Protected ACP slot is immutable'); END;
+  CHECK (acp_slot IS NULL OR (owner_kind='acp_session' AND ${sqliteSlotCheck("acp_slot")}));
 CREATE TABLE ${table} (
   sequence INTEGER PRIMARY KEY,
   command_id TEXT NOT NULL UNIQUE REFERENCES isolation_process_scopes(command_id) ON DELETE RESTRICT,
   origin_command_id TEXT NOT NULL REFERENCES ${table}(command_id) ON DELETE RESTRICT,
   checkpoint_command_id TEXT UNIQUE REFERENCES ${table}(command_id) ON DELETE RESTRICT,
-  slot TEXT NOT NULL CHECK (${opaque("slot")}),
+  slot TEXT NOT NULL CHECK (${sqliteSlotCheck("slot")}),
   runner_digest TEXT NOT NULL CHECK (${digest("runner_digest")}),
   workspace_digest TEXT NOT NULL CHECK (${digest("workspace_digest")}),
   home_digest TEXT NOT NULL CHECK (${digest("home_digest")}),
@@ -63,7 +63,13 @@ CREATE TABLE ${table} (
   CHECK ((host_session_id IS NULL)=(acp_session_id IS NULL)),
   CHECK ((checkpoint_event_id IS NULL)=(retirement_digest IS NULL)),
   CHECK (checkpoint_event_id IS NULL OR host_session_id IS NOT NULL)
-);
+) STRICT;
+`;
+
+export const PROTECTED_SESSION_HOME_TRIGGERS_SCHEMA = `
+CREATE TRIGGER protected_session_home_slot_guard BEFORE UPDATE OF acp_slot ON isolation_process_scopes
+  WHEN NEW.acp_slot IS NOT OLD.acp_slot
+  BEGIN SELECT RAISE(ABORT,'Protected ACP slot is immutable'); END;
 CREATE TRIGGER protected_session_home_insert_guard BEFORE INSERT ON ${table}
 BEGIN
   SELECT CASE WHEN NEW.host_session_id IS NOT NULL OR NEW.checkpoint_event_id IS NOT NULL
@@ -160,6 +166,8 @@ BEGIN
     retirement_digest=(SELECT s.retirement_digest FROM isolation_process_scopes s WHERE s.command_id=${table}.command_id)
   WHERE host_session_id=json_extract(NEW.envelope_json,'$.hostSessionId') AND checkpoint_event_id IS NULL;
 END;`;
+
+export const PROTECTED_SESSION_HOME_SCHEMA = `${PROTECTED_SESSION_HOME_ALTER_AND_TABLE_SCHEMA}${PROTECTED_SESSION_HOME_TRIGGERS_SCHEMA}`;
 
 type HomeRow = Readonly<{
   command_id: string;
@@ -350,88 +358,81 @@ export function createProtectedSessionHomeStore(context: StoreContext) {
   }
 
   function retain(request: ProtectedHomeRequest, claim: HomeClaim): void {
-    write(() => {
-      db.exec("BEGIN IMMEDIATE");
-      try {
-        const current = scope(request.owner.commandId);
-        const { owner, target } = request;
-        const workspaceDigest = workspaceWitness(request);
+    writeTx({ write }, db, () => {
+      const current = scope(request.owner.commandId);
+      const { owner, target } = request;
+      const workspaceDigest = workspaceWitness(request);
+
+      if (
+        current?.phase !== "pending" ||
+        current.driver !== "darwin_seatbelt" ||
+        hasCompetingHome(request) ||
+        current.owner_kind !== "acp_session" ||
+        current.run_id !== owner.runId ||
+        (current.acp_slot !== null && current.acp_slot !== owner.slot) ||
+        current.assignment_id !== owner.assignmentId ||
+        current.epoch !== owner.assignmentEpoch ||
+        current.host_key !== hostKey ||
+        current.supervisor_boot_id !== bootId ||
+        current.workspace_handle !== target.workspace.id ||
+        current.workspace_generation !== target.workspace.generation ||
+        current.policy_digest !== request.policyDigest ||
+        current.authority_digest !== request.authorityDigest ||
+        current.capability_digest !== target.capabilityDigest
+      )
+        return protectedHomeUnavailable(
+          "Protected HOME no longer owns its pending create",
+        );
+
+      if (claim.acpSessionId !== null) {
+        const match = findResume(request, claim.acpSessionId);
 
         if (
-          current?.phase !== "pending" ||
-          current.driver !== "darwin_seatbelt" ||
-          hasCompetingHome(request) ||
-          current.owner_kind !== "acp_session" ||
-          current.run_id !== owner.runId ||
-          (current.acp_slot !== null && current.acp_slot !== owner.slot) ||
-          current.assignment_id !== owner.assignmentId ||
-          current.epoch !== owner.assignmentEpoch ||
-          current.host_key !== hostKey ||
-          current.supervisor_boot_id !== bootId ||
-          current.workspace_handle !== target.workspace.id ||
-          current.workspace_generation !== target.workspace.generation ||
-          current.policy_digest !== request.policyDigest ||
-          current.authority_digest !== request.authorityDigest ||
-          current.capability_digest !== target.capabilityDigest
+          !match ||
+          match.original.owner.kind !== "acp_session" ||
+          match.checkpointCommandId !== claim.checkpointCommandId ||
+          match.original.owner.commandId !== claim.originCommandId ||
+          match.homeDigest !== claim.homeDigest
         )
           return protectedHomeUnavailable(
-            "Protected HOME no longer owns its pending create",
+            "Protected continuation does not match its original HOME and checkpoint",
           );
+      } else if (
+        claim.checkpointCommandId !== null ||
+        claim.originCommandId !== owner.commandId
+      ) {
+        return protectedHomeUnavailable(
+          "A fresh protected session must have its own HOME",
+        );
+      }
 
-        if (claim.acpSessionId !== null) {
-          const match = findResume(request, claim.acpSessionId);
+      const recorded = read(owner.commandId);
 
-          if (
-            !match ||
-            match.original.owner.kind !== "acp_session" ||
-            match.checkpointCommandId !== claim.checkpointCommandId ||
-            match.original.owner.commandId !== claim.originCommandId ||
-            match.homeDigest !== claim.homeDigest
-          )
-            return protectedHomeUnavailable(
-              "Protected continuation does not match its original HOME and checkpoint",
-            );
-        } else if (
-          claim.checkpointCommandId !== null ||
-          claim.originCommandId !== owner.commandId
-        ) {
+      if (recorded) {
+        if (
+          recorded.origin_command_id !== claim.originCommandId ||
+          recorded.checkpoint_command_id !== claim.checkpointCommandId ||
+          recorded.slot !== owner.slot ||
+          recorded.runner_digest !== request.runnerDigest ||
+          recorded.workspace_digest !== workspaceDigest ||
+          recorded.home_digest !== claim.homeDigest
+        )
           return protectedHomeUnavailable(
-            "A fresh protected session must have its own HOME",
+            "Protected HOME replay changed its retained evidence",
           );
-        }
-
-        const recorded = read(owner.commandId);
-
-        if (recorded) {
-          if (
-            recorded.origin_command_id !== claim.originCommandId ||
-            recorded.checkpoint_command_id !== claim.checkpointCommandId ||
-            recorded.slot !== owner.slot ||
-            recorded.runner_digest !== request.runnerDigest ||
-            recorded.workspace_digest !== workspaceDigest ||
-            recorded.home_digest !== claim.homeDigest
-          )
-            return protectedHomeUnavailable(
-              "Protected HOME replay changed its retained evidence",
-            );
-        } else {
-          db.prepare(
-            `INSERT INTO ${table} (command_id,origin_command_id,checkpoint_command_id,slot,runner_digest,workspace_digest,home_digest)
-            VALUES (?,?,?,?,?,?,?)`,
-          ).run(
-            owner.commandId,
-            claim.originCommandId,
-            claim.checkpointCommandId,
-            owner.slot,
-            request.runnerDigest,
-            workspaceDigest,
-            claim.homeDigest,
-          );
-        }
-        db.exec("COMMIT");
-      } catch (error) {
-        if (db.isTransaction) db.exec("ROLLBACK");
-        throw error;
+      } else {
+        db.prepare(
+          `INSERT INTO ${table} (command_id,origin_command_id,checkpoint_command_id,slot,runner_digest,workspace_digest,home_digest)
+          VALUES (?,?,?,?,?,?,?)`,
+        ).run(
+          owner.commandId,
+          claim.originCommandId,
+          claim.checkpointCommandId,
+          owner.slot,
+          request.runnerDigest,
+          workspaceDigest,
+          claim.homeDigest,
+        );
       }
     });
   }

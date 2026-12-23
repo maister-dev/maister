@@ -19348,13 +19348,13 @@
               "nulls": "last"
             },
             {
-              "expression": "host_store_id",
+              "expression": "workspace_handle",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
             },
             {
-              "expression": "workspace_handle",
+              "expression": "host_store_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -19397,7 +19397,34 @@
           "isUnique": false,
           "with": {},
           "method": "btree",
-          "where": "\"execution_isolation_bindings\".\"command_id\" IS NOT NULL AND \"execution_isolation_bindings\".\"state\" <> 'retired'",
+          "where": "\"execution_isolation_bindings\".\"run_id\" IS NOT NULL AND \"execution_isolation_bindings\".\"state\" <> 'retired'",
+          "concurrently": false
+        },
+        "isolation_binding_run_projection_idx": {
+          "name": "isolation_binding_run_projection_idx",
+          "columns": [
+            {
+              "expression": "run_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "assignment_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "slot_key",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
           "concurrently": false
         }
       },

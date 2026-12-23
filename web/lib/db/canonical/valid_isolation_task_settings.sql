@@ -6,11 +6,11 @@ AS $function$
 DECLARE
   slots jsonb := settings->'sessions';
 BEGIN
-  IF jsonb_typeof(slots) IS DISTINCT FROM 'array' THEN RETURN version IS NULL AND NOT (settings ? 'isolationWorkspaceDecision'); END IF;
+  IF jsonb_typeof(slots) IS DISTINCT FROM 'array' THEN RETURN (version IS NULL AND NOT (settings ? 'isolationWorkspaceDecision')) IS TRUE; END IF;
   IF version IS NULL THEN
-    RETURN NOT (settings ? 'isolationWorkspaceDecision') AND NOT EXISTS (
+    RETURN (NOT (settings ? 'isolationWorkspaceDecision') AND NOT EXISTS (
       SELECT 1 FROM jsonb_array_elements(slots) item WHERE item ? 'isolationDecision'
-    );
+    )) IS TRUE;
   END IF;
   RETURN (version = 1 AND settings->'version' = '2'::jsonb AND jsonb_array_length(slots) BETWEEN 1 AND 64
     AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(slots) item WHERE

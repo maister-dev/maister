@@ -113,6 +113,7 @@ export function readCommandIsolationRetirement(
     : undefined;
   const slot =
     binding?.slot ??
+    scope.acp_slot ??
     (applied?.owner.kind === "acp_session" ? applied.owner.slot : undefined);
 
   if (
@@ -151,7 +152,7 @@ export function readCommandIsolationRetirement(
       return;
     if (scope.compacted_at) {
       if (
-        !binding?.hostSessionId ||
+        (scope.driver !== "linux_bwrap" && !binding?.hostSessionId) ||
         canonicalCommandJson(receipt.body) !==
           canonicalCommandJson({ retired: true })
       )

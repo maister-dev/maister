@@ -6,11 +6,11 @@ import { z } from "zod";
 import { canonicalCommandJson } from "../../runtime/command-json";
 
 import { HostRuntimeEventError } from "./host-runtime-errors";
+import { sqliteDigestCheck, writeTx } from "./isolation-sqlite-helpers";
 
 export const ISOLATION_MCP_FACADE_TABLE = "isolation_mcp_facades";
 const table = ISOLATION_MCP_FACADE_TABLE;
-const digest = (column: string) =>
-  `length(${column})=64 AND ${column} NOT GLOB '*[^0-9a-f]*'`;
+const digest = sqliteDigestCheck;
 const uuid = (
   column: string,
 ) => `length(${column})=36 AND substr(${column},9,1)='-'
@@ -38,7 +38,7 @@ export const ISOLATION_MCP_FACADE_GUARDS = [
 export const ISOLATION_MCP_FACADE_INDEX =
   "isolation_mcp_facade_live_native_idx";
 
-export const ISOLATION_MCP_FACADE_SCHEMA = `
+export const ISOLATION_MCP_FACADE_TABLE_SCHEMA = `
 CREATE TABLE ${table} (
   parent_execution_id TEXT PRIMARY KEY NOT NULL REFERENCES isolation_process_scopes(execution_id) ON DELETE RESTRICT,
   execution_id TEXT NOT NULL UNIQUE CHECK (${uuid("execution_id")} AND execution_id<>parent_execution_id),
@@ -79,6 +79,9 @@ CREATE TABLE ${table} (
 ) STRICT;
 CREATE INDEX ${ISOLATION_MCP_FACADE_INDEX} ON ${table}(native_scope_key)
   WHERE phase<>'retired' AND native_scope_key IS NOT NULL;
+`;
+
+export const ISOLATION_MCP_FACADE_TRIGGERS_SCHEMA = `
 CREATE TRIGGER isolation_mcp_facade_insert_guard BEFORE INSERT ON ${table} BEGIN
   SELECT CASE WHEN NEW.phase<>'pending' OR NEW.native_scope_key IS NOT NULL
     OR EXISTS (SELECT 1 FROM isolation_process_scopes WHERE execution_id=NEW.execution_id)
@@ -175,9 +178,11 @@ CREATE TRIGGER isolation_mcp_facade_parent_compaction AFTER UPDATE OF compacted_
     WHERE parent_execution_id=NEW.execution_id; END;
 CREATE TRIGGER isolation_mcp_facade_hold_parent AFTER UPDATE OF phase ON ${table}
   WHEN NEW.phase='held'
-  BEGIN UPDATE isolation_process_scopes SET phase='held',hold_reason='scope_unverified'
+  BEGIN UPDATE isolation_process_scopes SET phase='held',hold_reason=COALESCE(hold_reason,'scope_unverified')
     WHERE execution_id=NEW.parent_execution_id AND phase<>'retired'; END;
 `;
+
+export const ISOLATION_MCP_FACADE_SCHEMA = `${ISOLATION_MCP_FACADE_TABLE_SCHEMA}${ISOLATION_MCP_FACADE_TRIGGERS_SCHEMA}`;
 
 const digestSchema = z.string().regex(/^[0-9a-f]{64}$/u);
 const keySchema = z
@@ -335,7 +340,7 @@ export function createIsolationMcpFacadeStore(
   }
 
   function register(input: IsolationMcpFacadeRegistration): void {
-    storage.write(() => {
+    writeTx(storage, db, () => {
       const claim = registration.parse(input);
       const found = verify(claim);
       const encoded = canonicalCommandJson(claim.witness);
@@ -372,7 +377,7 @@ export function createIsolationMcpFacadeStore(
   }
 
   function hold(input: IsolationMcpFacadeProof): void {
-    storage.write(() => {
+    writeTx(storage, db, () => {
       const found = verify(proof.parse(input));
 
       if (found.phase === "retired")
@@ -384,7 +389,7 @@ export function createIsolationMcpFacadeStore(
   }
 
   function retire(input: IsolationMcpFacadeRetirement): void {
-    storage.write(() => {
+    writeTx(storage, db, () => {
       const claim = retirement.parse(input);
       const found = verify(claim);
       const observedBoot =

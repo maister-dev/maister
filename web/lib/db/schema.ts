@@ -20358,8 +20358,9 @@ export const executionIsolationBindings = pgTable(
     uniqueIndex("isolation_binding_incarnation_uq").on(t.incarnationId).where(sql`${t.incarnationId} IS NOT NULL`),
     uniqueIndex("isolation_binding_execution_uq").on(t.executionHostId, t.hostStoreId, t.executionId).where(sql`${t.executionId} IS NOT NULL`),
     index("isolation_binding_due_idx").on(t.executionHostId, t.hostStoreId, t.nextRetryAt, t.id).where(sql`${t.state} <> 'retired' AND ${t.nextRetryAt} IS NOT NULL`),
-    index("isolation_binding_workspace_idx").on(t.executionHostId, t.hostStoreId, t.workspaceHandle, t.workspaceGeneration).where(sql`${t.state} <> 'retired' AND ${t.workspaceHandle} IS NOT NULL`),
-    index("isolation_binding_run_idx").on(t.runId, t.assignmentId, t.id).where(sql`${t.commandId} IS NOT NULL AND ${t.state} <> 'retired'`),
+    index("isolation_binding_workspace_idx").on(t.executionHostId, t.workspaceHandle, t.hostStoreId, t.workspaceGeneration).where(sql`${t.state} <> 'retired' AND ${t.workspaceHandle} IS NOT NULL`),
+    index("isolation_binding_run_idx").on(t.runId, t.assignmentId, t.id).where(sql`${t.runId} IS NOT NULL AND ${t.state} <> 'retired'`),
+    index("isolation_binding_run_projection_idx").on(t.runId, t.assignmentId, t.slotKey),
     check("isolation_binding_owner_ck", sql`(
       num_nonnulls(${t.commandId}, ${t.operationId}) = 1
       AND ((${t.commandId} IS NOT NULL AND num_nonnulls(${t.runId}, ${t.assignmentId}, ${t.assignmentEpoch}) = 3 AND ${t.assignmentEpoch} > 0
