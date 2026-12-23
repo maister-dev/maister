@@ -484,6 +484,7 @@ async function runOwnedVitest({ slice, files, evidenceDirectory, owningInvocatio
   const observation = process.env.MAISTER_TEST_OBSERVATION_ID;
   const recordLane = process.env.MAISTER_TEST_CI_RECEIPT === "1" && observation && !project && slice !== "isolation";
   const timeModules = recordLane && slice === "web" && files.every(file => laneSuites.web.includes(file));
+  if (recordLane) args.push("--reporter=" + fileURLToPath(new URL("./case-failure-reporter.mjs", import.meta.url)));
   if (timeModules) args.push("--reporter=" + fileURLToPath(new URL("./web-module-timing-reporter.mjs", import.meta.url)));
   // Nested Vitest helpers cannot publish evidence for their outer lane.
   delete env.MAISTER_TEST_CI_RECEIPT;

@@ -226,6 +226,13 @@ includes both individual migration timings.
 
 ### CI attempt diagnostics
 
+Look for `browser-case-failed` and `vitest-case-failed` in the live log
+when cancellation interrupts a suite before its final summary. The browser
+wrapper and CI receipt lanes using the A/B Vitest runner emit the case file,
+duration and available source coordinates at failure time. These events
+omit assertion values, titles and request data. They cannot establish a
+successful run or replace collection and cleanup receipts.
+
 Isolation, the combined gate, image, native install and Stage D keep their
 mandatory reports at their original paths. `observe-tests.mjs cold
 --qualification <group>` leaves the evidence directory with the child.

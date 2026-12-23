@@ -60,6 +60,25 @@ export default class SelectionReporter implements Reporter {
   }
 
   onTestEnd(test: TestCase, result: TestResult): void {
+    // A cancelled suite never prints Playwright's final error summary.
+    // Keep source coordinates without assertion data, URLs or request bodies.
+    if (result.status !== "passed" && result.status !== "skipped") {
+      const failure = result.error?.location;
+
+      process.stderr.write(
+        JSON.stringify({
+          event: "browser-case-failed",
+          invocationId: process.env.MAISTER_TEST_WORKTREE_INVOCATION_ID,
+          project: test.parent.project()?.name,
+          file: path.basename(test.location.file),
+          declaration: test.location.line,
+          status: result.status,
+          durationMs: result.duration,
+          failureFile: failure && path.basename(failure.file),
+          failureLine: failure?.line,
+        }) + "\n",
+      );
+    }
     if (
       test.parent.project()?.name === "setup" &&
       path.basename(test.location.file) === "auth.setup.ts" &&
