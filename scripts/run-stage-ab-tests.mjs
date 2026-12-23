@@ -47,6 +47,7 @@ export const laneSuites = {
     "lib/execution-host/__tests__/isolation-create-ack.integration.test.ts",
     "lib/execution-host/__tests__/isolation-create-race.integration.test.ts",
     "lib/execution-host/__tests__/isolation-follow-up.integration.test.ts",
+    "lib/execution-host/__tests__/isolation-interruption-matrix.integration.test.ts",
     "lib/execution-isolation/__tests__/agent-authority.integration.test.ts",
     "lib/execution-isolation/__tests__/flow-authority.integration.test.ts",
     "lib/execution-isolation/__tests__/preflight.integration.test.ts",

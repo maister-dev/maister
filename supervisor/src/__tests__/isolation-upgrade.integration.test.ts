@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -162,22 +163,133 @@ it("IT-ISO-03 reopens a populated v31 SQLite store as v34 with the original owne
   }
 });
 
-it("IT-ISO-03 refuses an overlapping pilot fingerprint without changing bytes", () => {
+it("IT-ISO-03 refuses overlapping pilot fingerprints without changing a single byte or creating WAL/SHM files", () => {
+  for (const [table, sqlStatement] of [
+    ["operation_receipts", "CREATE TABLE operation_receipts (id TEXT); INSERT INTO operation_receipts VALUES ('retained');"],
+    ["session_isolation_scopes", "CREATE TABLE session_isolation_scopes (id TEXT); INSERT INTO session_isolation_scopes VALUES ('retained');"],
+    ["workspace_root_identities", "CREATE TABLE workspace_root_identities (id TEXT); INSERT INTO workspace_root_identities VALUES ('retained');"],
+  ] as const) {
+    const root = fixtureRoot();
+    const file = join(root, HOST_STATE_FILE);
+
+    {
+      using pilot = new DatabaseSync(file);
+      pilot.exec(`${sqlStatement} PRAGMA user_version=31`);
+    }
+    const before = readFileSync(file);
+    const beforeSha256 = createHash("sha256").update(before).digest("hex");
+
+    expect(readdirSync(root), `pre-open files for ${table}`).toEqual([HOST_STATE_FILE]);
+    expect(() => openHostState({ stateDir: root })).toThrow(
+      /Host state|host state/u,
+    );
+    const after = readFileSync(file);
+    const afterSha256 = createHash("sha256").update(after).digest("hex");
+
+    expect(afterSha256, `byte-exact SHA-256 for ${table}`).toBe(beforeSha256);
+    expect(after, `byte-exact contents for ${table}`).toEqual(before);
+    expect(readdirSync(root), `no stray WAL/SHM files for ${table}`).toEqual([HOST_STATE_FILE]);
+  }
+});
+
+it("IT-ISO-03 rolls back an interrupted v31 -> v34 BEGIN IMMEDIATE DDL upgrade atomically and succeeds on retry", () => {
   const root = fixtureRoot();
   const file = join(root, HOST_STATE_FILE);
+  const old = openHostState({ stateDir: root, now: () => new Date(stamp) });
+  const { hostKey, storeId } = old;
 
-  {
-    using pilot = new DatabaseSync(file);
-    pilot.exec(
-      "CREATE TABLE operation_receipts (id TEXT); INSERT INTO operation_receipts VALUES ('retained'); PRAGMA user_version=31",
-    );
+  try {
+    old.setFence("run-isolation", assignmentId, 3);
+    old.insertWorkspace(workspace(root));
+    old.reserveProducerReceipt(receipt(old, "session.create"), 0);
+    expect(
+      old.applyCompanyBinding({
+        companyId: "company-rollback",
+        action: "install",
+        grantRevision: 2,
+        bindingDigest: "a".repeat(64),
+      }),
+    ).toBe("applied");
+  } finally {
+    old.close();
   }
-  const before = readFileSync(file);
 
-  expect(() => openHostState({ stateDir: root })).toThrow(
-    /Host state|host state/u,
-  );
-  expect(readFileSync(file)).toEqual(before);
+  using predecessor = new DatabaseSync(file);
+  removeIsolationStoreSchema(predecessor);
+  // Inject a conflicting trigger name that collides mid-DDL inside installIsolationSchema's BEGIN IMMEDIATE
+  // after ISOLATION_STORE_SCHEMA and ALTER TABLE acp_slot have executed in the same transaction.
+  predecessor.exec(`
+    PRAGMA user_version=31;
+    CREATE TRIGGER protected_session_home_slot_guard BEFORE INSERT ON workspaces BEGIN SELECT 1; END;
+  `);
+
+  expect(() => openHostState({ stateDir: root })).toThrow(/host state/iu);
+  expect(predecessor.prepare("PRAGMA user_version").get()).toEqual({
+    user_version: 31,
+  });
+  expect(
+    predecessor
+      .prepare(
+        "SELECT name FROM sqlite_schema WHERE name IN ('isolation_process_scopes','protected_session_homes','isolation_mcp_facades') OR name GLOB 'isolation_scope_*'",
+      )
+      .all(),
+  ).toEqual([]);
+  expect(predecessor.prepare("PRAGMA integrity_check").all()).toEqual([
+    { integrity_check: "ok" },
+  ]);
+  expect(predecessor.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+
+  predecessor.exec("DROP TRIGGER protected_session_home_slot_guard;");
+
+  // Also simulate BEGIN IMMEDIATE write-lock contention on v31 -> v34 upgrade.
+  using lockHolder = new DatabaseSync(file);
+  lockHolder.exec("BEGIN IMMEDIATE");
+  try {
+    expect(() => openHostState({ stateDir: root })).toThrow(/host state/iu);
+    expect(predecessor.prepare("PRAGMA user_version").get()).toEqual({
+      user_version: 31,
+    });
+    expect(
+      predecessor
+        .prepare(
+          "SELECT name FROM sqlite_schema WHERE name IN ('isolation_process_scopes','protected_session_homes','isolation_mcp_facades')",
+        )
+        .all(),
+    ).toEqual([]);
+  } finally {
+    if (lockHolder.isTransaction) lockHolder.exec("ROLLBACK");
+  }
+
+  const upgraded = openHostState({ stateDir: root, now: () => new Date(stamp) });
+
+  try {
+    expect(predecessor.prepare("PRAGMA user_version").get()).toEqual({
+      user_version: 34,
+    });
+    expect(upgraded.hostKey).toBe(hostKey);
+    expect(upgraded.storeId).toBe(storeId);
+    expect(upgraded.getFence("run-isolation")).toMatchObject({ epoch: 3 });
+    expect(upgraded.getWorkspace(workspaceId)?.realPath).toBe(root);
+    expect(upgraded.getReceipt(commandId)?.phase).toBe("accepted");
+    expect(upgraded.getActiveCompanyBinding("company-rollback")).toMatchObject({
+      companyId: "company-rollback",
+      revision: 2,
+    });
+    expect(
+      predecessor
+        .prepare(
+          "SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('isolation_process_scopes','protected_session_homes','isolation_mcp_facades') ORDER BY name",
+        )
+        .all(),
+    ).toEqual([
+      { name: "isolation_mcp_facades" },
+      { name: "isolation_process_scopes" },
+      { name: "protected_session_homes" },
+    ]);
+    expect(predecessor.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+  } finally {
+    upgraded.close();
+  }
 });
 
 it("rolls back the v32 sidecar and version on a failed foreign-key audit, then retries the upgrade", () => {

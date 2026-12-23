@@ -1,8 +1,17 @@
 import type { ExecutionHostRead } from "../../../../runtime/execution-host-reads";
+import type {
+  NodeAttemptOutputRepair,
+  NodeAttemptOutputRepairSnapshot,
+} from "@/lib/flows/graph/output-repair";
 
 import { createHash, randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { eq, sql } from "drizzle-orm";
@@ -21,19 +30,33 @@ import {
   isolationPolicyDigest,
   type EffectiveIsolationPolicy,
 } from "../../../../runtime/isolation-access-policy";
+import {
+  HOST_STATE_FILE,
+  openHostState,
+} from "../../../../supervisor/src/host-state";
+import { removeIsolationStoreSchema } from "../../../../supervisor/src/__tests__/_fixtures/legacy-host-state";
 
 import { seedInFlightIsolationUpgrade } from "./isolation-upgrade-fixture";
 
 import * as dbSchema from "@/lib/db/schema";
 import { executionIsolationBindings } from "@/lib/db/schema";
+import { operationalHostBaselineV3Schema } from "@/lib/agents/operational-baseline";
+import { createMigrationRootThrough } from "@/lib/db/m43-cutover-migration-root";
+import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import {
   getCommand,
   claimDelivering,
   markFailed,
   markSucceeded,
 } from "@/lib/execution-host/commands";
+import { companyBindingDigest } from "@/lib/execution-host/company-grants";
 import { applyWorkspaceEvidence } from "@/lib/execution-host/events/workspace-prepare-projector";
 import { ExecutionEventProjectionError } from "@/lib/execution-host/events/projector";
+import {
+  enqueueWorkspaceIntegrityAdvance,
+  enqueueWorkspaceIntegrityCapture,
+  loadFreshIntegrityLimitsSnapshot,
+} from "@/lib/execution-host/operational-integrity";
 import { holdOutboundCommandForReceipt } from "@/lib/execution-host/outbound-command-continuity";
 import { assertExecutionHostReadOwner } from "@/lib/execution-host/transports/read-authority";
 import {
@@ -42,6 +65,15 @@ import {
   foldWorkspaceIsolationRetirement,
   WorkspaceIsolationSettlementError,
 } from "@/lib/execution-host/workspace-isolation-retirement";
+import { readRunIsolationProjection } from "@/lib/execution-isolation/run-projection";
+import { findResumableOperationalPreserveClaim } from "@/lib/gc/operational-remote-disposition";
+import { getRunTimeline } from "@/lib/queries/run";
+import { bindExternalOperation } from "@/lib/tokens/external-operation";
+import {
+  externalRequestDigest,
+  operationIdentity,
+  qualifiedNativeKey,
+} from "@/lib/tokens/external-operation-key";
 import { testRunnerSnapshot } from "@/lib/__tests__/runner-fixtures";
 import {
   seedLocalHost,
@@ -51,10 +83,23 @@ import {
 import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
 import {
   declareCurrentTestDatabaseWriter,
+  startBarePostgresTestDb,
   startMainPostgresTestDb,
   startMainPostgresTestDbUpTo,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+
+let currentTestDb: StartedPostgresTestDb["db"] | undefined;
+
+vi.mock("@/lib/db/client", () => ({
+  getDb: () => {
+    if (!currentTestDb) {
+      throw new Error("Test DB is not active for getDb()");
+    }
+
+    return currentTestDb;
+  },
+}));
 
 const predecessor = "0544_output_repair_and_rework_session";
 
@@ -1444,4 +1489,1945 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
       await database.stop();
     }
   });
+});
+
+const migrationsFolder = resolve("lib/db/migrations");
+
+function makeLegacyTaskPayload(args: {
+  projectId: string;
+  taskId: string;
+  userId: string;
+  hostId: string;
+  runnerId: string;
+  digest: string;
+}) {
+  const profile = testRunnerSnapshot(args.runnerId);
+  const { provider: _provider, env: _environment, ...runnerSnapshot } = profile;
+  const commit = "a".repeat(40);
+  const requestWitness = {
+    metadataToken: args.digest,
+    sourceRevision: "0",
+  };
+  const sourceWitness = {
+    commit,
+    hostId: args.hostId,
+    sourceRevision: "0",
+    binding: {},
+  };
+  const settings = {
+    version: 2,
+    kind: "flow",
+    workspace: "worktree",
+    agentId: null,
+    definitionSha256: null,
+    flowId: "fixture-flow",
+    flowRefId: "fixture:flow",
+    flowRevisionId: "fixture-revision",
+    packageInstallId: null,
+    baseBranch: "main",
+    baseCommit: commit,
+    targetBranch: "main",
+    promotionMode: "pull_request",
+    autoPromote: true,
+    deliveryPolicy: {
+      strategy: "pull_request",
+      push: "on_success",
+      trigger: "auto_on_ready",
+      targetBranch: "main",
+    },
+    executionPolicy: { preset: "supervised" },
+    resolvedCapabilitySet: {
+      flowRevisionId: "fixture-revision",
+      flowOrigin: "git",
+      capabilities: [],
+      mcps: [],
+    },
+    capabilityResolutionDigest: args.digest,
+    taskSettingsDigest: args.digest,
+    resolutionToken: args.digest,
+    sessions: [
+      {
+        sessionName: "default",
+        runnerId: args.runnerId,
+        runnerSnapshot,
+        runnerConfigDigest: args.digest,
+      },
+    ],
+  };
+  const input = {
+    version: 2,
+    projectId: args.projectId,
+    taskId: args.taskId,
+    number: 1,
+    title: "T38 task",
+    prompt: "T38 prompt",
+    statementRevision: null,
+    sourceVersion: null,
+    target: "main",
+    deliveryTarget: "main",
+    clarifications: [],
+  };
+
+  return { requestWitness, sourceWitness, settings, input };
+}
+
+function seedSupervisorStoreAtV31(root: string): {
+  hostKey: string;
+  storeId: string;
+  commandId: string;
+  workspaceId: string;
+} {
+  const file = join(root, HOST_STATE_FILE);
+  const stamp = "2026-12-21T12:00:00.000Z";
+  const digest = "a".repeat(64);
+  const workspaceId = `ws_${"b".repeat(32)}`;
+  const commandId = randomUUID();
+  const assignmentId = randomUUID();
+  const state = openHostState({ stateDir: root, now: () => new Date(stamp) });
+  const { hostKey, storeId } = state;
+
+  try {
+    state.setFence("t38-supervisor-run", assignmentId, 2);
+    state.insertWorkspace({
+      id: workspaceId,
+      runId: "t38-supervisor-run",
+      projectSlug: "t38-project",
+      kind: "directory",
+      path: root,
+      realPath: root,
+      repoPath: null,
+      runDir: root,
+      adoptedAt: stamp,
+      releasedAt: null,
+      contextMounts: null,
+    });
+    state.reserveProducerReceipt(
+      {
+        commandId,
+        runId: "t38-supervisor-run",
+        assignmentId,
+        epoch: 2,
+        kind: "session.create",
+        hostKey,
+        hostSessionId: null,
+        phase: "accepted",
+        requestDigest: digest,
+        eventId: null,
+        httpStatus: 202,
+        body: {},
+        receivedAt: stamp,
+        completedAt: null,
+      },
+      0,
+    );
+    state.applyCompanyBinding({
+      companyId: "t38-company",
+      action: "install",
+      grantRevision: 1,
+      bindingDigest: digest,
+    });
+  } finally {
+    state.close();
+  }
+
+  using raw = new DatabaseSync(file);
+
+  removeIsolationStoreSchema(raw);
+  raw.exec("PRAGMA user_version=31");
+
+  return { hostKey, storeId, commandId, workspaceId };
+}
+
+function buildPromptCommandParams(args: {
+  commandId: string;
+  runId: string;
+  assignmentId: string;
+  hostSessionId: string;
+  runSessionId: string;
+  incarnationId: string;
+  promptOrdinal?: number;
+}) {
+  const fence = {
+    runId: args.runId,
+    assignmentId: args.assignmentId,
+    assignmentEpoch: 1,
+  };
+  const canonical = canonicalCommandJson({
+    requestVersion: 2,
+    command: { id: args.commandId, kind: "session.prompt" },
+    fence,
+    target: { hostSessionId: args.hostSessionId },
+    payload: { prompt: "Check" },
+  });
+  const reference = {
+    ...fence,
+    version: 1,
+    variant: "initial",
+    runSessionId: args.runSessionId,
+    incarnationId: args.incarnationId,
+    turnId: randomUUID(),
+    promptOrdinal: args.promptOrdinal ?? 0,
+  };
+
+  return {
+    ownerKind: "agent_turn",
+    ownerRef: reference,
+    logicalOperationKey: args.commandId,
+    requestSchema: "maister.command.request.v2",
+    requestSha256: createHash("sha256").update(canonical).digest("hex"),
+    requestCanonicalJson: canonical,
+  };
+}
+
+async function seedT38PredecessorDatabase(database: StartedPostgresTestDb) {
+  const { db, pool } = database;
+  const issuedAt = new Date("2026-12-21T12:00:00.000Z");
+  const issuedAtIso = issuedAt.toISOString();
+  const digestA = "a".repeat(64);
+  const digestB = "b".repeat(64);
+  const digestC = "c".repeat(64);
+  const digestD = "d".repeat(64);
+  const wsHandle = `ws_${"e".repeat(32)}`;
+  const project = await seedProjectRow(db);
+  const userId = randomUUID();
+  const runnerId = randomUUID();
+  const taskId = randomUUID();
+  const profile = testRunnerSnapshot(runnerId);
+
+  await pool.query(
+    "INSERT INTO users (id, email, role) VALUES ($1, $2, 'admin')",
+    [userId, `${userId}@fixture.test`],
+  );
+  await pool.query(
+    "INSERT INTO platform_acp_runners (id, adapter, capability_agent, model, provider) VALUES ($1, $2, $3, $4, $5)",
+    [
+      runnerId,
+      profile.adapter,
+      profile.capabilityAgent,
+      profile.model,
+      profile.provider,
+    ],
+  );
+  await pool.query(
+    "INSERT INTO tasks (id, project_id, number, title, prompt) VALUES ($1, $2, 1, 'T38 task', 'T38 prompt')",
+    [taskId, project.id],
+  );
+
+  let { rows: companyRows } = await pool.query<{ id: string }>(
+    "SELECT id FROM companies LIMIT 1",
+  );
+
+  if (companyRows.length === 0) {
+    const cid = randomUUID();
+
+    await pool.query(
+      "INSERT INTO companies (id, slug, name) VALUES ($1, $2, $3)",
+      [cid, `comp-${cid.slice(0, 8)}`, "T38 Company"],
+    );
+    companyRows = [{ id: cid }];
+  }
+
+  const companyId = companyRows[0].id;
+  const hostId = randomUUID();
+  const hostKey = `eh_${hostId.replaceAll("-", "")}`;
+
+  await db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx.insert(dbSchema.executionHosts).values({
+      id: hostId,
+      hostKey,
+      kind: "outbound",
+      displayName: "T38 Mixed Host",
+      transport: { kind: "outbound" },
+      capabilities: {
+        protocolVersion: 1,
+        supervisorVersion: "0.0.1-v31",
+        workspaceProtocol: [1],
+        operationalWorkspace: {
+          version: 1,
+          diagnosticArchive: true,
+          worktreeBranch: true,
+          companyWorkspace: true,
+        },
+        adapters: [],
+      },
+      readiness: "ready",
+      lastBootId: randomUUID(),
+      lastSeenAt: issuedAt,
+    });
+  });
+  await pool.query(
+    `INSERT INTO execution_host_enrollments (host_id, instance_id, store_id)
+     VALUES ($1, $2, 'store-t38-v31')`,
+    [hostId, randomUUID()],
+  );
+  const companyBinding = companyBindingDigest({
+    hostId,
+    companyId,
+    offerRevision: null,
+  });
+
+  await pool.query(
+    `INSERT INTO execution_host_company_grants
+      (host_id, company_id, revision, binding_digest, approved_by_user_id, applied_at, binding_ack_generation, binding_ack_action)
+     VALUES ($1, $2, 1, $3, $4, $5, 1, 'install')`,
+    [hostId, companyId, companyBinding, userId, issuedAt],
+  );
+  await pool.query(
+    "INSERT INTO platform_runtime_settings (id) VALUES ('singleton') ON CONFLICT DO NOTHING",
+  );
+
+  // 1. External operation receipt + task launch request & intent.
+  const scratchRunId = await seedRun(db, { projectId: project.id });
+  const operationId = randomUUID();
+  const tokenId = randomUUID();
+  const tuple = {
+    kind: "externalScratchStart",
+    version: 1,
+    destination: `/api/v1/ext/projects/${project.slug}/scratch-runs`,
+    key: randomUUID(),
+  };
+  const opKey = operationIdentity(tokenId, tuple);
+  const opDigest = externalRequestDigest({ draftId: randomUUID() });
+
+  await pool.query(
+    `INSERT INTO external_operations(id, integration_scope_key, operation_kind, operation_version,
+      destination_key, idempotency_key, request_digest, project_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [
+      operationId,
+      opKey.integrationScopeKey,
+      opKey.operationKind,
+      opKey.operationVersion,
+      opKey.destinationKey,
+      opKey.idempotencyKey,
+      opDigest,
+      project.id,
+    ],
+  );
+  await bindExternalOperation(
+    db,
+    {
+      operationId,
+      nativeKey: qualifiedNativeKey(tokenId, tuple),
+      replay: null,
+    },
+    {
+      nativeKind: "scratch_run",
+      nativeId: scratchRunId,
+      status: "accepted",
+      httpStatus: 202,
+    },
+  );
+
+  const launchRequestId = randomUUID();
+  const legacyTask = makeLegacyTaskPayload({
+    projectId: project.id,
+    taskId,
+    userId,
+    hostId,
+    runnerId,
+    digest: digestB,
+  });
+
+  {
+    const client = await pool.connect();
+
+    try {
+      await client.query("BEGIN");
+      await client.query("SET LOCAL maister.stage_d_placement_writer='v1'");
+      await client.query(
+        `INSERT INTO task_launch_requests(id, project_id, task_id, principal_kind, principal_id, operation, request_key,
+          payload_digest, state, reservation_lane, state_version, policy_version, policy_kind, requested_at, source_deadline,
+          request_witness, source_witness)
+         VALUES ($1, $2, $3, 'session_user', $4, 'launch', $1, $5, 'accepted', 'concurrent', 2, 2, 'anyEligible',
+                 now(), now() + interval '5 minutes', $6, $7)`,
+        [
+          launchRequestId,
+          project.id,
+          taskId,
+          userId,
+          digestB,
+          legacyTask.requestWitness,
+          legacyTask.sourceWitness,
+        ],
+      );
+      await client.query(
+        `INSERT INTO task_launch_intents(id, project_id, task_id, principal_kind, principal_id, actor_user_id,
+          launch_source, operation, request_key, payload_digest, task_revision, input_revision, input_digest,
+          input_snapshot, settings_digest, settings_snapshot, basis, reservation_lane, due_at)
+         VALUES ($1, $2, $3, 'session_user', $4, $4, 'web', 'launch', $1, $5, 0, 1, $5, $6, $5, $7, $8, 'concurrent', now())`,
+        [
+          launchRequestId,
+          project.id,
+          taskId,
+          userId,
+          digestB,
+          legacyTask.input,
+          legacyTask.settings,
+          { kind: "manual", userId },
+        ],
+      );
+      await client.query("COMMIT");
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+  }
+
+  // 2. Operational V3 manifest, integrity observations, and pending diagnostic_archive disposal.
+  const opRunId = randomUUID();
+  const opAssignmentId = randomUUID();
+  const opWorkspaceId = randomUUID();
+  const resourceId = randomUUID();
+  const claimId = randomUUID();
+  const preserveId = randomUUID();
+  const releaseId = randomUUID();
+  const evidenceId = randomUUID();
+  const limits = await loadFreshIntegrityLimitsSnapshot(db, { now: issuedAt });
+
+  const resultContract = {
+    kind: "agent_operational",
+    schemaRef: "agent_operational",
+    schemaVersion: 1,
+    semanticVersion: 1,
+    required: true,
+    sha256: digestA,
+    schema: { schemaVersion: 1, fields: [] },
+    definition: { completion: { contract: "operational_v1" } },
+    provenance: { source: "test" },
+    promptAppendix: "",
+  };
+
+  await pool.query(
+    `INSERT INTO runs (id, project_id, flow_version, run_kind, agent_kind, agent_workspace, status, workspace_mode, result_contract)
+     VALUES ($1, $2, 'agent', 'agent', 'operational', 'none', 'Pending', 'own', $3)`,
+    [opRunId, project.id, resultContract],
+  );
+  await db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx.insert(dbSchema.executionAssignments).values({
+      id: opAssignmentId,
+      runId: opRunId,
+      executionHostId: hostId,
+      epoch: 1,
+      state: "active",
+      placementReason: "launch",
+    });
+  });
+  await pool.query("UPDATE runs SET execution_assignment_id=$1 WHERE id=$2", [
+    opAssignmentId,
+    opRunId,
+  ]);
+  await pool.query(
+    `INSERT INTO workspaces
+      (id, run_id, project_id, branch, ownership_kind, execution_host_id, preparation_assignment_id,
+       workspace_generation, workspace_input_digest)
+     VALUES ($1, $2, $3, 'fixture', 'host_owned', $4, $5, 1, $6)`,
+    [opWorkspaceId, opRunId, project.id, hostId, opAssignmentId, digestA],
+  );
+  await pool.query(
+    `INSERT INTO execution_commands
+      (id, run_id, execution_assignment_id, execution_host_id, assignment_epoch, kind, target_session_id,
+       payload, result, state, max_attempts, attempts, completed_at)
+     VALUES ($1, $2, $3, $4, 1, 'workspace.prepare', $5, $6, $7, 'succeeded', 3, 1, $8)`,
+    [
+      randomUUID(),
+      opRunId,
+      opAssignmentId,
+      hostId,
+      opWorkspaceId,
+      { mode: "emptyDirectory", inputDigest: digestA },
+      {
+        workspace: {
+          handle: wsHandle,
+          generation: 1,
+          mode: "emptyDirectory",
+          observedCommit: null,
+        },
+        inputDigest: digestA,
+      },
+      issuedAt,
+    ],
+  );
+  await pool.query(
+    "UPDATE workspaces SET execution_workspace_id=$1 WHERE id=$2",
+    [wsHandle, opWorkspaceId],
+  );
+  await db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx
+      .update(dbSchema.executionAssignments)
+      .set({ executionWorkspaceId: wsHandle })
+      .where(eq(dbSchema.executionAssignments.id, opAssignmentId));
+  });
+  await pool.query(
+    `INSERT INTO operational_workspace_resources
+      (id, run_id, owner_kind, project_id, role, ordinal, workspace_id, execution_host_id,
+       host_store_id, execution_workspace_id, workspace_generation, resource_kind)
+     VALUES ($1, $2, 'project', $3, 'primary', 0, $4, $5, 'store-t38-v31', $6, 1, 'plain_directory')`,
+    [resourceId, opRunId, project.id, opWorkspaceId, hostId, wsHandle],
+  );
+
+  const captureObservationId = randomUUID();
+  const advanceObservationId = randomUUID();
+  const integrityOwner = {
+    runId: opRunId,
+    executionHostId: hostId,
+    executionAssignmentId: opAssignmentId,
+    assignmentEpoch: 1,
+    workspaceHandle: wsHandle,
+    workspaceGeneration: 1,
+    attempt: 1,
+    limits,
+  };
+  const capture = await enqueueWorkspaceIntegrityCapture(db, {
+    ...integrityOwner,
+    expectedHead: null,
+    ownedBranchRef: null,
+  });
+  const captureCommandId = capture.commandId;
+
+  await pool.query(
+    `INSERT INTO operational_integrity_observations
+      (id, run_id, resource_id, command_id, execution_host_id, host_store_id, boot_id,
+       assignment_id, assignment_epoch, stage, attempt, prior_generation, generation,
+       baseline_digest, materialization_digest, limits_snapshot, limits_digest, verdict,
+       reason_codes, counters, receipt_digest, outbox_sequence, observed_at)
+     VALUES
+      ($1, $2, $3, $4, $5, 'store-t38-v31', 'boot-t38', $6, 1, 'capture', 1, NULL, 0,
+       $7, NULL, $8, $9, 'clean', '{}', '{"entries":0,"bytes":0,"durationMs":1}', $10, 1, $11)`,
+    [
+      captureObservationId,
+      opRunId,
+      resourceId,
+      captureCommandId,
+      hostId,
+      opAssignmentId,
+      digestB,
+      limits,
+      limits.digest,
+      digestA,
+      issuedAt,
+    ],
+  );
+
+  const v3Gen0Manifest = operationalHostBaselineV3Schema.parse({
+    version: 3,
+    generation: 0,
+    resourceKind: "plain_directory",
+    capturedAt: issuedAtIso,
+    head: null,
+    branch: null,
+    observationId: captureObservationId,
+    baselineDigest: digestB,
+    sourceDigest: digestA,
+    sourceEntryCount: 0,
+    materializationDigest: null,
+    contextVectorDigest: null,
+    owner: {
+      kind: "execution_host",
+      executionHostId: hostId,
+      hostStoreId: "store-t38-v31",
+      scopeKind: "project",
+      scopeId: project.id,
+      resourceId,
+      workspaceId: opWorkspaceId,
+      workspaceHandle: wsHandle,
+      workspaceGeneration: 1,
+    },
+    gitIdentity: null,
+    indexDigest: null,
+    indexContentDigest: null,
+    historyDigest: null,
+    gitConfigDigest: null,
+    worktreeConfigDigest: null,
+    refs: {},
+  });
+
+  await pool.query(
+    "UPDATE runs SET operational_integrity_baseline=$1 WHERE id=$2",
+    [v3Gen0Manifest, opRunId],
+  );
+  await pool.query(
+    "UPDATE execution_commands SET state='succeeded', completed_at=$1 WHERE id=$2",
+    [issuedAt, captureCommandId],
+  );
+  await pool.query(
+    `INSERT INTO execution_commands
+      (id, run_id, execution_assignment_id, execution_host_id, assignment_epoch, kind, target_session_id,
+       payload, result, state, max_attempts, attempts, completed_at)
+     VALUES ($1, $2, $3, $4, 1, 'workspace.materialize', $5, $6, $7, 'succeeded', 3, 1, $8)`,
+    [
+      randomUUID(),
+      opRunId,
+      opAssignmentId,
+      hostId,
+      wsHandle,
+      { generation: 1, manifestDigest: digestD, objects: [] },
+      { generation: 1, inputGeneration: 1, manifestDigest: digestD },
+      issuedAt,
+    ],
+  );
+  await pool.query(
+    "UPDATE workspaces SET workspace_materialization_generation=1 WHERE id=$1",
+    [opWorkspaceId],
+  );
+  const advance = await enqueueWorkspaceIntegrityAdvance(db, {
+    ...integrityOwner,
+    expectedBaselineGeneration: 0,
+    expectedBaselineDigest: digestB,
+    materializationDigest: digestD,
+  });
+  const advanceCommandId = advance.commandId;
+
+  await pool.query(
+    `INSERT INTO operational_integrity_observations
+      (id, run_id, resource_id, command_id, execution_host_id, host_store_id, boot_id,
+       assignment_id, assignment_epoch, stage, attempt, prior_generation, generation,
+       baseline_digest, materialization_digest, limits_snapshot, limits_digest, verdict,
+       reason_codes, counters, receipt_digest, outbox_sequence, observed_at)
+     VALUES
+      ($1, $2, $3, $4, $5, 'store-t38-v31', 'boot-t38', $6, 1, 'advance', 1, 0, 1,
+       $7, $8, $9, $10, 'clean', '{}', '{"entries":0,"bytes":0,"durationMs":1}', $11, 2, $12)`,
+    [
+      advanceObservationId,
+      opRunId,
+      resourceId,
+      advanceCommandId,
+      hostId,
+      opAssignmentId,
+      digestC,
+      digestD,
+      limits,
+      limits.digest,
+      digestA,
+      issuedAt,
+    ],
+  );
+  await pool.query(
+    "UPDATE execution_commands SET state='succeeded', completed_at=$1 WHERE id=$2",
+    [issuedAt, advanceCommandId],
+  );
+
+  const v3Manifest = operationalHostBaselineV3Schema.parse({
+    version: 3,
+    generation: 1,
+    resourceKind: "plain_directory",
+    capturedAt: issuedAtIso,
+    head: null,
+    branch: null,
+    observationId: advanceObservationId,
+    baselineDigest: digestC,
+    sourceDigest: digestA,
+    sourceEntryCount: 0,
+    materializationDigest: digestD,
+    contextVectorDigest: null,
+    owner: {
+      kind: "execution_host",
+      executionHostId: hostId,
+      hostStoreId: "store-t38-v31",
+      scopeKind: "project",
+      scopeId: project.id,
+      resourceId,
+      workspaceId: opWorkspaceId,
+      workspaceHandle: wsHandle,
+      workspaceGeneration: 1,
+    },
+    gitIdentity: null,
+    indexDigest: null,
+    indexContentDigest: null,
+    historyDigest: null,
+    gitConfigDigest: null,
+    worktreeConfigDigest: null,
+    refs: {},
+  });
+  const opTerminal = {
+    version: 1,
+    status: "Failed",
+    cause: "integrity_changed",
+    effectiveOutcome: "failed",
+    successful: false,
+    validation: "unchecked",
+    integrity: "changed",
+    baselineGeneration: 1,
+    resultRevision: null,
+    reasonCodes: ["source_changed"],
+    evidenceIds: [],
+  };
+  const opCleanup = {
+    version: 1,
+    resourceKind: "plain_directory",
+    workspace: "none",
+    state: "retry",
+    revision: 2,
+    armedAt: issuedAtIso,
+    attempts: 1,
+    dueAt: issuedAtIso,
+    errorCode: "operational_release_failed",
+    evidenceIds: [evidenceId],
+    removedAt: null,
+    releasedAt: null,
+    lease: null,
+    rearmReceipt: null,
+  };
+
+  await db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx
+      .update(dbSchema.executionAssignments)
+      .set({
+        state: "released",
+        endedAt: issuedAt,
+        releasedReason: "run_terminal",
+      })
+      .where(eq(dbSchema.executionAssignments.id, opAssignmentId));
+  });
+  await pool.query(
+    `UPDATE runs SET status='Failed', operational_integrity_baseline=$1, operational_terminal=$2, operational_cleanup=$3
+     WHERE id=$4`,
+    [v3Manifest, opTerminal, opCleanup, opRunId],
+  );
+  await pool.query(
+    `UPDATE workspaces SET lifecycle_operation_state='claiming', lifecycle_operation_name='retention_gc',
+      lifecycle_operation_attempt_id=$1, lifecycle_operation_expected_run_status='Failed',
+      lifecycle_operation_claimed_at=$2, lifecycle_operation_lease_expires_at=$2
+     WHERE id=$3`,
+    [claimId, issuedAt, opWorkspaceId],
+  );
+  await pool.query(
+    `INSERT INTO execution_runtime_objects
+      (id, run_id, execution_host_id, execution_assignment_id, assignment_epoch, kind, logical_name,
+       mime_type, size_bytes, sha256, generation, retention_class, state, sealed_at)
+     VALUES ($1, $2, $3, $4, 1, 'diagnostic', 't38-diagnostic-manifest.ndjson',
+             'application/x-ndjson', 128, $5, 1, 'run', 'available', $6)`,
+    [evidenceId, opRunId, hostId, opAssignmentId, digestA, issuedAt],
+  );
+  const preservePayload = {
+    generation: 1,
+    claimId,
+    fence: 1,
+    quiescenceId: claimId,
+    disposition: "diagnostic_archive",
+  };
+  const preservation = {
+    ...preservePayload,
+    dispositionId: preserveId,
+    handle: wsHandle,
+    diagnosticManifestId: evidenceId,
+    evidenceObjectIds: [evidenceId],
+    evidenceDigest: digestC,
+  };
+  const releasePayload = {
+    ...preservePayload,
+    dispositionId: preserveId,
+    proof: workspaceEvidenceDigest(preservation),
+  };
+
+  await pool.query(
+    `INSERT INTO execution_commands
+      (id, run_id, execution_assignment_id, execution_host_id, assignment_epoch, kind, target_session_id,
+       payload, result, state, max_attempts, attempts, completed_at)
+     VALUES
+      ($1, $2, $3, $4, 1, 'workspace.preserve', $5, $6, $7, 'succeeded', 3, 1, $8),
+      ($9, $2, $3, $4, 1, 'workspace.release', $5, $10, NULL, 'queued', 3, 0, NULL)`,
+    [
+      preserveId,
+      opRunId,
+      opAssignmentId,
+      hostId,
+      wsHandle,
+      preservePayload,
+      { ...preservation, proof: releasePayload.proof },
+      issuedAt,
+      releaseId,
+      releasePayload,
+    ],
+  );
+
+  // 3. Flow Run with active process obligations + output_repair + private output_repair_snapshot + hitl session_policy.
+  const flowRunId = await seedRun(db, { projectId: project.id, runKind: "flow" });
+  const flowAssignmentId = randomUUID();
+  const runSessionId = randomUUID();
+  const hostSessionId = randomUUID();
+  const incarnationId = randomUUID();
+  const createCmdId = randomUUID();
+  const promptCmdId = randomUUID();
+  const attemptId = randomUUID();
+  const gateId = randomUUID();
+  const deltaText = `private corrective input ${randomUUID()}`;
+  const promptSha256 = createHash("sha256").update(deltaText).digest("hex");
+  const actionResume = {
+    version: 1,
+    kind: "output_repair",
+    sourceCommandId: randomUUID(),
+    sourceAssignmentId: flowAssignmentId,
+    assignmentId: flowAssignmentId,
+    promptOrdinal: 1,
+    resumeSessionId: hostSessionId,
+    round: 1,
+    sourceIncarnationId: incarnationId,
+    promptSha256,
+    onSessionUnavailable: "fail",
+    workspacePreserved: true,
+    dispatchMode: "live_reuse",
+  };
+  const outputRepair: NodeAttemptOutputRepair = {
+    schemaVersion: 1,
+    status: "running",
+    maxTurns: 2,
+    usedTurns: 1,
+    originalFailure: {
+      recordedAt: issuedAtIso,
+      errorCode: "structured_missing",
+      summary: "Missing block",
+      deficiencies: [],
+    },
+    rounds: [
+      {
+        round: 1,
+        promptOrdinal: 1,
+        promptSha256,
+        promptBytes: Buffer.byteLength(deltaText),
+        sessionMode: "live_reuse",
+        workspacePreserved: true,
+        authorizedAt: issuedAtIso,
+        dispatchedAt: issuedAtIso,
+        deficiencies: [],
+      },
+    ],
+  };
+  const outputRepairSnapshot: NodeAttemptOutputRepairSnapshot = {
+    schemaVersion: 1,
+    pendingPrompt: { round: 1, deltaText, deltaSha256: promptSha256 },
+    pendingVerification: {
+      commandId: randomUUID(),
+      mode: "verify",
+      promptOrdinal: 1,
+      requestDigest: createHash("sha256").update(attemptId).digest("hex"),
+      startedAt: issuedAtIso,
+    },
+  };
+
+  await db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx.insert(dbSchema.executionAssignments).values({
+      id: flowAssignmentId,
+      runId: flowRunId,
+      executionHostId: hostId,
+      epoch: 1,
+      state: "active",
+      placementReason: "launch",
+    });
+  });
+  await pool.query("UPDATE runs SET execution_assignment_id=$1 WHERE id=$2", [
+    flowAssignmentId,
+    flowRunId,
+  ]);
+  await pool.query(
+    "INSERT INTO run_sessions (id, run_id, session_name, host_session_id) VALUES ($1, $2, 'default', $3)",
+    [runSessionId, flowRunId, hostSessionId],
+  );
+  await pool.query(
+    `INSERT INTO run_session_incarnations
+      (id, run_session_id, run_id, execution_assignment_id, assignment_epoch, execution_host_id,
+       host_session_id, host_boot_id, state, origin)
+     VALUES ($1, $2, $3, $4, 1, $5, $6, 'boot-t38', 'active', 'native')`,
+    [incarnationId, runSessionId, flowRunId, flowAssignmentId, hostId, hostSessionId],
+  );
+  const flowPromptMeta = buildPromptCommandParams({
+    commandId: promptCmdId,
+    runId: flowRunId,
+    assignmentId: flowAssignmentId,
+    hostSessionId,
+    runSessionId,
+    incarnationId,
+    promptOrdinal: 1,
+  });
+
+  await pool.query(
+    `INSERT INTO execution_commands
+      (id, run_id, execution_assignment_id, execution_host_id, assignment_epoch, kind, target_session_id,
+       state, max_attempts, attempts, completed_at)
+     VALUES ($1, $2, $3, $4, 1, 'session.create', $5, 'succeeded', 3, 1, $6)`,
+    [createCmdId, flowRunId, flowAssignmentId, hostId, hostSessionId, issuedAt],
+  );
+  await pool.query(
+    `INSERT INTO execution_commands
+      (id, run_id, execution_assignment_id, execution_host_id, assignment_epoch, kind, target_session_id,
+       state, max_attempts, attempts, owner_kind, owner_ref, logical_operation_key,
+       request_schema, request_sha256, request_canonical_json)
+     VALUES ($1, $2, $3, $4, 1, 'session.prompt', $5, 'delivering', 3, 1, $6, $7, $8, $9, $10, $11)`,
+    [
+      promptCmdId,
+      flowRunId,
+      flowAssignmentId,
+      hostId,
+      hostSessionId,
+      flowPromptMeta.ownerKind,
+      flowPromptMeta.ownerRef,
+      flowPromptMeta.logicalOperationKey,
+      flowPromptMeta.requestSchema,
+      flowPromptMeta.requestSha256,
+      flowPromptMeta.requestCanonicalJson,
+    ],
+  );
+  await pool.query(
+    `INSERT INTO node_attempts
+      (id, run_id, node_id, node_type, status, execution_assignment_id,
+       action_prompt_ordinal, action_resume, output_repair, output_repair_snapshot)
+     VALUES ($1, $2, 'impl', 'ai_coding', 'Running', $3, 1, $4, $5, $6)`,
+    [
+      attemptId,
+      flowRunId,
+      flowAssignmentId,
+      actionResume,
+      outputRepair,
+      outputRepairSnapshot,
+    ],
+  );
+  await pool.query(
+    `INSERT INTO hitl_requests (id, run_id, step_id, kind, prompt, session_policy)
+     VALUES ($1, $2, 'review', 'human', 'Approve?', 'new_session')`,
+    [gateId, flowRunId],
+  );
+
+  return {
+    project,
+    userId,
+    runnerId,
+    taskId,
+    companyId,
+    hostId,
+    hostKey,
+    scratchRunId,
+    externalOperationId: operationId,
+    externalKey: opKey,
+    launchRequestId,
+    opRunId,
+    opAssignmentId,
+    opWorkspaceId,
+    wsHandle,
+    resourceId,
+    claimId,
+    preserveId,
+    releaseId,
+    evidenceId,
+    v3Manifest,
+    opCleanup,
+    flowRunId,
+    flowAssignmentId,
+    runSessionId,
+    hostSessionId,
+    incarnationId,
+    createCmdId,
+    promptCmdId,
+    attemptId,
+    gateId,
+    actionResume,
+    outputRepair,
+    outputRepairSnapshot,
+    deltaText,
+  };
+}
+
+async function assertT38RetainedAndTimelineRedacted(
+  database: StartedPostgresTestDb,
+  seeded: Awaited<ReturnType<typeof seedT38PredecessorDatabase>>,
+): Promise<void> {
+  const { db, pool } = database;
+
+  // 1. External operation receipt + task_launch_requests / task_launch_intents retained with NULL capture version.
+  expect(
+    (
+      await pool.query(
+        "SELECT native_receipt_id, http_status, status FROM external_operations WHERE id=$1",
+        [seeded.externalOperationId],
+      )
+    ).rows,
+  ).toEqual([
+    {
+      native_receipt_id: seeded.scratchRunId,
+      http_status: 202,
+      status: "succeeded",
+    },
+  ]);
+  expect(
+    (
+      await pool.query(
+        `SELECT r.state, r.isolation_capture_version AS req_ver, i.isolation_capture_version AS intent_ver
+         FROM task_launch_requests r JOIN task_launch_intents i USING (id)
+         WHERE r.id=$1`,
+        [seeded.launchRequestId],
+      )
+    ).rows,
+  ).toEqual([{ state: "accepted", req_ver: null, intent_ver: null }]);
+
+  // 2. Operational V3 manifest, integrity observations, diagnostic_archive, and company grant retained.
+  const [workspaceRow] = await db
+    .select()
+    .from(dbSchema.workspaces)
+    .where(eq(dbSchema.workspaces.id, seeded.opWorkspaceId));
+
+  expect(
+    await findResumableOperationalPreserveClaim(db, workspaceRow),
+  ).toEqual({
+    attemptId: seeded.claimId,
+    preserveCommandId: seeded.preserveId,
+    assignmentId: seeded.opAssignmentId,
+    generation: 1,
+  });
+  expect(
+    (
+      await pool.query(
+        `SELECT r.operational_integrity_baseline, r.operational_cleanup,
+          (SELECT count(*)::int FROM operational_workspace_resources w WHERE w.id=$2) AS resources,
+          (SELECT count(*)::int FROM operational_integrity_observations o WHERE o.run_id=$1) AS observations,
+          (SELECT count(*)::int FROM execution_host_company_grants g WHERE g.host_id=$3 AND g.company_id=$4 AND g.revoked_at IS NULL) AS grants,
+          (SELECT payload->>'disposition' FROM execution_commands WHERE id=$5) AS release_disposition
+         FROM runs r WHERE r.id=$1`,
+        [
+          seeded.opRunId,
+          seeded.resourceId,
+          seeded.hostId,
+          seeded.companyId,
+          seeded.releaseId,
+        ],
+      )
+    ).rows,
+  ).toEqual([
+    {
+      operational_integrity_baseline: seeded.v3Manifest,
+      operational_cleanup: seeded.opCleanup,
+      resources: 1,
+      observations: 2,
+      grants: 1,
+      release_disposition: "diagnostic_archive",
+    },
+  ]);
+
+  // 3. Active process obligations, output_repair, private snapshot, action_resume, and hitl session_policy retained.
+  expect(
+    (
+      await pool.query(
+        `SELECT i.state AS incarnation_state, c.state AS prompt_state,
+          n.action_resume, n.output_repair, n.output_repair_snapshot, h.session_policy, r.isolation_capture_version
+         FROM runs r
+         JOIN run_session_incarnations i ON i.run_id=r.id
+         JOIN execution_commands c ON c.id=$2
+         JOIN node_attempts n ON n.id=$3
+         JOIN hitl_requests h ON h.id=$4
+         WHERE r.id=$1`,
+        [seeded.flowRunId, seeded.promptCmdId, seeded.attemptId, seeded.gateId],
+      )
+    ).rows,
+  ).toEqual([
+    {
+      incarnation_state: "active",
+      prompt_state: "delivering",
+      action_resume: seeded.actionResume,
+      output_repair: seeded.outputRepair,
+      output_repair_snapshot: seeded.outputRepairSnapshot,
+      session_policy: "new_session",
+      isolation_capture_version: null,
+    },
+  ]);
+
+  // 4. Verify private output_repair_snapshot stays out of public getRunTimeline & readRunIsolationProjection.
+  currentTestDb = db;
+  try {
+    const timeline = await getRunTimeline(seeded.flowRunId);
+
+    expect(timeline.entries).toHaveLength(1);
+    expect(timeline.entries[0].outputRepair).toEqual(seeded.outputRepair);
+    expect(timeline.entries[0].actionPromptOrdinal).toBe(1);
+    expect("outputRepairSnapshot" in timeline.entries[0]).toBe(false);
+    const serializedTimeline = JSON.stringify(timeline);
+
+    expect(serializedTimeline).not.toContain(seeded.deltaText);
+    expect(serializedTimeline).not.toContain(
+      seeded.outputRepairSnapshot.pendingVerification!.commandId,
+    );
+    expect(serializedTimeline).not.toContain(
+      seeded.outputRepairSnapshot.pendingVerification!.requestDigest,
+    );
+  } finally {
+    currentTestDb = undefined;
+  }
+
+  const isolationProjection = await readRunIsolationProjection(
+    db,
+    seeded.flowRunId,
+  );
+
+  expect(isolationProjection.slots).toMatchObject([
+    { class: "legacy", status: "unverified", retirement: "unknown" },
+  ]);
+  expect(JSON.stringify(isolationProjection)).not.toContain(seeded.deltaText);
+}
+
+describe("T38 mixed-deployment upgrade orders, data retention, and drain rollback", () => {
+  it("supports Web upgrading 0544 -> 0545 -> 0546 first in prepare while Supervisor remains v31", async () => {
+    const supervisorRoot = mkdtempSync(
+      join(tmpdir(), "maister-t38-supervisor-v31-"),
+    );
+    const database = await startBarePostgresTestDb({
+      databaseName: "t38_web_first_v31_supervisor",
+    });
+
+    try {
+      const supV31 = seedSupervisorStoreAtV31(supervisorRoot);
+      const predRoot = await createMigrationRootThrough(
+        migrationsFolder,
+        predecessor,
+      );
+
+      try {
+        await migrate(database.db, { migrationsFolder: predRoot });
+      } finally {
+        await rm(predRoot, { recursive: true, force: true });
+      }
+
+      await declareCurrentTestDatabaseWriter(database);
+      await database.pool.query("RESET maister.isolation_writer");
+      const seeded = await seedT38PredecessorDatabase(database);
+
+      // Step through 0545 then 0546 in prepare while Supervisor remains v31.
+      for (const tag of [
+        "0545_execution_isolation",
+        "0546_isolation_command_expiry",
+      ]) {
+        const stepRoot = await createMigrationRootThrough(
+          migrationsFolder,
+          tag,
+        );
+
+        try {
+          await migrate(database.db, { migrationsFolder: stepRoot });
+        } finally {
+          await rm(stepRoot, { recursive: true, force: true });
+        }
+      }
+
+      await declareCurrentTestDatabaseWriter(database);
+      expect(
+        (
+          await database.pool.query(
+            "SELECT (public.isolation_platform_settings()).isolation_admission_state AS mode",
+          )
+        ).rows,
+      ).toEqual([{ mode: "prepare" }]);
+
+      await assertT38RetainedAndTimelineRedacted(database, seeded);
+
+      // Legacy active work continues while Web is in prepare and Supervisor is v31 (no EXECUTION_ISOLATION).
+      const legacyReqId = randomUUID();
+      const legacyTask = makeLegacyTaskPayload({
+        projectId: seeded.project.id,
+        taskId: seeded.taskId,
+        userId: seeded.userId,
+        hostId: seeded.hostId,
+        runnerId: seeded.runnerId,
+        digest: "f".repeat(64),
+      });
+      const legacyClient = await database.pool.connect();
+
+      try {
+        await legacyClient.query("BEGIN");
+        await legacyClient.query("SET LOCAL maister.stage_d_placement_writer='v1'");
+        await legacyClient.query(
+          `INSERT INTO task_launch_requests(id, project_id, task_id, principal_kind, principal_id, operation, request_key,
+            payload_digest, state, reservation_lane, state_version, policy_version, policy_kind, requested_at, source_deadline,
+            request_witness, source_witness)
+           VALUES ($1, $2, $3, 'session_user', $4, 'launch', $1, $5, 'accepted', 'concurrent', 2, 2, 'anyEligible',
+                   now(), now() + interval '5 minutes', $6, $7)`,
+          [
+            legacyReqId,
+            seeded.project.id,
+            seeded.taskId,
+            seeded.userId,
+            "f".repeat(64),
+            legacyTask.requestWitness,
+            legacyTask.sourceWitness,
+          ],
+        );
+        await legacyClient.query(
+          `INSERT INTO task_launch_intents(id, project_id, task_id, principal_kind, principal_id, actor_user_id,
+            launch_source, operation, request_key, payload_digest, task_revision, input_revision, input_digest,
+            input_snapshot, settings_digest, settings_snapshot, basis, reservation_lane, due_at)
+           VALUES ($1, $2, $3, 'session_user', $4, $4, 'web', 'launch', $1, $5, 0, 1, $5, $6, $5, $7, $8, 'concurrent', now())`,
+          [
+            legacyReqId,
+            seeded.project.id,
+            seeded.taskId,
+            seeded.userId,
+            "f".repeat(64),
+            legacyTask.input,
+            legacyTask.settings,
+            { kind: "manual", userId: seeded.userId },
+          ],
+        );
+        await legacyClient.query("COMMIT");
+      } finally {
+        await legacyClient.query("ROLLBACK");
+        legacyClient.release();
+      }
+
+      const legacyRunId = await seedRun(database.db, {
+        projectId: seeded.project.id,
+        runKind: "flow",
+      });
+      const legacyAssignmentId = randomUUID();
+      const legacySessionId = randomUUID();
+      const legacyHostSessionId = randomUUID();
+      const legacyIncarnationId = randomUUID();
+      const legacyCreateCmd = randomUUID();
+      const legacyPromptCmd = randomUUID();
+      const legacyPromptMeta = buildPromptCommandParams({
+        commandId: legacyPromptCmd,
+        runId: legacyRunId,
+        assignmentId: legacyAssignmentId,
+        hostSessionId: legacyHostSessionId,
+        runSessionId: legacySessionId,
+        incarnationId: legacyIncarnationId,
+      });
+
+      await database.db.transaction(async (tx) => {
+        await declareStageDHostRegistryWriter(tx);
+        await tx.insert(dbSchema.executionAssignments).values({
+          id: legacyAssignmentId,
+          runId: legacyRunId,
+          executionHostId: seeded.hostId,
+          epoch: 1,
+          state: "active",
+          placementReason: "launch",
+        });
+      });
+      await database.pool.query(
+        "UPDATE runs SET execution_assignment_id=$1 WHERE id=$2",
+        [legacyAssignmentId, legacyRunId],
+      );
+      await database.pool.query(
+        "INSERT INTO run_sessions (id, run_id, session_name, host_session_id) VALUES ($1, $2, 'default', $3)",
+        [legacySessionId, legacyRunId, legacyHostSessionId],
+      );
+      await database.pool.query(
+        `INSERT INTO run_session_incarnations
+          (id, run_session_id, run_id, execution_assignment_id, assignment_epoch, execution_host_id,
+           host_session_id, host_boot_id, state, origin)
+         VALUES ($1, $2, $3, $4, 1, $5, $6, 'boot-t38', 'active', 'native')`,
+        [
+          legacyIncarnationId,
+          legacySessionId,
+          legacyRunId,
+          legacyAssignmentId,
+          seeded.hostId,
+          legacyHostSessionId,
+        ],
+      );
+      await database.pool.query(
+        `INSERT INTO execution_commands
+          (id, run_id, execution_assignment_id, execution_host_id, assignment_epoch, kind, target_session_id,
+           state, attempts, max_attempts, completed_at)
+         VALUES ($1, $2, $3, $4, 1, 'session.create', $5, 'succeeded', 1, 3, now())`,
+        [
+          legacyCreateCmd,
+          legacyRunId,
+          legacyAssignmentId,
+          seeded.hostId,
+          legacyHostSessionId,
+        ],
+      );
+      await database.pool.query(
+        `INSERT INTO execution_commands
+          (id, run_id, execution_assignment_id, execution_host_id, assignment_epoch, kind, target_session_id,
+           state, max_attempts, owner_kind, owner_ref, logical_operation_key,
+           request_schema, request_sha256, request_canonical_json)
+         VALUES ($1, $2, $3, $4, 1, 'session.prompt', $5, 'queued', 3, $6, $7, $8, $9, $10, $11)`,
+        [
+          legacyPromptCmd,
+          legacyRunId,
+          legacyAssignmentId,
+          seeded.hostId,
+          legacyHostSessionId,
+          legacyPromptMeta.ownerKind,
+          legacyPromptMeta.ownerRef,
+          legacyPromptMeta.logicalOperationKey,
+          legacyPromptMeta.requestSchema,
+          legacyPromptMeta.requestSha256,
+          legacyPromptMeta.requestCanonicalJson,
+        ],
+      );
+
+      // Pending diagnostic_archive disposal finishes cleanly in prepare on the v31 host.
+      const releaseMeta = (
+        await database.pool.query<{ payload: Record<string, unknown> }>(
+          "SELECT payload FROM execution_commands WHERE id=$1",
+          [seeded.releaseId],
+        )
+      ).rows[0].payload;
+
+      await database.pool.query(
+        "UPDATE execution_commands SET state='succeeded', attempts=1, completed_at=now(), result=$2 WHERE id=$1",
+        [
+          seeded.releaseId,
+          {
+            ...releaseMeta,
+            handle: seeded.wsHandle,
+            removed: true,
+            gitRegistration: "never_registered",
+          },
+        ],
+      );
+      await database.pool.query(
+        `UPDATE workspaces SET removed_at=now(), removal_kind='retention_gc', preservation_outcome='diagnostic_archived'
+         WHERE id=$1`,
+        [seeded.opWorkspaceId],
+      );
+
+      // Legacy reads work on the v31 host without EXECUTION_ISOLATION.
+      await expect(
+        assertExecutionHostReadOwner(
+          database.db,
+          seeded.hostId,
+          {
+            operation: "getCommandReceipt",
+            arguments: [legacyCreateCmd],
+          },
+          ["getCommandReceipt", "capabilities", CAPABILITY_PROFILE_V2],
+        ),
+      ).resolves.toBeUndefined();
+
+      // Supervisor SQLite store remains untouched at v31 until its own upgrade runs.
+      using rawSup = new DatabaseSync(join(supervisorRoot, HOST_STATE_FILE));
+
+      expect(rawSup.prepare("PRAGMA user_version").get()).toEqual({
+        user_version: 31,
+      });
+      expect(
+        rawSup
+          .prepare("SELECT host_key FROM host_identity WHERE id=1")
+          .get(),
+      ).toEqual({ host_key: supV31.hostKey });
+    } finally {
+      rmSync(supervisorRoot, { recursive: true, force: true });
+      await database.stop();
+    }
+  }, 120_000);
+
+  it("supports Supervisor upgrading to v34 first while Web is prepare, interrupted migration rollback, and active -> drain rollback rehearsal", async () => {
+    const supervisorRoot = mkdtempSync(
+      join(tmpdir(), "maister-t38-supervisor-v34-"),
+    );
+    const database = await startBarePostgresTestDb({
+      databaseName: "t38_supervisor_first_drain_rollback",
+    });
+
+    try {
+      // Order 2 step 1: Supervisor upgrades v31 -> v34 first while Web is still on 0544 -> prepare.
+      const supV31 = seedSupervisorStoreAtV31(supervisorRoot);
+      const upgradedSup = openHostState({ stateDir: supervisorRoot });
+
+      try {
+        expect(upgradedSup.hostKey).toBe(supV31.hostKey);
+        expect(upgradedSup.storeId).toBe(supV31.storeId);
+        expect(
+          upgradedSup.getReceipt(supV31.commandId)?.phase,
+        ).toBe("accepted");
+        expect(
+          upgradedSup.getActiveCompanyBinding("t38-company"),
+        ).toMatchObject({ companyId: "t38-company", revision: 1 });
+      } finally {
+        upgradedSup.close();
+      }
+      {
+        using rawSup = new DatabaseSync(join(supervisorRoot, HOST_STATE_FILE));
+
+        expect(rawSup.prepare("PRAGMA user_version").get()).toEqual({
+          user_version: 34,
+        });
+      }
+
+      const predRoot = await createMigrationRootThrough(
+        migrationsFolder,
+        predecessor,
+      );
+
+      try {
+        await migrate(database.db, { migrationsFolder: predRoot });
+      } finally {
+        await rm(predRoot, { recursive: true, force: true });
+      }
+
+      await declareCurrentTestDatabaseWriter(database);
+      const seeded = await seedT38PredecessorDatabase(database);
+      const bootId = randomUUID();
+      const storeId = "store-t38-v31";
+      const v34Capabilities = {
+        protocolVersion: 1,
+        supervisorVersion: "0.0.1-v34",
+        workspaceProtocol: [1],
+        operationalWorkspace: {
+          version: 1,
+          diagnosticArchive: true,
+          worktreeBranch: true,
+          companyWorkspace: true,
+        },
+        capabilityEvidence: {
+          evidenceVersion: 1,
+          sourceMode: "direct",
+          bootId,
+          storeId,
+          observedAt: new Date().toISOString(),
+        },
+        isolation: {
+          version: 1,
+          hostKey: seeded.hostKey,
+          storeId,
+          bootId,
+          build: "fixture-build",
+          os: "darwin",
+          osVersion: "26.0",
+          arch: "arm64",
+          driver: "darwin_seatbelt",
+          driverVersion: "1",
+          profiles: [
+            {
+              workloadClass: "acp_session",
+              workspace: "worktree",
+              network: "none",
+              hardLimits: [],
+            },
+          ],
+        },
+        adapters: [],
+      };
+
+      await database.db.transaction(async (tx) => {
+        await declareStageDHostRegistryWriter(tx);
+        await tx
+          .update(dbSchema.executionHosts)
+          .set({ capabilities: v34Capabilities, lastBootId: bootId })
+          .where(eq(dbSchema.executionHosts.id, seeded.hostId));
+      });
+
+      // Interrupted Web migration rollback rehearsal: simulate mid-DDL failure during 0545 -> atomic rollback.
+      const mig0545Client = await database.pool.connect();
+
+      try {
+        await mig0545Client.query("BEGIN");
+        await mig0545Client.query(`
+          CREATE TABLE "execution_isolation_setting_edits" (
+            "id" bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY
+          );
+          ALTER TABLE "platform_runtime_settings"
+            ADD COLUMN "isolation_admission_state" text DEFAULT 'prepare' NOT NULL;
+        `);
+        // Force a statement failure mid-migration and roll back cleanly.
+        await expect(
+          mig0545Client.query("SELECT 1 / 0"),
+        ).rejects.toMatchObject({ code: "22012" });
+        await mig0545Client.query("ROLLBACK");
+      } finally {
+        mig0545Client.release();
+      }
+
+      expect(
+        (
+          await database.pool.query(
+            `SELECT to_regclass('public.execution_isolation_setting_edits') AS edits_table,
+              EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema='public' AND table_name='platform_runtime_settings'
+                  AND column_name='isolation_admission_state'
+              ) AS has_admission_col`,
+          )
+        ).rows,
+      ).toEqual([{ edits_table: null, has_admission_col: false }]);
+
+      // Retry Web upgrade cleanly through 0546 in prepare while Supervisor is already v34.
+      await migrate(database.db, { migrationsFolder });
+      await declareCurrentTestDatabaseWriter(database);
+      await assertT38RetainedAndTimelineRedacted(database, seeded);
+
+      // While Web is in prepare (even with Supervisor at v34), required policies refuse & legacy continues.
+      await expect(
+        database.pool.query(
+          "UPDATE projects SET isolation_policy=$2, isolation_revision=1 WHERE id=$1",
+          [seeded.project.id, JSON.stringify({ required: true, network: "none" })],
+        ),
+      ).rejects.toMatchObject({ constraint: "isolation_admission_disabled" });
+      await expect(
+        seedRun(database.db, { projectId: seeded.project.id }),
+      ).resolves.toBeDefined();
+
+      // Activate isolation admission, admit an active protected Run + binding + incarnation + queued prompt.
+      await database.pool.query(
+        "UPDATE platform_runtime_settings SET isolation_admission_state='active' WHERE id='singleton'",
+      );
+
+      const digest = "a".repeat(64);
+      const runtimePolicy = {
+        version: 1,
+        workspace: "worktree",
+        network: "none",
+        destinationIds: [],
+        serviceIds: [],
+        toolIds: [],
+        mcpIds: [],
+        readOnlyRootIds: [],
+        writableRootIds: [],
+        limits: {
+          timeoutMs: 60000,
+          memoryBytes: 1073741824,
+          cpuMillicores: 1000,
+          processes: 16,
+        },
+        hardLimits: [],
+      } satisfies EffectiveIsolationPolicy;
+      const policyDigest = isolationPolicyDigest(runtimePolicy);
+      const decision = {
+        version: 1,
+        slot: "default",
+        runnerId: null,
+        required: true,
+        policy: runtimePolicy,
+        policyDigest,
+        sourceRevisions: {
+          platform: 0,
+          project: { id: seeded.project.id, revision: 0 },
+          runner: null,
+          authorityDigest: digest,
+        },
+      };
+      const protectedRunId = randomUUID();
+      const protectedAssignmentId = randomUUID();
+      const protectedWorkspaceId = randomUUID();
+      const protectedHandle = `ws_${protectedWorkspaceId.replaceAll("-", "")}`;
+      const protectedSessionId = randomUUID();
+      const protectedHostSessionId = randomUUID();
+      const protectedIncarnationId = randomUUID();
+      const protectedCreateCmd = randomUUID();
+      const protectedPromptCmd = randomUUID();
+      const protectedBindingId = randomUUID();
+      const protectedScopeId = randomUUID();
+
+      await database.pool.query(
+        `INSERT INTO runs (id, project_id, run_kind, status, flow_version, flow_revision,
+          isolation_capture_version, isolation_decisions)
+         VALUES ($1, $2, 'scratch', 'Running', 'scratch', 'manual', 1, $3)`,
+        [
+          protectedRunId,
+          seeded.project.id,
+          { slots: [decision], workspace: null },
+        ],
+      );
+      await database.db.transaction(async (tx) => {
+        await declareStageDHostRegistryWriter(tx);
+        await tx.insert(dbSchema.executionAssignments).values({
+          id: protectedAssignmentId,
+          runId: protectedRunId,
+          executionHostId: seeded.hostId,
+          epoch: 1,
+          state: "active",
+          placementReason: "launch",
+          executionWorkspaceId: protectedHandle,
+        });
+      });
+      await database.pool.query(
+        "UPDATE runs SET execution_assignment_id=$1 WHERE id=$2",
+        [protectedAssignmentId, protectedRunId],
+      );
+      await database.pool.query(
+        `INSERT INTO workspaces (id, run_id, project_id, branch, ownership_kind, execution_host_id,
+          preparation_assignment_id, workspace_generation, workspace_input_digest, execution_workspace_id)
+         VALUES ($1, $2, $3, 'fixture', 'host_owned', $4, $5, 1, $6, $7)`,
+        [
+          protectedWorkspaceId,
+          protectedRunId,
+          seeded.project.id,
+          seeded.hostId,
+          protectedAssignmentId,
+          digest,
+          protectedHandle,
+        ],
+      );
+      await database.pool.query(
+        "UPDATE runs SET status='Pending' WHERE id=$1",
+        [protectedRunId],
+      );
+      await database.pool.query(
+        `INSERT INTO execution_commands (id, run_id, execution_assignment_id, execution_host_id, assignment_epoch,
+          kind, target_session_id, payload, result, state, max_attempts, completed_at)
+         VALUES ($1, $2, $3, $4, 1, 'workspace.materialize', $5, $6, $7, 'succeeded', 3, now())`,
+        [
+          randomUUID(),
+          protectedRunId,
+          protectedAssignmentId,
+          seeded.hostId,
+          protectedHandle,
+          { generation: 1, manifestDigest: digest, objects: [] },
+          { generation: 1, inputGeneration: 1, manifestDigest: digest },
+        ],
+      );
+      await database.pool.query(
+        "UPDATE workspaces SET workspace_materialization_generation=1 WHERE id=$1",
+        [protectedWorkspaceId],
+      );
+      await database.pool.query(
+        "UPDATE runs SET status='Running' WHERE id=$1",
+        [protectedRunId],
+      );
+      await database.pool.query(
+        "INSERT INTO run_sessions (id, run_id, session_name, host_session_id) VALUES ($1, $2, 'default', $3)",
+        [protectedSessionId, protectedRunId, protectedHostSessionId],
+      );
+
+      const expiresAt = new Date(Date.now() + 60_000).toISOString();
+      const isolationIntent = {
+        version: 1,
+        policy: runtimePolicy,
+        policyDigest,
+        authorityDigest: digest,
+        owner: {
+          kind: "acp_session",
+          commandId: protectedCreateCmd,
+          runId: protectedRunId,
+          assignmentId: protectedAssignmentId,
+          assignmentEpoch: 1,
+          slot: "default",
+        },
+        target: {
+          hostKey: seeded.hostKey,
+          storeId,
+          bootId,
+          capabilityDigest: digest,
+          workspace: { id: protectedHandle, generation: 1 },
+        },
+        expiresAt,
+      };
+      const requestCanonicalJson = canonicalCommandJson({
+        command: { id: protectedCreateCmd, kind: "session.create" },
+        fence: {
+          hostKey: seeded.hostKey,
+          runId: protectedRunId,
+          assignmentId: protectedAssignmentId,
+          assignmentEpoch: 1,
+        },
+        payload: {
+          sessionName: "default",
+          executionWorkspaceId: protectedHandle,
+          isolationIntent,
+        },
+      });
+      const requestDigest = createHash("sha256")
+        .update(requestCanonicalJson)
+        .digest("hex");
+      const ownerTurn = randomUUID();
+      const createIntent = {
+        version: 1,
+        owner: { variant: "agent", turnId: ownerTurn, promptOrdinal: 0 },
+        operationKey: `agent-create:${ownerTurn}:0`,
+        generation: 0,
+        supersedesCommandId: null,
+        sessionFallback: false,
+        requestCanonicalJson,
+        requestSha256: requestDigest,
+        isolationIntent,
+      };
+
+      {
+        const conn = await database.pool.connect();
+
+        try {
+          await conn.query("BEGIN");
+          await conn.query(
+            `INSERT INTO execution_commands (id, run_id, execution_assignment_id, execution_host_id, assignment_epoch,
+              kind, max_attempts, create_intent)
+             VALUES ($1, $2, $3, $4, 1, 'session.create', 3, $5)`,
+            [
+              protectedCreateCmd,
+              protectedRunId,
+              protectedAssignmentId,
+              seeded.hostId,
+              createIntent,
+            ],
+          );
+          await conn.query(
+            `INSERT INTO execution_isolation_bindings (id, owner_kind, command_id, run_id, assignment_id,
+              assignment_epoch, execution_host_id, host_key, host_store_id, host_boot_id, capability_digest,
+              workspace_handle, workspace_generation, slot_key, session_name, create_generation,
+              policy_digest, authority_digest, request_digest, isolation_intent, state, retry_deadline_at)
+             VALUES ($1, 'acp_session', $2, $3, $4, 1, $5, $6, $7, $8, $9, $10, 1, 'default', 'default', 0,
+                     $11, $12, $13, $14, 'pending', $15)`,
+            [
+              protectedBindingId,
+              protectedCreateCmd,
+              protectedRunId,
+              protectedAssignmentId,
+              seeded.hostId,
+              seeded.hostKey,
+              storeId,
+              bootId,
+              digest,
+              protectedHandle,
+              policyDigest,
+              digest,
+              requestDigest,
+              isolationIntent,
+              expiresAt,
+            ],
+          );
+          await conn.query(
+            `INSERT INTO run_session_incarnations (id, run_session_id, run_id, execution_assignment_id,
+              assignment_epoch, execution_host_id, host_session_id, host_boot_id, state, origin)
+             VALUES ($1, $2, $3, $4, 1, $5, $6, $7, 'created', 'native')`,
+            [
+              protectedIncarnationId,
+              protectedSessionId,
+              protectedRunId,
+              protectedAssignmentId,
+              seeded.hostId,
+              protectedHostSessionId,
+              bootId,
+            ],
+          );
+          await conn.query(
+            `UPDATE execution_isolation_bindings SET state='applied', execution_id=$2,
+              incarnation_id=$3, driver='darwin_seatbelt', applied_digest=$4, applied_at=now() WHERE id=$1`,
+            [protectedBindingId, protectedScopeId, protectedIncarnationId, digest],
+          );
+          const protectedPromptMeta = buildPromptCommandParams({
+            commandId: protectedPromptCmd,
+            runId: protectedRunId,
+            assignmentId: protectedAssignmentId,
+            hostSessionId: protectedHostSessionId,
+            runSessionId: protectedSessionId,
+            incarnationId: protectedIncarnationId,
+          });
+
+          await conn.query(
+            `INSERT INTO execution_commands (id, run_id, execution_assignment_id, execution_host_id, assignment_epoch,
+              kind, target_session_id, max_attempts, owner_kind, owner_ref, logical_operation_key,
+              request_schema, request_sha256, request_canonical_json)
+             VALUES ($1, $2, $3, $4, 1, 'session.prompt', $5, 3, $6, $7, $8, $9, $10, $11)`,
+            [
+              protectedPromptCmd,
+              protectedRunId,
+              protectedAssignmentId,
+              seeded.hostId,
+              protectedHostSessionId,
+              protectedPromptMeta.ownerKind,
+              protectedPromptMeta.ownerRef,
+              protectedPromptMeta.logicalOperationKey,
+              protectedPromptMeta.requestSchema,
+              protectedPromptMeta.requestSha256,
+              protectedPromptMeta.requestCanonicalJson,
+            ],
+          );
+          await conn.query("COMMIT");
+        } finally {
+          await conn.query("ROLLBACK");
+          conn.release();
+        }
+      }
+
+      // Simulate an interrupted drain transition that rolls back cleanly before executing the real active -> drain rollback.
+      const interruptedDrain = await database.pool.connect();
+
+      try {
+        await interruptedDrain.query("BEGIN");
+        await interruptedDrain.query(
+          "UPDATE platform_runtime_settings SET isolation_admission_state='drain' WHERE id='singleton'",
+        );
+      } finally {
+        interruptedDrain.release(true);
+      }
+      expect(
+        (
+          await database.pool.query(
+            "SELECT isolation_admission_state FROM platform_runtime_settings WHERE id='singleton'",
+          )
+        ).rows,
+      ).toEqual([{ isolation_admission_state: "active" }]);
+
+      // Execute active -> drain rollback rehearsal.
+      await database.pool.query(
+        "UPDATE platform_runtime_settings SET isolation_admission_state='drain' WHERE id='singleton'",
+      );
+      await expect(
+        database.pool.query(
+          "UPDATE platform_runtime_settings SET isolation_admission_state='prepare' WHERE id='singleton'",
+        ),
+      ).rejects.toMatchObject({ constraint: "isolation_settings_immutable" });
+
+      // All unresolved T38 + protected obligations remain intact across drain rollback.
+      await assertT38RetainedAndTimelineRedacted(database, seeded);
+      expect(
+        (
+          await database.pool.query(
+            "SELECT state, execution_id, incarnation_id FROM execution_isolation_bindings WHERE id=$1",
+            [protectedBindingId],
+          )
+        ).rows,
+      ).toEqual([
+        {
+          state: "applied",
+          execution_id: protectedScopeId,
+          incarnation_id: protectedIncarnationId,
+        },
+      ]);
+
+      // Drain refuses new protected admissions AND legacy admissions without capture.
+      await expect(
+        database.pool.query(
+          `INSERT INTO runs (id, project_id, run_kind, status, flow_version, flow_revision,
+            isolation_capture_version, isolation_decisions)
+           VALUES ($1, $2, 'scratch', 'Running', 'scratch', 'manual', 1, $3)`,
+          [
+            randomUUID(),
+            seeded.project.id,
+            { slots: [decision], workspace: null },
+          ],
+        ),
+      ).rejects.toMatchObject({ constraint: "isolation_admission_disabled" });
+      await expect(
+        database.pool.query(
+          `INSERT INTO runs (id, project_id, run_kind, status, flow_version, flow_revision)
+           VALUES ($1, $2, 'scratch', 'Running', 'scratch', 'manual')`,
+          [randomUUID(), seeded.project.id],
+        ),
+      ).rejects.toMatchObject({ constraint: "isolation_capture_required" });
+
+      // Writer floor remains enforced against old writers across drain.
+      const oldWriter = await database.pool.connect();
+
+      try {
+        await oldWriter.query("RESET maister.isolation_writer");
+        await expect(
+          oldWriter.query(
+            `INSERT INTO runs (id, project_id, run_kind, status, flow_version, flow_revision)
+             VALUES ($1, $2, 'scratch', 'Running', 'scratch', 'manual')`,
+            [randomUUID(), seeded.project.id],
+          ),
+        ).rejects.toMatchObject({ constraint: "isolation_writer_required" });
+        await expect(
+          oldWriter.query(
+            "UPDATE execution_isolation_bindings SET state='retiring', stop_requested_at=now() WHERE id=$1",
+            [protectedBindingId],
+          ),
+        ).rejects.toMatchObject({ constraint: "isolation_writer_required" });
+        await expect(
+          oldWriter.query(
+            "UPDATE platform_runtime_settings SET isolation_revision=isolation_revision+1 WHERE id='singleton'",
+          ),
+        ).rejects.toMatchObject({ constraint: "isolation_writer_required" });
+      } finally {
+        await oldWriter.query("SET maister.isolation_writer = 'v1'");
+        oldWriter.release();
+      }
+
+      // Existing unresolved protected obligations can still deliver prompts and settle cleanly through drain,
+      // while workspace.release stays blocked until physical isolation retirement is confirmed.
+      expect(
+        (
+          await database.pool.query(
+            "UPDATE execution_commands SET state='delivering', attempts=1, delivering_since=clock_timestamp() WHERE id=$1",
+            [protectedPromptCmd],
+          )
+        ).rowCount,
+      ).toBe(1);
+      await expect(
+        database.pool.query(
+          `INSERT INTO execution_commands (id, run_id, execution_assignment_id, execution_host_id, assignment_epoch,
+            kind, target_session_id, state, max_attempts)
+           VALUES ($1, $2, $3, $4, 1, 'workspace.release', $5, 'queued', 3)`,
+          [
+            randomUUID(),
+            protectedRunId,
+            protectedAssignmentId,
+            seeded.hostId,
+            protectedHandle,
+          ],
+        ),
+      ).rejects.toMatchObject({
+        constraint: "isolation_binding_retirement_required",
+      });
+
+      await expect(
+        database.pool.query(
+          "UPDATE workspaces SET removed_at=now() WHERE id=$1",
+          [protectedWorkspaceId],
+        ),
+      ).rejects.toMatchObject({
+        constraint: "isolation_binding_retirement_required",
+      });
+      await database.pool.query("UPDATE runs SET status='Done' WHERE id=$1", [
+        protectedRunId,
+      ]);
+      await database.pool.query(
+        "UPDATE execution_commands SET state='succeeded', completed_at=now() - interval '8 days' WHERE id=$1",
+        [protectedCreateCmd],
+      );
+      await expect(
+        database.pool.query(
+          `UPDATE execution_commands
+           SET create_intent=NULL,
+               retired_at=date_trunc('milliseconds', statement_timestamp()),
+               updated_at=date_trunc('milliseconds', statement_timestamp())
+           WHERE id=$1`,
+          [protectedCreateCmd],
+        ),
+      ).rejects.toMatchObject({
+        constraint: "isolation_binding_retirement_required",
+      });
+
+      await database.pool.query(
+        "UPDATE execution_isolation_bindings SET state='retiring', stop_requested_at=now() WHERE id=$1",
+        [protectedBindingId],
+      );
+      await database.pool.query(
+        `UPDATE execution_isolation_bindings SET state='retired', retirement_kind='scope_empty',
+          retirement_digest=$2, physical_retired_at=now() WHERE id=$1`,
+        [protectedBindingId, "e".repeat(64)],
+      );
+      const compactClient = await database.pool.connect();
+
+      try {
+        await compactClient.query("BEGIN");
+        const retiredRow = (
+          await compactClient.query<{ retired_at: Date }>(
+            `UPDATE execution_commands
+             SET create_intent=NULL,
+                 retired_at=date_trunc('milliseconds', statement_timestamp()),
+                 updated_at=date_trunc('milliseconds', statement_timestamp())
+             WHERE id=$1
+             RETURNING retired_at`,
+            [protectedCreateCmd],
+          )
+        ).rows[0];
+
+        await compactClient.query(
+          "UPDATE execution_isolation_bindings SET isolation_intent=NULL, compacted_at=$2 WHERE id=$1",
+          [protectedBindingId, retiredRow.retired_at],
+        );
+        await compactClient.query("COMMIT");
+      } finally {
+        await compactClient.query("ROLLBACK");
+        compactClient.release();
+      }
+
+      expect(
+        (
+          await database.pool.query(
+            "SELECT state, isolation_intent FROM execution_isolation_bindings WHERE id=$1",
+            [protectedBindingId],
+          )
+        ).rows,
+      ).toEqual([{ state: "retired", isolation_intent: null }]);
+    } finally {
+      rmSync(supervisorRoot, { recursive: true, force: true });
+      await database.stop();
+    }
+  }, 120_000);
 });
