@@ -203,10 +203,18 @@ async function retryBlockedActivation(
   activation: DatabaseFaultBarrier,
   reply: HeldReply,
 ): Promise<CreateWitness & { eventId: string }> {
-  const [witness] = await Promise.all([
-    reply.awaitReached(),
-    activation.awaitReached(),
-  ]).finally(reply.release);
+  // The gate is already armed and retains an early reply. Start its clock
+  // only once the independent projector has seen the created session.
+  await using cleanup = new AsyncDisposableStack();
+
+  cleanup.defer(reply.release);
+  await activation.awaitReached();
+  cleanup.defer(async () => {
+    await activation.release();
+    await activation.close();
+  });
+  const witness = await reply.awaitReached().finally(reply.release);
+
   const eventId = await poll(
     async () => {
       const [consumer] = await db
@@ -243,9 +251,6 @@ async function retryBlockedActivation(
     "blocked session activation retry",
     25,
   );
-
-  await activation.release();
-  await activation.close();
 
   return { ...witness, eventId };
 }

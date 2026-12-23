@@ -6,7 +6,10 @@ import type { SessionUser } from "@/lib/authz";
 import type { AgentScheduleInput } from "@/lib/agents/project-links";
 import type { Db } from "@/lib/execution-host/db";
 import type { OperationalWorkspaceContext } from "../operational-context";
-import type { StartedPostgresTestDb } from "@/test-support/pg-container";
+import type {
+  PostgresTestDbTemplate,
+  StartedPostgresTestDb,
+} from "@/test-support/pg-container";
 import type { CompanyAgentExecutionSnapshot } from "../company-agent-execution-types";
 import type { PreparedSpecialistAssignment } from "@/lib/specialist-assignments/types";
 
@@ -26,6 +29,7 @@ import { NextRequest } from "next/server";
 import {
   afterAll,
   beforeAll,
+  beforeEach,
   describe,
   expect,
   it,
@@ -289,7 +293,7 @@ import {
 import { loadNativeInputForUser } from "@/lib/orchestrator/native-input-read";
 import { attachAgent, updateAgentLink } from "@/lib/agents/project-links";
 import { enableRevision } from "@/lib/flows/lifecycle";
-import { startMainAndBrainPostgresTestDb } from "@/test-support/pg-container";
+import { startSeededMainAndBrainTemplate } from "@/test-support/pg-container";
 import { occupySchedulerPool } from "@/test-support/scheduler-capacity";
 import { createCompanyContextHome } from "@/test-support/company-context-home";
 import { seedProjectRow } from "@/test-support/execution-host-seed";
@@ -302,6 +306,7 @@ import { claimCompanyStop } from "@/lib/runs/stop";
 
 const browserSession = vi.hoisted(() => ({ user: null as SessionUser | null }));
 const resources = new AsyncDisposableStack();
+let catalog: PostgresTestDbTemplate;
 let database: StartedPostgresTestDb;
 let root: string;
 let assignmentInput: PreparedSpecialistAssignment;
@@ -480,12 +485,26 @@ async function makeAgentDispatcherDue(): Promise<void> {
 beforeAll(async () => {
   root = await createCompanyContextHome(resources, "company-agent-context-");
   vi.stubEnv("AUTH_SECRET", "company-agent-knowledge-cursor-fixture");
-  database = await startMainAndBrainPostgresTestDb({
-    databaseName: "company_agent_context",
-  });
-  resources.defer(() => database.stop());
   vi.stubEnv("MAISTER_WORKTREES_ROOT", join(root, "worktrees"));
+  catalog = await startSeededMainAndBrainTemplate(
+    { databaseName: "company_agent_context" },
+    seedCompanyCatalog,
+  );
+  resources.defer(() => catalog.stop());
+}, 180000);
+
+beforeEach(async () => {
+  const scenario = await catalog.createDatabase();
+
+  onTestFinished(() => scenario.stop());
+  database = scenario;
+});
+
+async function seedCompanyCatalog(
+  template: StartedPostgresTestDb,
+): Promise<void> {
   vi.spyOn(os, "homedir").mockReturnValue(root);
+  database = template;
   await database.pool.query(
     "INSERT INTO users(id,email,role,account_status) VALUES($1,$2,'admin','active'),($3,$4,'member','active')",
     [
@@ -905,7 +924,7 @@ beforeAll(async () => {
     bindingRevision: 1,
     triggerSource: "manual",
   };
-}, 180000);
+}
 
 afterAll(() => resources.disposeAsync());
 
@@ -17282,6 +17301,13 @@ describe("company terminal evidence and project child dispatch", () => {
         prepareCompanyAgentContext(tx, administratorId, request),
       ),
     ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await expect(
+      database.db.transaction((tx) =>
+        prepareCompanyAgentContext(tx, userId, request),
+      ),
+    ).resolves.toMatchObject({
+      authority: { actor: { kind: "user", id: userId } },
+    });
     await revokeCompanyGrant(database.db, administratorId, grantId, {
       expectedRevision: 1,
       reason: "Admission revoked",

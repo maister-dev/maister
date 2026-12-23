@@ -958,6 +958,24 @@ export async function startMainAndBrainPostgresTestDbTemplate(
   return startPostgresTestDbTemplate(options, startMainAndBrainPostgresTestDb);
 }
 
+/** Freeze a fully installed catalog before any case can mutate its grants or runs. */
+export async function startSeededMainAndBrainTemplate(
+  options: TestDatabaseOptions,
+  seed: (database: StartedPostgresTestDb) => Promise<void>,
+): Promise<PostgresTestDbTemplate> {
+  return startPostgresTestDbTemplate(options, async (settings) => {
+    const database = await startMainAndBrainPostgresTestDb(settings);
+
+    try {
+      await seed(database);
+
+      return database;
+    } catch (error) {
+      return throwAfterCleanup(settings.lane ?? "integration", error, database);
+    }
+  });
+}
+
 export async function startMainPostgresTestDbTemplate(
   options: TestDatabaseOptions,
 ): Promise<PostgresTestDbTemplate> {

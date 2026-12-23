@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T38, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: seeded Company catalog and cross-browser document checks. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: Company order replays, event stream ownership and browser fixture isolation. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -385,6 +385,7 @@ This is a disposition by boundary. It does not certify that every existing row i
   - [x] Hold the turn-24 create reply until the independent activation blocks. Reproduce 57014, command success and caller yield, bind event to the held command and host session, verify all 31 resumed turns under the original deadline.
   - [x] Reproduce the project-links first-attach conflict with seed 12055. Replace predecessor-dependent schedule state, eight suppressed detach failures and the shared writable database with 22 per-case clones. Recheck 22/22 with that seed. Explicitly seed and count both bindings before testing detach.
   - [x] Complete ten consecutive focused IT-CBA-05 invocations at 89e8a76dd. Keep all 32 answers in each invocation with the original deadline and the deliberate projection interruption.
+  - [x] Reproduced 49/69 and 39/69 failures when seeds 12053/12054 exposed revoked shared grants, quarantine, active Runs and nonempty counts. Verified 4/4 hostile grant, quarantine, denial and preflight controls in four isolated catalog clones with one migration lineage and a clean sweep.
   - [ ] Verify the combined schedule in all three complete Company owners, including seeded shuffles.
   - [ ] Finish order, pagination, cache and teardown classification for the other owners.
 - [ ] **T18 M** Extend existing wait helpers with separate typed receipt, durable state, readiness, stream and physical-exit predicates. Subscribe before triggering or replay from a cursor. Use read-only bounded DB observations when no event exists. Fail immediately on terminal mismatch or owner death. On deadline retain last safe value, sequence, expected identity and pending owners. Cancel and await losers, remove listeners and drain timers. No test poll drives product progress.
@@ -1264,6 +1265,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C5 IT-ROE-10 passed with real supervisors in 121949 ms. Web typecheck passed. The local control does not qualify private live execution.
 
 - C4 delegation 2 × 132/132, Web typecheck, lint and requirement inventory. Invalid flow state keeps the actual installed revision and explicitly clears its enabled pointer.
+
+- C5 four Company adverse-order controls passed after moving fixture home substitution behind Testcontainers discovery. Keep prompt acceptance running through projection interruption. Verify the complete shuffled histories separately.
 
 ## Commit Plan
 
