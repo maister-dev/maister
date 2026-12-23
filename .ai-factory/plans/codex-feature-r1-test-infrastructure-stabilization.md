@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36, T38 | T37, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: Company, WSS transport and specialist browser replays. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: reconnect, Company ordering and parallel project checks. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -546,6 +546,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Pass the complete default collection after aggregate seed removal at 2269c446f. Match all 421 setup, file, project and title occurrences with zero retries or skipped cases.
   - [x] Run both Flow browsers including E2E-RWS-06 (11/11). Diagnose the Settings reconciliation of e2e-codex-sol against a Claude-only Supervisor in WI-03. Configure both local fixture adapters and check the exact runner in the UI.
   - [x] Match the reference title and project multisets with first-attempt passes for Knowledge Firefox (40), Librarian on default and four alternate ports (16 each) and WI-03/WI-07 with auth on alternate Web and Supervisor ports (2). Check three real Studio races and the setup on separate Studio endpoints.
+  - [x] Execution A/B acknowledged Codex readiness three times. Both complete executions on the separate port pair matched the 10/10 original project/title paths with first-attempt passes. Studio passed the first full three-case selection.
   - [ ] Verify remaining specialist profiles after aggregate seed removal.
 - [x] **T26a M** Resolve the selection/seed dependency before extracting sets. Today `playwright.config.ts` consumes DB configuration, `auth.setup.ts` reads a fixed fixture file and `run.ts` selects native initialization from explicit basenames. Check discovery imports for runtime reads. Compare actual selected project, setup dependencies and cases under exact file, directory, regex, grep, project-only, list, empty and mixed-native arguments. Use the installed Playwright collector as authority, independently verify actual execution matches the provisioned selection, and reject unsupported mixed profiles before DB writes. No second regex grammar. Keep the working seeded list path until a separate discovery-only path passes parity. Record selection and seed-set IDs, never session data.
 - [ ] **T27 M** Provision immutable references once per invocation. Use test-scoped Playwright fixtures built on `isolated-admin.ts` and `withE2EDb` for independent users, writable projects, membership, tasks, runs, uploads, branches, cursors and session state. Key by invocation/project/worker/case. Maintain ADR-135's one DB per invocation. For independent mutating cases use a distinct invocation and database, with a separately verified Web runtime, unless a reviewed isolated clone binding is introduced. A namespace alone cannot isolate global scans, roles, queues or singleton settings. Restrict shared provisioning to immutable input, keep one intentionally dependent journey atomic, and measure the extra cost before rollout. Keep sequential steps when history is the behavior. Test concurrent scenarios with identical display names and distinct owners.
@@ -571,6 +572,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Reproduce stale impact after a held Run in E2E-CAP-05. Confirm Abandoned on the requested Run, refresh the review and require successful save before checking UI state in EN and RU. Pass 3 focused repetitions and the complete two-worker owner. Record the following independent teardown failure.
   - [x] Run E2E-ROE-06 cleanup rearm three times and both operational files twice on two Chromium workers at 5b164fd36, each 11/11 on the first attempt with a clean sweep. Include the viewer refusal and verify the rearm receipt at revision 7.
   - [x] Trace Firefox SPC-08 through confirmation and NS_BINDING_ABORTED during history reload. Check the exact 201 receipt and initiative URL across three consumers. Require a successful full document request followed by the same heading and links in SPC-08.
+  - [x] Reproduced NS_BINDING_ABORTED on a direct same-tab document GET as well as history reload. At faf171edc checked the SPA heading and 201 ID, read the committed URL in a fresh signed-in tab, reloaded it with HTTP 200 and rechecked the heading, then used all original task links. Three focused Firefox repetitions and two complete Product runs passed 15/15 each.
   - [ ] Move remaining mutable scenarios to independent provisioning and verify concurrent writers.
 - [ ] **T28 M** Move auth setup, storageState, all direct fixtures.json readers, .runtime, fake-gh, stub sessions, logs and Git roots together under owned paths. Coordinate E2E_PORT and E2E_SUPERVISOR_PORT, preserve explicit allocation semantics. Use cancellation-aware owned preparation children, with the invocation environment before migration and seed. Keep migrations before server guard and login. Preserve volume-backed `live-company-brain-specialists.spec.ts` and `live-stand-specialists.spec.ts` with native seed and empty Run ledger. Reject incompatible mixed requests. Include `web/e2e/auth.setup.ts`, config-level `storageState`, Librarian runtime directories and `web/e2e/output-repair-rework.spec.ts` direct readers. Avoid copying mutable storage state across users. Cover unauthorized access and mixed project visibility with parallel workers.
   - [x] Move auth and runtime paths in 45 browser/config files to private roots and reject mixed native selections before provisioning.
@@ -1270,6 +1272,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C5 four Company adverse-order controls passed after moving fixture home substitution behind Testcontainers discovery. Keep prompt acceptance running through projection interruption. Verify the complete shuffled histories separately.
 
 - C9 no cache or worker expansion. APT transfer dominated the 442 s outlier. The existing store cache is configured in twenty setup blocks. A passing pair of development shards does not validate a new shard split.
+
+- C7 rechecked the SPA document load across Firefox and Execution A/B catalog against the pre-change lists. The subsequent independent delivery project migration has its own verification.
 
 ## Commit Plan
 
