@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 import { eq, sql } from "drizzle-orm";
@@ -1067,16 +1068,40 @@ it(
         workspaceRoots: [path.join(hostRoot, "worktrees"), fixture.repo],
         fixtureAdapters: ["codex"],
       });
-      const health = (await (
-        await fetch(new URL("/health?includeStream=false", sup.url))
-      ).json()) as {
+      const stateDbPath = path.join(hostRoot, "db", "state.sqlite");
+      const capResponse = await fetch(new URL("/capabilities", sup.url), {
+        headers: { "x-maister-capability-profile": "2" },
+      });
+
+      expect(capResponse.ok).toBe(true);
+      const capabilities = (await capResponse.json()) as {
         identity: { hostKey: string; bootId: string; storeId: string };
       };
 
+      expect(capabilities.identity).toMatchObject({
+        hostKey: expect.any(String),
+        bootId: expect.any(String),
+        storeId: expect.any(String),
+      });
+
       return {
         url: sup.url,
-        capability: health.identity,
-        launches: () => 0,
+        capability: capabilities.identity,
+        launches: () => {
+          const hostDb = new DatabaseSync(stateDbPath, { readOnly: true });
+
+          try {
+            const row = hostDb
+              .prepare(
+                "SELECT COUNT(*) AS count FROM command_receipts WHERE kind IN ('session.create', 'workspace.run') AND phase IN ('accepted', 'completed')",
+              )
+              .get() as { count: number };
+
+            return Number(row.count);
+          } finally {
+            hostDb.close();
+          }
+        },
         stop: () => sup.stop(),
       };
     };
@@ -1785,6 +1810,34 @@ it(
           eligible: false,
           reason: "launch_isolation_unavailable",
         });
+        await expect(
+          acceptVersionedInteractiveTaskLaunch(
+            database.db,
+            interactivePrincipal,
+            {
+              taskId: protectedTaskId,
+              agentId: offlineAgentId,
+              runnerId: fixture.runnerId,
+              workspace: "worktree",
+              placement: protectedPreview.placement,
+              expectedTaskRevision: protectedPreview.taskRevision,
+              expectedSettingsToken: protectedPreview.settingsToken,
+            },
+            randomUUID(),
+          ),
+        ).rejects.toMatchObject({
+          code: "PRECONDITION",
+          details: { reason: "launch_isolation_unavailable" },
+        });
+        expect(host.launches()).toBe(0);
+        expect(
+          (
+            await database.pool.query(
+              "SELECT id FROM runs WHERE task_id = $1",
+              [protectedTaskId],
+            )
+          ).rowCount,
+        ).toBe(0);
         expect((await GET(new Request(`${v2Url}/${v2Receipt.requestId}`, { headers: v2Headers(outsideToken.secret) }), { params: Promise.resolve({ intentId: v2Receipt.requestId }) })).status).toBe(404);
       }
     } finally {

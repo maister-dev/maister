@@ -11,9 +11,32 @@ import {
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 
-const actor = vi.hoisted(() => ({ id: "isolation-admin", role: "admin" }));
-const requireAdmin = vi.hoisted(() => vi.fn(async () => actor));
+import type { SessionUser } from "@/lib/authz";
+import type { GlobalRole } from "@/lib/db/schema";
 
+const actor = vi.hoisted(
+  (): SessionUser => ({
+    id: "isolation-admin",
+    role: "admin",
+    accountStatus: "active",
+    mustChangePassword: false,
+  }),
+);
+const sessionRef = vi.hoisted((): { userId: string | null } => ({
+  userId: actor.id,
+}));
+const requireAdmin = vi.hoisted(() =>
+  vi.fn(async (_minRole: GlobalRole) => actor),
+);
+
+vi.mock("@/auth", () => ({
+  auth: vi.fn(async () =>
+    sessionRef.userId ? { user: { id: sessionRef.userId } } : null,
+  ),
+  signIn: vi.fn(),
+  signOut: vi.fn(),
+  handlers: {},
+}));
 vi.mock("@/lib/db/client", () => ({ getDb: () => database.db }));
 vi.mock("@/lib/authz", async (load) => ({
   ...(await load<typeof import("@/lib/authz")>()),
@@ -55,6 +78,73 @@ afterAll(async () => {
 });
 
 describe("IT-EDGE-ISO-14 isolation settings", () => {
+  it("denies non-admin roles (403) and inactive accounts (403) via real requireGlobalRole on GET and PATCH without reading body or mutating settings", async () => {
+    const actualAuthz =
+      await vi.importActual<typeof import("@/lib/authz")>("@/lib/authz");
+    const { GET, PATCH } = await import("../route");
+    const memberId = randomUUID();
+    const viewerId = randomUUID();
+    const disabledId = randomUUID();
+
+    await database.pool.query(
+      `INSERT INTO users (id, email, role, account_status, must_change_password)
+       VALUES ($1, $2, 'member', 'active', false),
+              ($3, $4, 'viewer', 'active', false),
+              ($5, $6, 'admin', 'disabled', false)`,
+      [
+        memberId,
+        `member-${memberId.slice(0, 8)}@example.test`,
+        viewerId,
+        `viewer-${viewerId.slice(0, 8)}@example.test`,
+        disabledId,
+        `disabled-${disabledId.slice(0, 8)}@example.test`,
+      ],
+    );
+
+    const prevSession = sessionRef.userId;
+
+    requireAdmin.mockImplementation((minRole: GlobalRole) =>
+      actualAuthz.requireGlobalRole(minRole),
+    );
+    try {
+      for (const userId of [memberId, viewerId, disabledId]) {
+        sessionRef.userId = userId;
+        const getRes = await GET();
+
+        expect(getRes.status).toBe(403);
+        expect(await getRes.json()).toMatchObject({
+          code: userId === disabledId ? "ACCOUNT_INACTIVE" : "UNAUTHORIZED",
+        });
+
+        const patchReq = edit({ expectedRevision: 0, value: { network: "none" } });
+        const patchRes = await PATCH(patchReq);
+
+        expect(patchRes.status).toBe(403);
+        expect(patchReq.bodyUsed).toBe(false);
+        expect(await patchRes.json()).toMatchObject({
+          code: userId === disabledId ? "ACCOUNT_INACTIVE" : "UNAUTHORIZED",
+        });
+      }
+
+      sessionRef.userId = null;
+      const anonGet = await GET();
+
+      expect(anonGet.status).toBe(401);
+    } finally {
+      sessionRef.userId = prevSession;
+      requireAdmin.mockImplementation(async () => actor);
+    }
+
+    const verifyUnchanged = await GET();
+
+    expect(verifyUnchanged.status).toBe(200);
+    expect(await verifyUnchanged.json()).toEqual({
+      version: 1,
+      revision: 0,
+      value: null,
+    });
+  });
+
   it("authorizes before reading and refuses invalid or unqualified settings without changing the ceiling", async () => {
     const { GET, PATCH } = await import("../route");
     const foreign = edit({ bad: true }, "https://foreign.example");

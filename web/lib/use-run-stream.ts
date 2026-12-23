@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { RUN_ISOLATION_CHANGED } from "@/lib/execution-isolation/run-projection-contract";
 import {
   ContextSnapshotSchema,
   type ContextSnapshot,
@@ -57,6 +58,7 @@ export type UseRunStreamOptions = {
 type RunStreamState = {
   workspaceTick: number;
   usageTick: number;
+  isolationTick: number;
   runId: string | null;
   status: RunStreamStatus;
   liveness: RunStreamLifecycleKind;
@@ -71,6 +73,7 @@ function initialRunStreamState(runId: string | null): RunStreamState {
     runId,
     workspaceTick: 0,
     usageTick: 0,
+    isolationTick: 0,
     status: runId ? "connecting" : "closed",
     liveness: runId ? "connecting" : "closed",
     events: [],
@@ -211,13 +214,18 @@ export function useRunStream(
         typeof window !== "undefined"
           ? window.location.origin
           : "http://localhost";
-      const url = new URL(
-        buildRunStreamUrl(origin, activeRunId, lastEventIdRef.current, replay),
+      const streamUrl = buildRunStreamUrl(
+        origin,
+        activeRunId,
+        lastEventIdRef.current,
+        replay,
+        {
+          context: true,
+          inspector,
+          isolation: inspector,
+        },
       );
-
-      url.searchParams.set("context", "1");
-      if (inspector) url.searchParams.set("inspector", "1");
-      const es = new EventSource(url.toString());
+      const es = new EventSource(streamUrl);
       let bumpedOnVisibilityOpen = false;
 
       sourceRef.current = es;
@@ -242,6 +250,8 @@ export function useRunStream(
           eventCount: current.eventCount + (shouldCatchUp ? 1 : 0),
           workspaceTick: current.workspaceTick + (shouldCatchUp ? 1 : 0),
           usageTick: current.usageTick + (shouldCatchUp ? 1 : 0),
+          isolationTick:
+            current.isolationTick + (shouldCatchUp && inspector ? 1 : 0),
         }));
       };
       es.onmessage = (msg) => {
@@ -303,6 +313,12 @@ export function useRunStream(
               current.usageTick +
               (parsed.type === "session.stream_ready" ||
               parsed.inspector === "usage"
+                ? 1
+                : 0),
+            isolationTick:
+              current.isolationTick +
+              (parsed.type === RUN_ISOLATION_CHANGED ||
+              parsed.inspector === "isolation"
                 ? 1
                 : 0),
             events: retain ? [...current.events, parsed] : current.events,
@@ -401,6 +417,7 @@ export function useRunStream(
     eventCount: activeState.eventCount,
     workspaceTick: activeState.workspaceTick,
     usageTick: activeState.usageTick,
+    isolationTick: activeState.isolationTick,
     status: activeState.status,
     liveness: activeState.liveness,
     lastEventId: activeState.lastEventId,

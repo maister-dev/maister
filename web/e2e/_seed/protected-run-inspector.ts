@@ -8,12 +8,16 @@ import type { EffectiveIsolationPolicy } from "../../../runtime/isolation-access
 
 import { randomUUID } from "node:crypto";
 import { register } from "node:module";
+import { fileURLToPath } from "node:url";
 
-import { eq, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 
 import { isolationCapabilityDigest } from "../../../runtime/execution-isolation";
 import { isolationPolicyDigest } from "../../../runtime/isolation-access-policy";
+
+import { withE2EDb } from "./db";
+
 import * as schema from "@/lib/db/schema";
 import {
   executionAssignments,
@@ -24,6 +28,7 @@ import {
   projects,
   runs,
   scratchRuns,
+  tasks,
   workspaces,
 } from "@/lib/db/schema";
 import {
@@ -32,7 +37,6 @@ import {
   asExecutionWorkspaceId,
 } from "@/lib/execution-host/types";
 import { seedLocalHost } from "@/test-support/execution-host-seed";
-import { withE2EDb } from "./db";
 
 register(
   new URL("../../scripts/_server-only-shim.mjs", import.meta.url),
@@ -113,11 +117,13 @@ async function seedProtectedCreate(
     .from(projects)
     .where(eq(projects.id, projectId));
   const [platform] = await db.select().from(platformRuntimeSettings);
+
   await db
     .update(executionHosts)
     .set({
       lastBootId: bootId,
       capabilities: {
+        ...host.capabilities,
         isolation: capability,
         capabilityEvidence: {
           evidenceVersion: 1,
@@ -308,11 +314,35 @@ async function seedProtectedCreate(
   return { runId, commandId, assignmentId, isolationIntent, bindingId };
 }
 
+export type ProtectedInspectorSeedCase = {
+  status: "requested" | "verified" | "unavailable" | "held";
+  runId: string;
+};
+
+export type ProtectedInspectorSeedState = {
+  previousAdmissionState: "prepare" | "active" | "drain";
+  boardTaskId: string;
+  projectRestore: {
+    id: string;
+    executionHostAutoPlacement: boolean;
+  };
+  hostRestore:
+    | {
+        kind: "restore";
+        id: string;
+        lastBootId: string | null;
+        capabilities: (typeof executionHosts.$inferInsert)["capabilities"];
+      }
+    | { kind: "delete"; id: string };
+  cases: ProtectedInspectorSeedCase[];
+};
+
 async function seedProtectedRunInspectorHistory(
   projectId: string,
   userId: string,
-) {
+): Promise<ProtectedInspectorSeedState> {
   const { applyCreateAck } = await import("@/lib/execution-host/create-ack");
+
   return withE2EDb(async (pool) => {
     if (
       (await pool.query("SELECT current_database() AS name")).rows[0].name !==
@@ -323,36 +353,106 @@ async function seedProtectedRunInspectorHistory(
       );
 
     const root = drizzle(pool, { schema }) as unknown as Db;
+
     return root.transaction(async (db) => {
       await db.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
       await db
         .insert(platformRuntimeSettings)
         .values({ id: "singleton" })
         .onConflictDoNothing();
-      const activated = await db
-        .update(platformRuntimeSettings)
-        .set({ isolationAdmissionState: "active" })
-        .where(eq(platformRuntimeSettings.isolationAdmissionState, "prepare"))
-        .returning({ id: platformRuntimeSettings.id });
-      if (activated.length !== 1)
+      const [currentSettings] = await db
+        .select({
+          isolationAdmissionState:
+            platformRuntimeSettings.isolationAdmissionState,
+        })
+        .from(platformRuntimeSettings)
+        .where(eq(platformRuntimeSettings.id, "singleton"));
+      const previousAdmissionState =
+        currentSettings?.isolationAdmissionState ?? "prepare";
+
+      if (previousAdmissionState === "prepare") {
+        await db
+          .update(platformRuntimeSettings)
+          .set({ isolationAdmissionState: "active" })
+          .where(eq(platformRuntimeSettings.id, "singleton"));
+      } else if (previousAdmissionState !== "active") {
         throw new Error(
-          "Protected inspector fixture requires a pristine writer floor",
+          `Protected inspector fixture cannot activate from ${previousAdmissionState}`,
         );
+      }
 
       const [existingHost] = await db
-        .select({ id: executionHosts.id })
+        .select({
+          id: executionHosts.id,
+          lastBootId: executionHosts.lastBootId,
+          capabilities: executionHosts.capabilities,
+        })
         .from(executionHosts)
         .where(
           sql`${executionHosts.kind} = 'local_direct' AND ${executionHosts.retiredAt} IS NULL`,
         );
-      const { id: hostId } =
-        existingHost ??
-        (await seedLocalHost(
-          db as unknown as Parameters<typeof seedLocalHost>[0],
-        ));
+      const seededHost = existingHost
+        ? null
+        : await seedLocalHost(
+            db as unknown as Parameters<typeof seedLocalHost>[0],
+          );
+      const hostId = existingHost?.id ?? seededHost!.id;
+      const hostRestore: ProtectedInspectorSeedState["hostRestore"] =
+        existingHost
+          ? {
+              kind: "restore",
+              id: existingHost.id,
+              lastBootId: existingHost.lastBootId,
+              capabilities: existingHost.capabilities,
+            }
+          : { kind: "delete", id: hostId };
+      const [projectRow] = await db
+        .select({
+          id: projects.id,
+          executionHostAutoPlacement: projects.executionHostAutoPlacement,
+          defaultRunnerId: projects.defaultRunnerId,
+        })
+        .from(projects)
+        .where(eq(projects.id, projectId));
+
+      if (!projectRow) {
+        throw new Error(`Protected inspector project ${projectId} not found`);
+      }
+      const projectRestore = {
+        id: projectRow.id,
+        executionHostAutoPlacement: projectRow.executionHostAutoPlacement,
+      };
+
+      if (!projectRow.executionHostAutoPlacement) {
+        await db
+          .update(projects)
+          .set({ executionHostAutoPlacement: true })
+          .where(eq(projects.id, projectId));
+      }
+      const boardTaskId = randomUUID();
+
+      await db.execute(sql`
+        INSERT INTO tasks (id, project_id, number, title, prompt, runner_id, status, stage)
+        VALUES (
+          ${boardTaskId},
+          ${projectId},
+          (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = ${projectId}),
+          'Protected inspector board preview',
+          'Inspect isolation preview from the Board launch dialog.',
+          ${projectRow.defaultRunnerId},
+          'Backlog',
+          'Backlog'
+        )
+      `);
       const storeId = randomUUID();
-      const cases = [];
-      for (const status of ["requested", "verified", "unavailable"] as const) {
+      const cases: ProtectedInspectorSeedCase[] = [];
+
+      for (const status of [
+        "requested",
+        "verified",
+        "unavailable",
+        "held",
+      ] as const) {
         const created = await seedProtectedCreate(
           db,
           projectId,
@@ -362,7 +462,8 @@ async function seedProtectedRunInspectorHistory(
         );
         const { bindingId, runId, commandId, assignmentId, isolationIntent } =
           created;
-        if (status === "verified") {
+
+        if (status === "verified" || status === "held") {
           const hostSessionId = randomUUID();
           const proof: IsolationApplied = {
             version: 1,
@@ -376,6 +477,7 @@ async function seedProtectedRunInspectorHistory(
             class: "isolated",
             appliedAt: new Date().toISOString(),
           };
+
           await db.transaction((tx) =>
             applyCreateAck(tx, {
               runId,
@@ -391,10 +493,23 @@ async function seedProtectedRunInspectorHistory(
               },
             }),
           );
-          await db
-            .update(executionIsolationBindings)
-            .set({ state: "held", holdReason: "scope_unverified" })
-            .where(eq(executionIsolationBindings.id, bindingId));
+          if (status === "verified") {
+            await db
+              .update(executionIsolationBindings)
+              .set({
+                state: "retired",
+                retirementKind: "scope_empty",
+                retirementDigest: "b".repeat(64),
+                physicalRetiredAt: new Date(),
+                nextRetryAt: null,
+              })
+              .where(eq(executionIsolationBindings.id, bindingId));
+          } else {
+            await db
+              .update(executionIsolationBindings)
+              .set({ state: "held", holdReason: "scope_unverified" })
+              .where(eq(executionIsolationBindings.id, bindingId));
+          }
         }
         if (status === "unavailable") {
           await db
@@ -414,21 +529,119 @@ async function seedProtectedRunInspectorHistory(
           .where(eq(runs.id, runId));
         cases.push({ status, runId });
       }
-      return cases;
+
+      return {
+        previousAdmissionState,
+        boardTaskId,
+        projectRestore,
+        hostRestore,
+        cases,
+      };
     });
   });
 }
 
-const [projectId, userId] = process.argv.slice(2);
-if (
-  !projectId ||
-  !userId ||
-  process.env.MAISTER_E2E_PROTECTED_HISTORY !== "1" ||
-  !process.env.MAISTER_TEST_WORKTREE_INVOCATION_ID
-) {
-  throw new Error(
-    "Protected inspector history requires the dedicated Playwright invocation",
-  );
+async function cleanupProtectedRunInspectorHistory(
+  state: ProtectedInspectorSeedState,
+): Promise<void> {
+  await withE2EDb(async (pool) => {
+    if (
+      (await pool.query("SELECT current_database() AS name")).rows[0].name !==
+      "maister_e2e"
+    )
+      throw new Error(
+        "Protected inspector cleanup requires the disposable maister_e2e database",
+      );
+
+    const runIds = state.cases.map((entry) => entry.runId);
+    const root = drizzle(pool, { schema }) as unknown as Db;
+
+    await root.transaction(async (db) => {
+      await db.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
+      await db.execute(sql`SET LOCAL session_replication_role = 'replica'`);
+
+      if (runIds.length > 0) {
+        await db
+          .delete(executionIsolationBindings)
+          .where(inArray(executionIsolationBindings.runId, runIds));
+        await db
+          .delete(executionCommands)
+          .where(inArray(executionCommands.runId, runIds));
+        await db.delete(workspaces).where(inArray(workspaces.runId, runIds));
+        await db
+          .update(runs)
+          .set({ executionAssignmentId: null })
+          .where(inArray(runs.id, runIds));
+        await db
+          .delete(executionAssignments)
+          .where(inArray(executionAssignments.runId, runIds));
+        await db.delete(scratchRuns).where(inArray(scratchRuns.runId, runIds));
+        await db
+          .delete(schema.runSessionIncarnations)
+          .where(inArray(schema.runSessionIncarnations.runId, runIds));
+        await db
+          .delete(schema.runSessions)
+          .where(inArray(schema.runSessions.runId, runIds));
+        await db
+          .delete(schema.executionEvents)
+          .where(inArray(schema.executionEvents.runId, runIds));
+        await db.delete(runs).where(inArray(runs.id, runIds));
+      }
+
+      if (state.hostRestore.kind === "restore") {
+        await db
+          .update(executionHosts)
+          .set({
+            lastBootId: state.hostRestore.lastBootId,
+            capabilities: state.hostRestore.capabilities,
+          })
+          .where(eq(executionHosts.id, state.hostRestore.id));
+      } else {
+        await db
+          .delete(executionHosts)
+          .where(eq(executionHosts.id, state.hostRestore.id));
+      }
+
+      await db.delete(tasks).where(eq(tasks.id, state.boardTaskId));
+
+      await db
+        .update(projects)
+        .set({
+          executionHostAutoPlacement:
+            state.projectRestore.executionHostAutoPlacement,
+        })
+        .where(eq(projects.id, state.projectRestore.id));
+
+      await db
+        .update(platformRuntimeSettings)
+        .set({ isolationAdmissionState: state.previousAdmissionState })
+        .where(eq(platformRuntimeSettings.id, "singleton"));
+    });
+  });
 }
-const cases = await seedProtectedRunInspectorHistory(projectId, userId);
-process.stdout.write(`protected-inspector-cases=${JSON.stringify(cases)}\n`);
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const [arg1, arg2] = process.argv.slice(2);
+
+  if (arg1 === "--cleanup") {
+    if (!arg2) {
+      throw new Error("Protected inspector cleanup requires serialized state");
+    }
+    const state = JSON.parse(arg2) as ProtectedInspectorSeedState;
+
+    await cleanupProtectedRunInspectorHistory(state);
+  } else {
+    const [projectId, userId] = [arg1, arg2];
+
+    if (!projectId || !userId) {
+      throw new Error(
+        "Protected inspector history requires <projectId> and <userId>",
+      );
+    }
+    const state = await seedProtectedRunInspectorHistory(projectId, userId);
+
+    process.stdout.write(
+      `protected-inspector-state=${JSON.stringify(state)}\n`,
+    );
+  }
+}

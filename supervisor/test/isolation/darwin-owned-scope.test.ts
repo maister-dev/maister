@@ -52,6 +52,7 @@ import { prepareSeatbeltProfile } from "../../src/seatbelt-profile";
 import { createOwnedDarwinSessionProcess } from "../../src/session-process";
 import { reconcileRunSessionProcesses } from "../../src/session-process-ownership";
 import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root";
+import { compileDarwinBinary } from "./darwin-test-binaries";
 
 const execute = promisify(execFile);
 
@@ -84,41 +85,22 @@ test(
       const executable = join(root, "effect");
 
       await Promise.all([
-        execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          fileURLToPath(
-            new URL("../../native/maister-seatbelt-exec.c", import.meta.url),
+        compileDarwinBinary({
+          source: new URL("../../native/maister-seatbelt-exec.c", import.meta.url),
+          output: gatePath,
+        }),
+        compileDarwinBinary({
+          source: new URL(
+            "../../native/maister-darwin-egress-peer.c",
+            import.meta.url,
           ),
-          "-o",
-          gatePath,
-        ]),
-        execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          "-Wno-unused-function",
-          "-lbsm",
-          fileURLToPath(
-            new URL(
-              "../../native/maister-darwin-egress-peer.c",
-              import.meta.url,
-            ),
-          ),
-          "-o",
-          verifierPath,
-        ]),
-        execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          fileURLToPath(
-            new URL("../fixtures/seatbelt-retirement.c", import.meta.url),
-          ),
-          "-o",
-          executable,
-        ]),
+          output: verifierPath,
+          flags: ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-lbsm"],
+        }),
+        compileDarwinBinary({
+          source: new URL("../fixtures/seatbelt-retirement.c", import.meta.url),
+          output: executable,
+        }),
       ]);
       const executableIdentity =
         await captureDarwinExecutableIdentity(executable);
@@ -333,22 +315,21 @@ test(
           const control = await fixture("owned-route");
           const peerPath = join(root, "egress-verifier");
 
-          await execute("/usr/bin/clang", [
-            "-std=c11",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-Wno-unused-function",
-            "-lbsm",
-            fileURLToPath(
-              new URL(
-                "../../native/maister-darwin-egress-peer.c",
-                import.meta.url,
-              ),
+          await compileDarwinBinary({
+            source: new URL(
+              "../../native/maister-darwin-egress-peer.c",
+              import.meta.url,
             ),
-            "-o",
-            peerPath,
-          ]);
+            output: peerPath,
+            flags: [
+              "-std=c11",
+              "-Wall",
+              "-Wextra",
+              "-Werror",
+              "-Wno-unused-function",
+              "-lbsm",
+            ],
+          });
           const verifier = await captureDarwinExecutableIdentity(peerPath);
           const upstreamClosed = deferred<void>();
           let upstream: Socket | undefined;

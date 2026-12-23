@@ -8,6 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { compileDarwinBinary } from "./darwin-test-binaries.ts";
 
 const execute = promisify(execFile);
 
@@ -31,16 +32,17 @@ test(
           ["../../native/maister-darwin-egress-peer.c", verifier],
           ["../fixtures/darwin-egress-peer-client.c", client],
         ].map(([source, output]) =>
-          execute("/usr/bin/clang", [
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-Wno-unused-function",
-            "-lbsm",
-            fileURLToPath(new URL(source, import.meta.url)),
-            "-o",
+          compileDarwinBinary({
+            source: new URL(source, import.meta.url),
             output,
-          ]),
+            flags: [
+              "-Wall",
+              "-Wextra",
+              "-Werror",
+              "-Wno-unused-function",
+              "-lbsm",
+            ],
+          }),
         ),
       );
       server.listen(0, "127.0.0.1");

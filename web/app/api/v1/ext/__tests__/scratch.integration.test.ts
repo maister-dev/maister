@@ -8,6 +8,7 @@ import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -3586,22 +3587,47 @@ it(
       const { startRealSupervisor } = await import(
         "@/test-support/real-supervisor"
       );
+      const stateDir = join(hostRoot, "db");
       const sup = await startRealSupervisor({
         runtimeRoot: join(hostRoot, "runtime"),
-        stateDir: join(hostRoot, "db"),
+        stateDir,
         workspaceRoots: [join(hostRoot, "worktrees"), hostRepo],
         fixtureAdapters: ["codex"],
       });
-      const health = (await (
-        await fetch(new URL("/health?includeStream=false", sup.url))
-      ).json()) as {
+      const capResponse = await fetch(new URL("/capabilities", sup.url), {
+        headers: { "x-maister-capability-profile": "2" },
+      });
+
+      expect(capResponse.ok).toBe(true);
+      const capabilities = (await capResponse.json()) as {
         identity: { hostKey: string; bootId: string; storeId: string };
       };
 
+      expect(capabilities.identity).toMatchObject({
+        hostKey: expect.any(String),
+        bootId: expect.any(String),
+        storeId: expect.any(String),
+      });
+      const stateDbPath = join(stateDir, "state.sqlite");
+
       return {
         url: sup.url,
-        capability: health.identity,
-        launches: () => 0,
+        capability: capabilities.identity,
+        launches: () => {
+          const hostDb = new DatabaseSync(stateDbPath, { readOnly: true });
+
+          try {
+            const row = hostDb
+              .prepare(
+                "SELECT COUNT(*) AS count FROM command_receipts WHERE kind IN ('session.create', 'workspace.run') AND phase IN ('accepted', 'completed')",
+              )
+              .get() as { count: number };
+
+            return Number(row.count);
+          } finally {
+            hostDb.close();
+          }
+        },
         stop: () => sup.stop(),
       };
     };

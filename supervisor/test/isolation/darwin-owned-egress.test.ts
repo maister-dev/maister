@@ -41,6 +41,7 @@ import {
   prepareSeatbeltProfile,
 } from "../../src/seatbelt-profile";
 import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root";
+import { compileDarwinBinary } from "./darwin-test-binaries";
 
 const execute = promisify(execFile);
 
@@ -721,42 +722,34 @@ test(
     try {
       await writeFile(probeC, egressProbeSource, { mode: 0o600 });
       await Promise.all([
-        execute("/usr/bin/clang", [
-          "-std=c11",
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          fileURLToPath(
-            new URL("../../native/maister-seatbelt-exec.c", import.meta.url),
+        compileDarwinBinary({
+          source: new URL(
+            "../../native/maister-seatbelt-exec.c",
+            import.meta.url,
           ),
-          "-o",
-          gatePath,
-        ]),
-        execute("/usr/bin/clang", [
-          "-std=c11",
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          "-Wno-unused-function",
-          "-lbsm",
-          fileURLToPath(
-            new URL(
-              "../../native/maister-darwin-egress-peer.c",
-              import.meta.url,
-            ),
+          output: gatePath,
+          flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"],
+        }),
+        compileDarwinBinary({
+          source: new URL(
+            "../../native/maister-darwin-egress-peer.c",
+            import.meta.url,
           ),
-          "-o",
-          verifierPath,
-        ]),
-        execute("/usr/bin/clang", [
-          "-std=c11",
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          probeC,
-          "-o",
-          probeBin,
-        ]),
+          output: verifierPath,
+          flags: [
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wno-unused-function",
+            "-lbsm",
+          ],
+        }),
+        compileDarwinBinary({
+          source: probeC,
+          output: probeBin,
+          flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"],
+        }),
       ]);
 
       [gateIdentity, verifier, probeIdentity] = await Promise.all([

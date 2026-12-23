@@ -19,6 +19,7 @@ import { bindDarwinScopePeers } from "../../src/darwin-peer-proof.ts";
 import { listenProtectedMcpIpc } from "../../src/protected-mcp-ipc.ts";
 import { resolveInstalledWorkspaceFacade } from "../../src/workspace-session-inputs.ts";
 import { createDarwinOfflineWorktree } from "../fixtures/darwin-offline-acp.ts";
+import { compileDarwinBinary } from "./darwin-test-binaries.ts";
 
 const execute = promisify(execFile);
 
@@ -84,31 +85,21 @@ test(
           new URL("./darwin-protected-mcp-probe.mjs", import.meta.url),
           script,
         ),
-        execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          fileURLToPath(
-            new URL("../../native/maister-seatbelt-exec.c", import.meta.url),
+        compileDarwinBinary({
+          source: new URL(
+            "../../native/maister-seatbelt-exec.c",
+            import.meta.url,
           ),
-          "-o",
-          gatePath,
-        ]),
-        execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          "-Wno-unused-function",
-          "-lbsm",
-          fileURLToPath(
-            new URL(
-              "../../native/maister-darwin-egress-peer.c",
-              import.meta.url,
-            ),
+          output: gatePath,
+        }),
+        compileDarwinBinary({
+          source: new URL(
+            "../../native/maister-darwin-egress-peer.c",
+            import.meta.url,
           ),
-          "-o",
-          verifier,
-        ]),
+          output: verifier,
+          flags: ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-lbsm"],
+        }),
       ]);
       await writeFile(
         profilePath,

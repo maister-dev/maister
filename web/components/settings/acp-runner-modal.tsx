@@ -38,6 +38,7 @@ import {
 import { adapterSetupHint } from "@/lib/acp-runners/setup-hints";
 import { ModelAutocomplete } from "@/components/settings/model-autocomplete";
 import { useModelSuggestions } from "@/components/settings/use-model-suggestions";
+import { useConflictReload } from "@/lib/hooks/use-conflict-reload";
 import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
 import {
   IsolationPolicyField,
@@ -87,6 +88,11 @@ export interface AcpRunnerModalProps {
   unavailableAdapters?: readonly AdapterId[];
   onClose: () => void;
   onSaved: () => void;
+  onRefresh?: () => void;
+  onRunnerIsolationReloaded?: (
+    runnerId: string,
+    isolation: IsolationState,
+  ) => void;
 }
 
 function draftFromProvider(
@@ -152,16 +158,43 @@ export function AcpRunnerModal({
   unavailableAdapters,
   onClose,
   onSaved,
+  onRefresh,
+  onRunnerIsolationReloaded,
 }: AcpRunnerModalProps): ReactElement {
   const t = useTranslations("settings");
   const tApi = useTranslations("apiErrors");
-  const isolation: IsolationState | undefined =
+  const propIsolation: IsolationState | undefined =
     mode === "create"
       ? { version: 1, revision: 0, value: null }
       : runner?.isolation;
+  const [savedIsolation, setSavedIsolation] = useState<
+    IsolationState | undefined
+  >(propIsolation);
+  const [trackedIsolationRevision, setTrackedIsolationRevision] = useState<
+    number | undefined
+  >(propIsolation?.revision);
+  const [isolationDraft, setIsolationDraft] = useState(() =>
+    isolationPolicyText(propIsolation?.value ?? null),
+  );
+  const isolationConflict = useConflictReload();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  if (
+    propIsolation &&
+    trackedIsolationRevision !== propIsolation.revision
+  ) {
+    setTrackedIsolationRevision(propIsolation.revision);
+    if (propIsolation.revision !== savedIsolation?.revision) {
+      setSavedIsolation(propIsolation);
+      setIsolationDraft(isolationPolicyText(propIsolation.value));
+      isolationConflict.clearStale();
+      setError(null);
+    }
+  }
+
+  const isolation = savedIsolation;
   const initialIsolation = isolationPolicyText(isolation?.value ?? null);
-  const [isolationDraft, setIsolationDraft] = useState(initialIsolation);
-  const [isolationStale, setIsolationStale] = useState(false);
   const [draft, setDraft] = useState<RunnerDraft>(() => {
     if (mode === "create" && initialPresetId) {
       const preset = presets.find((item) => item.id === initialPresetId);
@@ -193,8 +226,6 @@ export function AcpRunnerModal({
   const [selectedPresetId, setSelectedPresetId] = useState(
     initialPresetId ?? "",
   );
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
@@ -260,8 +291,47 @@ export function AcpRunnerModal({
     return errors[field];
   }
 
+  async function reloadIsolation(): Promise<void> {
+    if (busy || isolationConflict.reloading) return;
+    setError(null);
+
+    if (mode === "edit" && runner) {
+      try {
+        await isolationConflict.reload(async () => {
+          const response = await fetch("/api/admin/acp-runners", {
+            cache: "no-store",
+          });
+
+          if (!response.ok) {
+            throw new Error("Failed to reload runner settings");
+          }
+
+          const payload = (await response.json()) as {
+            runners?: RunnerRow[];
+          };
+          const fresh = payload.runners?.find((item) => item.id === runner.id);
+
+          if (!fresh?.isolation) {
+            throw new Error("Runner isolation settings missing");
+          }
+
+          setSavedIsolation(fresh.isolation);
+          setIsolationDraft(isolationPolicyText(fresh.isolation.value));
+          onRunnerIsolationReloaded?.(runner.id, fresh.isolation);
+          onRefresh?.();
+        });
+      } catch {
+        setError(tApi("requestFailed"));
+      }
+
+      return;
+    }
+
+    onRefresh?.();
+  }
+
   async function submit(): Promise<void> {
-    if (busy || isolationStale) return;
+    if (busy || isolationConflict.stale || isolationConflict.reloading) return;
     let isolationValue:
       ReturnType<typeof parseIsolationPolicyDraft> | undefined;
 
@@ -302,9 +372,12 @@ export function AcpRunnerModal({
       if (!res.ok) {
         const failure = await readApiErrorBody(res);
 
-        setIsolationStale(
-          failure?.details?.reason === "isolation_settings_revision_changed",
-        );
+        if (
+          failure?.details?.reason === "isolation_settings_revision_changed"
+        ) {
+          isolationConflict.markStale();
+          (onRefresh ?? onSaved)();
+        }
         setError(
           failure?.code === "CONFLICT" && !failure.details?.reason
             ? t(creating ? "runnerIdInUse" : "runnerDisableReferenced")
@@ -392,7 +465,12 @@ export function AcpRunnerModal({
               {t("cancel")}
             </Button>
             <Button
-              disabled={busy || isolationStale || !ok}
+              disabled={
+                busy ||
+                isolationConflict.stale ||
+                isolationConflict.reloading ||
+                !ok
+              }
               size="sm"
               type="button"
               variant="primary"
@@ -713,21 +791,40 @@ export function AcpRunnerModal({
         {isolation ? (
           <div className="grid gap-2">
             <IsolationPolicyField
-              disabled={busy}
+              disabled={busy || isolationConflict.reloading}
+              inheritedHint={t("isolationRunnerCeilingHint")}
               label={t("isolationRunner")}
               value={isolationDraft}
-              onChange={setIsolationDraft}
+              onChange={(next) => {
+                setIsolationDraft(next);
+                if (!isolationConflict.stale) setError(null);
+              }}
             />
-            <p className="text-xs text-mute">
-              {t("isolationRevision", { revision: isolation.revision })}
-            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-xs text-mute">
+                {t("isolationRevision", { revision: isolation.revision })}
+              </p>
+              {isolationConflict.stale ? (
+                <Button
+                  disabled={busy || isolationConflict.reloading}
+                  size="sm"
+                  type="button"
+                  variant="secondary"
+                  onClick={() => void reloadIsolation()}
+                >
+                  {isolationConflict.reloading
+                    ? t("reloading")
+                    : t("isolationReload")}
+                </Button>
+              ) : null}
+            </div>
           </div>
         ) : null}
 
         {error ? (
           <div
             aria-live="assertive"
-            className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2 font-mono text-[11px] font-semibold text-amber-2"
+            className="rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 font-mono text-[11px] font-semibold text-danger"
             role="alert"
           >
             {error}

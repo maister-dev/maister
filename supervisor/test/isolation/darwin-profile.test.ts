@@ -21,6 +21,7 @@ import {
   prepareSeatbeltProfile,
   SeatbeltProfileError,
 } from "../../src/seatbelt-profile";
+import { compileDarwinBinary } from "./darwin-test-binaries";
 
 const execute = promisify(execFile);
 const probeSource = `
@@ -157,14 +158,7 @@ test(
     await execute(otherChild, [], { timeout: 5_000 });
 
     await writeFile(source, probeSource);
-    await execute("/usr/bin/clang", [
-      "-Wall",
-      "-Wextra",
-      "-Werror",
-      source,
-      "-o",
-      probe,
-    ]);
+    await compileDarwinBinary({ source, output: probe });
 
     let connections = 0;
     let observeConnection: () => void = () => {};

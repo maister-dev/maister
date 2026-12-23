@@ -1,7 +1,6 @@
 import type { DarwinCommandLocalOwner } from "../../src/darwin-command-local-grants.ts";
 
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -18,8 +17,6 @@ import { createServer as createTcpServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
 import { parseIsolationIntent } from "../../../runtime/execution-isolation.ts";
 import {
@@ -34,8 +31,7 @@ import { prepareSeatbeltProfile } from "../../src/seatbelt-profile.ts";
 import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root.ts";
 import { startDarwinIsolationProbe } from "../../scripts/isolation/darwin-launch.ts";
 import { createDeveloperDarwinLaunchControl } from "../../scripts/isolation/darwin-launch-control.ts";
-
-const execute = promisify(execFile);
+import { compileDarwinBinary } from "./darwin-test-binaries.ts";
 
 const LISTENER_PROBE_C = String.raw`
 #include <arpa/inet.h>
@@ -378,16 +374,10 @@ test(
       await assert.rejects(readFile(output), { code: "ENOENT" });
       const gate = join(root, "gate");
 
-      await execute("/usr/bin/clang", [
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-        fileURLToPath(
-          new URL("../../native/maister-seatbelt-exec.c", import.meta.url),
-        ),
-        "-o",
-        gate,
-      ]);
+      await compileDarwinBinary({
+        source: new URL("../../native/maister-seatbelt-exec.c", import.meta.url),
+        output: gate,
+      });
       const { cache, tools } = await own.verify(owner);
       const profile = await prepareSeatbeltProfile({
         executables: [shell.path, ...tools],
@@ -912,41 +902,33 @@ test(
     try {
       await writeFile(probeSrc, LISTENER_PROBE_C, { mode: 0o600, flag: "wx" });
       await Promise.all([
-        execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          fileURLToPath(
-            new URL("../../native/maister-seatbelt-exec.c", import.meta.url),
+        compileDarwinBinary({
+          source: new URL(
+            "../../native/maister-seatbelt-exec.c",
+            import.meta.url,
           ),
-          "-o",
-          gate,
-        ]),
-        execute("/usr/bin/clang", [
-          "-std=c11",
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          "-Wno-unused-function",
-          "-lbsm",
-          fileURLToPath(
-            new URL(
-              "../../native/maister-darwin-egress-peer.c",
-              import.meta.url,
-            ),
+          output: gate,
+        }),
+        compileDarwinBinary({
+          source: new URL(
+            "../../native/maister-darwin-egress-peer.c",
+            import.meta.url,
           ),
-          "-o",
-          verifierPath,
-        ]),
-        execute("/usr/bin/clang", [
-          "-std=c11",
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          probeSrc,
-          "-o",
-          probeBin,
-        ]),
+          output: verifierPath,
+          flags: [
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wno-unused-function",
+            "-lbsm",
+          ],
+        }),
+        compileDarwinBinary({
+          source: probeSrc,
+          output: probeBin,
+          flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"],
+        }),
       ]);
 
       localService.listen(0, "127.0.0.1");
@@ -1218,41 +1200,33 @@ test(
     try {
       await writeFile(probeSrc, LISTENER_PROBE_C, { mode: 0o600, flag: "wx" });
       await Promise.all([
-        execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          fileURLToPath(
-            new URL("../../native/maister-seatbelt-exec.c", import.meta.url),
+        compileDarwinBinary({
+          source: new URL(
+            "../../native/maister-seatbelt-exec.c",
+            import.meta.url,
           ),
-          "-o",
-          gate,
-        ]),
-        execute("/usr/bin/clang", [
-          "-std=c11",
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          "-Wno-unused-function",
-          "-lbsm",
-          fileURLToPath(
-            new URL(
-              "../../native/maister-darwin-egress-peer.c",
-              import.meta.url,
-            ),
+          output: gate,
+        }),
+        compileDarwinBinary({
+          source: new URL(
+            "../../native/maister-darwin-egress-peer.c",
+            import.meta.url,
           ),
-          "-o",
-          verifierPath,
-        ]),
-        execute("/usr/bin/clang", [
-          "-std=c11",
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          probeSrc,
-          "-o",
-          probeBin,
-        ]),
+          output: verifierPath,
+          flags: [
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wno-unused-function",
+            "-lbsm",
+          ],
+        }),
+        compileDarwinBinary({
+          source: probeSrc,
+          output: probeBin,
+          flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"],
+        }),
       ]);
 
       localService.listen(0, "127.0.0.1");

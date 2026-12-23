@@ -63,6 +63,7 @@ import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { TextField } from "@/components/ui/text-field";
 import { SelectField } from "@/components/ui/select-field";
+import { LaunchIsolationPreview } from "@/components/shared/launch-isolation-preview";
 import { TaskQualificationSourceFailureNotice } from "@/components/agents/task-qualification-source-failure-notice";
 import { readApiErrorBody } from "@/lib/api-error";
 import { deliveryPolicyForLaunch } from "@/lib/runs/delivery-policy";
@@ -807,6 +808,10 @@ function LaunchPopoverContent({
   const [previewSelection, setPreviewSelection] =
     useState<LaunchPreviewSelection | null>(null);
   const [previewRequestVersion, setPreviewRequestVersion] = useState(0);
+  const [submittedSettingsToken, setSubmittedSettingsToken] = useState<
+    string | null
+  >(null);
+  const [refreshedAfterConflict, setRefreshedAfterConflict] = useState(false);
   const [bindingChoices, setBindingChoices] = useState<Record<string, string>>(
     {},
   );
@@ -830,6 +835,8 @@ function LaunchPopoverContent({
     setBindingFeedback({});
     setOptions(null);
     setPreviewSelection(null);
+    setSubmittedSettingsToken(null);
+    setRefreshedAfterConflict(false);
     setExecutionHostId(undefined);
     setScheduleMode(false);
     setScheduledLocalTime("");
@@ -1417,6 +1424,8 @@ function LaunchPopoverContent({
   }
 
   function retryPreview(): void {
+    setRefreshedAfterConflict(true);
+    setSubmittedSettingsToken(null);
     setOptionsError(false);
     setPreviewSelection(null);
     setPreviewRequestVersion((version) => version + 1);
@@ -1526,6 +1535,8 @@ function LaunchPopoverContent({
         : "/api/task-launch-intents";
 
     const placement = options.placementV2;
+    setRefreshedAfterConflict(false);
+    setSubmittedSettingsToken(options.settingsToken);
     await intent.submit(endpoint, {
       ...selection,
       ...(placement ? { placement } : executionHostId ? { executionHostId } : {}),
@@ -1838,11 +1849,17 @@ function LaunchPopoverContent({
     baseBranch === options.defaultBaseBranch &&
     targetBranch === options.defaultTargetBranch,
   );
+  const settingsStale =
+    intent.errorReason === "launch_settings_changed" &&
+    Boolean(options?.settingsToken) &&
+    submittedSettingsToken === options?.settingsToken &&
+    !refreshedAfterConflict;
   const createDisabled =
     busy ||
     pending ||
     loadingOptions ||
     optionsError ||
+    settingsStale ||
     Boolean(intent.attempt) ||
     intent.errorReason === "launch_storage_unavailable" ||
     !launchVerdict?.launchable ||
@@ -2013,13 +2030,23 @@ function LaunchPopoverContent({
         ) : loadingOptions ? (
           <p className="font-mono text-[12px] text-mute">{t("loading")}</p>
         ) : optionsError && !options ? (
-          <p
+          <div
             aria-live="polite"
-            className="rounded-[8px] border border-danger bg-danger-soft px-3 py-2 font-mono text-[12px] text-danger"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-danger bg-danger-soft px-3 py-2 font-mono text-[12px] text-danger"
             role="alert"
           >
-            {t(optionsErrorKey || "optionsError")}
-          </p>
+            <p className="m-0">{t(optionsErrorKey || "optionsError")}</p>
+            <Button
+              isDisabled={busy || pending}
+              size="sm"
+              type="button"
+              variant="secondary"
+              onClick={retryPreview}
+            >
+              <ArrowPathIcon aria-hidden="true" className="size-4" />
+              {t("retryOptions")}
+            </Button>
+          </div>
         ) : options ? (
           <fieldset
             className="flex min-w-0 flex-col gap-4"
@@ -2070,49 +2097,39 @@ function LaunchPopoverContent({
               <TaskEnforcementRefusalNotice
                 refusal={intent.enforcementRefusal}
               />
-            ) : intent.errorReason ? (
-              <p role="alert">{t(taskLaunchReasonKey(intent.errorReason))}</p>
+            ) : intent.errorReason &&
+              !(
+                intent.errorReason === "launch_settings_changed" &&
+                refreshedAfterConflict
+              ) ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-danger/40 bg-danger-soft px-3 py-2 text-[12px] text-danger">
+                <p className="m-0" role="alert">
+                  {t(taskLaunchReasonKey(intent.errorReason))}
+                </p>
+                {settingsStale ? (
+                  <Button
+                    isDisabled={busy || pending}
+                    size="sm"
+                    type="button"
+                    variant="secondary"
+                    onClick={retryPreview}
+                  >
+                    <ArrowPathIcon aria-hidden="true" className="size-4" />
+                    {t("refreshPreview")}
+                  </Button>
+                ) : null}
+              </div>
             ) : null}
-            {isolationSlots?.length ? (
-              <section
-                aria-labelledby={`${dialogId}-isolation`}
-                className="space-y-2"
-              >
-                <h3 id={`${dialogId}-isolation`} className="font-medium">
-                  {t("isolationPreview.title")}
-                </h3>
-                <ul className="space-y-2">
-                  {isolationSlots.map((slot) => (
-                    <li key={slot.slotKey}>
-                      {isolationSlots.length > 1 ? (
-                        <p className="font-medium">
-                          {runnerSlots.find(
-                            ({ slotKey }) => slotKey === slot.slotKey,
-                          )?.label ?? slot.slotKey}
-                        </p>
-                      ) : null}
-                      <p className={slot.eligible ? "text-mute" : "text-danger"}>
-                        {t(
-                          `isolationPreview.${slot.class}${slot.eligible ? "" : "Unavailable"}`,
-                        )}
-                      </p>
-                      {slot.limitingLayer ? (
-                        <p className="text-mute">
-                          {t("isolationPreview.limitingLayer")}{" "}
-                          {t(`isolationPreview.layer.${slot.limitingLayer}`)}
-                        </p>
-                      ) : null}
-                      {slot.reason ? (
-                        <p role="alert">{t(taskLaunchReasonKey(slot.reason))}</p>
-                      ) : null}
-                      {slot.action ? (
-                        <p>{t(`isolationPreview.action.${slot.action}`)}</p>
-                      ) : null}
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            ) : null}
+            <LaunchIsolationPreview
+              headingId={`${dialogId}-isolation`}
+              isolation={
+                !previewPending && !optionsError ? options.isolation : null
+              }
+              slotsMeta={runnerSlots.map(({ slotKey, label }) => ({
+                slotKey,
+                label,
+              }))}
+            />
             {previewPending && !optionsError ? (
               <p role="status">{t("loading")}</p>
             ) : null}

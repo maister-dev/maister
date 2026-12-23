@@ -322,7 +322,9 @@ export async function PATCH(
 
   try {
     const actor = await requireGlobalRole("admin");
-    const body = await readSettingsBody(req, patchBodySchema);
+    const body = await readSettingsBody(req, patchBodySchema, {
+      requireOrigin: false,
+    });
 
     submitted = body;
     const { isolation, ...changes } = body;

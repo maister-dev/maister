@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import type { RunIsolationProjection } from "@/lib/execution-isolation/run-projection-contract";
+import type { ComponentType, ReactElement, ReactNode } from "react";
 import type { Root } from "react-dom/client";
 
 import { act, createElement } from "react";
@@ -8,9 +9,25 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { RunIsolationInspector } from "@/components/runs/run-isolation-inspector";
+import {
+  InspectorVisibilityContext,
+  RunStreamValueProvider,
+} from "@/components/runs/run-stream-provider";
 import { RunWorkbenchStreamProvider } from "@/components/runs/run-workbench-stream-provider";
 import messages from "@/messages/en.json";
 import messagesRu from "@/messages/ru.json";
+
+function withChildren<P extends { children?: ReactNode }>(
+  Component: ComponentType<P>,
+  props: Omit<P, "children">,
+  children: ReactNode,
+): ReactElement {
+  return createElement(
+    Component as ComponentType<Omit<P, "children">>,
+    props,
+    children,
+  );
+}
 
 class Stream {
   static active: Stream | undefined;
@@ -126,6 +143,8 @@ it("refreshes mixed isolation history on the shared stream and clears evidence a
   };
 
   act(() => Stream.active?.emit(ready));
+  expect(div.textContent).toContain("Legacy execution");
+  expect(div.textContent).not.toContain("Checking isolation evidence");
   act(() =>
     Stream.active?.emit({
       type: "inspector.changed",
@@ -300,10 +319,10 @@ it("renders company specialist Run projection distinctly as legacy/unverified in
       const text = container.textContent ?? "";
 
       expect(text).toContain("Изоляция выполнения");
-      expect(text).toContain("Выполнение в прежнем режиме · Не подтверждена");
+      expect(text).toContain("Выполнение в прежнем режиме · Не подтверждено");
       expect(text).toContain("Без доступа к репозиторию");
       expect(text).not.toContain("Защищённое выполнение");
-      expect(text).not.toContain("Применена и подтверждена");
+      expect(text).not.toContain("Применено и подтверждено");
       expect(text).not.toContain("Изолированная среда");
       expect(text).not.toContain("Завершение изолированной среды");
       expectNoLeakedHostPathsOrPolicy(container, slotKey);
@@ -357,14 +376,255 @@ it("renders company Flow Run projection as verified isolation in EN and RU witho
 
       expect(text).toContain("Изоляция выполнения");
       expect(text).toContain(
-        "Защищённое выполнение · Применена и подтверждена",
+        "Защищённое выполнение · Применено и подтверждено",
       );
       expect(text).toContain("macOS");
       expect(text).toContain("Рабочее дерево с правом записи");
       expect(text).toContain("Завершение изолированной среды подтверждено");
       expect(text).not.toContain("Выполнение в прежнем режиме");
-      expect(text).not.toContain("Не подтверждена");
+      expect(text).not.toContain("Не подтверждено");
       expectNoLeakedHostPathsOrPolicy(container, slotKey);
     },
   );
+});
+
+it("keeps initial snapshot visible on terminal closed stream and skips refresh when inspector is hidden", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const fetchMock = vi.fn();
+
+  vi.stubGlobal("fetch", fetchMock);
+
+  const initial: RunIsolationProjection = {
+    version: 1,
+    slots: [
+      {
+        slotKey: "slot-terminal",
+        class: "isolated",
+        status: "verified",
+        os: "darwin",
+        workspace: "worktree",
+        retirement: "verified",
+        limitingLayer: null,
+        action: null,
+      },
+    ],
+  };
+
+  div = document.createElement("div");
+  document.body.append(div);
+  root = createRoot(div);
+
+  await act(async () =>
+    root?.render(
+      withChildren(
+        RunStreamValueProvider,
+        {
+          runId: "run-terminal",
+          stream: {
+            events: [],
+            eventCount: 0,
+            workspaceTick: 0,
+            usageTick: 0,
+            isolationTick: 0,
+            status: "closed",
+            liveness: "closed",
+            lastEventId: null,
+            error: null,
+            reconnect: vi.fn(),
+          },
+        },
+        createElement(RunIsolationInspector, {
+          runId: "run-terminal",
+          initial,
+          labels: messages.run.isolation,
+        }),
+      ),
+    ),
+  );
+
+  expect(div.textContent).toContain(
+    "Protected execution · Applied and verified",
+  );
+  expect(div.textContent).toContain("macOS");
+  expect(div.textContent).toContain("Scope retirement verified");
+  expect(fetchMock).not.toHaveBeenCalled();
+
+  await act(async () =>
+    root?.render(
+      withChildren(
+        InspectorVisibilityContext.Provider,
+        { value: false },
+        withChildren(
+          RunStreamValueProvider,
+          {
+            runId: "run-terminal",
+            stream: {
+              events: [],
+              eventCount: 1,
+              workspaceTick: 0,
+              usageTick: 0,
+              isolationTick: 2,
+              status: "open",
+              liveness: "live",
+              lastEventId: null,
+              error: null,
+              reconnect: vi.fn(),
+            },
+          },
+          createElement(RunIsolationInspector, {
+            runId: "run-terminal",
+            initial,
+            labels: messages.run.isolation,
+          }),
+        ),
+      ),
+    ),
+  );
+
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it("handles interactive Retry verification with duplicate-submit guard, projection update, focus restore, and error handling", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+  const pendingRequest = Promise.withResolvers<Response>();
+  const fetchMock = vi
+    .fn()
+    .mockImplementationOnce(() => pendingRequest.promise)
+    .mockResolvedValueOnce(new Response(null, { status: 503 }));
+
+  vi.stubGlobal("fetch", fetchMock);
+
+  const held: RunIsolationProjection = {
+    version: 1,
+    slots: [
+      {
+        slotKey: "slot-held",
+        class: "isolated",
+        status: "verified",
+        os: "darwin",
+        workspace: "worktree",
+        retirement: "held",
+        limitingLayer: "host",
+        action: "retry_verification",
+      },
+    ],
+  };
+  const retired: RunIsolationProjection = {
+    version: 1,
+    slots: [
+      {
+        slotKey: "slot-held",
+        class: "isolated",
+        status: "verified",
+        os: "darwin",
+        workspace: "worktree",
+        retirement: "verified",
+        limitingLayer: null,
+        action: null,
+      },
+    ],
+  };
+
+  div = document.createElement("div");
+  document.body.append(div);
+  root = createRoot(div);
+
+  await act(async () =>
+    root?.render(
+      withChildren(
+        RunStreamValueProvider,
+        {
+          runId: "run-held",
+          stream: {
+            events: [],
+            eventCount: 0,
+            workspaceTick: 0,
+            usageTick: 0,
+            isolationTick: 0,
+            status: "closed",
+            liveness: "closed",
+            lastEventId: null,
+            error: null,
+            reconnect: vi.fn(),
+          },
+        },
+        createElement(RunIsolationInspector, {
+          runId: "run-held",
+          initial: held,
+          labels: messages.run.isolation,
+        }),
+      ),
+    ),
+  );
+
+  const button = div.querySelector("button");
+
+  expect(button?.textContent).toBe("Retry verification");
+
+  act(() => {
+    button?.click();
+    button?.click();
+  });
+
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(fetchMock.mock.calls[0]?.[0]).toBe(
+    "/api/runs/run-held/isolation/retry-verification",
+  );
+  expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ method: "POST" });
+  expect(div.querySelector("button")?.disabled).toBe(true);
+  expect(div.querySelector("button")?.textContent).toBe(
+    "Retrying verification…",
+  );
+
+  await act(async () =>
+    pendingRequest.resolve(Response.json({ isolation: retired })),
+  );
+
+  expect(div.textContent).toContain("Scope retirement verified");
+  expect(div.textContent).toContain("Isolation verification completed.");
+  expect(div.querySelector("button")).toBeNull();
+  expect(document.activeElement).toBe(
+    div.querySelector('[data-testid="run-isolation-inspector"]'),
+  );
+
+  // Also test failure path preserves evidence, restores focus to button, and surfaces localized error.
+  await act(async () =>
+    root?.render(
+      withChildren(
+        RunStreamValueProvider,
+        {
+          runId: "run-held-2",
+          stream: {
+            events: [],
+            eventCount: 0,
+            workspaceTick: 0,
+            usageTick: 0,
+            isolationTick: 0,
+            status: "closed",
+            liveness: "closed",
+            lastEventId: null,
+            error: null,
+            reconnect: vi.fn(),
+          },
+        },
+        createElement(RunIsolationInspector, {
+          runId: "run-held-2",
+          initial: held,
+          labels: messages.run.isolation,
+        }),
+      ),
+    ),
+  );
+
+  const retryBtn2 = div.querySelector("button")!;
+
+  retryBtn2.focus();
+  await act(async () => retryBtn2.click());
+
+  expect(div.textContent).toContain("Scope held pending proof");
+  expect(div.querySelector('[role="alert"]')?.textContent).toBe(
+    "Could not verify isolation on the assigned host. Try again.",
+  );
+  expect(document.activeElement).toBe(retryBtn2);
 });

@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { eq, sql } from "drizzle-orm";
@@ -458,16 +458,89 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
       await database.stop();
     }
   }, 120_000);
-  it("IT-EDGE-ISO-24 fences applied evidence, expired session commands and interrupted compaction through drain", async () => {
-    const database = await startMainPostgresTestDb({
-      databaseName: "execution_isolation_clean",
-    });
+  describe("IT-EDGE-ISO-24 fences applied evidence, expired session commands and interrupted compaction through drain", () => {
+    let database!: Awaited<ReturnType<typeof startMainPostgresTestDb>>;
+    let project!: Awaited<ReturnType<typeof seedProjectRow>>;
+    let boot!: string;
+    let host!: Awaited<ReturnType<typeof seedLocalHost>>;
+    let runtime!: EffectiveIsolationPolicy;
+    let policyDigest!: string;
+    let authorityDigest!: string;
+    let capabilityDigest!: string;
+    let appliedDigest!: string;
+    let retirementDigest!: string;
+    let expiresAt!: string;
+    let run!: string;
+    let assignment!: string;
+    let command!: string;
+    let binding!: string;
+    let session!: string;
+    let hostSession!: string;
+    let incarnation!: string;
+    let scope!: string;
+    let store!: string;
+    let workspace!: string;
+    let handle!: string;
+    const insertRun = `INSERT INTO runs(id,project_id,run_kind,status,flow_version,flow_revision,isolation_capture_version,isolation_decisions)
+                        VALUES($1,$2,'scratch','Running','scratch','manual',1,$3)`;
+    let decision!: {
+      readonly version: 1;
+      readonly slot: "default";
+      readonly runnerId: null;
+      readonly required: true;
+      readonly policy: EffectiveIsolationPolicy;
+      readonly policyDigest: string;
+      readonly sourceRevisions: {
+        readonly platform: 0;
+        readonly project: { readonly id: string; readonly revision: 1 };
+        readonly runner: null;
+        readonly authorityDigest: string;
+      };
+    };
+    const updateSettings =
+      "UPDATE projects SET isolation_policy=$2, isolation_revision=$3 WHERE id=$1";
+    let workspacePolicy!: EffectiveIsolationPolicy;
+    let workspacePolicyDigest!: string;
+    let workloadCommandId!: string;
+    let workloadBindingId!: string;
+    let issuedAt!: string;
+    let workloadIntent!: {
+      readonly version: 1;
+      readonly policy: EffectiveIsolationPolicy;
+      readonly policyDigest: string;
+      readonly authorityDigest: string;
+      readonly expiresAt: string;
+      readonly owner: {
+        readonly kind: "workspace_command";
+        readonly commandId: string;
+        readonly runId: string;
+        readonly assignmentId: string;
+        readonly assignmentEpoch: number;
+      };
+      readonly target: {
+        readonly hostKey: string;
+        readonly storeId: string;
+        readonly bootId: string;
+        readonly capabilityDigest: string;
+        readonly workspace: { readonly id: string; readonly generation: number };
+      };
+    };
+    let workloadRequest!: WorkspaceWorkloadRequest;
+    let workloadDigest!: string;
+    let workloadDb!: ReturnType<typeof drizzle<typeof dbSchema>>;
+    const rollback = new Error("roll back the original terminal transaction");
+    let workloadExecutionId!: string;
+    let result!: Extract<WorkspaceWorkloadReceipt, { phase: "completed" }>["result"];
+    let receipt!: Extract<WorkspaceWorkloadReceipt, { phase: "completed" }>;
 
-    try {
+    beforeAll(async () => {
+      database = await startMainPostgresTestDb({
+        databaseName: "execution_isolation_clean",
+      });
       await declareCurrentTestDatabaseWriter(database);
-      const project = await seedProjectRow(database.db);
-      const boot = randomUUID();
-      const host = await seedLocalHost(database.db, { bootId: boot });
+      project = await seedProjectRow(database.db);
+      boot = randomUUID();
+      host = await seedLocalHost(database.db, { bootId: boot });
       const mode = await database.pool.query(
         "SELECT (public.isolation_platform_settings()).isolation_admission_state",
       );
@@ -476,7 +549,7 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
       await database.pool.query(
         "INSERT INTO platform_runtime_settings(id) VALUES('singleton')",
       );
-      const runtime = {
+      runtime = {
         version: 1,
         workspace: "none",
         network: "none",
@@ -494,30 +567,42 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
         },
         hardLimits: [],
       } satisfies EffectiveIsolationPolicy;
-      const policyDigest = isolationPolicyDigest(runtime);
-      const authorityDigest = "a".repeat(64);
-      const capabilityDigest = "b".repeat(64);
-      const appliedDigest = "c".repeat(64);
-      const retirementDigest = "d".repeat(64);
-      const expiresAt = new Date(Date.now() + 60_000).toISOString();
-      const run = randomUUID();
-      const assignment = randomUUID();
-      const command = randomUUID();
-      const binding = randomUUID();
-      const session = randomUUID();
-      const hostSession = randomUUID();
-      const incarnation = randomUUID();
-      const scope = randomUUID();
-      const store = randomUUID();
-      const workspace = randomUUID();
-      const handle = `ws_${workspace.replaceAll("-", "")}`;
+      policyDigest = isolationPolicyDigest(runtime);
+      authorityDigest = "a".repeat(64);
+      capabilityDigest = "b".repeat(64);
+      appliedDigest = "c".repeat(64);
+      retirementDigest = "d".repeat(64);
+      expiresAt = new Date(Date.now() + 60_000).toISOString();
+      run = randomUUID();
+      assignment = randomUUID();
+      command = randomUUID();
+      binding = randomUUID();
+      session = randomUUID();
+      hostSession = randomUUID();
+      incarnation = randomUUID();
+      scope = randomUUID();
+      store = randomUUID();
+      workspace = randomUUID();
+      handle = `ws_${workspace.replaceAll("-", "")}`;
+      workspacePolicy = { ...runtime, workspace: "worktree" } as const;
+      workspacePolicyDigest = isolationPolicyDigest(workspacePolicy);
+      workloadCommandId = randomUUID();
+      workloadBindingId = randomUUID();
+      issuedAt = new Date().toISOString();
+      workloadDb = drizzle(database.pool, { schema: dbSchema });
+      workloadExecutionId = randomUUID();
+    }, 120_000);
+
+    afterAll(async () => {
+      await database.stop();
+    }, 120_000);
+
+    it("fences platform admission modes and unsent workspace retirement before dispatch", async () => {
 
       await database.pool.query(
         "UPDATE execution_hosts SET capabilities=capabilities || jsonb_build_object('capabilityEvidence',jsonb_build_object('storeId',$2::text,'bootId',$3::text)) WHERE id=$1",
         [host.id, store, boot],
       );
-      const updateSettings =
-        "UPDATE projects SET isolation_policy=$2, isolation_revision=$3 WHERE id=$1";
       const restriction = JSON.stringify({ required: true, network: "none" });
 
       await expect(
@@ -544,24 +629,20 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
         constraint: "projects_isolation_policy_ck",
       });
       const sourceRevisions = {
-        platform: 0,
-        project: { id: project.id, revision: 1 },
+        platform: 0 as const,
+        project: { id: project.id, revision: 1 as const },
         runner: null,
         authorityDigest,
       };
-      const workspacePolicy = { ...runtime, workspace: "worktree" } as const;
-      const workspacePolicyDigest = isolationPolicyDigest(workspacePolicy);
-      const decision = {
-        version: 1,
-        slot: "default",
+      decision = {
+        version: 1 as const,
+        slot: "default" as const,
         runnerId: null,
-        required: true,
+        required: true as const,
         policy: runtime,
         policyDigest,
         sourceRevisions,
       };
-      const insertRun = `INSERT INTO runs(id,project_id,run_kind,status,flow_version,flow_revision,isolation_capture_version,isolation_decisions)
-                        VALUES($1,$2,'scratch','Running','scratch','manual',1,$3)`;
 
       await expect(
         database.pool.query(insertRun, [
@@ -617,9 +698,7 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
         "INSERT INTO run_sessions(id,run_id,session_name) VALUES($1,$2,'default')",
         [session, run],
       );
-      const workloadCommandId = randomUUID();
-      const workloadBindingId = randomUUID();
-      const workloadIntent = {
+      workloadIntent = {
         version: 1,
         policy: workspacePolicy,
         policyDigest: workspacePolicyDigest,
@@ -648,8 +727,7 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
         inputDigest: authorityDigest,
         isolationIntent: workloadIntent,
       } as const;
-      const issuedAt = new Date().toISOString();
-      const workloadRequest = {
+      workloadRequest = {
         workspaceProtocol: 1,
         command: { id: workloadCommandId, kind: "workspace.run", issuedAt },
         owner: {
@@ -661,7 +739,7 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
         },
         payload: workloadPayload,
       } satisfies WorkspaceWorkloadRequest;
-      const workloadDigest = workspaceCommandRequestDigest(workloadRequest, {
+      workloadDigest = workspaceCommandRequestDigest(workloadRequest, {
         operationId: "stageCRunWorkload",
         target: { kind: "workspace", handle, generation: 1 },
       });
@@ -751,9 +829,6 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
         workloadOwner.release();
       }
 
-      const workloadDb = drizzle(database.pool, { schema: dbSchema });
-      const rollback = new Error("roll back the original terminal transaction");
-
       await expect(
         workloadDb.transaction(async (tx) => {
           const queued = await getCommand(tx, workloadCommandId);
@@ -821,7 +896,9 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
           throw rollback;
         }),
       ).rejects.toBe(rollback);
+    });
 
+    it("fences execution-host read ownership, stale-boot retirement rejections, and settlement", async () => {
       await database.pool.query(
         "UPDATE execution_commands SET state='delivering', attempts=1, delivering_since=now() WHERE id=$1",
         [workloadCommandId],
@@ -850,8 +927,7 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
           EXECUTION_ISOLATION,
         ]),
       ).resolves.toBeUndefined();
-      const workloadExecutionId = randomUUID();
-      const result = {
+      result = {
         generation: 1,
         processOutcome: "exited",
         exitCode: 0,
@@ -872,7 +948,7 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
           appliedAt: issuedAt,
         },
       } as const;
-      const receipt = {
+      receipt = {
         phase: "completed",
         operationId: "stageCRunWorkload",
         commandId: workloadCommandId,
@@ -1101,17 +1177,21 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
           host.hostKey,
           receipt,
         );
+        const retirement = receipt.isolationRetirement!;
+
         await expect(
           foldWorkspaceIsolationRetirement(tx, workload, host.hostKey, {
             ...receipt,
             isolationRetirement: {
-              ...receipt.isolationRetirement,
+              ...retirement,
               evidenceDigest: "e".repeat(64),
             },
           }),
         ).rejects.toBeInstanceOf(WorkspaceIsolationSettlementError);
       });
+    });
 
+    it("fences session isolation bindings, expired session commands, interrupted compaction, and drain", async () => {
       const owner = {
         kind: "acp_session",
         commandId: command,
@@ -1493,9 +1573,876 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
           )
         ).rows,
       ).toEqual([{ isolation_admission_state: "drain" }]);
-    } finally {
-      await database.stop();
-    }
+    }, 120_000);
+  });
+
+  describe("0545 negative capture immutability and check constraints", () => {
+    it("enforces isolation_capture_immutable across runs, task_launch_requests, and task_launch_intents", async () => {
+      const database = await startMainPostgresTestDb({
+        databaseName: "execution_isolation_negative_immutable",
+      });
+
+      try {
+        await declareCurrentTestDatabaseWriter(database);
+        await database.pool.query(
+          "INSERT INTO platform_runtime_settings(id) VALUES('singleton') ON CONFLICT (id) DO NOTHING",
+        );
+        await database.pool.query(
+          "UPDATE platform_runtime_settings SET isolation_admission_state='active' WHERE id='singleton'",
+        );
+        const project = await seedProjectRow(database.db);
+        const host = await seedLocalHost(database.db);
+        const userId = randomUUID();
+        const taskId = randomUUID();
+        const runnerId = randomUUID();
+        const runnerProfile = testRunnerSnapshot(runnerId);
+
+        await database.pool.query(
+          "INSERT INTO users(id, email, role) VALUES($1, $2, 'admin')",
+          [userId, `${userId}@fixture.test`],
+        );
+        await database.pool.query(
+          "INSERT INTO tasks(id, project_id, number, title, prompt) VALUES($1, $2, 1, 'T38 task', 'T38 prompt')",
+          [taskId, project.id],
+        );
+        await database.pool.query(
+          "INSERT INTO platform_acp_runners(id, adapter, capability_agent, model, provider) VALUES($1, $2, $3, $4, $5)",
+          [
+            runnerId,
+            runnerProfile.adapter,
+            runnerProfile.capabilityAgent,
+            runnerProfile.model,
+            runnerProfile.provider,
+          ],
+        );
+        const policy: EffectiveIsolationPolicy = {
+          version: 1,
+          workspace: "none",
+          network: "none",
+          destinationIds: [],
+          serviceIds: [],
+          toolIds: [],
+          mcpIds: [],
+          readOnlyRootIds: [],
+          writableRootIds: [],
+          limits: {
+            timeoutMs: 60_000,
+            memoryBytes: 1_073_741_824,
+            cpuMillicores: 1000,
+            processes: 16,
+          },
+          hardLimits: [],
+        };
+        const policyDigest = isolationPolicyDigest(policy);
+        const digest = "a".repeat(64);
+        const decision = {
+          version: 1,
+          slot: "default",
+          runnerId,
+          required: false,
+          policy,
+          policyDigest,
+          sourceRevisions: {
+            platform: 0,
+            project: { id: project.id, revision: 0 },
+            runner: { id: runnerId, revision: 0 },
+            authorityDigest: digest,
+          },
+        };
+        const { requestWitness, sourceWitness, settings, input } =
+          makeLegacyTaskPayload({
+            projectId: project.id,
+            taskId,
+            userId,
+            hostId: host.id,
+            runnerId,
+            digest,
+          });
+        const capturedSettings = {
+          ...settings,
+          sessions: settings.sessions.map((session) => ({
+            ...session,
+            isolationDecision: decision,
+          })),
+          isolationWorkspaceDecision: null,
+        };
+        const capturedRequestWitness = {
+          ...requestWitness,
+          isolation: {
+            version: 1,
+            workspace: null,
+            slots: [
+              {
+                slot: decision.slot,
+                sourceRevisions: decision.sourceRevisions,
+                decisionDigest: createHash("sha256")
+                  .update(canonicalCommandJson(decision))
+                  .digest("hex"),
+              },
+            ],
+          },
+        };
+        const requestId = randomUUID();
+        const runId = randomUUID();
+        const scratchRunId = randomUUID();
+
+        const writerClient = await database.pool.connect();
+
+        try {
+          await writerClient.query(
+            "SELECT set_config('maister.stage_d_placement_writer', 'v1', false)",
+          );
+          await writerClient.query(
+            `INSERT INTO task_launch_requests
+              (id, project_id, task_id, principal_kind, principal_id, operation, request_key,
+               payload_digest, state, reservation_lane, state_version, policy_version, policy_kind,
+               requested_at, request_witness, source_witness, isolation_capture_version)
+             VALUES ($1, $2, $3, 'session_user', $4, 'launch', $1, $5, 'accepted', 'concurrent',
+                     1, 2, 'anyEligible', now(), $6, $7, 1)`,
+            [
+              requestId,
+              project.id,
+              taskId,
+              userId,
+              digest,
+              capturedRequestWitness,
+              sourceWitness,
+            ],
+          );
+          await writerClient.query(
+            `INSERT INTO task_launch_intents
+              (id, project_id, task_id, principal_kind, principal_id, actor_user_id, launch_source,
+               operation, request_key, payload_digest, task_revision, input_revision, input_digest,
+               input_snapshot, settings_digest, settings_snapshot, basis, reservation_lane, state,
+               isolation_capture_version, due_at)
+             VALUES ($1, $2, $3, 'session_user', $4, $4, 'web', 'launch', $1, $5, 0, 1, $5, $6, $5, $7, $8,
+                     'concurrent', 'queued', 1, now())`,
+            [
+              requestId,
+              project.id,
+              taskId,
+              userId,
+              digest,
+              input,
+              capturedSettings,
+              { kind: "manual", userId },
+            ],
+          );
+          await writerClient.query(
+            `INSERT INTO flow_revisions
+              (id, flow_ref_id, source, version_label, resolved_revision, manifest_digest,
+               manifest, schema_version, installed_path)
+             VALUES ('fixture-revision', 'fixture-flow', 'local', 'v1', 'fixture', $1,
+                     '{"schemaVersion":1,"name":"Fixture","nodes":[]}'::jsonb, 1, '/tmp/fixture-flow')
+             ON CONFLICT (id) DO NOTHING`,
+            [digest],
+          );
+          await writerClient.query(
+            `INSERT INTO flows
+              (id, project_id, flow_ref_id, source, version, installed_path, manifest,
+               schema_version, enabled_revision_id, enablement_state, trust_status)
+             VALUES ('fixture-flow', $1, 'fixture-flow', 'local', 'v1', '/tmp/fixture-flow',
+                     '{"schemaVersion":1,"name":"Fixture","nodes":[]}'::jsonb, 1,
+                     'fixture-revision', 'Enabled', 'trusted')
+             ON CONFLICT (id) DO NOTHING`,
+            [project.id],
+          );
+          await writerClient.query(
+            `UPDATE task_launch_intents
+             SET state='preparing', state_version=2, lease_token=$2, lease_expires_at=now() + interval '1 minute'
+             WHERE id=$1`,
+            [requestId, randomUUID()],
+          );
+          await writerClient.query(
+            `INSERT INTO runs
+              (id, project_id, task_id, task_launch_intent_id, run_kind, status, flow_version,
+               flow_revision, flow_id, flow_revision_id, execution_policy,
+               resolved_capability_set, task_admission_snapshot,
+               isolation_capture_version, isolation_decisions)
+             VALUES ($1, $2, $3, $4, 'flow', 'Pending', 'v1', 'fixture-revision',
+                     'fixture-flow', 'fixture-revision', $5, $6, $7, 1, NULL)`,
+            [
+              runId,
+              project.id,
+              taskId,
+              requestId,
+              capturedSettings.executionPolicy,
+              capturedSettings.resolvedCapabilitySet,
+              {
+                version: 2,
+                policyVersion: 2,
+                mode: "manual",
+                basis: "manual",
+                intentId: requestId,
+                inputRevision: 1,
+                evidenceSha: sourceWitness.commit,
+                evidenceTarget: capturedSettings.baseBranch,
+                qualificationId: null,
+                qualificationRevision: null,
+                parent: null,
+              },
+            ],
+          );
+          await writerClient.query(
+            `INSERT INTO runs
+              (id, project_id, run_kind, status, flow_version, flow_revision,
+               isolation_capture_version, isolation_decisions)
+             VALUES ($1, $2, 'scratch', 'Running', 'scratch', 'manual', 1, $3)`,
+            [scratchRunId, project.id, { slots: [decision], workspace: null }],
+          );
+
+          await expect(
+            writerClient.query(
+              "UPDATE runs SET isolation_capture_version=2 WHERE id=$1",
+              [runId],
+            ),
+          ).rejects.toMatchObject({ constraint: "isolation_capture_immutable" });
+          await expect(
+            writerClient.query(
+              "UPDATE runs SET isolation_decisions=$2 WHERE id=$1",
+              [
+                scratchRunId,
+                { slots: [{ ...decision, required: true }], workspace: null },
+              ],
+            ),
+          ).rejects.toMatchObject({ constraint: "isolation_capture_immutable" });
+          await expect(
+            writerClient.query(
+              "UPDATE runs SET task_launch_intent_id=NULL WHERE id=$1",
+              [runId],
+            ),
+          ).rejects.toMatchObject({ constraint: "isolation_capture_immutable" });
+          await expect(
+            writerClient.query(
+              "UPDATE runs SET project_id=$2 WHERE id=$1",
+              [runId, project.id],
+            ),
+          ).resolves.toBeDefined();
+          const otherProject = await seedProjectRow(database.db);
+          await expect(
+            writerClient.query(
+              "UPDATE runs SET project_id=$2 WHERE id=$1",
+              [runId, otherProject.id],
+            ),
+          ).rejects.toMatchObject({ constraint: "isolation_capture_immutable" });
+          const pendingReqId = randomUUID();
+          const queuedIntentId = randomUUID();
+
+          await writerClient.query(
+            `INSERT INTO task_launch_requests
+              (id, project_id, task_id, principal_kind, principal_id, operation, request_key,
+               payload_digest, state, reservation_lane, state_version, policy_version, policy_kind,
+               requested_at, source_deadline, request_witness, isolation_capture_version)
+             VALUES ($1, $2, $3, 'session_user', $4, 'launch', $1, $5, 'pending_source', 'concurrent',
+                     1, 2, 'anyEligible', now(), now() + interval '5 minutes', $6, 1)`,
+            [
+              pendingReqId,
+              project.id,
+              taskId,
+              userId,
+              digest,
+              capturedRequestWitness,
+            ],
+          );
+          await expect(
+            writerClient.query(
+              "UPDATE task_launch_requests SET state='accepted', state_version=2, source_witness=$2, isolation_capture_version=2 WHERE id=$1",
+              [pendingReqId, sourceWitness],
+            ),
+          ).rejects.toMatchObject({ constraint: "isolation_capture_immutable" });
+
+          await writerClient.query(
+            `INSERT INTO task_launch_requests
+              (id, project_id, task_id, principal_kind, principal_id, operation, request_key,
+               payload_digest, state, reservation_lane, state_version, policy_version, policy_kind,
+               requested_at, request_witness, source_witness, isolation_capture_version)
+             VALUES ($1, $2, $3, 'session_user', $4, 'launch', $1, $5, 'accepted', 'concurrent',
+                     1, 2, 'anyEligible', now(), $6, $7, 1)`,
+            [
+              queuedIntentId,
+              project.id,
+              taskId,
+              userId,
+              digest,
+              capturedRequestWitness,
+              sourceWitness,
+            ],
+          );
+          await writerClient.query(
+            `INSERT INTO task_launch_intents
+              (id, project_id, task_id, principal_kind, principal_id, actor_user_id, launch_source,
+               operation, request_key, payload_digest, task_revision, input_revision, input_digest,
+               input_snapshot, settings_digest, settings_snapshot, basis, reservation_lane, state,
+               isolation_capture_version, due_at)
+             VALUES ($1, $2, $3, 'session_user', $4, $4, 'web', 'launch', $1, $5, 0, 1, $5, $6, $5, $7, $8,
+                     'concurrent', 'queued', 1, now())`,
+            [
+              queuedIntentId,
+              project.id,
+              taskId,
+              userId,
+              digest,
+              input,
+              capturedSettings,
+              { kind: "manual", userId },
+            ],
+          );
+          await expect(
+            writerClient.query(
+              "UPDATE task_launch_intents SET state='preparing', state_version=2, lease_token=$2, lease_expires_at=now() + interval '1 minute', isolation_capture_version=2 WHERE id=$1",
+              [queuedIntentId, randomUUID()],
+            ),
+          ).rejects.toMatchObject({ constraint: "isolation_capture_immutable" });
+        } finally {
+          writerClient.release(true);
+        }
+      } finally {
+        await database.stop();
+      }
+    }, 120_000);
+
+    it("rejects invalid rows across all 0545 policy, capture, binding, and setting-edit check constraints", async () => {
+      const database = await startMainPostgresTestDb({
+        databaseName: "execution_isolation_negative_checks",
+      });
+
+      try {
+        await declareCurrentTestDatabaseWriter(database);
+        await database.pool.query(
+          "INSERT INTO platform_runtime_settings(id) VALUES('singleton') ON CONFLICT (id) DO NOTHING",
+        );
+        await database.pool.query(
+          "UPDATE platform_runtime_settings SET isolation_admission_state='active' WHERE id='singleton'",
+        );
+        const project = await seedProjectRow(database.db);
+        const host = await seedLocalHost(database.db);
+        const userId = randomUUID();
+        const taskId = randomUUID();
+        const runnerId = randomUUID();
+        const runnerProfile = testRunnerSnapshot(runnerId);
+
+        await database.pool.query(
+          "INSERT INTO users(id, email, role) VALUES($1, $2, 'admin')",
+          [userId, `${userId}@fixture.test`],
+        );
+        await database.pool.query(
+          "INSERT INTO tasks(id, project_id, number, title, prompt) VALUES($1, $2, 1, 'T38 task', 'T38 prompt')",
+          [taskId, project.id],
+        );
+        await database.pool.query(
+          "INSERT INTO platform_acp_runners(id, adapter, capability_agent, model, provider) VALUES($1, $2, $3, $4, $5)",
+          [
+            runnerId,
+            runnerProfile.adapter,
+            runnerProfile.capabilityAgent,
+            runnerProfile.model,
+            runnerProfile.provider,
+          ],
+        );
+        const digest = "a".repeat(64);
+        const runId = randomUUID();
+        const assignmentId = randomUUID();
+        const commandId = randomUUID();
+        const bootId = randomUUID();
+        const wsId = randomUUID();
+        const wsHandle = `ws_${wsId.replaceAll("-", "")}`;
+        const runtimePolicy: EffectiveIsolationPolicy = {
+          version: 1,
+          workspace: "none",
+          network: "none",
+          destinationIds: [],
+          serviceIds: [],
+          toolIds: [],
+          mcpIds: [],
+          readOnlyRootIds: [],
+          writableRootIds: [],
+          limits: {
+            timeoutMs: 60_000,
+            memoryBytes: 1_073_741_824,
+            cpuMillicores: 1000,
+            processes: 16,
+          },
+          hardLimits: [],
+        };
+        const policyDigest = isolationPolicyDigest(runtimePolicy);
+        const decision = {
+          version: 1,
+          slot: "default",
+          runnerId: null,
+          required: true,
+          policy: runtimePolicy,
+          policyDigest,
+          sourceRevisions: {
+            platform: 0,
+            project: { id: project.id, revision: 0 },
+            runner: null,
+            authorityDigest: digest,
+          },
+        };
+
+        await database.pool.query(
+          `UPDATE execution_hosts
+           SET last_boot_id=$2,
+               capabilities=capabilities || jsonb_build_object('capabilityEvidence', jsonb_build_object('storeId', 'store-neg', 'bootId', $2::text))
+           WHERE id=$1`,
+          [host.id, bootId],
+        );
+        await database.pool.query(
+          `INSERT INTO runs (id, project_id, run_kind, status, flow_version, flow_revision,
+             isolation_capture_version, isolation_decisions)
+           VALUES ($1, $2, 'scratch', 'Running', 'scratch', 'manual', 1, $3)`,
+          [runId, project.id, { slots: [decision], workspace: null }],
+        );
+        await database.pool.query(
+          `INSERT INTO execution_assignments (id, run_id, execution_host_id, epoch, state, placement_reason, execution_workspace_id)
+           VALUES ($1, $2, $3, 1, 'active', 'launch', $4)`,
+          [assignmentId, runId, host.id, wsHandle],
+        );
+        await database.pool.query(
+          "UPDATE runs SET execution_assignment_id=$1 WHERE id=$2",
+          [assignmentId, runId],
+        );
+        await database.pool.query(
+          `INSERT INTO workspaces (id, run_id, project_id, branch, ownership_kind, execution_host_id,
+             preparation_assignment_id, workspace_generation, workspace_materialization_generation,
+             workspace_input_digest, execution_workspace_id)
+           VALUES ($1, $2, $3, 'fixture', 'host_owned', $4, $5, 1, 1, $6, $7)`,
+          [wsId, runId, project.id, host.id, assignmentId, digest, wsHandle],
+        );
+        const owner = {
+          kind: "acp_session",
+          commandId,
+          runId,
+          assignmentId,
+          assignmentEpoch: 1,
+          slot: "default",
+        };
+        const validIntent = {
+          version: 1,
+          policy: runtimePolicy,
+          policyDigest,
+          authorityDigest: digest,
+          owner,
+          target: {
+            hostKey: host.hostKey,
+            storeId: "store-neg",
+            bootId,
+            capabilityDigest: digest,
+            workspace: { id: wsHandle, generation: 1 },
+          },
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        };
+        const reqCanonical = canonicalCommandJson({
+          command: { id: commandId, kind: "session.create" },
+          fence: {
+            hostKey: host.hostKey,
+            runId,
+            assignmentId,
+            assignmentEpoch: 1,
+          },
+          payload: {
+            sessionName: "default",
+            executionWorkspaceId: wsHandle,
+            isolationIntent: validIntent,
+          },
+        });
+        const reqDigest = createHash("sha256").update(reqCanonical).digest("hex");
+        const ownerTurn = randomUUID();
+        const ownerTurn2 = randomUUID();
+        const cmdCreateIntent = {
+          version: 1,
+          owner: { variant: "agent", turnId: ownerTurn, promptOrdinal: 0 },
+          operationKey: `agent-create:${ownerTurn}:0`,
+          generation: 0,
+          supersedesCommandId: null,
+          sessionFallback: false,
+          requestCanonicalJson: reqCanonical,
+          requestSha256: reqDigest,
+          isolationIntent: validIntent,
+        };
+        const negGenCmdId = randomUUID();
+        const negGenIntent = {
+          ...validIntent,
+          owner: { ...owner, commandId: negGenCmdId },
+        };
+        const negGenCanonical = canonicalCommandJson({
+          command: { id: negGenCmdId, kind: "session.create" },
+          fence: {
+            hostKey: host.hostKey,
+            runId,
+            assignmentId,
+            assignmentEpoch: 1,
+          },
+          payload: {
+            sessionName: "",
+            executionWorkspaceId: wsHandle,
+            isolationIntent: negGenIntent,
+          },
+        });
+        const negGenDigest = createHash("sha256")
+          .update(negGenCanonical)
+          .digest("hex");
+
+        const negCreateIntent = {
+          ...cmdCreateIntent,
+          owner: { variant: "agent", turnId: ownerTurn2, promptOrdinal: 0 },
+          operationKey: `agent-create:${ownerTurn2}:0`,
+          generation: 0,
+          requestCanonicalJson: negGenCanonical,
+          requestSha256: negGenDigest,
+          isolationIntent: negGenIntent,
+        };
+        const withBindingCommand = async (
+          cmdId: string,
+          intentArg: typeof cmdCreateIntent,
+          fn: (client: { query: typeof database.pool.query }) => Promise<void>,
+        ) => {
+          const client = await database.pool.connect();
+
+          try {
+            await client.query("BEGIN");
+            await client.query(
+              `INSERT INTO execution_commands (id, run_id, execution_assignment_id, execution_host_id, assignment_epoch,
+                 kind, target_session_id, max_attempts, create_intent)
+               VALUES ($1, $2, $3, $4, 1, 'session.create', 'default', 3, $5)`,
+              [cmdId, runId, assignmentId, host.id, intentArg],
+            );
+            await fn(client);
+          } finally {
+            await client.query("ROLLBACK");
+            client.release();
+          }
+        };
+
+        await expect(
+          database.pool.query(
+            "UPDATE platform_runtime_settings SET isolation_policy=$1, isolation_revision=1 WHERE id='singleton'",
+            [JSON.stringify({ unexpected: true })],
+          ),
+        ).rejects.toMatchObject({ constraint: "platform_isolation_policy_ck" });
+        await expect(
+          database.pool.query(
+            "UPDATE platform_runtime_settings SET isolation_admission_state='bogus' WHERE id='singleton'",
+          ),
+        ).rejects.toMatchObject({ constraint: "platform_isolation_state_ck" });
+        await expect(
+          database.pool.query(
+            "UPDATE projects SET isolation_policy=$2, isolation_revision=1 WHERE id=$1",
+            [project.id, JSON.stringify({ unexpected: true })],
+          ),
+        ).rejects.toMatchObject({ constraint: "projects_isolation_policy_ck" });
+        await expect(
+          database.pool.query(
+            "UPDATE platform_acp_runners SET isolation_policy=$2, isolation_revision=1 WHERE id=$1",
+            [runnerId, JSON.stringify({ unexpected: true })],
+          ),
+        ).rejects.toMatchObject({ constraint: "runners_isolation_policy_ck" });
+
+        await expect(
+          database.pool.query(
+            `INSERT INTO runs (id, project_id, run_kind, status, flow_version, flow_revision,
+               isolation_capture_version, isolation_decisions)
+             VALUES ($1, $2, 'scratch', 'Running', 'scratch', 'manual', 1, $3)`,
+            [randomUUID(), project.id, { unexpected: true }],
+          ),
+        ).rejects.toMatchObject({ constraint: "runs_isolation_capture_ck" });
+
+        const { requestWitness, sourceWitness, settings, input } =
+          makeLegacyTaskPayload({
+            projectId: project.id,
+            taskId,
+            userId,
+            hostId: host.id,
+            runnerId,
+            digest,
+          });
+        const badReqId = randomUUID();
+        const goodReqId = randomUUID();
+        const stageDClient = await database.pool.connect();
+
+        try {
+          await stageDClient.query(
+            "SELECT set_config('maister.stage_d_placement_writer', 'v1', false)",
+          );
+          await expect(
+            stageDClient.query(
+              `INSERT INTO task_launch_requests
+                (id, project_id, task_id, principal_kind, principal_id, operation, request_key,
+                 payload_digest, state, reservation_lane, state_version, policy_version, policy_kind,
+                 requested_at, request_witness, source_witness, isolation_capture_version)
+               VALUES ($1, $2, $3, 'session_user', $4, 'launch', $1, $5, 'accepted', 'concurrent',
+                       1, 2, 'anyEligible', now(), $6, $7, 1)`,
+              [
+                badReqId,
+                project.id,
+                taskId,
+                userId,
+                digest,
+                { ...requestWitness, isolation: { bad: true } },
+                sourceWitness,
+              ],
+            ),
+          ).rejects.toMatchObject({
+            constraint: "task_launch_requests_isolation_capture_ck",
+          });
+
+          const validCaptureDecision = {
+            version: 1,
+            slot: "default",
+            runnerId,
+            required: false,
+            policy: runtimePolicy,
+            policyDigest,
+            sourceRevisions: {
+              platform: 0,
+              project: { id: project.id, revision: 0 },
+              runner: { id: runnerId, revision: 0 },
+              authorityDigest: digest,
+            },
+          };
+          const goodWitness = {
+            ...requestWitness,
+            isolation: {
+              version: 1,
+              workspace: null,
+              slots: [
+                {
+                  slot: validCaptureDecision.slot,
+                  sourceRevisions: validCaptureDecision.sourceRevisions,
+                  decisionDigest: createHash("sha256")
+                    .update(canonicalCommandJson(validCaptureDecision))
+                    .digest("hex"),
+                },
+              ],
+            },
+          };
+
+          await stageDClient.query(
+            `INSERT INTO task_launch_requests
+              (id, project_id, task_id, principal_kind, principal_id, operation, request_key,
+               payload_digest, state, reservation_lane, state_version, policy_version, policy_kind,
+               requested_at, request_witness, source_witness, isolation_capture_version)
+             VALUES ($1, $2, $3, 'session_user', $4, 'launch', $1, $5, 'accepted', 'concurrent',
+                     1, 2, 'anyEligible', now(), $6, $7, 1)`,
+            [
+              goodReqId,
+              project.id,
+              taskId,
+              userId,
+              digest,
+              goodWitness,
+              sourceWitness,
+            ],
+          );
+          await expect(
+            stageDClient.query(
+              `INSERT INTO task_launch_intents
+                (id, project_id, task_id, principal_kind, principal_id, actor_user_id, launch_source,
+                 operation, request_key, payload_digest, task_revision, input_revision, input_digest,
+                 input_snapshot, settings_digest, settings_snapshot, basis, reservation_lane, state,
+                 isolation_capture_version, due_at)
+               VALUES ($1, $2, $3, 'session_user', $4, $4, 'web', 'launch', $1, $5, 0, 1, $5, $6, $5, $7, $8,
+                       'concurrent', 'queued', 1, now())`,
+              [
+                goodReqId,
+                project.id,
+                taskId,
+                userId,
+                digest,
+                input,
+                { ...settings, isolationWorkspaceDecision: { bad: true } },
+                { kind: "manual", userId },
+              ],
+            ),
+          ).rejects.toMatchObject({
+            constraint: "task_launch_intents_isolation_capture_ck",
+          });
+        } finally {
+          stageDClient.release(true);
+        }
+
+        await database.pool.query(
+          `INSERT INTO execution_host_enrollments (host_id, instance_id, store_id)
+           VALUES ($1, $2, 'store-neg')
+           ON CONFLICT (host_id) DO NOTHING`,
+          [host.id, randomUUID()],
+        );
+        await database.pool.query(
+          `INSERT INTO execution_host_project_grants
+            (host_id, project_id, revision, approved_by_user_id, repository_id, source_revision,
+             binding_digest, applied_at, binding_ack_generation, binding_ack_action)
+           VALUES ($1, $2, 1, $3, $2, '0', $4, now(), 1, 'install')
+           ON CONFLICT DO NOTHING`,
+          [host.id, project.id, userId, digest],
+        );
+        await expect(
+          database.pool.query(
+            `INSERT INTO project_host_operations
+              (id, project_id, scoped_key, purpose, actor_user_id, execution_host_id, host_store_id,
+               grant_revision, source_revision, request_digest, request_payload, state, max_attempts,
+               next_attempt_at, deadline_at, isolation_capture_version, isolation_decision)
+             VALUES ($1, $2, $6, 'dependency_setup', $3, $4, 'store-neg', 1, 0, $5, '{}'::jsonb,
+                     'queued', 3, now(), now() + interval '1 minute', 1, NULL)`,
+            [randomUUID(), project.id, userId, host.id, digest, "neg-scoped-key"],
+          ),
+        ).rejects.toMatchObject({ constraint: "project_host_operations_isolation_capture_ck" });
+
+        await withBindingCommand(negGenCmdId, negCreateIntent, async (client) => {
+          await expect(
+            client.query(
+              `INSERT INTO execution_isolation_bindings
+                (id, owner_kind, command_id, run_id, assignment_id, assignment_epoch,
+                 execution_host_id, host_key, host_store_id, host_boot_id, capability_digest,
+                 workspace_handle, workspace_generation, slot_key, session_name, create_generation,
+                 policy_digest, authority_digest, request_digest, isolation_intent, state, retry_deadline_at)
+               VALUES ($1, 'acp_session', $2, $3, $4, 1, $5, $6, 'store-neg', $7, $8,
+                       $9, 1, 'default', '', 0, $10, $8, $11, $12, 'pending', now() + interval '1 minute')`,
+              [
+                randomUUID(),
+                negGenCmdId,
+                runId,
+                assignmentId,
+                host.id,
+                host.hostKey,
+                bootId,
+                digest,
+                wsHandle,
+                policyDigest,
+                negGenDigest,
+                negGenIntent,
+              ],
+            ),
+          ).rejects.toMatchObject({ constraint: "isolation_binding_owner_ck" });
+        });
+
+        const badTargetCmdId = randomUUID();
+        const badTargetTurn = randomUUID();
+        const badTargetIntent = {
+          ...validIntent,
+          owner: { ...owner, commandId: badTargetCmdId },
+          target: { ...validIntent.target, capabilityDigest: "not-sha256" },
+        };
+        const badTargetCanonical = canonicalCommandJson({
+          command: { id: badTargetCmdId, kind: "session.create" },
+          fence: {
+            hostKey: host.hostKey,
+            runId,
+            assignmentId,
+            assignmentEpoch: 1,
+          },
+          payload: {
+            sessionName: "default",
+            executionWorkspaceId: wsHandle,
+            isolationIntent: badTargetIntent,
+          },
+        });
+        const badTargetDigest = createHash("sha256")
+          .update(badTargetCanonical)
+          .digest("hex");
+        const badTargetCreateIntent = {
+          ...cmdCreateIntent,
+          owner: { variant: "agent", turnId: badTargetTurn, promptOrdinal: 0 },
+          operationKey: `agent-create:${badTargetTurn}:0`,
+          generation: 0,
+          requestCanonicalJson: badTargetCanonical,
+          requestSha256: badTargetDigest,
+          isolationIntent: badTargetIntent,
+        };
+
+        await withBindingCommand(badTargetCmdId, badTargetCreateIntent, async (client) => {
+          await expect(
+            client.query(
+              `INSERT INTO execution_isolation_bindings
+                (id, owner_kind, command_id, run_id, assignment_id, assignment_epoch,
+                 execution_host_id, host_key, host_store_id, host_boot_id, capability_digest,
+                 workspace_handle, workspace_generation, slot_key, session_name, create_generation,
+                 policy_digest, authority_digest, request_digest, isolation_intent, state, retry_deadline_at)
+               VALUES ($1, 'acp_session', $2, $3, $4, 1, $5, $6, 'store-neg', $7, 'not-sha256',
+                       $8, 1, 'default', 'default', 0, $9, $10, $11, $12, 'pending', now() + interval '1 minute')`,
+              [
+                randomUUID(),
+                badTargetCmdId,
+                runId,
+                assignmentId,
+                host.id,
+                host.hostKey,
+                bootId,
+                wsHandle,
+                policyDigest,
+                digest,
+                badTargetDigest,
+                badTargetIntent,
+              ],
+            ),
+          ).rejects.toMatchObject({ constraint: "isolation_binding_target_ck" });
+        });
+
+        await withBindingCommand(commandId, cmdCreateIntent, async (client) => {
+          await expect(
+            client.query(
+              `INSERT INTO execution_isolation_bindings
+                (id, owner_kind, command_id, run_id, assignment_id, assignment_epoch,
+                 execution_host_id, host_key, host_store_id, host_boot_id, capability_digest,
+                 workspace_handle, workspace_generation, slot_key, session_name, create_generation,
+                 policy_digest, authority_digest, request_digest, isolation_intent, driver, state, retry_deadline_at)
+               VALUES ($1, 'acp_session', $2, $3, $4, 1, $5, $6, 'store-neg', $7, $8,
+                       $9, 1, 'default', 'default', 0, $10, $8, $11, $12, 'darwin_seatbelt', 'pending', now() + interval '1 minute')`,
+              [
+                randomUUID(),
+                commandId,
+                runId,
+                assignmentId,
+                host.id,
+                host.hostKey,
+                bootId,
+                digest,
+                wsHandle,
+                policyDigest,
+                reqDigest,
+                validIntent,
+              ],
+            ),
+          ).rejects.toMatchObject({ constraint: "isolation_binding_application_ck" });
+        });
+
+        await withBindingCommand(commandId, cmdCreateIntent, async (client) => {
+          await expect(
+            client.query(
+              `INSERT INTO execution_isolation_bindings
+                (id, owner_kind, command_id, run_id, assignment_id, assignment_epoch,
+                 execution_host_id, host_key, host_store_id, host_boot_id, capability_digest,
+                 workspace_handle, workspace_generation, slot_key, session_name, create_generation,
+                 policy_digest, authority_digest, request_digest, isolation_intent, hold_reason, state, retry_deadline_at)
+               VALUES ($1, 'acp_session', $2, $3, $4, 1, $5, $6, 'store-neg', $7, $8,
+                       $9, 1, 'default', 'default', 0, $10, $8, $11, $12, 'receipt_unavailable', 'pending', now() + interval '1 minute')`,
+              [
+                randomUUID(),
+                commandId,
+                runId,
+                assignmentId,
+                host.id,
+                host.hostKey,
+                bootId,
+                digest,
+                wsHandle,
+                policyDigest,
+                reqDigest,
+                validIntent,
+              ],
+            ),
+          ).rejects.toMatchObject({ constraint: "isolation_binding_lifecycle_ck" });
+        });
+
+        await expect(
+          database.pool.query(
+            `INSERT INTO execution_isolation_setting_edits (scope, owner_id, revision, actor_user_id, cleared)
+             VALUES ('platform', 'not-singleton', 1, 'actor-1', false)`,
+          ),
+        ).rejects.toMatchObject({ constraint: "isolation_setting_edit_shape_ck" });
+      } finally {
+        await database.stop();
+      }
+    }, 120_000);
   });
 });
 
@@ -2823,15 +3770,49 @@ describe("T38 mixed-deployment upgrade orders, data retention, and drain rollbac
     }
   }, 120_000);
 
-  it("supports Supervisor upgrading to v34 first while Web is prepare, interrupted migration rollback, and active -> drain rollback rehearsal", async () => {
-    const supervisorRoot = mkdtempSync(
-      join(tmpdir(), "maister-t38-supervisor-v34-"),
-    );
-    const database = await startBarePostgresTestDb({
-      databaseName: "t38_supervisor_first_drain_rollback",
-    });
+  describe("Supervisor upgrading to v34 first, interrupted rollback, and active -> drain rollback", () => {
+    let supervisorRoot!: string;
+    let database!: Awaited<ReturnType<typeof startBarePostgresTestDb>>;
+    let seeded!: Awaited<ReturnType<typeof seedT38PredecessorDatabase>>;
+    let decision!: {
+      version: 1;
+      slot: string;
+      runnerId: null;
+      required: true;
+      policy: EffectiveIsolationPolicy;
+      policyDigest: string;
+      sourceRevisions: {
+        platform: number;
+        project: { id: string; revision: number };
+        runner: null;
+        authorityDigest: string;
+      };
+    };
+    let protectedRunId!: string;
+    let protectedAssignmentId!: string;
+    let protectedWorkspaceId!: string;
+    let protectedHandle!: string;
+    let protectedCreateCmd!: string;
+    let protectedPromptCmd!: string;
+    let protectedBindingId!: string;
+    let protectedScopeId!: string;
+    let protectedIncarnationId!: string;
 
-    try {
+    beforeAll(async () => {
+      supervisorRoot = mkdtempSync(
+        join(tmpdir(), "maister-t38-supervisor-v34-"),
+      );
+      database = await startBarePostgresTestDb({
+        databaseName: "t38_supervisor_first_drain_rollback",
+      });
+    }, 120_000);
+
+    afterAll(async () => {
+      rmSync(supervisorRoot, { recursive: true, force: true });
+      await database.stop();
+    }, 120_000);
+
+    it("upgrades Supervisor to v34 first, rolls back interrupted 0545 migration, and admits protected Run in active", async () => {
       // Order 2 step 1: Supervisor upgrades v31 -> v34 first while Web is still on 0544 -> prepare.
       const supV31 = seedSupervisorStoreAtV31(supervisorRoot);
       const upgradedSup = openHostState({ stateDir: supervisorRoot });
@@ -2868,7 +3849,7 @@ describe("T38 mixed-deployment upgrade orders, data retention, and drain rollbac
       }
 
       await declareCurrentTestDatabaseWriter(database);
-      const seeded = await seedT38PredecessorDatabase(database);
+      seeded = await seedT38PredecessorDatabase(database);
       const bootId = randomUUID();
       const storeId = "store-t38-v31";
       const v34Capabilities = {
@@ -2998,7 +3979,7 @@ describe("T38 mixed-deployment upgrade orders, data retention, and drain rollbac
         hardLimits: [],
       } satisfies EffectiveIsolationPolicy;
       const policyDigest = isolationPolicyDigest(runtimePolicy);
-      const decision = {
+      decision = {
         version: 1,
         slot: "default",
         runnerId: null,
@@ -3012,17 +3993,17 @@ describe("T38 mixed-deployment upgrade orders, data retention, and drain rollbac
           authorityDigest: digest,
         },
       };
-      const protectedRunId = randomUUID();
-      const protectedAssignmentId = randomUUID();
-      const protectedWorkspaceId = randomUUID();
-      const protectedHandle = `ws_${protectedWorkspaceId.replaceAll("-", "")}`;
+      protectedRunId = randomUUID();
+      protectedAssignmentId = randomUUID();
+      protectedWorkspaceId = randomUUID();
+      protectedHandle = `ws_${protectedWorkspaceId.replaceAll("-", "")}`;
       const protectedSessionId = randomUUID();
       const protectedHostSessionId = randomUUID();
-      const protectedIncarnationId = randomUUID();
-      const protectedCreateCmd = randomUUID();
-      const protectedPromptCmd = randomUUID();
-      const protectedBindingId = randomUUID();
-      const protectedScopeId = randomUUID();
+      protectedIncarnationId = randomUUID();
+      protectedCreateCmd = randomUUID();
+      protectedPromptCmd = randomUUID();
+      protectedBindingId = randomUUID();
+      protectedScopeId = randomUUID();
 
       await database.pool.query(
         `INSERT INTO runs (id, project_id, run_kind, status, flow_version, flow_revision,
@@ -3243,7 +4224,9 @@ describe("T38 mixed-deployment upgrade orders, data retention, and drain rollbac
           conn.release();
         }
       }
+    }, 120_000);
 
+    it("fences interrupted drain, enforces writer floor across drain, and settles/compacts protected obligations", async () => {
       // Simulate an interrupted drain transition that rolls back cleanly before executing the real active -> drain rollback.
       const interruptedDrain = await database.pool.connect();
 
@@ -3437,11 +4420,8 @@ describe("T38 mixed-deployment upgrade orders, data retention, and drain rollbac
           )
         ).rows,
       ).toEqual([{ state: "retired", isolation_intent: null }]);
-    } finally {
-      rmSync(supervisorRoot, { recursive: true, force: true });
-      await database.stop();
-    }
-  }, 120_000);
+    }, 120_000);
+  });
 });
 
 describe("M3A mixed-isolation compaction and hot query index plans", () => {

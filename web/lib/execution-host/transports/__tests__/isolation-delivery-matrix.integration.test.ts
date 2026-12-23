@@ -1180,6 +1180,1204 @@ async function seedOutboundProtectedRun(
   return { runId, assignment, commandId, workspaceId, envelope, demand };
 }
 
+async function runDirectDeliveryVariationCase(
+  transport: "local_direct" | "addressed_direct",
+  variation: "boot" | "driver" | "method_token" | "lease",
+) {
+  const db = sharedDatabase.db as unknown as Db;
+  const root = await mkdtempReal(`iso16-${transport}-${variation}-`);
+  const supervisors: RealSupervisor[] = [];
+  let forwarder:
+    | Awaited<ReturnType<typeof startCapabilityForwarder>>
+    | undefined;
+  let primaryForwarder:
+    | Awaited<ReturnType<typeof startCapabilityForwarder>>
+    | undefined;
+
+  try {
+    vi.stubEnv("DB_URL", sharedDatabase.databaseUrl);
+    vi.stubEnv("AUTH_URL", "https://maister.example.test");
+
+    const fixture = await seedOfflineAgentProject(sharedDatabase, root);
+    const { projectId, runnerId, userId, repo } = fixture;
+
+    await writeFile(join(repo, "README.md"), "matrix fixture\n");
+    await git(repo, "add", "--", "README.md");
+    await git(repo, "commit", "-qm", "matrix commit");
+    await db
+      .insert(platformRuntimeSettings)
+      .values({ id: "singleton" })
+      .onConflictDoNothing();
+
+    const targetSup = await startRealSupervisor({
+      env: {
+        MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({
+          [projectId]: repo,
+        }),
+      },
+      fixtureAdapters: ["codex", "claude"],
+    });
+
+    supervisors.push(targetSup);
+    const targetId = await readSupervisorIdentity(targetSup.url);
+    const initialIsolation = makeDirectIsolationCapability(targetId);
+
+    forwarder = await startCapabilityForwarder(targetSup.url, {
+      ...targetId,
+      isolation: initialIsolation,
+    });
+
+    if (transport === "local_direct") {
+      vi.stubEnv("MAISTER_SUPERVISOR_URL", forwarder.url);
+      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", targetId.hostKey);
+      vi.stubEnv(
+        "MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS",
+        "2",
+      );
+    } else {
+      const primarySup = await startRealSupervisor({
+        env: { MAISTER_WORKSPACE_REPOSITORIES: "{}" },
+        fixtureAdapters: ["codex"],
+      });
+
+      supervisors.push(primarySup);
+      const primaryId = await readSupervisorIdentity(primarySup.url);
+
+      primaryForwarder = await startCapabilityForwarder(primarySup.url, {
+        ...primaryId,
+        isolation: makeDirectIsolationCapability(primaryId),
+      });
+      vi.stubEnv("MAISTER_SUPERVISOR_URL", primaryForwarder.url);
+      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", primaryId.hostKey);
+      vi.stubEnv(
+        "MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS",
+        "2",
+      );
+      vi.stubEnv(
+        "MAISTER_ADDITIONAL_EXECUTION_HOSTS",
+        JSON.stringify([
+          {
+            url: forwarder.url,
+            hostKey: targetId.hostKey,
+            displayName: "Addressed Direct Peer B",
+            maxConcurrentRuns: 2,
+            projectIds: [projectId],
+          },
+        ]),
+      );
+      const regPrimary = await ensurePrimaryExecutionDataPlane({
+        db,
+        refreshDirectRunners: false,
+      });
+
+      expect(regPrimary.status).toBe("registered");
+    }
+
+    const regTarget =
+      transport === "local_direct"
+        ? await ensurePrimaryExecutionDataPlane({
+            db,
+            refreshDirectRunners: false,
+          })
+        : await ensureAdditionalExecutionDataPlane(
+            configuredAdditionalExecutionEndpoints()[0],
+            { db, refreshDirectRunners: false },
+          );
+
+    if (regTarget.status !== "registered") {
+      throw new Error(
+        `Target host registration failed: ${regTarget.status}`,
+      );
+    }
+    const hostRow = regTarget.host;
+
+    expect(hostRow.capabilities.isolation).toEqual(initialIsolation);
+
+    const directTarget = createLocalDirectTransport({
+      endpoint: { url: forwarder.url, hostKey: targetId.hostKey },
+    });
+    // Seed pre-isolation legacy control BEFORE activating isolationAdmissionState = 'active'.
+    const legacy = await seedLegacyRunForHost(db, {
+      projectId,
+      userId,
+      hostId: hostRow.id,
+      hostKey: targetId.hostKey,
+      runnerId,
+      directTransport: directTarget,
+      workspaceDir: join(
+        targetSup.runtimeRoot,
+        "workspaces",
+        `legacy-${randomUUID()}`,
+      ),
+      projectSlug: projectId,
+    });
+
+    await db
+      .update(platformRuntimeSettings)
+      .set({ isolationAdmissionState: "active" });
+    await db
+      .update(projects)
+      .set({
+        isolationRevision: 1n,
+        isolationPolicy: { required: true, network: "none" },
+      })
+      .where(eq(projects.id, projectId));
+
+    const [runner] = await db
+      .select()
+      .from(platformAcpRunners)
+      .where(eq(platformAcpRunners.id, runnerId));
+    const captured = await fixture.preview();
+    const {
+      runId: protectedRunId,
+      intentId,
+      baseCommit,
+    } = await seedOfflineAgentRunOnHost(
+      sharedDatabase,
+      fixture,
+      captured,
+      hostRow.id,
+    );
+    const [seededHost] = await db
+      .select()
+      .from(executionHosts)
+      .where(eq(executionHosts.id, hostRow.id));
+    const directRunners = {
+      checkedAt: new Date().toISOString(),
+      revisions: { [runnerId]: projectRunnerRevision(runner) },
+    };
+
+    await db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx);
+      await tx
+        .update(executionHosts)
+        .set({
+          capabilities: {
+            ...seededHost.capabilities,
+            directProjectRunners: directRunners,
+          },
+        })
+        .where(eq(executionHosts.id, hostRow.id));
+    });
+
+    const [refreshedHost] = await db
+      .select()
+      .from(executionHosts)
+      .where(eq(executionHosts.id, hostRow.id));
+    const assignment = await db.transaction(async (tx) => {
+      await declareStageDPlacementWriter(tx);
+
+      return mintAssignment(tx, {
+        runId: protectedRunId,
+        hostId: hostRow.id,
+        reason: "launch",
+      });
+    });
+
+    const wsDir = join(
+      targetSup.runtimeRoot,
+      "workspaces",
+      protectedRunId,
+    );
+
+    await mkdir(wsDir, { recursive: true });
+    const adopted = await directTarget.adoptWorkspace(
+      buildEnvelope({
+        commandId: randomUUID(),
+        kind: "workspace.adopt",
+        hostKey: targetId.hostKey,
+        runId: protectedRunId,
+        assignmentId: assignment.id,
+        assignmentEpoch: assignment.epoch,
+        payload: {
+          runId: protectedRunId,
+          projectSlug: projectId,
+          kind: "directory",
+          path: wsDir,
+        },
+      }),
+    );
+    const wsRowId = randomUUID();
+    const inputDigest = workspaceEvidenceDigest([]);
+
+    await db.insert(workspaces).values({
+      id: wsRowId,
+      runId: protectedRunId,
+      projectId,
+      branch: "fixture",
+      baseCommit,
+      ownershipKind: "host_owned",
+      executionHostId: hostRow.id,
+      executionWorkspaceId: null,
+      workspaceGeneration: 1,
+      workspaceMaterializationGeneration: null,
+      preparationAssignmentId: assignment.id,
+      workspaceInputDigest: inputDigest,
+    });
+    await db.insert(workspaceInputCaptures).values({
+      workspaceId: wsRowId,
+      files: [],
+      contentDigest: inputDigest,
+      originUserId: userId,
+    });
+    await db
+      .update(executionAssignments)
+      .set({ executionWorkspaceId: adopted.executionWorkspaceId })
+      .where(eq(executionAssignments.id, assignment.id));
+    await db
+      .update(workspaces)
+      .set({ executionWorkspaceId: adopted.executionWorkspaceId })
+      .where(eq(workspaces.id, wsRowId));
+    await db.insert(executionCommands).values({
+      id: randomUUID(),
+      runId: protectedRunId,
+      executionAssignmentId: assignment.id,
+      executionHostId: hostRow.id,
+      assignmentEpoch: assignment.epoch,
+      kind: "workspace.materialize",
+      targetSessionId: adopted.executionWorkspaceId,
+      state: "succeeded",
+      maxAttempts: 3,
+      completedAt: new Date(),
+      payload: {
+        generation: 1,
+        manifestDigest: inputDigest,
+        objects: [],
+      },
+      result: {
+        generation: 1,
+        inputGeneration: 1,
+        manifestDigest: inputDigest,
+      },
+    });
+    await db
+      .update(workspaces)
+      .set({ workspaceMaterializationGeneration: 1 })
+      .where(eq(workspaces.id, wsRowId));
+    await db.transaction(async (tx) => {
+      await declareStageDPlacementWriter(tx);
+      await tx.insert(taskLaunchHostReservations).values({
+        intentId,
+        runId: protectedRunId,
+        hostId: hostRow.id,
+        pool: "agent",
+        state: "provisional",
+        witness: {},
+      });
+      await tx
+        .update(taskLaunchIntents)
+        .set({
+          preparationIdentity: {
+            version: 4,
+            kind: "agent",
+            workspace: "worktree",
+            runId: protectedRunId,
+            taskAttemptNumber: 1,
+            executionHostId: hostRow.id,
+            parentRepoPath: null,
+            worktreePath: null,
+            runtimePath: null,
+            branch: "fixture",
+            baseCommit,
+            resourceId: workspaceEvidenceDigest([
+              projectId,
+              hostRow.id,
+              protectedRunId,
+            ]),
+            incarnationId: randomUUID(),
+            inputDigest: captured.rawMetadata,
+            settingsDigest: captured.metadataToken,
+          },
+          preparationPhase: "reserved",
+        })
+        .where(eq(taskLaunchIntents.id, intentId));
+      for (const preparationPhase of [
+        "checkout_ready",
+        "materializing",
+        "materialized",
+      ] as const) {
+        await tx
+          .update(taskLaunchIntents)
+          .set({ preparationPhase })
+          .where(eq(taskLaunchIntents.id, intentId));
+      }
+      const [boundProtectedAssignment] = await tx
+        .select()
+        .from(executionAssignments)
+        .where(eq(executionAssignments.id, assignment.id));
+
+      await transferTaskLaunchHostReservation(tx, boundProtectedAssignment);
+      await tx
+        .update(taskLaunchIntents)
+        .set({
+          preparationPhase: "run_bound",
+          state: "run_bound",
+          stateVersion: 3,
+          runId: protectedRunId,
+          originalRunId: protectedRunId,
+          leaseToken: null,
+          leaseExpiresAt: null,
+        })
+        .where(eq(taskLaunchIntents.id, intentId));
+      await tx
+        .update(runs)
+        .set({ status: "Running" })
+        .where(eq(runs.id, protectedRunId));
+    });
+    const runSessionId = randomUUID();
+    const [snapshotHost] = await db
+      .select()
+      .from(executionHosts)
+      .where(eq(executionHosts.id, hostRow.id));
+
+    await db.insert(runSessions).values({
+      id: runSessionId,
+      runId: protectedRunId,
+      sessionName: "default",
+      runnerId,
+    });
+    await db.insert(agentTurns).values({
+      id: assignment.id,
+      runId: protectedRunId,
+      runSessionId,
+      ordinal: 0,
+      variant: "initial",
+      logicalKey: "initial",
+      prompt: "matrix",
+      state: "claimed",
+      executionAssignmentId: assignment.id,
+      assignmentEpoch: assignment.epoch,
+    });
+    await db
+      .update(platformRuntimeSettings)
+      .set({ isolationAdmissionState: "active" });
+    await db
+      .update(projects)
+      .set({
+        isolationRevision: 1n,
+        isolationPolicy: { required: true, network: "none" },
+      })
+      .where(eq(projects.id, projectId));
+
+    const selectionDemand: PlacementDemand = {
+      projectId,
+      runnerIds: [runnerId],
+      isolation: captured.isolationCapture,
+    };
+
+    expect(
+      await evaluateOperationDemand(db, snapshotHost, null, selectionDemand),
+    ).toMatchObject({ reason: null });
+    expect(
+      await readOfflineAdmission(db, {
+        ...assignment,
+        executionWorkspaceId: adopted.executionWorkspaceId,
+      }),
+    ).toMatchObject({ slot: { required: true } });
+
+    const [runnerRow] = await db
+      .select()
+      .from(platformAcpRunners)
+      .where(eq(platformAcpRunners.id, runnerId));
+    const snapshot = snapshotRunner(runnerCatalogEntry(runnerRow));
+    const payload: Omit<
+      CreateSessionPayload,
+      "executionWorkspaceId" | "isolationIntent"
+    > = {
+      stepId: "agent",
+      sessionName: "default",
+      runner: runnerSupervisorInput({ snapshot }),
+      executor: runnerExecutorInput(snapshot),
+    };
+    const [boundAssignment] = await db
+      .select()
+      .from(executionAssignments)
+      .where(eq(executionAssignments.id, assignment.id));
+
+    const client = await createExecutionHosts({ db }).forAssignment(
+      boundAssignment,
+    );
+    const owner = {
+      variant: "agent" as const,
+      turnId: boundAssignment.id,
+      promptOrdinal: 0,
+    };
+
+    const mutateBetweenSelectionAndEffect = async () => {
+      if (variation === "boot") {
+        const newBoot = randomUUID();
+
+        forwarder!.setBootId(newBoot);
+        forwarder!.setIsolation(undefined);
+        await (transport === "local_direct"
+          ? ensurePrimaryExecutionDataPlane({
+              db,
+              refreshDirectRunners: false,
+            })
+          : ensureAdditionalExecutionDataPlane(
+              configuredAdditionalExecutionEndpoints()[0],
+              { db, refreshDirectRunners: false },
+            ));
+      } else if (variation === "driver") {
+        forwarder!.setIsolation(
+          makeDirectIsolationCapability({
+            ...targetId,
+            os: "linux",
+            driver: "linux_bwrap",
+            network: "public",
+          }),
+        );
+        await (transport === "local_direct"
+          ? ensurePrimaryExecutionDataPlane({
+              db,
+              refreshDirectRunners: false,
+            })
+          : ensureAdditionalExecutionDataPlane(
+              configuredAdditionalExecutionEndpoints()[0],
+              { db, refreshDirectRunners: false },
+            ));
+      } else if (variation === "method_token") {
+        forwarder!.setIsolation(undefined);
+        await (transport === "local_direct"
+          ? ensurePrimaryExecutionDataPlane({
+              db,
+              refreshDirectRunners: false,
+            })
+          : ensureAdditionalExecutionDataPlane(
+              configuredAdditionalExecutionEndpoints()[0],
+              { db, refreshDirectRunners: false },
+            ));
+      } else {
+        const [currentHost] = await db
+          .select()
+          .from(executionHosts)
+          .where(eq(executionHosts.id, hostRow.id));
+
+        await db.transaction(async (tx) => {
+          await declareStageDHostRegistryWriter(tx);
+          await tx
+            .update(executionHosts)
+            .set({
+              capabilities: {
+                ...currentHost.capabilities,
+                capabilityEvidence: {
+                  evidenceVersion: 1,
+                  sourceMode: "direct",
+                  bootId: targetId.bootId,
+                  storeId: targetId.storeId,
+                  observedAt: new Date(
+                    Date.now() -
+                      DIRECT_CAPABILITY_EVIDENCE_MAX_AGE_MS -
+                      60_000,
+                  ).toISOString(),
+                },
+              },
+            })
+            .where(eq(executionHosts.id, hostRow.id));
+        });
+      }
+    };
+
+    let caught: unknown;
+
+    try {
+      await client.createOwnedSession(owner, async () => payload, {
+        onAdmitted: mutateBetweenSelectionAndEffect,
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "isolation_unavailable" },
+    });
+    expect(forwarder.createCallsForRun(protectedRunId)).toBe(0);
+    expect(await directTarget.listSessionsForRun(protectedRunId)).toEqual([]);
+
+    const [afterMutationHost] = await db
+      .select()
+      .from(executionHosts)
+      .where(eq(executionHosts.id, refreshedHost.id));
+
+    expect(
+      await evaluateOperationDemand(
+        db,
+        afterMutationHost,
+        null,
+        selectionDemand,
+      ),
+    ).toMatchObject({ reason: "isolation_unavailable" });
+
+    if (variation === "method_token") {
+      const sampleEnvelope = {
+        command: {
+          id: asCommandId(randomUUID()),
+          kind: "session.create" as const,
+          issuedAt: new Date().toISOString(),
+        },
+        fence: {
+          hostKey: targetId.hostKey,
+          runId: protectedRunId,
+          assignmentId: asAssignmentId(boundAssignment.id),
+          assignmentEpoch: boundAssignment.epoch,
+        },
+        payload: {
+          stepId: "agent",
+          executionWorkspaceId: adopted.executionWorkspaceId,
+          executor: { agent: "codex", model: "fixture" },
+        },
+      };
+
+      expect(
+        permitsExecutionHostControl(
+          ["createSession", "capabilities", CAPABILITY_PROFILE_V2],
+          {
+            operation: "createSession",
+            arguments: [
+              {
+                ...sampleEnvelope,
+                payload: {
+                  ...sampleEnvelope.payload,
+                  isolationIntent: {},
+                },
+              },
+            ],
+          },
+        ),
+      ).toBe(false);
+      expect(
+        permitsExecutionHostControl(
+          ["createSession", "capabilities", CAPABILITY_PROFILE_V2],
+          {
+            operation: "createSession",
+            arguments: [sampleEnvelope],
+          },
+        ),
+      ).toBe(true);
+    }
+
+    // Permitted legacy control on the exact same mutated host must still run and succeed!
+    const legacyClient = await createExecutionHosts({ db }).forAssignment(
+      legacy.assignment,
+    );
+    const legacySession = await legacyClient.createSession({
+      stepId: "legacy",
+      executor: { agent: "claude", model: "fixture" },
+    });
+
+    expect(legacySession.sessionId).toBeTruthy();
+    expect(forwarder.createCallsForRun(legacy.runId)).toBe(1);
+    expect(
+      await directTarget.listSessionsForRun(legacy.runId),
+    ).toHaveLength(1);
+  } finally {
+    await stopRuntimeEventConsumers().catch(() => undefined);
+    await forwarder?.close();
+    await primaryForwarder?.close();
+    await Promise.all(supervisors.map((s) => s.kill()));
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+async function runOutboundDeliveryVariationCase(
+  transport: "wss" | "https_poll",
+  variation: "boot" | "driver" | "method_token" | "lease",
+) {
+  const db = sharedDatabase.db as unknown as Db;
+  const root = await mkdtempReal(`iso16-${transport}-${variation}-`);
+  const supervisors: RealSupervisor[] = [];
+  let gateway: ReturnType<typeof createExecutionHostWssGateway> | undefined;
+  let socket: WebSocket | undefined;
+  const httpServer = createServer((_req, res) => res.writeHead(404).end());
+  const pollAbort = new AbortController();
+  let pollTask: Promise<void> | undefined;
+
+  try {
+    vi.stubEnv("DB_URL", sharedDatabase.databaseUrl);
+    vi.stubEnv("AUTH_URL", "https://maister.example.test");
+
+    const mode = transport === "wss" ? "wss" : "httpsPoll";
+    const fixture = await seedOfflineAgentProject(sharedDatabase, root);
+    const { projectId, runnerId, userId, repo } = fixture;
+
+    await writeFile(join(repo, "README.md"), "outbound matrix fixture\n");
+    await git(repo, "add", "--", "README.md");
+    await git(repo, "commit", "-qm", "outbound matrix commit");
+
+    const supB = await startRealSupervisor({
+      env: {
+        MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({
+          [projectId]: repo,
+        }),
+      },
+      fixtureAdapters: ["codex", "claude"],
+    });
+
+    supervisors.push(supB);
+    const idB = await readSupervisorIdentity(supB.url);
+    const directB = createLocalDirectTransport({
+      endpoint: { url: supB.url, hostKey: idB.hostKey },
+    });
+
+    gateway = createExecutionHostWssGateway(db);
+    registerApplicationLifecycle({
+      quiesce: () => undefined,
+      drain: async () => undefined,
+      outboundExecutionHostTransport: (id) =>
+        createOutboundExecutionHostTransport(id, gateway!),
+    });
+
+    const effectiveOperations = [
+      ...new Set([
+        ...executionHostWssOperations,
+        ...workloadTokens,
+        connectorCapabilities.slots,
+        CAPABILITY_PROFILE_V2,
+        EXECUTION_ISOLATION,
+        ...(mode === "httpsPoll"
+          ? [
+              connectorCapabilities.ledger,
+              connectorCapabilities.events,
+              connectorCapabilities.read,
+              connectorCapabilities.upload,
+            ]
+          : []),
+      ]),
+    ];
+    const isolation = makeDirectIsolationCapability(idB);
+    const seeded = await seedOutboundHost(db, {
+      hostKey: idB.hostKey,
+      bootId: idB.bootId,
+      storeId: idB.storeId,
+      ownerGatewayId: randomUUID(),
+      mode,
+      effectiveOperations,
+      isolation,
+    });
+
+    await db
+      .update(projects)
+      .set({ repoUrl: "https://example.test/remote/matrix.git" })
+      .where(eq(projects.id, projectId));
+    const [projectRow] = await db
+      .select()
+      .from(projects)
+      .where(eq(projects.id, projectId));
+
+    await db.insert(executionHostProjectGrants).values({
+      hostId: seeded.hostId,
+      projectId,
+      revision: 1n,
+      approvedByUserId: userId,
+      approvedAt: new Date(),
+      repositoryId: projectId,
+      sourceRevision: projectRow.executionHostSourceRevision.toString(),
+      bindingDigest: bindingDigest(projectRow, seeded.hostId, null),
+      appliedAt: new Date(),
+      bindingAckGeneration: 1n,
+      bindingAckAction: "install",
+    });
+    const [runnerRow] = await db
+      .select()
+      .from(platformAcpRunners)
+      .where(eq(platformAcpRunners.id, runnerId));
+
+    await db.insert(executionHostProjectReadiness).values({
+      hostId: seeded.hostId,
+      projectId,
+      runnerId,
+      grantRevision: 1n,
+      runnerRevision: projectRunnerRevision(runnerRow),
+      runnerSmokeProfileDigest: projectRunnerSmokeDigest(runnerRow),
+      observationId: seeded.observationId,
+      effectiveProfileDigest: workspaceEvidenceDigest({
+        generation: "1",
+        mode,
+        operations: [...effectiveOperations].sort(),
+      }),
+      reason: null,
+      checkedAt: new Date(),
+      expiresAt: new Date(Date.now() + 180_000),
+    });
+
+    const outboundTransport = createOutboundExecutionHostTransport(
+      seeded.hostId,
+      gateway,
+    );
+
+    const startOutboundChannel = async (
+      channelSessionId: string,
+      channelGeneration: string,
+      channelKey: KeyObject,
+      channelPublicKey: string,
+      channelOps: string[],
+    ) => {
+      const handleCommand = async (frame: ExecutionHostControlCommand) => {
+        if (frame.payload.operation === "createSession") {
+          const [env] = frame.payload.arguments;
+          const body = await directB.createSession(env as never);
+          const replyFrame = {
+            kind: "reply" as const,
+            sessionId: channelSessionId,
+            generation: channelGeneration,
+            correlationId: frame.correlationId,
+            payload: {
+              operation: "createSession" as const,
+              result: { status: 201, body },
+            },
+          };
+
+          if (socket) socket.send(JSON.stringify(replyFrame));
+          else {
+            const send = {
+              sessionId: channelSessionId,
+              generation: channelGeneration,
+              frames: [replyFrame],
+            };
+
+            await acceptHttpsFrames(
+              db,
+              deliveryAuthorization(send, "send", Date.now(), send, channelKey),
+              send,
+            );
+          }
+        }
+      };
+
+      if (mode === "wss") {
+        socket?.terminate();
+        socket = await attachOutboundWssChannel(db, httpServer, gateway!, {
+          hostId: seeded.hostId,
+          bootId: idB.bootId,
+          storeId: idB.storeId,
+          effectiveOperations: channelOps,
+          successorPublicKey: channelPublicKey,
+          onCommand: (frame) => handleCommand(frame),
+        });
+      } else {
+        pollTask = (async () => {
+          let prevNonce: string | undefined;
+
+          while (!pollAbort.signal.aborted) {
+            const pollNonce = randomUUID();
+            const pollBody = {
+              sessionId: channelSessionId,
+              generation: channelGeneration,
+              pollNonce,
+              ...(prevNonce ? { previousPollNonce: prevNonce } : {}),
+            };
+
+            try {
+              const { frames } = await receiveHttpsFrames(
+                db,
+                deliveryAuthorization(
+                  pollBody,
+                  "receive",
+                  Date.now(),
+                  pollBody,
+                  channelKey,
+                ),
+                pollBody,
+                pollAbort.signal,
+              );
+
+              prevNonce = pollNonce;
+              for (const frame of frames) {
+                if (frame.kind === "command") {
+                  await handleCommand(frame);
+                }
+              }
+            } catch {
+              if (pollAbort.signal.aborted) break;
+              await new Promise((r) => setTimeout(r, 25));
+            }
+          }
+        })();
+      }
+    };
+
+    await startOutboundChannel(
+      seeded.sessionId,
+      "1",
+      seeded.privateKey,
+      seeded.publicKey,
+      effectiveOperations,
+    );
+
+    // Seed the pre-isolation legacy control BEFORE seedOutboundProtectedRun flips isolationAdmissionState to 'active'.
+    const legacy = await seedLegacyRunForHost(db, {
+      projectId,
+      userId,
+      hostId: seeded.hostId,
+      hostKey: idB.hostKey,
+      runnerId,
+      directTransport: directB,
+      workspaceDir: join(
+        supB.runtimeRoot,
+        "workspaces",
+        `legacy-${randomUUID()}`,
+      ),
+      projectSlug: projectId,
+    });
+
+    const protectedRun = await seedOutboundProtectedRun(db, {
+      projectId,
+      userId,
+      hostId: seeded.hostId,
+      hostKey: idB.hostKey,
+      bootId: idB.bootId,
+      storeId: idB.storeId,
+      runnerId,
+      capabilityDigest: workspaceEvidenceDigest(isolation),
+      workspaceDir: join(
+        supB.runtimeRoot,
+        "workspaces",
+        `prot-${randomUUID()}`,
+      ),
+    });
+
+    const [hostBefore] = await db
+      .select()
+      .from(executionHosts)
+      .where(eq(executionHosts.id, seeded.hostId));
+
+    expect(
+      await evaluateOperationDemand(db, hostBefore, seeded.lease, {
+        ...protectedRun.demand,
+        projectId,
+      }),
+    ).toMatchObject({ reason: null });
+
+    // Mutate between selection and effect.
+    if (variation === "boot") {
+      const newBootId = randomUUID();
+
+      await db.transaction(async (tx) => {
+        await declareStageDHostRegistryWriter(tx);
+        await tx
+          .update(executionHosts)
+          .set({ lastBootId: newBootId })
+          .where(eq(executionHosts.id, seeded.hostId));
+      });
+      await db
+        .update(executionHostDelivery)
+        .set({ bootId: newBootId })
+        .where(eq(executionHostDelivery.hostId, seeded.hostId));
+
+      await expect(
+        assertRetainedProjectDemand(
+          db,
+          protectedRun.runId,
+          seeded.hostId,
+          undefined,
+          { isFirstEffect: true },
+        ),
+      ).rejects.toMatchObject({
+        code: "EXECUTOR_UNAVAILABLE",
+        details: { reason: "isolation_unavailable" },
+      });
+      const [genRow] = await db
+        .select({ generation: executionHostDelivery.generation })
+        .from(executionHostDelivery)
+        .where(eq(executionHostDelivery.hostId, seeded.hostId));
+
+      if (genRow) {
+        await db
+          .update(executionHostProjectGrants)
+          .set({ bindingAckGeneration: genRow.generation })
+          .where(eq(executionHostProjectGrants.hostId, seeded.hostId));
+      }
+    } else if (variation === "driver") {
+      const incompatibleIsolation = makeDirectIsolationCapability({
+        ...idB,
+        os: "linux",
+        driver: "linux_bwrap",
+      });
+      const refresh = await applyOutboundCapabilityRefresh(db, seeded.lease, {
+        dataPlaneVersion: "execution-host-data-plane.v1",
+        hostKey: idB.hostKey,
+        bootId: idB.bootId,
+        storeId: idB.storeId,
+        eventStream: true,
+        asyncPrompt: true,
+        runtimeObjects: true,
+        limits: EXECUTION_HOST_CAPABILITY_LIMITS,
+        isolation: incompatibleIsolation,
+      });
+
+      expect(refresh).toMatchObject({ applied: true });
+
+      await expect(
+        assertRetainedProjectDemand(
+          db,
+          protectedRun.runId,
+          seeded.hostId,
+          undefined,
+          { isFirstEffect: true },
+        ),
+      ).rejects.toMatchObject({
+        code: "EXECUTOR_UNAVAILABLE",
+        details: { reason: "isolation_unavailable" },
+      });
+      const [genRow] = await db
+        .select({ generation: executionHostDelivery.generation })
+        .from(executionHostDelivery)
+        .where(eq(executionHostDelivery.hostId, seeded.hostId));
+
+      if (genRow) {
+        await db
+          .update(executionHostProjectGrants)
+          .set({ bindingAckGeneration: genRow.generation })
+          .where(eq(executionHostProjectGrants.hostId, seeded.hostId));
+      }
+    } else if (variation === "method_token") {
+      const opsWithoutIsolation = effectiveOperations.filter(
+        (op) => op !== EXECUTION_ISOLATION,
+      );
+
+      await db
+        .update(executionHostDelivery)
+        .set({ effectiveOperations: opsWithoutIsolation })
+        .where(eq(executionHostDelivery.hostId, seeded.hostId));
+
+      await expect(
+        outboundTransport.createSession(protectedRun.envelope),
+      ).rejects.toMatchObject({
+        code: "EXECUTOR_UNAVAILABLE",
+        details: {
+          reason: "waiting_for_transport_capability",
+          transport: "not_sent",
+        },
+      });
+      await expect(
+        assertRetainedProjectDemand(
+          db,
+          protectedRun.runId,
+          seeded.hostId,
+          undefined,
+          { isFirstEffect: true },
+        ),
+      ).rejects.toMatchObject({
+        code: "EXECUTOR_UNAVAILABLE",
+        details: { reason: "isolation_unavailable" },
+      });
+      const [genRow] = await db
+        .select({ generation: executionHostDelivery.generation })
+        .from(executionHostDelivery)
+        .where(eq(executionHostDelivery.hostId, seeded.hostId));
+
+      if (genRow) {
+        await db
+          .update(executionHostProjectGrants)
+          .set({ bindingAckGeneration: genRow.generation })
+          .where(eq(executionHostProjectGrants.hostId, seeded.hostId));
+      }
+    } else {
+      await db
+        .update(executionHostDelivery)
+        .set({
+          lastContactAt: new Date(Date.now() - 10_000),
+          expiresAt: new Date(Date.now() - 5_000),
+        })
+        .where(eq(executionHostDelivery.hostId, seeded.hostId));
+      await expect(
+        outboundTransport.createSession(protectedRun.envelope),
+      ).rejects.toMatchObject({
+        code: "EXECUTOR_UNAVAILABLE",
+        details: {
+          reason: "execution_host_lease_unavailable",
+          transport: "not_sent",
+        },
+      });
+
+      const supersededSessionId = randomUUID();
+
+      await db
+        .update(executionHostDelivery)
+        .set({
+          generation: 2n,
+          sessionId: supersededSessionId,
+          pollNonce: null,
+          expiresAt: new Date(Date.now() + 60_000),
+          closedAt: null,
+        })
+        .where(eq(executionHostDelivery.hostId, seeded.hostId));
+      if (mode === "wss") {
+        socket?.terminate();
+        socket = await attachOutboundWssChannel(db, httpServer, gateway, {
+          hostId: seeded.hostId,
+          bootId: idB.bootId,
+          storeId: idB.storeId,
+          effectiveOperations,
+          successorPublicKey: seeded.publicKey,
+          onCommand: async (frame) => {
+            if (frame.payload.operation === "createSession") {
+              const [env] = frame.payload.arguments;
+              const body = await directB.createSession(env as never);
+
+              socket!.send(
+                JSON.stringify({
+                  kind: "reply",
+                  sessionId: supersededSessionId,
+                  generation: "2",
+                  correlationId: frame.correlationId,
+                  payload: {
+                    operation: "createSession",
+                    result: { status: 201, body },
+                  },
+                }),
+              );
+            }
+          },
+        });
+      } else {
+        pollAbort.abort();
+        await pollTask;
+        const supPollAbort = new AbortController();
+
+        pollTask = (async () => {
+          let prevNonce: string | undefined;
+
+          while (!supPollAbort.signal.aborted) {
+            const pollNonce = randomUUID();
+            const pollBody = {
+              sessionId: supersededSessionId,
+              generation: "2",
+              pollNonce,
+              ...(prevNonce ? { previousPollNonce: prevNonce } : {}),
+            };
+
+            try {
+              const { frames } = await receiveHttpsFrames(
+                db,
+                deliveryAuthorization(
+                  pollBody,
+                  "receive",
+                  Date.now(),
+                  pollBody,
+                  seeded.privateKey,
+                ),
+                pollBody,
+                supPollAbort.signal,
+              );
+
+              prevNonce = pollNonce;
+              for (const frame of frames) {
+                if (
+                  frame.kind === "command" &&
+                  frame.payload.operation === "createSession"
+                ) {
+                  const [env] = frame.payload.arguments;
+                  const body = await directB.createSession(env as never);
+                  const send = {
+                    sessionId: supersededSessionId,
+                    generation: "2",
+                    frames: [
+                      {
+                        kind: "reply" as const,
+                        sessionId: supersededSessionId,
+                        generation: "2",
+                        correlationId: frame.correlationId,
+                        payload: {
+                          operation: "createSession",
+                          result: { status: 201, body },
+                        },
+                      },
+                    ],
+                  };
+
+                  await acceptHttpsFrames(
+                    db,
+                    deliveryAuthorization(
+                      send,
+                      "send",
+                      Date.now(),
+                      send,
+                      seeded.privateKey,
+                    ),
+                    send,
+                  );
+                }
+              }
+            } catch {
+              if (supPollAbort.signal.aborted) break;
+              await new Promise((r) => setTimeout(r, 25));
+            }
+          }
+        })();
+        vi.spyOn(pollAbort, "abort").mockImplementation(() =>
+          supPollAbort.abort(),
+        );
+      }
+
+      await expect(
+        assertRetainedProjectDemand(
+          db,
+          protectedRun.runId,
+          seeded.hostId,
+          undefined,
+          { isFirstEffect: true },
+        ),
+      ).rejects.toMatchObject({
+        code: "EXECUTOR_UNAVAILABLE",
+        details: { reason: "isolation_unavailable" },
+      });
+      const [genRow] = await db
+        .select({ generation: executionHostDelivery.generation })
+        .from(executionHostDelivery)
+        .where(eq(executionHostDelivery.hostId, seeded.hostId));
+
+      if (genRow) {
+        await db
+          .update(executionHostProjectGrants)
+          .set({ bindingAckGeneration: genRow.generation })
+          .where(eq(executionHostProjectGrants.hostId, seeded.hostId));
+      }
+    }
+
+    // Zero relay rows & zero host sessions for the refused protected Run.
+    expect(
+      await db
+        .select()
+        .from(executionHostReadRelays)
+        .where(eq(executionHostReadRelays.hostId, seeded.hostId)),
+    ).toHaveLength(0);
+    expect(await directB.listSessionsForRun(protectedRun.runId)).toEqual([]);
+
+    // Legacy control on the exact same mutated outbound host succeeds!
+    const legacyClient = await createExecutionHosts({ db }).forAssignment(
+      legacy.assignment,
+    );
+    const legacyCreated = await legacyClient.createOwnedSession(
+      {
+        variant: "node",
+        nodeAttemptId: legacy.nodeAttemptId,
+        promptOrdinal: 0,
+      },
+      async () => ({
+        stepId: "legacy",
+        sessionName: "default",
+        nodeAttemptId: legacy.nodeAttemptId,
+        executor: { agent: "claude", model: "fixture" },
+      }),
+    );
+
+    expect(legacyCreated.sessionId).toBeTruthy();
+    expect(await directB.listSessionsForRun(legacy.runId)).toHaveLength(1);
+  } finally {
+    await stopRuntimeEventConsumers().catch(() => undefined);
+    pollAbort.abort();
+    await pollTask?.catch(() => undefined);
+    socket?.terminate();
+    await gateway?.shutdown();
+    if (httpServer.listening) {
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
+    await Promise.all(supervisors.map((s) => s.kill()));
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
 describe("IT-EDGE-ISO-16 4-transport × 4-variation delivery matrix", () => {
   it.each([
     { transport: "local_direct", variation: "boot" },
@@ -1190,6 +2388,15 @@ describe("IT-EDGE-ISO-16 4-transport × 4-variation delivery matrix", () => {
     { transport: "addressed_direct", variation: "driver" },
     { transport: "addressed_direct", variation: "method_token" },
     { transport: "addressed_direct", variation: "lease" },
+  ] as const)(
+    "IT-EDGE-ISO-16 refuses protected dispatch on direct $transport when $variation varies between selection and effect while a legacy control succeeds",
+    async ({ transport, variation }) => {
+      await runDirectDeliveryVariationCase(transport, variation);
+    },
+    90_000,
+  );
+
+  it.each([
     { transport: "wss", variation: "boot" },
     { transport: "wss", variation: "driver" },
     { transport: "wss", variation: "method_token" },
@@ -1199,1255 +2406,32 @@ describe("IT-EDGE-ISO-16 4-transport × 4-variation delivery matrix", () => {
     { transport: "https_poll", variation: "method_token" },
     { transport: "https_poll", variation: "lease" },
   ] as const)(
-    "IT-EDGE-ISO-16 refuses protected dispatch on $transport when $variation varies between selection and effect while a legacy control succeeds",
+    "IT-EDGE-ISO-16 refuses protected dispatch on outbound $transport when $variation varies between selection and effect while a legacy control succeeds",
     async ({ transport, variation }) => {
-      const db = sharedDatabase.db as unknown as Db;
-      const root = await mkdtempReal(`iso16-${transport}-${variation}-`);
-      const supervisors: RealSupervisor[] = [];
-      let forwarder:
-        Awaited<ReturnType<typeof startCapabilityForwarder>> | undefined;
-      let primaryForwarder:
-        Awaited<ReturnType<typeof startCapabilityForwarder>> | undefined;
-      let gateway: ReturnType<typeof createExecutionHostWssGateway> | undefined;
-      let socket: WebSocket | undefined;
-      const httpServer = createServer((_req, res) => res.writeHead(404).end());
-      const pollAbort = new AbortController();
-      let pollTask: Promise<void> | undefined;
-
-      try {
-        vi.stubEnv("DB_URL", sharedDatabase.databaseUrl);
-        vi.stubEnv("AUTH_URL", "https://maister.example.test");
-
-        if (transport === "local_direct" || transport === "addressed_direct") {
-          const fixture = await seedOfflineAgentProject(sharedDatabase, root);
-          const { projectId, runnerId, userId, repo } = fixture;
-
-          await writeFile(join(repo, "README.md"), "matrix fixture\n");
-          await git(repo, "add", "--", "README.md");
-          await git(repo, "commit", "-qm", "matrix commit");
-          await db
-            .insert(platformRuntimeSettings)
-            .values({ id: "singleton" })
-            .onConflictDoNothing();
-
-          const targetSup = await startRealSupervisor({
-            env: {
-              MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({
-                [projectId]: repo,
-              }),
-            },
-            fixtureAdapters: ["codex", "claude"],
-          });
-
-          supervisors.push(targetSup);
-          const targetId = await readSupervisorIdentity(targetSup.url);
-          const initialIsolation = makeDirectIsolationCapability(targetId);
-
-          forwarder = await startCapabilityForwarder(targetSup.url, {
-            ...targetId,
-            isolation: initialIsolation,
-          });
-
-          if (transport === "local_direct") {
-            vi.stubEnv("MAISTER_SUPERVISOR_URL", forwarder.url);
-            vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", targetId.hostKey);
-            vi.stubEnv(
-              "MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS",
-              "2",
-            );
-          } else {
-            const primarySup = await startRealSupervisor({
-              env: { MAISTER_WORKSPACE_REPOSITORIES: "{}" },
-              fixtureAdapters: ["codex"],
-            });
-
-            supervisors.push(primarySup);
-            const primaryId = await readSupervisorIdentity(primarySup.url);
-
-            primaryForwarder = await startCapabilityForwarder(primarySup.url, {
-              ...primaryId,
-              isolation: makeDirectIsolationCapability(primaryId),
-            });
-            vi.stubEnv("MAISTER_SUPERVISOR_URL", primaryForwarder.url);
-            vi.stubEnv(
-              "MAISTER_SELECTED_EXECUTION_HOST_KEY",
-              primaryId.hostKey,
-            );
-            vi.stubEnv(
-              "MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS",
-              "2",
-            );
-            vi.stubEnv(
-              "MAISTER_ADDITIONAL_EXECUTION_HOSTS",
-              JSON.stringify([
-                {
-                  url: forwarder.url,
-                  hostKey: targetId.hostKey,
-                  displayName: "Addressed Direct Peer B",
-                  maxConcurrentRuns: 2,
-                  projectIds: [projectId],
-                },
-              ]),
-            );
-            const regPrimary = await ensurePrimaryExecutionDataPlane({
-              db,
-              refreshDirectRunners: false,
-            });
-
-            expect(regPrimary.status).toBe("registered");
-          }
-
-          const regTarget =
-            transport === "local_direct"
-              ? await ensurePrimaryExecutionDataPlane({
-                  db,
-                  refreshDirectRunners: false,
-                })
-              : await ensureAdditionalExecutionDataPlane(
-                  configuredAdditionalExecutionEndpoints()[0],
-                  { db, refreshDirectRunners: false },
-                );
-
-          if (regTarget.status !== "registered") {
-            throw new Error(
-              `Target host registration failed: ${regTarget.status}`,
-            );
-          }
-          const hostRow = regTarget.host;
-
-          expect(hostRow.capabilities.isolation).toEqual(initialIsolation);
-
-          const directTarget = createLocalDirectTransport({
-            endpoint: { url: forwarder.url, hostKey: targetId.hostKey },
-          });
-          // Seed pre-isolation legacy control BEFORE activating isolationAdmissionState = 'active'.
-          const legacy = await seedLegacyRunForHost(db, {
-            projectId,
-            userId,
-            hostId: hostRow.id,
-            hostKey: targetId.hostKey,
-            runnerId,
-            directTransport: directTarget,
-            workspaceDir: join(
-              targetSup.runtimeRoot,
-              "workspaces",
-              `legacy-${randomUUID()}`,
-            ),
-            projectSlug: projectId,
-          });
-
-          await db
-            .update(platformRuntimeSettings)
-            .set({ isolationAdmissionState: "active" });
-          await db
-            .update(projects)
-            .set({
-              isolationRevision: 1n,
-              isolationPolicy: { required: true, network: "none" },
-            })
-            .where(eq(projects.id, projectId));
-
-          const [runner] = await db
-            .select()
-            .from(platformAcpRunners)
-            .where(eq(platformAcpRunners.id, runnerId));
-          const captured = await fixture.preview();
-          const {
-            runId: protectedRunId,
-            intentId,
-            baseCommit,
-          } = await seedOfflineAgentRunOnHost(
-            sharedDatabase,
-            fixture,
-            captured,
-            hostRow.id,
-          );
-          const [seededHost] = await db
-            .select()
-            .from(executionHosts)
-            .where(eq(executionHosts.id, hostRow.id));
-          const directRunners = {
-            checkedAt: new Date().toISOString(),
-            revisions: { [runnerId]: projectRunnerRevision(runner) },
-          };
-
-          await db.transaction(async (tx) => {
-            await declareStageDHostRegistryWriter(tx);
-            await tx
-              .update(executionHosts)
-              .set({
-                capabilities: {
-                  ...seededHost.capabilities,
-                  directProjectRunners: directRunners,
-                },
-              })
-              .where(eq(executionHosts.id, hostRow.id));
-          });
-
-          const [refreshedHost] = await db
-            .select()
-            .from(executionHosts)
-            .where(eq(executionHosts.id, hostRow.id));
-          const assignment = await db.transaction(async (tx) => {
-            await declareStageDPlacementWriter(tx);
-
-            return mintAssignment(tx, {
-              runId: protectedRunId,
-              hostId: hostRow.id,
-              reason: "launch",
-            });
-          });
-
-          const wsDir = join(
-            targetSup.runtimeRoot,
-            "workspaces",
-            protectedRunId,
-          );
-
-          await mkdir(wsDir, { recursive: true });
-          const adopted = await directTarget.adoptWorkspace(
-            buildEnvelope({
-              commandId: randomUUID(),
-              kind: "workspace.adopt",
-              hostKey: targetId.hostKey,
-              runId: protectedRunId,
-              assignmentId: assignment.id,
-              assignmentEpoch: assignment.epoch,
-              payload: {
-                runId: protectedRunId,
-                projectSlug: projectId,
-                kind: "directory",
-                path: wsDir,
-              },
-            }),
-          );
-          const wsRowId = randomUUID();
-          const inputDigest = workspaceEvidenceDigest([]);
-
-          await db.insert(workspaces).values({
-            id: wsRowId,
-            runId: protectedRunId,
-            projectId,
-            branch: "fixture",
-            baseCommit,
-            ownershipKind: "host_owned",
-            executionHostId: hostRow.id,
-            executionWorkspaceId: null,
-            workspaceGeneration: 1,
-            workspaceMaterializationGeneration: null,
-            preparationAssignmentId: assignment.id,
-            workspaceInputDigest: inputDigest,
-          });
-          await db.insert(workspaceInputCaptures).values({
-            workspaceId: wsRowId,
-            files: [],
-            contentDigest: inputDigest,
-            originUserId: userId,
-          });
-          await db
-            .update(executionAssignments)
-            .set({ executionWorkspaceId: adopted.executionWorkspaceId })
-            .where(eq(executionAssignments.id, assignment.id));
-          await db
-            .update(workspaces)
-            .set({ executionWorkspaceId: adopted.executionWorkspaceId })
-            .where(eq(workspaces.id, wsRowId));
-          await db.insert(executionCommands).values({
-            id: randomUUID(),
-            runId: protectedRunId,
-            executionAssignmentId: assignment.id,
-            executionHostId: hostRow.id,
-            assignmentEpoch: assignment.epoch,
-            kind: "workspace.materialize",
-            targetSessionId: adopted.executionWorkspaceId,
-            state: "succeeded",
-            maxAttempts: 3,
-            completedAt: new Date(),
-            payload: {
-              generation: 1,
-              manifestDigest: inputDigest,
-              objects: [],
-            },
-            result: {
-              generation: 1,
-              inputGeneration: 1,
-              manifestDigest: inputDigest,
-            },
-          });
-          await db
-            .update(workspaces)
-            .set({ workspaceMaterializationGeneration: 1 })
-            .where(eq(workspaces.id, wsRowId));
-          await db.transaction(async (tx) => {
-            await declareStageDPlacementWriter(tx);
-            await tx.insert(taskLaunchHostReservations).values({
-              intentId,
-              runId: protectedRunId,
-              hostId: hostRow.id,
-              pool: "agent",
-              state: "provisional",
-              witness: {},
-            });
-            await tx
-              .update(taskLaunchIntents)
-              .set({
-                preparationIdentity: {
-                  version: 4,
-                  kind: "agent",
-                  workspace: "worktree",
-                  runId: protectedRunId,
-                  taskAttemptNumber: 1,
-                  executionHostId: hostRow.id,
-                  parentRepoPath: null,
-                  worktreePath: null,
-                  runtimePath: null,
-                  branch: "fixture",
-                  baseCommit,
-                  resourceId: workspaceEvidenceDigest([
-                    projectId,
-                    hostRow.id,
-                    protectedRunId,
-                  ]),
-                  incarnationId: randomUUID(),
-                  inputDigest: captured.rawMetadata,
-                  settingsDigest: captured.metadataToken,
-                },
-                preparationPhase: "reserved",
-              })
-              .where(eq(taskLaunchIntents.id, intentId));
-            for (const preparationPhase of [
-              "checkout_ready",
-              "materializing",
-              "materialized",
-            ] as const) {
-              await tx
-                .update(taskLaunchIntents)
-                .set({ preparationPhase })
-                .where(eq(taskLaunchIntents.id, intentId));
-            }
-            const [boundProtectedAssignment] = await tx
-              .select()
-              .from(executionAssignments)
-              .where(eq(executionAssignments.id, assignment.id));
-
-            await transferTaskLaunchHostReservation(
-              tx,
-              boundProtectedAssignment,
-            );
-            await tx
-              .update(taskLaunchIntents)
-              .set({
-                preparationPhase: "run_bound",
-                state: "run_bound",
-                stateVersion: 3,
-                runId: protectedRunId,
-                originalRunId: protectedRunId,
-                leaseToken: null,
-                leaseExpiresAt: null,
-              })
-              .where(eq(taskLaunchIntents.id, intentId));
-            await tx
-              .update(runs)
-              .set({ status: "Running" })
-              .where(eq(runs.id, protectedRunId));
-          });
-          const runSessionId = randomUUID();
-          const [snapshotHost] = await db
-            .select()
-            .from(executionHosts)
-            .where(eq(executionHosts.id, hostRow.id));
-
-          await db.insert(runSessions).values({
-            id: runSessionId,
-            runId: protectedRunId,
-            sessionName: "default",
-            runnerId,
-          });
-          await db.insert(agentTurns).values({
-            id: assignment.id,
-            runId: protectedRunId,
-            runSessionId,
-            ordinal: 0,
-            variant: "initial",
-            logicalKey: "initial",
-            prompt: "matrix",
-            state: "claimed",
-            executionAssignmentId: assignment.id,
-            assignmentEpoch: assignment.epoch,
-          });
-          await db
-            .update(platformRuntimeSettings)
-            .set({ isolationAdmissionState: "active" });
-          await db
-            .update(projects)
-            .set({
-              isolationRevision: 1n,
-              isolationPolicy: { required: true, network: "none" },
-            })
-            .where(eq(projects.id, projectId));
-
-          const selectionDemand: PlacementDemand = {
-            projectId,
-            runnerIds: [runnerId],
-            isolation: captured.isolationCapture,
-          };
-
-          expect(
-            await evaluateOperationDemand(
-              db,
-              snapshotHost,
-              null,
-              selectionDemand,
-            ),
-          ).toMatchObject({ reason: null });
-          expect(
-            await readOfflineAdmission(db, {
-              ...assignment,
-              executionWorkspaceId: adopted.executionWorkspaceId,
-            }),
-          ).toMatchObject({ slot: { required: true } });
-
-          // Build the exact agent payload for createOwnedSession.
-          const [runnerRow] = await db
-            .select()
-            .from(platformAcpRunners)
-            .where(eq(platformAcpRunners.id, runnerId));
-          const snapshot = snapshotRunner(runnerCatalogEntry(runnerRow));
-          const payload: Omit<
-            CreateSessionPayload,
-            "executionWorkspaceId" | "isolationIntent"
-          > = {
-            stepId: "agent",
-            sessionName: "default",
-            runner: runnerSupervisorInput({ snapshot }),
-            executor: runnerExecutorInput(snapshot),
-          };
-          const [boundAssignment] = await db
-            .select()
-            .from(executionAssignments)
-            .where(eq(executionAssignments.id, assignment.id));
-
-          const client = await createExecutionHosts({ db }).forAssignment(
-            boundAssignment,
-          );
-          const owner = {
-            variant: "agent" as const,
-            turnId: boundAssignment.id,
-            promptOrdinal: 0,
-          };
-
-          const mutateBetweenSelectionAndEffect = async () => {
-            if (variation === "boot") {
-              const newBoot = randomUUID();
-
-              forwarder!.setBootId(newBoot);
-              forwarder!.setIsolation(undefined);
-              await (transport === "local_direct"
-                ? ensurePrimaryExecutionDataPlane({
-                    db,
-                    refreshDirectRunners: false,
-                  })
-                : ensureAdditionalExecutionDataPlane(
-                    configuredAdditionalExecutionEndpoints()[0],
-                    { db, refreshDirectRunners: false },
-                  ));
-            } else if (variation === "driver") {
-              forwarder!.setIsolation(
-                makeDirectIsolationCapability({
-                  ...targetId,
-                  os: "linux",
-                  driver: "linux_bwrap",
-                  network: "public",
-                }),
-              );
-              await (transport === "local_direct"
-                ? ensurePrimaryExecutionDataPlane({
-                    db,
-                    refreshDirectRunners: false,
-                  })
-                : ensureAdditionalExecutionDataPlane(
-                    configuredAdditionalExecutionEndpoints()[0],
-                    { db, refreshDirectRunners: false },
-                  ));
-            } else if (variation === "method_token") {
-              forwarder!.setIsolation(undefined);
-              await (transport === "local_direct"
-                ? ensurePrimaryExecutionDataPlane({
-                    db,
-                    refreshDirectRunners: false,
-                  })
-                : ensureAdditionalExecutionDataPlane(
-                    configuredAdditionalExecutionEndpoints()[0],
-                    { db, refreshDirectRunners: false },
-                  ));
-            } else {
-              const [currentHost] = await db
-                .select()
-                .from(executionHosts)
-                .where(eq(executionHosts.id, hostRow.id));
-
-              await db.transaction(async (tx) => {
-                await declareStageDHostRegistryWriter(tx);
-                await tx
-                  .update(executionHosts)
-                  .set({
-                    capabilities: {
-                      ...currentHost.capabilities,
-                      capabilityEvidence: {
-                        evidenceVersion: 1,
-                        sourceMode: "direct",
-                        bootId: targetId.bootId,
-                        storeId: targetId.storeId,
-                        observedAt: new Date(
-                          Date.now() -
-                            DIRECT_CAPABILITY_EVIDENCE_MAX_AGE_MS -
-                            60_000,
-                        ).toISOString(),
-                      },
-                    },
-                  })
-                  .where(eq(executionHosts.id, hostRow.id));
-              });
-            }
-          };
-
-          let caught: unknown;
-
-          try {
-            await client.createOwnedSession(owner, async () => payload, {
-              onAdmitted: mutateBetweenSelectionAndEffect,
-            });
-          } catch (error) {
-            caught = error;
-          }
-          expect(caught).toMatchObject({
-            code: "PRECONDITION",
-            details: { reason: "isolation_unavailable" },
-          });
-          expect(forwarder.createCallsForRun(protectedRunId)).toBe(0);
-          expect(await directTarget.listSessionsForRun(protectedRunId)).toEqual(
-            [],
-          );
-
-          const [afterMutationHost] = await db
-            .select()
-            .from(executionHosts)
-            .where(eq(executionHosts.id, refreshedHost.id));
-
-          expect(
-            await evaluateOperationDemand(
-              db,
-              afterMutationHost,
-              null,
-              selectionDemand,
-            ),
-          ).toMatchObject({ reason: "isolation_unavailable" });
-
-          if (variation === "method_token") {
-            const sampleEnvelope = {
-              command: {
-                id: asCommandId(randomUUID()),
-                kind: "session.create" as const,
-                issuedAt: new Date().toISOString(),
-              },
-              fence: {
-                hostKey: targetId.hostKey,
-                runId: protectedRunId,
-                assignmentId: asAssignmentId(boundAssignment.id),
-                assignmentEpoch: boundAssignment.epoch,
-              },
-              payload: {
-                stepId: "agent",
-                executionWorkspaceId: adopted.executionWorkspaceId,
-                executor: { agent: "codex", model: "fixture" },
-              },
-            };
-
-            expect(
-              permitsExecutionHostControl(
-                ["createSession", "capabilities", CAPABILITY_PROFILE_V2],
-                {
-                  operation: "createSession",
-                  arguments: [
-                    {
-                      ...sampleEnvelope,
-                      payload: {
-                        ...sampleEnvelope.payload,
-                        isolationIntent: {},
-                      },
-                    },
-                  ],
-                },
-              ),
-            ).toBe(false);
-            expect(
-              permitsExecutionHostControl(
-                ["createSession", "capabilities", CAPABILITY_PROFILE_V2],
-                {
-                  operation: "createSession",
-                  arguments: [sampleEnvelope],
-                },
-              ),
-            ).toBe(true);
-          }
-
-          // Permitted legacy control on the exact same mutated host must still run and succeed!
-          const legacyClient = await createExecutionHosts({ db }).forAssignment(
-            legacy.assignment,
-          );
-          const legacySession = await legacyClient.createSession({
-            stepId: "legacy",
-            executor: { agent: "claude", model: "fixture" },
-          });
-
-          expect(legacySession.sessionId).toBeTruthy();
-          expect(forwarder.createCallsForRun(legacy.runId)).toBe(1);
-          expect(
-            await directTarget.listSessionsForRun(legacy.runId),
-          ).toHaveLength(1);
-        } else {
-          // Outbound transports: wss or https_poll
-          const mode = transport === "wss" ? "wss" : "httpsPoll";
-          const fixture = await seedOfflineAgentProject(sharedDatabase, root);
-          const { projectId, runnerId, userId, repo } = fixture;
-
-          await writeFile(join(repo, "README.md"), "outbound matrix fixture\n");
-          await git(repo, "add", "--", "README.md");
-          await git(repo, "commit", "-qm", "outbound matrix commit");
-
-          const supB = await startRealSupervisor({
-            env: {
-              MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({
-                [projectId]: repo,
-              }),
-            },
-            fixtureAdapters: ["codex", "claude"],
-          });
-
-          supervisors.push(supB);
-          const idB = await readSupervisorIdentity(supB.url);
-          const directB = createLocalDirectTransport({
-            endpoint: { url: supB.url, hostKey: idB.hostKey },
-          });
-
-          gateway = createExecutionHostWssGateway(db);
-          registerApplicationLifecycle({
-            quiesce: () => undefined,
-            drain: async () => undefined,
-            outboundExecutionHostTransport: (id) =>
-              createOutboundExecutionHostTransport(id, gateway!),
-          });
-
-          const effectiveOperations = [
-            ...new Set([
-              ...executionHostWssOperations,
-              ...workloadTokens,
-              connectorCapabilities.slots,
-              CAPABILITY_PROFILE_V2,
-              EXECUTION_ISOLATION,
-              ...(mode === "httpsPoll"
-                ? [
-                    connectorCapabilities.ledger,
-                    connectorCapabilities.events,
-                    connectorCapabilities.read,
-                    connectorCapabilities.upload,
-                  ]
-                : []),
-            ]),
-          ];
-          const isolation = makeDirectIsolationCapability(idB);
-          const seeded = await seedOutboundHost(db, {
-            hostKey: idB.hostKey,
-            bootId: idB.bootId,
-            storeId: idB.storeId,
-            ownerGatewayId: randomUUID(),
-            mode,
-            effectiveOperations,
-            isolation,
-          });
-
-          await db
-            .update(projects)
-            .set({ repoUrl: "https://example.test/remote/matrix.git" })
-            .where(eq(projects.id, projectId));
-          const [projectRow] = await db
-            .select()
-            .from(projects)
-            .where(eq(projects.id, projectId));
-
-          await db.insert(executionHostProjectGrants).values({
-            hostId: seeded.hostId,
-            projectId,
-            revision: 1n,
-            approvedByUserId: userId,
-            approvedAt: new Date(),
-            repositoryId: projectId,
-            sourceRevision: projectRow.executionHostSourceRevision.toString(),
-            bindingDigest: bindingDigest(projectRow, seeded.hostId, null),
-            appliedAt: new Date(),
-            bindingAckGeneration: 1n,
-            bindingAckAction: "install",
-          });
-          const [runnerRow] = await db
-            .select()
-            .from(platformAcpRunners)
-            .where(eq(platformAcpRunners.id, runnerId));
-
-          await db.insert(executionHostProjectReadiness).values({
-            hostId: seeded.hostId,
-            projectId,
-            runnerId,
-            grantRevision: 1n,
-            runnerRevision: projectRunnerRevision(runnerRow),
-            runnerSmokeProfileDigest: projectRunnerSmokeDigest(runnerRow),
-            observationId: seeded.observationId,
-            effectiveProfileDigest: workspaceEvidenceDigest({
-              generation: "1",
-              mode,
-              operations: [...effectiveOperations].sort(),
-            }),
-            reason: null,
-            checkedAt: new Date(),
-            expiresAt: new Date(Date.now() + 180_000),
-          });
-
-          const outboundTransport = createOutboundExecutionHostTransport(
-            seeded.hostId,
-            gateway,
-          );
-
-          const startOutboundChannel = async (
-            channelSessionId: string,
-            channelGeneration: string,
-            channelKey: KeyObject,
-            channelPublicKey: string,
-            channelOps: string[],
-          ) => {
-            const handleCommand = async (
-              frame: ExecutionHostControlCommand,
-            ) => {
-              if (frame.payload.operation === "createSession") {
-                const [env] = frame.payload.arguments;
-                const body = await directB.createSession(env as never);
-                const replyFrame = {
-                  kind: "reply" as const,
-                  sessionId: channelSessionId,
-                  generation: channelGeneration,
-                  correlationId: frame.correlationId,
-                  payload: {
-                    operation: "createSession" as const,
-                    result: { status: 201, body },
-                  },
-                };
-
-                if (socket) socket.send(JSON.stringify(replyFrame));
-                else {
-                  const send = {
-                    sessionId: channelSessionId,
-                    generation: channelGeneration,
-                    frames: [replyFrame],
-                  };
-
-                  await acceptHttpsFrames(
-                    db,
-                    deliveryAuthorization(
-                      send,
-                      "send",
-                      Date.now(),
-                      send,
-                      channelKey,
-                    ),
-                    send,
-                  );
-                }
-              }
-            };
-
-            if (mode === "wss") {
-              socket?.terminate();
-              socket = await attachOutboundWssChannel(
-                db,
-                httpServer,
-                gateway!,
-                {
-                  hostId: seeded.hostId,
-                  bootId: idB.bootId,
-                  storeId: idB.storeId,
-                  effectiveOperations: channelOps,
-                  successorPublicKey: channelPublicKey,
-                  onCommand: (frame) => handleCommand(frame),
-                },
-              );
-            } else {
-              pollTask = (async () => {
-                let prevNonce: string | undefined;
-
-                while (!pollAbort.signal.aborted) {
-                  const pollNonce = randomUUID();
-                  const pollBody = {
-                    sessionId: channelSessionId,
-                    generation: channelGeneration,
-                    pollNonce,
-                    ...(prevNonce ? { previousPollNonce: prevNonce } : {}),
-                  };
-
-                  try {
-                    const { frames } = await receiveHttpsFrames(
-                      db,
-                      deliveryAuthorization(
-                        pollBody,
-                        "receive",
-                        Date.now(),
-                        pollBody,
-                        channelKey,
-                      ),
-                      pollBody,
-                      pollAbort.signal,
-                    );
-
-                    prevNonce = pollNonce;
-                    for (const frame of frames) {
-                      if (frame.kind === "command") {
-                        await handleCommand(frame);
-                      }
-                    }
-                  } catch {
-                    if (pollAbort.signal.aborted) break;
-                    await new Promise((r) => setTimeout(r, 25));
-                  }
-                }
-              })();
-            }
-          };
-
-          await startOutboundChannel(
-            seeded.sessionId,
-            "1",
-            seeded.privateKey,
-            seeded.publicKey,
-            effectiveOperations,
-          );
-
-          // Seed the pre-isolation legacy control BEFORE seedOutboundProtectedRun flips isolationAdmissionState to 'active'.
-          const legacy = await seedLegacyRunForHost(db, {
-            projectId,
-            userId,
-            hostId: seeded.hostId,
-            hostKey: idB.hostKey,
-            runnerId,
-            directTransport: directB,
-            workspaceDir: join(
-              supB.runtimeRoot,
-              "workspaces",
-              `legacy-${randomUUID()}`,
-            ),
-            projectSlug: projectId,
-          });
-
-          const protectedRun = await seedOutboundProtectedRun(db, {
-            projectId,
-            userId,
-            hostId: seeded.hostId,
-            hostKey: idB.hostKey,
-            bootId: idB.bootId,
-            storeId: idB.storeId,
-            runnerId,
-            capabilityDigest: workspaceEvidenceDigest(isolation),
-            workspaceDir: join(
-              supB.runtimeRoot,
-              "workspaces",
-              `prot-${randomUUID()}`,
-            ),
-          });
-
-          const [hostBefore] = await db
-            .select()
-            .from(executionHosts)
-            .where(eq(executionHosts.id, seeded.hostId));
-
-          expect(
-            await evaluateOperationDemand(db, hostBefore, seeded.lease, {
-              ...protectedRun.demand,
-              projectId,
-            }),
-          ).toMatchObject({ reason: null });
-
-          // Mutate between selection and effect.
-          if (variation === "boot") {
-            const newBootId = randomUUID();
-
-            await db.transaction(async (tx) => {
-              await declareStageDHostRegistryWriter(tx);
-              await tx
-                .update(executionHosts)
-                .set({ lastBootId: newBootId })
-                .where(eq(executionHosts.id, seeded.hostId));
-            });
-            await db
-              .update(executionHostDelivery)
-              .set({ bootId: newBootId })
-              .where(eq(executionHostDelivery.hostId, seeded.hostId));
-
-            await expect(
-              assertRetainedProjectDemand(
-                db,
-                protectedRun.runId,
-                seeded.hostId,
-                undefined,
-                {
-                  isFirstEffect: true,
-                },
-              ),
-            ).rejects.toMatchObject({
-              code: "EXECUTOR_UNAVAILABLE",
-              details: { reason: "isolation_unavailable" },
-            });
-            const [genRow] = await db
-              .select({ generation: executionHostDelivery.generation })
-              .from(executionHostDelivery)
-              .where(eq(executionHostDelivery.hostId, seeded.hostId));
-
-            if (genRow) {
-              await db
-                .update(executionHostProjectGrants)
-                .set({ bindingAckGeneration: genRow.generation })
-                .where(eq(executionHostProjectGrants.hostId, seeded.hostId));
-            }
-          } else if (variation === "driver") {
-            const incompatibleIsolation = makeDirectIsolationCapability({
-              ...idB,
-              os: "linux",
-              driver: "linux_bwrap",
-            });
-            const refresh = await applyOutboundCapabilityRefresh(
-              db,
-              seeded.lease,
-              {
-                dataPlaneVersion: "execution-host-data-plane.v1",
-                hostKey: idB.hostKey,
-                bootId: idB.bootId,
-                storeId: idB.storeId,
-                eventStream: true,
-                asyncPrompt: true,
-                runtimeObjects: true,
-                limits: EXECUTION_HOST_CAPABILITY_LIMITS,
-                isolation: incompatibleIsolation,
-              },
-            );
-
-            expect(refresh).toMatchObject({ applied: true });
-
-            await expect(
-              assertRetainedProjectDemand(
-                db,
-                protectedRun.runId,
-                seeded.hostId,
-                undefined,
-                {
-                  isFirstEffect: true,
-                },
-              ),
-            ).rejects.toMatchObject({
-              code: "EXECUTOR_UNAVAILABLE",
-              details: { reason: "isolation_unavailable" },
-            });
-            const [genRow] = await db
-              .select({ generation: executionHostDelivery.generation })
-              .from(executionHostDelivery)
-              .where(eq(executionHostDelivery.hostId, seeded.hostId));
-
-            if (genRow) {
-              await db
-                .update(executionHostProjectGrants)
-                .set({ bindingAckGeneration: genRow.generation })
-                .where(eq(executionHostProjectGrants.hostId, seeded.hostId));
-            }
-          } else if (variation === "method_token") {
-            const opsWithoutIsolation = effectiveOperations.filter(
-              (op) => op !== EXECUTION_ISOLATION,
-            );
-
-            await db
-              .update(executionHostDelivery)
-              .set({ effectiveOperations: opsWithoutIsolation })
-              .where(eq(executionHostDelivery.hostId, seeded.hostId));
-
-            await expect(
-              outboundTransport.createSession(protectedRun.envelope),
-            ).rejects.toMatchObject({
-              code: "EXECUTOR_UNAVAILABLE",
-              details: {
-                reason: "waiting_for_transport_capability",
-                transport: "not_sent",
-              },
-            });
-            await expect(
-              assertRetainedProjectDemand(
-                db,
-                protectedRun.runId,
-                seeded.hostId,
-                undefined,
-                {
-                  isFirstEffect: true,
-                },
-              ),
-            ).rejects.toMatchObject({
-              code: "EXECUTOR_UNAVAILABLE",
-              details: { reason: "isolation_unavailable" },
-            });
-            const [genRow] = await db
-              .select({ generation: executionHostDelivery.generation })
-              .from(executionHostDelivery)
-              .where(eq(executionHostDelivery.hostId, seeded.hostId));
-
-            if (genRow) {
-              await db
-                .update(executionHostProjectGrants)
-                .set({ bindingAckGeneration: genRow.generation })
-                .where(eq(executionHostProjectGrants.hostId, seeded.hostId));
-            }
-          } else {
-            // Lease variation:
-            // 1) Expired lease refuses protected dispatch with execution_host_lease_unavailable.
-            await db
-              .update(executionHostDelivery)
-              .set({
-                lastContactAt: new Date(Date.now() - 10_000),
-                expiresAt: new Date(Date.now() - 5_000),
-              })
-              .where(eq(executionHostDelivery.hostId, seeded.hostId));
-            await expect(
-              outboundTransport.createSession(protectedRun.envelope),
-            ).rejects.toMatchObject({
-              code: "EXECUTOR_UNAVAILABLE",
-              details: {
-                reason: "execution_host_lease_unavailable",
-                transport: "not_sent",
-              },
-            });
-
-            // 2) Superseded delivery lease (generation 2 without re-qualified isolation)
-            //    refuses protected dispatch while permitting legacy control on generation 2.
-            const supersededSessionId = randomUUID();
-
-            await db
-              .update(executionHostDelivery)
-              .set({
-                generation: 2n,
-                sessionId: supersededSessionId,
-                pollNonce: null,
-                expiresAt: new Date(Date.now() + 60_000),
-                closedAt: null,
-              })
-              .where(eq(executionHostDelivery.hostId, seeded.hostId));
-            if (mode === "wss") {
-              socket?.terminate();
-              socket = await attachOutboundWssChannel(db, httpServer, gateway, {
-                hostId: seeded.hostId,
-                bootId: idB.bootId,
-                storeId: idB.storeId,
-                effectiveOperations,
-                successorPublicKey: seeded.publicKey,
-                onCommand: async (frame) => {
-                  if (frame.payload.operation === "createSession") {
-                    const [env] = frame.payload.arguments;
-                    const body = await directB.createSession(env as never);
-
-                    socket!.send(
-                      JSON.stringify({
-                        kind: "reply",
-                        sessionId: supersededSessionId,
-                        generation: "2",
-                        correlationId: frame.correlationId,
-                        payload: {
-                          operation: "createSession",
-                          result: { status: 201, body },
-                        },
-                      }),
-                    );
-                  }
-                },
-              });
-            } else {
-              pollAbort.abort();
-              await pollTask;
-              const supPollAbort = new AbortController();
-
-              pollTask = (async () => {
-                let prevNonce: string | undefined;
-
-                while (!supPollAbort.signal.aborted) {
-                  const pollNonce = randomUUID();
-                  const pollBody = {
-                    sessionId: supersededSessionId,
-                    generation: "2",
-                    pollNonce,
-                    ...(prevNonce ? { previousPollNonce: prevNonce } : {}),
-                  };
-
-                  try {
-                    const { frames } = await receiveHttpsFrames(
-                      db,
-                      deliveryAuthorization(
-                        pollBody,
-                        "receive",
-                        Date.now(),
-                        pollBody,
-                        seeded.privateKey,
-                      ),
-                      pollBody,
-                      supPollAbort.signal,
-                    );
-
-                    prevNonce = pollNonce;
-                    for (const frame of frames) {
-                      if (
-                        frame.kind === "command" &&
-                        frame.payload.operation === "createSession"
-                      ) {
-                        const [env] = frame.payload.arguments;
-                        const body = await directB.createSession(env as never);
-                        const send = {
-                          sessionId: supersededSessionId,
-                          generation: "2",
-                          frames: [
-                            {
-                              kind: "reply" as const,
-                              sessionId: supersededSessionId,
-                              generation: "2",
-                              correlationId: frame.correlationId,
-                              payload: {
-                                operation: "createSession",
-                                result: { status: 201, body },
-                              },
-                            },
-                          ],
-                        };
-
-                        await acceptHttpsFrames(
-                          db,
-                          deliveryAuthorization(
-                            send,
-                            "send",
-                            Date.now(),
-                            send,
-                            seeded.privateKey,
-                          ),
-                          send,
-                        );
-                      }
-                    }
-                  } catch {
-                    if (supPollAbort.signal.aborted) break;
-                    await new Promise((r) => setTimeout(r, 25));
-                  }
-                }
-              })();
-              vi.spyOn(pollAbort, "abort").mockImplementation(() =>
-                supPollAbort.abort(),
-              );
-            }
-
-            await expect(
-              assertRetainedProjectDemand(
-                db,
-                protectedRun.runId,
-                seeded.hostId,
-                undefined,
-                {
-                  isFirstEffect: true,
-                },
-              ),
-            ).rejects.toMatchObject({
-              code: "EXECUTOR_UNAVAILABLE",
-              details: { reason: "isolation_unavailable" },
-            });
-            const [genRow] = await db
-              .select({ generation: executionHostDelivery.generation })
-              .from(executionHostDelivery)
-              .where(eq(executionHostDelivery.hostId, seeded.hostId));
-
-            if (genRow) {
-              await db
-                .update(executionHostProjectGrants)
-                .set({ bindingAckGeneration: genRow.generation })
-                .where(eq(executionHostProjectGrants.hostId, seeded.hostId));
-            }
-          }
-
-          // Zero relay rows & zero host sessions for the refused protected Run.
-          expect(
-            await db
-              .select()
-              .from(executionHostReadRelays)
-              .where(eq(executionHostReadRelays.hostId, seeded.hostId)),
-          ).toHaveLength(0);
-          expect(await directB.listSessionsForRun(protectedRun.runId)).toEqual(
-            [],
-          );
-
-          // Legacy control on the exact same mutated outbound host succeeds!
-          const legacyClient = await createExecutionHosts({ db }).forAssignment(
-            legacy.assignment,
-          );
-          const legacyCreated = await legacyClient.createOwnedSession(
-            {
-              variant: "node",
-              nodeAttemptId: legacy.nodeAttemptId,
-              promptOrdinal: 0,
-            },
-            async () => ({
-              stepId: "legacy",
-              sessionName: "default",
-              nodeAttemptId: legacy.nodeAttemptId,
-              executor: { agent: "claude", model: "fixture" },
-            }),
-          );
-
-          expect(legacyCreated.sessionId).toBeTruthy();
-          expect(await directB.listSessionsForRun(legacy.runId)).toHaveLength(
-            1,
-          );
-        }
-      } finally {
-        await stopRuntimeEventConsumers().catch(() => undefined);
-        pollAbort.abort();
-        await pollTask?.catch(() => undefined);
-        socket?.terminate();
-        await gateway?.shutdown();
-        if (httpServer.listening) {
-          await new Promise<void>((resolve) =>
-            httpServer.close(() => resolve()),
-          );
-        }
-        await forwarder?.close();
-        await primaryForwarder?.close();
-        await Promise.all(supervisors.map((s) => s.kill()));
-        await rm(root, { recursive: true, force: true });
-      }
+      await runOutboundDeliveryVariationCase(transport, variation);
     },
     90_000,
   );
 });
 
-describe("IT-EDGE-ISO-16 second-replica recovery in Web=no-repo, A=no-repo, B=authorized, C=ineligible topology", () => {
-  it.each(["local_direct", "addressed_direct", "wss", "https_poll"] as const)(
-    "IT-EDGE-ISO-16 recovers lost 201 create and file verification replies via second replica over %s with 1 effect on B and 0 on A/C",
-    async (transport) => {
-      const db = sharedDatabase.db as unknown as Db;
-      const root = await mkdtempReal(`iso16-recovery-${transport}-`);
-      const supervisors: RealSupervisor[] = [];
-      let forwarderB:
-        Awaited<ReturnType<typeof startCapabilityForwarder>> | undefined;
-      let forwarderA:
-        Awaited<ReturnType<typeof startCapabilityForwarder>> | undefined;
-      let forwarderC:
-        Awaited<ReturnType<typeof startCapabilityForwarder>> | undefined;
-      let gateway1:
-        ReturnType<typeof createExecutionHostWssGateway> | undefined;
-      let gateway2:
-        ReturnType<typeof createExecutionHostWssGateway> | undefined;
-      let socket: WebSocket | undefined;
+async function runSecondReplicaRecoveryCase(
+  transport: "local_direct" | "addressed_direct" | "wss" | "https_poll",
+) {
+  const db = sharedDatabase.db as unknown as Db;
+  const root = await mkdtempReal(`iso16-recovery-${transport}-`);
+  const supervisors: RealSupervisor[] = [];
+  let forwarderB:
+    | Awaited<ReturnType<typeof startCapabilityForwarder>>
+    | undefined;
+  let forwarderA:
+    | Awaited<ReturnType<typeof startCapabilityForwarder>>
+    | undefined;
+  let forwarderC:
+    | Awaited<ReturnType<typeof startCapabilityForwarder>>
+    | undefined;
+  let gateway1: ReturnType<typeof createExecutionHostWssGateway> | undefined;
+  let gateway2: ReturnType<typeof createExecutionHostWssGateway> | undefined;
+  let socket: WebSocket | undefined;
       const httpServer = createServer((_req, res) => res.writeHead(404).end());
       const pollAbort1 = new AbortController();
       const pollAbort2 = new AbortController();
@@ -3874,6 +3858,21 @@ describe("IT-EDGE-ISO-16 second-replica recovery in Web=no-repo, A=no-repo, B=au
         await Promise.all(supervisors.map((s) => s.kill()));
         await rm(root, { recursive: true, force: true });
       }
+}
+
+describe("IT-EDGE-ISO-16 second-replica recovery in Web=no-repo, A=no-repo, B=authorized, C=ineligible topology", () => {
+  it.each(["local_direct", "addressed_direct"] as const)(
+    "IT-EDGE-ISO-16 recovers lost 201 create and file verification replies via second replica over direct %s with 1 effect on B and 0 on A/C",
+    async (transport) => {
+      await runSecondReplicaRecoveryCase(transport);
+    },
+    120_000,
+  );
+
+  it.each(["wss", "https_poll"] as const)(
+    "IT-EDGE-ISO-16 recovers lost 201 create and file verification replies via second replica over outbound %s with 1 effect on B and 0 on A/C",
+    async (transport) => {
+      await runSecondReplicaRecoveryCase(transport);
     },
     120_000,
   );

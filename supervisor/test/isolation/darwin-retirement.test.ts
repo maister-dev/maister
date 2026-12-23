@@ -24,6 +24,7 @@ import {
   type DarwinIsolationProbe,
 } from "../../scripts/isolation/darwin-launch.ts";
 import { prepareSeatbeltProfile } from "../../src/seatbelt-profile.ts";
+import { compileDarwinBinary } from "./darwin-test-binaries.ts";
 
 const exec = promisify(execFile);
 const gate = new URL("../../native/maister-seatbelt-exec.c", import.meta.url);
@@ -43,22 +44,8 @@ test(
       const executable = join(root, "witness");
 
       await Promise.all([
-        exec("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          fileURLToPath(gate),
-          "-o",
-          gatePath,
-        ]),
-        exec("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          fileURLToPath(witness),
-          "-o",
-          executable,
-        ]),
+        compileDarwinBinary({ source: gate, output: gatePath }),
+        compileDarwinBinary({ source: witness, output: executable }),
       ]);
       const executableIdentity =
         await captureDarwinExecutableIdentity(executable);

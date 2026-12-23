@@ -34,6 +34,7 @@ import {
   createDarwinOfflineWorktree,
   offlineEditPath,
 } from "../fixtures/darwin-offline-acp";
+import { compileDarwinBinary } from "./darwin-test-binaries";
 
 const execute = promisify(execFile);
 const source = fileURLToPath(
@@ -217,22 +218,8 @@ test(
     };
 
     await Promise.all([
-      execute("/usr/bin/clang", [
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-        source,
-        "-o",
-        probe,
-      ]),
-      execute("/usr/bin/clang", [
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-        gateSource,
-        "-o",
-        gatePath,
-      ]),
+      compileDarwinBinary({ source, output: probe }),
+      compileDarwinBinary({ source: gateSource, output: gatePath }),
     ]);
     const executableIdentity = await captureDarwinExecutableIdentity(probe);
     const { source: profile } = await prepareSeatbeltProfile(grant);

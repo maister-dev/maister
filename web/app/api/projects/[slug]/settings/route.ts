@@ -164,7 +164,9 @@ export async function PATCH(
     }
 
     await requireProjectAction(project.id, "editSettings");
-    const body = await readSettingsBody(req, patchBodySchema);
+    const body = await readSettingsBody(req, patchBodySchema, {
+      requireOrigin: false,
+    });
 
     submitted = body;
     if (body.isolation !== undefined) assertIsolationMutationOrigin(req);

@@ -56,6 +56,7 @@ import { prepareSeatbeltProfile } from "../../src/seatbelt-profile";
 import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root";
 import { createDarwinOfflineWorktree } from "../fixtures/darwin-offline-acp";
 import { materializeEmptyInputs } from "../fixtures/darwin-offline-workspace";
+import { compileDarwinBinary } from "./darwin-test-binaries";
 
 const execute = promisify(execFile);
 
@@ -443,37 +444,23 @@ test(
 
     await writeFile(probeSrc, BOUNDARY_PROBE_C, { mode: 0o600 });
     await Promise.all([
-      execute("/usr/bin/clang", [
-        "-std=c11",
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-        probeSrc,
-        "-o",
-        probeBin,
-      ]),
-      execute("/usr/bin/clang", [
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-        fileURLToPath(
-          new URL("../../native/maister-seatbelt-exec.c", import.meta.url),
+      compileDarwinBinary({
+        source: probeSrc,
+        output: probeBin,
+        flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"],
+      }),
+      compileDarwinBinary({
+        source: new URL("../../native/maister-seatbelt-exec.c", import.meta.url),
+        output: gateBin,
+      }),
+      compileDarwinBinary({
+        source: new URL(
+          "../../native/maister-darwin-egress-peer.c",
+          import.meta.url,
         ),
-        "-o",
-        gateBin,
-      ]),
-      execute("/usr/bin/clang", [
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-        "-Wno-unused-function",
-        "-lbsm",
-        fileURLToPath(
-          new URL("../../native/maister-darwin-egress-peer.c", import.meta.url),
-        ),
-        "-o",
-        verifierBin,
-      ]),
+        output: verifierBin,
+        flags: ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-lbsm"],
+      }),
     ]);
 
     const state = openHostState({ stateDir });

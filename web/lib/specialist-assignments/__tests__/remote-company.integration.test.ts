@@ -1395,7 +1395,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
     );
   });
 
-  it("IT-ROC-05 & IT-EDGE-ISO-23 enforce company placement, binding reconciliation, ledger-control, workspace-input-authority, and assertRetainedProjectDemand on projectId=null", async () => {
+  it("IT-ROC-05 enforces company placement, binding reconciliation, ledger-control, workspace-input-authority, and assertRetainedProjectDemand on projectId=null", async () => {
     // 1. Project-only host is refused with company_host_grant_required
     const projectOnlyHost = await seedConnectedCompanyHost({
       label: "Project Only Connected Host",
@@ -5566,6 +5566,563 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         code: "PRECONDITION",
         details: { reason: "launch_isolation_unavailable" },
       });
+    } finally {
+      mockedAuthState.actor = prevActor;
+      mockedAuthState.db = prevDb;
+      if (prevOrigin !== undefined) process.env.AUTH_URL = prevOrigin;
+      vi.unstubAllEnvs();
+      setDefaultTransportForTests(null);
+      resetResolverForTests();
+      while (isoPairs.length > 0) {
+        await isoPairs.pop()!.close().catch(() => {});
+      }
+      for (const dir of isoCleanupDirs) {
+        await rm(dir, { recursive: true, force: true }).catch(() => {});
+      }
+      await declareCurrentTestDatabaseWriter(database);
+      await isoDatabase.stop();
+    }
+  }, 180_000);
+
+  it("IT-EDGE-ISO-23 enforces separate company and project grants, independent Triager and downstream Flow placement, isolation policy non-borrowing, stale ACK refusal, and revoked company grant refusal", async () => {
+    const prevActor = mockedAuthState.actor;
+    const prevDb = mockedAuthState.db;
+    const prevOrigin = process.env.AUTH_URL;
+    const isoDatabase = await startMainAndBrainPostgresTestDb({
+      databaseName: "edge_iso_23_triager_flow",
+      lane: "integration",
+    });
+    const isoPairs: RemoteOperationalHostPair[] = [];
+    const isoCleanupDirs: string[] = [];
+
+    try {
+      await declareCurrentTestDatabaseWriter(isoDatabase);
+      const isoDb = isoDatabase.db as unknown as Db;
+
+      mockedAuthState.db = isoDb;
+      const webOrigin = "https://maister.example.test";
+
+      vi.stubEnv("AUTH_URL", webOrigin);
+      vi.stubEnv("MAISTER_API_BASE_URL", webOrigin);
+
+      const {
+        bindingDigest: projectBindingDigest,
+        projectSource,
+      } = await import("@/lib/execution-host/project-bindings");
+      const { seedTaskLaunchFixture } = await import(
+        "@/test-support/task-launch-admission"
+      );
+      const {
+        acceptVersionedInteractiveTaskLaunch,
+        taskLaunchV2Preview,
+      } = await import("@/lib/tasks/launch-v2");
+      const { interactiveTaskLaunchPrincipal } = await import(
+        "@/lib/tasks/admission-types"
+      );
+      const { reconcilePendingTaskLaunchSources } = await import(
+        "@/lib/tasks/launch-v2-source"
+      );
+      const { dispatchTaskLaunchIntent } = await import(
+        "@/lib/tasks/launch-dispatch"
+      );
+      const {
+        executionHostInstances,
+        executionHostProjectReadiness,
+        flowRevisions,
+        flows,
+        projectMembers,
+        taskLaunchIntents,
+        tasks,
+      } = await import("@/lib/db/schema");
+      const { projectRunnerRevision } = await import(
+        "@/lib/acp-runners/readiness"
+      );
+      const { projectRunnerSmokeDigest } = await import(
+        "@/lib/execution-host/project-readiness-predicate"
+      );
+
+      await isoDb.insert(companies).values({}).onConflictDoNothing();
+      const [companyRow] = await isoDb.select().from(companies).limit(1);
+      const isoCompanyId = companyRow!.id;
+
+      const workRoot = await mkdtemp(path.join(tmpdir(), "edge-iso-23-"));
+
+      isoCleanupDirs.push(workRoot);
+      const taskFixture = await seedTaskLaunchFixture(
+        isoDatabase as never,
+        workRoot,
+        "true",
+        "https://example.test/remote/edge-iso-23.git",
+      );
+      const { manifestDigest } = await import("@/lib/flows/digest");
+      const { flowYamlV1Schema } = await import("@/lib/config.schema");
+      const [flowRow] = await isoDb
+        .select()
+        .from(flows)
+        .where(eq(flows.id, taskFixture.flowId));
+      const aiFlowManifest = flowYamlV1Schema.parse({
+        schemaVersion: 1,
+        name: "EDGE-ISO-23 Flow",
+        compat: { engine_min: "3.18.0" },
+        ambient_memory_enabled: false,
+        sessions: { default: { runner: { capability_agent: "codex" } } },
+        nodes: [
+          {
+            id: "work",
+            type: "ai_coding",
+            session: "default",
+            action: { prompt: "Execute downstream flow" },
+            settings: { workspaceAccess: "write", mcps: [] },
+            output: {
+              produces: [
+                { id: "edit", kind: "generic_file", path: "edit.txt" },
+              ],
+            },
+          },
+        ],
+      });
+      await writeFile(
+        path.join(flowRow!.installedPath, "flow.yaml"),
+        JSON.stringify(aiFlowManifest),
+      );
+      const aiFlowDigest = manifestDigest(aiFlowManifest);
+
+      await isoDb
+        .update(flows)
+        .set({ manifest: aiFlowManifest })
+        .where(eq(flows.id, taskFixture.flowId));
+      await isoDb
+        .update(flowRevisions)
+        .set({ manifest: aiFlowManifest, manifestDigest: aiFlowDigest })
+        .where(eq(flowRevisions.flowRefId, taskFixture.flowId));
+
+      isoCleanupDirs.push(taskFixture.repo);
+      const isoAdminId = taskFixture.userId;
+
+      await isoDb
+        .update(users)
+        .set({ role: "admin", accountStatus: "active", mustChangePassword: false })
+        .where(eq(users.id, isoAdminId));
+      await isoDb
+        .insert(projectMembers)
+        .values({
+          projectId: taskFixture.projectId,
+          userId: isoAdminId,
+          role: "admin",
+        })
+        .onConflictDoNothing();
+      for (const action of COMPANY_ACTIONS) {
+        await isoDb
+          .insert(companyGrants)
+          .values({
+            id: randomUUID(),
+            companyId: isoCompanyId,
+            principalType: "user",
+            principalId: isoAdminId,
+            action,
+            createdBy: isoAdminId,
+          })
+          .onConflictDoNothing();
+      }
+      await isoDb
+        .insert(platformRuntimeSettings)
+        .values({ id: "singleton", defaultRunnerId: taskFixture.runnerId })
+        .onConflictDoUpdate({
+          target: platformRuntimeSettings.id,
+          set: { defaultRunnerId: taskFixture.runnerId },
+        });
+      await isoDb
+        .insert(executionHostInstances)
+        .values({
+          id: "singleton",
+          instanceId: randomUUID(),
+          origin: webOrigin,
+          personalRegistrationEnabled: true,
+        })
+        .onConflictDoNothing();
+
+      const coPkg = await seedCompanySpecialistPackage({
+        db: isoDb as never,
+        companyId: isoCompanyId,
+        actorId: isoAdminId,
+        runnerId: taskFixture.runnerId,
+      });
+
+      isoCleanupDirs.push(coPkg.tmpDir);
+
+      // Host A: company-only WSS host (no project grant).
+      const pairA = await startRemoteOperationalHostPair({
+        db: isoDb as never,
+        pool: isoDatabase.pool,
+        databaseUrl: isoDatabase.databaseUrl,
+        actorId: isoAdminId,
+        mode: "wss",
+        webOrigin,
+        ownerSlots: 4,
+        env: {
+          MAISTER_API_BASE_URL: webOrigin,
+          MAISTER_MCP_FACADE_COMMAND: process.execPath,
+          MAISTER_MCP_FACADE_ARGS: "--version",
+        },
+      });
+
+      isoPairs.push(pairA);
+
+      // Host B: project-only WSS host (no company grant).
+      const pairB = await startRemoteOperationalHostPair({
+        db: isoDb as never,
+        pool: isoDatabase.pool,
+        databaseUrl: isoDatabase.databaseUrl,
+        actorId: isoAdminId,
+        mode: "wss",
+        webOrigin,
+        ownerSlots: 4,
+        workspaceRepositories: { [taskFixture.projectId]: taskFixture.repo },
+        env: {
+          MAISTER_API_BASE_URL: webOrigin,
+          MAISTER_MCP_FACADE_COMMAND: process.execPath,
+          MAISTER_MCP_FACADE_ARGS: "--version",
+        },
+      });
+
+      isoPairs.push(pairB);
+      const { registerMultiHostOperationalLifecycle } = await import(
+        "@/test-support/remote-operational"
+      );
+
+      await registerMultiHostOperationalLifecycle([pairA, pairB]);
+
+      const [runnerRow] = await isoDb
+        .select()
+        .from(platformAcpRunners)
+        .where(eq(platformAcpRunners.id, taskFixture.runnerId));
+      const runnerRev = projectRunnerRevision(runnerRow!);
+
+      // Grant Host B ONLY to the project (no company grant).
+      const [projectRow] = await isoDb
+        .select()
+        .from(projects)
+        .where(eq(projects.id, taskFixture.projectId));
+      const source = projectSource(projectRow!);
+
+      await isoDb.transaction(async (tx) => {
+        await declareStageDHostRegistryWriter(tx);
+        await tx
+          .update(executionHosts)
+          .set({
+            capabilities: {
+              workspaceProtocol: [1],
+              directProjectRunners: {
+                checkedAt: new Date().toISOString(),
+                revisions: { [taskFixture.runnerId]: runnerRev },
+              },
+            },
+          })
+          .where(eq(executionHosts.id, pairB.hostId));
+      });
+      await isoDb.insert(executionHostProjectGrants).values({
+        hostId: pairB.hostId,
+        projectId: taskFixture.projectId,
+        revision: 1n,
+        approvedByUserId: isoAdminId,
+        repositoryId: source.repositoryId,
+        sourceRevision: source.sourceRevision,
+        bindingDigest: projectBindingDigest(projectRow!, pairB.hostId, null),
+        bindingAckGeneration: 1n,
+        bindingAckAction: "install",
+        appliedAt: new Date(),
+      });
+      const leaseB = await readActiveDeliveryLease(isoDb, pairB.hostId);
+
+      await isoDb.insert(executionHostProjectReadiness).values({
+        hostId: pairB.hostId,
+        projectId: taskFixture.projectId,
+        runnerId: taskFixture.runnerId,
+        grantRevision: 1n,
+        runnerRevision: runnerRev,
+        runnerSmokeProfileDigest: projectRunnerSmokeDigest(runnerRow!),
+        observationId: leaseB!.observationId!,
+        effectiveProfileDigest: workspaceEvidenceDigest({
+          generation: String(leaseB!.generation),
+          mode: "wss",
+          operations: [...leaseB!.effectiveOperations].sort(),
+        }),
+        reason: null,
+        checkedAt: new Date(),
+        expiresAt: new Date(Date.now() + 180_000),
+      });
+
+      // 1a. Refuses project-only authority for company Triager placement.
+      expect(
+        await isHostGrantedToCompany(isoDb, isoCompanyId, pairB.hostId),
+      ).toBe(false);
+      expect(
+        await selectCompanyExecutionHost(isoDb, {
+          companyId: isoCompanyId,
+          placement: { kind: "pinned", executionHostId: pairB.hostId },
+          runnerIds: [taskFixture.runnerId],
+        }),
+      ).toMatchObject({
+        ok: false,
+        reason: "company_host_grant_required",
+      });
+
+      // 1b. Revoked company grant refuses company placement.
+      const tempGrant = await upsertCompanyHostGrant(isoDb, {
+        hostId: pairB.hostId,
+        companyId: isoCompanyId,
+        actorId: isoAdminId,
+        expectedRevision: 0n,
+      });
+
+      await revokeCompanyHostGrant(isoDb, {
+        hostId: pairB.hostId,
+        companyId: isoCompanyId,
+        actorId: isoAdminId,
+        expectedRevision: BigInt(tempGrant.revision),
+      });
+      expect(
+        await selectCompanyExecutionHost(isoDb, {
+          companyId: isoCompanyId,
+          placement: { kind: "pinned", executionHostId: pairB.hostId },
+          runnerIds: [taskFixture.runnerId],
+        }),
+      ).toMatchObject({
+        ok: false,
+        reason: "company_host_grant_required",
+      });
+
+      // 1c. Stale company binding ACK on Host A is rejected before binding succeeds.
+      await grantAndBindCompanyHost(isoDb as never, pairA, {
+        companyId: isoCompanyId,
+        actorId: isoAdminId,
+        runnerIds: [taskFixture.runnerId],
+      });
+      const [grantOnA] = await isoDb
+        .select()
+        .from(executionHostCompanyGrants)
+        .where(eq(executionHostCompanyGrants.hostId, pairA.hostId));
+      const leaseA = await readActiveDeliveryLease(isoDb, pairA.hostId);
+
+      expect(leaseA).toBeTruthy();
+      await expect(
+        acknowledgeCompanyBinding(
+          isoDb,
+          leaseA!,
+          {
+            operation: "applyCompanyBinding",
+            arguments: [isoCompanyId, Number(grantOnA!.revision)],
+          },
+          {
+            status: 200,
+            body: {
+              applied: true,
+              revision: Number(grantOnA!.revision),
+              action: "install",
+              digest: "0".repeat(64),
+            },
+          },
+        ),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "company_binding_required" },
+      });
+      await expect(
+        requireAppliedCompanyBinding(isoDb, pairA.hostId, isoCompanyId),
+      ).resolves.toMatchObject({ companyId: isoCompanyId });
+
+      // Activate isolation admission in prepare -> active before reserving Triager Run so isolation capture runs.
+      await isoDb.transaction(async (tx) => {
+        await tx.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
+        await tx
+          .insert(platformRuntimeSettings)
+          .values({ id: "singleton", isolationAdmissionState: "prepare" })
+          .onConflictDoNothing();
+        await tx
+          .update(platformRuntimeSettings)
+          .set({ isolationAdmissionState: "active" })
+          .where(eq(platformRuntimeSettings.id, "singleton"));
+      });
+
+      // 2. Place Triager on Host A with company authority and verify emptyDirectory isolation snapshot.
+      const hostsA = createExecutionHosts({
+        db: isoDb,
+        transport: pairA.transport,
+      });
+      const triagerAssign = await coPkg.createAssignment();
+      const triagerRun = await reserveCompanyAgentRun(
+        isoDb as never,
+        isoAdminId,
+        {
+          companyId: isoCompanyId,
+          assignmentId: triagerAssign.assignmentId,
+          assignmentRevision: 1,
+          inputRevision: 1,
+          bindingId: coPkg.bindingId,
+          bindingRevision: 1,
+          triggerSource: "manual",
+        },
+        hostsA,
+      );
+      const [triagerAssignRow] = await isoDb
+        .select({ executionHostId: executionAssignments.executionHostId })
+        .from(executionAssignments)
+        .where(eq(executionAssignments.runId, triagerRun.runId));
+
+      expect(triagerAssignRow?.executionHostId).toBe(pairA.hostId);
+      const [triagerRunRow] = await isoDb
+        .select({
+          isolationCaptureVersion: runs.isolationCaptureVersion,
+          isolationDecisions: runs.isolationDecisions,
+        })
+        .from(runs)
+        .where(eq(runs.id, triagerRun.runId));
+
+      expect(triagerRunRow?.isolationCaptureVersion).toBe(1);
+      expect(triagerRunRow?.isolationDecisions?.slots[0]).toMatchObject({
+        required: false,
+        policy: { workspace: "none", network: "none", hardLimits: [] },
+      });
+
+      // 3. Downstream Flow cannot borrow Host A's company grant; it places independently onto Host B with project authority.
+      mockedAuthState.actor = {
+        id: isoAdminId,
+        email: "edge-iso-23-admin@example.test",
+        name: "EDGE-ISO-23 Admin",
+        role: "admin",
+      };
+      const principal = await interactiveTaskLaunchPrincipal();
+      const taskId = randomUUID();
+
+      await isoDb.insert(tasks).values({
+        id: taskId,
+        projectId: taskFixture.projectId,
+        number: 1,
+        title: "EDGE-ISO-23 downstream flow",
+        prompt: "Execute downstream flow independently",
+        flowId: taskFixture.flowId,
+        runnerId: taskFixture.runnerId,
+        qualificationMode: "required",
+      });
+
+      // Pinning the project Flow to company-only Host A must fail (no company grant borrowing).
+      await expect(
+        taskLaunchV2Preview(isoDb, taskId, {
+          flowId: taskFixture.flowId,
+          runnerId: taskFixture.runnerId,
+          placement: { kind: "pinned", executionHostId: pairA.hostId },
+        }),
+      ).rejects.toMatchObject({ code: "PRECONDITION" });
+
+      // Pinning to project-only Host B admits and places downstream Flow onto Host B independently.
+      const hostBPreview = await taskLaunchV2Preview(isoDb, taskId, {
+        flowId: taskFixture.flowId,
+        runnerId: taskFixture.runnerId,
+        placement: { kind: "pinned", executionHostId: pairB.hostId },
+      });
+      const acceptedFlow = await acceptVersionedInteractiveTaskLaunch(
+        isoDb,
+        principal,
+        {
+          taskId,
+          flowId: taskFixture.flowId,
+          runnerId: taskFixture.runnerId,
+          placement: { kind: "pinned", executionHostId: pairB.hostId },
+          expectedTaskRevision: hostBPreview.taskRevision,
+          expectedSettingsToken: hostBPreview.settingsToken,
+        },
+        randomUUID(),
+      );
+
+      await reconcilePendingTaskLaunchSources(isoDb);
+      await dispatchTaskLaunchIntent(isoDb, acceptedFlow.requestId);
+      const [flowIntent] = await isoDb
+        .select({ runId: taskLaunchIntents.runId })
+        .from(taskLaunchIntents)
+        .where(eq(taskLaunchIntents.id, acceptedFlow.requestId));
+
+      expect(flowIntent?.runId).toBeTruthy();
+      const [flowAssignRow] = await isoDb
+        .select({ executionHostId: executionAssignments.executionHostId })
+        .from(executionAssignments)
+        .where(eq(executionAssignments.runId, flowIntent!.runId!));
+
+      expect(flowAssignRow?.executionHostId).toBe(pairB.hostId);
+      expect(
+        await isHostGrantedToCompany(isoDb, isoCompanyId, pairB.hostId),
+      ).toBe(false);
+
+      // 4. Under active required project isolation policy, downstream Flow on unisolated Host B refuses
+      //    without borrowing company Host A, while optional emptyDirectory company Triager still admits on Host A.
+      await isoDb.transaction(async (tx) => {
+        await tx.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
+        await tx
+          .update(projects)
+          .set({
+            isolationRevision: 1n,
+            isolationPolicy: { required: true, network: "none" },
+          })
+          .where(eq(projects.id, taskFixture.projectId));
+      });
+
+      const task2Id = randomUUID();
+
+      await isoDb.insert(tasks).values({
+        id: task2Id,
+        projectId: taskFixture.projectId,
+        number: 2,
+        title: "EDGE-ISO-23 required downstream flow",
+        prompt: "Refuse without isolation",
+        flowId: taskFixture.flowId,
+        runnerId: taskFixture.runnerId,
+        qualificationMode: "required",
+      });
+      const requiredPreview = await taskLaunchV2Preview(isoDb, task2Id, {
+        flowId: taskFixture.flowId,
+        runnerId: taskFixture.runnerId,
+        placement: { kind: "pinned", executionHostId: pairB.hostId },
+      });
+
+      expect(requiredPreview.isolation.slots[0]).toMatchObject({
+        eligible: false,
+        reason: "launch_isolation_unavailable",
+      });
+      await expect(
+        acceptVersionedInteractiveTaskLaunch(
+          isoDb,
+          principal,
+          {
+            taskId: task2Id,
+            flowId: taskFixture.flowId,
+            runnerId: taskFixture.runnerId,
+            placement: { kind: "pinned", executionHostId: pairB.hostId },
+            expectedTaskRevision: requiredPreview.taskRevision,
+            expectedSettingsToken: requiredPreview.settingsToken,
+          },
+          randomUUID(),
+        ),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "launch_isolation_unavailable" },
+      });
+
+      const triagerAssign2 = await coPkg.createAssignment();
+      const triagerRun2 = await reserveCompanyAgentRun(
+        isoDb as never,
+        isoAdminId,
+        {
+          companyId: isoCompanyId,
+          assignmentId: triagerAssign2.assignmentId,
+          assignmentRevision: 1,
+          inputRevision: 1,
+          bindingId: coPkg.bindingId,
+          bindingRevision: 1,
+          triggerSource: "manual",
+        },
+        hostsA,
+      );
+
+      expect(triagerRun2.runId).toBeTruthy();
     } finally {
       mockedAuthState.actor = prevActor;
       mockedAuthState.db = prevDb;

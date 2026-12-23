@@ -231,10 +231,60 @@ class UbuntuIsolationLayoutTest(unittest.TestCase):
         self.assertEqual(merged["delegate"], "cpu memory pids")
         self.assertEqual(merged["delegatesubgroup"], "supervisor")
 
-        # Installer writes unit files in /etc/systemd/system without removing .d/ drop-ins.
-        installer = (repo / "deploy/maister-supervisor.mjs").read_text(encoding="utf8")
-        self.assertIn("workload.service.d" not in installer and "managedUnits", installer)
-        self.assertIn('const workloadEnvironmentFile = "/etc/maister-supervisor/workload.env"', installer)
+        # Template substitution preserves unit hardening, EnvironmentFile, and drop-in compatibility.
+        for unit_name, template in (("workload", unit), ("connector", connector_unit)):
+            raw_text = (repo / f"deploy/maister-supervisor-{unit_name}.service").read_text(encoding="utf8")
+            substituted = (
+                raw_text
+                .replace("@MAISTER_NODE@", "/usr/local/bin/node")
+                .replace("@MAISTER_NODE_BIN@", "/usr/local/bin")
+            )
+            parsed = ConfigParser(strict=False)
+            parsed.read_string(substituted)
+            self.assertEqual(parsed["Service"]["ExecStart"].split()[0], "/usr/local/bin/node")
+            if unit_name == "workload":
+                self.assertEqual(parsed["Service"]["EnvironmentFile"], "-/etc/maister-supervisor/workload.env")
+            else:
+                self.assertNotIn("workload.env", parsed["Service"].get("EnvironmentFile", ""))
+
+        # Merged upgraded workload unit + drop-in overlay still satisfies validate_layout().
+        upgraded_workload = {
+            **self.layout.workload,
+            "NoNewPrivileges": "yes" if merged["nonewprivileges"] == "true" else merged["nonewprivileges"],
+            "UMask": merged["umask"],
+            "ProtectSystem": merged["protectsystem"],
+            "ProtectHome": "yes" if merged["protecthome"] == "true" else merged["protecthome"],
+            "PrivateTmp": "yes" if merged["privatetmp"] == "true" else merged["privatetmp"],
+            "WorkingDirectory": merged["workingdirectory"],
+            "Delegate": "yes",
+            "DelegateSubgroup": merged["delegatesubgroup"],
+        }
+        self.assertEqual(str(validate(replace(self.layout, workload=upgraded_workload))), self.parent)
+
+        # CLI invocations validate arguments and fail closed without root privileges.
+        installer_cli = repo / "deploy/maister-supervisor.mjs"
+        for argv, expected_code, expected_stderr in (
+            (["install-service"], 1, "install-service requires --release-dir and --verification-key"),
+            (
+                ["install-service", "--release-dir", "/tmp/rel", "--verification-key", "/tmp/key.pem", "--build-id", "bad-uuid"],
+                1,
+                "Provide the build UUID",
+            ),
+            (
+                ["install-service", "--release-dir", "/tmp/rel", "--verification-key", "/tmp/key.pem"],
+                1,
+                "Service management requires",
+            ),
+        ):
+            with self.subTest(argv=argv):
+                res = subprocess.run(
+                    ["node", str(installer_cli), *argv],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(res.returncode, expected_code, res.stderr)
+                self.assertIn(expected_stderr, res.stderr)
 
     def test_delegated_controllers_and_idle_parent_refusals(self):
         require_idle = MODULE["require_idle_qualification_parent"]

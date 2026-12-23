@@ -2758,7 +2758,13 @@
     "isolationRequiredUnavailable": "Required isolation is unavailable. Omit the required field until protected execution is qualified for this installation.",
     "isolationPolicyMode": "Policy source",
     "isolationInherit": "Inherit",
+    "isolationNoRestriction": "No restriction",
+    "isolationDefault": "Use default",
     "isolationExplicit": "Set restrictions",
+    "isolationRunnerCeilingHint": "Inherits the platform isolation ceiling unless restricted below.",
+    "isolationProjectCeilingHint": "Inherits the platform and runner isolation ceilings unless restricted below.",
+    "isolationReload": "Reload",
+    "reloading": "Reloading…",
     "isolationNetwork": "Network access",
     "isolationWorkspace": "Workspace access",
     "isolationNone": "No access",
@@ -2769,7 +2775,7 @@
     "isolationAdvanced": "Advanced grants and limits",
     "isolationAdvancedHint": "Omit a field to inherit it. An empty grant list explicitly denies every grant in that list.",
     "isolationPolicyJson": "Policy JSON",
-    "isolationInvalidJson": "Enter a valid JSON object or null to inherit.",
+    "isolationInvalidJson": "Enter a valid non-empty JSON object or null.",
     "isolationRevision": "Saved revision {revision}",
     "isolationSaved": "Isolation policy saved.",
     "personalExecutionHosts": {
@@ -3386,6 +3392,7 @@
         "wait_for_host": "Retry when the selected host is ready."
       }
     },
+    "refreshPreview": "Refresh preview",
     "executionHostDefaultNamed": "Default · {name}",
     "scheduleDefaultHost": "Scheduled runs use the project's default supervisor.",
     "returnToLaunch": "Back to launch",
@@ -3755,6 +3762,11 @@
       "heading": "Execution isolation",
       "unavailable": "Isolation evidence unavailable",
       "checking": "Checking isolation evidence…",
+      "retryVerification": "Retry verification",
+      "retryingVerification": "Retrying verification…",
+      "retryVerificationSuccess": "Isolation verification completed.",
+      "retryVerificationPending": "Verification requested; waiting for host confirmation.",
+      "retryVerificationError": "Could not verify isolation on the assigned host. Try again.",
       "class": {
         "isolated": "Protected execution",
         "legacy": "Legacy execution"

@@ -298,7 +298,9 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
   try {
     const actor = await requireGlobalRole("admin");
-    const body = await readSettingsBody(req, runnerBodySchema);
+    const body = await readSettingsBody(req, runnerBodySchema, {
+      requireOrigin: false,
+    });
 
     submitted = body;
     if (body.isolation !== undefined) assertIsolationMutationOrigin(req);
@@ -376,7 +378,9 @@ export async function PATCH(req: NextRequest): Promise<NextResponse> {
   try {
     await requireGlobalRole("admin");
 
-    const body = await readSettingsBody(req, settingsBodySchema);
+    const body = await readSettingsBody(req, settingsBodySchema, {
+      requireOrigin: false,
+    });
 
     if (body.defaultRunnerId === undefined)
       throw new MaisterError("CONFIG", "Invalid settings request");

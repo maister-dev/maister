@@ -41,11 +41,18 @@ export function reconnectDelayMs(
   return INITIAL_RECONNECT_DELAY_MS * 2 ** retryAttempt;
 }
 
+export interface BuildRunStreamUrlOptions {
+  context?: boolean;
+  inspector?: boolean;
+  isolation?: boolean;
+}
+
 export function buildRunStreamUrl(
   origin: string,
   runId: string,
   lastEventId: string | number | null,
   replay: boolean,
+  options?: BuildRunStreamUrlOptions,
 ): string {
   const url = new URL(`/api/runs/${encodeURIComponent(runId)}/stream`, origin);
 
@@ -54,6 +61,15 @@ export function buildRunStreamUrl(
   }
   if (!replay) {
     url.searchParams.set("replay", "0");
+  }
+  if (options?.context) {
+    url.searchParams.set("context", "1");
+  }
+  if (options?.inspector) {
+    url.searchParams.set("inspector", "1");
+  }
+  if (options?.isolation) {
+    url.searchParams.set("isolation", "1");
   }
 
   return url.toString();

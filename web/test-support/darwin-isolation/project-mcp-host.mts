@@ -1,12 +1,9 @@
 import type { OfflineIsolationDriver } from "../../../supervisor/src/offline-session-launch";
 import type { NativeProjectMcp } from "./host-contract.d.mts";
 
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { createNativeDeveloperFacadeStarter } from "../../../supervisor/scripts/isolation/darwin-mcp-launch";
@@ -19,8 +16,7 @@ import {
 import { captureDarwinMcpShim } from "../../../supervisor/src/darwin-owned-mcp";
 import type { HostState } from "../../../supervisor/src/host-state";
 import { assertCanonicalDirectoryNoFollow } from "../../../supervisor/src/workspace-file-root";
-
-const execute = promisify(execFile);
+import { compileDarwinBinary } from "../../../supervisor/test/isolation/darwin-test-binaries";
 
 export async function prepareProjectMcpHost(input: Readonly<{
   root: string;
@@ -58,11 +54,11 @@ export async function prepareProjectMcpHost(input: Readonly<{
     copyFile(new URL("../../../supervisor/src/protected-mcp-stdio.cjs", import.meta.url), paths.shim),
     writeFile(paths.entry, facadeEntry, { flag: "wx", mode: 0o600 }),
     writeFile(paths.profile, profile, { flag: "wx", mode: 0o600 }),
-    execute("/usr/bin/clang", [
-      "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-lbsm",
-      fileURLToPath(new URL("../../../supervisor/native/maister-darwin-egress-peer.c", import.meta.url)),
-      "-o", paths.verifier,
-    ]),
+    compileDarwinBinary({
+      source: new URL("../../../supervisor/native/maister-darwin-egress-peer.c", import.meta.url),
+      output: paths.verifier,
+      flags: ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-lbsm"],
+    }),
   ]);
   const [node, shim, verifier, entry, privateRoot, worker] = await Promise.all([
     captureDarwinExecutableIdentity(process.execPath),

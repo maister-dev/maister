@@ -41,6 +41,7 @@ import { createDeveloperDarwinLaunchControl } from "../../scripts/isolation/darw
 import { connectAcpClient } from "../../src/acp-connection";
 import { clientCapabilitiesForAdapter } from "../../src/adapter-registry";
 import { openDarwinOwnedEgress } from "../../src/darwin-owned-egress";
+import { compileDarwinBinary } from "./darwin-test-binaries";
 import {
   bindDarwinScopePeers,
   type DarwinScopePeers,
@@ -292,21 +293,12 @@ async function preparePinnedAdapter(
     writableRoots: [home, cwd, temporaryRoot],
   });
 
-  await execute(
-    "/usr/bin/xcrun",
-    [
-      "clang",
-      "-std=c11",
-      "-O2",
-      "-Wall",
-      "-Wextra",
-      "-Werror",
-      source("../../native/maister-seatbelt-exec.c"),
-      "-o",
-      gate,
-    ],
-    { timeout: 8_000 },
-  );
+  await compileDarwinBinary({
+    source: source("../../native/maister-seatbelt-exec.c"),
+    output: gate,
+    flags: ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"],
+    timeoutMs: 8_000,
+  });
 
   const locks = `(allow file-lock (subpath ${JSON.stringify(home)}))`;
   const profileSource = `${profile.source}\n${codexRules}\n${locks}`;
@@ -613,16 +605,11 @@ enabled = false
       const { gate, node, cwd, adapterFile } = fixture;
       const peerPath = join(root, "maister-darwin-egress-peer");
 
-      await execute("/usr/bin/clang", [
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-        "-Wno-unused-function",
-        "-lbsm",
-        source("../../native/maister-darwin-egress-peer.c"),
-        "-o",
-        peerPath,
-      ]);
+      await compileDarwinBinary({
+        source: source("../../native/maister-darwin-egress-peer.c"),
+        output: peerPath,
+        flags: ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-lbsm"],
+      });
       const verifier = await captureDarwinExecutableIdentity(peerPath);
       const executableIdentity = await captureDarwinExecutableIdentity(node);
 

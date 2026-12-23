@@ -50,6 +50,7 @@ import {
   prepareSeatbeltProfile,
 } from "../../src/seatbelt-profile";
 import { registerProjectOperations } from "../../src/workload-project-operations";
+import { compileDarwinBinary } from "./darwin-test-binaries";
 
 const execute = promisify(execFile);
 const digest = (value: string | Buffer): string =>
@@ -290,31 +291,21 @@ test(
 
       const node = await captureDarwinExecutableIdentity(process.execPath);
       await Promise.all([
-        execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          fileURLToPath(
-            new URL("../../native/maister-seatbelt-exec.c", import.meta.url),
+        compileDarwinBinary({
+          source: new URL(
+            "../../native/maister-seatbelt-exec.c",
+            import.meta.url,
           ),
-          "-o",
-          gate,
-        ]),
-        execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          "-Wno-unused-function",
-          "-lbsm",
-          fileURLToPath(
-            new URL(
-              "../../native/maister-darwin-egress-peer.c",
-              import.meta.url,
-            ),
+          output: gate,
+        }),
+        compileDarwinBinary({
+          source: new URL(
+            "../../native/maister-darwin-egress-peer.c",
+            import.meta.url,
           ),
-          "-o",
-          verifier,
-        ]),
+          output: verifier,
+          flags: ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-lbsm"],
+        }),
       ]);
 
       let capability: IsolationCapability = {

@@ -24,13 +24,22 @@ describe("run stream lifecycle controller", () => {
     expect(reconnectDelayMs(3)).toBeNull();
   });
 
-  it("keeps the last event id in the replay URL", () => {
+  it("keeps the last event id in the replay URL and supports optional stream flags", () => {
     expect(buildRunStreamUrl("https://maister.test", "run / 1", 42, true)).toBe(
       "https://maister.test/api/runs/run%20%2F%201/stream?lastEventId=42",
     );
     expect(
       buildRunStreamUrl("https://maister.test", "run-1", null, false),
     ).toBe("https://maister.test/api/runs/run-1/stream?replay=0");
+    expect(
+      buildRunStreamUrl("https://maister.test", "run-1", null, false, {
+        context: true,
+        inspector: true,
+        isolation: true,
+      }),
+    ).toBe(
+      "https://maister.test/api/runs/run-1/stream?replay=0&context=1&inspector=1&isolation=1",
+    );
   });
 
   it("moves through reconnecting and disconnects when the retry budget is exhausted", () => {

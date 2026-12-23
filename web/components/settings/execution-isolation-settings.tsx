@@ -6,11 +6,13 @@ import type {
 } from "@/lib/execution-isolation/settings";
 import type { FormEvent, ReactElement } from "react";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
 import { Button } from "@/components/ui/button";
 import { readApiErrorBody } from "@/lib/api-error";
+import { useConflictReload } from "@/lib/hooks/use-conflict-reload";
 import {
   IsolationPolicyField,
   isolationPolicyText,
@@ -26,6 +28,18 @@ function patchJson(endpoint: string, body: object): Promise<Response> {
   });
 }
 
+async function fetchPlatformIsolation(): Promise<IsolationState> {
+  const response = await fetch("/api/admin/execution-isolation", {
+    cache: "no-store",
+  });
+
+  if (!response.ok) {
+    throw new Error("Failed to reload platform isolation settings");
+  }
+
+  return (await response.json()) as IsolationState;
+}
+
 export function PlatformIsolationSettings({
   initial,
 }: {
@@ -35,8 +49,9 @@ export function PlatformIsolationSettings({
 
   return (
     <IsolationSettingsForm
-      key={initial.revision}
+      fetchFresh={fetchPlatformIsolation}
       initial={initial}
+      isPlatformRoot
       label={t("isolationPlatform")}
       readCommitted={async (response) =>
         (await response.json()) as IsolationState
@@ -54,10 +69,13 @@ export function ProjectIsolationSettings({
   slug: string;
 }): ReactElement {
   const t = useTranslations("settings");
+  const router = useRouter();
+  const [refreshPending, startTransition] = useTransition();
 
   return (
     <IsolationSettingsForm
-      key={`${slug}:${initial.revision}`}
+      key={slug}
+      inheritedHint={t("isolationProjectCeilingHint")}
       initial={initial}
       label={t("isolationProject")}
       readCommitted={async (response) => {
@@ -67,11 +85,13 @@ export function ProjectIsolationSettings({
 
         return isolation;
       }}
+      refreshPending={refreshPending}
       submit={(isolation) =>
         patchJson(`/api/projects/${encodeURIComponent(slug)}/settings`, {
           isolation,
         })
       }
+      onRefresh={() => startTransition(() => router.refresh())}
     />
   );
 }
@@ -79,27 +99,61 @@ export function ProjectIsolationSettings({
 function IsolationSettingsForm({
   initial,
   label,
+  isPlatformRoot = false,
+  inheritedHint,
   readCommitted,
   submit,
+  fetchFresh,
+  onRefresh,
+  refreshPending = false,
 }: {
   initial: IsolationState;
   label: string;
+  isPlatformRoot?: boolean;
+  inheritedHint?: string;
   readCommitted: (response: Response) => Promise<IsolationState>;
   submit: (patch: IsolationPatch) => Promise<Response>;
+  fetchFresh?: () => Promise<IsolationState>;
+  onRefresh?: () => void;
+  refreshPending?: boolean;
 }): ReactElement {
   const t = useTranslations("settings");
   const tApi = useTranslations("apiErrors");
   const [saved, setSaved] = useState(initial);
+  const [trackedRevision, setTrackedRevision] = useState(initial.revision);
   const [draft, setDraft] = useState(() => isolationPolicyText(initial.value));
   const [pending, setPending] = useState(false);
   const inFlight = useRef(false);
-  const [stale, setStale] = useState(false);
+  const conflict = useConflictReload();
+  const [pendingRefreshSync, setPendingRefreshSync] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
 
+  if (trackedRevision !== initial.revision) {
+    setTrackedRevision(initial.revision);
+    if (initial.revision !== saved.revision || pendingRefreshSync) {
+      setSaved(initial);
+      setDraft(isolationPolicyText(initial.value));
+      conflict.clearStale();
+      setError(null);
+      setSuccess(false);
+      setPendingRefreshSync(false);
+    }
+  }
+
+  useEffect(() => {
+    if (pendingRefreshSync && !refreshPending) {
+      setPendingRefreshSync(false);
+      setSaved(initial);
+      setDraft(isolationPolicyText(initial.value));
+      conflict.clearStale();
+      setError(null);
+    }
+  }, [pendingRefreshSync, refreshPending, initial, conflict]);
+
   async function save(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    if (inFlight.current || stale) return;
+    if (inFlight.current || conflict.stale || conflict.reloading) return;
     setError(null);
     setSuccess(false);
 
@@ -124,9 +178,11 @@ function IsolationSettingsForm({
       if (!response.ok) {
         const failure = await readApiErrorBody(response);
 
-        setStale(
-          failure?.details?.reason === "isolation_settings_revision_changed",
-        );
+        if (
+          failure?.details?.reason === "isolation_settings_revision_changed"
+        ) {
+          conflict.markStale();
+        }
         setError(isolationSettingsErrorText(failure, t, tApi));
 
         return;
@@ -136,6 +192,7 @@ function IsolationSettingsForm({
 
       setSaved(committed);
       setDraft(isolationPolicyText(committed.value));
+      conflict.clearStale();
       setSuccess(true);
     } catch {
       setError(tApi("requestFailed"));
@@ -145,19 +202,49 @@ function IsolationSettingsForm({
     }
   }
 
+  async function handleReload(): Promise<void> {
+    if (pending || conflict.reloading || refreshPending) return;
+    setError(null);
+    setSuccess(false);
+
+    if (fetchFresh) {
+      try {
+        await conflict.reload(async () => {
+          const fresh = await fetchFresh();
+
+          setSaved(fresh);
+          setDraft(isolationPolicyText(fresh.value));
+        });
+      } catch {
+        setError(tApi("requestFailed"));
+      }
+
+      return;
+    }
+
+    if (onRefresh) {
+      setPendingRefreshSync(true);
+      onRefresh();
+    }
+  }
+
+  const busy = pending || conflict.reloading || refreshPending;
+
   return (
     <form
       className="mt-4 grid max-w-2xl gap-3"
       onSubmit={(event) => void save(event)}
     >
       <IsolationPolicyField
-        disabled={pending}
+        disabled={busy}
+        inheritedHint={inheritedHint}
+        isPlatformRoot={isPlatformRoot}
         label={label}
         value={draft}
         onChange={(next) => {
           setDraft(next);
           setSuccess(false);
-          if (!stale) setError(null);
+          if (!conflict.stale) setError(null);
         }}
       />
       <p className="text-xs text-mute">
@@ -166,7 +253,9 @@ function IsolationSettingsForm({
       <div className="flex flex-wrap items-center gap-2">
         <Button
           disabled={
-            pending || stale || draft === isolationPolicyText(saved.value)
+            busy ||
+            conflict.stale ||
+            draft === isolationPolicyText(saved.value)
           }
           size="sm"
           type="submit"
@@ -174,10 +263,23 @@ function IsolationSettingsForm({
         >
           {pending ? t("saving") : t("save")}
         </Button>
+        {conflict.stale ? (
+          <Button
+            disabled={busy}
+            size="sm"
+            type="button"
+            variant="secondary"
+            onClick={() => void handleReload()}
+          >
+            {conflict.reloading || refreshPending
+              ? t("reloading")
+              : t("isolationReload")}
+          </Button>
+        ) : null}
         {success ? <p role="status">{t("isolationSaved")}</p> : null}
       </div>
       {error ? (
-        <p className="text-sm text-amber-2" role="alert">
+        <p className="text-sm text-danger" role="alert">
           {error}
         </p>
       ) : null}

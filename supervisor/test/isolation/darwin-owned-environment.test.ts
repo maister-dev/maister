@@ -2,7 +2,6 @@ import type { SpawnSessionOptions } from "../../src/spawn";
 import type { DarwinIsolationProbe } from "../../scripts/isolation/darwin-launch";
 
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { promises as fs } from "node:fs";
@@ -23,7 +22,6 @@ import { createConnection, createServer, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
 import pino from "pino";
 
@@ -53,8 +51,8 @@ import {
   type ProtectedCodexLaunchContext,
 } from "../../src/spawn";
 import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root";
+import { compileDarwinBinary } from "./darwin-test-binaries";
 
-const execute = promisify(execFile);
 const logger = pino({ level: "silent" });
 const source = (relative: string): string =>
   fileURLToPath(new URL(relative, import.meta.url));
@@ -126,32 +124,19 @@ function exerciseOwnedEnvironment(
       const executable = join(root, "probe");
 
       await Promise.all([
-        execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          source("../../native/maister-seatbelt-exec.c"),
-          "-o",
-          gate,
-        ]),
-        execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          "-Wno-unused-function",
-          "-lbsm",
-          source("../../native/maister-darwin-egress-peer.c"),
-          "-o",
-          verifier,
-        ]),
-        execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          source("./darwin-owned-environment-probe.c"),
-          "-o",
-          executable,
-        ]),
+        compileDarwinBinary({
+          source: source("../../native/maister-seatbelt-exec.c"),
+          output: gate,
+        }),
+        compileDarwinBinary({
+          source: source("../../native/maister-darwin-egress-peer.c"),
+          output: verifier,
+          flags: ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-lbsm"],
+        }),
+        compileDarwinBinary({
+          source: source("./darwin-owned-environment-probe.c"),
+          output: executable,
+        }),
       ]);
       const policy = resolveIsolationPolicy({
         platform: {
@@ -632,32 +617,19 @@ int main(void) {
         { mode: 0o600 },
       );
       await Promise.all([
-        execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          source("../../native/maister-seatbelt-exec.c"),
-          "-o",
-          gate,
-        ]),
-        execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          "-Wno-unused-function",
-          "-lbsm",
-          source("../../native/maister-darwin-egress-peer.c"),
-          "-o",
-          verifier,
-        ]),
-        execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          dumpSource,
-          "-o",
-          executable,
-        ]),
+        compileDarwinBinary({
+          source: source("../../native/maister-seatbelt-exec.c"),
+          output: gate,
+        }),
+        compileDarwinBinary({
+          source: source("../../native/maister-darwin-egress-peer.c"),
+          output: verifier,
+          flags: ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-lbsm"],
+        }),
+        compileDarwinBinary({
+          source: dumpSource,
+          output: executable,
+        }),
       ]);
       const policy = resolveIsolationPolicy({
         platform: { required: true, workspace: "worktree", network: "none" },
@@ -932,32 +904,19 @@ int main(int argc, char **argv) {
         { mode: 0o600 },
       );
       await Promise.all([
-        execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          source("../../native/maister-seatbelt-exec.c"),
-          "-o",
-          gate,
-        ]),
-        execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          "-Wno-unused-function",
-          "-lbsm",
-          source("../../native/maister-darwin-egress-peer.c"),
-          "-o",
-          verifier,
-        ]),
-        execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          sentinelProbeSource,
-          "-o",
-          executable,
-        ]),
+        compileDarwinBinary({
+          source: source("../../native/maister-seatbelt-exec.c"),
+          output: gate,
+        }),
+        compileDarwinBinary({
+          source: source("../../native/maister-darwin-egress-peer.c"),
+          output: verifier,
+          flags: ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-lbsm"],
+        }),
+        compileDarwinBinary({
+          source: sentinelProbeSource,
+          output: executable,
+        }),
       ]);
       const policy = resolveIsolationPolicy({
         platform: { required: true, workspace: "worktree", network: "none" },

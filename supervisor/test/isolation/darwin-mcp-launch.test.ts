@@ -1,7 +1,6 @@
 import type { SessionRecord } from "../../src/types.ts";
 
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { createWriteStream } from "node:fs";
@@ -16,8 +15,6 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
 import pino from "pino";
 
@@ -54,8 +51,7 @@ import {
   pairedSpecialistPath,
   writePairedFacadeEntry,
 } from "./darwin-paired-mcp-web-fixture.ts";
-
-const execute = promisify(execFile);
+import { compileDarwinBinary } from "./darwin-test-binaries.ts";
 
 for (const scenario of [
   "paired",
@@ -166,31 +162,21 @@ for (const scenario of [
           new URL("../../src/protected-mcp-stdio.cjs", import.meta.url),
           shimPath,
         ),
-        execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          fileURLToPath(
-            new URL("../../native/maister-seatbelt-exec.c", import.meta.url),
+        compileDarwinBinary({
+          source: new URL(
+            "../../native/maister-seatbelt-exec.c",
+            import.meta.url,
           ),
-          "-o",
-          gatePath,
-        ]),
-        execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          "-Wno-unused-function",
-          "-lbsm",
-          fileURLToPath(
-            new URL(
-              "../../native/maister-darwin-egress-peer.c",
-              import.meta.url,
-            ),
+          output: gatePath,
+        }),
+        compileDarwinBinary({
+          source: new URL(
+            "../../native/maister-darwin-egress-peer.c",
+            import.meta.url,
           ),
-          "-o",
-          verifierPath,
-        ]),
+          output: verifierPath,
+          flags: ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-lbsm"],
+        }),
       ]);
       const [gate, node, entry, verifier, shim] = await Promise.all([
         captureDarwinExecutableIdentity(gatePath),

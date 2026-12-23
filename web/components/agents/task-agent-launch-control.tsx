@@ -20,8 +20,12 @@ import {
   TaskLaunchIntentStatus,
   taskLaunchReasonKey,
 } from "@/components/board/task-launch-intent-status";
+import { LaunchIsolationPreview } from "@/components/shared/launch-isolation-preview";
 import { TaskQualificationSourceFailureNotice } from "@/components/agents/task-qualification-source-failure-notice";
-import { isIsolationLaunchReason } from "@/lib/tasks/launch-reason";
+import {
+  isIsolationLaunchReason,
+  taskLaunchPublicReason,
+} from "@/lib/tasks/launch-reason";
 import { taskLaunchPlacementSchema } from "@/lib/tasks/launch-schema";
 import {
   TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE,
@@ -79,6 +83,10 @@ export function TaskAgentLaunchControl({
     key: string;
     reason: string;
   }> | null>(null);
+  const [submittedSettingsToken, setSubmittedSettingsToken] = useState<
+    string | null
+  >(null);
+  const [refreshedAfterConflict, setRefreshedAfterConflict] = useState(false);
   const [replacement, setReplacement] = useState<{
     intentId: string;
     stateVersion: number;
@@ -113,13 +121,35 @@ export function TaskAgentLaunchControl({
   const blockedIsolationSlot = currentPreview?.isolation?.slots.find(
     (slot) => !slot.eligible,
   );
-  const currentLaunchRefusal = blockedIsolationSlot
-    ? (blockedIsolationSlot.reason ?? "launch_isolation_unavailable")
+  const blockedIsolationReason = blockedIsolationSlot
+    ? taskLaunchPublicReason(
+        blockedIsolationSlot.reason ===
+          "launch_isolation_executor_unavailable"
+          ? "EXECUTOR_UNAVAILABLE"
+          : "PRECONDITION",
+        blockedIsolationSlot.reason ?? "launch_isolation_unavailable",
+      )
+    : null;
+  const currentLaunchRefusal = blockedIsolationReason
+    ? blockedIsolationReason
     : replacementCurrent?.versioned &&
         currentPreview &&
         !currentPreview.placementV2
       ? "launch_execution_host_unavailable"
       : null;
+  const settingsStale =
+    intent.errorReason === "launch_settings_changed" &&
+    Boolean(currentPreview?.settingsToken) &&
+    submittedSettingsToken === currentPreview?.settingsToken &&
+    !refreshedAfterConflict;
+  const intentErrorPublicReason = intent.errorReason
+    ? taskLaunchPublicReason(
+        intent.errorReason === "launch_isolation_executor_unavailable"
+          ? "EXECUTOR_UNAVAILABLE"
+          : "PRECONDITION",
+        intent.errorReason,
+      )
+    : null;
   const publishesBranch =
     currentPreview?.target?.deliveryPolicy.strategy === "publish_branch";
   const enforcementRefusal =
@@ -129,6 +159,7 @@ export function TaskAgentLaunchControl({
   const createDisabled =
     !currentPreview ||
     previewFailed ||
+    settingsStale ||
     Boolean(blockedIsolationSlot) ||
     intent.busy ||
     Boolean(intent.attempt) ||
@@ -167,6 +198,13 @@ export function TaskAgentLaunchControl({
       .then(async (response) => {
         if (!response.ok) {
           const payload: unknown = await response.json();
+          const code =
+            payload &&
+            typeof payload === "object" &&
+            "code" in payload &&
+            typeof payload.code === "string"
+              ? payload.code
+              : undefined;
           const details =
             payload && typeof payload === "object" && "details" in payload
               ? payload.details
@@ -195,7 +233,7 @@ export function TaskAgentLaunchControl({
               reason:
                 reason === "host_ineligible"
                   ? "launch_execution_host_unavailable"
-                  : reason,
+                  : taskLaunchPublicReason(code, reason),
             });
             setPreviewFailed(true);
 
@@ -281,6 +319,8 @@ export function TaskAgentLaunchControl({
     if (!currentPreview || createDisabled) return;
     const placement = currentPreview.placementV2;
 
+    setRefreshedAfterConflict(false);
+    setSubmittedSettingsToken(currentPreview.settingsToken);
     await intent.submit(
       replacementCurrent
         ? `/api/task-launch-intents/${encodeURIComponent(replacementCurrent.intentId)}/replace`
@@ -313,6 +353,8 @@ export function TaskAgentLaunchControl({
             : "triageMissing";
 
   function resetPreview(): void {
+    setRefreshedAfterConflict(true);
+    setSubmittedSettingsToken(null);
     setPreviewFailed(false);
     setReload((value) => value + 1);
   }
@@ -511,8 +553,19 @@ export function TaskAgentLaunchControl({
               {replacementCurrent ? (
                 <p role="note">{t("admission.replaceHint")}</p>
               ) : null}
-              {!previewFailed && currentLaunchRefusal ? (
-                <p role="alert">
+              {!previewFailed && currentPreview?.isolation?.slots.length ? (
+                <LaunchIsolationPreview
+                  isolation={currentPreview.isolation}
+                  slotsMeta={currentPreview.target?.sessions.map((slot) => ({
+                    slotKey: slot.sessionName,
+                    label: slot.sessionName,
+                  }))}
+                />
+              ) : null}
+              {!previewFailed &&
+              currentLaunchRefusal &&
+              !blockedIsolationSlot?.reason ? (
+                <p className="text-xs text-danger" role="alert">
                   {t(taskLaunchReasonKey(currentLaunchRefusal))}
                 </p>
               ) : null}
@@ -544,8 +597,27 @@ export function TaskAgentLaunchControl({
                 <TaskEnforcementRefusalNotice
                   refusal={intent.enforcementRefusal}
                 />
-              ) : intent.errorReason ? (
-                <p role="alert">{t(taskLaunchReasonKey(intent.errorReason))}</p>
+              ) : intentErrorPublicReason &&
+                !(
+                  intent.errorReason === "launch_settings_changed" &&
+                  refreshedAfterConflict
+                ) ? (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-danger" role="alert">
+                    {t(taskLaunchReasonKey(intentErrorPublicReason))}
+                  </p>
+                  {settingsStale ? (
+                    <Button
+                      disabled={intent.busy}
+                      size="sm"
+                      type="button"
+                      variant="secondary"
+                      onClick={resetPreview}
+                    >
+                      {t("refreshPreview")}
+                    </Button>
+                  ) : null}
+                </div>
               ) : null}
               <Button
                 disabled={createDisabled}

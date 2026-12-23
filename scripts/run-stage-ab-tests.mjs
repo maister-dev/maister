@@ -48,9 +48,12 @@ export const laneSuites = {
     "lib/execution-host/__tests__/isolation-create-race.integration.test.ts",
     "lib/execution-host/__tests__/isolation-follow-up.integration.test.ts",
     "lib/execution-host/__tests__/isolation-interruption-matrix.integration.test.ts",
+    "lib/execution-host/__tests__/isolation-mcp-postgres.integration.test.ts",
     "lib/execution-isolation/__tests__/agent-authority.integration.test.ts",
     "lib/execution-isolation/__tests__/flow-authority.integration.test.ts",
     "lib/execution-isolation/__tests__/preflight.integration.test.ts",
+    "lib/execution-isolation/__tests__/run-projection.integration.test.ts",
+    "lib/execution-isolation/__tests__/retry-verification.integration.test.ts",
     "lib/__tests__/supervisor-client-binary.integration.test.ts",
     // R9: crash settlement, CLI liveness and the durable dispatch schema are
     // mandatory owning controls alongside the existing prompt-owner seams.

@@ -2755,21 +2755,27 @@
     "isolationRunner": "Политика изоляции выполнения раннера",
     "isolationProject": "Ограничения изоляции выполнения проекта",
     "isolationPolicy": "Политика изоляции выполнения",
-    "isolationRequiredUnavailable": "Обязательная изоляция недоступна. Опустите поле required до подтверждения защищённого выполнения в этой установке.",
+    "isolationRequiredUnavailable": "Обязательная изоляция недоступна. Не указывайте поле required до подтверждения защищённого выполнения в этой установке.",
     "isolationPolicyMode": "Источник политики",
     "isolationInherit": "Наследовать",
+    "isolationNoRestriction": "Без ограничений",
+    "isolationDefault": "По умолчанию",
     "isolationExplicit": "Задать ограничения",
+    "isolationRunnerCeilingHint": "Наследует предел изоляции платформы, если ниже не заданы ограничения.",
+    "isolationProjectCeilingHint": "Наследует пределы изоляции платформы и раннера, если ниже не заданы ограничения.",
+    "isolationReload": "Обновить",
+    "reloading": "Обновление…",
     "isolationNetwork": "Доступ к сети",
     "isolationWorkspace": "Доступ к рабочей области",
     "isolationNone": "Без доступа",
-    "isolationAllowlist": "Только разрешённые адресаты",
+    "isolationAllowlist": "Только разрешённые узлы/адреса",
     "isolationPublic": "Публичная сеть",
     "isolationRepoRead": "Репозиторий только для чтения",
     "isolationWorktree": "Рабочее дерево с правом записи",
     "isolationAdvanced": "Дополнительные разрешения и лимиты",
-    "isolationAdvancedHint": "Опустите поле, чтобы наследовать его. Пустой список разрешений явно запрещает все разрешения из этого списка.",
+    "isolationAdvancedHint": "Не указывайте поле, чтобы наследовать его. Пустой список разрешений явно запрещает все разрешения из этого списка.",
     "isolationPolicyJson": "Политика в формате JSON",
-    "isolationInvalidJson": "Укажите корректный объект JSON или null для наследования.",
+    "isolationInvalidJson": "Укажите корректный непустой объект JSON или null.",
     "isolationRevision": "Сохранённая ревизия {revision}",
     "isolationSaved": "Политика изоляции сохранена.",
     "personalExecutionHosts": {
@@ -3386,6 +3392,7 @@
         "wait_for_host": "Повторите попытку, когда выбранный хост будет готов."
       }
     },
+    "refreshPreview": "Обновить предпросмотр",
     "executionHostDefaultNamed": "По умолчанию · {name}",
     "scheduleDefaultHost": "Запуск по расписанию использует супервизор проекта по умолчанию.",
     "returnToLaunch": "Вернуться к запуску",
@@ -3755,15 +3762,20 @@
       "heading": "Изоляция выполнения",
       "unavailable": "Сведения об изоляции недоступны",
       "checking": "Проверяем сведения об изоляции…",
+      "retryVerification": "Повторить проверку",
+      "retryingVerification": "Повторная проверка…",
+      "retryVerificationSuccess": "Проверка изоляции завершена.",
+      "retryVerificationPending": "Запрос на проверку отправлен; ожидается подтверждение хоста.",
+      "retryVerificationError": "Не удалось проверить изоляцию на назначенном хосте. Повторите попытку.",
       "class": {
         "isolated": "Защищённое выполнение",
         "legacy": "Выполнение в прежнем режиме"
       },
       "status": {
-        "requested": "Запрошена",
-        "verified": "Применена и подтверждена",
+        "requested": "Запрошено",
+        "verified": "Применено и подтверждено",
         "unavailable": "Защита недоступна",
-        "unverified": "Не подтверждена"
+        "unverified": "Не подтверждено"
       },
       "os": {
         "darwin": "macOS",

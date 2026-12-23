@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, fork } from "node:child_process";
+import { fork } from "node:child_process";
 import { once } from "node:events";
 import {
   mkdir,
@@ -15,7 +15,6 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
 import { z } from "zod";
 
@@ -31,8 +30,8 @@ import {
 import { HOST_STATE_FILE, openHostState } from "../../src/host-state";
 import { bootHost } from "../../src/__tests__/_fixtures/boot-host";
 import { ProtectedSessionCreateResultSchema } from "../../src/runtime-events";
+import { compileDarwinBinary } from "./darwin-test-binaries";
 
-const execute = promisify(execFile);
 const controllerWitness = z.strictObject({
   executionId: z.uuid(),
   supervisorBootId: z.uuid(),
@@ -59,15 +58,11 @@ for (const phase of ["accepted", "completed"] as const) {
         executable: string,
         extraFlags: readonly string[] = [],
       ): Promise<void> {
-        await execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          ...extraFlags,
-          fileURLToPath(new URL(source, import.meta.url)),
-          "-o",
-          executable,
-        ]);
+        await compileDarwinBinary({
+          source: new URL(source, import.meta.url),
+          output: executable,
+          flags: ["-Wall", "-Wextra", "-Werror", ...extraFlags],
+        });
       }
 
       await Promise.all([

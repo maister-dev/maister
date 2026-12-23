@@ -352,3 +352,226 @@ it("UT-UIB-21 uses a scrollable modal body and restores focus after Escape insid
     opener.remove();
   }
 });
+
+describe("AcpRunnerModal isolation save, clear, and 409 recovery", () => {
+  function setTextarea(textarea: HTMLTextAreaElement, value: string): void {
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      "value",
+    )?.set;
+
+    setter?.call(textarea, value);
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  function findButton(label: string): HTMLButtonElement | undefined {
+    return Array.from(document.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes(label),
+    );
+  }
+
+  it("saves and clears runner isolation policy with expectedRevision", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ ok: true }))
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    const host = document.createElement("div");
+
+    document.body.append(host);
+    const root = createRoot(host);
+    const onSaved = vi.fn();
+    const onClose = vi.fn();
+
+    try {
+      await act(async () =>
+        root.render(
+          createElement(AcpRunnerModal, {
+            mode: "edit",
+            runner: {
+              ...claudeRunner,
+              isolation: { version: 1, revision: 2, value: { network: "none" } },
+            },
+            presets: [],
+            onSaved,
+            onClose,
+          }),
+        ),
+      );
+
+      const textarea = document.querySelector("textarea");
+
+      expect(textarea).not.toBeNull();
+      await act(async () =>
+        setTextarea(textarea!, '{"workspace":"repo_read"}'),
+      );
+      await act(async () => findButton("save")?.click());
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0]?.[0]).toBe(
+        "/api/admin/acp-runners/claude-code",
+      );
+      expect(
+        JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)),
+      ).toMatchObject({
+        isolation: { expectedRevision: 2, value: { workspace: "repo_read" } },
+      });
+      expect(onSaved).toHaveBeenCalledTimes(1);
+      expect(onClose).toHaveBeenCalledTimes(1);
+
+      await act(async () =>
+        root.render(
+          createElement(AcpRunnerModal, {
+            mode: "edit",
+            runner: {
+              ...claudeRunner,
+              isolation: {
+                version: 1,
+                revision: 3,
+                value: { workspace: "repo_read" },
+              },
+            },
+            presets: [],
+            onSaved,
+            onClose,
+          }),
+        ),
+      );
+
+      const modeSelect = Array.from(document.querySelectorAll("select")).find(
+        (el) =>
+          Array.from(el.options).some((opt) => opt.value === "v:explicit"),
+      )!;
+      const valueSetter = Object.getOwnPropertyDescriptor(
+        HTMLSelectElement.prototype,
+        "value",
+      )?.set;
+
+      await act(async () => {
+        valueSetter?.call(modeSelect, "v:inherit");
+        modeSelect.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await act(async () => findButton("save")?.click());
+
+      expect(
+        JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body)),
+      ).toMatchObject({
+        isolation: { expectedRevision: 3, value: null },
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
+  it("exposes Reload on 409 isolation_settings_revision_changed and preserves dirty drafts on same-revision rerenders", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            code: "CONFLICT",
+            details: { reason: "isolation_settings_revision_changed" },
+          },
+          { status: 409 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          runners: [
+            {
+              ...claudeRunner,
+              isolation: {
+                version: 1,
+                revision: 9,
+                value: { network: "allowlist" },
+              },
+            },
+          ],
+        }),
+      );
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    const host = document.createElement("div");
+
+    document.body.append(host);
+    const root = createRoot(host);
+    const onRefresh = vi.fn();
+    const onRunnerIsolationReloaded = vi.fn();
+    const runnerV4: RunnerRow = {
+      ...claudeRunner,
+      isolation: { version: 1, revision: 4, value: { network: "none" } },
+    };
+
+    try {
+      await act(async () =>
+        root.render(
+          createElement(AcpRunnerModal, {
+            mode: "edit",
+            runner: runnerV4,
+            presets: [],
+            onSaved: vi.fn(),
+            onRefresh,
+            onRunnerIsolationReloaded,
+            onClose: vi.fn(),
+          }),
+        ),
+      );
+
+      const textarea = document.querySelector("textarea")!;
+
+      await act(async () => setTextarea(textarea, '{"workspace":"worktree"}'));
+
+      // Unrelated parent re-render with the same revision must keep dirty draft.
+      await act(async () =>
+        root.render(
+          createElement(AcpRunnerModal, {
+            mode: "edit",
+            runner: { ...runnerV4 },
+            presets: [],
+            onSaved: vi.fn(),
+            onRefresh,
+            onRunnerIsolationReloaded,
+            onClose: vi.fn(),
+          }),
+        ),
+      );
+      expect(document.querySelector("textarea")?.value).toBe(
+        '{"workspace":"worktree"}',
+      );
+
+      await act(async () => findButton("save")?.click());
+
+      expect(onRefresh).toHaveBeenCalledTimes(1);
+      expect(findButton("save")?.disabled).toBe(true);
+      const alert = document.querySelector('[role="alert"]');
+
+      expect(alert?.textContent).toBe("isolation_settings_revision_changed");
+      expect(alert?.className).toContain("text-danger");
+      expect(alert?.className).not.toContain("text-amber-2");
+
+      const reloadButton = findButton("isolationReload");
+
+      expect(reloadButton).toBeDefined();
+      await act(async () => reloadButton?.click());
+
+      expect(fetchMock.mock.calls[1]?.[0]).toBe("/api/admin/acp-runners");
+      expect(onRunnerIsolationReloaded).toHaveBeenCalledWith("claude-code", {
+        version: 1,
+        revision: 9,
+        value: { network: "allowlist" },
+      });
+      expect(document.body.textContent).toContain("isolationRevision");
+      expect(findButton("isolationReload")).toBeUndefined();
+      expect(findButton("save")?.disabled).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+});

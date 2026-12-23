@@ -15,6 +15,7 @@ import {
   type DarwinExecutableIdentity,
 } from "../../scripts/isolation/darwin-launch";
 import { prepareSeatbeltProfile } from "../../src/seatbelt-profile";
+import { compileDarwinBinary } from "../isolation/darwin-test-binaries";
 
 const execute = promisify(execFile);
 
@@ -108,17 +109,11 @@ export async function createDarwinOfflineAcpFixture(
     destination: string,
     extraFlags: readonly string[] = [],
   ): Promise<void> {
-    await execute("/usr/bin/clang", [
-      "-std=c11",
-      "-Wall",
-      "-Wextra",
-      "-Werror",
-      "-O2",
-      ...extraFlags,
-      fileURLToPath(new URL(source, import.meta.url)),
-      "-o",
-      destination,
-    ]);
+    await compileDarwinBinary({
+      source: new URL(source, import.meta.url),
+      output: destination,
+      flags: ["-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", ...extraFlags],
+    });
   }
 
   await Promise.all([

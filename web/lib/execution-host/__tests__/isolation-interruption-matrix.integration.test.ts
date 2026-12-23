@@ -929,361 +929,431 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
     ]);
   });
 
-  it("interrupts during cleanup (workspace.preserve / workspace.release) with single effect and no premature release", async () => {
-    const root = await newTempDir("iso-matrix-cleanup-");
-    const {
-      fixture,
-      host,
-      bootId,
-      storeId,
-      assignment: baseAssignment,
-    } = await seedOwnedCreate(database, root);
-    const [baseRun] = await db
-      .select()
-      .from(runs)
-      .where(eq(runs.id, baseAssignment.runId));
-    const [baseIntent] = await db
-      .select()
-      .from(taskLaunchIntents)
-      .where(eq(taskLaunchIntents.id, baseRun.taskLaunchIntentId!));
-    const intentSnapshot = baseIntent.settingsSnapshot as unknown as {
-      sessions: Array<{ isolationDecision: unknown }>;
-      isolationWorkspaceDecision: unknown;
-    };
-
-    const runId = randomUUID();
-    const wsId = randomUUID();
-    const resourceId = randomUUID();
-    const handle = asExecutionWorkspaceId(`ws_${wsId.replaceAll("-", "")}`);
-    const generation = 1;
-    const now = new Date();
-    const prepCmdId = randomUUID();
-    const inputDigest = workspaceEvidenceDigest([]);
-    const baseline = {
-      version: 3,
-      generation,
-      resourceKind: "plain_directory",
-      capturedAt: now.toISOString(),
-      head: null,
-      branch: null,
-      observationId: randomUUID(),
-      baselineDigest: "b".repeat(64),
-      sourceDigest: inputDigest,
-      sourceEntryCount: 0,
-      materializationDigest: inputDigest,
-      contextVectorDigest: null,
-      owner: {
-        kind: "execution_host",
-        executionHostId: host.id,
-        hostStoreId: storeId,
-        scopeKind: "project",
-        scopeId: fixture.projectId,
-        resourceId,
-        workspaceId: wsId,
-        workspaceHandle: handle,
-        workspaceGeneration: generation,
-      },
-      gitIdentity: null,
-      indexDigest: null,
-      indexContentDigest: null,
-      historyDigest: null,
-      gitConfigDigest: null,
-      worktreeConfigDigest: null,
-      refs: {},
-    } as const;
-
-    expect(isOperationalHostBaselineV3(baseline)).toBe(true);
-
-    const baseEffective = await resolveEffectiveAgentDefinition(
-      { agentId: baseRun.agentId!, projectId: fixture.projectId },
-      db,
-    );
-    const opResultContract = buildOperationalContract({
-      ...baseEffective,
-      parsed: {
-        ...baseEffective.parsed,
-        kind: "operational",
-        workspace: "none",
-        completion: { contract: "operational_v1" },
-      },
-    });
-
-    // Insert a clean host_owned operational Run from Pending -> Abandoned with workspace.prepare + baseline V3
-    await db.insert(runs).values({
-      id: runId,
-      projectId: fixture.projectId,
-      createdByUserId: baseRun.createdByUserId,
-      runKind: "agent",
-      agentKind: "operational",
-      agentId: baseRun.agentId,
-      agentWorkspace: "none",
-      persistent: false,
-      status: "Pending",
-      flowVersion: "agent",
-      flowRevision: "manual",
-      executionDataPlaneMode: "canonical_events_v1",
-      isolationCaptureVersion: 1,
-      isolationDecisions: {
-        slots: intentSnapshot.sessions.map((s) => s.isolationDecision),
-        workspace: intentSnapshot.isolationWorkspaceDecision ?? null,
-      } as unknown as typeof baseRun.isolationDecisions,
-      resultContract:
-        opResultContract as unknown as typeof baseRun.resultContract,
-      operationalIntegrityBaseline: null,
-    });
-    const assignment = await db.transaction((tx) =>
-      mintAssignment(tx, { runId, hostId: host.id, reason: "launch" }),
-    );
-
-    await db.insert(workspaces).values({
-      id: wsId,
-      runId,
-      projectId: fixture.projectId,
-      branch: "fixture",
-      baseCommit: "0".repeat(40),
-      ownershipKind: "host_owned",
-      executionHostId: host.id,
-      preparationAssignmentId: assignment.id,
-      workspaceGeneration: generation,
-      workspaceInputDigest: inputDigest,
-    });
-    await db.insert(executionCommands).values({
-      id: prepCmdId,
-      runId,
-      executionAssignmentId: assignment.id,
-      executionHostId: host.id,
-      assignmentEpoch: assignment.epoch,
-      kind: "workspace.prepare",
-      targetSessionId: wsId,
-      state: "succeeded",
-      maxAttempts: 3,
-      completedAt: now,
-      payload: {
-        mode: "emptyDirectory",
-        inputDigest,
-      },
-      result: {
-        workspace: {
-          handle,
-          generation,
-          mode: "emptyDirectory",
-          observedCommit: null,
-        },
-      },
-    });
-    await db
-      .update(executionAssignments)
-      .set({ executionWorkspaceId: handle })
-      .where(eq(executionAssignments.id, assignment.id));
-    await db
-      .update(workspaces)
-      .set({
-        executionWorkspaceId: handle,
-        workspaceMaterializationGeneration: generation,
-      })
-      .where(eq(workspaces.id, wsId));
-    const advanceCmdId = randomUUID();
-    const limitsDigest = "e".repeat(64);
-
-    await db.insert(executionCommands).values({
-      id: advanceCmdId,
-      runId,
-      executionAssignmentId: assignment.id,
-      executionHostId: host.id,
-      assignmentEpoch: assignment.epoch,
-      kind: "workspace.integrity.advance",
-      targetSessionId: handle,
-      state: "succeeded",
-      maxAttempts: 3,
-      completedAt: now,
-      payload: {
-        stage: "advance",
-        workspaceGeneration: generation,
-        attempt: 1,
-        expectedBaselineGeneration: 0,
-        expectedBaselineDigest: inputDigest,
-        materializationDigest: inputDigest,
-        limits: { digest: limitsDigest },
-      },
-      result: { verdict: "clean", generation },
-    });
-    await db
-      .update(executionAssignments)
-      .set({ state: "released", releasedReason: "completed", endedAt: now })
-      .where(eq(executionAssignments.id, assignment.id));
-    await db.insert(operationalWorkspaceResources).values({
-      id: resourceId,
-      runId,
-      ownerKind: "project",
-      projectId: fixture.projectId,
-      role: "primary",
-      ordinal: 0,
-      workspaceId: wsId,
-      resourceKind: "plain_directory",
-      executionHostId: host.id,
-      hostStoreId: storeId,
-      executionWorkspaceId: handle,
-      workspaceGeneration: generation,
-      pinnedCommit: null,
-      ownedBranchRef: null,
-    });
-    await db.transaction(async (tx) => {
-      await tx.execute(
-        sql`SELECT set_config('maister.remote_operational_writer', 'v1', true)`,
-      );
-      await tx.insert(operationalIntegrityObservations).values({
-        id: baseline.observationId,
-        runId,
-        resourceId,
-        commandId: advanceCmdId,
-        executionHostId: host.id,
-        hostStoreId: storeId,
-        bootId,
-        assignmentId: assignment.id,
-        assignmentEpoch: assignment.epoch,
-        stage: "advance",
-        attempt: 1,
-        priorGeneration: 0,
-        generation,
-        baselineDigest: baseline.baselineDigest,
-        materializationDigest: inputDigest,
-        contextVectorDigest: null,
-        limitsSnapshot: { digest: limitsDigest },
-        limitsDigest,
-        verdict: "clean",
-        counters: {},
-        receiptDigest: "f".repeat(64),
-        outboxSequence: 1n,
-        observedAt: now,
-      });
-      const publishedValue = { schemaVersion: 1, outcome: "success" };
-
-      await tx.insert(runResults).values({
-        id: randomUUID(),
-        runId,
-        revision: 1,
-        validity: "valid",
-        schemaRef: opResultContract.schemaRef,
-        schemaSha256: opResultContract.sha256,
-        schemaVersion: opResultContract.schemaVersion,
-        producerKind: "agent_session",
-        producerRef: "session:default",
-        value: publishedValue,
-        valueBytes: Buffer.byteLength(JSON.stringify(publishedValue)),
-        engineVersion: "3.18.0",
-      });
-      await tx
-        .update(runs)
-        .set({
-          status: "Done",
-          endedAt: now,
-          operationalIntegrityBaseline: baseline,
-          operationalTerminal: {
-            version: 1,
-            status: "Done",
-            cause: "completed",
-            effectiveOutcome: "success",
-            successful: true,
-            validation: "valid",
-            integrity: "clean",
-            baselineGeneration: generation,
-            resultRevision: 1,
-            reasonCodes: [],
-            evidenceIds: [],
-          } as unknown as typeof baseRun.operationalTerminal,
-          operationalCleanup: {
-            version: 1,
-            state: "armed",
-            revision: 1,
-            armedAt: now.toISOString(),
-            resourceKind: "plain_directory",
-            workspace: "none",
-            attempts: 0,
-            dueAt: now.toISOString(),
-            errorCode: null,
-            evidenceIds: [],
-            lease: null,
-            removedAt: null,
-            releasedAt: null,
-            rearmReceipt: null,
-          } as unknown as typeof baseRun.operationalCleanup,
-        })
-        .where(eq(runs.id, runId));
-    });
-
-    const fake = createFakeExecutionHost({
-      hostKey: host.hostKey,
-      bootId,
-      storeId,
-    });
-    const streamId = randomUUID();
-    const receipts = new Map<string, WorkspaceCommandReceipt>();
-    const emittedTerminalEvents = new Set<string>();
-    let nextOutboxSeq = 0;
+  describe("interrupts during cleanup (workspace.preserve / workspace.release) with single effect and no premature release", () => {
+    let runId!: string;
+    let wsId!: string;
+    let now!: Date;
+    let cleanupTransport!: ExecutionHostTransport;
+    let replica1Hosts!: ReturnType<typeof createExecutionHosts>;
+    let replica2Hosts!: ReturnType<typeof createExecutionHosts>;
     let preserveSendCount = 0;
     let releaseSendCount = 0;
-    let dropNextPreserveReply = true;
-    let dropNextReleaseReply = true;
+    let pass2Due!: Date;
+    let receiptServer!: ReturnType<typeof createServer>;
+    let prevHostKey: string | undefined;
+    let prevSupervisorUrl: string | undefined;
+    let projectionWorker: ReturnType<typeof startProjectionWorker> | null =
+      null;
 
-    const emitWorkspaceTerminalEvent = async (
-      receipt: Extract<WorkspaceCommandReceipt, { phase: "completed" }>,
-    ) => {
-      if (emittedTerminalEvents.has(receipt.commandId)) return;
-      emittedTerminalEvents.add(receipt.commandId);
-      await ingestRuntimeEvent({
+    async function seedCleanupFixture() {
+      const root = await newTempDir("iso-matrix-cleanup-");
+      const {
+        fixture,
+        host,
+        bootId,
+        storeId,
+        assignment: baseAssignment,
+      } = await seedOwnedCreate(database, root);
+      const [baseRun] = await db
+        .select()
+        .from(runs)
+        .where(eq(runs.id, baseAssignment.runId));
+      const [baseIntent] = await db
+        .select()
+        .from(taskLaunchIntents)
+        .where(eq(taskLaunchIntents.id, baseRun.taskLaunchIntentId!));
+      const intentSnapshot = baseIntent.settingsSnapshot as unknown as {
+        sessions: Array<{ isolationDecision: unknown }>;
+        isolationWorkspaceDecision: unknown;
+      };
+
+      runId = randomUUID();
+      wsId = randomUUID();
+      const resourceId = randomUUID();
+      const handle = asExecutionWorkspaceId(`ws_${wsId.replaceAll("-", "")}`);
+      const generation = 1;
+      now = new Date();
+      const prepCmdId = randomUUID();
+      const inputDigest = workspaceEvidenceDigest([]);
+      const baseline = {
+        version: 3,
+        generation,
+        resourceKind: "plain_directory",
+        capturedAt: now.toISOString(),
+        head: null,
+        branch: null,
+        observationId: randomUUID(),
+        baselineDigest: "b".repeat(64),
+        sourceDigest: inputDigest,
+        sourceEntryCount: 0,
+        materializationDigest: inputDigest,
+        contextVectorDigest: null,
+        owner: {
+          kind: "execution_host",
+          executionHostId: host.id,
+          hostStoreId: storeId,
+          scopeKind: "project",
+          scopeId: fixture.projectId,
+          resourceId,
+          workspaceId: wsId,
+          workspaceHandle: handle,
+          workspaceGeneration: generation,
+        },
+        gitIdentity: null,
+        indexDigest: null,
+        indexContentDigest: null,
+        historyDigest: null,
+        gitConfigDigest: null,
+        worktreeConfigDigest: null,
+        refs: {},
+      } as const;
+
+      expect(isOperationalHostBaselineV3(baseline)).toBe(true);
+
+      const baseEffective = await resolveEffectiveAgentDefinition(
+        { agentId: baseRun.agentId!, projectId: fixture.projectId },
         db,
+      );
+      const opResultContract = buildOperationalContract({
+        ...baseEffective,
+        parsed: {
+          ...baseEffective.parsed,
+          kind: "operational",
+          workspace: "none",
+          completion: { contract: "operational_v1" },
+        },
+      });
+
+      // Insert a clean host_owned operational Run from Pending -> Abandoned with workspace.prepare + baseline V3
+      await db.insert(runs).values({
+        id: runId,
+        projectId: fixture.projectId,
+        createdByUserId: baseRun.createdByUserId,
+        runKind: "agent",
+        agentKind: "operational",
+        agentId: baseRun.agentId,
+        agentWorkspace: "none",
+        persistent: false,
+        status: "Pending",
+        flowVersion: "agent",
+        flowRevision: "manual",
+        executionDataPlaneMode: "canonical_events_v1",
+        isolationCaptureVersion: 1,
+        isolationDecisions: {
+          slots: intentSnapshot.sessions.map((s) => s.isolationDecision),
+          workspace: intentSnapshot.isolationWorkspaceDecision ?? null,
+        } as unknown as typeof baseRun.isolationDecisions,
+        resultContract:
+          opResultContract as unknown as typeof baseRun.resultContract,
+        operationalIntegrityBaseline: null,
+      });
+      const assignment = await db.transaction((tx) =>
+        mintAssignment(tx, { runId, hostId: host.id, reason: "launch" }),
+      );
+
+      await db.insert(workspaces).values({
+        id: wsId,
+        runId,
+        projectId: fixture.projectId,
+        branch: "fixture",
+        baseCommit: "0".repeat(40),
+        ownershipKind: "host_owned",
         executionHostId: host.id,
-        envelope: {
-          envelopeVersion: 2,
-          eventId: receipt.eventId,
-          hostKey: host.hostKey,
-          hostBootId: bootId,
-          streamId,
-          sequence: String(nextOutboxSeq++),
-          eventType: "workspace.command.terminal",
-          payloadSchema: "maister.workspace.command.terminal.v1",
-          occurredAt: new Date().toISOString(),
-          payload: {
-            commandId: receipt.commandId,
-            requestSha256: receipt.requestSha256,
-            outcomeSha256: receipt.outcomeSha256,
-            phase: receipt.phase,
-            operationId: receipt.operationId,
-            target: receipt.target,
-            owner: receipt.owner,
+        preparationAssignmentId: assignment.id,
+        workspaceGeneration: generation,
+        workspaceInputDigest: inputDigest,
+      });
+      await db.insert(executionCommands).values({
+        id: prepCmdId,
+        runId,
+        executionAssignmentId: assignment.id,
+        executionHostId: host.id,
+        assignmentEpoch: assignment.epoch,
+        kind: "workspace.prepare",
+        targetSessionId: wsId,
+        state: "succeeded",
+        maxAttempts: 3,
+        completedAt: now,
+        payload: {
+          mode: "emptyDirectory",
+          inputDigest,
+        },
+        result: {
+          workspace: {
+            handle,
+            generation,
+            mode: "emptyDirectory",
+            observedCommit: null,
           },
         },
       });
-    };
+      await db
+        .update(executionAssignments)
+        .set({ executionWorkspaceId: handle })
+        .where(eq(executionAssignments.id, assignment.id));
+      await db
+        .update(workspaces)
+        .set({
+          executionWorkspaceId: handle,
+          workspaceMaterializationGeneration: generation,
+        })
+        .where(eq(workspaces.id, wsId));
+      const advanceCmdId = randomUUID();
+      const limitsDigest = "e".repeat(64);
 
-    const receiptServer = createServer(async (req, res) => {
-      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      await db.insert(executionCommands).values({
+        id: advanceCmdId,
+        runId,
+        executionAssignmentId: assignment.id,
+        executionHostId: host.id,
+        assignmentEpoch: assignment.epoch,
+        kind: "workspace.integrity.advance",
+        targetSessionId: handle,
+        state: "succeeded",
+        maxAttempts: 3,
+        completedAt: now,
+        payload: {
+          stage: "advance",
+          workspaceGeneration: generation,
+          attempt: 1,
+          expectedBaselineGeneration: 0,
+          expectedBaselineDigest: inputDigest,
+          materializationDigest: inputDigest,
+          limits: { digest: limitsDigest },
+        },
+        result: { verdict: "clean", generation },
+      });
+      await db
+        .update(executionAssignments)
+        .set({ state: "released", releasedReason: "completed", endedAt: now })
+        .where(eq(executionAssignments.id, assignment.id));
+      await db.insert(operationalWorkspaceResources).values({
+        id: resourceId,
+        runId,
+        ownerKind: "project",
+        projectId: fixture.projectId,
+        role: "primary",
+        ordinal: 0,
+        workspaceId: wsId,
+        resourceKind: "plain_directory",
+        executionHostId: host.id,
+        hostStoreId: storeId,
+        executionWorkspaceId: handle,
+        workspaceGeneration: generation,
+        pinnedCommit: null,
+        ownedBranchRef: null,
+      });
+      await db.transaction(async (tx) => {
+        await tx.execute(
+          sql`SELECT set_config('maister.remote_operational_writer', 'v1', true)`,
+        );
+        await tx.insert(operationalIntegrityObservations).values({
+          id: baseline.observationId,
+          runId,
+          resourceId,
+          commandId: advanceCmdId,
+          executionHostId: host.id,
+          hostStoreId: storeId,
+          bootId,
+          assignmentId: assignment.id,
+          assignmentEpoch: assignment.epoch,
+          stage: "advance",
+          attempt: 1,
+          priorGeneration: 0,
+          generation,
+          baselineDigest: baseline.baselineDigest,
+          materializationDigest: inputDigest,
+          contextVectorDigest: null,
+          limitsSnapshot: { digest: limitsDigest },
+          limitsDigest,
+          verdict: "clean",
+          counters: {},
+          receiptDigest: "f".repeat(64),
+          outboxSequence: 1n,
+          observedAt: now,
+        });
+        const publishedValue = { schemaVersion: 1, outcome: "success" };
 
-      if (url.pathname === "/health") {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(
-          JSON.stringify({
-            status: "ready",
-            host: {
+        await tx.insert(runResults).values({
+          id: randomUUID(),
+          runId,
+          revision: 1,
+          validity: "valid",
+          schemaRef: opResultContract.schemaRef,
+          schemaSha256: opResultContract.sha256,
+          schemaVersion: opResultContract.schemaVersion,
+          producerKind: "agent_session",
+          producerRef: "session:default",
+          value: publishedValue,
+          valueBytes: Buffer.byteLength(JSON.stringify(publishedValue)),
+          engineVersion: "3.18.0",
+        });
+        await tx
+          .update(runs)
+          .set({
+            status: "Done",
+            endedAt: now,
+            operationalIntegrityBaseline: baseline,
+            operationalTerminal: {
+              version: 1,
+              status: "Done",
+              cause: "completed",
+              effectiveOutcome: "success",
+              successful: true,
+              validation: "valid",
+              integrity: "clean",
+              baselineGeneration: generation,
+              resultRevision: 1,
+              reasonCodes: [],
+              evidenceIds: [],
+            } as unknown as typeof baseRun.operationalTerminal,
+            operationalCleanup: {
+              version: 1,
+              state: "armed",
+              revision: 1,
+              armedAt: now.toISOString(),
+              resourceKind: "plain_directory",
+              workspace: "none",
+              attempts: 0,
+              dueAt: now.toISOString(),
+              errorCode: null,
+              evidenceIds: [],
+              lease: null,
+              removedAt: null,
+              releasedAt: null,
+              rearmReceipt: null,
+            } as unknown as typeof baseRun.operationalCleanup,
+          })
+          .where(eq(runs.id, runId));
+      });
+
+      return { host, bootId, storeId, handle, generation, baseline };
+    }
+
+    beforeAll(async () => {
+      const { host, bootId, storeId, handle, generation, baseline } =
+        await seedCleanupFixture();
+
+      const fake = createFakeExecutionHost({
+        hostKey: host.hostKey,
+        bootId,
+        storeId,
+      });
+      const streamId = randomUUID();
+      const receipts = new Map<string, WorkspaceCommandReceipt>();
+      const emittedTerminalEvents = new Set<string>();
+      let nextOutboxSeq = 0;
+      let dropNextPreserveReply = true;
+      let dropNextReleaseReply = true;
+
+      const emitWorkspaceTerminalEvent = async (
+        receipt: Extract<WorkspaceCommandReceipt, { phase: "completed" }>,
+      ) => {
+        if (emittedTerminalEvents.has(receipt.commandId)) return;
+        emittedTerminalEvents.add(receipt.commandId);
+        await ingestRuntimeEvent({
+          db,
+          executionHostId: host.id,
+          envelope: {
+            envelopeVersion: 2,
+            eventId: receipt.eventId,
+            hostKey: host.hostKey,
+            hostBootId: bootId,
+            streamId,
+            sequence: String(nextOutboxSeq++),
+            eventType: "workspace.command.terminal",
+            payloadSchema: "maister.workspace.command.terminal.v1",
+            occurredAt: new Date().toISOString(),
+            payload: {
+              commandId: receipt.commandId,
+              requestSha256: receipt.requestSha256,
+              outcomeSha256: receipt.outcomeSha256,
+              phase: receipt.phase,
+              operationId: receipt.operationId,
+              target: receipt.target,
+              owner: receipt.owner,
+            },
+          },
+        });
+      };
+
+      receiptServer = createServer(async (req, res) => {
+        const url = new URL(req.url ?? "/", "http://127.0.0.1");
+
+        if (url.pathname === "/health") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              status: "ready",
+              host: {
+                hostKey: host.hostKey,
+                bootId,
+                protocolVersion: 1,
+              },
+              version: "1",
+              uptimeMs: 1,
+              checkedAt: new Date().toISOString(),
+              sessions: { live: 0, exited: 0, crashed: 0 },
+            }),
+          );
+
+          return;
+        }
+        if (url.pathname === "/capabilities") {
+          const caps = await fake.transport.capabilities();
+
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              ...caps,
               hostKey: host.hostKey,
               bootId,
-              protocolVersion: 1,
-            },
-            version: "1",
-            uptimeMs: 1,
-            checkedAt: new Date().toISOString(),
-            sessions: { live: 0, exited: 0, crashed: 0 },
-          }),
-        );
+              storeId,
+              eventStream: true,
+              asyncPrompt: true,
+              runtimeObjects: true,
+              workspaceProtocol: [1],
+            }),
+          );
 
-        return;
-      }
-      if (url.pathname === "/capabilities") {
-        const caps = await fake.transport.capabilities();
+          return;
+        }
+        if (url.pathname.startsWith("/v1/commands/")) {
+          const commandId = decodeURIComponent(
+            url.pathname.slice("/v1/commands/".length),
+          );
+          const receipt = receipts.get(commandId);
 
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(
-          JSON.stringify({
+          if (!receipt) {
+            res.writeHead(404);
+            res.end();
+
+            return;
+          }
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify(receipt));
+
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+
+      await new Promise<void>((resolve) =>
+        receiptServer.listen(0, "127.0.0.1", resolve),
+      );
+      const receiptAddr = receiptServer.address();
+      const receiptPort =
+        typeof receiptAddr === "object" && receiptAddr ? receiptAddr.port : 0;
+
+      cleanupTransport = {
+        ...fake.transport,
+        async capabilities(opts) {
+          const caps = await fake.transport.capabilities(opts);
+
+          if (!caps) return null;
+
+          return {
             ...caps,
             hostKey: host.hostKey,
             bootId,
@@ -1291,169 +1361,68 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
             eventStream: true,
             asyncPrompt: true,
             runtimeObjects: true,
+            dataPlaneVersion: "execution-host-data-plane.v1",
             workspaceProtocol: [1],
-          }),
-        );
-
-        return;
-      }
-      if (url.pathname.startsWith("/v1/commands/")) {
-        const commandId = decodeURIComponent(
-          url.pathname.slice("/v1/commands/".length),
-        );
-        const receipt = receipts.get(commandId);
-
-        if (!receipt) {
-          res.writeHead(404);
-          res.end();
-
-          return;
-        }
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify(receipt));
-
-        return;
-      }
-      res.writeHead(404);
-      res.end();
-    });
-
-    await new Promise<void>((resolve) =>
-      receiptServer.listen(0, "127.0.0.1", resolve),
-    );
-    const receiptAddr = receiptServer.address();
-    const receiptPort =
-      typeof receiptAddr === "object" && receiptAddr ? receiptAddr.port : 0;
-
-    const cleanupTransport: ExecutionHostTransport = {
-      ...fake.transport,
-      async capabilities(opts) {
-        const caps = await fake.transport.capabilities(opts);
-
-        if (!caps) return null;
-
-        return {
-          ...caps,
-          hostKey: host.hostKey,
-          bootId,
-          storeId,
-          eventStream: true,
-          asyncPrompt: true,
-          runtimeObjects: true,
-          dataPlaneVersion: "execution-host-data-plane.v1",
-          workspaceProtocol: [1],
-        };
-      },
-      async sendWorkspacePreparation() {},
-      async sendWorkspaceMaterialization() {},
-      async sendWorkspaceIntegrityCommand(_wsHandle, req) {
-        if (req.payload.stage !== "verify") {
-          throw new Error(`Unexpected integrity stage: ${req.payload.stage}`);
-        }
-        const target = { kind: "workspace" as const, handle, generation };
-        const requestSha256 = workspaceCommandRequestDigest(req, {
-          operationId: "stageCIntegrityVerify",
-          target,
-        });
-        const resultBase: WorkspaceIntegrityResultBase = {
-          commandId: req.command.id,
-          runId,
-          hostKey: host.hostKey,
-          storeId,
-          bootId,
-          workspaceHandle: handle,
-          workspaceGeneration: generation,
-          requestSha256,
-          stage: "verify",
-          verifyPhase: req.payload.verifyPhase,
-          generation,
-          verdict: "clean",
-          reasonCodes: [],
-          baselineDigest: baseline.baselineDigest,
-          sourceDigest: baseline.sourceDigest,
-          sourceEntryCount: 0,
-          materializationDigest: baseline.materializationDigest,
-          contextVectorDigest: baseline.contextVectorDigest,
-          head: null,
-          branch: null,
-          gitIdentity: null,
-          indexDigest: null,
-          indexContentDigest: null,
-          historyDigest: null,
-          gitConfigDigest: null,
-          worktreeConfigDigest: null,
-          refs: {},
-          changedPaths: [],
-          integrityLimit: null,
-          counters: { entries: 0, bytes: 0, durationMs: 1 },
-          snapshotId: null,
-        };
-        const integrityResult = {
-          ...resultBase,
-          receiptDigest: computeIntegrityReceiptDigest(resultBase),
-        };
-        const baseReceipt = {
-          commandId: req.command.id,
-          requestSha256,
-          operationId: "stageCIntegrityVerify" as const,
-          target,
-          owner: req.owner,
-          streamId,
-          eventId: randomUUID(),
-          phase: "completed" as const,
-          result: integrityResult,
-        };
-        const receipt = {
-          ...baseReceipt,
-          outcomeSha256: workspaceEvidenceDigest(
-            workspaceTerminalOutcome(
-              baseReceipt as unknown as Extract<
-                WorkspaceCommandReceipt,
-                { phase: "completed" }
-              >,
-            ),
-          ),
-        } as unknown as Extract<
-          WorkspaceCommandReceipt,
-          { phase: "completed" }
-        >;
-
-        receipts.set(req.command.id, receipt);
-        await emitWorkspaceTerminalEvent(receipt);
-      },
-      async sendRetainedWorkspaceCommand(req) {
-        const target = { kind: "workspace" as const, handle, generation };
-
-        if (req.command.kind === "workspace.preserve") {
-          preserveSendCount += 1;
-          const preservePayload = req.payload as { quiescenceId: string };
+          };
+        },
+        async sendWorkspacePreparation() {},
+        async sendWorkspaceMaterialization() {},
+        async sendWorkspaceIntegrityCommand(_wsHandle, req) {
+          if (req.payload.stage !== "verify") {
+            throw new Error(`Unexpected integrity stage: ${req.payload.stage}`);
+          }
+          const target = { kind: "workspace" as const, handle, generation };
           const requestSha256 = workspaceCommandRequestDigest(req, {
-            operationId: "stageCPreserve",
+            operationId: "stageCIntegrityVerify",
             target,
           });
-          const preserveWithoutProof = {
-            handle,
+          const resultBase: WorkspaceIntegrityResultBase = {
+            commandId: req.command.id,
+            runId,
+            hostKey: host.hostKey,
+            storeId,
+            bootId,
+            workspaceHandle: handle,
+            workspaceGeneration: generation,
+            requestSha256,
+            stage: "verify",
+            verifyPhase: req.payload.verifyPhase,
             generation,
-            claimId: req.owner.claimId,
-            fence: req.owner.fence,
-            quiescenceId: preservePayload.quiescenceId,
-            dispositionId: req.command.id,
-            disposition: "empty_verified" as const,
-            empty: true as const,
+            verdict: "clean",
+            reasonCodes: [],
+            baselineDigest: baseline.baselineDigest,
+            sourceDigest: baseline.sourceDigest,
+            sourceEntryCount: 0,
+            materializationDigest: baseline.materializationDigest,
+            contextVectorDigest: baseline.contextVectorDigest,
+            head: null,
+            branch: null,
+            gitIdentity: null,
+            indexDigest: null,
+            indexContentDigest: null,
+            historyDigest: null,
+            gitConfigDigest: null,
+            worktreeConfigDigest: null,
+            refs: {},
+            changedPaths: [],
+            integrityLimit: null,
+            counters: { entries: 0, bytes: 0, durationMs: 1 },
+            snapshotId: null,
+          };
+          const integrityResult = {
+            ...resultBase,
+            receiptDigest: computeIntegrityReceiptDigest(resultBase),
           };
           const baseReceipt = {
             commandId: req.command.id,
             requestSha256,
-            operationId: "stageCPreserve" as const,
+            operationId: "stageCIntegrityVerify" as const,
             target,
             owner: req.owner,
             streamId,
             eventId: randomUUID(),
             phase: "completed" as const,
-            result: {
-              ...preserveWithoutProof,
-              proof: workspaceEvidenceDigest(preserveWithoutProof),
-            },
+            result: integrityResult,
           };
           const receipt = {
             ...baseReceipt,
@@ -1471,131 +1440,197 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
           >;
 
           receipts.set(req.command.id, receipt);
-          if (dropNextPreserveReply) {
-            dropNextPreserveReply = false;
-            throw new MaisterError(
-              "EXECUTOR_UNAVAILABLE",
-              "Dropped preserve ACK",
-              {
-                details: { transport: UNKNOWN_OUTCOME_DETAIL },
-              },
-            );
-          }
           await emitWorkspaceTerminalEvent(receipt);
+        },
+        async sendRetainedWorkspaceCommand(req) {
+          const target = { kind: "workspace" as const, handle, generation };
 
-          return;
-        }
-        if (req.command.kind === "workspace.release") {
-          releaseSendCount += 1;
-          const releasePayload = req.payload as {
-            quiescenceId: string;
-            dispositionId: string;
-            proof: string;
-          };
-          const requestSha256 = workspaceCommandRequestDigest(req, {
-            operationId: "stageCRelease",
-            target,
-          });
-          const baseReceipt = {
-            commandId: req.command.id,
-            requestSha256,
-            operationId: "stageCRelease" as const,
-            target,
-            owner: req.owner,
-            streamId,
-            eventId: randomUUID(),
-            phase: "completed" as const,
-            result: {
+          if (req.command.kind === "workspace.preserve") {
+            preserveSendCount += 1;
+            const preservePayload = req.payload as { quiescenceId: string };
+            const requestSha256 = workspaceCommandRequestDigest(req, {
+              operationId: "stageCPreserve",
+              target,
+            });
+            const preserveWithoutProof = {
               handle,
               generation,
               claimId: req.owner.claimId,
               fence: req.owner.fence,
-              quiescenceId: releasePayload.quiescenceId,
-              dispositionId: releasePayload.dispositionId,
+              quiescenceId: preservePayload.quiescenceId,
+              dispositionId: req.command.id,
               disposition: "empty_verified" as const,
-              proof: releasePayload.proof,
-              removed: true as const,
-              gitRegistration: "never_registered" as const,
-            },
-          };
-          const receipt = {
-            ...baseReceipt,
-            outcomeSha256: workspaceEvidenceDigest(
-              workspaceTerminalOutcome(
-                baseReceipt as unknown as Extract<
-                  WorkspaceCommandReceipt,
-                  { phase: "completed" }
-                >,
-              ),
-            ),
-          } as unknown as Extract<
-            WorkspaceCommandReceipt,
-            { phase: "completed" }
-          >;
-
-          receipts.set(req.command.id, receipt);
-          if (dropNextReleaseReply) {
-            dropNextReleaseReply = false;
-            throw new MaisterError(
-              "EXECUTOR_UNAVAILABLE",
-              "Dropped release ACK",
-              {
-                details: { transport: UNKNOWN_OUTCOME_DETAIL },
+              empty: true as const,
+            };
+            const baseReceipt = {
+              commandId: req.command.id,
+              requestSha256,
+              operationId: "stageCPreserve" as const,
+              target,
+              owner: req.owner,
+              streamId,
+              eventId: randomUUID(),
+              phase: "completed" as const,
+              result: {
+                ...preserveWithoutProof,
+                proof: workspaceEvidenceDigest(preserveWithoutProof),
               },
-            );
+            };
+            const receipt = {
+              ...baseReceipt,
+              outcomeSha256: workspaceEvidenceDigest(
+                workspaceTerminalOutcome(
+                  baseReceipt as unknown as Extract<
+                    WorkspaceCommandReceipt,
+                    { phase: "completed" }
+                  >,
+                ),
+              ),
+            } as unknown as Extract<
+              WorkspaceCommandReceipt,
+              { phase: "completed" }
+            >;
+
+            receipts.set(req.command.id, receipt);
+            if (dropNextPreserveReply) {
+              dropNextPreserveReply = false;
+              throw new MaisterError(
+                "EXECUTOR_UNAVAILABLE",
+                "Dropped preserve ACK",
+                {
+                  details: { transport: UNKNOWN_OUTCOME_DETAIL },
+                },
+              );
+            }
+            await emitWorkspaceTerminalEvent(receipt);
+
+            return;
           }
-          await emitWorkspaceTerminalEvent(receipt);
-        }
-      },
-      async getWorkspaceCommandReceipt(commandId) {
-        const receipt = receipts.get(commandId) ?? null;
+          if (req.command.kind === "workspace.release") {
+            releaseSendCount += 1;
+            const releasePayload = req.payload as {
+              quiescenceId: string;
+              dispositionId: string;
+              proof: string;
+            };
+            const requestSha256 = workspaceCommandRequestDigest(req, {
+              operationId: "stageCRelease",
+              target,
+            });
+            const baseReceipt = {
+              commandId: req.command.id,
+              requestSha256,
+              operationId: "stageCRelease" as const,
+              target,
+              owner: req.owner,
+              streamId,
+              eventId: randomUUID(),
+              phase: "completed" as const,
+              result: {
+                handle,
+                generation,
+                claimId: req.owner.claimId,
+                fence: req.owner.fence,
+                quiescenceId: releasePayload.quiescenceId,
+                dispositionId: releasePayload.dispositionId,
+                disposition: "empty_verified" as const,
+                proof: releasePayload.proof,
+                removed: true as const,
+                gitRegistration: "never_registered" as const,
+              },
+            };
+            const receipt = {
+              ...baseReceipt,
+              outcomeSha256: workspaceEvidenceDigest(
+                workspaceTerminalOutcome(
+                  baseReceipt as unknown as Extract<
+                    WorkspaceCommandReceipt,
+                    { phase: "completed" }
+                  >,
+                ),
+              ),
+            } as unknown as Extract<
+              WorkspaceCommandReceipt,
+              { phase: "completed" }
+            >;
 
-        if (receipt && receipt.phase === "completed") {
-          await emitWorkspaceTerminalEvent(receipt);
-        }
-
-        return receipt;
-      },
-    };
-
-    const replica1Hosts = createExecutionHosts({
-      db,
-      transport: cleanupTransport,
-    });
-    const replica2Hosts = createExecutionHosts({
-      db,
-      transport: cleanupTransport,
-    });
-
-    const [hostRow] = await db
-      .select()
-      .from(executionHosts)
-      .where(eq(executionHosts.id, host.id));
-    const [wsHostUpdated] = await db
-      .update(executionHosts)
-      .set({
-        capabilities: {
-          ...hostRow.capabilities,
-          workspaceProtocol: [1],
+            receipts.set(req.command.id, receipt);
+            if (dropNextReleaseReply) {
+              dropNextReleaseReply = false;
+              throw new MaisterError(
+                "EXECUTOR_UNAVAILABLE",
+                "Dropped release ACK",
+                {
+                  details: { transport: UNKNOWN_OUTCOME_DETAIL },
+                },
+              );
+            }
+            await emitWorkspaceTerminalEvent(receipt);
+          }
         },
-      })
-      .where(eq(executionHosts.id, host.id))
-      .returning();
+        async getWorkspaceCommandReceipt(commandId) {
+          const receipt = receipts.get(commandId) ?? null;
 
-    primeResolverForTests(wsHostUpdated);
+          if (receipt && receipt.phase === "completed") {
+            await emitWorkspaceTerminalEvent(receipt);
+          }
 
-    const prevHostKey = process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY;
-    const prevSupervisorUrl = process.env.MAISTER_SUPERVISOR_URL;
-    let projectionWorker: ReturnType<typeof startProjectionWorker> | null =
-      null;
+          return receipt;
+        },
+      };
 
-    try {
+      replica1Hosts = createExecutionHosts({
+        db,
+        transport: cleanupTransport,
+      });
+      replica2Hosts = createExecutionHosts({
+        db,
+        transport: cleanupTransport,
+      });
+
+      const [hostRow] = await db
+        .select()
+        .from(executionHosts)
+        .where(eq(executionHosts.id, host.id));
+      const [wsHostUpdated] = await db
+        .update(executionHosts)
+        .set({
+          capabilities: {
+            ...hostRow.capabilities,
+            workspaceProtocol: [1],
+          },
+        })
+        .where(eq(executionHosts.id, host.id))
+        .returning();
+
+      primeResolverForTests(wsHostUpdated);
+
+      prevHostKey = process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY;
+      prevSupervisorUrl = process.env.MAISTER_SUPERVISOR_URL;
       process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY = host.hostKey;
       process.env.MAISTER_SUPERVISOR_URL = `http://127.0.0.1:${receiptPort}`;
       projectionWorker = startProjectionWorker({
         db,
         projectors: canonicalProjectors,
       });
+    }, 120_000);
+
+    afterAll(async () => {
+      await projectionWorker?.stop();
+      if (receiptServer) {
+        await new Promise<void>((resolve) =>
+          receiptServer.close(() => resolve()),
+        );
+      }
+      if (prevHostKey === undefined)
+        delete process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY;
+      else process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY = prevHostKey;
+      if (prevSupervisorUrl === undefined)
+        delete process.env.MAISTER_SUPERVISOR_URL;
+      else process.env.MAISTER_SUPERVISOR_URL = prevSupervisorUrl;
+    });
+
+    it("defers interrupted workspace.preserve without emitting release and reconciles the preserved receipt", async () => {
       // Pass 1: interrupted during workspace.preserve -> deferred, 0 workspace.release, workspace not removed
       await expect(
         disposeOperationalRun(runId, {
@@ -1636,7 +1671,7 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
         .where(eq(runs.id, runId));
 
       expect(runAfterPass1.cleanup?.state).toBe("retry");
-      const pass2Due = new Date(runAfterPass1.cleanup!.dueAt!);
+      pass2Due = new Date(runAfterPass1.cleanup!.dueAt!);
 
       // Replica 2's recovery sweep reconciles orphaned preserve receipt without re-sending preserve
       const pass2RecoveryAt = new Date(pass2Due.getTime() + 60_000);
@@ -1649,7 +1684,9 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
 
       expect(rec1.errors).toEqual([]);
       expect(preserveSendCount).toBe(1);
+    });
 
+    it("reuses settled preserve receipt, defers interrupted workspace.release, and settles Pass 3 cleanly", async () => {
       // Pass 2 (replica 2): reuses settled preserve receipt without re-sending preserve, then interrupted on release
       await expect(
         disposeOperationalRun(runId, {
@@ -1725,18 +1762,7 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
 
       expect(wsFinal.removedAt).toBeInstanceOf(Date);
       expect(resourceFinal.removedAt).toBeInstanceOf(Date);
-    } finally {
-      await projectionWorker?.stop();
-      await new Promise<void>((resolve) =>
-        receiptServer.close(() => resolve()),
-      );
-      if (prevHostKey === undefined)
-        delete process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY;
-      else process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY = prevHostKey;
-      if (prevSupervisorUrl === undefined)
-        delete process.env.MAISTER_SUPERVISOR_URL;
-      else process.env.MAISTER_SUPERVISOR_URL = prevSupervisorUrl;
-    }
+    });
   });
 
   it("handles outbox event pressure and watermark backpressure under mid-batch stream interruption without gaps or duplicate transitions", async () => {
@@ -1937,14 +1963,13 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
     }
   });
 
-  it("survives DB lock contention, cancel-vs-retry race, mid-flight authority revocation, and recovery-worker loss with zero duplicate effects", async () => {
-    // 7a + 7d. DB lock contention (SKIP LOCKED / lock_timeout) + recovery-worker loss (stale claim expiry)
-    const root = await newTempDir("iso-matrix-races-");
-    const primarySeed = await seedOwnedCreate(database, root);
-    let nextSiblingTaskNum = 2;
-    const seedSiblingRun = async () => {
+  describe("DB lock contention, cancel-vs-retry race, mid-flight authority revocation, and recovery-worker loss", () => {
+    let raceNum = 2;
+    const seedSiblingRunFor = async (
+      primarySeed: Awaited<ReturnType<typeof seedOwnedCreate>>,
+    ) => {
       const siblingTaskId = randomUUID();
-      const num = nextSiblingTaskNum++;
+      const num = raceNum++;
 
       await db.insert(tasks).values({
         id: siblingTaskId,
@@ -2267,17 +2292,22 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
         },
       };
     };
-    const seeded = [
-      primarySeed,
-      await seedSiblingRun(),
-      await seedSiblingRun(),
-    ];
-    const now = new Date();
-    const receipts = new Map<string, CommandReceipt>();
-    const receiptLookups: string[] = [];
-    const retirementCalls: string[] = [];
 
-    for (const item of seeded) {
+    it("survives DB lock contention and recovery-worker loss with zero duplicate effects", async () => {
+      // 7a + 7d. DB lock contention (SKIP LOCKED / lock_timeout) + recovery-worker loss (stale claim expiry)
+      const root = await newTempDir("iso-matrix-races-");
+      const primarySeed = await seedOwnedCreate(database, root);
+      const seeded = [
+        primarySeed,
+        await seedSiblingRunFor(primarySeed),
+        await seedSiblingRunFor(primarySeed),
+      ];
+      const now = new Date();
+      const receipts = new Map<string, CommandReceipt>();
+      const receiptLookups: string[] = [];
+      const retirementCalls: string[] = [];
+
+      for (const item of seeded) {
       const fake = createFakeExecutionHost({
         hostKey: item.host.hostKey,
         bootId: item.bootId,
@@ -2498,109 +2528,114 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
         .from(executionCommands)
         .where(eq(executionCommands.id, cmdId));
 
-      expect(row.retiredAt).toEqual(pastGrace);
-    }
+        expect(row.retiredAt).toEqual(pastGrace);
+      }
+    }, 180_000);
 
-    // 7b + 7c. Cancel-vs-retry race & mid-flight authority revocation
-    const cancelRace = await seedSiblingRun();
-    const cancelFake = createFakeExecutionHost({
-      hostKey: cancelRace.host.hostKey,
-      bootId: cancelRace.bootId,
-      storeId: cancelRace.storeId,
-    });
-    const liveSessionId = randomUUID();
-    const liveExecId = randomUUID();
-    const deliverInput = vi.fn<typeof cancelFake.transport.deliverInput>(
-      async () => {
-        // Authority revoked mid-flight + unknown outcome
-        await writeFile(
-          cancelRace.fixture.source,
-          cancelRace.fixture.definition.replace("platform_mcp: false\n", ""),
-        );
-        throw new MaisterError(
-          "EXECUTOR_UNAVAILABLE",
-          "Mid-flight transport loss",
-          {
-            details: { transport: UNKNOWN_OUTCOME_DETAIL },
-          },
-        );
-      },
-    );
-    const raceClient = await createExecutionHosts({
-      db,
-      transport: {
-        ...cancelFake.transport,
-        deliverInput,
-        createSession: async (env) => ({
-          sessionId: liveSessionId,
-          acpSessionId: "acp-cancel-race",
-          steeringSupported: true,
-          isolationApplied: makeIsolationApplied(
-            env,
-            liveSessionId,
-            liveExecId,
-          ),
-        }),
-      },
-    }).forAssignment(cancelRace.assignment);
+    it("survives mid-flight authority revocation and cancel-vs-retry race with locked bindings", async () => {
+      // 7b + 7c. Cancel-vs-retry race & mid-flight authority revocation
+      const root = await newTempDir("iso-matrix-cancel-race-");
+      const primarySeed = await seedOwnedCreate(database, root);
+      const cancelRace = await seedSiblingRunFor(primarySeed);
+      const cancelFake = createFakeExecutionHost({
+        hostKey: cancelRace.host.hostKey,
+        bootId: cancelRace.bootId,
+        storeId: cancelRace.storeId,
+      });
+      const liveSessionId = randomUUID();
+      const liveExecId = randomUUID();
+      const deliverInput = vi.fn<typeof cancelFake.transport.deliverInput>(
+        async () => {
+          // Authority revoked mid-flight + unknown outcome
+          await writeFile(
+            cancelRace.fixture.source,
+            cancelRace.fixture.definition.replace("platform_mcp: false\n", ""),
+          );
+          throw new MaisterError(
+            "EXECUTOR_UNAVAILABLE",
+            "Mid-flight transport loss",
+            {
+              details: { transport: UNKNOWN_OUTCOME_DETAIL },
+            },
+          );
+        },
+      );
+      const raceClient = await createExecutionHosts({
+        db,
+        transport: {
+          ...cancelFake.transport,
+          deliverInput,
+          createSession: async (env) => ({
+            sessionId: liveSessionId,
+            acpSessionId: "acp-cancel-race",
+            steeringSupported: true,
+            isolationApplied: makeIsolationApplied(
+              env,
+              liveSessionId,
+              liveExecId,
+            ),
+          }),
+        },
+      }).forAssignment(cancelRace.assignment);
 
-    await raceClient.createOwnedSession(
-      cancelRace.owner,
-      async () => cancelRace.payload,
-    );
+      await raceClient.createOwnedSession(
+        cancelRace.owner,
+        async () => cancelRace.payload,
+      );
 
-    // Mid-flight authority revocation preserves receipt debt without unsupported retry
-    const permission = {
-      kind: "permission",
-      action: "select",
-      requestId: "req-1",
-      optionId: "opt-1",
-    } as const;
-    const preparedInput = await db.transaction((tx) =>
-      raceClient.prepareInput(tx, liveSessionId, permission),
-    );
+      // Mid-flight authority revocation preserves receipt debt without unsupported retry
+      const permission = {
+        kind: "permission",
+        action: "select",
+        requestId: "req-1",
+        optionId: "opt-1",
+      } as const;
+      const preparedInput = await db.transaction((tx) =>
+        raceClient.prepareInput(tx, liveSessionId, permission),
+      );
 
-    await expect(preparedInput.deliver()).rejects.toMatchObject({
-      details: {
-        reason: "effect_unconfirmed",
-        commandId: preparedInput.commandId,
-      },
-    });
-    expect(deliverInput).toHaveBeenCalledTimes(1);
-    const [inputRow] = await db
-      .select()
-      .from(executionCommands)
-      .where(eq(executionCommands.id, preparedInput.commandId));
+      await expect(preparedInput.deliver()).rejects.toMatchObject({
+        details: {
+          reason: "effect_unconfirmed",
+          commandId: preparedInput.commandId,
+        },
+      });
+      expect(deliverInput).toHaveBeenCalledTimes(1);
+      const [inputRow] = await db
+        .select()
+        .from(executionCommands)
+        .where(eq(executionCommands.id, preparedInput.commandId));
 
-    expect(inputRow).toMatchObject({
-      transportState: "reconciliation_required",
-    });
-    expect(inputRow.attempts).toBeGreaterThanOrEqual(1);
+      expect(inputRow).toMatchObject({
+        transportState: "reconciliation_required",
+      });
+      expect(inputRow.attempts).toBeGreaterThanOrEqual(1);
 
-    // Cancel-vs-retry race: Stop marks assignment while concurrent retry/follow-up attempts to execute
-    await writeFile(cancelRace.fixture.source, cancelRace.fixture.definition);
-    const stopClaim = await claimAddressedRunStop(
-      db,
-      cancelRace.assignment.runId,
-      cancelRace.fixture.userId,
-    );
+      // Cancel-vs-retry race: Stop marks assignment while concurrent retry/follow-up attempts to execute
+      await writeFile(cancelRace.fixture.source, cancelRace.fixture.definition);
+      const stopClaim = await claimAddressedRunStop(
+        db,
+        cancelRace.assignment.runId,
+        cancelRace.fixture.userId,
+      );
 
-    expect(stopClaim.alreadyStopped).toBe(false);
-    await expect(
-      raceClient.deliverInput(liveSessionId, permission),
-    ).rejects.toMatchObject({
-      code: "PRECONDITION",
-      details: { reason: "isolation_unavailable", transport: "not_sent" },
-    });
-    expect(deliverInput).toHaveBeenCalledTimes(1);
+      expect(stopClaim.alreadyStopped).toBe(false);
+      await expect(
+        raceClient.deliverInput(liveSessionId, permission),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "isolation_unavailable", transport: "not_sent" },
+      });
+      expect(deliverInput).toHaveBeenCalledTimes(1);
 
-    // Workspace & binding remain locked until positive retirement proof
-    const [lockedBinding] = await db
-      .select()
-      .from(executionIsolationBindings)
-      .where(eq(executionIsolationBindings.runId, cancelRace.assignment.runId));
+      // Workspace & binding remain locked until positive retirement proof
+      const [lockedBinding] = await db
+        .select()
+        .from(executionIsolationBindings)
+        .where(eq(executionIsolationBindings.runId, cancelRace.assignment.runId));
 
-    expect(lockedBinding.state).toBe("applied");
-    expect(lockedBinding.physicalRetiredAt).toBeNull();
-  }, 180_000);
+      expect(lockedBinding.state).toBe("applied");
+      expect(lockedBinding.physicalRetiredAt).toBeNull();
+    }, 180_000);
+  });
 });

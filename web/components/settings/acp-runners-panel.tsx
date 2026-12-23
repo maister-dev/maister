@@ -1,6 +1,7 @@
 "use client";
 
 import type { AdapterId } from "@/lib/acp-runners/adapter-support";
+import type { IsolationState } from "@/lib/execution-isolation/settings";
 import type { ReactElement } from "react";
 
 import {
@@ -126,6 +127,15 @@ export function AcpRunnersPanel({
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<RunnerRow | null>(null);
+  const [reloadedIsolation, setReloadedIsolation] = useState<
+    Record<string, IsolationState>
+  >({});
+  const [followedRunners, setFollowedRunners] = useState(runners);
+
+  if (followedRunners !== runners) {
+    setFollowedRunners(runners);
+    setReloadedIsolation({});
+  }
   const [usePresetId, setUsePresetId] = useState<string | null>(null);
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(
     null,
@@ -134,6 +144,22 @@ export function AcpRunnersPanel({
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const refresh = (): void => startTransition(() => router.refresh());
+  const effectiveEditing = editing
+    ? (() => {
+        const latest =
+          runners.find((runner) => runner.id === editing.id) ?? editing;
+        const freshIsolation = reloadedIsolation[latest.id];
+
+        if (
+          freshIsolation &&
+          (!latest.isolation || freshIsolation.revision > latest.isolation.revision)
+        ) {
+          return { ...latest, isolation: freshIsolation };
+        }
+
+        return latest;
+      })()
+    : null;
   const defaultRunner = runners.find(
     (runner) => runner.id === selectedDefaultRunnerId,
   );
@@ -452,18 +478,25 @@ export function AcpRunnersPanel({
           onConfirm={() => void deleteRunner(confirmingDeleteId)}
         />
       ) : null}
-      {creating || editing ? (
+      {creating || effectiveEditing ? (
         <AcpRunnerModal
           initialPresetId={usePresetId ?? undefined}
-          mode={editing ? "edit" : "create"}
+          mode={effectiveEditing ? "edit" : "create"}
           presets={presets}
-          runner={editing ?? undefined}
+          runner={effectiveEditing ?? undefined}
           unavailableAdapters={unavailableAdapters}
           onClose={() => {
             setCreating(false);
             setEditing(null);
             setUsePresetId(null);
           }}
+          onRefresh={refresh}
+          onRunnerIsolationReloaded={(runnerId, isolation) =>
+            setReloadedIsolation((current) => ({
+              ...current,
+              [runnerId]: isolation,
+            }))
+          }
           onSaved={refresh}
         />
       ) : null}

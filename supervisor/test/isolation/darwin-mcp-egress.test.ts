@@ -28,6 +28,7 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { compileDarwinBinary } from "./darwin-test-binaries.ts";
 
 import * as acp from "@agentclientprotocol/sdk/unstable";
 import { Server as McpServer } from "@modelcontextprotocol/sdk/server/index.js";
@@ -862,24 +863,15 @@ subjectAltName = IP:127.0.0.1
       ].join("\n");
 
       await Promise.all([
-        execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          source("../../native/maister-seatbelt-exec.c"),
-          "-o",
-          gatePath,
-        ]),
-        execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          "-Wno-unused-function",
-          "-lbsm",
-          source("../../native/maister-darwin-egress-peer.c"),
-          "-o",
-          verifierPath,
-        ]),
+        compileDarwinBinary({
+          source: source("../../native/maister-seatbelt-exec.c"),
+          output: gatePath,
+        }),
+        compileDarwinBinary({
+          source: source("../../native/maister-darwin-egress-peer.c"),
+          output: verifierPath,
+          flags: ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-lbsm"],
+        }),
         copyFile(source("../../src/protected-mcp-stdio.cjs"), shimPath),
         copyFile(adapter, adapterFile, constants.COPYFILE_FICLONE),
         copyFile(installedCodex, binary, constants.COPYFILE_FICLONE),
@@ -1785,24 +1777,21 @@ test(
         ].join("\n");
 
         await Promise.all([
-          execute("/usr/bin/clang", [
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            source("../../native/maister-seatbelt-exec.c"),
-            "-o",
-            gatePath,
-          ]),
-          execute("/usr/bin/clang", [
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-Wno-unused-function",
-            "-lbsm",
-            source("../../native/maister-darwin-egress-peer.c"),
-            "-o",
-            verifierPath,
-          ]),
+          compileDarwinBinary({
+            source: source("../../native/maister-seatbelt-exec.c"),
+            output: gatePath,
+          }),
+          compileDarwinBinary({
+            source: source("../../native/maister-darwin-egress-peer.c"),
+            output: verifierPath,
+            flags: [
+              "-Wall",
+              "-Wextra",
+              "-Werror",
+              "-Wno-unused-function",
+              "-lbsm",
+            ],
+          }),
           copyFile(source("../../src/protected-mcp-stdio.cjs"), shimPath),
           copyFile(
             new URL("./darwin-paired-mcp-acp-probe.mjs", import.meta.url),

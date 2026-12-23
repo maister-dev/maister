@@ -2,7 +2,6 @@ import type { WorkspaceWorkloadRequest, WorkspaceWorkloadResult } from "../../..
 import type { IsolationReservation } from "../../src/isolation-store";
 
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -18,8 +17,6 @@ import {
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
 import pino from "pino";
 
@@ -54,8 +51,8 @@ import {
   runWorkspaceWorkload,
 } from "../../src/workspace-workload";
 import { createDarwinOfflineWorktree } from "../fixtures/darwin-offline-acp";
+import { compileDarwinBinary } from "./darwin-test-binaries";
 
-const execute = promisify(execFile);
 const sha256 = (value: string): string =>
   createHash("sha256").update(value).digest("hex");
 
@@ -415,28 +412,27 @@ for (const fixture of [
         const verifierPath = join(root, "verifier");
 
         await Promise.all([
-          execute("/usr/bin/clang", [
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            fileURLToPath(
-              new URL("../../native/maister-seatbelt-exec.c", import.meta.url),
+          compileDarwinBinary({
+            source: new URL(
+              "../../native/maister-seatbelt-exec.c",
+              import.meta.url,
             ),
-            "-o",
-            gatePath,
-          ]),
-          execute("/usr/bin/clang", [
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-Wno-unused-function",
-            "-lbsm",
-            fileURLToPath(
-              new URL("../../native/maister-darwin-egress-peer.c", import.meta.url),
+            output: gatePath,
+          }),
+          compileDarwinBinary({
+            source: new URL(
+              "../../native/maister-darwin-egress-peer.c",
+              import.meta.url,
             ),
-            "-o",
-            verifierPath,
-          ]),
+            output: verifierPath,
+            flags: [
+              "-Wall",
+              "-Wextra",
+              "-Werror",
+              "-Wno-unused-function",
+              "-lbsm",
+            ],
+          }),
         ]);
         const gate = await captureDarwinExecutableIdentity(gatePath);
         const verifier = await captureDarwinExecutableIdentity(verifierPath);

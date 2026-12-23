@@ -131,6 +131,9 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
+      - name: Unit tests (Linux isolation Python helpers)
+        run: python3 -m unittest supervisor/native/test-linux-scope.py supervisor/native/test-linux-workspace.py scripts/test-qualify-ubuntu-isolation.py
+
   external-api-integration:
     name: External API, MCP packaged & migration integration (web testcontainers)
     runs-on: ubuntu-latest
@@ -593,6 +596,7 @@ jobs:
       - run: pnpm runtime:check
       - run: node scripts/observe-tests.mjs cold --qualification runtime pnpm test:runtime
       - run: node scripts/observe-tests.mjs cold --qualification lane-contracts pnpm test:stage-ab-lane
+      - run: node scripts/observe-tests.mjs cold --qualification linux-peer pnpm --filter @maister/supervisor test:isolation:linux:peer
       - name: Run Supervisor A/B integration
         id: measured_integration
         env:
@@ -1137,6 +1141,9 @@ jobs:
       - name: Validate launchd definitions and terminal input
         if: runner.os == 'macOS'
         run: node scripts/observe-tests.mjs cold --qualification native-onboarding pnpm test:supervisor-onboarding
+      - name: Verify Darwin isolation qualification package
+        if: runner.os == 'macOS'
+        run: node scripts/observe-tests.mjs cold --qualification darwin-isolation-package pnpm test:supervisor:darwin-isolation-package
       - name: Install Chromium for the POSIX socket and browser handoff fixture
         if: runner.os != 'Windows'
         shell: bash

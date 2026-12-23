@@ -38,6 +38,7 @@ import {
 import { openHostState } from "../../src/host-state";
 import { stageProjectInput } from "../../src/managed-project-input";
 import { applyProtectedProjectSetup } from "../../src/project-dependency-setup";
+import { compileDarwinBinary } from "./darwin-test-binaries";
 
 const execute = promisify(execFile);
 const digest = (value: string | Buffer): string =>
@@ -113,31 +114,21 @@ test(
       await Promise.all([
         writeFile(entry, waitForApproval, { mode: 0o600 }),
         writeFile(barrier, "", { mode: 0o600 }),
-        execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          fileURLToPath(
-            new URL("../../native/maister-seatbelt-exec.c", import.meta.url),
+        compileDarwinBinary({
+          source: new URL(
+            "../../native/maister-seatbelt-exec.c",
+            import.meta.url,
           ),
-          "-o",
-          gate,
-        ]),
-        execute("/usr/bin/clang", [
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          "-Wno-unused-function",
-          "-lbsm",
-          fileURLToPath(
-            new URL(
-              "../../native/maister-darwin-egress-peer.c",
-              import.meta.url,
-            ),
+          output: gate,
+        }),
+        compileDarwinBinary({
+          source: new URL(
+            "../../native/maister-darwin-egress-peer.c",
+            import.meta.url,
           ),
-          "-o",
-          verifier,
-        ]),
+          output: verifier,
+          flags: ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-lbsm"],
+        }),
       ]);
       const script = `#!/bin/sh\nif (printf escaped > '${forbidden}') 2>/dev/null; then exit 1; fi\nif (cat '${join(stateDir, "state.sqlite")}' >/dev/null 2>&1); then exit 1; fi\nprintf installed >> installed.txt\n`;
       const content = Buffer.from(

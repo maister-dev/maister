@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 import { and, eq, isNull, sql } from "drizzle-orm";
@@ -1870,67 +1871,93 @@ it.each(["revalidation", "selection"] as const)(
   },
 );
 
+async function bootHostForPlatform(
+  hostRoot: string,
+  hostRunnerId: string,
+  hostRepo: string,
+): Promise<{
+  url: string;
+  capability: { hostKey: string; bootId: string; storeId: string };
+  launches: () => number;
+  stop: () => Promise<void>;
+}> {
+  if (process.platform === "darwin") {
+    const nativeHostModule = fileURLToPath(
+      new URL(
+        "../../../../../test-support/darwin-isolation/host.mts",
+        import.meta.url,
+      ),
+    );
+    const { bootNativeHost } = (await import(
+      /* @vite-ignore */ nativeHostModule
+    )) as {
+      bootNativeHost: (
+        root: string,
+        runnerId: string,
+      ) => Promise<{
+        url: string;
+        capability: { hostKey: string; bootId: string; storeId: string };
+        launches: () => number;
+        stop: () => Promise<void>;
+      }>;
+    };
+
+    return bootNativeHost(hostRoot, hostRunnerId);
+  }
+  const { startRealSupervisor } = await import(
+    "@/test-support/real-supervisor"
+  );
+  const stateDir = join(hostRoot, "db");
+  const sup = await startRealSupervisor({
+    runtimeRoot: join(hostRoot, "runtime"),
+    stateDir,
+    workspaceRoots: [join(hostRoot, "worktrees"), hostRepo],
+    fixtureAdapters: ["codex"],
+  });
+  const capResponse = await fetch(new URL("/capabilities", sup.url), {
+    headers: { "x-maister-capability-profile": "2" },
+  });
+
+  expect(capResponse.ok).toBe(true);
+  const capabilities = (await capResponse.json()) as {
+    identity: { hostKey: string; bootId: string; storeId: string };
+  };
+
+  expect(capabilities.identity).toMatchObject({
+    hostKey: expect.any(String),
+    bootId: expect.any(String),
+    storeId: expect.any(String),
+  });
+  const stateDbPath = join(stateDir, "state.sqlite");
+
+  return {
+    url: sup.url,
+    capability: capabilities.identity,
+    launches: () => {
+      const hostDb = new DatabaseSync(stateDbPath, { readOnly: true });
+
+      try {
+        const row = hostDb
+          .prepare(
+            "SELECT COUNT(*) AS count FROM command_receipts WHERE kind IN ('session.create', 'workspace.run') AND phase IN ('accepted', 'completed')",
+          )
+          .get() as { count: number };
+
+        return Number(row.count);
+      } finally {
+        hostDb.close();
+      }
+    },
+    stop: () => sup.stop(),
+  };
+}
+
 it(
   "IT-EDGE-ISO-21 enforces protected standalone external launch ownership, lost-202 replay, reauthorization, cancellation, and external_workspace_review_required on a real host",
   async () => {
     const { mkdtemp: mkdtempFs, realpath: realpathFs, rm: rmFs } = await import(
       "node:fs/promises"
     );
-    const bootHostForPlatform = async (
-      hostRoot: string,
-      hostRunnerId: string,
-      hostRepo: string,
-    ): Promise<{
-      url: string;
-      capability: { hostKey: string; bootId: string; storeId: string };
-      launches: () => number;
-      stop: () => Promise<void>;
-    }> => {
-      if (process.platform === "darwin") {
-        const nativeHostModule = fileURLToPath(
-          new URL(
-            "../../../../../test-support/darwin-isolation/host.mts",
-            import.meta.url,
-          ),
-        );
-        const { bootNativeHost } = (await import(
-          /* @vite-ignore */ nativeHostModule
-        )) as {
-          bootNativeHost: (
-            root: string,
-            runnerId: string,
-          ) => Promise<{
-            url: string;
-            capability: { hostKey: string; bootId: string; storeId: string };
-            launches: () => number;
-            stop: () => Promise<void>;
-          }>;
-        };
-
-        return bootNativeHost(hostRoot, hostRunnerId);
-      }
-      const { startRealSupervisor } = await import(
-        "@/test-support/real-supervisor"
-      );
-      const sup = await startRealSupervisor({
-        runtimeRoot: join(hostRoot, "runtime"),
-        stateDir: join(hostRoot, "db"),
-        workspaceRoots: [join(hostRoot, "worktrees"), hostRepo],
-        fixtureAdapters: ["codex"],
-      });
-      const health = (await (
-        await fetch(new URL("/health?includeStream=false", sup.url))
-      ).json()) as {
-        identity: { hostKey: string; bootId: string; storeId: string };
-      };
-
-      return {
-        url: sup.url,
-        capability: health.identity,
-        launches: () => 0,
-        stop: () => sup.stop(),
-      };
-    };
     const { POST: launchExt } = await import(
       "@/app/api/v1/ext/projects/[slug]/agents/[agentId]/launches/route"
     );
@@ -2468,61 +2495,6 @@ it(
     const { mkdtemp: mkdtempFs, realpath: realpathFs, rm: rmFs } = await import(
       "node:fs/promises"
     );
-    const bootHostForPlatform = async (
-      hostRoot: string,
-      hostRunnerId: string,
-      hostRepo: string,
-    ): Promise<{
-      url: string;
-      capability: { hostKey: string; bootId: string; storeId: string };
-      launches: () => number;
-      stop: () => Promise<void>;
-    }> => {
-      if (process.platform === "darwin") {
-        const nativeHostModule = fileURLToPath(
-          new URL(
-            "../../../../../test-support/darwin-isolation/host.mts",
-            import.meta.url,
-          ),
-        );
-        const { bootNativeHost } = (await import(
-          /* @vite-ignore */ nativeHostModule
-        )) as {
-          bootNativeHost: (
-            root: string,
-            runnerId: string,
-          ) => Promise<{
-            url: string;
-            capability: { hostKey: string; bootId: string; storeId: string };
-            launches: () => number;
-            stop: () => Promise<void>;
-          }>;
-        };
-
-        return bootNativeHost(hostRoot, hostRunnerId);
-      }
-      const { startRealSupervisor } = await import(
-        "@/test-support/real-supervisor"
-      );
-      const sup = await startRealSupervisor({
-        runtimeRoot: join(hostRoot, "runtime"),
-        stateDir: join(hostRoot, "db"),
-        workspaceRoots: [join(hostRoot, "worktrees"), hostRepo],
-        fixtureAdapters: ["codex"],
-      });
-      const health = (await (
-        await fetch(new URL("/health?includeStream=false", sup.url))
-      ).json()) as {
-        identity: { hostKey: string; bootId: string; storeId: string };
-      };
-
-      return {
-        url: sup.url,
-        capability: health.identity,
-        launches: () => 0,
-        stop: () => sup.stop(),
-      };
-    };
     const { claimCronAgentAttempt } = await import(
       "@/lib/agents/trigger-attempts"
     );

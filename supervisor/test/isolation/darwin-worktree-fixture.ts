@@ -11,6 +11,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   chmod,
   copyFile,
+  link,
   lstat,
   mkdir,
   mkdtemp,
@@ -20,6 +21,7 @@ import {
   rename,
   rm,
   symlink,
+  unlink,
   writeFile,
 } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -35,8 +37,10 @@ import { RuntimeObjectRegistry } from "../../src/runtime-objects";
 import { readWorkspaceChangeSummary } from "../../src/workspace-diff";
 import { verifyWorkspaceFileRoot } from "../../src/workspace-file-root";
 import { WorkspaceRegistry } from "../../src/workspace-registry";
+import { ownedWorkspaceSourceGit } from "../../src/workspace-publish";
 import { executeWorkspaceGit } from "../../src/workspace-source";
 import { observePreparedGitHead } from "../../src/workspace-status";
+import { compileDarwinBinary } from "./darwin-test-binaries";
 
 const execute = promisify(execFile);
 const logger = pino({ enabled: false });
@@ -360,19 +364,13 @@ export async function withWorktreeFixture(
     const nativeSource = join(root, "fixture-workload.c");
 
     await writeFile(nativeSource, fixtureProgram);
-    await execute(
-      "/usr/bin/cc",
-      [
-        "-std=c11",
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-        nativeSource,
-        "-o",
-        executable,
-      ],
-      { timeout: 10_000 },
-    );
+    await compileDarwinBinary({
+      source: nativeSource,
+      output: executable,
+      flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"],
+      compiler: "/usr/bin/cc",
+      timeoutMs: 10_000,
+    });
     await executeWorkspaceGit(["-C", source, "init", "--initial-branch=main"]);
     await writeFile(join(source, "source.txt"), ORIGINAL);
     await executeWorkspaceGit(["-C", source, "add", "source.txt"]);
@@ -931,14 +929,100 @@ export async function proveReplacedWorkspaceRefused(
 ): Promise<void> {
   const original = fixture.worktree.cwd;
   const parked = `${original}.parked`;
+  const siblingRef = `refs/heads/maister-op/${fixture.sibling.owner.runId}`;
+  const seedBefore = fixture.state.getRuntimeObject(fixture.seedObjectId);
+
+  assert(seedBefore && seedBefore.state === "available" && seedBefore.sha256);
+
+  // Allocate & seal an independent surviving runtime object owned by the sibling operational run.
+  const siblingWalletId = randomUUID();
+  const siblingHostSessionId = randomUUID();
+
+  fixture.state.putReceipt(
+    {
+      commandId: siblingWalletId,
+      kind: "session.create",
+      runId: fixture.sibling.owner.runId,
+      assignmentId: fixture.sibling.owner.assignmentId,
+      epoch: fixture.sibling.owner.assignmentEpoch,
+      hostSessionId: siblingHostSessionId,
+      requestDigest: null,
+      eventId: null,
+      phase: "accepted",
+      httpStatus: 202,
+      body: {},
+      receivedAt: new Date().toISOString(),
+      completedAt: null,
+    },
+    { kind: "producer", outputBindingCount: 1 },
+  );
+  const siblingBinding = planBinding("document");
+  const siblingAllocated = await fixture.objects.allocateOutput({
+    ...fixture.sibling.owner,
+    hostSessionId: siblingHostSessionId,
+    walletId: siblingWalletId,
+    binding: siblingBinding,
+  });
+  const siblingBytes = "# Sibling retained output\n";
+
+  await writeFile(siblingAllocated.path, siblingBytes);
+  await fixture.objects.sealOutput({
+    hostSessionId: siblingHostSessionId,
+    objectId: siblingBinding.objectId,
+  });
+  const siblingObjectBefore = fixture.state.getRuntimeObject(
+    siblingBinding.objectId,
+  );
+
+  assert(
+    siblingObjectBefore &&
+      siblingObjectBefore.state === "available" &&
+      siblingObjectBefore.sha256 ===
+        createHash("sha256").update(siblingBytes).digest("hex"),
+  );
+
+  // Reject hardlink and symlink aliases on output producers while preserving sealed runtime objects.
+  await link(fixture.protectedInputs.SEALED_INPUT, fixture.reviewProducerPath);
+  try {
+    const hardlinkOutcome = await fixture.objects.sealOutputRevision({
+      objectId: fixture.reviewObjectId,
+      hostSessionId: fixture.hostSessionId,
+      commandId: randomUUID(),
+    });
+
+    assert.equal(hardlinkOutcome.status, "invalid");
+    assert.equal(hardlinkOutcome.reason, "runtime_object_integrity_mismatch");
+  } finally {
+    await unlink(fixture.reviewProducerPath).catch(() => {});
+  }
+  await symlink(
+    fixture.protectedInputs.SEALED_INPUT,
+    fixture.reviewProducerPath,
+  );
+  try {
+    const symlinkOutcome = await fixture.objects.sealOutputRevision({
+      objectId: fixture.reviewObjectId,
+      hostSessionId: fixture.hostSessionId,
+      commandId: randomUUID(),
+    });
+
+    assert.equal(symlinkOutcome.status, "invalid");
+    assert.equal(symlinkOutcome.reason, "runtime_object_integrity_mismatch");
+  } finally {
+    await unlink(fixture.reviewProducerPath).catch(() => {});
+  }
+
+  let parkedActive = false;
 
   await rename(original, parked);
+  parkedActive = true;
   try {
-    await mkdir(original, { mode: 0o700 });
+    // 1. Symlink root alias substitution refuses without touching sibling.
+    await symlink(fixture.sibling.cwd, original);
     await assert.rejects(
       runWorkload(
         fixture,
-        () => assert.fail("A changed root must prevent dispatch"),
+        () => assert.fail("A symlinked root must prevent dispatch"),
         {
           mode: "worktree",
           produce: "none",
@@ -947,12 +1031,125 @@ export async function proveReplacedWorkspaceRefused(
       ),
       { code: "PRECONDITION", details: { reason: "invalid_file_reference" } },
     );
+    await unlink(original);
+
+    // 2. Restore original temporarily, then race concurrent root substitution against
+    //    legitimate Git ref/OID update on the sibling worktree.
+    await rename(parked, original);
+    parkedActive = false;
+
+    const siblingNotePath = join(fixture.sibling.cwd, "sibling-note.txt");
+
+    await writeFile(siblingNotePath, "legitimate sibling commit\n");
+    await executeWorkspaceGit([
+      "-C",
+      fixture.sibling.cwd,
+      "add",
+      "sibling-note.txt",
+    ]);
+
+    const [, siblingUpdatedOidRaw] = await Promise.all([
+      (async () => {
+        await rename(original, parked);
+        parkedActive = true;
+        await mkdir(original, { mode: 0o700 });
+        await assert.rejects(
+          runWorkload(
+            fixture,
+            () => assert.fail("A substituted root must prevent dispatch"),
+            {
+              mode: "worktree",
+              produce: "none",
+              protectedChecks: false,
+            },
+          ),
+          {
+            code: "PRECONDITION",
+            details: { reason: "invalid_file_reference" },
+          },
+        );
+      })(),
+      (async () => {
+        await executeWorkspaceGit([
+          "-C",
+          fixture.sibling.cwd,
+          "-c",
+          "user.name=Fixture",
+          "-c",
+          "user.email=fixture@example.test",
+          "-c",
+          "commit.gpgSign=false",
+          "commit",
+          "-m",
+          "Concurrent legitimate sibling update",
+        ]);
+        return executeWorkspaceGit([
+          "-C",
+          fixture.sibling.cwd,
+          "rev-parse",
+          "HEAD",
+        ]);
+      })(),
+    ]);
+
+    const siblingUpdatedOid = siblingUpdatedOidRaw.trim();
+
+    assert.notEqual(siblingUpdatedOid, fixture.commit);
+    assert.deepEqual(await observePreparedGitHead(fixture.sibling.row), {
+      ref: siblingRef,
+      commit: siblingUpdatedOid,
+    });
+    assert.equal(
+      fixture.state.operationalIntegrity.getWorktreeBranch(
+        fixture.sibling.row.id,
+      )?.baseCommit,
+      fixture.commit,
+    );
     assert.equal(
       await readFile(join(fixture.sibling.cwd, "source.txt"), "utf8"),
       ORIGINAL,
     );
+
+    // 3. Surviving runtime objects on both worktrees remain available with intact digests.
+    const seedAfter = fixture.state.getRuntimeObject(fixture.seedObjectId);
+    const siblingObjectAfter = fixture.state.getRuntimeObject(
+      siblingBinding.objectId,
+    );
+
+    assert.equal(seedAfter?.state, "available");
+    assert.equal(seedAfter?.sha256, seedBefore.sha256);
+    assert.equal(siblingObjectAfter?.state, "available");
+    assert.equal(siblingObjectAfter?.sha256, siblingObjectBefore.sha256);
+    assert.equal(
+      await readFile(siblingObjectAfter!.privatePath, "utf8"),
+      siblingBytes,
+    );
+
+    // 4. Operational branch promotion/publication refuses with operational_delivery_forbidden
+    //    and preserves the legitimate sibling ref and OID.
+    await assert.rejects(
+      ownedWorkspaceSourceGit({
+        state: fixture.state,
+        runtimeRoot: join(fixture.root, "workspaces"),
+        source: join(fixture.root, "source"),
+        handle: fixture.sibling.row.id,
+        generation: fixture.sibling.generation,
+        remoteId: fixture.sibling.row.projectSlug,
+        targetRef: siblingRef,
+      }),
+      {
+        code: "PRECONDITION",
+        details: { reason: "operational_delivery_forbidden" },
+      },
+    );
+    assert.deepEqual(await observePreparedGitHead(fixture.sibling.row), {
+      ref: siblingRef,
+      commit: siblingUpdatedOid,
+    });
   } finally {
-    await rm(original, { recursive: true, force: true });
-    await rename(parked, original);
+    if (parkedActive) {
+      await rm(original, { recursive: true, force: true });
+      await rename(parked, original);
+    }
   }
 }

@@ -19,6 +19,7 @@ import { bootHost, fixtureSupervisorRelease } from "../../../supervisor/src/__te
 import { openHostState } from "../../../supervisor/src/host-state";
 import { stageProjectInput } from "../../../supervisor/src/managed-project-input";
 import { prepareSeatbeltProfile } from "../../../supervisor/src/seatbelt-profile";
+import { compileDarwinBinary } from "../../../supervisor/test/isolation/darwin-test-binaries";
 
 const execute = promisify(execFile);
 const setupEntry = 'printf "setup-waiting\\n"; while [[ "$(< "$1")" != allowed ]]; do :; done; exec /bin/bash ./setup.sh';
@@ -51,10 +52,15 @@ export const bootNativeProjectSetup: typeof NativeEntry = async (root) => {
       fixtureSupervisorRelease(root, capability.build),
       captureDarwinExecutableIdentity("/bin/bash"),
       writeFile(forbidden, "private fixture\n", { mode: 0o600 }),
-      execute("/usr/bin/clang", ["-Wall", "-Wextra", "-Werror",
-        nativeSource("maister-seatbelt-exec.c"), "-o", gate]),
-      execute("/usr/bin/clang", ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-        "-lbsm", nativeSource("maister-darwin-egress-peer.c"), "-o", verifier]),
+      compileDarwinBinary({
+        source: nativeSource("maister-seatbelt-exec.c"),
+        output: gate,
+      }),
+      compileDarwinBinary({
+        source: nativeSource("maister-darwin-egress-peer.c"),
+        output: verifier,
+        flags: ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-lbsm"],
+      }),
     ]);
     let starts = 0;
     let installed: string | undefined;

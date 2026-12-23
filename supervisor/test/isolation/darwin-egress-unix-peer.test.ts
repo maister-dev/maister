@@ -11,6 +11,7 @@ import { promisify } from "node:util";
 
 import { captureDarwinExecutableIdentity } from "../../src/darwin-executable-identity";
 import { bindDarwinPrivateGate } from "../../src/darwin-peer-proof";
+import { compileDarwinBinary } from "./darwin-test-binaries";
 
 const execute = promisify(execFile);
 
@@ -47,18 +48,14 @@ test(
     );
 
     try {
-      await execute("/usr/bin/clang", [
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-        "-Wno-unused-function",
-        "-lbsm",
-        fileURLToPath(
-          new URL("../../native/maister-darwin-egress-peer.c", import.meta.url),
+      await compileDarwinBinary({
+        source: new URL(
+          "../../native/maister-darwin-egress-peer.c",
+          import.meta.url,
         ),
-        "-o",
-        verifier,
-      ]);
+        output: verifier,
+        flags: ["-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-lbsm"],
+      });
       server.listen(socketPath);
       await once(server, "listening");
 

@@ -5,11 +5,14 @@ import os
 from pathlib import Path
 import runpy
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
+from unittest import mock
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -134,6 +137,13 @@ class WorkspaceControls(unittest.TestCase):
         ):
             with self.subTest(grant=grant), self.assertRaises(Refused):
                 capture_view(grant)
+        nested_dir = self.checkout / "nested"
+        nested_dir.mkdir()
+        nested_secret = nested_dir / "secret.txt"
+        nested_secret.write_text("nested")
+        with self.assertRaises(Refused):
+            capture_view(WorkspaceGrant("worktree", 1, self.checkout, (nested_secret,)))
+
         workspace = WorkspaceGrant("worktree", 1, self.checkout)
         alias = self.checkout / "alias"
         alias.symlink_to(self.sealed)
@@ -379,20 +389,147 @@ class WorkspaceControls(unittest.TestCase):
             self.assertIn(pair, pairs)
 
         gate = launcher["GATE"]
-        self.assertIn("NoNewPrivs", gate)
-        self.assertIn("CapEff", gate)
-        self.assertIn("S_ISSOCK", gate)
-        self.assertIn("/run/maister-egress", gate)
-        self.assertIn("st_ctime_ns", gate)
-        self.assertIn("st_mode", gate)
+        gate_code = compile(gate, "GATE", "exec")
+
+        def run_gate(
+            header_json: str,
+            *,
+            pid: int = 1,
+            uid: int | None = None,
+            gid: int | None = None,
+            no_new_privs: str = "1",
+            cap_eff: str = "0000000000000000",
+            ns_suffix: str = "isolated",
+            cwd: str = "/workspace",
+            home_entries: list[str] | None = None,
+            home_mode: int = 0o700,
+            egress_entries: list[str] | None = None,
+            egress_exists: bool | None = None,
+            mount_stat_override: dict[str, tuple[int, int, int, int, bool]] | None = None,
+            handshake_byte: bytes = b"1",
+        ) -> tuple[list[bytes], tuple[str, list[str], dict[str, str]]]:
+            parsed_ns, parsed_mounts, expected_uid, expected_gid = json.loads(header_json)
+            actual_uid = expected_uid if uid is None else uid
+            actual_gid = expected_gid if gid is None else gid
+            stat_map: dict[str, tuple[int, int, int, int, bool]] = {
+                entry[0]: (entry[1], entry[2], entry[3], entry[4], entry[5])
+                for entry in parsed_mounts
+            }
+            if mount_stat_override:
+                stat_map.update(mount_stat_override)
+            has_egress = "/run/maister-egress/egress.sock" in stat_map
+            egress_present = has_egress if egress_exists is None else egress_exists
+            written: list[bytes] = []
+            exec_calls: list[tuple[str, list[str], dict[str, str]]] = []
+            status_text = (
+                f"Name:\tpython3\nNoNewPrivs:\t{no_new_privs}\n"
+                f"CapInh:\t0000000000000000\nCapPrm:\t0000000000000000\n"
+                f"CapEff:\t{cap_eff}\nCapBnd:\t0000000000000000\nCapAmb:\t0000000000000000\n"
+            )
+
+            def fake_stat(path: str, follow_symlinks: bool = True):
+                if path == "/tmp/home":
+                    return types.SimpleNamespace(st_dev=1, st_ino=1, st_ctime_ns=1, st_mode=stat.S_IFDIR | home_mode)
+                if path in stat_map:
+                    dev, ino, ctime_ns, mode, _ = stat_map[path]
+                    return types.SimpleNamespace(st_dev=dev, st_ino=ino, st_ctime_ns=ctime_ns, st_mode=mode)
+                raise FileNotFoundError(path)
+
+            def fake_statvfs(path: str):
+                _, _, _, _, writable = stat_map[path]
+                return types.SimpleNamespace(f_flag=0 if writable else os.ST_RDONLY)
+
+            def fake_listdir(path: str = "."):
+                if path == "/tmp/home":
+                    return [] if home_entries is None else home_entries
+                if path == "/run/maister-egress":
+                    return ["egress.sock"] if egress_entries is None else egress_entries
+                return []
+
+            def fake_lexists(path: str):
+                if path == "/run/maister-egress":
+                    return egress_present
+                return False
+
+            def fake_execve(prog: str, argv: list[str], env: dict[str, str]):
+                exec_calls.append((prog, argv, env))
+
+            class _FakeNull:
+                def __enter__(self):
+                    return self
+                def __exit__(self, *_a):
+                    return False
+                def fileno(self):
+                    return 99
+
+            orig_open = open
+
+            def fake_open(path, *a, **kw):
+                if path == "/dev/null":
+                    return _FakeNull()
+                return orig_open(path, *a, **kw)
+
+            with (
+                mock.patch.object(sys, "argv", ["GATE", header_json, "pass", "arg1"]),
+                mock.patch.dict(os.environ, {"HOME": "/tmp/home"}, clear=False),
+                mock.patch.object(os, "getpid", return_value=pid),
+                mock.patch.object(os, "getuid", return_value=actual_uid),
+                mock.patch.object(os, "getgid", return_value=actual_gid),
+                mock.patch.object(os, "getcwd", return_value=cwd),
+                mock.patch.object(os, "stat", side_effect=fake_stat),
+                mock.patch.object(os, "statvfs", side_effect=fake_statvfs),
+                mock.patch.object(os, "listdir", side_effect=fake_listdir),
+                mock.patch.object(os.path, "lexists", side_effect=fake_lexists),
+                mock.patch.object(os, "readlink", side_effect=lambda p: f"ns:[{p.rsplit('/', 1)[-1]}-{ns_suffix}]"),
+                mock.patch.object(os, "write", side_effect=lambda _fd, data: (written.append(data), len(data))[1]),
+                mock.patch.object(os, "read", return_value=handshake_byte),
+                mock.patch.object(os, "dup2"),
+                mock.patch.object(os, "execve", side_effect=fake_execve),
+                mock.patch.object(Path, "read_text", return_value=status_text),
+                mock.patch("builtins.open", side_effect=fake_open),
+            ):
+                exec(gate_code, {})
+            self.assertEqual(len(exec_calls), 1)
+            return written, exec_calls[0]
 
         # Verify evidence entries carry the 6-tuple (destination, device, inode, ctime_ns, mode, writable).
         egress = self.bind_egress_socket(self.root / "egress-evidence" / "egress.sock", mode=0o600)
-        egress_view = capture_view(WorkspaceGrant("none", 1, egress_socket=egress))
+        egress_view = capture_view(WorkspaceGrant("none", 1, egress_socket=egress, network="allowlist"))
         egress_command = launcher["sandbox_command"](egress_view, {}, "pass", ())
-        header = json.loads(egress_command[egress_command.index(gate) + 1])
+        egress_header_json = egress_command[egress_command.index(gate) + 1]
+        header = json.loads(egress_header_json)
         self.assertEqual(len(header[1]), 1)
         self.assertEqual(len(header[1][0]), 6)
+
+        # Execute GATE with valid allowlist view -> emits readiness 'R' and execs target.
+        written, exec_call = run_gate(egress_header_json)
+        self.assertEqual(written, [b"R"])
+        self.assertEqual(exec_call[0], "/usr/bin/python3")
+
+        # Execute GATE refusal cases -> every security boundary mismatch exits 125 before exec.
+        dest, dev, ino, ctime_ns, mode, writable = header[1][0]
+        for label, overrides in (
+            ("no_new_privs_zero", {"no_new_privs": "0"}),
+            ("non_zero_cap_eff", {"cap_eff": "0000000000000001"}),
+            ("wrong_uid", {"uid": os.getuid() + 1}),
+            ("wrong_pid", {"pid": 2}),
+            ("wrong_cwd", {"cwd": "/"}),
+            ("ctime_tampered", {"mount_stat_override": {dest: (dev, ino, ctime_ns + 1, mode, writable)}}),
+            ("mode_tampered", {"mount_stat_override": {dest: (dev, ino, ctime_ns, stat.S_IFSOCK | 0o644, writable)}}),
+            ("not_a_socket", {"mount_stat_override": {dest: (dev, ino, ctime_ns, stat.S_IFREG | 0o600, writable)}}),
+            ("readonly_mount", {"mount_stat_override": {dest: (dev, ino, ctime_ns, mode, False)}}),
+            ("extra_egress_entry", {"egress_entries": ["egress.sock", "extra"]}),
+            ("bad_handshake", {"handshake_byte": b"0"}),
+        ):
+            with self.subTest(gate_refusal=label), self.assertRaises(SystemExit) as raised:
+                run_gate(egress_header_json, **overrides)
+            self.assertEqual(raised.exception.code, 125)
+
+        offline_command = launcher["sandbox_command"](view, {}, "pass", ())
+        offline_header_json = offline_command[offline_command.index(gate) + 1]
+        with self.assertRaises(SystemExit) as offline_raised:
+            run_gate(offline_header_json, egress_exists=True)
+        self.assertEqual(offline_raised.exception.code, 125)
 
         # Forged view claiming an egress_socket without the corresponding mount must fail.
         forged_view = type(view)(

@@ -105,8 +105,9 @@ function invalidSettings(): MaisterError {
 export async function readSettingsBody<T>(
   request: Request,
   schema: z.ZodType<T>,
+  opts?: { requireOrigin?: boolean },
 ): Promise<T> {
-  assertIsolationMutationOrigin(request);
+  if (opts?.requireOrigin !== false) assertIsolationMutationOrigin(request);
   let input: unknown;
 
   try {

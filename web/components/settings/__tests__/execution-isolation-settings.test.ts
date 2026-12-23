@@ -4,14 +4,22 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 
+const { refreshMock } = vi.hoisted(() => ({
+  refreshMock: vi.fn(),
+}));
+
+vi.mock("next-intl", () => ({
+  useTranslations: () => (key: string, values?: Record<string, unknown>) =>
+    values ? `${key}:${JSON.stringify(values)}` : key,
+}));
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ refresh: refreshMock }),
+}));
+
 import {
   PlatformIsolationSettings,
   ProjectIsolationSettings,
 } from "@/components/settings/execution-isolation-settings";
-
-vi.mock("next-intl", () => ({
-  useTranslations: () => (key: string) => key,
-}));
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -41,7 +49,7 @@ describe("Isolation settings", () => {
       wrap: (isolation: unknown) => ({ isolation }),
     },
   ])(
-    "blocks $name resubmission after a stale revision",
+    "blocks $name resubmission after a stale revision and uses semantic danger token",
     async ({ editor, url, wrap }) => {
       const host = document.createElement("div");
 
@@ -103,12 +111,19 @@ describe("Isolation settings", () => {
             value: { network: "allowlist", toolIds: [] },
           }),
         );
-        expect(host.querySelector("[role=alert]")?.textContent).toBe(
-          "isolation_settings_revision_changed",
-        );
+        const alert = host.querySelector("[role=alert]");
+
+        expect(alert?.textContent).toBe("isolation_settings_revision_changed");
+        expect(alert?.className).toContain("text-danger");
+        expect(alert?.className).not.toContain("text-amber-2");
         expect(
           form.querySelector("button[type=submit]:disabled"),
         ).not.toBeNull();
+        expect(
+          Array.from(form.querySelectorAll("button")).find((button) =>
+            button.textContent?.includes("isolationReload"),
+          ),
+        ).toBeDefined();
       } finally {
         vi.unstubAllGlobals();
         await act(async () => root.unmount());
@@ -116,4 +131,161 @@ describe("Isolation settings", () => {
       }
     },
   );
+
+  it("reloads fresh platform settings after 409 and preserves dirty drafts across same-revision rerenders", async () => {
+    const host = document.createElement("div");
+
+    document.body.append(host);
+    const root = createRoot(host);
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            code: "CONFLICT",
+            details: { reason: "isolation_settings_revision_changed" },
+          },
+          { status: 409 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          version: 1,
+          revision: 9,
+          value: { network: "allowlist" },
+        }),
+      );
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      await act(async () =>
+        root.render(createElement(PlatformIsolationSettings, { initial })),
+      );
+      expect(host.textContent).toContain("isolationNoRestriction");
+
+      const textarea = host.querySelector("textarea")!;
+      const form = host.querySelector("form")!;
+
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(
+          HTMLTextAreaElement.prototype,
+          "value",
+        )?.set?.call(textarea, '{"workspace":"repo_read"}');
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+
+      // Unrelated parent re-render with the same revision preserves dirty draft.
+      await act(async () =>
+        root.render(
+          createElement(PlatformIsolationSettings, {
+            initial: { ...initial },
+          }),
+        ),
+      );
+      expect(host.querySelector("textarea")?.value).toBe(
+        '{"workspace":"repo_read"}',
+      );
+
+      await act(async () =>
+        form.dispatchEvent(
+          new Event("submit", { bubbles: true, cancelable: true }),
+        ),
+      );
+
+      const reloadButton = Array.from(form.querySelectorAll("button")).find(
+        (button) => button.textContent?.includes("isolationReload"),
+      );
+
+      expect(reloadButton).toBeDefined();
+      await act(async () => reloadButton?.click());
+
+      expect(fetchMock.mock.calls[1]?.[0]).toBe(
+        "/api/admin/execution-isolation",
+      );
+      expect(host.textContent).toContain('"revision":9');
+      expect(host.querySelector("textarea")?.value).toBe(
+        JSON.stringify({ network: "allowlist" }, null, 2),
+      );
+      expect(host.querySelector("[role=alert]")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
+  it("refreshes project isolation settings via router.refresh() on Reload", async () => {
+    refreshMock.mockClear();
+    const host = document.createElement("div");
+
+    document.body.append(host);
+    const root = createRoot(host);
+
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      Response.json(
+        {
+          code: "CONFLICT",
+          details: { reason: "isolation_settings_revision_changed" },
+        },
+        { status: 409 },
+      ),
+    );
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      await act(async () =>
+        root.render(
+          createElement(ProjectIsolationSettings, {
+            initial,
+            slug: "example",
+          }),
+        ),
+      );
+      const textarea = host.querySelector("textarea")!;
+      const form = host.querySelector("form")!;
+
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(
+          HTMLTextAreaElement.prototype,
+          "value",
+        )?.set?.call(textarea, '{"workspace":"repo_read"}');
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () =>
+        form.dispatchEvent(
+          new Event("submit", { bubbles: true, cancelable: true }),
+        ),
+      );
+
+      const reloadButton = Array.from(form.querySelectorAll("button")).find(
+        (button) => button.textContent?.includes("isolationReload"),
+      );
+
+      await act(async () => reloadButton?.click());
+      expect(refreshMock).toHaveBeenCalledOnce();
+
+      await act(async () =>
+        root.render(
+          createElement(ProjectIsolationSettings, {
+            initial: {
+              version: 1,
+              revision: 8,
+              value: { workspace: "repo_read" },
+            },
+            slug: "example",
+          }),
+        ),
+      );
+
+      expect(host.textContent).toContain('"revision":8');
+      expect(host.querySelector("[role=alert]")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
 });

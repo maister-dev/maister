@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 
 import { captureDarwinExecutableIdentity, launchDarwinIsolationProbe } from "../../scripts/isolation/darwin-launch";
 import { prepareSeatbeltProfile } from "../../src/seatbelt-profile";
+import { compileDarwinBinary } from "./darwin-test-binaries";
 
 import {
   proveReplacedWorkspaceRefused,
@@ -31,7 +32,7 @@ test(
 );
 
 test(
-  "IT-EDGE-ISO-18 a replaced workspace root prevents dispatch and preserves the operational sibling",
+  "IT-EDGE-ISO-18 concurrent root substitution, symlink/hardlink aliases, sibling runtime objects, Git ref/OID updates, and operational_delivery_forbidden",
   { timeout: 30_000 },
   async () => {
     await withWorktreeFixture(proveReplacedWorkspaceRefused);
@@ -43,13 +44,11 @@ test(
   { timeout: 45_000 },
   async () => {
     await withWorktreeFixture(async (fixture) => {
-      const gatePath = join(fixture.root, "gate");
-
-      await execute(
-        "/usr/bin/clang",
-        ["-Wall", "-Wextra", "-Werror", gateSource, "-o", gatePath],
-        { timeout: 10_000 },
-      );
+      const gatePath = await compileDarwinBinary({
+        source: gateSource,
+        output: join(fixture.root, "gate"),
+        timeoutMs: 10_000,
+      });
       await proveRestrictedWorktree(fixture, async (input) => {
         const executableIdentity = await captureDarwinExecutableIdentity(input.executable);
         const profile = await prepareSeatbeltProfile(input.profile);

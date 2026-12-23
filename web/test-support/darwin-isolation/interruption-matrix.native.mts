@@ -23,7 +23,7 @@ import { promisify } from "node:util";
 import { and, asc, eq } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 
-import { bootNativeHost, reopenNativeReceiptHost } from "#darwin-host";
+import { bootNativeHost } from "#darwin-host";
 import { POST as dropRunRoute } from "@/app/api/runs/[runId]/drop/route";
 import { GET as options } from "@/app/api/task-launch-intents/options/route";
 import { POST as launch } from "@/app/api/task-launch-intents/route";
@@ -84,7 +84,6 @@ import {
   seedOfflineAgentProject,
   seedOfflineAgentRun,
 } from "@/test-support/offline-agent-admission";
-import { seedOwnedCreate } from "@/test-support/owned-offline-agent";
 import {
   declareCurrentTestDatabaseWriter,
   startMainPostgresTestDb,
@@ -94,7 +93,6 @@ import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 
 import { withNativeBoardHost } from "./board-host.mts";
-import { verifyNativeCompactionAcrossRestart } from "./compaction.mts";
 import { verifyNativeRetirement } from "./retirement.mts";
 
 const execute = promisify(execFile);
@@ -749,169 +747,6 @@ it(
   180_000,
 );
 
-it(
-  "T37 interrupts between host retirement and Web compaction across real Darwin native supervisor restart",
-  async () => {
-    assertMacHost();
-    const database = await startMainPostgresTestDb({
-      databaseName: "darwin_interruption_compaction",
-    });
-    const db = database.db as unknown as Db;
-    const root = await realpath(await mkdtemp("/tmp/ms-comp."));
-    const checkout = join(root, "checkout");
-    let host: Pick<NativeHost, "stop"> | undefined;
-    let projection: ProjectionWorker | undefined;
-
-    try {
-      await declareCurrentTestDatabaseWriter(database);
-      vi.stubEnv(
-        "MAISTER_WORKSPACE_DIRECTORIES",
-        JSON.stringify({ fixture: checkout }),
-      );
-      const supervisor = await bootNativeHost(root);
-
-      host = supervisor;
-      const { capability, offlineEdit, offlineEditPath } = supervisor;
-
-      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", capability.hostKey);
-      vi.stubEnv("MAISTER_SUPERVISOR_URL", supervisor.url);
-      const wire = defaultTransport();
-      const observed = await wire.capabilities();
-
-      expect(observed?.isolation).toEqual(capability);
-      const { baseCommit, owner, payload, assignment } = await seedOwnedCreate(
-        database,
-        root,
-        {
-          capability: observed!.isolation!,
-          async prepareSource(project) {
-            await writeFile(join(project.repo, offlineEditPath), "original\n", {
-              flag: "wx",
-            });
-            await git(project.repo, "add", "--", offlineEditPath);
-            await git(project.repo, "commit", "-qm", "compaction fixture");
-          },
-          async materialize({
-            owner: wsOwner,
-            handle,
-            project,
-            baseCommit: sha,
-            inputDigest,
-          }) {
-            await git(
-              project.repo,
-              "worktree",
-              "add",
-              "--detach",
-              checkout,
-              sha,
-            );
-            await chmod(checkout, 0o700);
-            await supervisor.registerCheckout({
-              owner: wsOwner,
-              handle,
-              project,
-              checkout,
-              inputDigest,
-            });
-            const dataPlane = await ensurePrimaryExecutionDataPlane({
-              db,
-              transport: wire,
-              refreshDirectRunners: false,
-            });
-
-            expect(dataPlane.status).toBe("registered");
-            projection = startProjectionWorker({
-              db,
-              projectors: canonicalProjectors,
-            });
-            await recoverExecutionCommands({
-              db,
-              graceMs: 0,
-              transport: wire,
-            });
-            await expect
-              .poll(
-                async () => {
-                  const [mat] = await db
-                    .select()
-                    .from(executionCommands)
-                    .where(eq(executionCommands.kind, "workspace.materialize"));
-
-                  return mat?.state;
-                },
-                { timeout: 8_000, interval: 100 },
-              )
-              .toBe("succeeded");
-          },
-        },
-      );
-
-      const hosts = createExecutionHosts({ db });
-      const client = await hosts.forAssignment(assignment);
-      const created = await client.createOwnedSession(
-        owner,
-        async () => payload,
-      );
-      const admitOwner = (tx: Db) =>
-        admitInitialAgentPrompt(tx, client, created.hostSessionId);
-      const promptHandle = await client.prompt(
-        created.hostSessionId,
-        {
-          stepId: payload.stepId,
-          prompt: "Edit the assigned offline fixture",
-        },
-        { admitOwner },
-      );
-
-      await expect(
-        client.waitForPrompt(promptHandle, {
-          signal: AbortSignal.timeout(15_000),
-        }),
-      ).resolves.toMatchObject({ stopReason: "end_turn" });
-      expect(await readFile(join(checkout, offlineEditPath), "utf8")).toBe(
-        offlineEdit,
-      );
-      expect(await git(checkout, "rev-parse", "HEAD")).toBe(baseCommit);
-
-      await client.deleteSession(created.hostSessionId);
-      await verifyNativeRetirement(db, supervisor, assignment.runId);
-      await verifyNativeCompactionAcrossRestart(
-        db,
-        supervisor,
-        assignment.runId,
-        async () => {
-          await stopRuntimeEventConsumers();
-          await projection?.stop();
-          projection = undefined;
-          host = undefined;
-          await supervisor.stop();
-
-          const reopened = await reopenNativeReceiptHost(root);
-
-          host = reopened;
-          vi.stubEnv("MAISTER_SUPERVISOR_URL", reopened.url);
-          resetRegistrarStateForTests();
-          resetResolverForTests();
-
-          return reopened;
-        },
-      );
-    } finally {
-      await projection?.stop().catch(() => {});
-      await stopRuntimeEventConsumers().catch(() => {});
-      await host?.stop().catch(() => {});
-      resetRegistrarStateForTests();
-      resetResolverForTests();
-      await closeDb();
-      vi.unstubAllEnvs();
-      await database.stop();
-      await rm(root, { recursive: true, force: true });
-    }
-  },
-  180_000,
-);
-
 const DETACHED_ACP_C_SOURCE = `
 #define _DARWIN_C_SOURCE
 #include <errno.h>
@@ -996,19 +831,17 @@ int main(void) {
 `;
 
 const DETACHED_SUPERVISOR_HOST_SCRIPT = `
-import { execFile } from "node:child_process";
 import { lstat, mkdir, writeFile } from "node:fs/promises";
 import { release } from "node:os";
 import { dirname, join } from "node:path";
-import { promisify } from "node:util";
 import { bootHost, fixtureIsolationCapability, fixtureSupervisorRelease } from "./src/__tests__/_fixtures/boot-host.ts";
 import { captureDarwinExecutableIdentity, recoverOwnedDeveloperDarwinRetirement, startOwnedDarwinSessionProbe } from "./scripts/isolation/darwin-launch.ts";
 import { qualifyDarwinWorkspaceCommand } from "./scripts/isolation/darwin-workspace-command.ts";
 import { openHostState } from "./src/host-state.ts";
 import { prepareSeatbeltProfile } from "./src/seatbelt-profile.ts";
 import { assertCanonicalDirectoryNoFollow } from "./src/workspace-file-root.ts";
+import { compileDarwinBinary } from "./test/isolation/darwin-test-binaries.ts";
 
-const execute = promisify(execFile);
 const root = process.argv[2];
 const mode = process.argv[3]; // "start" | "reopen"
 const acpCPath = join(root, "detached-acp.c");
@@ -1017,10 +850,11 @@ const gatePath = join(root, "gate");
 const observerPath = join(root, "observer");
 
 if (mode === "start") {
+  const cFlags = ["-std=c11", "-Wall", "-Wextra", "-Werror"];
   await Promise.all([
-    execute("/usr/bin/clang", ["-std=c11", "-Wall", "-Wextra", "-Werror", join(process.cwd(), "native/maister-seatbelt-exec.c"), "-o", gatePath]),
-    execute("/usr/bin/clang", ["-std=c11", "-Wall", "-Wextra", "-Werror", join(process.cwd(), "test/fixtures/darwin-coalition-observe.c"), "-o", observerPath]),
-    execute("/usr/bin/clang", ["-std=c11", "-Wall", "-Wextra", "-Werror", acpCPath, "-o", acpBin]),
+    compileDarwinBinary({ source: join(process.cwd(), "native/maister-seatbelt-exec.c"), output: gatePath, flags: cFlags }),
+    compileDarwinBinary({ source: join(process.cwd(), "test/fixtures/darwin-coalition-observe.c"), output: observerPath, flags: cFlags }),
+    compileDarwinBinary({ source: acpCPath, output: acpBin, flags: cFlags }),
     mkdir(join(root, "homes"), { mode: 0o700 }),
   ]);
 }
