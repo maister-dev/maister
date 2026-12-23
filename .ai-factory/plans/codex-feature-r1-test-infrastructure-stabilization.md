@@ -7,7 +7,7 @@ Planning review master: [bac7508790df3c523cfa6633aa66470a0673c980](https://githu
 Implementation base: [177e92cda01b66ce0c01026589dc09595b0497ed](https://github.com/maister-dev/maister/commit/177e92cda01b66ce0c01026589dc09595b0497ed)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
 
-**Progress** — 24 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
+**Progress** — 25 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
 
 | Phase | Complete | In progress | Conditional, waiting for evidence | Other open |
 | --- | --- | --- | --- | --- |
@@ -19,10 +19,10 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 6 — Large integration suites and support | T22, T23, T24, T25 | — | — | — |
 | 7 — E2E fixture architecture | T26a, T29, T30 | T26, T27, T28 | — | — |
 | 8 — Semantic deduplication and coverage preservation | T31, T32, T33 | T34 | — | — |
-| 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T38, T39 | — | — |
+| 9 — CI orchestration and resource optimization | T35, T35a, T36, T38 | T37, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: Company order replays, event stream ownership and browser fixture isolation. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: Company, WSS transport and specialist browser replays. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -154,6 +154,7 @@ Commands are run separately from the repository root after `pnpm install --froze
   - [x] Record simultaneous RSS by executable role at peak tree RSS and separate per-role maxima. Verify sums and missing observations on both Node lines.
   - [x] Separate shared-slot queue time from command time. Verify PID, acquired slot and elapsed time after owner death at limits one and two.
   - [x] Distinguish an unavailable list from missing or invalid Docker stats. Record loss and any disappearance on a separate labelled list, without accepting partial values. Verify the private report and job counters on both Node lines.
+  - [x] Quantified long-sample loss on Darwin in all three development shards. 1033, 4083 and 1114 process observations, no failed reads or missed ticks, 9/14/12 Docker stats losses, each with a confirmed departure, and one temporary-directory sample failure on part 2. Keep VM totals and missed peaks unknown.
   - [ ] Calibrate VM, longer-duration overhead and lost samples across comparable hosts.
 - [ ] **T04 M** Capture raw baseline for representative unit, PG, A/B, isolation and browser cases and run the complete current local partitions specified in Phase 10 now. Use authorized historical installed receipts only for the values they actually supply. Record two baselines when blocked, one as-found for failure and one corrected reference with only proven repairs for performance. Use identical instrumentation on both arms. Never compare a shortened failed run with a full passing run. Publish the frozen comparison recipe in the existing analytics. Record incomplete hosted strata for the first separately authorized instrumented base. Do not apply optimizations to a stratum before the relevant baseline and thresholds exist.
   - [x] Capture six original PG runs, the 39-suite External run with its failure, browser setup and local regression results.
@@ -680,12 +681,12 @@ node scripts/validate-requirement-coverage.mjs --group operational-preparation-r
   - [x] Compare the three hosted A/B Web job walls on the first attempts of 51013149111, 50889339433 and 50830484116. Separate index skew from per-module cost evidence.
   - [x] Retain development measurements on 838a2894f with 28 files per shard. Wall times were 1,031.42 s, 3,830.85 s and 996.05 s for 399, 501 and 393 tests. Reject this triplet for scheduling because the first shard reported two unhandled errors.
   - [ ] Benchmark comparable real shard receipts and validate estimates, worst time, total compute, memory and variability against measured controls before considering a switch.
-- [ ] **T38 C** Attribute install/build/download costs and memory by lane. Trial reuse of matching pnpm store and browser binaries by OS, architecture, runtime, version and lockfile. Keep frozen install and native dependency verification. Use C7 build proof only for compatible owners. Compare worker ceilings against aggregate CPU, RSS, VM and PG headroom. Separate queue time from work. `scripts/heavy-check.py` holds an inherited descriptor through exec. Never nest another lock-taking command in the same one-slot owner. Count child jobs launched outside that guard, including MCP prebuilds and direct Node invocations. Verify lock release after child termination across two worktrees. Preserve heavy-check locking, serial production work and Intel compile cache, Colima profile, private daemon cleanup and projection concurrency. No reuse of mutable databases, node_modules or running daemons across jobs.
+- [x] **T38 C** Attribute install/build/download costs and memory by lane. Trial reuse of matching pnpm store and browser binaries by OS, architecture, runtime, version and lockfile. Keep frozen install and native dependency verification. Use C7 build proof only for compatible owners. Compare worker ceilings against aggregate CPU, RSS, VM and PG headroom. Separate queue time from work. `scripts/heavy-check.py` holds an inherited descriptor through exec. Never nest another lock-taking command in the same one-slot owner. Count child jobs launched outside that guard, including MCP prebuilds and direct Node invocations. Verify lock release after child termination across two worktrees. Preserve heavy-check locking, serial production work and Intel compile cache, Colima profile, private daemon cleanup and projection concurrency. No reuse of mutable databases, node_modules or running daemons across jobs.
   - [x] Attribute successful setup, frozen dependency and Playwright install steps across three first attempts. Exclude queue time, skipped work, failures and inherited outcomes from cost totals. Confirm the existing pnpm store cache and lockfile key.
   - [x] Verify receipt creation before dependencies exist in a clean detached checkout with an offline frozen install. Observe zero Docker samples with the unreachable endpoint.
   - [x] Attribute the shared-slot waits of 958,724 and 252,666 ms separately from browser phase spans. Check both completed receipts with zero cleanup errors and retain the one container departure during sampling as incomplete memory evidence.
   - [x] Verify one-slot ownership between the untouched 177e92cda worktree and the candidate on both local Node versions. After a confirmed waiter and SIGKILL of the holder, observe acquisition in 252 ms and 250 ms respectively, then a clean exit.
-  - [ ] Compare matching install, browser provisioning and resource headroom before any further cache or worker changes.
+  - [x] Retain the existing lockfile-keyed pnpm cache and one-worker ceilings. Successful ubuntu-latest jobs on first attempts 50830484116, 50889339433 and 51013149111 had median frozen install 12 s (42), Chromium provisioning 21 s (18) and both browsers 29 s (5). In job 157081648100 the 442 s outlier included 50 + 376 s of apt fetches and 8.3 s for browser binaries and FFmpeg. The two passing Darwin development shards peaked at 3289472 and 2382528 KiB of sampled process RSS with 14 and 12 container departures during stats. Neither hosted VM headroom nor a net cache benefit was demonstrated. Reject an extra cache or higher concurrency.
 - [ ] **T39 M** Integrate the C1 sampler and inventory receipts per job/attempt including selection, source SHA, build identity, first failure, exit and cleanup even after cancellation where possible. Test wrong SHA, partial uploads, mixed attempts, unexpected skips and empty selection. Separate diagnostic retention from required signed evidence. Write sidecar receipts outside existing strict isolation and Stage D payloads, upload even on failure where possible, and test name/path changes against `scripts/isolation-ci-workflow.test.mjs`, `scripts/isolation-ci-evidence.test.mjs` and `scripts/stage-d-qualification.test.mjs`. Do not upload unreviewed auth state, raw cores, environment, private logs or per-sample traces. Keep a sanitized, bounded summary on unexpected interruption. Update `CONTRIBUTING.md` and the analytics with exact partition commands and current budgets.
   - [x] Capture local resource and selection receipts with revision, job and attempt fields. Verify the peer and lane refusal tests.
   - [x] Wire bounded diagnostics for External and A/B Web and Supervisor. Exercise the External and Supervisor report join locally and reject identity, selection and build drift.
@@ -1267,6 +1268,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C4 delegation 2 × 132/132, Web typecheck, lint and requirement inventory. Invalid flow state keeps the actual installed revision and explicitly clears its enabled pointer.
 
 - C5 four Company adverse-order controls passed after moving fixture home substitution behind Testcontainers discovery. Keep prompt acceptance running through projection interruption. Verify the complete shuffled histories separately.
+
+- C9 no cache or worker expansion. APT transfer dominated the 442 s outlier. The existing store cache is configured in twenty setup blocks. A passing pair of development shards does not validate a new shard split.
 
 ## Commit Plan
 
