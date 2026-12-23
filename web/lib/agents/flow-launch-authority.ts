@@ -7,11 +7,11 @@ import type {
   TaskLaunchServerSource,
   TaskLaunchServerSourceSnapshot,
 } from "@/lib/tasks/launch-server-source";
-import type { AgentExecutionPolicyRecommendation } from "@/lib/db/schema";
 
 import { and, eq } from "drizzle-orm";
 
 import { buildAgentActivitySnapshot } from "./activity-snapshot";
+import { buildAgentFlowLaunchOverlay } from "./flow-agent-launch";
 import { loadAgentContext } from "./launch-runtime";
 import { assertScheduledRequestMatches } from "./scheduled-request-store";
 import { resolveScheduledRequestFlowRevision } from "./scheduled-request-flow";
@@ -146,19 +146,8 @@ async function agentTaskSourceSnapshot(
       parentRunId: input.parentRunId ?? null,
       assignment: input.specialistAssignment,
     });
-  const instance = context.link
-    .executionPolicyOverride as AgentExecutionPolicyRecommendation | null;
-  const recommended = context.effective.parsed.recommended?.executionPolicy;
-  const autoApply = instance?.autoApply ?? recommended?.autoApply;
-  const onBudgetBreach =
-    instance?.onBudgetBreach ?? recommended?.onBudgetBreach;
-  const agentPolicyOverlay: AgentExecutionPolicyRecommendation | null =
-    autoApply || onBudgetBreach
-      ? {
-          ...(autoApply ? { autoApply } : {}),
-          ...(onBudgetBreach ? { onBudgetBreach } : {}),
-        }
-      : null;
+  const { agentPolicyOverlay, declaredBranchBase: branchBase } =
+    buildAgentFlowLaunchOverlay(context);
   const scheduledFlowRevisionId =
     flow && scheduledRequestSnapshot?.requestAtLaunch
       ? await resolveScheduledRequestFlowRevision(db, flow)
@@ -229,10 +218,6 @@ async function agentTaskSourceSnapshot(
     attemptId: reservation?.attemptId ?? null,
     ...(agentWorkspace ? { agentWorkspace } : {}),
   };
-  const branchBase =
-    context.link.branchBase ??
-    context.effective.parsed.recommended?.branch_base ??
-    null;
 
   return {
     version: 1,

@@ -9,7 +9,6 @@ import type { ChildInputOrigin } from "@/lib/orchestrator/native-child-input";
 import type { StateTransitionResult } from "@/lib/runs/state-transitions";
 import type { ReserveMessage } from "@/lib/tokens/operator-admission";
 import type {
-  AgentSessionStartOptions,
   ReworkChildRunResult,
   SendAgentMessageResult,
 } from "./launch-types";
@@ -18,6 +17,7 @@ import { and, eq } from "drizzle-orm";
 import pino from "pino";
 
 import { admitAgentGenerationTurn } from "./generation-turn";
+import { startAgentSession } from "./session-driver";
 import {
   acceptAgentSteer,
   steerAnswerTurn,
@@ -49,11 +49,6 @@ const log = pino({
   name: "agents-launch",
   level: process.env.LOG_LEVEL ?? "info",
 });
-
-export type StartAgentSessionFn = (
-  runId: string,
-  opts?: AgentSessionStartOptions,
-) => Promise<void>;
 
 export type SendAgentMessageOptions = {
   db?: ExecutionDb | NodePgDatabase;
@@ -176,11 +171,10 @@ async function agentMessageAnswer(
 }
 
 /** Acceptance persists before any capacity or host operation. */
-export async function executeSendAgentMessage(
+export async function sendAgentMessage(
   childRunId: string,
   prompt: string,
-  opts: SendAgentMessageOptions,
-  startSession: StartAgentSessionFn,
+  opts: SendAgentMessageOptions = {},
 ): Promise<SendAgentMessageResult> {
   const _db = (opts.db ?? getDb()) as ExecutionDb;
   const hosts = opts.executionHosts ?? createExecutionHosts({ db: _db });
@@ -238,7 +232,7 @@ export async function executeSendAgentMessage(
   const claim = await claimAgentMessage(_db, turn.id, host);
 
   if (claim.kind === "claimed") {
-    await startSession(childRunId, {
+    await startAgentSession(childRunId, {
       db: _db,
       executionHosts: hosts,
       agentTurnId: claim.turn.id,
@@ -433,11 +427,10 @@ async function claimAgentReworkInTx(
 // has already verified the child is a direct child of the bound orchestrator and
 // in Review. Never exposes acp_session_id. Mirrors sendAgentMessage's parked
 // claim-then-startAgentSession mechanics.
-export async function executeReworkChildRun(
+export async function reworkChildRun(
   childRunId: string,
   prompt: string,
-  opts: ReworkChildRunOptions,
-  startSession: StartAgentSessionFn,
+  opts: ReworkChildRunOptions = {},
 ): Promise<ReworkChildRunResult> {
   const _db = (opts.db ?? getDb()) as ExecutionDb;
   const hosts = opts.executionHosts ?? createExecutionHosts({ db: _db });
@@ -502,7 +495,7 @@ export async function executeReworkChildRun(
     );
   }
 
-  await startSession(childRunId, {
+  await startAgentSession(childRunId, {
     db: _db,
     executionHosts: hosts,
     assignmentId: claim.assignment?.id ?? null,

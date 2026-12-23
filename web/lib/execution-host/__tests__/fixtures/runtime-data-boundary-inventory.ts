@@ -1490,12 +1490,18 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       [["resolveFlowBoundAgent", "node:fs/promises.readFile", "read"]],
     ),
     ...classified(
-      "lib/agents/launch.ts",
+      "lib/agents/session-driver.ts",
+      "repository-worktree",
+      "worktree, repository, package and capability materialization on the shared checkout — Stage C repository cut",
+      [["assemblePromptAndCapabilities", "node:fs/promises.mkdir", "write"]],
+    ),
+    ...classified(
+      "lib/agents/session-workspace-prep.ts",
       "repository-worktree",
       "worktree, repository, package and capability materialization on the shared checkout — Stage C repository cut",
       [
-        ["prepareAndDispatch", "node:fs/promises.mkdir", "write"],
-        ["prepareAndDispatch", "node:fs/promises.lstat", "stat"],
+        ["prepareLocalWorkspaceCheckout", "node:fs/promises.mkdir", "write"],
+        ["prepareLocalWorkspaceCheckout", "node:fs/promises.lstat", "stat"],
       ],
     ),
     ...classified(
@@ -4136,7 +4142,12 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
   ...wrappers("lib/agents/launch.ts", "repository-worktree", [
     ["launchAgentRun", false],
     ["launchConsensusDraftAgentRun", false],
+  ]),
+  ...wrappers("lib/agents/session-driver.ts", "repository-worktree", [
     ["startAgentSession", false],
+  ]),
+  ...wrappers("lib/agents/session-workspace-prep.ts", "repository-worktree", [
+    ["prepareLocalWorkspaceCheckout", false],
   ]),
   ...wrappers("lib/agents/profile-mcp.ts", "repository-worktree", [
     ["packageSkillMaterializationRoots", false],
