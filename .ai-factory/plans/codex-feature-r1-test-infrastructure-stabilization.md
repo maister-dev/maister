@@ -7,7 +7,7 @@ Planning review master: [bac7508790df3c523cfa6633aa66470a0673c980](https://githu
 Implementation base: [177e92cda01b66ce0c01026589dc09595b0497ed](https://github.com/maister-dev/maister/commit/177e92cda01b66ce0c01026589dc09595b0497ed)
 Scope: 47 tasks, ten phase gates plus test-support agent guides.
 
-**Progress** — 28 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
+**Progress** — 29 of 47 parent tasks complete. Nested checks record verified portions of open tasks. The outstanding line under each partial task identifies what still prevents closure. A local checkpoint alone does not close a phase gate.
 
 | Phase | Complete | In progress | Conditional, waiting for evidence | Other open |
 | --- | --- | --- | --- | --- |
@@ -17,12 +17,12 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 4 — Typed domain fixtures | T13, T14, T15, T16 | — | — | — |
 | 5 — Systemic instability and incident closure | — | T17, T18, T19, T20, T21 | — | — |
 | 6 — Large integration suites and support | T22, T23, T24, T25 | — | — | — |
-| 7 — E2E fixture architecture | T26, T26a, T29, T30 | T27, T28 | — | — |
+| 7 — E2E fixture architecture | T26, T26a, T28, T29, T30 | T27 | — | — |
 | 8 — Semantic deduplication and coverage preservation | T31, T32, T33 | T34 | — | — |
 | 9 — CI orchestration and resource optimization | T35, T35a, T36, T38 | T37, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: remote transport diagnosis, shuffles, baseline and remaining profiles. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C5 outbound event ownership and C7 writer isolation. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -575,8 +575,9 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Trace Firefox SPC-08 through confirmation and NS_BINDING_ABORTED during history reload. Check the exact 201 receipt and initiative URL across three consumers. Require a successful full document request followed by the same heading and links in SPC-08.
   - [x] Reproduced NS_BINDING_ABORTED on a direct same-tab document GET as well as history reload. At faf171edc checked the SPA heading and 201 ID, read the committed URL in a fresh signed-in tab, reloaded it with HTTP 200 and rechecked the heading, then used all original task links. Three focused Firefox repetitions and two complete Product runs passed 15/15 each.
   - [x] On ef2e4a2fb the two-worker Firefox replay ran three publications and three release reviews in one invocation with distinct project pairs, task counters, Space IDs and receipts. All seven outcomes including authenticated setup passed without a retry.
+  - [x] Rejoin Product Firefox twice (15/15 each) and Chromium Spaces (5/5) with the new project counters at ef2e4a2fb. Match every title, project and attempt to independent collection.
   - [ ] Move remaining mutable scenarios to independent provisioning and verify concurrent writers.
-- [ ] **T28 M** Move auth setup, storageState, all direct fixtures.json readers, .runtime, fake-gh, stub sessions, logs and Git roots together under owned paths. Coordinate E2E_PORT and E2E_SUPERVISOR_PORT, preserve explicit allocation semantics. Use cancellation-aware owned preparation children, with the invocation environment before migration and seed. Keep migrations before server guard and login. Preserve volume-backed `live-company-brain-specialists.spec.ts` and `live-stand-specialists.spec.ts` with native seed and empty Run ledger. Reject incompatible mixed requests. Include `web/e2e/auth.setup.ts`, config-level `storageState`, Librarian runtime directories and `web/e2e/output-repair-rework.spec.ts` direct readers. Avoid copying mutable storage state across users. Cover unauthorized access and mixed project visibility with parallel workers.
+- [x] **T28 M** Move auth setup, storageState, all direct fixtures.json readers, .runtime, fake-gh, stub sessions, logs and Git roots together under owned paths. Coordinate E2E_PORT and E2E_SUPERVISOR_PORT, preserve explicit allocation semantics. Use cancellation-aware owned preparation children, with the invocation environment before migration and seed. Keep migrations before server guard and login. Preserve volume-backed `live-company-brain-specialists.spec.ts` and `live-stand-specialists.spec.ts` with native seed and empty Run ledger. Reject incompatible mixed requests. Include `web/e2e/auth.setup.ts`, config-level `storageState`, Librarian runtime directories and `web/e2e/output-repair-rework.spec.ts` direct readers. Avoid copying mutable storage state across users. Cover unauthorized access and mixed project visibility with parallel workers.
   - [x] Move auth and runtime paths in 45 browser/config files to private roots and reject mixed native selections before provisioning.
   - [x] Give the Vitest orchestrator its own registered browser state root before loading the shared supervisor. Exercise the complete delegation, park and resume over HTTP and SSE.
   - [x] Interrupt both standard and selected seeds and pre-migration allocation after moving Workbench Git to selected. Confirm exit 143, an empty owner sweep and no residual roots for all three.
@@ -584,7 +585,7 @@ The declaration lines below use the C6 cleanup checkpoint. Each inclusive range 
   - [x] Reject equal Web and Supervisor ports and out-of-range values in the real Playwright collection. Bind cookies and request origins to the configured baseURL in five specs. Verify the independent port-owner failure still releases its pool.
   - [x] Verify 31/31 budget, Consensus, Observatory, Product and localization titles on a non-default port pair with two Chromium workers.
   - [x] Validate distinct Execution A/B, Studio/live and Librarian endpoints, including both Librarian control servers. Probe equal pairs, out-of-range values and the real TSX import used by the Librarian Web child.
-  - [ ] Verify parallel visibility, port coordination and volume cleanup in the remaining profiles.
+  - [x] Confirm the six T26 specialist selections on owned endpoints, including the two-worker Product and visibility checks. Cross-check T08a real volume removal, T29 rejection and the native empty-ledger boundary. Private provider journeys still require a separately authorized target.
 - [x] **T29 M** Verify selected-only, full, filtered, empty and list collection. Make list metadata-only if selection parity is proven. Compare real journeys across EN/RU, role/name and scoped stable locators, focus/history, denial, SSE replay, recovery, files, Git and actual host interactions. Wait for the precise response or visible result. Exercise one and multiple workers, failing global setup and browser exit. Keep trace-on-failure where allowed and zero retries.
   - [x] Verify metadata-only lists, rejected empty selection, Spaces, Flow in Chromium and Firefox, and six Structured Ask results including RU.
   - [x] Exercise the full Knowledge Firefox selection including authored drafts, Inbox badge isolation and real clipboard reads. Match all 40 outcomes to the independent list.
@@ -1282,6 +1283,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 all six specialist selections match their independent lists. Focused Firefox cross-project writers pass with two workers at ef2e4a2fb. The isolated Company page witness passed with a closed clone at ef70eb5eb.
 
 - C4 T14/T16 selected cohorts verified in both project orders. Full local and platform-wide regression remains a separate gate.
+
+- C7 · T28. Joined the separate project publication receipts to the original Product and Spaces collections. All 35 outcomes passed on attempt zero. The dedicated volume probe established post-stop absence independently of live-provider access.
 
 ## Commit Plan
 
