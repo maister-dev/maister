@@ -1475,6 +1475,12 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       [["readInstalledAgentDefinition", "node:fs/promises.readFile", "read"]],
     ),
     ...classified(
+      "lib/execution-host/session-isolation.ts",
+      "repository-worktree",
+      "Read installed project agent definition markdown from DB-resolved sourcePath during offline admission to verify platform MCP grants",
+      [["readOfflineAdmission", "node:fs/promises.readFile", "read"]],
+    ),
+    ...classified(
       "../runtime/facade-launch.ts",
       "repository-worktree",
       "Resolve the installed MCP facade within the current tier's deployment. Web uses this only for the co-located launcher.",
@@ -4691,6 +4697,10 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
   ...wrappers("scripts/legacy-import/manifest-store.ts", "operator-import", [
     ["openImportManifestStore", true],
     ["readImportManifestRows", true],
+  ]),
+  ...wrappers("lib/execution-host/session-isolation.ts", "repository-worktree", [
+    ["assertCurrentSessionIsolation", false],
+    ["readOfflineAdmission", false],
   ]),
 ];
 

@@ -6,10 +6,13 @@ from pathlib import Path
 import runpy
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from uuid import uuid4
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from maister_linux_workspace import (
     Refused,

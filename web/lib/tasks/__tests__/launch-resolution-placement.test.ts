@@ -54,7 +54,9 @@ import {
   executionHosts,
   flowRevisions,
   flows,
+  platformAcpRunners,
   platformRuntimeSettings,
+  projects,
   tasks,
 } from "@/lib/db/schema";
 import { resolveFlowLaunchSettings } from "@/lib/tasks/launch-resolution";
@@ -127,13 +129,26 @@ function createFakeDb(hostRow: Record<string, unknown> | null) {
         if (table === flows) rows = [sampleFlow];
         else if (table === flowRevisions) rows = [sampleRevision];
         else if (table === platformRuntimeSettings)
-          rows = [{ id: "singleton", defaultRunnerId: "runner-1" }];
+          rows = [
+            {
+              id: "singleton",
+              defaultRunnerId: "runner-1",
+              revision: 0n,
+              policy: null,
+              admissionState: "prepare",
+            },
+          ];
+        else if (table === projects)
+          rows = [{ id: "proj-1", revision: 0n, policy: null }];
+        else if (table === platformAcpRunners)
+          rows = [{ id: "runner-1", revision: 0n, policy: null }];
         else if (table === executionHosts) rows = hostRow ? [hostRow] : [];
         else if (table === tasks) rows = [{ task: sampleTask, project: localProject }];
 
         const chain: Record<string, unknown> = {
           innerJoin: () => chain,
           where: () => chain,
+          orderBy: () => chain,
           limit: () => Promise.resolve(rows),
           for: () => Promise.resolve(rows),
           then: (

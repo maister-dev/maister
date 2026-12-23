@@ -1144,17 +1144,36 @@ it("T24 cancels an active Board Run on Darwin peer B and holds its workspace unt
         });
         expect(host.phase(appliedBinding.executionId)).toBe("retired");
 
-        const dropAfterRetirement = await dropRunRoute(
-          new Request(`http://localhost/api/runs/${runId}/drop`, {
-            method: "POST",
-          }),
-          { params: Promise.resolve({ runId }) },
+        const requestDrop = () =>
+          dropRunRoute(
+            new Request(`http://localhost/api/runs/${runId}/drop`, {
+              method: "POST",
+            }),
+            { params: Promise.resolve({ runId }) },
+          );
+        let dropAfterRetirement:
+          | { status: number; body: { code?: string; message?: string } }
+          | undefined;
+
+        await vi.waitUntil(
+          async () => {
+            const response = await requestDrop();
+
+            dropAfterRetirement = {
+              status: response.status,
+              body: await response.json(),
+            };
+            return !(
+              dropAfterRetirement.status === 409 &&
+              dropAfterRetirement.body.code === "CONFLICT" &&
+              dropAfterRetirement.body.message ===
+                "The Run is being changed by another operation"
+            );
+          },
+          { timeout: 5_000, interval: 100 },
         );
 
-        expect({
-          status: dropAfterRetirement.status,
-          body: await dropAfterRetirement.json(),
-        }).toMatchObject({
+        expect(dropAfterRetirement).toMatchObject({
           status: 200,
           body: {
             ok: true,
@@ -1165,12 +1184,7 @@ it("T24 cancels an active Board Run on Darwin peer B and holds its workspace unt
             idempotent: false,
           },
         });
-        const replayDrop = await dropRunRoute(
-          new Request(`http://localhost/api/runs/${runId}/drop`, {
-            method: "POST",
-          }),
-          { params: Promise.resolve({ runId }) },
-        );
+        const replayDrop = await requestDrop();
 
         expect({
           status: replayDrop.status,

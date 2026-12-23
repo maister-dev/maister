@@ -47,19 +47,26 @@ function tableNameOf(table: unknown): TableName {
 const fakeQueries = {
   execute: async () => ({ rows: [] }),
   select: () => ({
-    from: (table: unknown) => ({
-      where: async () => state[tableNameOf(table)],
-      then: <TResult1 = Row[], TResult2 = never>(
-        onfulfilled?:
-          ((value: Row[]) => TResult1 | PromiseLike<TResult1>) | null,
-        onrejected?:
-          ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
-      ) =>
-        Promise.resolve(state[tableNameOf(table)]).then(
-          onfulfilled,
-          onrejected,
-        ),
-    }),
+    from: (table: unknown) => {
+      const chain = {
+        where: () => chain,
+        orderBy: () => chain,
+        limit: () => chain,
+        for: () => chain,
+        then: <TResult1 = Row[], TResult2 = never>(
+          onfulfilled?:
+            ((value: Row[]) => TResult1 | PromiseLike<TResult1>) | null,
+          onrejected?:
+            ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
+        ) =>
+          Promise.resolve(state[tableNameOf(table)]).then(
+            onfulfilled,
+            onrejected,
+          ),
+      };
+
+      return chain;
+    },
   }),
 };
 
@@ -106,6 +113,10 @@ vi.mock("@/lib/local-packages/versions", () => ({
 vi.mock("@/lib/tasks/launch-preview", () => ({
   taskLaunchPreview: async () => ({
     settingsToken: "preview-resolution",
+    qualification: null,
+    activeLaunch: null,
+  }),
+  taskLaunchPreviewState: async () => ({
     qualification: null,
     activeLaunch: null,
   }),
@@ -546,7 +557,11 @@ function seedBase(): void {
     },
   ];
   state.platform_runtime_settings = [
-    { id: "singleton", defaultRunnerId: "claude-platform" },
+    {
+      id: "singleton",
+      defaultRunnerId: "claude-platform",
+      isolationAdmissionState: "prepare",
+    },
   ];
   state.platform_acp_runners = [
     {
@@ -676,7 +691,11 @@ describe("GET /api/runs/launch-options per-session resolution (M42)", () => {
       state.platform_acp_runners[1],
     ];
     state.platform_runtime_settings = [
-      { id: "singleton", defaultRunnerId: "claude-code" },
+      {
+        id: "singleton",
+        defaultRunnerId: "claude-code",
+        isolationAdmissionState: "prepare",
+      },
     ];
     state.flow_revisions[0].manifest = {
       ...manifest([aiNode("implement", "flow-claude")]),
@@ -719,7 +738,11 @@ describe("GET /api/runs/launch-options per-session resolution (M42)", () => {
   it("does not synthesize a fallback runner for an unresolved declared single session", async () => {
     state.platform_acp_runners = [state.platform_acp_runners[1]];
     state.platform_runtime_settings = [
-      { id: "singleton", defaultRunnerId: "codex-ready" },
+      {
+        id: "singleton",
+        defaultRunnerId: "codex-ready",
+        isolationAdmissionState: "prepare",
+      },
     ];
     state.flow_revisions[0].manifest = {
       ...manifest([aiNode("implement", "flow-claude")]),

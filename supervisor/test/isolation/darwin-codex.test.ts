@@ -194,7 +194,8 @@ function fixtureBoundary(
   _profile: string,
   { root, node, binary }: FixturePaths,
 ): string {
-  const reads = `(subpath ${JSON.stringify(root)} "/System/Library" "/usr/lib")`;
+  const homebrew = node.startsWith("/opt/homebrew/") ? ' "/opt/homebrew"' : "";
+  const reads = `(subpath ${JSON.stringify(root)} "/System/Library" "/usr/lib"${homebrew})`;
   const executable = `(literal ${JSON.stringify(node)} ${JSON.stringify(binary)})`;
 
   return [
@@ -203,7 +204,7 @@ function fixtureBoundary(
     "(deny network*)",
     `(deny process-exec (require-not ${executable}))`,
     `(deny file-read-data file-read-xattr (require-not (require-any ${reads} (literal "/" "/dev/null"))))`,
-    `(deny file-map-executable (require-not (require-any (subpath "/System/Library" "/usr/lib") ${executable})))`,
+    `(deny file-map-executable (require-not (require-any (subpath "/System/Library" "/usr/lib"${homebrew}) ${executable})))`,
     '(deny file-read* file-test-existence file-map-executable (subpath "/Users" "/Library/Keychains" "/private/var/root" "/private/var/db" "/private/var/folders" "/opt/maister-supervisor"))',
     `(deny file-write* (require-not (require-any (subpath ${JSON.stringify(root)}) (literal "/dev/null"))))`,
     "(deny mach-lookup mach-register ipc*)",
@@ -246,7 +247,7 @@ async function preparePinnedAdapter(
     source("../fixtures/seatbelt-mcp-initialize.mjs"),
   );
   const { adapter, binary: installedCodex } = await pinnedCodex();
-  const node = join(root, "node");
+  const node = installedNode;
   const binary = join(root, "codex");
   const mcp = join(root, "mcp.mjs");
 
@@ -258,7 +259,6 @@ async function preparePinnedAdapter(
   );
   await Promise.all([
     copyFile(adapter, adapterFile, constants.COPYFILE_FICLONE),
-    copyFile(installedNode, node, constants.COPYFILE_FICLONE),
     copyFile(installedCodex, binary, constants.COPYFILE_FICLONE),
     copyFile(installedMcp, mcp, constants.COPYFILE_FICLONE),
   ]);
@@ -266,7 +266,9 @@ async function preparePinnedAdapter(
   const profile = await prepareSeatbeltProfile({
     executables: [node, binary],
     readFiles: [adapterFile, config, mcp, ...extraReads],
-    readOnlyRoots: [],
+    readOnlyRoots: installedNode.startsWith("/opt/homebrew/")
+      ? ["/opt/homebrew"]
+      : [],
     writableRoots: [home, cwd, temporaryRoot],
   });
 
@@ -1353,7 +1355,7 @@ test(
                   "delta",
                   "arguments",
                   JSON.stringify({
-                    cmd: `${join(root, "node")} ${editScriptPath}`,
+                    cmd: `${node} ${editScriptPath}`,
                     shell: bashReal,
                     sandbox_permissions: "require_escalated",
                     justification: "Write approved review answer to target.txt",

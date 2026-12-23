@@ -14,6 +14,8 @@ from dataclasses import asdict, replace
 from unittest import mock
 from uuid import uuid4
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 import maister_linux_scope as scope_mod
 from maister_linux_scope import (
     DirectoryIdentity,
@@ -274,6 +276,22 @@ class NativeScopeTests(unittest.TestCase):
                     retire_scope(parent, witness, timeout_ms=2_000)
             for _, pid in children:
                 self.assertTrue(os.WIFSIGNALED(os.waitpid(pid, 0)[1]))
+
+
+def load_tests(
+    loader: unittest.TestLoader,
+    standard_tests: unittest.TestSuite,
+    pattern: str | None,
+) -> unittest.TestSuite:
+    del standard_tests, pattern
+    suite = unittest.TestSuite()
+    suite.addTests(loader.loadTestsFromTestCase(PortableScopeTests))
+    native_parent = os.environ.get("MAISTER_LINUX_NATIVE_CGROUP_PARENT")
+    if native_parent and not hasattr(NativeScopeTests, "parent_path"):
+        NativeScopeTests.parent_path = Path(native_parent)
+    if hasattr(NativeScopeTests, "parent_path"):
+        suite.addTests(loader.loadTestsFromTestCase(NativeScopeTests))
+    return suite
 
 
 if __name__ == "__main__":
