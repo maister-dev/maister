@@ -128,6 +128,7 @@ import {
   createCanaryTokenSet,
   REMOTE_OPERATIONAL_TRANSPORT_MODES,
   startRemoteOperationalHostPair,
+  ownHostTasks,
   withEventPump,
   type RemoteOperationalHostPair,
   type RemoteOperationalTransportMode,
@@ -138,6 +139,7 @@ import {
   WORKSPACE_GIT_RECOVERY_HEADER,
 } from "../../../../runtime/execution-host-address";
 import { parseExecutionHostCapabilities } from "../../../../runtime/structured-ask-capability";
+import { poll } from "@/test-support/durable-workers-ledger";
 import { startRealSupervisor } from "@/test-support/real-supervisor";
 import {
   WORKSPACE_TERMINAL_EVENT,
@@ -4372,7 +4374,7 @@ describe("Phase 2 — Remote Operational Execution (workspace: none)", () => {
       .set({ revokedAt: new Date() })
       .where(eq(executionHostProjectGrants.hostId, revokeCreateHost.hostId));
 
-    await startAgentSession(revokedRunId, { db }).catch(() => undefined);
+    await startAgentSession(revokedRunId, { db });
     expect(createCalls).toBe(0);
     expect(promptCalls).toBe(0);
 
@@ -4606,7 +4608,7 @@ describe("Phase 2 — Remote Operational Execution (workspace: none)", () => {
       codexAgentId,
       tamperHost,
     );
-    await startAgentSession(tamperRunId, { db }).catch(() => undefined);
+    await startAgentSession(tamperRunId, { db });
     expect(tamperCreateCalls).toBe(1);
     expect(tamperPromptCalls).toBe(0);
     // Verify changed observation was persisted in PG
@@ -4756,7 +4758,7 @@ describe("Phase 2b — T17 diagnostic_archive, 5th projector branch, and OD (052
             transport,
             owner: "test-roi-11",
             signal: AbortSignal.timeout(500),
-          }).catch(() => undefined);
+          });
           await projectExecutionEvents({
             db,
             runId,
@@ -4907,7 +4909,7 @@ describe("Phase 2b — T17 diagnostic_archive, 5th projector branch, and OD (052
           transport,
           owner: "test-roi-11",
           signal: AbortSignal.timeout(500),
-        }).catch(() => undefined);
+        });
         await projectExecutionEvents({
           db,
           runId: dirty.runId,
@@ -4974,7 +4976,7 @@ describe("Phase 2b — T17 diagnostic_archive, 5th projector branch, and OD (052
           transport,
           owner: "test-roi-11",
           signal: AbortSignal.timeout(500),
-        }).catch(() => undefined);
+        });
         await projectExecutionEvents({
           db,
           runId: dirty.runId,
@@ -5116,7 +5118,7 @@ describe("Phase 2b — T17 diagnostic_archive, 5th projector branch, and OD (052
           transport,
           owner: "test-roi-11",
           signal: AbortSignal.timeout(500),
-        }).catch(() => undefined);
+        });
         await projectExecutionEvents({
           db,
           runId: clean.runId,
@@ -5177,7 +5179,7 @@ describe("Phase 2b — T17 diagnostic_archive, 5th projector branch, and OD (052
           transport,
           owner: "test-roi-11",
           signal: AbortSignal.timeout(500),
-        }).catch(() => undefined);
+        });
         await projectExecutionEvents({
           db,
           runId: clean.runId,
@@ -5541,6 +5543,7 @@ describe("Phase 2b — T17 diagnostic_archive, 5th projector branch, and OD (052
       const hostId = reg.host.id;
 
       // Background outbox drainer + concurrent projector so runRemoteOperationalVerify & settleRetainedWorkspaceCommand receive events immediately
+      await using drains = new AsyncDisposableStack();
       const stopDrainController = new AbortController();
       const project = await seedProjectRow(database.db, {
         slug: `t18-roe05-${randomUUID().slice(0, 6)}`,
@@ -5553,7 +5556,7 @@ describe("Phase 2b — T17 diagnostic_archive, 5th projector branch, and OD (052
             transport,
             owner: "test-roe-05-drain",
             signal: stopDrainController.signal,
-          }).catch(() => undefined);
+          });
           if (!stopDrainController.signal.aborted) {
             await new Promise((r) => setTimeout(r, 40));
           }
@@ -5561,37 +5564,34 @@ describe("Phase 2b — T17 diagnostic_archive, 5th projector branch, and OD (052
       })();
       const projectLoop = (async () => {
         while (!stopDrainController.signal.aborted) {
-          try {
-            const activeRuns = await db
-              .select({ id: runs.id })
-              .from(runs)
-              .where(
-                and(
-                  eq(runs.projectId, project.id),
-                  eq(runs.agentKind, "operational"),
-                ),
-              );
-            for (const r of activeRuns) {
-              if (stopDrainController.signal.aborted) break;
-              await projectExecutionEvents({
-                db,
-                runId: r.id,
-                projector: canonicalLifecycleProjector,
-                owner: "test-roe-05-drain",
-              }).catch(() => undefined);
-              await projectExecutionEvents({
-                db,
-                runId: r.id,
-                projector: canonicalRuntimeObjectProjector,
-                owner: "test-roe-05-drain",
-              }).catch(() => undefined);
-            }
-          } catch {
+          const activeRuns = await db
+            .select({ id: runs.id })
+            .from(runs)
+            .where(
+              and(
+                eq(runs.projectId, project.id),
+                eq(runs.agentKind, "operational"),
+              ),
+            );
+          for (const r of activeRuns) {
             if (stopDrainController.signal.aborted) break;
+            await projectExecutionEvents({
+              db,
+              runId: r.id,
+              projector: canonicalLifecycleProjector,
+              owner: "test-roe-05-drain",
+            });
+            await projectExecutionEvents({
+              db,
+              runId: r.id,
+              projector: canonicalRuntimeObjectProjector,
+              owner: "test-roe-05-drain",
+            });
           }
           await new Promise((r) => setTimeout(r, 40));
         }
       })();
+      ownHostTasks(drains, stopDrainController, consumeLoop, projectLoop);
       const runnerId = `runner-roe05-${randomUUID().slice(0, 6)}`;
       await db
         .insert(platformAcpRunners)
@@ -5941,7 +5941,7 @@ describe("Phase 2b — T17 diagnostic_archive, 5th projector branch, and OD (052
         ],
       });
 
-      try {
+      {
         // Case 1: valid+clean -> Done + rollback-retry atomicity -> single result -> remote clean disposal (empty_verified)
         const r1 = await createPreparedRunningRun();
         const prep1 = await prepareAgentRunFinalization(r1.runId, "Done", {
@@ -6204,9 +6204,6 @@ describe("Phase 2b — T17 diagnostic_archive, 5th projector branch, and OD (052
           .from(runs)
           .where(eq(runs.id, failRunId));
         expect(failRunAfter?.operationalCleanup?.state).toBe("released");
-      } finally {
-        stopDrainController.abort();
-        await Promise.allSettled([consumeLoop, projectLoop]);
       }
     } finally {
       await supervisor.stop();
@@ -6905,9 +6902,19 @@ describe("T20 — Slice S1 repository-free operational qualification (direct, WS
             cmd,
             pair.transport,
             new Date(),
-          ).catch(() => undefined);
-          // Let supervisor finish the capture and verify next pass reconciles via GET /v1/commands/:id!
-          await new Promise((r) => setTimeout(r, 150));
+          );
+          const lookup = pair.transport.getWorkspaceCommandReceipt;
+
+          if (!lookup) throw new Error("Capture recovery requires a workspace receipt reader");
+          await poll(async () => {
+            const receipt = await lookup.call(pair.transport, cmd.id);
+
+            if (!receipt || receipt.phase === "accepted") return null;
+            expect(receipt.commandId).toBe(cmd.id);
+            expect(receipt.phase).toBe("completed");
+
+            return receipt;
+          }, deadline - Date.now(), `capture receipt ${cmd.id} after dropped reply`, 50);
           const [refreshed] = await db
             .select()
             .from(executionCommands)

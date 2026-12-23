@@ -159,7 +159,7 @@ describe("Phase 3: Remote Triager, Pinned repo_read, and Operational HITL", () =
     const [existing] = await db
       .select({ origin: executionHostInstances.origin })
       .from(executionHostInstances)
-      .limit(1);
+      .where(eq(executionHostInstances.id, "singleton"));
     const origin = existing?.origin ?? "https://maister.example.test";
     vi.stubEnv("AUTH_URL", origin);
     vi.stubEnv("MAISTER_API_BASE_URL", origin);

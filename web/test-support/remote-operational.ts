@@ -309,6 +309,25 @@ export type RemoteOperationalHostPair = {
   close(): Promise<void>;
 };
 
+/** Observe failures at launch and join each task before releasing its transport. */
+export function ownHostTasks(
+  resources: AsyncDisposableStack,
+  stop: AbortController,
+  ...tasks: Promise<void>[]
+): void {
+  const outcomes = Promise.allSettled(tasks);
+
+  resources.defer(async () => {
+    stop.abort();
+    const errors = (await outcomes).flatMap((result) =>
+      result.status === "rejected" ? [result.reason] : [],
+    );
+
+    if (errors.length === 1) throw errors[0];
+    if (errors.length) throw new AggregateError(errors, "Remote host tasks failed");
+  });
+}
+
 /** Keep canonical projection running for exactly one foreground operation. */
 export async function withEventPump<T>(
   pair: Pick<RemoteOperationalHostPair, "drainEvents">,
@@ -323,15 +342,7 @@ export async function withEventPump<T>(
       if (!stop.signal.aborted) await new Promise<void>((resolve) => setTimeout(resolve, 40));
     }
   };
-  // Observe rejection immediately, then join the in-flight pass on every exit.
-  const outcome = Promise.allSettled([project()]);
-
-  resources.defer(async () => {
-    stop.abort();
-    const [result] = await outcome;
-
-    if (result.status === "rejected") throw result.reason;
-  });
+  ownHostTasks(resources, stop, project());
 
   return await operation();
 }

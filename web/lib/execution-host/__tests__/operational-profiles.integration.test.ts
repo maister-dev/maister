@@ -141,7 +141,7 @@ import {
 } from "@/test-support/pg-container";
 import { startRealSupervisor } from "@/test-support/real-supervisor";
 import { requireInvitationRedemption } from "@/test-support/retained-outbound-host";
-import { startRemoteOperationalHostPair, withEventPump } from "@/test-support/remote-operational";
+import { ownHostTasks, startRemoteOperationalHostPair, withEventPump } from "@/test-support/remote-operational";
 import { driveRemotePreparation, startRemoteHostCase, withParkedPrompt } from "@/test-support/remote-agent-case";
 import { poll } from "@/test-support/durable-workers-ledger";
 import { initRepo } from "@/test-support/git-fixture";
@@ -1019,6 +1019,7 @@ it("IT-ROI-09 delivers workspace integrity commands identically across direct, W
       generation: httpsSession.active.generation,
     };
     let httpsForwardedCount = 0;
+    await using pollResources = new AsyncDisposableStack();
     const pollLoop = (async () => {
       let prevNonce: string | undefined;
       while (!httpsAbort.signal.aborted) {
@@ -1043,8 +1044,9 @@ it("IT-ROI-09 delivers workspace integrity commands identically across direct, W
             recvBody,
             httpsAbort.signal,
           );
-        } catch {
-          break;
+        } catch (error) {
+          if (httpsAbort.signal.aborted && error === httpsAbort.signal.reason) break;
+          throw error;
         }
         prevNonce = pollNonce;
         if (!batch || batch.frames.length === 0) continue;
@@ -1078,6 +1080,8 @@ it("IT-ROI-09 delivers workspace integrity commands identically across direct, W
         await acceptHttpsFrames(db, sendAuth, sendBody);
       }
     })();
+
+    ownHostTasks(pollResources, httpsAbort, pollLoop);
 
     // Reconcile the lost WSS command over the newly rotated HTTPS poll lease:
     // GET /v1/commands/:id returns completed -> NO resend!
@@ -1144,11 +1148,7 @@ it("IT-ROI-09 delivers workspace integrity commands identically across direct, W
     });
     expect(normalize(wssParsed)).toEqual(normalize(directParsed));
     expect(normalize(httpsParsed)).toEqual(normalize(directParsed));
-
-    httpsAbort.abort();
-    await pollLoop.catch(() => undefined);
   } finally {
-    httpsAbort.abort();
     wssClient?.close();
     if (httpServer) {
       await new Promise<void>((r) => httpServer!.close(() => r()));
@@ -2577,7 +2577,7 @@ it("IT-EDGE-ROI-08 refuses missing sibling grants before prepare, rejects duplic
   const [existingInstance] = await db
     .select({ origin: executionHostInstances.origin })
     .from(executionHostInstances)
-    .limit(1);
+    .where(eq(executionHostInstances.id, "singleton"));
   const originUrl = existingInstance?.origin ?? "https://maister.example.test";
   vi.stubEnv("AUTH_URL", originUrl);
   vi.stubEnv("MAISTER_API_BASE_URL", originUrl);
@@ -3286,7 +3286,7 @@ it("T38 (EDGE-ROE-08): continuation-worker yields cleanly on >5s slow remote int
   const [existingInstance] = await db
     .select({ origin: executionHostInstances.origin })
     .from(executionHostInstances)
-    .limit(1);
+    .where(eq(executionHostInstances.id, "singleton"));
   const originUrl = existingInstance?.origin ?? "https://maister.example.test";
   vi.stubEnv("AUTH_URL", originUrl);
   vi.stubEnv("MAISTER_API_BASE_URL", originUrl);
@@ -3555,7 +3555,7 @@ it("T38 (EDGE-ROI-05 / EDGE-ROE-08): verifies retirement.ts workspace-integrity 
   const [existingInstance] = await db
     .select({ origin: executionHostInstances.origin })
     .from(executionHostInstances)
-    .limit(1);
+    .where(eq(executionHostInstances.id, "singleton"));
   vi.stubEnv("AUTH_URL", existingInstance?.origin ?? "https://maister.example.test");
 
   // 1. retirement.ts:180-189 skips workspace.integrity.* commands while retiring non-held commands on a Done run

@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36, T38 | T37, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: C5 repeated owners and C1/C10 paired measurement. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: C5 mixed order replays and C1/C10 matched qualification. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -406,6 +406,7 @@ This is a disposition by boundary. It does not certify that every existing row i
   - [x] Replayed the delivery predicates after the fix. All ten focused runs passed 3/3 and the complete owner passed 36/36 in ordinary order and with seeds 12053 and 12054.
   - [x] Reproduce a masked event_identity_conflict for an outbound host. Verify the selected host is marked unavailable with the exact reason and the caller receives the original CONFLICT. Ingestion and the Stage D upgrade guard passed 25/25.
   - [x] For IT-ROE-09/10/11 and IT-EDGE-ROI-08 require the current assignment and incarnation before activating a question. Verify projected terminal evidence and checkpointed slot release for resume, or supersession after the answer and crash. All three focused runs passed 4/4 including seed 12079. Reject revoked input before materialization using an explicit capture witness.
+  - [x] Pass IT-ROC-06 and IT-ROC-09 ten consecutive focused runs, shuffle seeds 12079–12088. Remove catch-and-ignore paths from the additional direct stream readers, force shutdown and join on partial setup, and verify seven targeted scenarios. Observe the exact capture receipt after lost ACK and both reserved Run sessions. Verify all five selected cases with the Web typecheck.
   - [ ] Complete typed stream, persisted outcome and physical exit predicates for other incident families.
 - [ ] **T19 M** Execute both External experiments and the gallery experiment from the ledger. For IT-EXSG-01 replace the first-item assumption in the diagnostic by finding the exact seeded agent across pages. Attribute both U and S Run IDs, reconcile their distinct duplicate outcomes and capture membership changes in the guarded impact sets. Freeze both admissions through update, then force settlement across preview/update to prove the intended 409. Require successful stable update and denied reader without advancing a stale operation. Never loop until a 200. Check stale conflict vs valid uninterrupted flow, authorization before and after preview, and committed visible browser selection. Separately force stale epochs in `live-remote-operational.spec.ts:256–288`. Require host and strictly advanced epoch in one observation before accepting recovery. Use actual authorized live execution only for live claims.
   - [x] Select the seeded project and agent, verify the entire External lane and pair the browser epoch with the expected owner.
@@ -1307,6 +1308,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7 T27. WI-03/07 shares a bootstrap admin across serial release checks. Use a newly signed-in isolated admin for the downgrade with a successful GET before the role change, exactly one changed user and both original 403 checks. Verify the complete execution-ab profile separately.
 
 - C7 T27. Real Supervisor browser qualification at c6bea238f on Darwin arm64, one worker and no retries. Account changes stay in the invocation-owned database. No authorization for cross-invocation writable reuse.
+
+- C5 T17/T18. Resolve the enrollment singleton by primary key. Require a single persisted session with the chosen runner in IT-ROC-09 and P2 instead of repairing a missing reservation in the test. Join HTTPS poll, direct reader and projectors before closing their owners. Preserve transport faults and all receipt assertions. Focused lint completed with existing style warnings.
 
 ## Commit Plan
 

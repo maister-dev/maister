@@ -3132,33 +3132,24 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         .update(runs)
         .set({ status: "Running", currentStepId: "coordinate" })
         .where(eq(runs.id, flowRun.runId));
-      const [existingFlowSession] = await db
-        .select({ id: runSessions.id })
+      const flowSessions = await db
+        .select({ id: runSessions.id, runnerId: runSessions.runnerId })
         .from(runSessions)
-        .where(eq(runSessions.runId, flowRun.runId))
-        .limit(1);
-      let flowSessionId = existingFlowSession?.id;
-      if (flowSessionId) {
-        await db
-          .update(runSessions)
-          .set({
-            executionAssignmentId: flowExecAssignId,
-            hostSessionId: flowHostSessionId,
-            acpSessionId: "acp-co-flow-1",
-          })
-          .where(eq(runSessions.id, flowSessionId));
-      } else {
-        flowSessionId = randomUUID();
-        await db.insert(runSessions).values({
-          id: flowSessionId,
-          runId: flowRun.runId,
-          sessionName: "coordinate",
-          runnerId: coPkg.runnerId,
+        .where(eq(runSessions.runId, flowRun.runId));
+
+      expect(flowSessions).toEqual([
+        { id: expect.any(String), runnerId: coPkg.runnerId },
+      ]);
+      const flowSessionId = flowSessions[0]!.id;
+
+      await db
+        .update(runSessions)
+        .set({
           executionAssignmentId: flowExecAssignId,
           hostSessionId: flowHostSessionId,
           acpSessionId: "acp-co-flow-1",
-        });
-      }
+        })
+        .where(eq(runSessions.id, flowSessionId));
       await db.insert(nodeAttempts).values({
         id: flowAttemptId,
         runId: flowRun.runId,
@@ -4332,33 +4323,24 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         .where(eq(runs.id, parkedRun.runId));
       const parkedExecAssignId = parkedRunInfo!.executionAssignmentId!;
       const parkedHostSessionId = randomUUID();
-      const [existingParkedSession] = await db
-        .select({ id: runSessions.id })
+      const parkedSessions = await db
+        .select({ id: runSessions.id, runnerId: runSessions.runnerId })
         .from(runSessions)
-        .where(eq(runSessions.runId, parkedRun.runId))
-        .limit(1);
-      let parkedSessionId = existingParkedSession?.id;
-      if (parkedSessionId) {
-        await db
-          .update(runSessions)
-          .set({
-            executionAssignmentId: parkedExecAssignId,
-            hostSessionId: parkedHostSessionId,
-            acpSessionId: "acp-co-parked-1",
-          })
-          .where(eq(runSessions.id, parkedSessionId));
-      } else {
-        parkedSessionId = randomUUID();
-        await db.insert(runSessions).values({
-          id: parkedSessionId,
-          runId: parkedRun.runId,
-          sessionName: "default",
-          runnerId: coPkg.runnerId,
+        .where(eq(runSessions.runId, parkedRun.runId));
+
+      expect(parkedSessions).toEqual([
+        { id: expect.any(String), runnerId: coPkg.runnerId },
+      ]);
+      const parkedSessionId = parkedSessions[0]!.id;
+
+      await db
+        .update(runSessions)
+        .set({
           executionAssignmentId: parkedExecAssignId,
           hostSessionId: parkedHostSessionId,
           acpSessionId: "acp-co-parked-1",
-        });
-      }
+        })
+        .where(eq(runSessions.id, parkedSessionId));
       await db.insert(runSessionIncarnations).values({
         id: randomUUID(),
         runSessionId: parkedSessionId,
