@@ -62,7 +62,17 @@ function fixtureSites(source) {
     typedRun: locations(source, /\.insert\(\s*(?:schema\.)?runs\b/),
     parentInsert: locations(source, /insert\s+into\s+"?(?:users|projects|runners|execution_assignments|tasks)\b/i),
     timer: locations(source, /\b(?:setTimeout|setInterval|delay|sleep|waitForTimeout)\s*\(/),
-    environment: locations(source, /\b(?:delete process\.env|process\.env\.\w+\s*=(?!=)|vi\.stubEnv\()/),
+    deadline: locations(source, /\b(?:AbortSignal\.timeout|(?:vi|test)\.setTimeout)\(|\b(?:hookTimeout|testTimeout|timeoutMs|timeout)\s*:/),
+    fixedWait: locations(source, /\b(?:waitForTimeout|sleep|delay)\(\s*\d|setTimeout\(\s*(?:resolve|res|r)\s*,\s*\d/),
+    race: locations(source, /\bPromise\.(?:race|any)\(/),
+    waitPredicate: locations(source, /\b(?:poll|waitFor\w*|await\w*(?:Receipt|Ready|Exit))\(/),
+    cancelledWait: locations(source, /\b(?:clearTimeout|clearInterval|removeEventListener|off|abort)\(/),
+    environment: locations(source, /\b(?:delete process\.env|process\.env(?:\.\w+|\[[^\]]+\])\s*=(?!=)|vi\.stubEnv\(|Object\.assign\(process\.env)/),
+    reset: locations(source, /\b(?:reset\w*ForTests|vi\.(?:unstubAllEnvs|restoreAllMocks|resetModules|useRealTimers))\(/),
+    sharedState: locations(source, /\b(?:globalThis\.\w+\s*=(?!=)|beforeAll\(|test\.describe\.serial\(|vi\.useFakeTimers\()/),
+    pageBoundary: locations(source, /\b(?:nextCursor|hasNextPage|pageSize)\b|\.limit\(\s*1\s*\)|\bLIMIT\s+1\b/i),
+    ordering: locations(source, /\border\s+by\b|\.orderBy\(/i),
+    ignoredRejection: locations(source, /\.catch\(\s*\(\s*\)\s*=>\s*(?:\{\s*\}|undefined|null)\s*\)/),
     skip: locations(source, /\b(?:it|test|describe)\.(?:skip|only|todo|skipIf|runIf|fixme)\b/),
   };
 }

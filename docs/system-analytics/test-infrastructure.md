@@ -16,6 +16,16 @@ tracked tests with Vitest project discovery on the current platform. The JSON
 reports file owners, primary requirement links and source line numbers
 for likely setup, SQL, lifecycle and timing work. Review those candidates
 in context. A line count cannot measure execution frequency.
+
+Use `rows[].sites` to triage ordering and teardown. Compare `fixedWait`,
+`deadline`, `race` and `waitPredicate` with the actual completion condition,
+then trace `cancelledWait` and `ignoredRejection` through the owning scope.
+Check `environment` and `sharedState` against `reset` and any imported
+fixture disposers. Review `pageBoundary` with `ordering` for ambiguous
+ties, missing continuation and first-row assumptions. An existence check
+or a lookup by a unique key needs no tie-breaker. These line matches
+include comments and omit indirect calls. Confirm each suspected defect
+with a controlled order, delayed receipt or failed setup.
 Use each suite's `writes` and the shared `fixtureOwners` list to review Run
 and related table inserts in Web tests, support modules and browser seeds.
 These entries identify SQL literals and Drizzle calls by table and line.
