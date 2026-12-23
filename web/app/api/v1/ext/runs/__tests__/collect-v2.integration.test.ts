@@ -1,9 +1,6 @@
 import type { OperationalOutcome } from "@/lib/run-results/operational-types";
 
 import { randomUUID } from "node:crypto";
-import { mkdtemp } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { NextRequest } from "next/server";
@@ -24,21 +21,20 @@ import {
 } from "@/test-support/operational-agent";
 import {
   type DelegationSeedCtx,
-  resetDelegationFixture,
+  startDelegationCase,
   seedAgent,
   seedChildRun,
   seedOrchestratorRun,
   seedTask,
 } from "@/test-support/delegation-seed";
 import {
-  startMainPostgresTestDb,
-  type StartedPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
 } from "@/test-support/pg-container";
 
-let testDatabase: StartedPostgresTestDb;
+let template: PostgresTestDbTemplate;
 let pool: Pool;
 let db: NodePgDatabase;
-let agentsRoot: string;
 let ctx: DelegationSeedCtx;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
@@ -122,23 +118,22 @@ async function setRunStatus(runId: string, status: string): Promise<void> {
 }
 
 beforeAll(async () => {
-  agentsRoot = await mkdtemp(path.join(os.tmpdir(), "maister-collect-v2-"));
-  testDatabase = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "ext_collect_v2_test",
   });
-  pool = testDatabase.pool;
-  db = testDatabase.db;
 
   ({ issueOrchestratorRunToken } = await import("@/lib/agents/tokens"));
   ({ POST: collectPost } = await import("@/app/api/v1/ext/runs/collect/route"));
 }, 180_000);
 
 afterAll(async () => {
-  await testDatabase?.stop();
+  await template?.stop();
 });
 
 beforeEach(async () => {
-  ctx = await resetDelegationFixture({ pool, db, agentsRoot });
+  ctx = await startDelegationCase(template);
+  db = ctx.db;
+  pool = ctx.pool;
 });
 
 async function orchestrator(): Promise<{ secret: string; runId: string }> {

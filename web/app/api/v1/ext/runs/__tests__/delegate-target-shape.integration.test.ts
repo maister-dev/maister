@@ -1,9 +1,4 @@
-import { mkdtemp } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
-
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
-import { Pool } from "pg";
 import {
   afterAll,
   beforeAll,
@@ -20,20 +15,18 @@ import {
   delegateRequest,
   type DelegationSeedCtx,
   planRequest,
-  resetDelegationFixture,
+  startDelegationCase,
   seedAgent,
   seedOrchestratorRun,
   seedTask,
 } from "@/test-support/delegation-seed";
 import {
-  startMainPostgresTestDb,
-  type StartedPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
 } from "@/test-support/pg-container";
 
-let testDatabase: StartedPostgresTestDb;
-let pool: Pool;
+let template: PostgresTestDbTemplate;
 let db: NodePgDatabase;
-let agentsRoot: string;
 let ctx: DelegationSeedCtx;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
@@ -62,12 +55,9 @@ let delegatePost: typeof import("@/app/api/v1/ext/runs/delegate/route").POST;
 let planPost: typeof import("@/app/api/v1/ext/runs/plan/route").POST;
 
 beforeAll(async () => {
-  agentsRoot = await mkdtemp(path.join(os.tmpdir(), "maister-deleg-shape-"));
-  testDatabase = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "ext_delegate_shape_test",
   });
-  pool = testDatabase.pool;
-  db = testDatabase.db;
 
   ({ issueOrchestratorRunToken } = await import("@/lib/agents/tokens"));
   const delegatePostEndpoint = (
@@ -90,11 +80,12 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
-  await testDatabase?.stop();
+  await template?.stop();
 });
 
 beforeEach(async () => {
-  ctx = await resetDelegationFixture({ pool, db, agentsRoot });
+  ctx = await startDelegationCase(template);
+  db = ctx.db;
 });
 
 // ADR-163 REQ-01: `target` is a DISCRIMINATED UNION — exactly one of

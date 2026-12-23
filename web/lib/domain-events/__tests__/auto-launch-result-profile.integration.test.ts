@@ -1,9 +1,6 @@
 import type { RunResultContract } from "@/lib/run-results/types";
 
 import { randomUUID } from "node:crypto";
-import { mkdtemp } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
@@ -19,21 +16,20 @@ import {
 
 import {
   type DelegationSeedCtx,
-  resetDelegationFixture,
+  startDelegationCase,
   seedAgent,
   seedFlow,
   seedOrchestratorRun,
   seedTask,
 } from "@/test-support/delegation-seed";
 import {
-  startMainPostgresTestDb,
-  type StartedPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
 } from "@/test-support/pg-container";
 
-let testDatabase: StartedPostgresTestDb;
+let template: PostgresTestDbTemplate;
 let pool: Pool;
 let db: NodePgDatabase;
-let agentsRoot: string;
 let ctx: DelegationSeedCtx;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
@@ -59,12 +55,9 @@ function profileMap(name: string): Record<string, unknown> {
 }
 
 beforeAll(async () => {
-  agentsRoot = await mkdtemp(path.join(os.tmpdir(), "maister-auto-profile-"));
-  testDatabase = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "auto_launch_result_profile_test",
   });
-  pool = testDatabase.pool;
-  db = testDatabase.db;
 
   ({ issueOrchestratorRunToken } = await import("@/lib/agents/tokens"));
   ({ resolveResultContractForDelegation } =
@@ -72,11 +65,13 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
-  await testDatabase?.stop();
+  await template?.stop();
 });
 
 beforeEach(async () => {
-  ctx = await resetDelegationFixture({ pool, db, agentsRoot });
+  ctx = await startDelegationCase(template);
+  db = ctx.db;
+  pool = ctx.pool;
 });
 
 /**

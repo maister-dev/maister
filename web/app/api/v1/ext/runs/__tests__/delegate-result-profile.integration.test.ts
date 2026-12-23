@@ -1,5 +1,4 @@
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
@@ -8,6 +7,7 @@ import {
   afterAll,
   beforeAll,
   beforeEach,
+  onTestFinished,
   describe,
   expect,
   it,
@@ -20,7 +20,7 @@ import {
   delegateRequest,
   type DelegationSeedCtx,
   planRequest,
-  resetDelegationFixture,
+  startDelegationCase,
   seedAgent,
   seedFlow,
   seedOrchestratorRun,
@@ -28,14 +28,13 @@ import {
 } from "@/test-support/delegation-seed";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import {
-  startMainPostgresTestDb,
-  type StartedPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
 } from "@/test-support/pg-container";
 
-let testDatabase: StartedPostgresTestDb;
+let template: PostgresTestDbTemplate;
 let pool: Pool;
 let db: NodePgDatabase;
-let agentsRoot: string;
 let ctx: DelegationSeedCtx;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
@@ -91,7 +90,7 @@ async function seedParentFlowWithProfiles(args: {
   engineMin?: string | null;
   profiles?: Record<string, unknown> | null;
 }): Promise<{ flowId: string; revisionId: string }> {
-  const installedPath = path.join(agentsRoot, "parent-pkg");
+  const installedPath = path.join(ctx.agentsRoot, "parent-pkg");
 
   await mkdir(path.join(installedPath, "schemas"), { recursive: true });
   await writeFile(
@@ -153,14 +152,9 @@ async function orchestratorTokenPinnedTo(revisionId: string | null): Promise<{
 }
 
 beforeAll(async () => {
-  agentsRoot = await mkdtemp(path.join(os.tmpdir(), "maister-deleg-profile-"));
-  testDatabase = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "ext_delegate_result_profile_test",
   });
-  pool = testDatabase.pool;
-  db = testDatabase.db;
-  // ADR-166: launches gate on a registered local execution host.
-  await fakeExecutionHosts(db);
 
   ({ issueOrchestratorRunToken } = await import("@/lib/agents/tokens"));
   const delegatePostEndpoint = (
@@ -183,11 +177,17 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
-  await testDatabase?.stop();
+  await template?.stop();
 });
 
 beforeEach(async () => {
-  ctx = await resetDelegationFixture({ pool, db, agentsRoot });
+  ctx = await startDelegationCase(template);
+  db = ctx.db;
+  pool = ctx.pool;
+  // ADR-166: launches gate on a registered local execution host.
+  const { fake } = await fakeExecutionHosts(db);
+
+  onTestFinished(() => fake.waitForCanonicalEvents());
 });
 
 // ADR-165 AC-19 / spec C-5.3-C-5.4. R1-R4 from the run-results refusal table,

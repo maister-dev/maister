@@ -1,9 +1,6 @@
 import type { SupervisorSessionRecord } from "@/lib/supervisor-client";
 
 import { randomUUID } from "node:crypto";
-import { mkdtemp } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { NextRequest } from "next/server";
@@ -12,6 +9,7 @@ import {
   afterAll,
   beforeAll,
   beforeEach,
+  onTestFinished,
   describe,
   expect,
   it,
@@ -20,7 +18,7 @@ import {
 
 import {
   type DelegationSeedCtx,
-  resetDelegationFixture,
+  startDelegationCase,
   seedFlow,
   seedTask,
 } from "@/test-support/delegation-seed";
@@ -29,8 +27,8 @@ import {
   fakeExecutionHosts,
 } from "@/test-support/fake-execution-host";
 import {
-  startMainPostgresTestDb,
-  type StartedPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
 } from "@/test-support/pg-container";
 
 // Codex review F2 (ADR-163): `cascadeAbandonRunTree` flips DESCENDANT rows
@@ -41,10 +39,9 @@ import {
 // mutating its worktree under an `Abandoned` row that no Running-only sweep
 // ever revisits.
 
-let testDatabase: StartedPostgresTestDb;
+let template: PostgresTestDbTemplate;
 let pool: Pool;
 let db: NodePgDatabase;
-let agentsRoot: string;
 let ctx: DelegationSeedCtx;
 let flowId: string;
 
@@ -78,14 +75,24 @@ let stopWorkbenchRunForToken: typeof import("@/lib/workbench-lifecycle/service")
 let abandonPOST: typeof import("@/app/api/runs/[runId]/abandon/route").POST;
 
 beforeAll(async () => {
-  agentsRoot = await mkdtemp(
-    path.join(os.tmpdir(), "maister-cancel-teardown-"),
-  );
-  testDatabase = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "delegated_cancel_teardown_test",
   });
-  pool = testDatabase.pool;
-  db = testDatabase.db;
+
+  ({ stopWorkbenchRun, stopWorkbenchRunForToken } =
+    await import("@/lib/workbench-lifecycle/service"));
+  ({ POST: abandonPOST } =
+    await import("@/app/api/runs/[runId]/abandon/route"));
+}, 180_000);
+
+afterAll(async () => {
+  await template?.stop();
+});
+
+beforeEach(async () => {
+  ctx = await startDelegationCase(template);
+  db = ctx.db;
+  pool = ctx.pool;
   // ADR-166: the cascade teardown lists and deletes through the execution-host
   // client; the fake host routes both to this suite's spies.
   const fake = createFakeExecutionHost();
@@ -99,19 +106,7 @@ beforeAll(async () => {
     },
   });
   await fakeExecutionHosts(db, { fake });
-
-  ({ stopWorkbenchRun, stopWorkbenchRunForToken } =
-    await import("@/lib/workbench-lifecycle/service"));
-  ({ POST: abandonPOST } =
-    await import("@/app/api/runs/[runId]/abandon/route"));
-}, 180_000);
-
-afterAll(async () => {
-  await testDatabase?.stop();
-});
-
-beforeEach(async () => {
-  ctx = await resetDelegationFixture({ pool, db, agentsRoot });
+  onTestFinished(() => fake.waitForCanonicalEvents());
   ({ flowId } = await seedFlow(ctx, { flowRefId: "orc" }));
   await pool.query(
     `INSERT INTO "users" ("id", "email", "role", "account_status")

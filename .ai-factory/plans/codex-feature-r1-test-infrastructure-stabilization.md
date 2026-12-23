@@ -22,7 +22,7 @@ Scope: 47 tasks, ten phase gates plus test-support agent guides.
 | 9 — CI orchestration and resource optimization | T35, T35a, T36 | T37, T38, T39 | — | — |
 | 10 — Full regression qualification and final comparison | T40 | T41, T42 | — | T43 |
 
-Status: Local implementation in progress. Current work: Company case isolation, activation and browser navigation. The owner authorized a master PR via gh and hosted verification after local implementation.
+Status: Local implementation in progress. Current work: seeded Company catalog and cross-browser document checks. The owner authorized a master PR via gh and hosted verification after local implementation.
 
 ## Settings
 
@@ -216,6 +216,7 @@ pnpm validate:ai-output-repair-coverage
   - [x] Verify Web boot ID and Supervisor PID receipts on Linux arm64 Node 24.22.3. Confirm bind collisions produce no readiness receipt and leave the competing HTTP peer reachable.
 - [ ] **T08 M** Extend existing lifecycle controls with success, failed assertion, failed/partial setup, timeout, cancellation, child death, worker death, parent death and interrupted cleanup. Test concurrent sibling worktree and unrelated sentinel PID, directory and container. Verify external guardian/terminal finalizer with the owner dead. Log registrations, survivor snapshots, reclamation and failed inspections. Use existing fault barriers, no blanket signals or Docker prune.
   - [x] Run the real Darwin arm64 isolation preflight and the process and reaper controls.
+  - [x] Reproduced four delegation teardown failures after 132 green assertions. Registered worktree cleanup ahead of parent deletion and verified both complete 12-file runs with no suite or sweep failure.
   - [ ] Verify sibling and parent-death cleanup on each required kernel.
 - [x] **T08a M** Trace the real E2E parent from `web/e2e/run.ts` through `_seed/prepare-db.ts`, native and standard seed subprocesses, Playwright, teardown and the parent-owned bare PG. The current wrapper calls releaseInvocation before testDatabase.stop(). Prove the DB is stopped once by its rightful owner, even when setup dies before child env propagation. Inspect `scripts/qualify-librarian.mjs`, which defaults TESTCONTAINERS_RYUK_DISABLED to true. Remove that exception from the planned lifecycle or prove the required reaper stays active, without relaxing any guard. Test real termination before migration, during seed and under a live browser in addition to the mocked wrapper unit suite. Inspect private roots, linked Git metadata, volumes, actual container IDs and parent exit independently. Log release order and duplicate disposals.
   - [x] Register migration and seed subprocesses and remove the Librarian reaper exception. Verify allocation and seed interruptions twice.
@@ -322,6 +323,7 @@ pnpm --filter maister-web test:integration lib/agents/__tests__/triggers.integra
   - [x] Run the 16 affected browser files with two Chromium workers and compare all 50 collected project/title paths including setup. All pass on their first attempt with an empty final sweep.
   - [x] Prepare the graph task before the project insert and reserve its successor number in that same statement. Use the database default for project-only consumers. Both columns date from 0043. Typecheck, scoped lint and independent reversed PostgreSQL admission checks passed.
   - [x] Share typed terminal, independent cleanup and contract result persistence in both operational browser owners. Keep the caller transaction, timestamp, workspace identity, engine version and revision explicit. Preserve the read-only, historical and stale profile witnesses.
+  - [x] Moved the twelve delegation, planning, collection and automatic launch owners to case clones. Reproduced the retained runner in delegate-agent-compat, then verified 9/9 and all 132 cases in ordinary order and seed 12056, including Git worktree cleanup.
   - [ ] Verify graph history, cutoff and denial cohorts before closing the writer migrations.
 
 | Existing seam | Explicit composition and witnesses |
@@ -1260,6 +1262,8 @@ No test was deleted or moved between boundaries. The original test identifiers a
 - C7. First Firefox Product execution matched the 15 original titles. Fourteen passed. SPC-08 attempted a history reload 13 ms after observing the URL transition. Keep the navigation, new document, publication details and bidirectional task links. Require focused and full Firefox repetitions and Chromium verification. Lint and typecheck passed.
 
 - C5 IT-ROE-10 passed with real supervisors in 121949 ms. Web typecheck passed. The local control does not qualify private live execution.
+
+- C4 delegation 2 × 132/132, Web typecheck, lint and requirement inventory. Invalid flow state keeps the actual installed revision and explicitly clears its enabled pointer.
 
 ## Commit Plan
 

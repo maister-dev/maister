@@ -1,9 +1,6 @@
 import type { DomainEventRow } from "@/lib/db/schema";
 
 import { randomUUID } from "node:crypto";
-import { mkdtemp } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 
 import { and, eq } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
@@ -13,6 +10,7 @@ import {
   afterEach,
   beforeAll,
   beforeEach,
+  onTestFinished,
   describe,
   expect,
   it,
@@ -23,7 +21,7 @@ import { bindPendingPlanIntentsForRunChecks } from "@/test-support/queued-delega
 import { schema } from "@/test-support/graph-run-seed";
 import {
   type DelegationSeedCtx,
-  resetDelegationFixture,
+  startGitDelegationCase,
   seedAgent,
   seedChildRun,
   seedFlow,
@@ -31,8 +29,8 @@ import {
 } from "@/test-support/delegation-seed";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import {
-  startMainPostgresTestDb,
-  type StartedPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
 } from "@/test-support/pg-container";
 
 // ADR-163 REQ-09/REQ-14/REQ-15/REQ-19/REQ-20: the as-plan machinery had a hard
@@ -40,10 +38,9 @@ import {
 // auto-promote, never advance its task, and never release its dependents. This
 // pins the widened behaviour AND the parts that must NOT widen.
 
-let testDatabase: StartedPostgresTestDb;
+let template: PostgresTestDbTemplate;
 let pool: Pool;
 let db: NodePgDatabase;
-let agentsRoot: string;
 let ctx: DelegationSeedCtx;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
@@ -74,14 +71,9 @@ let buildAutoLaunchRunPlanConsumer: typeof import("@/lib/domain-events/auto-laun
 let emitDomainEvent: typeof import("@/lib/domain-events/outbox").emitDomainEvent;
 
 beforeAll(async () => {
-  agentsRoot = await mkdtemp(path.join(os.tmpdir(), "maister-autolaunch-"));
-  testDatabase = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "auto_launch_flow_test",
   });
-  pool = testDatabase.pool;
-  db = testDatabase.db;
-  // ADR-166: every launch places the run on the local execution host.
-  await fakeExecutionHosts(db);
 
   ({ buildAutoLaunchRunPlanConsumer } =
     await import("@/lib/domain-events/auto-launch"));
@@ -89,7 +81,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
-  await testDatabase?.stop();
+  await template?.stop();
 });
 
 let parentRunId: string;
@@ -100,12 +92,13 @@ beforeEach(async () => {
   // A real git repo: the FLOW arm of the admission-guard cases below runs the
   // canonical launcher, which validates both branch refs against the project's
   // actual branch set before any git side-effect.
-  ctx = await resetDelegationFixture({
-    pool,
-    db,
-    agentsRoot,
-    withGitRepo: true,
-  });
+  ctx = await startGitDelegationCase(template);
+  db = ctx.db;
+  pool = ctx.pool;
+  // ADR-166: every launch places the run on the local execution host.
+  const { fake } = await fakeExecutionHosts(db);
+
+  onTestFinished(() => fake.waitForCanonicalEvents());
   ({ flowId } = await seedFlow(ctx, { flowRefId: "delegated-flow" }));
 
   const orchestratorTask = await seedTask(ctx, { title: "orchestrator" });
@@ -672,7 +665,7 @@ describe("auto_launch_run_plan with FLOW children (ADR-163)", () => {
 // cap actually bites there.
 describe("the as-plan auto-launcher is bounded by the shared cap (ADR-163 REQ-15)", () => {
   afterEach(() => {
-    delete process.env.MAISTER_MAX_ORCHESTRATOR_FANOUT;
+    vi.unstubAllEnvs();
   });
 
   /**
@@ -739,7 +732,7 @@ describe("the as-plan auto-launcher is bounded by the shared cap (ADR-163 REQ-15
   }
 
   it("refuses a released dependent at the cap through the REAL launcher, and admits it once a slot frees", async () => {
-    process.env.MAISTER_MAX_ORCHESTRATOR_FANOUT = "2";
+    vi.stubEnv("MAISTER_MAX_ORCHESTRATOR_FANOUT", "2");
 
     // The auto-launcher's trigger is `domain_event`; the launcher refuses a
     // trigger the definition does not declare, and that refusal would make the
@@ -825,7 +818,7 @@ describe("the as-plan auto-launcher is bounded by the shared cap (ADR-163 REQ-15
   }, 60_000);
 
   it("the same bound applies to a FLOW dependent through the real flow launcher", async () => {
-    process.env.MAISTER_MAX_ORCHESTRATOR_FANOUT = "1";
+    vi.stubEnv("MAISTER_MAX_ORCHESTRATOR_FANOUT", "1");
 
     await seedAgent(ctx, { id: "worker" });
 

@@ -1,7 +1,3 @@
-import { mkdtemp } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
-
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { eq } from "drizzle-orm";
@@ -10,6 +6,7 @@ import {
   afterEach,
   beforeAll,
   beforeEach,
+  onTestFinished,
   describe,
   expect,
   it,
@@ -25,7 +22,7 @@ import {
   enrollNativeDelegationParent,
   type DelegationSeedCtx,
   planRequest,
-  resetDelegationFixture,
+  startGitDelegationCase,
   seedAgent,
   seedChildRun,
   seedFlow,
@@ -34,8 +31,8 @@ import {
 } from "@/test-support/delegation-seed";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import {
-  startMainPostgresTestDb,
-  type StartedPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
 } from "@/test-support/pg-container";
 import { runs, domainEvents } from "@/lib/db/schema";
 import { buildAutoLaunchRunPlanConsumer } from "@/lib/domain-events/auto-launch";
@@ -45,10 +42,9 @@ import { buildAgentPrompt } from "@/lib/agents/launch";
 
 // ADR-163 REQ-01/REQ-09/REQ-11/REQ-12/REQ-15 for the `run_plan` entry point.
 
-let testDatabase: StartedPostgresTestDb;
+let template: PostgresTestDbTemplate;
 let pool: Pool;
 let db: NodePgDatabase;
-let agentsRoot: string;
 let ctx: DelegationSeedCtx;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
@@ -76,14 +72,9 @@ let issueOrchestratorRunToken: typeof import("@/lib/agents/tokens").issueOrchest
 let planPost: typeof import("@/app/api/v1/ext/runs/plan/route").POST;
 
 beforeAll(async () => {
-  agentsRoot = await mkdtemp(path.join(os.tmpdir(), "maister-plan-flow-"));
-  testDatabase = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "ext_plan_flow_test",
   });
-  pool = testDatabase.pool;
-  db = testDatabase.db;
-  // ADR-166: every launch places the run on the local execution host.
-  await fakeExecutionHosts(db);
 
   ({ issueOrchestratorRunToken } = await import("@/lib/agents/tokens"));
   const planPostEndpoint = (await import("@/app/api/v1/ext/runs/plan/route"))
@@ -97,7 +88,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
-  await testDatabase?.stop();
+  await template?.stop();
 });
 
 let parentRunId: string;
@@ -106,12 +97,13 @@ let flowId: string;
 let workerAgentId: string;
 
 beforeEach(async () => {
-  ctx = await resetDelegationFixture({
-    pool,
-    db,
-    agentsRoot,
-    withGitRepo: true,
-  });
+  ctx = await startGitDelegationCase(template);
+  db = ctx.db;
+  pool = ctx.pool;
+  // ADR-166: every launch places the run on the local execution host.
+  const { fake } = await fakeExecutionHosts(db);
+
+  onTestFinished(() => fake.waitForCanonicalEvents());
 
   ({ flowId } = await seedFlow(ctx, { flowRefId: "delegated-flow" }));
 
@@ -132,7 +124,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  delete process.env.MAISTER_MAX_ORCHESTRATOR_FANOUT;
+  vi.unstubAllEnvs();
 });
 
 describe("run_plan flow targets (ADR-163)", () => {
@@ -528,7 +520,7 @@ describe("run_plan flow targets (ADR-163)", () => {
   // REQ-15: the batch bound is `live children + batch size`, not the batch
   // length alone — the pre-ADR-163 check could not see already-running children.
   it("the batch is bounded by LIVE children plus its own size", async () => {
-    process.env.MAISTER_MAX_ORCHESTRATOR_FANOUT = "3";
+    vi.stubEnv("MAISTER_MAX_ORCHESTRATOR_FANOUT", "3");
 
     await seedChildRun(ctx, {
       parentRunId,
