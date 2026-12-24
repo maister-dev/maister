@@ -22,7 +22,10 @@ import pino from "pino";
 import { ZodError } from "zod";
 
 import { canonicalCommandJson } from "../../runtime/command-json";
-import { parseIsolationIntent } from "../../runtime/execution-isolation";
+import {
+  isProtectedAcpSlot,
+  parseIsolationIntent,
+} from "../../runtime/execution-isolation";
 import { IsolationPolicyError } from "../../runtime/isolation-access-policy";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 
@@ -302,7 +305,7 @@ export async function executeQualifiedProtectedCreate(
       owner.assignmentEpoch !== fence.assignmentEpoch ||
       target.hostKey !== fence.hostKey ||
       target.workspace?.id !== request.data.executionWorkspaceId ||
-      (owner.slot !== "default" && !/^bound-[a-f0-9]{32}$/u.test(owner.slot)) ||
+      !isProtectedAcpSlot(owner.slot) ||
       owner.slot !== (request.data.sessionName ?? "default") ||
       request.data.executor.agent !== "codex" ||
       (request.data.runner !== undefined &&

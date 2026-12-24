@@ -70,6 +70,8 @@ export async function readOfflineAdmission(
   options?: Readonly<{
     currentCommandId?: string;
     mode?: "create" | "follow_up";
+    ownerTurnId?: string;
+    beforeOperationalResume?: (slotName: string) => Promise<void>;
   }>,
 ): Promise<OfflineAdmission | null> {
   const demand = await readRetainedIsolationDemand(db, assignment.runId);
@@ -247,7 +249,7 @@ export async function readOfflineAdmission(
       ) ||
       agentDefinitionSha256(effective.parsed) !==
         bindingRow.snapshot.definitionSha256 ||
-      effective.parsed.platformMcp !== slot.policy.mcpIds.length > 0
+      effective.parsed.platformMcp !== (slot.policy.mcpIds.length > 0)
     )
       isolationCreateUnavailable();
 
@@ -259,7 +261,10 @@ export async function readOfflineAdmission(
       { projectId: null, runnerIds: [runner.id] },
       db,
     );
-    if (preloadedSettings.admissionState !== "active")
+    if (
+      preloadedSettings.admissionState !== "active" &&
+      preloadedSettings.admissionState !== "drain"
+    )
       isolationCreateUnavailable();
 
     const useCompanyMcp = effective.parsed.platformMcp === true;
@@ -423,7 +428,7 @@ export async function readOfflineAdmission(
       slot.policy.workspace !== operational ||
       workspace.materializationGeneration !== workspace.generation ||
       !isOperationalHostBaselineV3(baseline) ||
-      baseline.generation !== 1 ||
+      baseline.generation < 1 ||
       baseline.resourceKind !== resourceKind ||
       baseline.owner.scopeKind !== expectedScopeKind ||
       baseline.owner.scopeId !== expectedScopeId ||
@@ -483,6 +488,7 @@ export async function readOfflineAdmission(
         isolationCreateUnavailable();
     }
     if (options?.mode !== "follow_up") {
+      await options?.beforeOperationalResume?.(slot.slot);
       operationalResume = await readOperationalResume(db, {
         runId: assignment.runId,
         assignment,
@@ -496,6 +502,7 @@ export async function readOfflineAdmission(
           generation: workspace.generation,
         },
         currentCommandId: options?.currentCommandId,
+        ownerTurnId: options?.ownerTurnId,
       });
       if (assignment.placementReason === "resume" && !operationalResume)
         isolationCreateUnavailable();

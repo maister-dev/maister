@@ -521,7 +521,12 @@ export async function currentCreateCommand(
 
   if (!(await lockCreateOwner(tx, input, "ack"))) return false;
   if (input.owner.variant === "agent")
-    await assertAgentResumeCreateRequest(tx, input.owner.turnId, row.payload);
+    await assertAgentResumeCreateRequest(
+      tx,
+      row.runId,
+      input.owner.turnId,
+      row.payload,
+    );
 
   return (await latestOwnedCreate(tx, input))?.id === row.id;
 }

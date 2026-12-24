@@ -131,7 +131,6 @@ async function readBinding(
           eq(runs.id, target.runId),
           eq(runSessionIncarnations.runId, target.runId),
           eq(runSessions.runId, target.runId),
-          eq(runSessions.hostSessionId, target.sessionId),
           eq(runSessionIncarnations.executionHostId, target.hostId),
           eq(runSessionIncarnations.hostSessionId, target.sessionId),
         ),

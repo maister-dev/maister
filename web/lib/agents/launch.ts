@@ -7101,19 +7101,9 @@ async function driveAgentSession(
           },
         ];
       };
-      const projectFacade =
-        companyContext || !effective.parsed.platformMcp
-          ? []
-          : await appendFacade(
-              (
-                await issueAgentRunToken({
-                  agentId: agent.id,
-                  projectId: project.id,
-                  runId,
-                  db: _db,
-                })
-              ).secret,
-            );
+      const projectFacadeNeedsBinding = Boolean(
+        !companyContext && effective.parsed.platformMcp,
+      );
 
       if (cwd && run.agentKind !== "operational")
         await prepareAttachedContextMounts();
@@ -7245,7 +7235,7 @@ async function driveAgentSession(
           ),
           // ADR-089 D9: the facade (gated by platform_mcp above) carries the
           // ephemeral token to the agent.
-          mcpServers: [...profileMcpServers, ...projectFacade],
+          mcpServers: [...profileMcpServers],
           // ADR-090 L1: none/repo_read agents run the whole session read-only.
           readOnlySession:
             workspace !== "worktree" && !companyContext?.installation,
@@ -7359,12 +7349,28 @@ async function driveAgentSession(
                       execution.client.assignment.id,
                     ),
                 }
-              : companyContext && effective.parsed.platformMcp
+              : {}),
+            ...(companyContext && effective.parsed.platformMcp
+              ? {
+                  bindCredentials: async (tx) =>
+                    appendFacade(
+                      (await retainCompanyAgentSessionCredential(tx, runId))
+                        .secret,
+                      tx,
+                    ),
+                }
+              : projectFacadeNeedsBinding && project
                 ? {
                     bindCredentials: async (tx) =>
                       appendFacade(
-                        (await retainCompanyAgentSessionCredential(tx, runId))
-                          .secret,
+                        (
+                          await issueAgentRunToken({
+                            agentId: agent.id,
+                            projectId: project.id,
+                            runId,
+                            db: tx,
+                          })
+                        ).secret,
                         tx,
                       ),
                   }

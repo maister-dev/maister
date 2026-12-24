@@ -165,6 +165,7 @@ export function offlineAgentIsolationDecision(
     authorization: OfflineAgentAuthority | null;
     executionPolicy: ExecutionPolicy;
   }>,
+  options?: Readonly<{ allowDrain?: boolean }>,
 ): StoredIsolationDecision | null {
   if (!slot.authorization || settings.admissionState === "prepare") return null;
 
@@ -181,7 +182,8 @@ export function offlineAgentIsolationDecision(
   if (
     !isolationDecision ||
     (isolationDecision.required &&
-      (settings.admissionState !== "active" ||
+      ((settings.admissionState !== "active" &&
+        !(options?.allowDrain && settings.admissionState === "drain")) ||
         isolationDecision.policy.hardLimits.length > 0 ||
         permissionsFromSnapshot(slot.executionPolicy) === "auto_approve"))
   )

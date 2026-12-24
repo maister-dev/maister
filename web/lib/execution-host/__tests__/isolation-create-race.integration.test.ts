@@ -740,3 +740,170 @@ it("IT-EDGE-ISO-19 defers the next protected create until the original slot has 
     await rm(root, { recursive: true, force: true });
   }
 }, 180_000);
+
+it("R3-07: foldSessionIsolationRetirement retires a terminal fenced unsent command to no_start when receipt is absent", async () => {
+  const database = await startMainPostgresTestDb({
+    databaseName: "isolation_r307_unsent_fenced",
+    poolMax: 4,
+  });
+  const root = await mkdtempReal("isolation-r307-");
+
+  try {
+    await declareCurrentTestDatabaseWriter(database);
+    const db = database.db as unknown as Db;
+    const { host, bootId, storeId, assignment, owner, payload } =
+      await seedOwnedCreate(database, root);
+    const fake = createFakeExecutionHost({
+      hostKey: host.hostKey,
+      bootId,
+      storeId,
+    });
+    // 1. Pre-POST local fenced error (transport: "not_sent") retires the binding
+    // atomically inside deliverCommand's onReject transaction.
+    const transport = {
+      ...fake.transport,
+      createSession: vi.fn(async () => {
+        throw new MaisterError("CONFLICT", "Local assignment fenced before POST", {
+          details: { reason: "assignment_fenced", transport: "not_sent" },
+        });
+      }),
+    };
+    const client = await createExecutionHosts({
+      db,
+      transport,
+    }).forAssignment(assignment);
+
+    await expect(
+      client.createOwnedSession(owner, async () => payload),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "assignment_fenced" },
+    });
+    const [cmd] = await db
+      .select()
+      .from(executionCommands)
+      .where(
+        and(
+          eq(executionCommands.runId, assignment.runId),
+          eq(executionCommands.kind, "session.create"),
+        ),
+      );
+    const [binding] = await db
+      .select()
+      .from(executionIsolationBindings)
+      .where(eq(executionIsolationBindings.commandId, cmd!.id));
+
+    expect(cmd).toMatchObject({
+      state: "fenced",
+      transportState: "not_sent",
+      lastError: { isolationRetirement: { reason: "no_start" } },
+    });
+    expect(binding).toMatchObject({
+      state: "retired",
+      retirementKind: "no_start",
+    });
+
+    // 2. Also verify foldSessionIsolationRetirement recovers a crashed row whose
+    // command was fenced with transportState='not_sent' while its binding stayed pending.
+    const { foldSessionIsolationRetirement } = await import(
+      "../isolation-retirement"
+    );
+    const [logicalSession] = await db
+      .select()
+      .from(runSessions)
+      .where(eq(runSessions.runId, assignment.runId));
+
+    await db
+      .update(agentTurns)
+      .set({ state: "superseded", completedAt: new Date() })
+      .where(eq(agentTurns.id, owner.turnId));
+    const owner2 = {
+      variant: "agent",
+      turnId: randomUUID(),
+      promptOrdinal: 1,
+    } as const;
+
+    await db.insert(agentTurns).values({
+      id: owner2.turnId,
+      runId: assignment.runId,
+      runSessionId: logicalSession!.id,
+      ordinal: owner2.promptOrdinal,
+      variant: "rework",
+      logicalKey: `r3-07-${owner2.turnId}`,
+      state: "claimed",
+      prompt: "r3-07 crashed window check",
+      executionAssignmentId: assignment.id,
+      assignmentEpoch: assignment.epoch,
+    });
+    const client2 = await createExecutionHosts({
+      db,
+      transport: {
+        ...fake.transport,
+        createSession: vi.fn(async () => {
+          throw new MaisterError("EXECUTOR_UNAVAILABLE", "defer", {
+            details: { transport: UNKNOWN_OUTCOME_DETAIL },
+          });
+        }),
+      },
+    }).forAssignment(assignment);
+
+    await expect(
+      client2.createOwnedSession(owner2, async () => payload),
+    ).rejects.toBeDefined();
+    const allCreates = await db
+      .select()
+      .from(executionCommands)
+      .where(
+        and(
+          eq(executionCommands.runId, assignment.runId),
+          eq(executionCommands.kind, "session.create"),
+        ),
+      );
+    const cmd2 = allCreates.find((row) => row.id !== cmd!.id)!;
+
+    // Simulate a crash right after deliverCommand marked cmd2 fenced (not_sent)
+    // while its binding was still pending.
+    await db
+      .update(executionCommands)
+      .set({
+        state: "fenced",
+        transportState: "not_sent",
+        completedAt: new Date(),
+        lastError: {
+          code: "CONFLICT",
+          message: "fenced before wire",
+          details: { reason: "assignment_fenced", transport: "not_sent" },
+        },
+      })
+      .where(eq(executionCommands.id, cmd2.id));
+    const [binding2Before] = await db
+      .select()
+      .from(executionIsolationBindings)
+      .where(eq(executionIsolationBindings.commandId, cmd2.id));
+
+    expect(binding2Before?.state).toBe("pending");
+
+    const folded = await db.transaction((tx) =>
+      foldSessionIsolationRetirement(tx as unknown as Db, {
+        commandId: cmd2.id,
+        host: { id: host.id, hostKey: host.hostKey, storeId },
+        receipt: null,
+      }),
+    );
+
+    expect(folded).toBe("retired");
+    const [binding2] = await db
+      .select()
+      .from(executionIsolationBindings)
+      .where(eq(executionIsolationBindings.commandId, cmd2.id));
+
+    expect(binding2).toMatchObject({
+      state: "retired",
+      retirementKind: "no_start",
+    });
+  } finally {
+    resetResolverForTests();
+    await database.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 180_000);

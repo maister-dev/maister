@@ -72,14 +72,22 @@ async function operationalAuthority(db: Db, owner: OperationalOwner) {
   });
 }
 
-export async function preflightOperationalIsolation(db: Db, owner: OperationalOwner) {
+export async function preflightOperationalIsolation(
+  db: Db,
+  owner: OperationalOwner,
+  options?: Readonly<{ allowDrain?: boolean }>,
+) {
   const address = { projectId: owner.context.project.id, runnerIds: [owner.runner.id] };
   const settings = await readRunnerIsolationSettings(address, db);
   const required = settings.platform.policy?.required ||
     settings.project?.policy?.required ||
     settings.runners.get(owner.runner.id)?.policy?.required;
   if (!required) return null;
-  if (settings.admissionState !== "active") isolationUnavailable();
+  if (
+    settings.admissionState !== "active" &&
+    !(options?.allowDrain && settings.admissionState === "drain")
+  )
+    isolationUnavailable();
   if (owner.workspace === "repo_read") {
     const { parsed: definition } = owner.context.effective;
     assertRemoteOperationalProfileSupported({ agentId: definition.id, workspace: "repo_read", definition });
@@ -92,13 +100,17 @@ export async function preflightOperationalIsolation(db: Db, owner: OperationalOw
     }
   }
   const authorization = await operationalAuthority(db, owner);
-  const slot = offlineAgentIsolationDecision(settings, {
-    slotKey: "default",
-    runner: owner.runner,
-    workspace: owner.workspace,
-    authorization,
-    executionPolicy: owner.executionPolicy,
-  });
+  const slot = offlineAgentIsolationDecision(
+    settings,
+    {
+      slotKey: "default",
+      runner: owner.runner,
+      workspace: owner.workspace,
+      authorization,
+      executionPolicy: owner.executionPolicy,
+    },
+    options,
+  );
   if (!authorization || !slot?.required) isolationUnavailable();
   const capture: StoredIsolationCapture = { workspace: null, slots: [slot] };
   return { address, settings, capture, authorization };
@@ -144,9 +156,13 @@ export async function rereadOperationalIsolationAuthority(db: Db, runId: string)
   const runner = snapshotRunner(runnerCatalogEntry(row));
   const executionPolicy = resolveAgentContextExecutionPolicy(context);
   if (!isDeepStrictEqual(executionPolicy, run.executionPolicy)) return null;
-  const expected = await preflightOperationalIsolation(db, {
-    context, runner, executionPolicy, workspace: run.agentWorkspace,
-  });
+  const expected = await preflightOperationalIsolation(
+    db,
+    {
+      context, runner, executionPolicy, workspace: run.agentWorkspace,
+    },
+    { allowDrain: true },
+  );
   if (!expected || retryDigest(expected.capture) !== retryDigest(run.isolationDecisions)) return null;
   return { ...expected.authorization, runner };
 }

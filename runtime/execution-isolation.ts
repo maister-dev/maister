@@ -9,6 +9,12 @@ import {
 } from "./isolation-access-policy.ts";
 import { workspaceEvidenceDigest } from "./workspace-prepare.ts";
 
+export const BOUND_PACKAGE_SLOT_PATTERN = /^bound-[a-f0-9]{32}$/u;
+
+export function isProtectedAcpSlot(slot: string): boolean {
+  return slot === "default" || BOUND_PACKAGE_SLOT_PATTERN.test(slot);
+}
+
 const opaqueId = z.string().regex(/^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/u);
 const revision = z.number().int().min(1).max(2_147_483_647);
 const digest = z.string().regex(/^[0-9a-f]{64}$/u);

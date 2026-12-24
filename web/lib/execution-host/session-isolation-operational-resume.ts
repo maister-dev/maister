@@ -39,6 +39,7 @@ export async function readOperationalResume(
       generation: number;
     }>;
     currentCommandId?: string;
+    ownerTurnId?: string;
   }>,
 ): Promise<OfflineAdmission["operationalResume"] | undefined> {
   const {
@@ -50,6 +51,7 @@ export async function readOperationalResume(
     storeId,
     workspace,
     currentCommandId,
+    ownerTurnId,
   } = input;
 
   if (operational === "none") {
@@ -219,6 +221,7 @@ export async function readOperationalResume(
       .where(
         and(
           eq(agentTurns.runId, runId),
+          ...(ownerTurnId ? [eq(agentTurns.id, ownerTurnId)] : []),
           eq(agentTurns.executionAssignmentId, assignment.id),
           eq(agentTurns.assignmentEpoch, assignment.epoch),
           inArray(agentTurns.variant, ["resume", "live_message"]),

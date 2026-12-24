@@ -376,6 +376,40 @@ export async function foldSessionIsolationRetirement(
     return "superseded";
   const now = input.now ?? databaseNow;
 
+  // R3-07: if a terminal failed/fenced command was already proven unsent before
+  // any wire dispatch (e.g. crash between deliverCommand and post-catch retire),
+  // settle its pending binding to no_start rather than stranding it in held.
+  if (
+    receipt === null &&
+    (command.state === "failed" || command.state === "fenced") &&
+    command.transportState === "not_sent" &&
+    !command.acceptedAt &&
+    !command.terminalEventId &&
+    wasProvenUnsent(command) &&
+    binding.state === "pending" &&
+    !binding.executionId &&
+    !binding.appliedAt &&
+    !binding.stopRequestedAt
+  ) {
+    const proof = await retirePendingNoStartSessionBinding(
+      tx,
+      command,
+      host.hostKey,
+    );
+
+    await tx
+      .update(executionCommands)
+      .set({
+        lastError: {
+          ...(command.lastError ?? { code: "FENCED" }),
+          isolationRetirement: proof,
+        },
+      })
+      .where(eq(executionCommands.id, command.id));
+
+    return "retired";
+  }
+
   if (nativeProof) {
     await tx
       .update(executionIsolationBindings)

@@ -69,12 +69,17 @@ import {
   taskLaunchFlowAssetsPathForRun,
 } from "@/lib/tasks/launch-flow-assets";
 
+import {
+  BOUND_PACKAGE_SLOT_PATTERN,
+  isProtectedAcpSlot,
+} from "../../../runtime/execution-isolation";
+
 export type OfflineFlowAuthority = OfflineAgentAuthority;
 
-export const BOUND_PACKAGE_SLOT_PATTERN = /^bound-[a-f0-9]{32}$/u;
+export { BOUND_PACKAGE_SLOT_PATTERN };
 
 export function isOfflineFlowSlotName(slot: string): boolean {
-  return slot === "default" || BOUND_PACKAGE_SLOT_PATTERN.test(slot);
+  return isProtectedAcpSlot(slot);
 }
 
 /**
