@@ -2164,12 +2164,12 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
-      "lib/flows/graph/runner-graph.ts",
+      "lib/flows/graph/runner/attempt-lifecycle.ts",
       "manager-flow-state",
       "flow-engine state the manager owns: installed package content, authored packages, run inputs/outputs under .maister/<slug>/runs",
       [
         [
-          "runGraph",
+          "syncAttemptBaselineAndStartHead",
           "lib/flows/graph/mutation-check.ts#captureNodeStartHead",
           "wrapper",
         ],
