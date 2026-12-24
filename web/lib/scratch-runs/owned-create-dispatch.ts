@@ -17,6 +17,12 @@ import pino from "pino";
 import { MAX_OBJECT_RESPONSE_BYTES } from "../../../runtime/object-transfer-windows";
 import { normalizeWorkspaceRelativeFilePath } from "../../../runtime/repository-path";
 
+import {
+  assembleScratchAmbientContext,
+  persistScratchAmbientSnapshotInTx,
+} from "./ambient-service";
+import { publishScratchBranchHistory } from "./branch-publish";
+import { failScratchMessageTurn, markScratchCrashed } from "./crash-and-retry";
 import { lockScratchRunRows } from "./turn-completion";
 import { throwScratchFileCapabilityRefusal } from "./workspace-files";
 
@@ -245,7 +251,6 @@ async function blockPreCreateRun(args: {
   if (!assignment || assignment.addressedStopRequestedAt !== null) {
     return false;
   }
-  const { markScratchCrashed } = await import("@/lib/scratch-runs/service");
   const { applied } = await markScratchCrashed({
     db: args.db as never,
     runId: args.runId,
@@ -618,9 +623,6 @@ export async function prepareOwnedScratchCreate(
     await assertActiveScratchPreCreateLease(db, leaseCheck);
 
     if (intent.local?.branchContext && row.worktreePath && row.parentRepoPath) {
-      const { publishScratchBranchHistory } =
-        await import("@/lib/scratch-runs/service");
-
       await publishScratchBranchHistory({
         db,
         client,
@@ -648,9 +650,6 @@ export async function prepareOwnedScratchCreate(
     // persistence runs atomically inside the fenced admission transaction.
     if (intent.hasInitialPrompt && intent.messageId) {
       await assertActiveScratchPreCreateLease(db, leaseCheck);
-      const { assembleScratchAmbientContext } =
-        await import("@/lib/scratch-runs/service");
-
       ambientBundle = await assembleScratchAmbientContext({
         db: db as never,
         runId,
@@ -952,8 +951,6 @@ export async function prepareOwnedScratchCreate(
             ambientBundle.facts.length > 0 &&
             intent.messageId
           ) {
-            const { persistScratchAmbientSnapshotInTx } =
-              await import("@/lib/scratch-runs/service");
             const snapshotId = await persistScratchAmbientSnapshotInTx(tx, {
               runId,
               projectId: row.project.id,
@@ -1154,9 +1151,6 @@ async function drivePreparedPrompt(
       continuation,
     );
   } catch (err) {
-    const { failScratchMessageTurn } =
-      await import("@/lib/scratch-runs/service");
-
     await failScratchMessageTurn({
       db,
       runId: createOwner.scratchRunId,

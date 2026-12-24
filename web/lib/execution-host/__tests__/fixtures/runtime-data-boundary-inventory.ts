@@ -2956,12 +2956,19 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
-      "lib/scratch-runs/service.ts",
+      "lib/scratch-runs/branch-publish.ts",
+      "repository-worktree",
+      "Branch history upload re-publication reads verified files staged in the restored local worktree.",
+      [
+        ["publishScratchBranchHistory", "lib/scratch-runs/branch-history.ts#readStagedBranchUploads", "wrapper"],
+      ],
+    ),
+    ...classified(
+      "lib/scratch-runs/project-launch.ts",
       "repository-worktree",
       "A checkpoint branch launches in a new local Git worktree and consumes verified files staged in that worktree.",
       [
-        ["launchScratchRunStaged", "lib/scratch-runs/branch-history.ts#assertScratchBranchFiles", "wrapper"],
-        ["publishScratchBranchHistory", "lib/scratch-runs/branch-history.ts#readStagedBranchUploads", "wrapper"],
+        ["launchLocalScratchAndStartSession", "lib/scratch-runs/branch-history.ts#assertScratchBranchFiles", "wrapper"],
       ],
     ),
     ...classified(

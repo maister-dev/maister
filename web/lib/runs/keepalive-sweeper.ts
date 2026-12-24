@@ -2208,7 +2208,8 @@ async function actBudgetTerminateRun(
   // error_code=BUDGET_EXCEEDED. markScratchCrashed's own CAS is the idempotency
   // — no budget_state pre-stamp (terminal status is never re-evaluated).
   if (candidate.runKind === "scratch") {
-    const { markScratchCrashed } = await import("@/lib/scratch-runs/service");
+    const { markScratchCrashed } =
+      await import("@/lib/scratch-runs/crash-and-retry");
 
     const { applied } = await markScratchCrashed({
       db,
@@ -2474,7 +2475,8 @@ async function actBudgetTerminateTree(
   }
 
   if (candidate.runKind === "scratch") {
-    const { markScratchCrashed } = await import("@/lib/scratch-runs/service");
+    const { markScratchCrashed } =
+      await import("@/lib/scratch-runs/crash-and-retry");
 
     const { applied } = await markScratchCrashed({
       db,

@@ -44,6 +44,7 @@ import { releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { defaultTransport } from "@/lib/execution-host/default-transport";
 import { advanceAddressedWorkspaceAdmission } from "@/lib/execution-host/workspace-dispatch";
 import { recoverWorkspacePreparation } from "@/lib/execution-host/workspace-prepare-delivery";
+import { markScratchCrashed } from "@/lib/scratch-runs/crash-and-retry";
 import { advancePendingScratchInputPublications } from "@/lib/scratch-runs/input-publication";
 import { closeOpenScratchPermissions } from "@/lib/scratch-runs/open-permissions";
 import {
@@ -1038,8 +1039,6 @@ export async function recoverLocalPendingScratchRuns(
             continue;
           }
 
-          const { markScratchCrashed } =
-            await import("@/lib/scratch-runs/service");
           const { applied } = await markScratchCrashed({
             db,
             runId: row.runId,

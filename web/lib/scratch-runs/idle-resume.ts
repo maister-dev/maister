@@ -45,6 +45,7 @@ import {
   promptAttachmentOrder,
   scratchPromptContentBlocks,
 } from "@/lib/scratch-runs/attachments";
+import { failScratchMessageTurn } from "@/lib/scratch-runs/crash-and-retry";
 import { normalizeScratchPrompt } from "@/lib/scratch-runs/events";
 import { scratchStepId } from "@/lib/scratch-runs/launch";
 import { SessionCreatePending } from "@/lib/execution-host/owned-session-create";
@@ -489,9 +490,6 @@ export async function driveScratchIdleResume(args: {
         continuation,
       );
     } catch (err) {
-      const { failScratchMessageTurn } =
-        await import("@/lib/scratch-runs/service");
-
       await failScratchMessageTurn({
         db,
         runId,
