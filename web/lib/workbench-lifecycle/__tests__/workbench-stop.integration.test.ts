@@ -137,10 +137,10 @@ describe("workbench stop — agent runs", () => {
       );
       await fakeExecutionHosts(db, { runId });
 
-      const launch = await import("@/lib/agents/launch");
+      const finalization = await import("@/lib/agents/finalization");
       const cleanup = await import("@/lib/capabilities/cleanup");
       const finalize = vi
-        .spyOn(launch, "finalizeAgentRun")
+        .spyOn(finalization, "finalizeAgentRun")
         .mockImplementationOnce(async () => {
           await pool.query(`UPDATE "runs" SET "status" = $2 WHERE "id" = $1`, [
             runId,

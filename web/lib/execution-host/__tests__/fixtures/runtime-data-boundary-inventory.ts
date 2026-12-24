@@ -454,10 +454,13 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
-      "lib/agents/launch.ts",
+      "lib/agents/admission.ts",
       "repository-worktree",
       "Agent preparation writes only its owned checkout or runtime overlay under the durable workspace fence",
-      [["launchAgentRunWithAdmission", "node:fs/promises.mkdir", "write"]],
+      [
+        ["runAdmissionAllocation", "node:fs/promises.mkdir", "write"],
+        ["activateOrWakeAdmittedRun", "node:fs/promises.mkdir", "write"],
+      ],
     ),
     ...classified(
       "lib/capabilities/materialize-bundle.ts",
@@ -3910,7 +3913,7 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
   ...wrappers("lib/tasks/launch-capture-path.ts", "manager-flow-state", [
     ["assertManagedCapturePath", true],
   ]),
-  ...wrappers("lib/agents/launch.ts", "repository-worktree", [
+  ...wrappers("lib/agents/admission.ts", "repository-worktree", [
     ["launchAcceptedTaskAgentRun", false],
   ]),
   ...wrappers("lib/capabilities/materialize-bundle.ts", "repository-worktree", [
@@ -4139,7 +4142,7 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
   ...wrappers("lib/agents/flow-binding.ts", "repository-worktree", [
     ["resolveFlowBoundAgent", false],
   ]),
-  ...wrappers("lib/agents/launch.ts", "repository-worktree", [
+  ...wrappers("lib/agents/admission.ts", "repository-worktree", [
     ["launchAgentRun", false],
     ["launchConsensusDraftAgentRun", false],
   ]),

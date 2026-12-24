@@ -3080,7 +3080,7 @@ function defaultWorkbenchLifecycleDeps(): WorkbenchLifecycleDeps {
       projectOperatorUserId,
       executionHosts,
     }) => {
-      const { finalizeAgentRun } = await import("@/lib/agents/launch");
+      const { finalizeAgentRun } = await import("@/lib/agents/finalization");
 
       return finalizeAgentRun(runId, "Abandoned", {
         db: db() as unknown as ExecutionDb,

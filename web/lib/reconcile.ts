@@ -2670,7 +2670,7 @@ export async function runReconcileSweep(
           // M34: finalizeAgentRun owns the agent terminal choke point —
           // token revoke + emits + agent-pool promote. Lazy import keeps the
           // pure classifier importable standalone.
-          const { finalizeAgentRun } = await import("@/lib/agents/launch");
+          const { finalizeAgentRun } = await import("@/lib/agents/finalization");
           // `agent-session-gone` names what the SWEEP noticed. When this
           // process also recorded WHY the run lost its observer, the terminal
           // status carries that instead of only its own classification — that
@@ -2969,7 +2969,7 @@ export async function runReconcileSweep(
             reason: "orphaned_child",
           });
         } else if (agent?.kind === "operational") {
-          const { finalizeAgentRun } = await import("@/lib/agents/launch");
+          const { finalizeAgentRun } = await import("@/lib/agents/finalization");
           const result = await finalizeAgentRun(cand.runId, "Abandoned", {
             db,
             executionHosts: hosts,
