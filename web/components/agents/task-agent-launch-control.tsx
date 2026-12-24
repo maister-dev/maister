@@ -6,7 +6,7 @@ import type { TaskLaunchOptionsSnapshot } from "@/lib/tasks/launch-options";
 import type { NodeEnforcementRefusal } from "@/lib/flows/enforcement-refusal";
 import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 
 import { CheckboxField } from "@/components/ui/checkbox-field";
@@ -71,6 +71,13 @@ export function TaskAgentLaunchControl({
   const [runnerId, setRunnerId] = useState("");
   const [executionHostChoice, setExecutionHostChoice] = useState("");
   const [hostChoiceTouched, setHostChoiceTouched] = useState(false);
+  const [extraHosts, setExtraHosts] = useState<{
+    hosts: ReadonlyArray<{ id: string; displayName: string }>;
+    nextCursor: string | null;
+  } | null>(null);
+  const [loadingHosts, setLoadingHosts] = useState(false);
+  const [hostPageError, setHostPageError] = useState(false);
+  const hostPageRequestRef = useRef<AbortController | null>(null);
   const [reload, setReload] = useState(0);
   const [preview, setPreview] = useState<{
     key: string;
@@ -133,10 +140,12 @@ export function TaskAgentLaunchControl({
   ]);
   const currentPreview = preview?.key === key ? preview.snapshot : null;
   const latestSnapshot = currentPreview ?? preview?.snapshot ?? null;
-  const hostChoices = useMemo(() => {
+  const allowEnrolledHosts = target.kind === "agent";
+  const enrolledChoices = useMemo(() => {
+    if (!allowEnrolledHosts) return [];
     const merged = [
-      ...(latestSnapshot?.executionHostOptions?.hosts ?? []),
       ...(latestSnapshot?.enrolledChoices ?? []),
+      ...(extraHosts?.hosts ?? []),
     ];
     const unique = new Map<string, { id: string; displayName: string }>();
 
@@ -145,7 +154,25 @@ export function TaskAgentLaunchControl({
     }
 
     return [...unique.values()];
-  }, [latestSnapshot]);
+  }, [allowEnrolledHosts, extraHosts, latestSnapshot]);
+  const moreHostCursor = allowEnrolledHosts
+    ? extraHosts !== null
+      ? extraHosts.nextCursor
+      : (latestSnapshot?.enrolledChoicesCursor ?? null)
+    : null;
+  const hostChoices = useMemo(() => {
+    const merged = [
+      ...(latestSnapshot?.executionHostOptions?.hosts ?? []),
+      ...enrolledChoices,
+    ];
+    const unique = new Map<string, { id: string; displayName: string }>();
+
+    for (const host of merged) {
+      if (!unique.has(host.id)) unique.set(host.id, host);
+    }
+
+    return [...unique.values()];
+  }, [enrolledChoices, latestSnapshot]);
   const defaultHostName = useMemo(() => {
     const defaultId =
       latestSnapshot?.executionHostOptions?.defaultExecutionHostId ?? null;
@@ -156,7 +183,8 @@ export function TaskAgentLaunchControl({
   }, [hostChoices, latestSnapshot]);
   const showHostSelector =
     hostChoices.length > 0 ||
-    Boolean(latestSnapshot?.placementV2) ||
+    Boolean(moreHostCursor) ||
+    Boolean(allowEnrolledHosts && latestSnapshot?.placementV2) ||
     Boolean(replacementCurrent?.placement);
   const effectiveHostSelectValue = hostChoiceTouched
     ? executionHostChoice
@@ -236,6 +264,19 @@ export function TaskAgentLaunchControl({
         Boolean(currentPreview?.placementV2));
 
   useEffect(() => {
+    hostPageRequestRef.current?.abort();
+    hostPageRequestRef.current = null;
+    setExtraHosts(null);
+    setLoadingHosts(false);
+    setHostPageError(false);
+
+    return () => {
+      hostPageRequestRef.current?.abort();
+      hostPageRequestRef.current = null;
+    };
+  }, [open, taskId, agentId, target.kind]);
+
+  useEffect(() => {
     if (!open || tracking || intent.attempt || intent.busy) return;
     const controller = new AbortController();
     const { deliveryPolicy, ...params } = selection;
@@ -245,12 +286,11 @@ export function TaskAgentLaunchControl({
       query.set("deliveryPolicy", JSON.stringify(deliveryPolicy));
     if (hostChoiceTouched) {
       if (executionHostChoice === "anyEligible") {
-        query.set("placement", "anyEligible");
+        if (allowEnrolledHosts) query.set("placement", "anyEligible");
       } else if (executionHostChoice) {
         if (
-          replacementCurrent?.versioned ||
-          preview?.snapshot.placementV2 ||
-          target.kind === "agent"
+          allowEnrolledHosts &&
+          (replacementCurrent?.versioned || preview?.snapshot.placementV2 || target.kind === "agent")
         )
           query.set("placement", "pinned");
         query.set("executionHostId", executionHostChoice);
@@ -276,7 +316,17 @@ export function TaskAgentLaunchControl({
     })
       .then(async (response) => {
         if (!response.ok) {
-          const payload: unknown = await response.json();
+          if (
+            [401, 403, 404].includes(response.status) &&
+            !controller.signal.aborted
+          ) {
+            hostPageRequestRef.current?.abort();
+            hostPageRequestRef.current = null;
+            setPreview(null);
+            setExtraHosts(null);
+            setHostPageError(false);
+          }
+          const payload: unknown = await response.json().catch(() => null);
           const code =
             payload &&
             typeof payload === "object" &&
@@ -437,6 +487,72 @@ export function TaskAgentLaunchControl({
             ? "triageNegative"
             : "triageMissing";
 
+  async function loadMoreHosts(): Promise<void> {
+    if (!allowEnrolledHosts || !moreHostCursor || loadingHosts) return;
+    hostPageRequestRef.current?.abort();
+    const controller = new AbortController();
+
+    hostPageRequestRef.current = controller;
+    setLoadingHosts(true);
+    setHostPageError(false);
+    try {
+      const query = new URLSearchParams({ taskId, cursor: moreHostCursor });
+      const response = await fetch(`/api/task-launch-intents/hosts?${query}`, {
+        signal: controller.signal,
+        cache: "no-store",
+      });
+
+      if (!response.ok) {
+        if (
+          [401, 403, 404].includes(response.status) &&
+          !controller.signal.aborted
+        ) {
+          setExtraHosts(null);
+          setPreview(null);
+          setPreviewFailed(true);
+        }
+        throw new Error("Supervisor choices could not be refreshed");
+      }
+      const payload: unknown = await response.json();
+      const hosts =
+        payload &&
+        typeof payload === "object" &&
+        "hosts" in payload &&
+        Array.isArray(payload.hosts)
+          ? payload.hosts.filter(
+              (host): host is { id: string; displayName: string } =>
+                Boolean(host) &&
+                typeof host === "object" &&
+                typeof (host as { id?: unknown }).id === "string" &&
+                typeof (host as { displayName?: unknown }).displayName ===
+                  "string",
+            )
+          : null;
+      const nextCursor =
+        payload &&
+        typeof payload === "object" &&
+        "nextCursor" in payload &&
+        (typeof payload.nextCursor === "string" || payload.nextCursor === null)
+          ? payload.nextCursor
+          : undefined;
+
+      if (!hosts || nextCursor === undefined)
+        throw new Error("Supervisor choices invalid");
+      if (!controller.signal.aborted) {
+        setExtraHosts((current) => ({
+          hosts: [...(current?.hosts ?? []), ...hosts],
+          nextCursor,
+        }));
+      }
+    } catch {
+      if (!controller.signal.aborted) setHostPageError(true);
+    } finally {
+      if (hostPageRequestRef.current === controller)
+        hostPageRequestRef.current = null;
+      if (!controller.signal.aborted) setLoadingHosts(false);
+    }
+  }
+
   function resetPreview(): void {
     setRefreshedAfterConflict(true);
     setSubmittedSettingsToken(null);
@@ -446,9 +562,14 @@ export function TaskAgentLaunchControl({
 
   function newLaunch(): void {
     intent.clearCompleted();
+    hostPageRequestRef.current?.abort();
+    hostPageRequestRef.current = null;
     setReplacement(null);
     setExecutionHostChoice("");
     setHostChoiceTouched(false);
+    setExtraHosts(null);
+    setLoadingHosts(false);
+    setHostPageError(false);
     resetPreview();
   }
 
@@ -569,41 +690,65 @@ export function TaskAgentLaunchControl({
                 />
               ) : null}
               {showHostSelector ? (
-                <SelectField
-                  disabled={intent.busy}
-                  label={t("executionHost")}
-                  options={[
-                    {
-                      value: "",
-                      label: defaultHostName
-                        ? t("executionHostDefaultNamed", {
-                            name: defaultHostName,
-                          })
-                        : t("executionHostDefault"),
-                    },
-                    ...(latestSnapshot?.placementV2 ||
-                    replacementCurrent?.versioned
-                      ? [
-                          {
-                            value: "anyEligible",
-                            label: t("executionHostAutomatic"),
-                          },
-                        ]
-                      : []),
-                    ...unavailablePinnedOption,
-                    ...hostChoices.map((host) => ({
-                      value: host.id,
-                      label: host.displayName,
-                    })),
-                  ]}
-                  size="sm"
-                  value={effectiveHostSelectValue}
-                  onChange={(value) => {
-                    setExecutionHostChoice(value);
-                    setHostChoiceTouched(true);
-                    resetPreview();
-                  }}
-                />
+                <div className="flex flex-col gap-1">
+                  <SelectField
+                    disabled={intent.busy}
+                    label={t("executionHost")}
+                    options={[
+                      {
+                        value: "",
+                        label: defaultHostName
+                          ? t("executionHostDefaultNamed", {
+                              name: defaultHostName,
+                            })
+                          : t("executionHostDefault"),
+                      },
+                      ...(allowEnrolledHosts &&
+                      (latestSnapshot?.placementV2 ||
+                        replacementCurrent?.versioned)
+                        ? [
+                            {
+                              value: "anyEligible",
+                              label: t("executionHostAutomatic"),
+                            },
+                          ]
+                        : []),
+                      ...unavailablePinnedOption,
+                      ...hostChoices.map((host) => ({
+                        value: host.id,
+                        label: host.displayName,
+                      })),
+                    ]}
+                    size="sm"
+                    value={effectiveHostSelectValue}
+                    onChange={(value) => {
+                      setExecutionHostChoice(value);
+                      setHostChoiceTouched(true);
+                      resetPreview();
+                    }}
+                  />
+                  {moreHostCursor ? (
+                    <Button
+                      disabled={intent.busy || loadingHosts}
+                      size="sm"
+                      type="button"
+                      variant="secondary"
+                      onClick={() => void loadMoreHosts()}
+                    >
+                      {t("executionHostMore")}
+                    </Button>
+                  ) : null}
+                  {hostPageError ? (
+                    <p className="text-xs text-danger" role="alert">
+                      {t("executionHostPageUnavailable")}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+              {!showHostSelector && hostPageError ? (
+                <p className="text-xs text-danger" role="alert">
+                  {t("executionHostPageUnavailable")}
+                </p>
               ) : null}
               {canPublishBranch ? (
                 <CheckboxField

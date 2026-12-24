@@ -3,6 +3,7 @@ import "server-only";
 import type { Db } from "@/lib/execution-host/db";
 import type { Owner } from "@/lib/company/types";
 import type { WorkspaceIntegrityLimit } from "@/lib/agents/operational-diagnostics";
+import type { RunIsolationProjection } from "@/lib/execution-isolation/run-projection-contract";
 import type { SpecialistAssignment } from "./types";
 import type { AssignmentAction } from "./access";
 
@@ -21,8 +22,14 @@ import {
 
 import { listCompanySpecialists } from "@/lib/agents/company-binding-list";
 import { currentCleanupIntegrityLimit } from "@/lib/agents/operational-diagnostics";
-import { authorizeCompanyRunUserActionInTransaction } from "@/lib/agents/company-run-read-access";
-import { authorizeRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
+import {
+  authorizeCompanyRunUserAction,
+  authorizeCompanyRunUserActionInTransaction,
+} from "@/lib/agents/company-run-read-access";
+import {
+  authorizeRunKnowledgeDisclosure,
+  isRunKnowledgeUnavailable,
+} from "@/lib/brain/knowledge-run-disclosure";
 import { authorizeCompanyUserAction } from "@/lib/company/authority";
 import { installationCompany } from "@/lib/company/grants";
 import { domainEvents, runs } from "@/lib/db/schema";
@@ -31,6 +38,7 @@ import {
   TERMINAL_CAUSE_KIND_FOR_STATUS,
 } from "@/lib/domain-events/taxonomy";
 import { isMaisterError } from "@/lib/errors";
+import { readRunIsolationProjectionForViewer } from "@/lib/execution-isolation/run-projection-access";
 import { authorizePeekRun } from "@/lib/runs/peek-read-model";
 import { isTerminalRunStatus } from "@/lib/runs/run-status-sets";
 
@@ -523,6 +531,70 @@ export async function readAssignmentRunSummaries(
 
     return limits.length ? { ...run, companyFlowIntegrityLimits: limits } : run;
   });
+}
+
+export type AssignmentRunIsolationView = Readonly<{
+  projection: RunIsolationProjection;
+  canRetryVerification: boolean;
+}>;
+
+/** Load viewer-authorized isolation projections and recovery capability for visible assignment Runs. */
+export async function readAssignmentRunsIsolation(
+  db: Db,
+  userId: string,
+  assignment: Pick<SpecialistAssignment, "owner">,
+  runIds: readonly string[],
+  canRecoverProjectRun: boolean,
+): Promise<Record<string, AssignmentRunIsolationView>> {
+  if (!runIds.length) return {};
+
+  const entries = await Promise.all(
+    runIds.map(
+      async (
+        runId,
+      ): Promise<readonly [string, AssignmentRunIsolationView] | null> => {
+        let projection: RunIsolationProjection;
+
+        try {
+          projection = await readRunIsolationProjectionForViewer(
+            db,
+            userId,
+            runId,
+          );
+        } catch (error) {
+          if (accessRefused(error) || isRunKnowledgeUnavailable(error))
+            return null;
+          throw error;
+        }
+
+        const canRetryVerification =
+          assignment.owner.kind === "company"
+            ? await authorizeCompanyRunUserAction(
+                db,
+                userId,
+                runId,
+                "assignments:recover",
+              ).then(
+                () => true,
+                (error: unknown) => {
+                  if (accessRefused(error) || isRunKnowledgeUnavailable(error))
+                    return false;
+                  throw error;
+                },
+              )
+            : canRecoverProjectRun;
+
+        return [runId, { projection, canRetryVerification }] as const;
+      },
+    ),
+  );
+
+  return Object.fromEntries(
+    entries.filter(
+      (entry): entry is readonly [string, AssignmentRunIsolationView] =>
+        entry !== null,
+    ),
+  );
 }
 
 /** Display names for context authors; unknown or removed principals keep their ID. */

@@ -273,75 +273,37 @@ function renderInspectorOnce(
   }
 }
 
-it("renders company specialist Run projection distinctly as legacy/unverified in EN and RU without leaking paths or raw policy", () => {
-  const slotKey =
+it("renders company specialist Run projections (both legacy/unverified and isolated/verified workspace=none) in EN and RU without leaking paths or raw policy", () => {
+  const legacySlotKey =
     "slot-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-  // RunIsolationSlot omits "not_applicable" in the projection contract; legacy slots carry
-  // retirement: "unknown" and RunIsolationInspector suppresses the retirement line for class: "legacy".
-  const specialistProjection: RunIsolationProjection = {
+  const isolatedSlotKey =
+    "slot-111122223333444455556666777788889999aaaabbbbccccddddeeeeffff0000";
+  // Legacy company specialist slots have class: "legacy", os: null, workspace: null, retirement: "unknown".
+  const legacySpecialistProjection: RunIsolationProjection = {
     version: 1,
     slots: [
       {
-        slotKey,
+        slotKey: legacySlotKey,
         class: "legacy",
         status: "unverified",
         os: null,
-        workspace: "none",
+        workspace: null,
         retirement: "unknown",
         limitingLayer: null,
         action: null,
       },
     ],
   };
-
-  renderInspectorOnce(
-    "run-company-specialist",
-    specialistProjection,
-    messages.run.isolation,
-    (container) => {
-      const text = container.textContent ?? "";
-
-      expect(text).toContain("Execution isolation");
-      expect(text).toContain("Legacy execution · Unverified");
-      expect(text).toContain("No repository access");
-      expect(text).not.toContain("Protected execution");
-      expect(text).not.toContain("Applied and verified");
-      expect(text).not.toContain("Scope ");
-      expectNoLeakedHostPathsOrPolicy(container, slotKey);
-    },
-  );
-
-  renderInspectorOnce(
-    "run-company-specialist",
-    specialistProjection,
-    messagesRu.run.isolation,
-    (container) => {
-      const text = container.textContent ?? "";
-
-      expect(text).toContain("Изоляция выполнения");
-      expect(text).toContain("Выполнение в прежнем режиме · Не подтверждено");
-      expect(text).toContain("Без доступа к репозиторию");
-      expect(text).not.toContain("Защищённое выполнение");
-      expect(text).not.toContain("Применено и подтверждено");
-      expect(text).not.toContain("Изолированная среда");
-      expect(text).not.toContain("Завершение изолированной среды");
-      expectNoLeakedHostPathsOrPolicy(container, slotKey);
-    },
-  );
-});
-
-it("renders company Flow Run projection as verified isolation in EN and RU without disclosing host paths", () => {
-  const slotKey =
-    "slot-fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
-  const flowProjection: RunIsolationProjection = {
+  // Protected company specialist slots run repository-free (workspace: "none") under verified isolation.
+  const isolatedSpecialistProjection: RunIsolationProjection = {
     version: 1,
     slots: [
       {
-        slotKey,
+        slotKey: isolatedSlotKey,
         class: "isolated",
-        os: "darwin",
-        workspace: "worktree",
         status: "verified",
+        os: "darwin",
+        workspace: "none",
         retirement: "verified",
         limitingLayer: null,
         action: null,
@@ -350,8 +312,41 @@ it("renders company Flow Run projection as verified isolation in EN and RU witho
   };
 
   renderInspectorOnce(
-    "run-company-flow",
-    flowProjection,
+    "run-company-specialist-legacy",
+    legacySpecialistProjection,
+    messages.run.isolation,
+    (container) => {
+      const text = container.textContent ?? "";
+
+      expect(text).toContain("Execution isolation");
+      expect(text).toContain("Legacy execution · Unverified");
+      expect(text).not.toContain("Protected execution");
+      expect(text).not.toContain("Applied and verified");
+      expect(text).not.toContain("Scope ");
+      expectNoLeakedHostPathsOrPolicy(container, legacySlotKey);
+    },
+  );
+
+  renderInspectorOnce(
+    "run-company-specialist-legacy",
+    legacySpecialistProjection,
+    messagesRu.run.isolation,
+    (container) => {
+      const text = container.textContent ?? "";
+
+      expect(text).toContain("Изоляция выполнения");
+      expect(text).toContain("Выполнение в прежнем режиме · Не подтверждено");
+      expect(text).not.toContain("Защищённое выполнение");
+      expect(text).not.toContain("Применено и подтверждено");
+      expect(text).not.toContain("Изолированная среда");
+      expect(text).not.toContain("Завершение изолированной среды");
+      expectNoLeakedHostPathsOrPolicy(container, legacySlotKey);
+    },
+  );
+
+  renderInspectorOnce(
+    "run-company-specialist-isolated",
+    isolatedSpecialistProjection,
     messages.run.isolation,
     (container) => {
       const text = container.textContent ?? "";
@@ -359,17 +354,16 @@ it("renders company Flow Run projection as verified isolation in EN and RU witho
       expect(text).toContain("Execution isolation");
       expect(text).toContain("Protected execution · Applied and verified");
       expect(text).toContain("macOS");
-      expect(text).toContain("Writable worktree");
+      expect(text).toContain("No repository access");
       expect(text).toContain("Scope retirement verified");
-      expect(text).not.toContain("Legacy execution");
-      expect(text).not.toContain("Unverified");
-      expectNoLeakedHostPathsOrPolicy(container, slotKey);
+      expect(text).not.toContain("Writable worktree");
+      expectNoLeakedHostPathsOrPolicy(container, isolatedSlotKey);
     },
   );
 
   renderInspectorOnce(
-    "run-company-flow",
-    flowProjection,
+    "run-company-specialist-isolated",
+    isolatedSpecialistProjection,
     messagesRu.run.isolation,
     (container) => {
       const text = container.textContent ?? "";
@@ -379,10 +373,60 @@ it("renders company Flow Run projection as verified isolation in EN and RU witho
         "Защищённое выполнение · Применено и подтверждено",
       );
       expect(text).toContain("macOS");
-      expect(text).toContain("Рабочее дерево с правом записи");
+      expect(text).toContain("Без доступа к репозиторию");
       expect(text).toContain("Завершение изолированной среды подтверждено");
-      expect(text).not.toContain("Выполнение в прежнем режиме");
-      expect(text).not.toContain("Не подтверждено");
+      expect(text).not.toContain("Рабочее дерево с правом записи");
+      expectNoLeakedHostPathsOrPolicy(container, isolatedSlotKey);
+    },
+  );
+});
+
+it("renders company Flow Run optional/legacy projection (repository-free) in EN and RU without disclosing host paths", () => {
+  const slotKey =
+    "slot-fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+  // Company Flow runs capture optional isolation (required: false) and project as legacy/unverified.
+  const flowProjection: RunIsolationProjection = {
+    version: 1,
+    slots: [
+      {
+        slotKey,
+        class: "legacy",
+        os: null,
+        workspace: null,
+        status: "unverified",
+        retirement: "unknown",
+        limitingLayer: null,
+        action: null,
+      },
+    ],
+  };
+
+  renderInspectorOnce(
+    "run-company-flow",
+    flowProjection,
+    messages.run.isolation,
+    (container) => {
+      const text = container.textContent ?? "";
+
+      expect(text).toContain("Execution isolation");
+      expect(text).toContain("Legacy execution · Unverified");
+      expect(text).not.toContain("Protected execution");
+      expect(text).not.toContain("Writable worktree");
+      expectNoLeakedHostPathsOrPolicy(container, slotKey);
+    },
+  );
+
+  renderInspectorOnce(
+    "run-company-flow",
+    flowProjection,
+    messagesRu.run.isolation,
+    (container) => {
+      const text = container.textContent ?? "";
+
+      expect(text).toContain("Изоляция выполнения");
+      expect(text).toContain("Выполнение в прежнем режиме · Не подтверждено");
+      expect(text).not.toContain("Защищённое выполнение");
+      expect(text).not.toContain("Рабочее дерево с правом записи");
       expectNoLeakedHostPathsOrPolicy(container, slotKey);
     },
   );
@@ -897,4 +941,169 @@ it("UI-P3 renders one Run-wide Retry button for authorized operators and hides i
   expect(div.textContent).toContain(
     messagesRu.run.isolation.retryVerificationReadOnly,
   );
+});
+
+it("R2-15 re-fetches on return from hidden visibility when an in-flight tick or reconnect GET was aborted", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+  const requests: Array<{
+    signal: AbortSignal | null | undefined;
+    deferred: ReturnType<typeof Promise.withResolvers<Response>>;
+  }> = [];
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((_url: string, init?: RequestInit) => {
+      const deferred = Promise.withResolvers<Response>();
+
+      requests.push({ signal: init?.signal, deferred });
+
+      return deferred.promise;
+    }),
+  );
+
+  const initial: RunIsolationProjection = {
+    version: 1,
+    slots: [
+      {
+        slotKey: "slot-abort",
+        class: "isolated",
+        status: "requested",
+        os: null,
+        workspace: "worktree",
+        retirement: "not_started",
+        limitingLayer: null,
+        action: null,
+      },
+    ],
+  };
+  const verified: RunIsolationProjection = {
+    version: 1,
+    slots: [
+      {
+        slotKey: "slot-abort",
+        class: "isolated",
+        status: "verified",
+        os: "darwin",
+        workspace: "worktree",
+        retirement: "active",
+        limitingLayer: null,
+        action: null,
+      },
+    ],
+  };
+
+  div = document.createElement("div");
+  document.body.append(div);
+  root = createRoot(div);
+
+  const renderView = (params: {
+    visible: boolean;
+    isolationTick: number;
+    status: "open" | "closed";
+    liveness: "live" | "reconnecting" | "disconnected" | "closed";
+    error?: string | null;
+  }) =>
+    act(async () =>
+      root?.render(
+        withChildren(
+          InspectorVisibilityContext.Provider,
+          { value: params.visible },
+          withChildren(
+            RunStreamValueProvider,
+            {
+              runId: "run-abort",
+              stream: {
+                events: [],
+                eventCount: params.isolationTick,
+                workspaceTick: 0,
+                usageTick: 0,
+                isolationTick: params.isolationTick,
+                status: params.status,
+                liveness: params.liveness,
+                lastEventId: null,
+                error: params.error ?? null,
+                reconnect: vi.fn(),
+              },
+            },
+            createElement(RunIsolationInspector, {
+              runId: "run-abort",
+              initial,
+              labels: messages.run.isolation,
+            }),
+          ),
+        ),
+      ),
+    );
+
+  // 1. Tick 1 starts GET #0; entering fullscreen (visible=false) aborts GET #0 before completion.
+  await renderView({
+    visible: true,
+    isolationTick: 1,
+    status: "open",
+    liveness: "live",
+  });
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.signal?.aborted).toBe(false);
+
+  await renderView({
+    visible: false,
+    isolationTick: 1,
+    status: "open",
+    liveness: "live",
+  });
+  expect(requests[0]?.signal?.aborted).toBe(true);
+
+  // Returning on the SAME tick=1 MUST issue replacement GET #1 instead of treating tick 1 as consumed.
+  await renderView({
+    visible: true,
+    isolationTick: 1,
+    status: "open",
+    liveness: "live",
+  });
+  expect(requests).toHaveLength(2);
+  await act(async () =>
+    requests[1]!.deferred.resolve(Response.json({ isolation: verified })),
+  );
+  expect(div.textContent).toContain("Applied and verified");
+  expect(div.textContent).toContain("macOS");
+
+  // 2. Disconnect, reconnect (starts re-auth GET #2), enter fullscreen before GET #2 finishes, then return.
+  await renderView({
+    visible: true,
+    isolationTick: 1,
+    status: "closed",
+    liveness: "reconnecting",
+    error: "lost",
+  });
+  await renderView({
+    visible: true,
+    isolationTick: 1,
+    status: "open",
+    liveness: "live",
+  });
+  expect(requests).toHaveLength(3);
+  expect(div.textContent).toContain("Checking isolation evidence");
+
+  await renderView({
+    visible: false,
+    isolationTick: 1,
+    status: "open",
+    liveness: "live",
+  });
+  expect(requests[2]?.signal?.aborted).toBe(true);
+
+  // Returning on the SAME tick=1 MUST retry reconnect authorization instead of sticking in "Checking...".
+  await renderView({
+    visible: true,
+    isolationTick: 1,
+    status: "open",
+    liveness: "live",
+  });
+  expect(requests).toHaveLength(4);
+  await act(async () =>
+    requests[3]!.deferred.resolve(Response.json({ isolation: verified })),
+  );
+  expect(div.textContent).toContain("Applied and verified");
+  expect(div.textContent).not.toContain("Checking isolation evidence");
 });

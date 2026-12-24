@@ -811,3 +811,241 @@ it("lets replacement switch off an ineligible pinned host and explains zero-host
 
   expect(createAfterZeroHosts?.disabled).toBe(true);
 });
+
+it("R2-16 restricts legacy Flow-agent launches to direct hosts and paginates enrolled hosts for direct agents with revocation eviction", async () => {
+  // 1. Legacy Flow-agent launch MUST ignore enrolledChoices & enrolledChoicesCursor.
+  const flowFetcher = vi.fn(async (url: string) => {
+    if (url.startsWith("/api/task-launch-intents/options?")) {
+      return Response.json({
+        taskId: "task-1",
+        taskRevision: 8,
+        settingsToken: "flow-token",
+        qualification: null,
+        activeLaunch: null,
+        executionHostOptions: {
+          defaultExecutionHostId: "direct-1",
+          hosts: [{ id: "direct-1", displayName: "Direct Host" }],
+        },
+        enrolledChoices: [{ id: "enrolled-1", displayName: "Enrolled Mac" }],
+        enrolledChoicesCursor: "cursor-2",
+        target: {
+          kind: "flow",
+          agentId: "core:flow-helper",
+          workspace: "worktree",
+          flowId: "flow-1",
+          flowRefId: "core:bugfix",
+          targetBranch: "main",
+          runnerIds: ["codex-sol"],
+          sessions: [
+            { sessionName: "default", runnerId: "codex-sol", model: "gpt-6" },
+          ],
+          runners: [],
+          autoPromote: false,
+          deliveryPolicy: {
+            strategy: "pull_request",
+            push: "on_success",
+            trigger: "manual",
+            targetBranch: "main",
+          },
+          executionPolicy: { preset: "supervised" },
+        },
+      });
+    }
+    throw new Error(`Unexpected flow request ${url}`);
+  });
+
+  vi.stubGlobal("fetch", flowFetcher);
+  await act(async () =>
+    root.render(
+      createElement(TaskAgentActions, {
+        slug: "demo",
+        taskId: "task-1",
+        taskNumber: 1,
+        showSendToTriage: false,
+        labels,
+        agents: [
+          {
+            id: "core:flow-helper",
+            name: "Flow Helper",
+            flowRef: "core:bugfix",
+            kind: "code_delivery",
+            workspace: "worktree",
+          },
+        ],
+      }),
+    ),
+  );
+  await click("Run agent");
+
+  expect(container.textContent).toContain("Direct Host");
+  expect(container.textContent).not.toContain("Enrolled Mac");
+  expect(container.textContent).not.toContain("launch.executionHostMore");
+
+  await act(async () => root.unmount());
+  sessionStorage.clear();
+  root = createRoot(container);
+
+  // 2. Direct agent launch paginates enrolled hosts via /api/task-launch-intents/hosts,
+  // preserves page-2 choice across preview reload, and evicts hosts on 403 revocation.
+  let hostPageStatus = 200;
+  const agentFetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.startsWith("/api/task-launch-intents/options?")) {
+      const parsed = new URL(url, "http://localhost");
+      const hostId = parsed.searchParams.get("executionHostId");
+      const eligible = hostId === "enrolled-2";
+
+      return Response.json({
+        taskId: "task-1",
+        taskRevision: 8,
+        settingsToken: eligible ? "token-page-2" : "token-page-1",
+        qualification: null,
+        activeLaunch: null,
+        activeVersionedLaunch: null,
+        placementV2: hostId
+          ? { kind: "pinned", executionHostId: hostId }
+          : { kind: "anyEligible" },
+        enrolledChoices: [{ id: "enrolled-1", displayName: "Enrolled Page 1" }],
+        enrolledChoicesCursor: "cursor-page-2",
+        isolation: {
+          version: 1,
+          slots: [
+            {
+              slotKey: "default",
+              class: "isolated",
+              eligible,
+              limitingLayer: eligible ? null : "host",
+              reason: eligible ? null : "launch_isolation_unavailable",
+              action: eligible ? null : "choose_host",
+            },
+          ],
+        },
+        target: {
+          kind: "agent",
+          agentId: "core:helper",
+          workspace: "worktree",
+          sessions: [
+            { sessionName: "default", runnerId: "codex-sol", model: "offline" },
+          ],
+          runners: [],
+          deliveryPolicy: {
+            strategy: "pull_request",
+            push: "on_success",
+            trigger: "manual",
+            targetBranch: "main",
+          },
+          targetBranch: "main",
+        },
+      });
+    }
+    if (url === "/api/task-launch-intents/hosts?taskId=task-1&cursor=cursor-page-2") {
+      return Response.json({
+        hosts: [{ id: "enrolled-2", displayName: "Enrolled Page 2" }],
+        nextCursor: "cursor-page-3",
+      });
+    }
+    if (url === "/api/task-launch-intents/hosts?taskId=task-1&cursor=cursor-page-3") {
+      return new Response(null, { status: hostPageStatus });
+    }
+    if (url === "/api/task-launch-intents" && init?.method === "POST") {
+      return Response.json(
+        {
+          schemaVersion: 2,
+          requestId: "req-page-2",
+          stateVersion: 1,
+          kind: "pendingSource",
+          requestedAt: "2026-11-03T09:00:00.000Z",
+          deadline: "2026-11-03T09:10:00.000Z",
+          requestedRef: "refs/heads/main",
+          reason: "waiting_for_source_verification",
+          placement: { kind: "pinned", executionHostId: "enrolled-2" },
+        },
+        { status: 202 },
+      );
+    }
+
+    throw new Error(`Unexpected agent request ${url} ${init?.method}`);
+  });
+
+  vi.stubGlobal("fetch", agentFetcher);
+  await act(async () =>
+    root.render(
+      createElement(TaskAgentActions, {
+        slug: "demo",
+        taskId: "task-1",
+        taskNumber: 1,
+        showSendToTriage: false,
+        labels,
+        agents: [
+          {
+            id: "core:helper",
+            name: "Helper",
+            flowRef: null,
+            kind: "code_delivery",
+            workspace: "worktree",
+          },
+        ],
+      }),
+    ),
+  );
+  await click("Run agent");
+  expect(container.textContent).toContain("Enrolled Page 1");
+  expect(container.textContent).not.toContain("Enrolled Page 2");
+
+  await click("launch.executionHostMore");
+  expect(container.textContent).toContain("Enrolled Page 2");
+
+  await chooseSelectOption("launch.executionHost", "Enrolled Page 2");
+  expect(container.textContent).toContain("Enrolled Page 2");
+
+  // Submit page-2 host choice first and verify pinned v2 placement + token.
+  await click("launch.createRun");
+  const page2Post = agentFetcher.mock.calls.find(
+    ([url, init]) =>
+      url === "/api/task-launch-intents" && init?.method === "POST",
+  );
+
+  expect(page2Post).toBeDefined();
+  expect(JSON.parse(String(page2Post?.[1]?.body))).toMatchObject({
+    expectedSettingsToken: "token-page-2",
+    placement: { kind: "pinned", executionHostId: "enrolled-2" },
+  });
+
+  // Fresh mount to verify revocation on a later host page evicts previously disclosed hosts and disables Launch.
+  await act(async () => root.unmount());
+  sessionStorage.clear();
+  root = createRoot(container);
+  await act(async () =>
+    root.render(
+      createElement(TaskAgentActions, {
+        slug: "demo",
+        taskId: "task-1",
+        taskNumber: 1,
+        showSendToTriage: false,
+        labels,
+        agents: [
+          {
+            id: "core:helper",
+            name: "Helper",
+            flowRef: null,
+            kind: "code_delivery",
+            workspace: "worktree",
+          },
+        ],
+      }),
+    ),
+  );
+  await click("Run agent");
+  await click("launch.executionHostMore");
+  expect(container.textContent).toContain("Enrolled Page 2");
+
+  hostPageStatus = 403;
+  await click("launch.executionHostMore");
+  expect(container.textContent).not.toContain("Enrolled Page 1");
+  expect(container.textContent).not.toContain("Enrolled Page 2");
+  expect(container.textContent).toContain("launch.executionHostPageUnavailable");
+  const launchButton = [...container.querySelectorAll("button")].find(
+    (button) => button.textContent?.trim() === "launch.createRun",
+  );
+
+  expect(launchButton?.disabled).toBe(true);
+});

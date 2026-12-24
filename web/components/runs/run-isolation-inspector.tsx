@@ -176,9 +176,6 @@ export function RunIsolationInspector({
 
     if (!reconnected && !tickAdvanced) return;
 
-    wasDisconnectedRef.current = false;
-    lastFetchedTickRef.current = { runId, initial, tick: isolationTick };
-
     activeControllerRef.current?.abort();
     const controller = new AbortController();
 
@@ -218,6 +215,8 @@ export function RunIsolationInspector({
       }
 
       if (!signal.aborted && generation === requestGenRef.current) {
+        wasDisconnectedRef.current = false;
+        lastFetchedTickRef.current = { runId, initial, tick: isolationTick };
         setProjection({
           runId,
           initial,

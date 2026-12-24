@@ -6,20 +6,30 @@ import type {
 import type { EffectiveIsolationPolicy } from "../../../../runtime/isolation-access-policy";
 
 import { createHash, randomUUID } from "node:crypto";
+import { rm } from "node:fs/promises";
 
-import { eq, sql } from "drizzle-orm";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { and, eq, sql } from "drizzle-orm";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import {
+  companies,
+  companyGrants,
   executionAssignments,
   executionCommands,
   executionHosts,
   executionIsolationBindings,
+  operationalIntegrityObservations,
+  operationalWorkspaceResources,
+  platformAcpRunners,
   platformRuntimeSettings,
   projects,
+  runSessionIncarnations,
+  runSessions,
   runs,
+  users,
   workspaces,
 } from "@/lib/db/schema";
+import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { mintAssignment } from "@/lib/execution-host/assignments";
 import { storeCreateIntent } from "@/lib/execution-host/create-intent";
 import { redactPayload } from "@/lib/execution-host/redact";
@@ -30,6 +40,9 @@ import {
   asExecutionWorkspaceId,
 } from "@/lib/execution-host/types";
 import { readRunIsolationProjection } from "@/lib/execution-isolation/run-projection";
+import { readRunIsolationProjectionForViewer } from "@/lib/execution-isolation/run-projection-access";
+import { getRunDetail } from "@/lib/queries/run";
+import { readAssignmentRunsIsolation } from "@/lib/specialist-assignments/workspace-view";
 import {
   seedLocalHost,
   seedProjectRow,
@@ -40,12 +53,15 @@ import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { seedCompanySpecialistPackage } from "@/test-support/remote-company";
 import { isolationCapabilityDigest } from "../../../../runtime/execution-isolation";
 import { isolationPolicyDigest } from "../../../../runtime/isolation-access-policy";
 import {
   WORKSPACE_RUN_OPERATION,
   workspaceCommandRequestDigest,
 } from "../../../../runtime/workspace-prepare";
+
+vi.mock("@/lib/db/client", () => ({ getDb: () => database.db }));
 
 function slotAlias(runId: string, internalSlotKey: string): string {
   const alias = createHash("sha256")
@@ -682,4 +698,624 @@ it("projects workspace_command bindings onto the workspace_command slot and neve
       limitingLayer: "host",
       action: "retry_verification",
     });
+}, 120_000);
+
+it("R2-17 authorizes and projects real projectless company specialist and company Flow Runs through the specialist assignment UI loader", async () => {
+  const db = database.db as unknown as Db;
+  const existingCompanies = await db.select().from(companies).limit(1);
+  const company =
+    existingCompanies[0] ??
+    (await db.insert(companies).values({}).returning())[0]!;
+
+  const [adminUser] = await db
+    .insert(users)
+    .values({
+      email: `r217-admin-${randomUUID()}@example.test`,
+      role: "admin",
+      accountStatus: "active",
+    })
+    .returning();
+  const [operatorUser] = await db
+    .insert(users)
+    .values({
+      email: `r217-op-${randomUUID()}@example.test`,
+      role: "member",
+      accountStatus: "active",
+    })
+    .returning();
+  const [viewerUser] = await db
+    .insert(users)
+    .values({
+      email: `r217-viewer-${randomUUID()}@example.test`,
+      role: "member",
+      accountStatus: "active",
+    })
+    .returning();
+  const [outsiderUser] = await db
+    .insert(users)
+    .values({
+      email: `r217-outsider-${randomUUID()}@example.test`,
+      role: "member",
+      accountStatus: "active",
+    })
+    .returning();
+
+  for (const action of [
+    "assignments:read",
+    "assignments:recover",
+    "knowledge:read",
+  ] as const) {
+    await db.insert(companyGrants).values({
+      companyId: company.id,
+      principalType: "user",
+      principalId: operatorUser!.id,
+      action,
+      createdBy: adminUser!.id,
+    });
+  }
+  for (const action of ["assignments:read", "knowledge:read"] as const) {
+    await db.insert(companyGrants).values({
+      companyId: company.id,
+      principalType: "user",
+      principalId: viewerUser!.id,
+      action,
+      createdBy: adminUser!.id,
+    });
+  }
+
+  const storeId = randomUUID();
+  const bootId = randomUUID();
+  const existingHosts = await db
+    .select()
+    .from(executionHosts)
+    .where(eq(executionHosts.kind, "local_direct"))
+    .limit(1);
+  const hostId =
+    existingHosts[0]?.id ?? (await seedLocalHost(database.db, { bootId })).id;
+  const [host] = await db
+    .select()
+    .from(executionHosts)
+    .where(eq(executionHosts.id, hostId));
+  const runnerId = `codex-r217-${randomUUID().slice(0, 6)}`;
+
+  const [initialRunner] = await db
+    .insert(platformAcpRunners)
+    .values({
+      id: runnerId,
+      adapter: "codex",
+      capabilityAgent: "codex",
+      model: "gpt-5.4",
+      provider: { kind: "openai" },
+      env: {},
+      permissionPolicy: "default",
+      enabled: true,
+      readinessStatus: "Ready",
+    })
+    .returning();
+
+  await db
+    .insert(platformRuntimeSettings)
+    .values({ id: "singleton", defaultRunnerId: runnerId })
+    .onConflictDoNothing();
+  await db
+    .update(platformRuntimeSettings)
+    .set({
+      defaultRunnerId: runnerId,
+      isolationAdmissionState: "active",
+    })
+    .where(eq(platformRuntimeSettings.id, "singleton"));
+
+  const capability: IsolationCapability = {
+    version: 1,
+    hostKey: host!.hostKey,
+    storeId,
+    bootId,
+    build: "fixture",
+    os: "darwin",
+    osVersion: "26.6.2",
+    arch: "arm64",
+    driver: "darwin_seatbelt",
+    driverVersion: "1",
+    profiles: [
+      {
+        workloadClass: "acp_session",
+        workspace: "none",
+        network: "none",
+        hardLimits: [],
+        projectRunMcp: true,
+      },
+    ],
+  };
+
+  const observedAt = new Date().toISOString();
+  const buildHostCapabilities = (
+    runnerRow: typeof platformAcpRunners.$inferSelect,
+  ) => ({
+    protocolVersion: 1,
+    supervisorVersion: "test",
+    adapters: [],
+    directProjectRunners: {
+      checkedAt: observedAt,
+      revisions: { [runnerRow.id]: projectRunnerRevision(runnerRow) },
+    },
+    capabilityEvidence: {
+      evidenceVersion: 1,
+      sourceMode: "direct" as const,
+      storeId,
+      bootId,
+      observedAt,
+    },
+    dataPlane: {
+      version: "execution-host-data-plane.v1" as const,
+      eventStream: true,
+      asyncPrompt: true,
+      runtimeObjects: true,
+    },
+    workspaceProtocol: [1],
+    operationalWorkspace: {
+      version: 1 as const,
+      diagnosticArchive: true,
+      worktreeBranch: false,
+      companyWorkspace: true,
+    },
+    isolation: capability,
+  });
+
+  const [updatedHost] = await db
+    .update(executionHosts)
+    .set({
+      lastBootId: bootId,
+      capabilities: buildHostCapabilities(initialRunner!),
+    })
+    .where(eq(executionHosts.id, host!.id))
+    .returning();
+
+  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host!.hostKey);
+  vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:4311");
+  vi.stubEnv("MAISTER_API_BASE_URL", "https://maister.invalid");
+
+  const pkg = await seedCompanySpecialistPackage({
+    db,
+    companyId: company.id,
+    actorId: adminUser!.id,
+    runnerId,
+    includeFlow: true,
+  });
+
+  try {
+    // 1. Reserve a real projectless company Flow Run (optional isolation -> legacy/unverified).
+    const flowAssignment = await pkg.createFlowAssignment!();
+    const flowReserved = await flowAssignment.reserveOnHost(updatedHost!);
+
+    // Confirm projectless company Runs are excluded by getRunDetail (runs/[runId]),
+    // proving why specialist-assignments/[assignmentId] must own their isolation UI.
+    expect(await getRunDetail(flowReserved.runId)).toBeNull();
+
+    const flowProjectionForViewer = await readRunIsolationProjectionForViewer(
+      db,
+      viewerUser!.id,
+      flowReserved.runId,
+    );
+
+    expect(flowProjectionForViewer.slots).toHaveLength(1);
+    expect(flowProjectionForViewer.slots[0]).toMatchObject({
+      class: "legacy",
+      status: "unverified",
+      os: null,
+      workspace: null,
+      retirement: "unknown",
+      limitingLayer: null,
+      action: null,
+    });
+
+    // 2. Enable required workspace="none" isolation on platform + runner, reserve a real projectless
+    //    company specialist Run via production admission, and attach verified Darwin evidence.
+    await db
+      .update(platformRuntimeSettings)
+      .set({
+        isolationRevision: 1n,
+        isolationPolicy: {
+          required: true,
+          workspace: "none",
+          network: "none",
+          mcpIds: ["maister"],
+        },
+      })
+      .where(eq(platformRuntimeSettings.id, "singleton"));
+    const [isolatedRunner] = await db
+      .update(platformAcpRunners)
+      .set({
+        isolationRevision: 1n,
+        isolationPolicy: {
+          required: true,
+          workspace: "none",
+          network: "none",
+          mcpIds: ["maister"],
+        },
+      })
+      .where(eq(platformAcpRunners.id, runnerId))
+      .returning();
+    const [isolatedHost] = await db
+      .update(executionHosts)
+      .set({ capabilities: buildHostCapabilities(isolatedRunner!) })
+      .where(eq(executionHosts.id, host!.id))
+      .returning();
+
+    const specialistAssignment = await pkg.createAssignment();
+    const specReserved = await specialistAssignment.reserveOnHost(
+      isolatedHost!,
+    );
+
+    expect(await getRunDetail(specReserved.runId)).toBeNull();
+
+    const [specRunRow] = await db
+      .select({
+        isolationCaptureVersion: runs.isolationCaptureVersion,
+        isolationDecisions: runs.isolationDecisions,
+      })
+      .from(runs)
+      .where(eq(runs.id, specReserved.runId));
+    const capturedDecision = specRunRow?.isolationDecisions?.slots.find(
+      (slot) => slot.slot === "default",
+    );
+
+    expect(specRunRow?.isolationCaptureVersion).toBe(1);
+    expect(capturedDecision?.required).toBe(true);
+    expect(capturedDecision?.policy.workspace).toBe("none");
+
+    const [execAssignment] = await db
+      .select()
+      .from(executionAssignments)
+      .where(eq(executionAssignments.id, specReserved.placementId));
+    const [reservedWorkspace] = await db
+      .select()
+      .from(workspaces)
+      .where(eq(workspaces.runId, specReserved.runId));
+    const [reservedResource] = await db
+      .select()
+      .from(operationalWorkspaceResources)
+      .where(eq(operationalWorkspaceResources.runId, specReserved.runId));
+
+    expect(execAssignment).toBeDefined();
+    expect(reservedWorkspace).toBeDefined();
+    expect(reservedResource).toBeDefined();
+
+    const wsHandle = asExecutionWorkspaceId(
+      `ws_${randomUUID().replaceAll("-", "")}`,
+    );
+    const wsGeneration = 1;
+    const now = new Date();
+    const baseline = {
+      version: 3 as const,
+      generation: wsGeneration,
+      resourceKind: "plain_directory" as const,
+      observationId: randomUUID(),
+      baselineDigest: "b".repeat(64),
+      sourceDigest: "c".repeat(64),
+      sourceEntryCount: 0,
+      materializationDigest: null,
+      contextVectorDigest: null,
+      owner: {
+        kind: "execution_host" as const,
+        scopeKind: "company" as const,
+        scopeId: company.id,
+        executionHostId: isolatedHost!.id,
+        hostStoreId: storeId,
+        workspaceId: reservedWorkspace!.id,
+        workspaceHandle: wsHandle,
+        workspaceGeneration: wsGeneration,
+        resourceId: reservedResource!.id,
+      },
+      head: null,
+      branch: null,
+      gitIdentity: null,
+      indexDigest: null,
+      indexContentDigest: null,
+      historyDigest: null,
+      gitConfigDigest: null,
+      worktreeConfigDigest: null,
+      refs: {},
+      capturedAt: observedAt,
+    };
+
+    await db.transaction(async (tx) => {
+      await tx
+        .update(executionAssignments)
+        .set({ executionWorkspaceId: wsHandle })
+        .where(eq(executionAssignments.id, execAssignment!.id));
+      await tx
+        .update(workspaces)
+        .set({
+          executionWorkspaceId: wsHandle,
+          workspaceMaterializationGeneration: wsGeneration,
+        })
+        .where(eq(workspaces.id, reservedWorkspace!.id));
+      await tx
+        .update(operationalWorkspaceResources)
+        .set({ executionWorkspaceId: wsHandle })
+        .where(eq(operationalWorkspaceResources.id, reservedResource!.id));
+      const obsCommandId = randomUUID();
+
+      await tx.insert(executionCommands).values({
+        id: obsCommandId,
+        executionAssignmentId: execAssignment!.id,
+        runId: specReserved.runId,
+        assignmentEpoch: execAssignment!.epoch,
+        executionHostId: isolatedHost!.id,
+        kind: "workspace.integrity.advance",
+        targetSessionId: wsHandle,
+        payload: {
+          stage: "advance",
+          workspaceGeneration: wsGeneration,
+          attempt: 1,
+          limits: { digest: "e".repeat(64) },
+          expectedBaselineGeneration: 0,
+          expectedBaselineDigest: "a".repeat(64),
+          materializationDigest: "b".repeat(64),
+        },
+        state: "succeeded",
+        attempts: 1,
+        maxAttempts: 1,
+        completedAt: now,
+      });
+      await tx.insert(operationalIntegrityObservations).values({
+        id: baseline.observationId,
+        runId: specReserved.runId,
+        resourceId: reservedResource!.id,
+        commandId: obsCommandId,
+        assignmentId: execAssignment!.id,
+        assignmentEpoch: execAssignment!.epoch,
+        executionHostId: isolatedHost!.id,
+        hostStoreId: storeId,
+        bootId,
+        stage: "advance",
+        verifyPhase: null,
+        attempt: 1,
+        priorGeneration: 0,
+        generation: wsGeneration,
+        baselineDigest: baseline.baselineDigest,
+        materializationDigest: null,
+        contextVectorDigest: null,
+        limitsSnapshot: {},
+        limitsDigest: "e".repeat(64),
+        verdict: "clean",
+        integrityLimit: null,
+        counters: {},
+        receiptDigest: "f".repeat(64),
+        outboxSequence: 1n,
+        observedAt: now,
+      });
+      await tx
+        .update(runs)
+        .set({
+          status: "Running",
+          operationalIntegrityBaseline: baseline as never,
+        })
+        .where(eq(runs.id, specReserved.runId));
+    });
+
+    const cmdId = asCommandId(randomUUID());
+    const hostSessionId = randomUUID();
+    const intent: IsolationIntent = {
+      version: 1,
+      owner: {
+        kind: "acp_session",
+        runId: specReserved.runId,
+        commandId: cmdId,
+        assignmentId: execAssignment!.id,
+        assignmentEpoch: execAssignment!.epoch,
+        slot: "default",
+      },
+      target: {
+        hostKey: isolatedHost!.hostKey,
+        storeId,
+        bootId,
+        capabilityDigest: isolationCapabilityDigest(capability),
+        workspace: { id: wsHandle, generation: wsGeneration },
+      },
+      policy: capturedDecision!.policy,
+      policyDigest: capturedDecision!.policyDigest,
+      authorityDigest: capturedDecision!.sourceRevisions.authorityDigest,
+      expiresAt: new Date(now.getTime() + 600_000).toISOString(),
+    };
+    const envelope = {
+      command: {
+        id: cmdId,
+        kind: "session.create" as const,
+        issuedAt: now.toISOString(),
+      },
+      fence: {
+        hostKey: isolatedHost!.hostKey,
+        runId: specReserved.runId,
+        assignmentId: asAssignmentId(execAssignment!.id),
+        assignmentEpoch: execAssignment!.epoch,
+      },
+      payload: {
+        stepId: "agent",
+        sessionName: "default",
+        executionWorkspaceId: wsHandle,
+        executor: { agent: "codex" as const, model: "gpt-5.4" },
+        isolationIntent: intent,
+      },
+    };
+    const createIntent = storeCreateIntent({
+      envelope,
+      generation: 0,
+      supersedesCommandId: null,
+      sessionFallback: false,
+      owner: { variant: "agent", turnId: `turn-${randomUUID()}`, promptOrdinal: 0 },
+    });
+
+    let bindingId = "";
+
+    await db.transaction(async (tx) => {
+      const [command] = await tx
+        .insert(executionCommands)
+        .values({
+          id: cmdId,
+          runId: specReserved.runId,
+          executionAssignmentId: execAssignment!.id,
+          executionHostId: isolatedHost!.id,
+          assignmentEpoch: execAssignment!.epoch,
+          kind: "session.create",
+          targetSessionId: hostSessionId,
+          state: "succeeded",
+          attempts: 1,
+          maxAttempts: 3,
+          createdAt: now,
+          completedAt: now,
+          payload: redactPayload("session.create", envelope.payload),
+          createIntent,
+        })
+        .returning();
+
+      const persisted = await persistSessionIsolation(
+        tx as unknown as Db,
+        command!,
+      );
+
+      if (!persisted) throw new Error("Expected company isolation binding");
+      bindingId = persisted;
+
+      const [runSession] = await tx
+        .update(runSessions)
+        .set({ hostSessionId })
+        .where(
+          and(
+            eq(runSessions.runId, specReserved.runId),
+            eq(runSessions.sessionName, "default"),
+          ),
+        )
+        .returning();
+      const [incarnation] = await tx
+        .insert(runSessionIncarnations)
+        .values({
+          id: randomUUID(),
+          origin: "native",
+          runId: specReserved.runId,
+          runSessionId: runSession!.id,
+          executionAssignmentId: execAssignment!.id,
+          assignmentEpoch: execAssignment!.epoch,
+          executionHostId: isolatedHost!.id,
+          hostSessionId,
+          hostBootId: bootId,
+          state: "active",
+        })
+        .returning();
+
+      await tx
+        .update(executionIsolationBindings)
+        .set({
+          state: "applied",
+          executionId: randomUUID(),
+          incarnationId: incarnation!.id,
+          driver: "darwin_seatbelt",
+          appliedDigest: "f".repeat(64),
+          appliedAt: now,
+        })
+        .where(eq(executionIsolationBindings.id, bindingId));
+    });
+
+    // Verified isolated projection for company specialist Run (workspace: "none").
+    const verifiedSpec = await readRunIsolationProjectionForViewer(
+      db,
+      operatorUser!.id,
+      specReserved.runId,
+    );
+
+    expect(verifiedSpec).toEqual({
+      version: 1,
+      slots: [
+        {
+          slotKey: slotAlias(specReserved.runId, "default"),
+          class: "isolated",
+          os: "darwin",
+          workspace: "none",
+          status: "verified",
+          retirement: "active",
+          limitingLayer: null,
+          action: null,
+        },
+      ],
+    });
+
+    // Transition binding to held and verify operator vs read-only viewer vs outsider via
+    // the exact specialist-assignments/[assignmentId] page loader.
+    await db
+      .update(executionIsolationBindings)
+      .set({
+        state: "held",
+        holdReason: "receipt_unavailable",
+      })
+      .where(eq(executionIsolationBindings.id, bindingId));
+
+    const ownerStub = { owner: { kind: "company" as const, companyId: company.id } };
+    const runIds = [specReserved.runId, flowReserved.runId];
+
+    const operatorViews = await readAssignmentRunsIsolation(
+      db,
+      operatorUser!.id,
+      ownerStub,
+      runIds,
+      false,
+    );
+
+    expect(operatorViews[specReserved.runId]).toEqual({
+      canRetryVerification: true,
+      projection: {
+        version: 1,
+        slots: [
+          {
+            slotKey: slotAlias(specReserved.runId, "default"),
+            class: "isolated",
+            os: "darwin",
+            workspace: "none",
+            status: "verified",
+            retirement: "held",
+            limitingLayer: null,
+            action: "retry_verification",
+          },
+        ],
+      },
+    });
+    expect(operatorViews[flowReserved.runId]?.canRetryVerification).toBe(true);
+    expect(operatorViews[flowReserved.runId]?.projection.slots[0]?.class).toBe(
+      "legacy",
+    );
+
+    const viewerViews = await readAssignmentRunsIsolation(
+      db,
+      viewerUser!.id,
+      ownerStub,
+      runIds,
+      false,
+    );
+
+    expect(viewerViews[specReserved.runId]?.canRetryVerification).toBe(false);
+    expect(viewerViews[specReserved.runId]?.projection).toEqual(
+      operatorViews[specReserved.runId]?.projection,
+    );
+    expect(viewerViews[flowReserved.runId]?.canRetryVerification).toBe(false);
+
+    // Unauthorized non-member receives zero disclosure.
+    await expect(
+      readRunIsolationProjectionForViewer(
+        db,
+        outsiderUser!.id,
+        specReserved.runId,
+      ),
+    ).rejects.toMatchObject({ details: { reason: "run_unavailable" } });
+    expect(
+      await readAssignmentRunsIsolation(
+        db,
+        outsiderUser!.id,
+        ownerStub,
+        runIds,
+        false,
+      ),
+    ).toEqual({});
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(pkg.tmpDir, { recursive: true, force: true });
+  }
 }, 120_000);
