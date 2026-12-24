@@ -997,8 +997,7 @@ describe("prompt receipt reconciliation", () => {
       number: 99,
       title: "R2-02 retry eligibility",
       prompt: "Verify R2-02 fresh_qualification eligibility after immediate ACK",
-      status: "in_progress",
-      position: 0,
+      status: "InFlight",
     });
     const runId = `run-r2-02-${randomUUID().slice(0, 8)}`;
     await db.insert(fullSchema.runs).values({
@@ -1006,7 +1005,7 @@ describe("prompt receipt reconciliation", () => {
       projectId,
       taskId,
       runKind: "agent",
-      workspaceMode: "host_owned",
+      workspaceMode: "own",
       flowVersion: "1.0.0",
       status: "Running",
       startedAt: new Date(),

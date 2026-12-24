@@ -123,7 +123,10 @@ export async function captureCompanyAgentIsolation(
   );
 
   if (settings.admissionState === "prepare") return null;
-  if (!supportsCompanyAgentIsolationCapture(definition, installationGrant))
+  if (
+    required &&
+    !supportsCompanyAgentIsolationCapture(definition, installationGrant)
+  )
     companyAgentIsolationUnavailable();
 
   const useCompanyMcp = required && definition.platformMcp === true;

@@ -220,7 +220,8 @@ export async function previewTaskIsolation(
     const runnerPolicy = runnerSettings?.policy;
     const captured = slot.decision;
     if (captured && (
-      settings.admissionState !== "active" ||
+      settings.admissionState === "prepare" ||
+      (captured.required && settings.admissionState !== "active") ||
       captured.sourceRevisions.platform !== settings.platform.revision ||
       captured.sourceRevisions.project?.id !== settings.project?.id ||
       captured.sourceRevisions.project?.revision !== settings.project?.revision ||
@@ -248,7 +249,8 @@ export async function previewTaskIsolation(
     const legacyEligible =
       requiredBy === null &&
       (settings.admissionState === "prepare" ||
-        (settings.admissionState === "active" &&
+        ((settings.admissionState === "active" ||
+          settings.admissionState === "drain") &&
           hasSlotDecision &&
           captured.required === false));
 

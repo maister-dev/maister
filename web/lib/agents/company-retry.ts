@@ -502,21 +502,25 @@ export async function acceptCompanyAgentRetry(
         bindingRevision: snapshotParsed.data.specialistBinding.revision,
       })
     : null;
-  const retryRunnerIds = [
-    ...new Set([
-      request.runnerId,
-      ...sourceSessionRows.flatMap((row) => (row.runnerId ? [row.runnerId] : [])),
-      ...(bindingDemand?.runnerIds ?? []),
-    ]),
-  ];
+  const isStandaloneRetry =
+    snapshotParsed.success && snapshotParsed.data.schemaVersion === 1;
+  const retryRunnerIds = isStandaloneRetry
+    ? [request.runnerId]
+    : [
+        ...new Set([
+          request.runnerId,
+          ...sourceSessionRows.flatMap((row) =>
+            row.runnerId ? [row.runnerId] : [],
+          ),
+          ...(bindingDemand?.runnerIds ?? []),
+        ]),
+      ];
   const { host, preflight } = await resolveCompanyExecutionHost(db, {
     companyId: source.companyId,
     runnerIds: retryRunnerIds,
-    standaloneRunnerId:
-      snapshotParsed.success && snapshotParsed.data.schemaVersion === 1
-        ? bindingDemand?.standaloneRunnerId
-        : undefined,
+    standaloneRunnerId: isStandaloneRetry ? request.runnerId : undefined,
     hasInstallationGrant: bindingDemand?.hasInstallationGrant,
+    allowOptionalCapture: true,
     requireSessionResume: bindingDemand?.requireSessionResume,
     transport: hosts.transport,
   });

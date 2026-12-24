@@ -694,11 +694,16 @@ async function acceptVersionedTaskLaunch(
       throw launchRefusal("launch_settings_changed");
     const witness = lockedTaskIsolationWitness(isolationSettings, prepared.isolationCapture);
     if (witness) {
-      if (actor.kind !== "session_user" || actor.serverSource ||
-          (!request.agentId && reservationLane !== "ordinary"))
-        throw launchRefusal("launch_isolation_unavailable", "PRECONDITION");
-      if (prepared.isolationCapture?.slots.some(({ required }) => required))
+      const isolationRequired =
+        (prepared.isolationCapture?.slots.some(({ required }) => required) ??
+          false) ||
+        Boolean(prepared.isolationCapture?.workspace?.required);
+      if (isolationRequired) {
+        if (actor.kind !== "session_user" || actor.serverSource ||
+            (!request.agentId && reservationLane !== "ordinary"))
+          throw launchRefusal("launch_isolation_unavailable", "PRECONDITION");
         await assertIsolationEligibility(tx);
+      }
       const { rows } = await tx.execute<{ bytes: number }>(
         sql`SELECT octet_length(${JSON.stringify(witness)}::jsonb::text) AS bytes`,
       );

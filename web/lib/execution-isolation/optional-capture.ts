@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { LoadedRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
 import type {
   StoredIsolationCapture,
   StoredIsolationDecision,
@@ -113,6 +114,54 @@ function buildOptionalDecision(input: Readonly<{
       authorityDigest: input.authorityDigest,
     },
   };
+}
+
+/**
+ * Build a version-1 `required: false` capture for task preview and admission
+ * during `active` and `drain` when no layer requires isolation. Returns `null`
+ * in `prepare` or whenever any applicable policy requires isolation.
+ */
+export function buildOptionalTaskIsolationCapture(
+  settings: LoadedRunnerIsolationSettings,
+  input: Readonly<{
+    slots: readonly Readonly<{ slotKey: string; runnerId: string }>[];
+    authoritySource: readonly unknown[];
+  }>,
+): StoredIsolationCapture | null {
+  if (settings.admissionState === "prepare" || !settings.project) return null;
+  if (
+    input.slots.length === 0 ||
+    settings.platform.policy?.required ||
+    settings.project.policy?.required
+  )
+    return null;
+
+  const authorityDigest = workspaceEvidenceDigest([
+    "optional-task-isolation.v1",
+    ...input.authoritySource,
+  ]);
+  const decisions: StoredIsolationDecision[] = [];
+
+  for (const { slotKey, runnerId } of input.slots) {
+    const runner = settings.runners.get(runnerId);
+
+    if (!runner || runner.policy?.required) return null;
+    try {
+      decisions.push(
+        buildOptionalDecision({
+          slot: slotKey,
+          platform: settings.platform,
+          project: settings.project,
+          runner,
+          authorityDigest,
+        }),
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  return { slots: decisions, workspace: null };
 }
 
 /**

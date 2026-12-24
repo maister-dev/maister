@@ -75,6 +75,7 @@ import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-setting
 import { splitQualifiedAgentId } from "@/lib/agents/effective";
 import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
 import { offlineAgentIsolationDecision, resolveOfflineAgentAuthority } from "@/lib/execution-isolation/agent-authority";
+import { buildOptionalTaskIsolationCapture } from "@/lib/execution-isolation/optional-capture";
 import { projectNeedsDependencySetup } from "@/lib/execution-host/project-setup-demand";
 import { findSharedTreeWorkspace } from "@/lib/runs/shared-tree";
 
@@ -842,15 +843,17 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
           configurationDigest: agentSnapshot.configurationDigest,
         })
       : null;
-  const currentIsolationSettings = authorization
-    ? await readRunnerIsolationSettings({
-        projectId: project.id,
-        runnerIds: [identity.id],
-      }, db)
-    : null;
-  const isolationDecision =
-    currentIsolationSettings?.admissionState === "active" &&
-    !await projectNeedsDependencySetup(db, project.id)
+  const currentIsolationSettings = await readRunnerIsolationSettings(
+    {
+      projectId: project.id,
+      runnerIds: [identity.id],
+    },
+    db,
+  );
+  let isolationDecision =
+    authorization &&
+    currentIsolationSettings.admissionState !== "prepare" &&
+    !(await projectNeedsDependencySetup(db, project.id))
       ? offlineAgentIsolationDecision(currentIsolationSettings, {
           slotKey: "default",
           runner: identity,
@@ -859,6 +862,20 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
           executionPolicy,
         })
       : null;
+
+  if (!isolationDecision) {
+    isolationDecision =
+      buildOptionalTaskIsolationCapture(currentIsolationSettings, {
+        slots: [{ slotKey: "default", runnerId: identity.id }],
+        authoritySource: [
+          "optional-task-agent.v1",
+          project.id,
+          selection.agentId,
+          workspace,
+          agentSnapshot.definitionSha256,
+        ],
+      })?.slots[0] ?? null;
+  }
   const settings = {
     version: 2 as const,
     kind: "agent" as const,

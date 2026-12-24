@@ -1,12 +1,24 @@
 import type { Db } from "@/lib/execution-host/db";
 
 import { randomUUID } from "node:crypto";
+import { rm } from "node:fs/promises";
 
 import { eq, sql } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import * as authz from "@/lib/authz";
+import { reserveCompanyAgentRun } from "@/lib/agents/company-agent-launch";
+import {
+  resolveCompanyBindingPlacementDemand,
+  resolveCompanyExecutionHost,
+} from "@/lib/agents/company-remote-workspace";
+import { createExecutionHosts } from "@/lib/execution-host/client";
+import { setDefaultTransportForTests } from "@/lib/execution-host/default-transport";
+import { primeResolverForTests, resetResolverForTests } from "@/lib/execution-host/resolver";
+import { localBranchHead } from "@/lib/worktree";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import {
+  companies,
   executionHostEnrollments,
   executionHostProjectGrants,
   executionHosts,
@@ -16,6 +28,9 @@ import {
   projectHostOperations,
   projects,
   runs,
+  taskLaunchIntents,
+  taskLaunchRequests,
+  tasks,
   users,
 } from "@/lib/db/schema";
 import { activeMcpProbe } from "@/lib/execution-host/project-mcp-authority";
@@ -28,6 +43,22 @@ import {
   captureOptionalRunIsolation,
   isProtectedSetupOperation,
 } from "@/lib/execution-isolation/optional-capture";
+import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
+import { tokenTaskLaunchPrincipal } from "@/lib/tasks/launch-token";
+import {
+  acceptVersionedInteractiveTaskLaunch,
+  acceptVersionedTokenTaskLaunch,
+  taskLaunchV2Preview,
+} from "@/lib/tasks/launch-v2";
+import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
+import { prepareTaskQualification } from "@/lib/tasks/qualification";
+import { issueToken } from "@/lib/tokens/issue";
+import { createFakeExecutionHost } from "@/test-support/fake-execution-host";
+import { seedLocalHost } from "@/test-support/execution-host-seed";
+import { seedCompanySpecialistPackage } from "@/test-support/remote-company";
+import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
+import { qualificationFixture } from "@/test-support/task-qualification";
+import { mkdtempReal } from "@/test-support/worktree-test-root";
 import {
   isolationPolicyDigest,
   parseIsolationRestriction,
@@ -612,7 +643,7 @@ describe("P1-06 activation/drain optional capture & Spec-Retention protected ope
     expect(() =>
       readOwnedSetupRecord({
         ...compactedOp,
-        receiptRef: "leaked",
+        receiptRef: { leaked: true },
       }),
     ).toThrow();
     expect(() =>
@@ -625,4 +656,393 @@ describe("P1-06 activation/drain optional capture & Spec-Retention protected ope
       }),
     ).toThrow();
   });
+
+  it("R2-08 admits optional (required:false) external V2 token tasks, board tasks in drain, and company intake/coordinator/specialist across active and drain", async () => {
+    const tmpRoot = await mkdtempReal("r208-optional-admission-");
+    let companyPkgDir: string | undefined;
+
+    try {
+      const taskFixture = await seedTaskLaunchFixture(database, tmpRoot);
+      const headSha = await localBranchHead({
+        projectRepoPath: taskFixture.repo,
+        branch: "main",
+      });
+      if (!headSha) throw new Error("Expected seeded repo HEAD sha");
+      const localBootId = randomUUID();
+      const localStoreId = randomUUID();
+      const seededLocal = await seedLocalHost(database.db, {
+        hostKey: "eh_" + "d".repeat(32),
+        bootId: localBootId,
+      });
+      const [localDirectHost] = await db
+        .update(executionHosts)
+        .set({
+          capabilities: {
+            capabilityEvidence: {
+              evidenceVersion: 1,
+              sourceMode: "direct",
+              storeId: localStoreId,
+              bootId: localBootId,
+              observedAt: new Date().toISOString(),
+            },
+            dataPlane: {
+              version: "execution-host-data-plane.v1",
+              eventStream: true,
+              asyncPrompt: true,
+              runtimeObjects: true,
+            },
+            workspaceProtocol: [1],
+            operationalWorkspace: {
+              version: 1,
+              diagnosticArchive: true,
+              worktreeBranch: false,
+              companyWorkspace: true,
+            },
+          },
+        })
+        .where(eq(executionHosts.id, seededLocal.id))
+        .returning();
+      if (!localDirectHost) throw new Error("Expected seeded local host row");
+      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", localDirectHost.hostKey);
+      vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:4311");
+      primeResolverForTests(localDirectHost);
+
+      const token = await issueToken(
+        {
+          projectId: taskFixture.projectId,
+          name: "R2-08 optional V2 launch token",
+          scopes: ["runs:launch", "runs:read"],
+        },
+        database.db,
+      );
+      const tokenPrincipal = await tokenTaskLaunchPrincipal(db, token.secret);
+
+      const createQualifiedTask = async (num: number) => {
+        const taskId = randomUUID();
+        await db.insert(tasks).values({
+          id: taskId,
+          projectId: taskFixture.projectId,
+          number: num,
+          title: `R2-08 optional task ${num}`,
+          prompt: "Verify optional isolation admission",
+          flowId: taskFixture.flowId,
+          runnerId: taskFixture.runnerId,
+        });
+        const prepared = await prepareTaskQualification(db, {
+          projectId: taskFixture.projectId,
+          taskId,
+          author: {
+            kind: "user",
+            identity: taskFixture.userId,
+            userId: taskFixture.userId,
+          },
+          request: {
+            requestKey: randomUUID(),
+            expectedInputRevision: 1,
+            expectedQualificationRevision: null,
+            qualification: qualificationFixture(),
+            enqueue: false,
+          },
+        });
+        await db.transaction(prepared.apply);
+        await db
+          .update(tasks)
+          .set({ launchIntent: "triage_then_launch", launchMode: "auto" })
+          .where(eq(tasks.id, taskId));
+        return taskId;
+      };
+
+      const existingCompanies = await db.select().from(companies).limit(1);
+      const company =
+        existingCompanies[0] ??
+        (await db.insert(companies).values({}).returning())[0]!;
+      const companyPkg = await seedCompanySpecialistPackage({
+        db,
+        companyId: company.id,
+        actorId: userId,
+        runnerId,
+        includeFlow: true,
+      });
+      companyPkgDir = companyPkg.tmpDir;
+
+      const fake = createFakeExecutionHost({
+        hostKey: localDirectHost.hostKey,
+        bootId: localBootId,
+        storeId: randomUUID(),
+      });
+      const readyHosts = createExecutionHosts({
+        db,
+        transport: {
+          ...fake.transport,
+          capabilities: async () => ({
+            hostKey: localDirectHost.hostKey,
+            bootId: localBootId,
+            storeId: randomUUID(),
+            dataPlaneVersion: "execution-host-data-plane.v1" as const,
+            eventStream: true,
+            asyncPrompt: true,
+            runtimeObjects: true,
+            workspaceProtocol: [1] as const,
+            limits: {
+              maxEventBytes: 1_048_576,
+              maxObjectBytes: 26_214_400,
+              maxReplayBatch: 500,
+            },
+          }),
+          resolveWorkspaceRevision: async (
+            repositoryId: string,
+            ref: string,
+            pinnedCommit?: string,
+          ) => ({
+            repositoryId,
+            ref,
+            commit: headSha,
+            ...(pinnedCommit !== undefined ? { pinnedCommit } : {}),
+          }),
+          diagnostics: async () => ({
+            kind: "ready" as const,
+            diagnostics: {
+              ok: true,
+              hostKey: localDirectHost.hostKey,
+              adapters: {
+                codex: { available: true, version: "1.0.0" },
+              },
+              readOnlyProcess: { available: true, mechanism: "sandbox-exec" },
+            } as never,
+          }),
+        } as never,
+      });
+      setDefaultTransportForTests(readyHosts.transport);
+
+      let seq = 100;
+      for (const mode of ["active", "drain"] as const) {
+        await setAdmissionState(mode);
+
+        // 1. External V2 project_token Flow launch with required:false succeeds and promotes cleanly.
+        const extTaskId = await createQualifiedTask(++seq);
+        const extPreview = await taskLaunchV2Preview(db, extTaskId, {
+          placement: { kind: "pinned", executionHostId: localDirectHost.id },
+        });
+        expect(extPreview.isolation.slots[0]).toMatchObject({
+          class: "legacy",
+          eligible: true,
+          reason: null,
+        });
+        const extReceipt = await acceptVersionedTokenTaskLaunch(
+          db,
+          tokenPrincipal,
+          {
+            taskId: extTaskId,
+            placement: extPreview.placement,
+            expectedTaskRevision: extPreview.taskRevision,
+            expectedSettingsToken: extPreview.settingsToken,
+          },
+          randomUUID(),
+          async () => {},
+        );
+        const [extReq] = await db
+          .select()
+          .from(taskLaunchRequests)
+          .where(eq(taskLaunchRequests.id, extReceipt.requestId));
+        expect(extReq?.isolationCaptureVersion).toBe(1);
+
+        await reconcilePendingTaskLaunchSources(db);
+        const [extIntent] = await db
+          .select()
+          .from(taskLaunchIntents)
+          .where(eq(taskLaunchIntents.id, extReceipt.requestId));
+        expect(extIntent?.isolationCaptureVersion).toBe(1);
+        expect(
+          extIntent?.settingsSnapshot.sessions[0]?.isolationDecision?.required,
+        ).toBe(false);
+
+        // 2. Ordinary interactive board task V2 preview & launch succeed in both active and drain.
+        vi.spyOn(authz, "requireActiveSession").mockResolvedValueOnce({
+          id: taskFixture.userId,
+          accountStatus: "active",
+          role: "admin",
+          mustChangePassword: false,
+        });
+        const interactivePrincipal = await interactiveTaskLaunchPrincipal();
+        const boardTaskId = await createQualifiedTask(++seq);
+        const boardPreview = await taskLaunchV2Preview(db, boardTaskId, {
+          placement: { kind: "pinned", executionHostId: localDirectHost.id },
+        });
+        expect(boardPreview.isolation.slots[0]).toMatchObject({
+          class: "legacy",
+          eligible: true,
+          reason: null,
+        });
+        const boardReceipt = await acceptVersionedInteractiveTaskLaunch(
+          db,
+          interactivePrincipal,
+          {
+            taskId: boardTaskId,
+            placement: boardPreview.placement,
+            expectedTaskRevision: boardPreview.taskRevision,
+            expectedSettingsToken: boardPreview.settingsToken,
+          },
+          randomUUID(),
+        );
+        await reconcilePendingTaskLaunchSources(db);
+        const [boardIntent] = await db
+          .select()
+          .from(taskLaunchIntents)
+          .where(eq(taskLaunchIntents.id, boardReceipt.requestId));
+        expect(boardIntent?.isolationCaptureVersion).toBe(1);
+        expect(
+          boardIntent?.settingsSnapshot.sessions[0]?.isolationDecision?.required,
+        ).toBe(false);
+
+        // 3. Company standalone specialist & company coordinator Flow optional admission succeed.
+        const specAssignment = await companyPkg.createAssignment();
+        const specReserved = await reserveCompanyAgentRun(
+          db,
+          userId,
+          {
+            companyId: company.id,
+            assignmentId: specAssignment.assignmentId,
+            assignmentRevision: 1,
+            inputRevision: 1,
+            bindingId: companyPkg.bindingId,
+            bindingRevision: 1,
+            triggerSource: "manual",
+          },
+          readyHosts,
+        );
+        const [specRun] = await db
+          .select({
+            isolationCaptureVersion: runs.isolationCaptureVersion,
+            isolationDecisions: runs.isolationDecisions,
+          })
+          .from(runs)
+          .where(eq(runs.id, specReserved.runId));
+        expect(specRun?.isolationCaptureVersion).toBe(1);
+        expect(specRun?.isolationDecisions?.slots[0]?.required).toBe(false);
+
+        const flowDemand = await resolveCompanyBindingPlacementDemand(db, {
+          companyId: company.id,
+          bindingId: companyPkg.flowSpecialistBindingId!,
+        });
+        const resolvedFlowHost = await resolveCompanyExecutionHost(db, {
+          companyId: company.id,
+          runnerIds: flowDemand.runnerIds,
+          standaloneRunnerId: flowDemand.standaloneRunnerId,
+          hasInstallationGrant: flowDemand.hasInstallationGrant,
+          allowOptionalCapture: true,
+          requireSessionResume: flowDemand.requireSessionResume,
+          transport: readyHosts.transport,
+        });
+        const flowAssignment = await companyPkg.createFlowAssignment!();
+        const flowReserved = await flowAssignment.reserveOnHost(
+          resolvedFlowHost.host,
+        );
+        const [flowRun] = await db
+          .select({
+            isolationCaptureVersion: runs.isolationCaptureVersion,
+            isolationDecisions: runs.isolationDecisions,
+          })
+          .from(runs)
+          .where(eq(runs.id, flowReserved.runId));
+        expect(flowRun?.isolationCaptureVersion).toBe(1);
+        expect(flowRun?.isolationDecisions?.slots[0]?.required).toBe(false);
+      }
+
+      // Negative controls: required:true MUST still refuse external token in active
+      // and MUST refuse board & company launches in drain.
+      await database.pool.query(
+        `UPDATE projects
+           SET isolation_revision = isolation_revision + 1,
+               isolation_policy = '{"required":true,"workspace":"worktree","network":"none"}'::jsonb
+         WHERE id = $1`,
+        [taskFixture.projectId],
+      );
+
+      await setAdmissionState("active");
+      const reqTaskId = await createQualifiedTask(++seq);
+      const reqPreviewActive = await taskLaunchV2Preview(db, reqTaskId, {
+        placement: { kind: "pinned", executionHostId: localDirectHost.id },
+      });
+      await expect(
+        acceptVersionedTokenTaskLaunch(
+          db,
+          tokenPrincipal,
+          {
+            taskId: reqTaskId,
+            placement: reqPreviewActive.placement,
+            expectedTaskRevision: reqPreviewActive.taskRevision,
+            expectedSettingsToken: reqPreviewActive.settingsToken,
+          },
+          randomUUID(),
+          async () => {},
+        ),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "launch_isolation_unavailable" },
+      });
+
+      await setAdmissionState("drain");
+      const reqPreviewDrain = await taskLaunchV2Preview(db, reqTaskId, {
+        placement: { kind: "pinned", executionHostId: localDirectHost.id },
+      });
+      expect(reqPreviewDrain.isolation.slots[0]).toMatchObject({
+        class: "isolated",
+        eligible: false,
+        reason: "launch_isolation_unavailable",
+      });
+      vi.spyOn(authz, "requireActiveSession").mockResolvedValueOnce({
+        id: taskFixture.userId,
+        accountStatus: "active",
+        role: "admin",
+        mustChangePassword: false,
+      });
+      const drainInteractivePrincipal = await interactiveTaskLaunchPrincipal();
+      await expect(
+        acceptVersionedInteractiveTaskLaunch(
+          db,
+          drainInteractivePrincipal,
+          {
+            taskId: reqTaskId,
+            placement: reqPreviewDrain.placement,
+            expectedTaskRevision: reqPreviewDrain.taskRevision,
+            expectedSettingsToken: reqPreviewDrain.settingsToken,
+          },
+          randomUUID(),
+        ),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "launch_isolation_unavailable" },
+      });
+
+      await database.pool.query(
+        `UPDATE platform_runtime_settings
+           SET isolation_revision = isolation_revision + 1,
+               isolation_policy = '{"required":true,"workspace":"none","network":"none"}'::jsonb
+         WHERE id = 'singleton'`,
+      );
+      await expect(
+        resolveCompanyExecutionHost(db, {
+          companyId: company.id,
+          runnerIds: [runnerId],
+          standaloneRunnerId: runnerId,
+          allowOptionalCapture: true,
+          transport: readyHosts.transport,
+        }),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "launch_isolation_unavailable" },
+      });
+    } finally {
+      setDefaultTransportForTests(null);
+      resetResolverForTests();
+      vi.unstubAllEnvs();
+      vi.restoreAllMocks();
+      await rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
+      if (companyPkgDir) {
+        await rm(companyPkgDir, { recursive: true, force: true }).catch(
+          () => {},
+        );
+      }
+    }
+  }, 120_000);
 });

@@ -763,12 +763,23 @@ export async function prepareTaskLaunchRequest(
       : bindTaskLaunchPlacementToken(resolved.resolutionToken, placement) !== request.expectedSettingsToken
   )
     throw launchRefusal("launch_settings_changed");
-  if (verifiedSource?.isolation && resolved.kind === "flow") {
+  const requiresFlowIsolation =
+    resolved.kind === "flow" &&
+    (resolved.sessions.some(
+      ({ isolationDecision }) => isolationDecision?.required,
+    ) ||
+      Boolean(resolved.isolationWorkspaceDecision?.required));
+
+  if (verifiedSource?.isolation && requiresFlowIsolation) {
     assertProtectedFlowLaunchAuthority(acceptanceAuthority);
     if (resolved.capabilityBundles?.length)
       throw launchRefusal("launch_isolation_unavailable", "PRECONDITION");
-    if (resolved.sessions.some(({ isolationDecision }) => isolationDecision?.required))
-      await assertProtectedTaskLaunchPlacement(db, initial.project.id, resolved, verifiedSource);
+    await assertProtectedTaskLaunchPlacement(
+      db,
+      initial.project.id,
+      resolved,
+      verifiedSource,
+    );
   }
   const sourceHostId = verifiedSource?.sourceHost.hostId ?? placement?.selection.effectiveExecutionHostId;
   const { baseCommit, currentBaseCommit: resourceCommit } = await resolveTaskLaunchBase(
@@ -1089,7 +1100,10 @@ export async function applyPreparedTaskLaunch(
   const currentWitness = lockedTaskIsolationWitness(isolationSettings, capture ?? null);
   if (retryDigest(currentWitness ?? null) !== retryDigest(expectedIsolation ?? null))
     throw launchRefusal("launch_settings_changed");
-  if (capture?.slots.some(({ required }) => required)) {
+  if (
+    capture?.slots.some(({ required }) => required) ||
+    capture?.workspace?.required
+  ) {
     if (authority.principalKind !== "session_user" || authority.launchSource !== "api" ||
         !prepared.verifiedSource?.placement)
       throw launchRefusal("launch_isolation_unavailable", "PRECONDITION");

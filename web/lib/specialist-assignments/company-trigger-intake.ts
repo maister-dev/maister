@@ -104,6 +104,7 @@ export async function reserveCompanyTriggerAssignment(
       standaloneRunnerId: demand.standaloneRunnerId,
       hasInstallationGrant:
         retained.hasAppointment || demand.hasInstallationGrant,
+      allowOptionalCapture: true,
       requireSessionResume: demand.requireSessionResume,
       transport: hosts.transport,
     });

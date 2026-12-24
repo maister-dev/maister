@@ -18,6 +18,8 @@ import {
   runnerSupervisorInput,
 } from "@/lib/acp-runners/spawn-intent";
 import { admitAgentGenerationTurn } from "@/lib/agents/generation-turn";
+import { reserveCompanyAgentRun } from "@/lib/agents/company-agent-launch";
+import { reserveAddressedCompanyWorkspace } from "@/lib/agents/company-remote-workspace";
 import { agentFacadeMcpServerForRun } from "@/lib/agents/launch";
 import { retryDigest } from "@/lib/agents/retry-guards";
 import {
@@ -1920,6 +1922,8 @@ it("P1-07 launches protected company specialist with platform_mcp via transactio
     const storeId = randomUUID();
     const bootId = randomUUID();
     const hostKey = "eh_" + "7".repeat(32);
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", hostKey);
+    vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:4311");
     const seededHost = await seedLocalHost(database.db, { hostKey, bootId });
     const [initialRunnerRow] = await db
       .insert(platformAcpRunners)
@@ -1991,6 +1995,13 @@ it("P1-07 launches protected company specialist with platform_mcp via transactio
             asyncPrompt: true,
             runtimeObjects: true,
           },
+          workspaceProtocol: [1],
+          operationalWorkspace: {
+            version: 1,
+            diagnosticArchive: true,
+            worktreeBranch: false,
+            companyWorkspace: true,
+          },
           isolation: {
             version: 1,
             hostKey,
@@ -2026,7 +2037,48 @@ it("P1-07 launches protected company specialist with platform_mcp via transactio
 
     companyPkgDir = pkg.tmpDir;
     const specAssignment = await pkg.createAssignment();
-    const { runId } = await specAssignment.reserveOnHost(updatedHost);
+    const fake = createFakeExecutionHost({
+      hostKey,
+      bootId,
+      storeId,
+    });
+    const preflightHosts = createExecutionHosts({
+      db,
+      transport: {
+        ...fake.transport,
+        diagnostics: async () => ({
+          kind: "ready" as const,
+          diagnostics: {
+            ok: true,
+            hostKey,
+            adapters: {
+              codex: { available: true, version: "1.0.0" },
+            },
+            readOnlyProcess: { available: true, mechanism: "sandbox-exec" },
+          } as never,
+        }),
+      } as never,
+    });
+
+    primeResolverForTests(updatedHost);
+
+    // R2-09: reserve through the production company launch entry point so
+    // `reserveAddressedCompanyWorkspace` -> `reserveHostWorkspace` ->
+    // `assertProtectedWorkspacePreflight` runs with the agent companion inventory.
+    const { runId } = await reserveCompanyAgentRun(
+      db,
+      user.id,
+      {
+        companyId: company.id,
+        assignmentId: specAssignment.assignmentId,
+        assignmentRevision: 1,
+        inputRevision: 1,
+        bindingId: pkg.bindingId,
+        bindingRevision: 1,
+        triggerSource: "manual",
+      },
+      preflightHosts,
+    );
     const [execAssignment] = await db
       .select()
       .from(executionAssignments)
@@ -2034,11 +2086,60 @@ it("P1-07 launches protected company specialist with platform_mcp via transactio
 
     if (!execAssignment) throw new Error("Expected company execution assignment");
     const assignmentId = execAssignment.id;
+
+    // Verify the production reservation actually created the host-owned
+    // company workspace, input capture, operational resource, and prepare command.
+    const [reservedWorkspace] = await db
+      .select()
+      .from(workspaces)
+      .where(eq(workspaces.runId, runId));
+    const [reservedResource] = await db
+      .select()
+      .from(operationalWorkspaceResources)
+      .where(eq(operationalWorkspaceResources.runId, runId));
+    const reservedCommands = await db
+      .select()
+      .from(executionCommands)
+      .where(eq(executionCommands.runId, runId));
+
+    expect(reservedWorkspace).toMatchObject({
+      runId,
+      companyId: company.id,
+      executionHostId: updatedHost.id,
+      preparationAssignmentId: assignmentId,
+      ownershipKind: "host_owned",
+    });
+    expect(reservedResource).toMatchObject({
+      runId,
+      ownerKind: "company",
+      companyId: company.id,
+      workspaceId: reservedWorkspace!.id,
+      executionHostId: updatedHost.id,
+      hostStoreId: storeId,
+    });
+    expect(reservedCommands.map((c) => c.kind)).toContain("workspace.prepare");
+
+    // Negative control: omitting `agentCompanions` on a protected company Run
+    // MUST still be refused by `assertProtectedWorkspacePreflight`.
+    await expect(
+      db.transaction((tx) =>
+        reserveAddressedCompanyWorkspace(tx, {
+          runId,
+          companyId: company.id,
+          host: updatedHost,
+          assignment: execAssignment,
+        }),
+      ),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "isolation_unavailable", companion: "platform_mcp" },
+    });
+
     const workspaceHandle = asExecutionWorkspaceId(
       `ws_${randomUUID().replaceAll("-", "")}`,
     );
-    const workspaceRowId = randomUUID();
-    const resourceId = randomUUID();
+    const workspaceRowId = reservedWorkspace!.id;
+    const resourceId = reservedResource!.id;
     const baseline = {
       version: 3 as const,
       generation: 1,
@@ -2072,30 +2173,13 @@ it("P1-07 launches protected company specialist with platform_mcp via transactio
       capturedAt: observedAt,
     };
 
+    // Simulate supervisor completion of `workspace.prepare` + `workspace.integrity.advance`
+    // against the production-reserved workspace and operational resource rows.
     await db.transaction(async (tx) => {
       await tx
         .update(executionAssignments)
         .set({ executionWorkspaceId: workspaceHandle })
         .where(eq(executionAssignments.id, assignmentId));
-      await tx.insert(workspaces).values({
-        id: workspaceRowId,
-        runId,
-        companyId: company.id,
-        branch: null,
-        executionHostId: updatedHost.id,
-        preparationAssignmentId: assignmentId,
-        executionWorkspaceId: null,
-        workspaceGeneration: 1,
-        workspaceMaterializationGeneration: null,
-        workspaceInputDigest: "a".repeat(64),
-        ownershipKind: "host_owned",
-      });
-      await tx.insert(workspaceInputCaptures).values({
-        workspaceId: workspaceRowId,
-        originUserId: user.id,
-        files: [],
-        contentDigest: "a".repeat(64),
-      });
       await tx
         .update(workspaces)
         .set({
@@ -2103,20 +2187,10 @@ it("P1-07 launches protected company specialist with platform_mcp via transactio
           workspaceMaterializationGeneration: 1,
         })
         .where(eq(workspaces.id, workspaceRowId));
-      await tx.insert(operationalWorkspaceResources).values({
-        id: resourceId,
-        runId,
-        ownerKind: "company",
-        companyId: company.id,
-        role: "primary",
-        ordinal: 0,
-        workspaceId: workspaceRowId,
-        executionHostId: updatedHost.id,
-        hostStoreId: storeId,
-        executionWorkspaceId: workspaceHandle,
-        workspaceGeneration: 1,
-        resourceKind: "plain_directory",
-      });
+      await tx
+        .update(operationalWorkspaceResources)
+        .set({ executionWorkspaceId: workspaceHandle })
+        .where(eq(operationalWorkspaceResources.id, resourceId));
       const obsCommandId = randomUUID();
 
       await tx.insert(executionCommands).values({
@@ -2193,13 +2267,27 @@ it("P1-07 launches protected company specialist with platform_mcp via transactio
     const capturedPayloads: CreateSessionPayload[] = [];
     const executionId = randomUUID();
     const hostSessionId = randomUUID();
-    const fake = createFakeExecutionHost({
-      hostKey,
-      bootId,
-      storeId,
-    });
     const fakeTransport = {
       ...fake.transport,
+      async capabilities() {
+        return {
+          hostKey,
+          bootId,
+          storeId,
+          dataPlaneVersion: "execution-host-data-plane.v1" as const,
+          eventStream: true,
+          asyncPrompt: true,
+          runtimeObjects: true,
+          workspaceProtocol: [1] as const,
+          operationalWorkspace: updatedHost.capabilities.operationalWorkspace,
+          isolation: updatedHost.capabilities.isolation,
+          limits: {
+            maxEventBytes: 1_048_576,
+            maxObjectBytes: 26_214_400,
+            maxReplayBatch: 500,
+          },
+        };
+      },
       async createSession(envelope: { payload: CreateSessionPayload }) {
         capturedPayloads.push(envelope.payload);
         const appliedIntent = envelope.payload.isolationIntent;

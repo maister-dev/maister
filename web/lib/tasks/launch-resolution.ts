@@ -55,6 +55,7 @@ import {
   approvedEgressFromSettings,
   isApprovedOfflineNetworkPolicy,
 } from "@/lib/execution-isolation/policy-helpers";
+import { buildOptionalTaskIsolationCapture } from "@/lib/execution-isolation/optional-capture";
 import { projectNeedsDependencySetup } from "@/lib/execution-host/project-setup-demand";
 import { eligibleProjectImport } from "@/lib/project-dependencies/eligible-imports";
 import {
@@ -437,7 +438,7 @@ async function taskFlowIsolationPreview(
     });
 
     const slots = flowIsolationPreviewSlots(stored.manifest, inspection);
-    const capture =
+    let capture =
       flowAssets && !packageInstallId
         ? await offlineFlowIsolationCapture(db, {
             project,
@@ -465,12 +466,37 @@ async function taskFlowIsolationPreview(
           })
         : null;
 
+    if (!capture) {
+      capture = await optionalTaskFlowIsolationCapture(db, {
+        projectId: project.id,
+        flowId: flow.id,
+        revisionId: revision.id,
+        slots: slots
+          .filter(
+            (
+              slot,
+            ): slot is TaskIsolationPreviewSlot & {
+              runner: NonNullable<TaskIsolationPreviewSlot["runner"]>;
+            } => slot.runner !== null,
+          )
+          .map((slot) => ({
+            slotKey: slot.slotKey,
+            runnerId: slot.runner.id,
+          })),
+        expectedSlotCount: slots.length,
+      });
+    }
+
     return {
-      slots: capture ? [{
-        ...slots[0],
-        decision: capture.slots[0],
-        workspaceDecision: capture.workspace,
-      }] : slots,
+      slots: capture
+        ? slots.map((slot, index) => ({
+            ...slot,
+            ...(capture.slots[index]
+              ? { decision: capture.slots[index] }
+              : {}),
+            ...(index === 0 ? { workspaceDecision: capture.workspace } : {}),
+          }))
+        : slots,
       capture,
     };
   }
@@ -512,6 +538,39 @@ function flowLaunchExecutionPolicy(
   );
 }
 
+async function optionalTaskFlowIsolationCapture(
+  db: Db,
+  input: Readonly<{
+    projectId: string;
+    flowId: string;
+    revisionId: string;
+    slots: readonly Readonly<{ slotKey: string; runnerId: string }>[];
+    expectedSlotCount: number;
+  }>,
+): Promise<StoredIsolationCapture | null> {
+  if (
+    input.slots.length === 0 ||
+    input.slots.length !== input.expectedSlotCount
+  )
+    return null;
+  const runnerIds = [...new Set(input.slots.map((s) => s.runnerId))];
+  const settings = await readRunnerIsolationSettings(
+    { projectId: input.projectId, runnerIds },
+    db,
+  );
+
+  return buildOptionalTaskIsolationCapture(settings, {
+    slots: input.slots,
+    authoritySource: [
+      "optional-task-flow.v1",
+      input.projectId,
+      input.flowId,
+      input.revisionId,
+      input.slots.map((s) => [s.slotKey, s.runnerId]),
+    ],
+  });
+}
+
 async function offlineFlowIsolationCapture(
   db: Db,
   input: Readonly<{
@@ -551,7 +610,7 @@ async function offlineFlowIsolationCapture(
     db,
   );
   if (
-    settings.admissionState !== "active" ||
+    settings.admissionState === "prepare" ||
     (await projectNeedsDependencySetup(db, project.id))
   )
     return null;
@@ -972,12 +1031,26 @@ async function resolveFlowLaunchSettingsForSource(
     projectId: project.id, flowRevisionId: revision.id, flowSource: revision.source,
     flowPackageInstallId: packageInstallId, flowManifest: revision.manifest,
   }, captureDelivery);
-  const isolationCapture = !source && !packageInstallId && flowAssets && !consensus.length
+  let isolationCapture = !source && !packageInstallId && flowAssets && !consensus.length
     ? await offlineFlowIsolationCapture(db, {
         project, flow, revision, manifest, flowAssets, selection, inspection, executionPolicy,
         readCapabilities: async () => capabilities.resolvedCapabilitySet,
       })
     : null;
+  const allSessions = [...sessions, ...consensus];
+
+  if (!isolationCapture) {
+    isolationCapture = await optionalTaskFlowIsolationCapture(db, {
+      projectId: project.id,
+      flowId: flow.id,
+      revisionId: revision.id,
+      slots: allSessions.map((slot) => ({
+        slotKey: slot.sessionName,
+        runnerId: slot.runnerId,
+      })),
+      expectedSlotCount: allSessions.length,
+    });
+  }
 
   return {
     version: 2,
@@ -990,8 +1063,13 @@ async function resolveFlowLaunchSettingsForSource(
     flowRevisionId: revision.id,
     packageInstallId,
     sessions: isolationCapture
-      ? [{ ...sessions[0], isolationDecision: isolationCapture.slots[0] }]
-      : [...sessions, ...consensus],
+      ? allSessions.map((slot, index) => ({
+          ...slot,
+          ...(isolationCapture.slots[index]
+            ? { isolationDecision: isolationCapture.slots[index] }
+            : {}),
+        }))
+      : allSessions,
     ...(isolationCapture ? { isolationWorkspaceDecision: isolationCapture.workspace } : {}),
     baseBranch,
     targetBranch,

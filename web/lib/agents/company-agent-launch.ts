@@ -126,6 +126,7 @@ export async function reserveCompanyAgentRun(
       runnerIds: demand.runnerIds,
       standaloneRunnerId: demand.standaloneRunnerId,
       hasInstallationGrant: demand.hasInstallationGrant,
+      allowOptionalCapture: true,
       requireSessionResume: demand.requireSessionResume,
       transport: hosts.transport,
     });
@@ -344,6 +345,7 @@ export async function reserveCompanyDelegatedAgentRun(
         runnerIds: demand?.runnerIds,
         standaloneRunnerId: demand?.standaloneRunnerId,
         hasInstallationGrant: demand?.hasInstallationGrant,
+        allowOptionalCapture: true,
         requireSessionResume: demand?.requireSessionResume,
         transport: hosts.transport,
       })
@@ -516,7 +518,12 @@ async function insertCompanyAgentRun(
     installationGrant: Boolean(installationGrant),
   });
 
-  if (isolationCapture && execution.preflight && !preflightRunnerId)
+  if (
+    isolationCapture &&
+    requiresIsolation(isolationCapture) &&
+    execution.preflight &&
+    !preflightRunnerId
+  )
     companyAgentIsolationUnavailable();
   if (isolationCapture && requiresIsolation(isolationCapture)) {
     const lease =
@@ -684,5 +691,10 @@ async function insertCompanyAgentRun(
     companyId: context.owner.companyId,
     host,
     assignment: placement,
+    agentCompanions: {
+      platformMcp: definition.platformMcp,
+      selectedMcp: Boolean(definition.capabilityProfile?.mcps?.length),
+      packageCode: Boolean(definition.hooks),
+    },
   });
 }

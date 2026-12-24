@@ -48,7 +48,10 @@ import {
   preflightCompanyAgentIsolation,
   supportsCompanyAgentIsolationCapture,
 } from "@/lib/execution-isolation/company-agent-admission";
-import { assertLaunchIsolationBeforePreparation } from "@/lib/execution-isolation/preflight";
+import {
+  assertLaunchIsolationBeforePreparation,
+  type ProtectedAgentCompanions,
+} from "@/lib/execution-isolation/preflight";
 import { requireCompanyExecutionHost } from "@/lib/execution-host/company-placement";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
@@ -601,6 +604,7 @@ export async function reserveAddressedCompanyWorkspace(
     assignment: ExecutionAssignment;
     inputDigest?: string;
     workspaceInputs?: readonly WorkspaceInputFile[];
+    agentCompanions?: ProtectedAgentCompanions;
   }>,
 ): Promise<string | null> {
   if (!usesHostWorkspacePreparation(input.host)) {
@@ -670,6 +674,7 @@ export async function reserveAddressedCompanyWorkspace(
       companyId: input.companyId,
     },
     input.workspaceInputs ?? [],
+    input.agentCompanions ? { agentCompanions: input.agentCompanions } : {},
   );
 
   await tx.insert(operationalWorkspaceResources).values({

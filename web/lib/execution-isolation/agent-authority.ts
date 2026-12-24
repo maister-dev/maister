@@ -166,7 +166,7 @@ export function offlineAgentIsolationDecision(
     executionPolicy: ExecutionPolicy;
   }>,
 ): StoredIsolationDecision | null {
-  if (!slot.authorization || settings.admissionState !== "active") return null;
+  if (!slot.authorization || settings.admissionState === "prepare") return null;
 
   const { isolationDecision } = projectRunnerIsolation(
     slot.runner,
@@ -181,7 +181,8 @@ export function offlineAgentIsolationDecision(
   if (
     !isolationDecision ||
     (isolationDecision.required &&
-      (isolationDecision.policy.hardLimits.length > 0 ||
+      (settings.admissionState !== "active" ||
+        isolationDecision.policy.hardLimits.length > 0 ||
         permissionsFromSnapshot(slot.executionPolicy) === "auto_approve"))
   )
     return null;
