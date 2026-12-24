@@ -247,7 +247,6 @@ export type OutputRepairLoopState = {
   repairDispatchedOnce: boolean;
   keptSession: KeptAgentSession | null;
   stagedVerifiedArtifacts: OutputRepairVerifiedArtifact[];
-  aiFilesPromoted: boolean;
   resolvedPlanReviewObjectIds: { planDocument?: string; planReview?: string };
   planReviewBindings: PlanReviewOutputBindings | undefined;
 };
@@ -257,25 +256,21 @@ export type OutputRepairLoopOutcome =
       kind: "proceed";
       result: NodeResult;
       structuredOutput: StructuredOutputOutcome;
-      aiFilesPromoted: boolean;
     }
   | {
       kind: "proceed_raw";
       result: NodeResult;
       structuredOutput: StructuredOutputOutcome;
-      aiFilesPromoted: boolean;
     }
   | {
       kind: "proceed_validated";
       result: NodeResult;
       structuredOutput: StructuredOutputOutcome;
-      aiFilesPromoted: boolean;
     }
   | {
       kind: "on_mismatch";
       result: NodeResult;
       structuredOutput: StructuredOutputOutcome;
-      aiFilesPromoted: boolean;
     }
   | {
       kind: "fail_terminal";
@@ -283,7 +278,6 @@ export type OutputRepairLoopOutcome =
       failureSite: string;
       errorCode: MaisterErrorCode;
       message: string;
-      aiFilesPromoted: boolean;
     }
   | {
       kind: "break";

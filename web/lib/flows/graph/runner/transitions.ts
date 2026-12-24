@@ -55,16 +55,18 @@ import {
   runReviewHuman,
 } from "./hitl";
 import {
-  captureAndRecordNodeArtifacts,
   closeCoordinatorDelegation,
   closeNodeCompletion,
-  createOutputArtifactRecorder,
-  failNodeAndBreak,
   finishWaitApplication,
   parkNodeForInput,
   runPostActionValidationAndOnMismatch,
   runPreFinishGates,
 } from "./post-action";
+import {
+  captureAndRecordNodeArtifacts,
+  createOutputArtifactRecorder,
+  failNodeAndBreak,
+} from "./post-action-artifacts";
 import {
   appliedWorkspacePolicy,
   emitNeedsInputStreamEvent,

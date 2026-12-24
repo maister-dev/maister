@@ -154,7 +154,6 @@ export async function runGraph(
       const { repairOutcome } = actionStage;
       let result!: NodeResult;
       let structuredOutput: StructuredOutputOutcome = { ok: true };
-      let aiFilesPromoted = false;
       let repairFailure:
         | { failureSite: string; errorCode: MaisterErrorCode; message: string }
         | undefined;
@@ -180,11 +179,9 @@ export async function runGraph(
         case "on_mismatch":
           result = repairOutcome.result;
           structuredOutput = repairOutcome.structuredOutput;
-          aiFilesPromoted = repairOutcome.aiFilesPromoted;
           break;
         case "fail_terminal":
           result = repairOutcome.result;
-          aiFilesPromoted = repairOutcome.aiFilesPromoted;
           repairFailure = {
             failureSite: repairOutcome.failureSite,
             errorCode: repairOutcome.errorCode,
@@ -204,7 +201,7 @@ export async function runGraph(
         repairOutcomeKind: repairOutcome.kind,
         result,
         initialStructuredOutput: structuredOutput,
-        initialAiFilesPromoted: aiFilesPromoted,
+        initialAiFilesPromoted: false,
         repairFailure,
         opts,
         getExecution: () => execution,

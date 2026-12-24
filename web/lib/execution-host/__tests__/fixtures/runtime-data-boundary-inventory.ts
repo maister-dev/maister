@@ -2176,10 +2176,10 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
-      "lib/flows/graph/runner/post-action.ts",
+      "lib/flows/graph/runner/post-action-artifacts.ts",
       "manager-flow-state",
       "flow-engine state the manager owns: installed package content, authored packages, run inputs/outputs under .maister/<slug>/runs",
-      [["captureSingleDeclaredArtifact", "node:fs/promises.stat", "stat"]],
+      [["captureFileDeclaredArtifact", "node:fs/promises.stat", "stat"]],
     ),
     ...classified(
       "lib/flows/graph/runner/hitl.ts",
@@ -4369,7 +4369,7 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["ensureRunContextExcluded", false],
     ["isRunContextWriteSafe", false],
   ]),
-  ...wrappers("lib/flows/graph/runner/post-action.ts", "manager-flow-state", [
+  ...wrappers("lib/flows/graph/runner/post-action-artifacts.ts", "manager-flow-state", [
     ["captureAndRecordNodeArtifacts", false],
   ]),
   ...wrappers("lib/flows/graph/runner/hitl.ts", "manager-flow-state", [

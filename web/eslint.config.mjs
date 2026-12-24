@@ -371,6 +371,8 @@ export default defineConfig([
       "lib/flows/graph/runner/types.ts",
       "lib/flows/graph/runner/graph-utils.ts",
       "lib/flows/graph/runner/capabilities.ts",
+      "lib/flows/graph/runner/output-repair-state.ts",
+      "lib/flows/graph/runner/output-repair-turn.ts",
       "lib/flows/graph/runner/output-repair-loop.ts",
     ],
 
@@ -446,6 +448,7 @@ export default defineConfig([
       "lib/flows/graph/runner/hitl.ts",
       "lib/flows/graph/runner/node-action.ts",
       "lib/flows/graph/runner/post-action.ts",
+      "lib/flows/graph/runner/post-action-artifacts.ts",
       "lib/flows/graph/runner/terminal.ts",
       "lib/flows/graph/runner/transitions.ts",
     ],

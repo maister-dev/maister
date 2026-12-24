@@ -1049,7 +1049,8 @@ before card creation.
   `web/lib/flows/graph/compile.ts`, `web/lib/flows/graph/runner-graph.ts`
   (state-machine facade) + `web/lib/flows/graph/runner/*` (`types.ts`,
   `graph-utils.ts`, `hitl.ts`, `capabilities.ts`, `node-action.ts`,
-  `output-repair-loop.ts`, `post-action.ts`, `admission.ts`,
+  `output-repair-loop.ts`, `output-repair-state.ts`, `output-repair-turn.ts`,
+  `post-action.ts`, `post-action-artifacts.ts`, `admission.ts`,
   `attempt-lifecycle.ts`, `transitions.ts`, `terminal.ts`),
   `web/lib/flows/graph/ledger.ts`, `web/lib/flows/graph/gate-store.ts`,
   `web/lib/flows/graph/gates-exec.ts`, `web/lib/db/schema.ts` +
