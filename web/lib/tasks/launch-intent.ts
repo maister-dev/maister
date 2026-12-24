@@ -75,7 +75,6 @@ import { assertLaunchSourceHostCurrent } from "./launch-source-authority";
 import { lockTaskLaunchIsolationSettings, previewTaskIsolation } from "./launch-isolation";
 import { lockedTaskIsolationWitness, type TaskIsolationWitness } from "./launch-isolation-capture";
 import { taskIsolationCapture } from "@/lib/execution-host/operation-demand";
-import { loadRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
 import { taskLaunchReceipt, taskLaunchSettingsDigest } from "./launch-receipt";
 import { taskLaunchReservationConflict } from "./launch-conflict";
 
@@ -684,6 +683,7 @@ export async function prepareTaskLaunchRequest(
     await assertLaunchIsolationBeforePreparation(db, {
       projectId: initial.project.id,
       runnerIds: request.runnerId ? [request.runnerId] : [],
+      allowOptionalCapture: true,
     });
   if (!verifiedSource && authority.reservationLane === "ordinary")
     await assertLegacyTaskLaunchPlacement(db, initial.project, request.executionHostId);
@@ -754,7 +754,14 @@ export async function prepareTaskLaunchRequest(
   );
   const verifiedSettingsToken =
     verifiedSource && authority.serverSource
-      ? (await taskLaunchPolicyNeutralPreview(db, request.taskId, request)).metadataToken
+      ? (
+          await taskLaunchPolicyNeutralPreview(
+            db,
+            request.taskId,
+            request,
+            authority.serverSource.snapshot,
+          )
+        ).metadataToken
       : resolved.resolutionToken;
   if (
     verifiedSource
@@ -981,9 +988,7 @@ export async function applyPreparedTaskLaunch(
     throw launchRefusal("clarification_pending", "PRECONDITION");
   if ((await getOpenRelationBlockers([locked.id], tx)).get(locked.id)?.length)
     throw launchRefusal("blocked", "PRECONDITION");
-  const isolationSettings = prepared.verifiedSource
-    ? await lockTaskLaunchIsolationSettings(tx, projectId)
-    : await loadRunnerIsolationSettings({ projectId: null, runnerIds: [] }, tx);
+  const isolationSettings = await lockTaskLaunchIsolationSettings(tx, projectId);
   const beforeConfiguration = await scopedTask(tx, locked.id);
   if (!prepared.verifiedSource && authority.reservationLane === "ordinary")
     await assertLegacyTaskLaunchPlacement(tx, beforeConfiguration.project, request.executionHostId);
@@ -1093,13 +1098,55 @@ export async function applyPreparedTaskLaunch(
   )
     throw launchRefusal("launch_settings_changed");
   const expectedIsolation = prepared.verifiedSource?.isolation;
-  const capture = taskIsolationCapture(expectedIsolation?.version, settings);
-  if (capture === null || (!expectedIsolation && (settings.isolationWorkspaceDecision !== undefined ||
-      settings.sessions.some(({ isolationDecision }) => isolationDecision !== undefined))))
-    throw launchRefusal("launch_isolation_unavailable", "PRECONDITION");
-  const currentWitness = lockedTaskIsolationWitness(isolationSettings, capture ?? null);
-  if (retryDigest(currentWitness ?? null) !== retryDigest(expectedIsolation ?? null))
-    throw launchRefusal("launch_settings_changed");
+  let capture: ReturnType<typeof taskIsolationCapture>;
+  let optionalMirrorWitness: TaskIsolationWitness | null = null;
+  let intentIsolationCaptureVersion: number | null =
+    expectedIsolation?.version ?? null;
+
+  if (prepared.verifiedSource) {
+    capture = taskIsolationCapture(expectedIsolation?.version, settings);
+    if (
+      capture === null ||
+      (!expectedIsolation &&
+        (settings.isolationWorkspaceDecision !== undefined ||
+          settings.sessions.some(
+            ({ isolationDecision }) => isolationDecision !== undefined,
+          )))
+    )
+      throw launchRefusal("launch_isolation_unavailable", "PRECONDITION");
+    const currentWitness = lockedTaskIsolationWitness(
+      isolationSettings,
+      capture ?? null,
+    );
+    if (
+      retryDigest(currentWitness ?? null) !==
+      retryDigest(expectedIsolation ?? null)
+    )
+      throw launchRefusal("launch_settings_changed");
+  } else if (isolationSettings.admissionState === "prepare") {
+    if (
+      settings.isolationWorkspaceDecision !== undefined ||
+      settings.sessions.some(
+        ({ isolationDecision }) => isolationDecision !== undefined,
+      )
+    )
+      throw launchRefusal("launch_isolation_unavailable", "PRECONDITION");
+    capture = undefined;
+  } else {
+    // V1 task launch in active/drain: support only optional (required: false)
+    // isolation decisions via a mirrored policy_version = 1 request envelope.
+    capture = taskIsolationCapture(1, settings);
+    if (
+      !capture ||
+      capture.slots.some(({ required }) => required) ||
+      capture.workspace?.required
+    )
+      throw launchRefusal("launch_isolation_unavailable", "PRECONDITION");
+    const witness = lockedTaskIsolationWitness(isolationSettings, capture);
+    if (!witness) throw launchRefusal("launch_settings_changed");
+    optionalMirrorWitness = witness;
+    intentIsolationCaptureVersion = witness.version;
+  }
   if (
     capture?.slots.some(({ required }) => required) ||
     capture?.workspace?.required
@@ -1133,6 +1180,7 @@ export async function applyPreparedTaskLaunch(
     settings,
     prepared.currentBaseCommit,
   );
+  const intentId = prepared.verifiedSource?.requestId ?? randomUUID();
   if (prepared.verifiedSource) {
     const witness = prepared.verifiedSource;
     await declareStageDPlacementWriter(tx);
@@ -1154,11 +1202,31 @@ export async function applyPreparedTaskLaunch(
       sql`${taskLaunchRequests.sourceDeadline} > statement_timestamp()`,
     )).returning({ id: taskLaunchRequests.id });
     if (!envelope) throw launchRefusal("launch_request_state_changed");
+  } else if (optionalMirrorWitness) {
+    await tx.insert(taskLaunchRequests).values({
+      id: intentId,
+      projectId: locked.projectId,
+      taskId: locked.id,
+      principalKind: authority.principalKind,
+      principalId: authority.principalId,
+      operation: authority.operation,
+      requestKey,
+      payloadDigest,
+      state: "accepted",
+      reservationLane: authority.reservationLane,
+      stateVersion: 1n,
+      policyVersion: 1,
+      policyKind: null,
+      policyHostId: null,
+      requestedAt: sql`clock_timestamp()`,
+      isolationCaptureVersion: optionalMirrorWitness.version,
+      requestWitness: { isolation: optionalMirrorWitness },
+    });
   }
   const [accepted] = await tx
     .insert(taskLaunchIntents)
     .values({
-      id: prepared.verifiedSource?.requestId ?? randomUUID(),
+      id: intentId,
       projectId: locked.projectId,
       taskId: locked.id,
       principalKind: authority.principalKind,
@@ -1178,7 +1246,7 @@ export async function applyPreparedTaskLaunch(
       inputRevision: launchTask.qualificationInputRevision,
       inputDigest: retryDigest(snapshot),
       inputSnapshot: snapshot,
-      isolationCaptureVersion: expectedIsolation?.version ?? null,
+      isolationCaptureVersion: intentIsolationCaptureVersion,
       settingsDigest: taskLaunchSettingsDigest(
         settings,
         placement?.selection ?? null,

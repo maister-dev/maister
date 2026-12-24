@@ -184,8 +184,10 @@ async function prepareTaskLaunchV2Preview(
   db: Db,
   taskId: string,
   input: Partial<TaskLaunchRequest> & PlacementSelection,
+  serverSource?: TaskLaunchServerSourceSnapshot,
 ) {
-  const { project, metadataToken, rawMetadata, task, isolationSlots, isolationFlowRevisionId, isolationCapture } = await taskLaunchPolicyNeutralPreview(db, taskId, input);
+  const { project, metadataToken, rawMetadata, task, isolationSlots, isolationFlowRevisionId, isolationCapture } =
+    await taskLaunchPolicyNeutralPreview(db, taskId, input, serverSource);
   const policy = await resolvePolicy(db, project, input);
   await assertPinnedPolicyScope(db, project, policy);
   return {
@@ -362,11 +364,11 @@ export async function versionedTaskLaunchLifecycleForUser(db: Db, requestId: str
 }
 
 export async function versionedTaskLaunchForToken(db: Db, requestId: string, token: TokenTaskLaunchPrincipal) {
-  return (await readVersionedTaskLaunch(db, requestId, (projectId) => assertTaskLaunchTokenReadAuthority(db, token, projectId)))?.receipt ?? null;
+  return (await db.transaction((tx) => readVersionedTaskLaunch(tx, requestId, (projectId) => assertTaskLaunchTokenReadAuthority(tx, token, projectId))))?.receipt ?? null;
 }
 
 export async function versionedTaskLaunchForTokenWrite(db: Db, requestId: string, token: TokenTaskLaunchPrincipal) {
-  return (await readVersionedTaskLaunch(db, requestId, (projectId) => assertTaskLaunchTokenAuthority(db, token, projectId, ["launchRun"])))?.receipt ?? null;
+  return (await db.transaction((tx) => readVersionedTaskLaunch(tx, requestId, (projectId) => assertTaskLaunchTokenAuthority(tx, token, projectId, ["launchRun"]))))?.receipt ?? null;
 }
 
 async function readVersionedTaskLaunch(db: Db, requestId: string, authorize: (projectId: string) => Promise<void>) {
@@ -482,7 +484,7 @@ export async function acceptVersionedScheduledTaskLaunch(
   assertTaskLaunchServerSource(source);
   const witness = scheduledTaskLaunchWitness(source);
   if (selection.taskId !== source.snapshot.taskId) throw launchRefusal("launch_source_unavailable", "PRECONDITION");
-  const preview = await prepareTaskLaunchV2Preview(db, selection.taskId, selection);
+  const preview = await prepareTaskLaunchV2Preview(db, selection.taskId, selection, source.snapshot);
   const request = interactiveTaskLaunchV2BodySchema.parse({
     ...selection, expectedTaskRevision: preview.taskRevision, expectedSettingsToken: preview.settingsToken,
   });
@@ -522,7 +524,7 @@ export async function acceptVersionedServerTaskLaunch(
   )
     throw launchRefusal("launch_source_unavailable", "PRECONDITION");
   const kind = source.snapshot.kind as VersionedServerSourceKind;
-  const preview = await prepareTaskLaunchV2Preview(db, selection.taskId, selection);
+  const preview = await prepareTaskLaunchV2Preview(db, selection.taskId, selection, source.snapshot);
   const request = interactiveTaskLaunchV2BodySchema.parse({
     ...selection,
     expectedTaskRevision: preview.taskRevision,
@@ -555,7 +557,7 @@ export async function acceptVersionedInteractiveSourceTaskLaunch(
     selection.taskId !== source.snapshot.taskId
   )
     throw launchRefusal("launch_source_authority_required", "PRECONDITION");
-  const preview = await prepareTaskLaunchV2Preview(db, selection.taskId, selection);
+  const preview = await prepareTaskLaunchV2Preview(db, selection.taskId, selection, source.snapshot);
   const request = interactiveTaskLaunchV2BodySchema.parse({
     ...selection,
     expectedTaskRevision: preview.taskRevision,
@@ -647,7 +649,14 @@ async function acceptVersionedTaskLaunch(
     await assertVersionedLaunchActor(tx, actor, scope.projectId);
     return replay(tx, prior);
   });
-  const prepared = await prepareTaskLaunchV2Preview(db, request.taskId, request);
+  const previewServerSource =
+    serverSource ?? ("source" in actor ? actor.source.snapshot : undefined);
+  const prepared = await prepareTaskLaunchV2Preview(
+    db,
+    request.taskId,
+    request,
+    previewServerSource,
+  );
   if (prepared.settingsToken !== request.expectedSettingsToken)
     throw launchRefusal("launch_settings_changed");
   const assertIsolationEligibility = async (reader: Db): Promise<void> => {

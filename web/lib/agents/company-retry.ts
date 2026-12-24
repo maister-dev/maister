@@ -519,6 +519,7 @@ export async function acceptCompanyAgentRetry(
     companyId: source.companyId,
     runnerIds: retryRunnerIds,
     standaloneRunnerId: isStandaloneRetry ? request.runnerId : undefined,
+    platformMcp: bindingDemand?.platformMcp,
     hasInstallationGrant: bindingDemand?.hasInstallationGrant,
     allowOptionalCapture: true,
     requireSessionResume: bindingDemand?.requireSessionResume,

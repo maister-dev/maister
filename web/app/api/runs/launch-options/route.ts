@@ -95,6 +95,7 @@ import { activeVersionedTaskLaunch, projectEnrolledLaunchChoices, taskLaunchV2Pr
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { launchSourceHostIds } from "@/lib/tasks/launch-source-authority";
 import { flowIsolationPreviewSlots, previewTaskIsolation } from "@/lib/tasks/launch-isolation";
+import { resolveProjectApprovedHttpMcps } from "@/lib/execution-isolation/flow-authority";
 import { isIsolationLaunchReason } from "@/lib/tasks/launch-reason";
 import { selectedTaskLaunchRevision } from "@/lib/tasks/launch-package-selection";
 import { captureTaskLaunchFlowAssetsFromRevision } from "@/lib/tasks/launch-flow-assets";
@@ -354,7 +355,10 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       packageVersions: packagePreviewSelection(parsed.data.packageVersions),
     };
     const db = getDb() as Db;
-    const snapshot = await readLaunchOptions(db, user, selection);
+    const snapshot = await db.transaction(
+      (tx) => readLaunchOptions(tx, user, selection),
+      { isolationLevel: "repeatable read", accessMode: "read only" },
+    );
     const result = await finalizeLaunchOptions(db, snapshot, { userId: user.id, taskId: selection.taskId });
 
     return NextResponse.json(result.options, {
@@ -472,13 +476,14 @@ async function readLaunchOptions(
 
   let authorization: Awaited<ReturnType<typeof requireProjectAction>>;
   try {
-    authorization = previewPackageDelivery
-      ? await requireProjectActionForUser(
-          user.id,
-          project.id,
-          selection.flowRunnerDraft?.slots ? "editSettings" : "launchRun",
-        )
-      : await requireProjectAction(project.id, "launchRun");
+    authorization = await requireProjectActionForUser(
+      user.id,
+      project.id,
+      previewPackageDelivery && selection.flowRunnerDraft?.slots
+        ? "editSettings"
+        : "launchRun",
+      client,
+    );
   } catch (error) {
     if (isMaisterError(error) && error.code === "UNAUTHORIZED") {
       throw launchRefusal("launch_not_found", "PRECONDITION");
@@ -853,11 +858,27 @@ async function readLaunchOptions(
   const launchPreview = previewFence || versioned
     ? await taskLaunchPreviewState(client, task.id)
     : await taskLaunchPreview(db, task.id, selection);
+  const approvedHttpMcpRefs =
+    previewFence && !versioned && compatibleManifest
+      ? await (async () => {
+          const check = await resolveProjectApprovedHttpMcps(
+            client,
+            project.id,
+            compatibleManifest,
+            null,
+          );
+          return check.ok
+            ? new Set(check.httpMcps.map((entry) => entry.refId))
+            : undefined;
+        })()
+      : undefined;
   const isolation = previewFence && !versioned ? await previewTaskIsolation(client, {
     projectId: project.id,
     flowRevisionId: revision?.id,
     slots: compatibleManifest && runnerInspection
-      ? flowIsolationPreviewSlots(compatibleManifest, runnerInspection)
+      ? flowIsolationPreviewSlots(compatibleManifest, runnerInspection, {
+          ...(approvedHttpMcpRefs ? { approvedHttpMcpRefs } : {}),
+        })
       : [{ slotKey: "default", runner: runnerCatalog.find(({ id }) => id === defaultResolution.runnerId) ?? null, workspace: "worktree" }],
     placement: placement ? { kind: "pinned", executionHostId: placement.selection.effectiveExecutionHostId } : null,
   }) : undefined;

@@ -140,9 +140,33 @@ export type TaskIsolationPreview = Readonly<{
 export function flowIsolationPreviewSlots(
   manifest: FlowYamlV1,
   inspection: FlowRunnerInspection,
+  options?: Readonly<{
+    approvedHttpMcpRefs?: ReadonlySet<string>;
+    extraConsensus?: readonly (
+      | Readonly<{
+          slotKey: string;
+          status: "resolved";
+          resolution: Readonly<{
+            runnerSnapshot: Readonly<{ id: string; capabilityAgent: string }>;
+          }>;
+        }>
+      | Readonly<{
+          slotKey: string;
+          status: "unresolved";
+        }>
+    )[];
+  }>,
 ): readonly TaskIsolationPreviewSlot[] {
   const modes = new Map<string, FlowWorkspaceAccess[]>();
-  const unqualifiedCompanion = flowCompanionRefusal(manifest, false) ?? undefined;
+  const unqualifiedCompanion =
+    flowCompanionRefusal(
+      manifest,
+      false,
+      undefined,
+      options?.approvedHttpMcpRefs
+        ? { approvedHttpMcpRefs: options.approvedHttpMcpRefs }
+        : undefined,
+    ) ?? undefined;
 
   for (const node of compileManifest(manifest).nodes.values()) {
     if (!node.session) continue;
@@ -170,13 +194,15 @@ export function flowIsolationPreviewSlots(
         unqualifiedCompanion,
       };
     }),
-    ...inspection.consensus.map((slot): TaskIsolationPreviewSlot => ({
-      slotKey: slot.slotKey,
-      runner:
-        slot.status === "resolved" ? slot.resolution.runnerSnapshot : null,
-      workspace: "worktree",
-      unqualifiedCompanion,
-    })),
+    ...[...inspection.consensus, ...(options?.extraConsensus ?? [])].map(
+      (slot): TaskIsolationPreviewSlot => ({
+        slotKey: slot.slotKey,
+        runner:
+          slot.status === "resolved" ? slot.resolution.runnerSnapshot : null,
+        workspace: "worktree",
+        unqualifiedCompanion,
+      }),
+    ),
   ];
 }
 

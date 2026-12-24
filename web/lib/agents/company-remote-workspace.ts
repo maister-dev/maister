@@ -45,7 +45,7 @@ import type { ParsedAgentDefinition } from "@/lib/agents/definition";
 import { resolveInstalledAgentDefinition } from "@/lib/agents/effective";
 import { MaisterError } from "@/lib/errors";
 import {
-  preflightCompanyAgentIsolation,
+  previewCompanyAgentIsolationDemand,
   supportsCompanyAgentIsolationCapture,
 } from "@/lib/execution-isolation/company-agent-admission";
 import {
@@ -134,6 +134,7 @@ export async function resolveCompanyExecutionHost(
     placement?: CompanyPlacementPolicy;
     runnerIds?: readonly string[];
     standaloneRunnerId?: string;
+    platformMcp?: boolean;
     hasInstallationGrant?: boolean;
     allowOptionalCapture?: boolean;
     requireSessionResume?: boolean;
@@ -147,8 +148,13 @@ export async function resolveCompanyExecutionHost(
       ? input.standaloneRunnerId
       : undefined;
 
+  let isolationDemand = null;
   if (standaloneRunnerId) {
-    await preflightCompanyAgentIsolation(db, standaloneRunnerId);
+    isolationDemand = await previewCompanyAgentIsolationDemand(
+      db,
+      standaloneRunnerId,
+      { platformMcp: input.platformMcp },
+    );
   } else {
     await assertLaunchIsolationBeforePreparation(db, {
       projectId: null,
@@ -166,6 +172,7 @@ export async function resolveCompanyExecutionHost(
     requireRunnerReadiness: (input.runnerIds?.length ?? 0) > 0,
     allowLocalFallback: true,
     transport: input.transport,
+    ...(isolationDemand ? { isolation: isolationDemand } : {}),
   });
 
   const [host] = await db
@@ -202,6 +209,7 @@ export async function resolveCompanyExecutionHost(
 export type CompanyPlacementDemand = Readonly<{
   runnerIds: readonly string[];
   standaloneRunnerId?: string;
+  platformMcp?: boolean;
   hasInstallationGrant: boolean;
   requireSessionResume: boolean;
 }>;
@@ -244,6 +252,7 @@ export async function resolveCompanyAgentPlacementDemand(
       )
         ? runnerId
         : undefined,
+    platformMcp: Boolean(input.definition?.platformMcp),
     hasInstallationGrant,
     requireSessionResume,
   };

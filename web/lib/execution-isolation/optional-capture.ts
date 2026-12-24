@@ -11,6 +11,7 @@ import type { projectHostOperations } from "@/lib/db/schema";
 type ProjectHostOperationRow = typeof projectHostOperations.$inferSelect;
 
 import {
+  IsolationPolicyError,
   isolationPolicyDigest,
   parseIsolationRestriction,
   resolveIsolationPolicy,
@@ -18,7 +19,7 @@ import {
 } from "../../../runtime/isolation-access-policy";
 import { loadRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
-import { MaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 
 function isolationUnavailable(message?: string): never {
   throw new MaisterError(
@@ -156,8 +157,11 @@ export function buildOptionalTaskIsolationCapture(
           authorityDigest,
         }),
       );
-    } catch {
-      return null;
+    } catch (error) {
+      if (error instanceof IsolationPolicyError || isMaisterError(error)) {
+        return null;
+      }
+      throw error;
     }
   }
 

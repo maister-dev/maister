@@ -34,6 +34,7 @@ import {
   agentTaskLaunchMetadataToken,
   agentTaskLaunchSettingsToken,
   resolveAgentTaskLaunchSettings,
+  resolveServerAgentTaskLaunchSettings,
   taskAgentIsolationCapture,
 } from "./launch-agent-resolution";
 
@@ -338,10 +339,66 @@ export async function taskLaunchPolicyRawMetadataToken(
   return agentTaskLaunchMetadataToken(db, row.task, row.project, selection);
 }
 
+async function resolveFlowWorkspacePlacement(
+  db: Db,
+  project: typeof projects.$inferSelect,
+  selection: Partial<TaskLaunchV2Request>,
+): Promise<
+  Readonly<{
+    effectiveHostId: string | null;
+    autoPlacement: boolean;
+    hostPreparesWorkspace: boolean;
+  }>
+> {
+  const placement = selection.placement;
+  const effectiveHostId =
+    placement?.kind === "pinned"
+      ? placement.executionHostId
+      : placement?.kind === "anyEligible"
+        ? null
+        : (selection.executionHostId ?? project.defaultExecutionHostId ?? null);
+  const autoPlacement =
+    placement?.kind === "anyEligible" ||
+    (!placement &&
+      !selection.executionHostId &&
+      !project.defaultExecutionHostId &&
+      project.executionHostAutoPlacement);
+  let hostPreparesWorkspace: boolean;
+  if (project.sourceKind === "remote" || autoPlacement) {
+    hostPreparesWorkspace = true;
+  } else if (effectiveHostId) {
+    const [selectedHost] = await db
+      .select()
+      .from(executionHosts)
+      .where(eq(executionHosts.id, effectiveHostId))
+      .limit(1);
+    hostPreparesWorkspace = selectedHost
+      ? usesHostWorkspacePreparation(selectedHost)
+      : projectFlowSetupOwner(project.id, project) === "selectedHost";
+  } else {
+    hostPreparesWorkspace =
+      projectFlowSetupOwner(project.id, project) === "selectedHost";
+  }
+
+  return { effectiveHostId, autoPlacement, hostPreparesWorkspace };
+}
+
+function manifestDeclaresMcps(manifest: FlowYamlV1): boolean {
+  if (manifest.mcps?.length) return true;
+  return manifest.nodes.some((node) => {
+    const settings = node.settings;
+    if (!settings || typeof settings !== "object" || !("mcps" in settings))
+      return false;
+    const mcps = (settings as { mcps?: unknown }).mcps;
+    return mcps !== undefined && mcps !== null;
+  });
+}
+
 export async function taskLaunchPolicyNeutralPreview(
   db: Db,
   taskId: string,
-  selection: Partial<TaskLaunchRequest> = {},
+  selection: Partial<TaskLaunchV2Request> = {},
+  serverSource?: TaskLaunchServerSourceSnapshot,
 ) {
   const [row] = await db
     .select({ task: tasks, project: projects })
@@ -352,7 +409,15 @@ export async function taskLaunchPolicyNeutralPreview(
   if (!row) throw launchRefusal("launch_task_missing", "PRECONDITION");
   const { task, project } = row;
   if (selection.agentId) {
-    const settings = await resolveAgentTaskLaunchSettings(db, task, project, selection);
+    const settings = serverSource
+      ? await resolveServerAgentTaskLaunchSettings(
+          db,
+          task,
+          project,
+          selection,
+          serverSource,
+        )
+      : await resolveAgentTaskLaunchSettings(db, task, project, selection);
     const isolationSlots = settings.sessions.map((session): TaskIsolationPreviewSlot => ({
       slotKey: session.sessionName,
       runner: session.runnerSnapshot,
@@ -379,22 +444,69 @@ export async function taskLaunchPolicyNeutralPreview(
   const selected = flow
     ? await selectedTaskLaunchRevision(db, task.projectId, flow, selection)
     : null;
-  const assets = selected?.revision
+  const execution = serverSource?.execution;
+  const pinned =
+    flow && execution?.packagePin
+      ? await resolvePinnedFlowRevisionForRefId(db, {
+          flowRefId: flow.flowRefId,
+          packageInstallId: execution.packagePin.packageInstallId,
+        })
+      : null;
+  const pinnedRevisionId =
+    execution?.evaluationFlowRevisionId ??
+    execution?.scheduledFlowRevisionId ??
+    pinned?.id;
+  const [controlledRevision] = pinnedRevisionId
+    ? await db
+        .select()
+        .from(flowRevisions)
+        .where(eq(flowRevisions.id, pinnedRevisionId))
+    : [];
+  const effectiveRevision = pinnedRevisionId
+    ? controlledRevision
+    : selected?.revision;
+  const effectivePackageInstallId =
+    execution?.packagePin?.packageInstallId ?? selected?.packageInstallId;
+  const assets = effectiveRevision
     ? await captureTaskLaunchFlowAssets(db, {
-        flowRevisionId: selected.revision.id,
+        flowRevisionId: effectiveRevision.id,
       })
     : null;
-  const { slots: isolationSlots, capture: isolationCapture } = await taskFlowIsolationPreview(
-    db, task, project, selection, flow, selected?.revision, selected?.packageInstallId, assets,
+  const {
+    slots: isolationSlots,
+    capture: isolationCapture,
+    inspection,
+  } = await taskFlowIsolationPreview(
+    db,
+    task,
+    project,
+    selection,
+    flow,
+    effectiveRevision,
+    effectivePackageInstallId,
+    assets,
+    serverSource,
   );
+  const isolatedToken = taskIsolationMetadataToken(
+    metadataToken,
+    isolationCapture,
+  );
+  const baseToken =
+    selection.flowRunnerDraft && inspection
+      ? draftLaunchSettingsMetadataToken(
+          isolatedToken,
+          selection.flowRunnerDraft,
+          inspection,
+        )
+      : isolatedToken;
 
   return {
-    metadataToken: composeTaskLaunchSettingsToken(taskIsolationMetadataToken(metadataToken, isolationCapture), assets),
+    metadataToken: composeTaskLaunchSettingsToken(baseToken, assets),
     rawMetadata: metadataToken,
     project,
     task,
     isolationSlots,
-    isolationFlowRevisionId: selected?.revision?.id,
+    isolationFlowRevisionId: effectiveRevision?.id,
     isolationCapture,
     isolationFlowAssets: assets,
   };
@@ -404,22 +516,32 @@ async function taskFlowIsolationPreview(
   db: Db,
   task: typeof tasks.$inferSelect,
   project: typeof projects.$inferSelect,
-  selection: Partial<TaskLaunchRequest>,
+  selection: Partial<TaskLaunchV2Request>,
   flow: typeof flows.$inferSelect | null,
   revision: typeof flowRevisions.$inferSelect | null | undefined,
   packageInstallId: string | null | undefined,
   flowAssets: TaskLaunchFlowAssetsSnapshot | null,
+  serverSource?: TaskLaunchServerSourceSnapshot | null,
 ): Promise<{
   slots: readonly TaskIsolationPreviewSlot[];
   capture: StoredIsolationCapture | null;
+  inspection: FlowRunnerInspection | null;
 }> {
   const [runtime] = await db
     .select({ defaultRunnerId: platformRuntimeSettings.defaultRunnerId })
     .from(platformRuntimeSettings)
     .where(eq(platformRuntimeSettings.id, "singleton"));
-  const catalog = await loadProjectRunnerCatalog(db, project, {
-    executionHostId: selection.executionHostId,
-  });
+  const { effectiveHostId, autoPlacement, hostPreparesWorkspace } =
+    await resolveFlowWorkspacePlacement(db, project, selection);
+  const catalog = await loadProjectRunnerCatalog(
+    db,
+    {
+      sourceKind: project.sourceKind,
+      defaultExecutionHostId: effectiveHostId,
+      executionHostAutoPlacement: autoPlacement,
+    },
+    { executionHostId: effectiveHostId },
+  );
   const stored = revision
     ? classifyStoredFlowManifest(revision.manifest)
     : null;
@@ -430,6 +552,7 @@ async function taskFlowIsolationPreview(
       bindings: await loadFlowRunnerBindings(db, project.id, revision.id),
       draft: selection.flowRunnerDraft,
       taskRunnerId: task.runnerId,
+      sessionRunnerOverrides: serverSource?.execution.sessionRunnerOverrides,
       launchOverrideRunnerId: selection.runnerId,
       projectFlow: { defaultRunnerId: binding?.defaultRunnerId },
       platformFlow: { defaultRunnerId: revision.defaultRunnerId },
@@ -437,10 +560,39 @@ async function taskFlowIsolationPreview(
       platform: { defaultRunnerId: runtime?.defaultRunnerId ?? null },
       runners: catalog,
     });
+    const agentRoles = hostPreparesWorkspace
+      ? await resolveConsensusAgentSlots(
+          db,
+          stored.manifest,
+          project.id,
+          task.id,
+          catalog,
+        )
+      : [];
+    const approvedHttpMcpRefs = manifestDeclaresMcps(stored.manifest)
+      ? await (async () => {
+          const check = await resolveProjectApprovedHttpMcps(
+            db,
+            project.id,
+            stored.manifest,
+            null,
+          );
+          return check.ok
+            ? new Set(check.httpMcps.map((entry) => entry.refId))
+            : undefined;
+        })()
+      : undefined;
 
-    const slots = flowIsolationPreviewSlots(stored.manifest, inspection);
+    const slots = flowIsolationPreviewSlots(stored.manifest, inspection, {
+      ...(approvedHttpMcpRefs ? { approvedHttpMcpRefs } : {}),
+      ...(agentRoles.length > 0 ? { extraConsensus: agentRoles } : {}),
+    });
     let capture =
-      flowAssets && !packageInstallId
+      !serverSource &&
+      flowAssets &&
+      !packageInstallId &&
+      inspection.consensus.length === 0 &&
+      agentRoles.length === 0
         ? await offlineFlowIsolationCapture(db, {
             project,
             flow,
@@ -502,6 +654,7 @@ async function taskFlowIsolationPreview(
           }))
         : slots,
       capture,
+      inspection,
     };
   }
   const runnerId =
@@ -519,6 +672,7 @@ async function taskFlowIsolationPreview(
       },
     ],
     capture: null,
+    inspection: null,
   };
 }
 
@@ -814,35 +968,8 @@ async function resolveFlowLaunchSettingsForSource(
   const packageInstallId =
     execution?.packagePin?.packageInstallId ?? selected.packageInstallId;
 
-  const placement = selection.placement;
-  const effectiveHostId =
-    placement?.kind === "pinned"
-      ? placement.executionHostId
-      : placement?.kind === "anyEligible"
-        ? null
-        : (selection.executionHostId ?? project.defaultExecutionHostId ?? null);
-  const autoPlacement =
-    placement?.kind === "anyEligible" ||
-    (!placement &&
-      !selection.executionHostId &&
-      !project.defaultExecutionHostId &&
-      project.executionHostAutoPlacement);
-  let hostPreparesWorkspace: boolean;
-  if (project.sourceKind === "remote" || autoPlacement) {
-    hostPreparesWorkspace = true;
-  } else if (effectiveHostId) {
-    const [selectedHost] = await db
-      .select()
-      .from(executionHosts)
-      .where(eq(executionHosts.id, effectiveHostId))
-      .limit(1);
-    hostPreparesWorkspace = selectedHost
-      ? usesHostWorkspacePreparation(selectedHost)
-      : projectFlowSetupOwner(project.id, project) === "selectedHost";
-  } else {
-    hostPreparesWorkspace =
-      projectFlowSetupOwner(project.id, project) === "selectedHost";
-  }
+  const { effectiveHostId, autoPlacement, hostPreparesWorkspace } =
+    await resolveFlowWorkspacePlacement(db, project, selection);
 
   if (revision && revision.flowRefId !== flow.flowRefId)
     throw launchRefusal("flow_unavailable", "PRECONDITION");
@@ -1137,11 +1264,14 @@ async function resolveFlowLaunchSettingsForSource(
         })
       : selection.flowRunnerDraft
         ? draftLaunchSettingsMetadataToken(
-            await taskLaunchSettingsMetadataToken(
-              db,
-              task.id,
-              selection,
-              captureDelivery,
+            taskIsolationMetadataToken(
+              await taskLaunchSettingsMetadataToken(
+                db,
+                task.id,
+                selection,
+                captureDelivery,
+              ),
+              isolationCapture,
             ),
             selection.flowRunnerDraft,
             inspection,

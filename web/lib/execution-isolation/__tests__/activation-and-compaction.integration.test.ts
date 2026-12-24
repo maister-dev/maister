@@ -23,6 +23,7 @@ import {
   executionHostProjectGrants,
   executionHosts,
   executionIsolationBindings,
+  flows,
   platformAcpRunners,
   platformRuntimeSettings,
   projectHostOperations,
@@ -44,6 +45,10 @@ import {
   isProtectedSetupOperation,
 } from "@/lib/execution-isolation/optional-capture";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
+import {
+  acceptInteractiveTaskLaunch,
+  taskLaunchSettingsToken,
+} from "@/lib/tasks/launch-intent";
 import { tokenTaskLaunchPrincipal } from "@/lib/tasks/launch-token";
 import {
   acceptVersionedInteractiveTaskLaunch,
@@ -732,7 +737,7 @@ describe("P1-06 activation/drain optional capture & Spec-Retention protected ope
         policyDigest,
         authorityDigest,
         requestDigest: cancelPayload.requestDigest,
-        isolationIntent: cancelIntent,
+        isolationIntent: cancelIntent as typeof executionIsolationBindings.$inferInsert["isolationIntent"],
         state: "pending",
         retryDeadlineAt: cancelDeadline,
       });
@@ -990,6 +995,46 @@ describe("P1-06 activation/drain optional capture & Spec-Retention protected ope
           extIntent?.settingsSnapshot.sessions[0]?.isolationDecision?.required,
         ).toBe(false);
 
+        // 1b. R3-10 Part A: v1 optional task launch succeeds in both active & drain
+        // via mirrored policy_version = 1 task_launch_requests capture.
+        vi.spyOn(authz, "requireActiveSession").mockResolvedValueOnce({
+          id: taskFixture.userId,
+          accountStatus: "active",
+          role: "admin",
+          mustChangePassword: false,
+        });
+        const v1InteractivePrincipal = await interactiveTaskLaunchPrincipal();
+        const v1TaskId = await createQualifiedTask(++seq);
+        const v1SettingsToken = await taskLaunchSettingsToken(db, v1TaskId, {});
+        const [v1TaskRow] = await db
+          .select({ revision: tasks.revision })
+          .from(tasks)
+          .where(eq(tasks.id, v1TaskId));
+        const v1Receipt = await acceptInteractiveTaskLaunch(
+          db,
+          v1InteractivePrincipal,
+          {
+            taskId: v1TaskId,
+            expectedTaskRevision: v1TaskRow!.revision,
+            expectedSettingsToken: v1SettingsToken,
+          },
+          randomUUID(),
+        );
+        const [v1MirrorReq] = await db
+          .select()
+          .from(taskLaunchRequests)
+          .where(eq(taskLaunchRequests.id, v1Receipt.intentId));
+        expect(v1MirrorReq?.policyVersion).toBe(1);
+        expect(v1MirrorReq?.isolationCaptureVersion).toBe(1);
+        const [v1Intent] = await db
+          .select()
+          .from(taskLaunchIntents)
+          .where(eq(taskLaunchIntents.id, v1Receipt.intentId));
+        expect(v1Intent?.isolationCaptureVersion).toBe(1);
+        expect(
+          v1Intent?.settingsSnapshot.sessions[0]?.isolationDecision?.required,
+        ).toBe(false);
+
         // 2. Ordinary interactive board task V2 preview & launch succeed in both active and drain.
         vi.spyOn(authz, "requireActiveSession").mockResolvedValueOnce({
           id: taskFixture.userId,
@@ -1026,6 +1071,42 @@ describe("P1-06 activation/drain optional capture & Spec-Retention protected ope
         expect(boardIntent?.isolationCaptureVersion).toBe(1);
         expect(
           boardIntent?.settingsSnapshot.sessions[0]?.isolationDecision?.required,
+        ).toBe(false);
+
+        // 2b. R3-10 Part B: V2 flowRunnerDraft preview, accept & promote match token cleanly.
+        const [flowRow] = await db
+          .select({ enabledRevisionId: flows.enabledRevisionId })
+          .from(flows)
+          .where(eq(flows.id, taskFixture.flowId));
+        const draftTaskId = await createQualifiedTask(++seq);
+        const flowRunnerDraft = {
+          flowRevisionId: flowRow!.enabledRevisionId!,
+          primaryRunnerId: taskFixture.runnerId,
+        };
+        const draftPreview = await taskLaunchV2Preview(db, draftTaskId, {
+          placement: { kind: "pinned", executionHostId: localDirectHost.id },
+          flowRunnerDraft,
+        });
+        const draftReceipt = await acceptVersionedInteractiveTaskLaunch(
+          db,
+          interactivePrincipal,
+          {
+            taskId: draftTaskId,
+            placement: draftPreview.placement,
+            flowRunnerDraft,
+            expectedTaskRevision: draftPreview.taskRevision,
+            expectedSettingsToken: draftPreview.settingsToken,
+          },
+          randomUUID(),
+        );
+        await reconcilePendingTaskLaunchSources(db);
+        const [draftIntent] = await db
+          .select()
+          .from(taskLaunchIntents)
+          .where(eq(taskLaunchIntents.id, draftReceipt.requestId));
+        expect(draftIntent?.isolationCaptureVersion).toBe(1);
+        expect(
+          draftIntent?.settingsSnapshot.sessions[0]?.isolationDecision?.required,
         ).toBe(false);
 
         // 3. Company standalone specialist & company coordinator Flow optional admission succeed.
@@ -1109,6 +1190,34 @@ describe("P1-06 activation/drain optional capture & Spec-Retention protected ope
           },
           randomUUID(),
           async () => {},
+        ),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "launch_isolation_unavailable" },
+      });
+
+      // V1 launch path MUST still refuse required:true isolation in active mode.
+      vi.spyOn(authz, "requireActiveSession").mockResolvedValueOnce({
+        id: taskFixture.userId,
+        accountStatus: "active",
+        role: "admin",
+        mustChangePassword: false,
+      });
+      const v1ReqPrincipal = await interactiveTaskLaunchPrincipal();
+      const [reqTaskRow] = await db
+        .select({ revision: tasks.revision })
+        .from(tasks)
+        .where(eq(tasks.id, reqTaskId));
+      await expect(
+        acceptInteractiveTaskLaunch(
+          db,
+          v1ReqPrincipal,
+          {
+            taskId: reqTaskId,
+            expectedTaskRevision: reqTaskRow!.revision,
+            expectedSettingsToken: "unused-before-preflight",
+          },
+          randomUUID(),
         ),
       ).rejects.toMatchObject({
         code: "PRECONDITION",

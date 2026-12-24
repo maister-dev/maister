@@ -106,9 +106,11 @@ export function unavailablePeekRun(): MaisterError {
 export async function authorizePeekRun(
   userId: string,
   runId: string,
+  dbArg?: ReturnType<typeof getDb>,
 ): Promise<PeekRunAccess> {
-  const user = await requireActiveUserById(userId);
-  const [run] = await getDb()
+  const db = dbArg ?? getDb();
+  const user = await requireActiveUserById(userId, db);
+  const [run] = await db
     .select({
       id: runs.id,
       projectId: runs.projectId,
@@ -129,7 +131,7 @@ export async function authorizePeekRun(
 
   if (!run) throw unavailablePeekRun();
   if (run.companyId) {
-    await assertCompanyRunReadAccess(getDb(), userId, runId);
+    await assertCompanyRunReadAccess(db, userId, runId);
 
     return { run, user, canReadTranscript: true };
   }
@@ -142,7 +144,7 @@ export async function authorizePeekRun(
       throw unavailablePeekRun();
 
     await assertRunKnowledgeDisclosure(
-      getDb(),
+      db,
       { kind: "user", userId },
       runId,
     );
@@ -154,16 +156,16 @@ export async function authorizePeekRun(
       run.runKind === "scratch"
         ? (
             await authorizeProjectScratchRun(
-              getDb(),
+              db,
               runId,
               userId,
               "readScratchRun",
             )
           ).access
-        : await requireProjectRoleForUser(userId, run.projectId, "viewer");
+        : await requireProjectRoleForUser(userId, run.projectId, "viewer", db);
 
     await assertRunKnowledgeDisclosure(
-      getDb(),
+      db,
       { kind: "user", userId },
       runId,
     );

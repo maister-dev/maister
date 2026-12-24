@@ -84,6 +84,7 @@ export async function reserveCompanyUserRequest(
       placement,
       runnerIds: demand.runnerIds,
       standaloneRunnerId: demand.standaloneRunnerId,
+      platformMcp: demand.platformMcp,
       hasInstallationGrant: demand.hasInstallationGrant,
       allowOptionalCapture: true,
       requireSessionResume: demand.requireSessionResume,

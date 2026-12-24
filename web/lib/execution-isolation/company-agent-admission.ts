@@ -68,19 +68,21 @@ function assertCompanyIsolationSettings(
     (required && settings.admissionState !== "active") ||
     (required && capabilityAgent !== "codex") ||
     !runner ||
-    Boolean(settings.platform.policy?.hardLimits?.length) ||
-    Boolean(runner.policy?.hardLimits?.length)
+    (required &&
+      (Boolean(settings.platform.policy?.hardLimits?.length) ||
+        Boolean(runner.policy?.hardLimits?.length)))
   )
     companyAgentIsolationUnavailable();
 
   return required;
 }
 
-/** Block unsupported protection before placement refreshes supervisor readiness. */
-export async function preflightCompanyAgentIsolation(
+/** Build the company isolation placement demand when required; returns null when optional/prepare. */
+export async function previewCompanyAgentIsolationDemand(
   db: Db,
   runnerId: string,
-): Promise<void> {
+  options?: Readonly<{ platformMcp?: boolean }>,
+): Promise<StoredIsolationCapture | null> {
   const [settings, runnerRows] = await Promise.all([
     readRunnerIsolationSettings(
       { projectId: null, runnerIds: [runnerId] },
@@ -92,12 +94,68 @@ export async function preflightCompanyAgentIsolation(
       .where(eq(platformAcpRunners.id, runnerId))
       .limit(1),
   ]);
-
-  assertCompanyIsolationSettings(
+  const capabilityAgent = runnerRows[0]?.capabilityAgent;
+  const required = assertCompanyIsolationSettings(
     settings,
     runnerId,
-    runnerRows[0]?.capabilityAgent,
+    capabilityAgent,
   );
+  if (!required || !capabilityAgent) return null;
+
+  const useCompanyMcp = options?.platformMcp === true;
+  const egress = approvedEgressFromSettings(settings, runnerId);
+  const { isolationDecision } = projectRunnerIsolation(
+    { id: runnerId, capabilityAgent },
+    "default",
+    {
+      settings,
+      authority: {
+        kind: "company",
+        ownerId: "preflight",
+        authorityDigest: contentDigest({
+          kind: "company-preflight.v1",
+          runnerId,
+          platformMcp: useCompanyMcp,
+        }),
+        grants: {
+          ...(useCompanyMcp ? { mcpIds: ["maister"] } : {}),
+          ...(egress
+            ? {
+                serviceIds: egress.serviceIds,
+                destinationIds: egress.destinationIds,
+              }
+            : {}),
+        },
+      },
+      workload: {
+        ...(useCompanyMcp && { approvedMcpIds: ["maister"] }),
+        demand: {
+          workspace: "none",
+          ...(egress ? {} : { network: "none" }),
+          ...(useCompanyMcp && { requiredGrants: { mcpIds: ["maister"] } }),
+        },
+      },
+    },
+    "none",
+  );
+
+  if (
+    !isolationDecision ||
+    !isolationDecision.required ||
+    !hasOnlyOfflineAllowedGrants(isolationDecision.policy) ||
+    !isApprovedOfflineNetworkPolicy(isolationDecision.policy)
+  )
+    companyAgentIsolationUnavailable();
+
+  return { slots: [isolationDecision], workspace: null };
+}
+
+/** Block unsupported protection before placement refreshes supervisor readiness. */
+export async function preflightCompanyAgentIsolation(
+  db: Db,
+  runnerId: string,
+): Promise<void> {
+  await previewCompanyAgentIsolationDemand(db, runnerId);
 }
 
 /** Freeze the slot decision with the reviewed company assignment and exact runner. */

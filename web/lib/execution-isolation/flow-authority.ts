@@ -14,6 +14,7 @@ import type { OfflineAgentAuthority } from "./agent-authority";
 import { and, eq, isNull } from "drizzle-orm";
 
 import { isOfflineWorktreeCommandPolicy } from "../../../runtime/execution-isolation";
+import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import {
   resolveIsolationPolicy,
   type IsolationPolicyRestriction,
@@ -109,6 +110,7 @@ export type OfflineFlowPlatformMcp = Readonly<{
   agentId?: string;
   packageInstallId?: string | null;
   definitionDigest?: string;
+  linkDigest?: string;
 }>;
 
 /**
@@ -144,7 +146,20 @@ export async function resolveFlowNodePlatformMcp(
   if (!nodeAgentId) return undefined;
 
   const [agentLink] = await db
-    .select({ id: agents.id })
+    .select({
+      id: agents.id,
+      linkRevision: agentProjectLinks.linkRevision,
+      runnerOverrideId: agentProjectLinks.runnerOverrideId,
+      promptOverride: agentProjectLinks.promptOverride,
+      config: agentProjectLinks.config,
+      executionPolicyOverride: agentProjectLinks.executionPolicyOverride,
+      canReadBrain: agentProjectLinks.canReadBrain,
+      canWriteBrain: agentProjectLinks.canWriteBrain,
+      memoryEnabled: agentProjectLinks.memoryEnabled,
+      crossProjectReach: agentProjectLinks.crossProjectReach,
+      contextRepos: agentProjectLinks.contextRepos,
+      updatedAt: agentProjectLinks.updatedAt,
+    })
     .from(agents)
     .innerJoin(agentProjectLinks, eq(agentProjectLinks.agentId, agents.id))
     .where(
@@ -176,6 +191,20 @@ export async function resolveFlowNodePlatformMcp(
         agentId: nodeAgentId,
         packageInstallId: effective.packageInstallId ?? null,
         definitionDigest: agentDefinitionSha256(effective.parsed),
+        linkDigest: workspaceEvidenceDigest([
+          "flow-agent-link.v1",
+          agentLink.linkRevision ?? null,
+          agentLink.runnerOverrideId ?? null,
+          agentLink.promptOverride ?? null,
+          agentLink.config ?? null,
+          agentLink.executionPolicyOverride ?? null,
+          agentLink.canReadBrain ?? null,
+          agentLink.canWriteBrain ?? null,
+          agentLink.memoryEnabled ?? null,
+          agentLink.crossProjectReach ?? null,
+          agentLink.contextRepos ?? null,
+          agentLink.updatedAt?.toISOString() ?? null,
+        ]),
       };
     }
   } catch (error) {

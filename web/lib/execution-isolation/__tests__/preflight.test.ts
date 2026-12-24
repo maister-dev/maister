@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { evaluateIsolationDemand } from "../../execution-host/operation-demand";
+import { flowYamlV1Schema } from "@/lib/config.schema";
+import { inspectFlowRunners } from "@/lib/acp-runners/flow-preflight";
+import { flowIsolationPreviewSlots } from "@/lib/tasks/launch-isolation";
+import {
+  compileOperationDemand,
+  evaluateIsolationDemand,
+} from "../../execution-host/operation-demand";
 import {
   approvedEgressFromSettings,
   isApprovedOfflineNetworkPolicy,
@@ -274,6 +280,171 @@ describe("policy-helpers & evaluateIsolationDemand protected modes", () => {
         "codex-ready",
       ),
     ).toBeUndefined();
+
+    // A3: Under effective network = "public", owner-approved serviceIds are preserved
+    // while destinationIds stay empty (matching runtime/isolation-access-policy.ts).
+    expect(
+      approvedEgressFromSettings(
+        {
+          platform: {
+            revision: 1,
+            policy: {
+              required: true,
+              network: "public",
+              serviceIds: ["svc-a", "svc-b"],
+            },
+          },
+          project: {
+            id: "proj-1",
+            revision: 1,
+            policy: {
+              serviceIds: ["svc-a"],
+              destinationIds: ["dest-1"],
+            },
+          },
+          runners: new Map([
+            [
+              "codex-ready",
+              {
+                id: "codex-ready",
+                revision: 1,
+                policy: {
+                  serviceIds: ["svc-a", "svc-b"],
+                  destinationIds: ["dest-1"],
+                },
+              },
+            ],
+          ]),
+        },
+        "codex-ready",
+      ),
+    ).toEqual({
+      serviceIds: ["svc-a"],
+      destinationIds: [],
+    });
+  });
+
+  it("R3-11 honors approvedHttpMcpRefs in flowIsolationPreviewSlots for manifest and node MCP refs", () => {
+    const manifest = flowYamlV1Schema.parse({
+      schemaVersion: 1,
+      name: "Protected HTTP MCP Flow",
+      compat: { engine_min: "3.18.0" },
+      mcps: ["ext-http"],
+      sessions: { default: { runner: { capability_agent: "codex" } } },
+      nodes: [
+        {
+          id: "author",
+          type: "ai_coding",
+          session: "default",
+          action: { prompt: "Inspect external docs" },
+          settings: { workspaceAccess: "write", mcps: ["ext-http"] },
+        },
+      ],
+    });
+    const inspection = inspectFlowRunners({
+      manifest,
+      bindings: [],
+      projectFlow: {},
+      platformFlow: {},
+      project: {},
+      platform: { defaultRunnerId: "codex-ready" },
+      runners: [
+        {
+          id: "codex-ready",
+          adapter: "codex",
+          capabilityAgent: "codex",
+          model: "gpt-5-codex",
+          providerKind: "openai",
+          permissionPolicy: "default",
+          enabled: true,
+          ready: true,
+        },
+      ],
+    });
+
+    const withoutApproved = flowIsolationPreviewSlots(manifest, inspection);
+    expect(withoutApproved[0]?.unqualifiedCompanion).toBe("selected_mcp");
+
+    const withApproved = flowIsolationPreviewSlots(manifest, inspection, {
+      approvedHttpMcpRefs: new Set(["ext-http"]),
+    });
+    expect(withApproved[0]?.unqualifiedCompanion).toBeUndefined();
+  });
+
+  it("compileOperationDemand maps a bound-<32hex> single-session protected slot onto the default Flow role", async () => {
+    const boundSlot = `bound-${"a".repeat(32)}`;
+    const manifest = flowYamlV1Schema.parse({
+      schemaVersion: 1,
+      name: "Bound Author Flow",
+      compat: { engine_min: "3.18.0" },
+      sessions: { default: { runner: { capability_agent: "codex" } } },
+      nodes: [
+        {
+          id: "author",
+          type: "ai_coding",
+          session: "default",
+          action: { prompt: "Edit code" },
+          settings: { workspaceAccess: "write" },
+        },
+      ],
+    });
+    const fakeDb = {
+      select: () => ({
+        from: () => ({
+          where: () => {
+            const rows = [{ manifest, digest: "b".repeat(64) }];
+            return Object.assign(Promise.resolve(rows), {
+              limit: async () => [],
+            });
+          },
+        }),
+      }),
+    };
+    const policy = {
+      version: 1 as const,
+      workspace: "worktree" as const,
+      network: "none" as const,
+      destinationIds: [] as const,
+      serviceIds: [] as const,
+      toolIds: [] as const,
+      mcpIds: ["maister"] as const,
+      readOnlyRootIds: [] as const,
+      writableRootIds: [] as const,
+      limits: {
+        timeoutMs: 60_000,
+        memoryBytes: 1_073_741_824,
+        cpuMillicores: 1000,
+        processes: 16,
+      },
+      hardLimits: [] as const,
+    };
+    const compiled = await compileOperationDemand(fakeDb as never, {
+      projectId: "proj-1",
+      flowRevisionId: "rev-1",
+      runnerIds: ["codex-ready"],
+      sessionRunners: { [boundSlot]: "codex-ready" },
+      isolation: {
+        slots: [
+          {
+            version: 1,
+            slot: boundSlot,
+            runnerId: "codex-ready",
+            required: true,
+            policy,
+            policyDigest: isolationPolicyDigest(policy),
+            sourceRevisions: {
+              platform: 1,
+              project: { id: "proj-1", revision: 1 },
+              runner: { id: "codex-ready", revision: 1 },
+              authorityDigest: "c".repeat(64),
+            },
+          },
+        ],
+        workspace: null,
+      },
+    });
+    expect(compiled?.missingRole).toBeUndefined();
+    expect(compiled?.roles.default).toBe("codex-ready");
   });
 
   it("matches evaluateIsolationDemand for projectless company specialists with facade and allowlist egress", () => {

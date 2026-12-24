@@ -294,16 +294,20 @@ export async function writeProjectIsolation(
   actorId: string,
   patch: IsolationPatch,
 ): Promise<IsolationState> {
+  // Lock users/membership before projects to match the canonical users -> projects
+  // lock order used by prepareRunnerIsolationWrite and prevent deadlocks.
+  if (!(await lockProjectWriteGrant(tx, projectId, actorId, ["editSettings"])))
+    throw new MaisterError(
+      "UNAUTHORIZED",
+      "Current project settings authority is required",
+    );
   const [project] = await tx
     .select({ revision: projects.isolationRevision })
     .from(projects)
     .where(and(eq(projects.id, projectId), isNull(projects.archivedAt)))
     .for("update");
 
-  if (
-    !project ||
-    !(await lockProjectWriteGrant(tx, projectId, actorId, ["editSettings"]))
-  )
+  if (!project)
     throw new MaisterError(
       "UNAUTHORIZED",
       "Current project settings authority is required",

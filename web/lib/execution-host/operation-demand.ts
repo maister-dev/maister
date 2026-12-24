@@ -16,6 +16,7 @@ import {
   WORKSPACE_PREPARE_BRANCH,
   workloadVariants,
 } from "../../../runtime/execution-host-profile";
+import { isProtectedAcpSlot } from "../../../runtime/execution-isolation";
 import { isolationPolicyDigest } from "../../../runtime/isolation-access-policy";
 import { PROTECTED_WORKSPACE_INPUTS } from "../../../runtime/execution-host-control";
 import { OperationalWorkspaceCapabilitySchema } from "../../../runtime/operational-workspace";
@@ -458,8 +459,23 @@ export async function compileOperationDemand(db: Reader, input: PlacementDemand)
           ...consensusAgentSlots(manifest).map(({ slotKey }) => slotKey),
         ]
       : [];
+  const boundDefaultSlot =
+    roleNames.length === 1 &&
+    roleNames[0] === "default" &&
+    !Object.hasOwn(roles, "default") &&
+    input.isolation?.slots.length === 1 &&
+    isProtectedAcpSlot(input.isolation.slots[0].slot) &&
+    input.isolation.slots[0].slot !== "default" &&
+    Object.hasOwn(roles, input.isolation.slots[0].slot)
+      ? input.isolation.slots[0].slot
+      : null;
+  const effectiveRoles = boundDefaultSlot
+    ? { ...roles, default: roles[boundDefaultSlot] }
+    : roles;
   const missingRole = roleNames.find(
-    (name) => !Object.hasOwn(roles, name) || !runnerIds.includes(roles[name]),
+    (name) =>
+      !Object.hasOwn(effectiveRoles, name) ||
+      !runnerIds.includes(effectiveRoles[name]),
   );
   const digest = workspaceEvidenceDigest({
     projectId: input.projectId, revision: input.flowRevisionId ?? null,
@@ -480,7 +496,7 @@ export async function compileOperationDemand(db: Reader, input: PlacementDemand)
   return {
     operations: [...operations],
     digest,
-    roles,
+    roles: effectiveRoles,
     missingRole,
     forms,
     contextRepositoryIds,

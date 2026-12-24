@@ -116,7 +116,7 @@ export function approvedEgressFromSettings(
     demand: { workspace: "none" },
   });
 
-  if (!probe.allowed || probe.policy.network !== "allowlist") return undefined;
+  if (!probe.allowed || probe.policy.network === "none") return undefined;
   if (
     probe.policy.serviceIds.length === 0 &&
     probe.policy.destinationIds.length === 0

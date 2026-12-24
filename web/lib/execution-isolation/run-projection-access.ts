@@ -12,10 +12,14 @@ export async function readRunIsolationProjectionForViewer(
   userId: string,
   runId: string,
 ): Promise<RunIsolationProjection> {
-  await authorizePeekRun(userId, runId);
-  const isolation = await readRunIsolationProjection(db, runId);
+  return db.transaction(async (tx) => {
+    const txDb = tx as unknown as Db;
 
-  await authorizePeekRun(userId, runId);
+    await authorizePeekRun(userId, runId, txDb as never);
+    const isolation = await readRunIsolationProjection(txDb, runId);
 
-  return isolation;
+    await authorizePeekRun(userId, runId, txDb as never);
+
+    return isolation;
+  });
 }

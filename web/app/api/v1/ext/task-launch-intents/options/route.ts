@@ -39,20 +39,23 @@ export async function GET(request: Request): Promise<NextResponse> {
           );
           const selection = readExternalTaskLaunchOptions(request);
 
-          await db.transaction((tx) =>
-            assertTaskLaunchTokenAuthority(tx, principal, context.projectId, [
+          return await db.transaction(async (tx) => {
+            await assertTaskLaunchTokenAuthority(tx, principal, context.projectId, [
               "launchRun",
-            ]),
-          );
-          if (versioned) return taskLaunchV2Response(await taskLaunchV2Preview(db, selection.taskId, selection));
-          const preview = await taskLaunchOptionsSnapshot(
-            db,
-            context.projectId,
-            selection,
-          );
+            ]);
+            if (versioned)
+              return taskLaunchV2Response(
+                await taskLaunchV2Preview(tx, selection.taskId, selection),
+              );
+            const preview = await taskLaunchOptionsSnapshot(
+              tx,
+              context.projectId,
+              selection,
+            );
 
-          return NextResponse.json(preview, {
-            headers: { "Cache-Control": "no-store", Vary: "Accept" },
+            return NextResponse.json(preview, {
+              headers: { "Cache-Control": "no-store", Vary: "Accept" },
+            });
           });
         } catch (error) {
           return externalTaskLaunchErrorResponse(error);

@@ -1576,8 +1576,42 @@ async function* executeFlowLaunch(
       });
     }
     if (protectedLaunch) {
+      let approvedHttpMcpRefs: ReadonlySet<string> | undefined;
+
+      const hasManifestMcps =
+        Boolean(manifest.mcps?.length) ||
+        manifest.nodes.some((node) => {
+          const settings = node.settings;
+          return (
+            settings !== null &&
+            settings !== undefined &&
+            typeof settings === "object" &&
+            "mcps" in settings &&
+            (settings as { mcps?: unknown }).mcps !== undefined
+          );
+        });
+      if (hasManifestMcps) {
+        const { resolveProjectApprovedHttpMcps } = await import(
+          "@/lib/execution-isolation/project-facade"
+        );
+        const httpMcpCheck = await resolveProjectApprovedHttpMcps(
+          hostDb,
+          project.id,
+          manifest,
+          null,
+        );
+
+        if (httpMcpCheck.ok) {
+          approvedHttpMcpRefs = new Set(
+            httpMcpCheck.httpMcps.map((entry) => entry.refId),
+          );
+        }
+      }
       const companion = flowCompanionRefusal(
-        manifest, false, acceptedIsolation?.workspace,
+        manifest,
+        false,
+        acceptedIsolation?.workspace,
+        approvedHttpMcpRefs ? { approvedHttpMcpRefs } : undefined,
       );
       if (companion) refuseUnqualifiedCompanion(companion);
     }

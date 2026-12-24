@@ -539,7 +539,10 @@ export async function resolveServerAgentTaskLaunchSettings(
       agentSnapshot,
       baseBranch: addressed.targetBranch,
       serverExecution: source,
-      resolutionToken: agentResolutionToken(agentSnapshot.metadataDigest, agentSnapshot),
+      resolutionToken: taskIsolationMetadataToken(
+        agentResolutionToken(agentSnapshot.metadataDigest, agentSnapshot),
+        taskAgentIsolationCapture(settings),
+      ),
     };
   }
   const shared = await findSharedTreeWorkspace(db, rootRunId);
@@ -627,9 +630,12 @@ export async function resolveServerAgentTaskLaunchSettings(
     agentSnapshot,
     baseBranch: sharedRoot.targetBranch,
     serverExecution: source,
-    resolutionToken: agentResolutionToken(
-      agentSnapshot.metadataDigest,
-      agentSnapshot,
+    resolutionToken: taskIsolationMetadataToken(
+      agentResolutionToken(
+        agentSnapshot.metadataDigest,
+        agentSnapshot,
+      ),
+      taskAgentIsolationCapture(settings),
     ),
   };
 }
