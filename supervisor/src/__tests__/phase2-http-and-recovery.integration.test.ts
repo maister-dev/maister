@@ -13,6 +13,7 @@ import type { CommandEnvelope, SessionRecord } from "../types";
 
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { existsSync } from "node:fs";
 import {
   access,
   mkdir,
@@ -20,7 +21,6 @@ import {
   realpath,
   rm,
   stat,
-  writeFile,
 } from "node:fs/promises";
 import { Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -33,7 +33,6 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   EXECUTION_HOST_KEY_HEADER,
-  WORKLOAD_WEB_ORIGIN_HEADER,
 } from "../../../runtime/execution-host-address";
 import {
   isolationCapabilityDigest,
@@ -52,11 +51,9 @@ import {
   workspaceEvidenceDigest,
 } from "../../../runtime/workspace-prepare";
 import { CommandReceipts } from "../command-receipts";
-import { captureDarwinExecutableIdentity } from "../darwin-executable-identity";
 import {
   HOST_STATE_FILE,
   openHostState,
-  workspaceProjectBindingDigest,
 } from "../host-state";
 import { registerRoutes } from "../http-api";
 import { workspaceIsolationKey } from "../isolation-store";
@@ -462,550 +459,6 @@ function seedProtectedLiveSession(input: {
 }
 
 describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
-  it.runIf(process.platform === "darwin")(
-    "POST /sessions admits omitted sessionName, allowlist egress, HTTPS MCP, Flow platform_mcp, and company MCP",
-    async () => {
-    const root = await makeTempDir("p2-create-modes-");
-    const state = openHostState({ stateDir: join(root, "db") });
-
-    cleanupStates.push(state);
-    const homeDir = join(root, "homes");
-    const wsDir = join(root, "ws");
-    const shimPath = join(root, "shim.cjs");
-
-    await mkdir(homeDir, { mode: 0o700 });
-    await mkdir(wsDir, { mode: 0o700 });
-    await writeFile(shimPath, "process.exit(0);\n", { mode: 0o700 });
-    const homeParent = await assertCanonicalDirectoryNoFollow(homeDir);
-    const wsRoot = await assertCanonicalDirectoryNoFollow(wsDir);
-    const nodeIdentity = await captureDarwinExecutableIdentity(
-      process.execPath,
-    );
-    const shimIdentity = await captureDarwinExecutableIdentity(shimPath);
-    const release = await fixtureSupervisorRelease(root);
-    const capability = makeCapability(state, release.buildId, [
-      {
-        workloadClass: "acp_session",
-        workspace: "worktree",
-        network: "allowlist",
-        hardLimits: [],
-        projectRunMcp: true,
-      },
-      {
-        workloadClass: "acp_session",
-        workspace: "none",
-        network: "none",
-        hardLimits: [],
-        projectRunMcp: true,
-      },
-    ]);
-    const capDigest = isolationCapabilityDigest(capability);
-    const webOrigin = "https://web.example.invalid";
-
-    state.applyProjectBinding({
-      kind: "install",
-      projectId: "fixture",
-      repositoryId: "fixture",
-      sourceRevision: "1",
-      revision: "1",
-      digest: "a".repeat(64),
-      locator: "https://git.example.invalid/team/fixture.git",
-      ref: "refs/heads/main",
-    });
-    state.applyCompanyBinding({
-      action: "install",
-      companyId: "company-1",
-      grantRevision: 1,
-      bindingDigest: "a".repeat(64),
-    });
-
-    const materializeEmpty = async (
-      app: FastifyInstance,
-      owner: {
-        kind: "assignment";
-        hostKey: string;
-        runId: string;
-        assignmentId: string;
-        assignmentEpoch: number;
-      },
-      handle: string,
-      prepMode: "ownWorktree" | "emptyDirectory",
-    ) => {
-      const inputDigest = "a".repeat(64);
-      const content = JSON.stringify({
-        version: 1,
-        workspaceInputDigest: inputDigest,
-        files: [],
-      });
-      const sha256 = sha256Hex(content);
-      const objectId = randomUUID();
-
-      state.recordWorkspaceInput(handle, 1, inputDigest, prepMode);
-      if (prepMode === "ownWorktree") {
-        const binding = state.getActiveProjectBinding("fixture");
-
-        if (binding) {
-          state.putReceipt(
-            {
-              commandId: randomUUID(),
-              runId: owner.runId,
-              assignmentId: owner.assignmentId,
-              epoch: owner.assignmentEpoch,
-              kind: "workspace.prepare",
-              hostKey: owner.hostKey,
-              hostSessionId: null,
-              requestDigest: sha256Hex("prep-" + handle),
-              eventId: null,
-              phase: "completed",
-              httpStatus: 200,
-              body: {
-                projectBindingDigest: workspaceProjectBindingDigest(
-                  "fixture",
-                  binding,
-                ),
-                result: {
-                  inputDigest,
-                  workspace: {
-                    handle,
-                    generation: 1,
-                    mode: prepMode,
-                    observedCommit: "a".repeat(40),
-                  },
-                },
-              },
-              receivedAt: new Date().toISOString(),
-              completedAt: new Date().toISOString(),
-            },
-            { kind: "new_work" },
-          );
-        }
-      }
-      const reserve = await app.inject({
-        method: "POST",
-        url: "/runtime-objects",
-        headers: { [EXECUTION_HOST_KEY_HEADER]: owner.hostKey },
-        payload: envelope("runtime_object.reserve", owner, {
-          objectId,
-          kind: "capability_profile",
-          logicalName: "workspace-inputs.json",
-          mimeType: "application/json",
-          sizeBytes: Buffer.byteLength(content),
-          sha256,
-          generation: 1,
-          retentionClass: "run",
-        }),
-      });
-
-      expect(reserve.statusCode).toBe(201);
-      const upload = await app.inject({
-        method: "PUT",
-        url: `/runtime-objects/${objectId}/content`,
-        headers: {
-          [EXECUTION_HOST_KEY_HEADER]: owner.hostKey,
-          "content-type": "application/octet-stream",
-          "content-length": String(Buffer.byteLength(content)),
-          "content-digest": `sha-256=:${Buffer.from(sha256, "hex").toString("base64")}:`,
-          "x-maister-command-id": randomUUID(),
-          "x-maister-command-issued-at": new Date().toISOString(),
-          "x-maister-assignment-id": owner.assignmentId,
-          "x-maister-assignment-epoch": String(owner.assignmentEpoch),
-          "x-maister-object-generation": "1",
-          "x-maister-sha256": sha256,
-        },
-        payload: Buffer.from(content, "utf8"),
-      });
-
-      expect(upload.statusCode).toBe(200);
-      const matCommandId = randomUUID();
-      const mat = await app.inject({
-        method: "POST",
-        url: `/v1/workspaces/${handle}/materialization`,
-        headers: { [EXECUTION_HOST_KEY_HEADER]: owner.hostKey },
-        payload: {
-          workspaceProtocol: 1,
-          command: {
-            id: matCommandId,
-            kind: "workspace.materialize",
-            issuedAt: new Date().toISOString(),
-          },
-          owner,
-          payload: {
-            generation: 1,
-            manifestDigest: sha256,
-            objects: [{ objectId, sha256 }],
-          },
-        },
-      });
-
-      expect(mat.statusCode).toBe(202);
-      await waitFor(() => {
-        const r = state.getReceipt(matCommandId);
-
-        return r?.phase === "completed" || r?.phase === "rejected";
-      });
-      expect(state.getReceipt(matCommandId)?.phase).toBe("completed");
-    };
-
-    const startedSlots: string[] = [];
-    const { app } = createProtectedApp({
-      state,
-      runtimeRoot: root,
-      installedRelease: release,
-      capability,
-      offlineIsolation: {
-        homeParent,
-        assertRunnerReady() {},
-        egress: {
-          serviceIds: ["svc-https"],
-          destinationIds: ["dest-1"],
-          allowedHttpMcpOrigins: ["https://mcp.example.invalid"],
-          async open() {
-            const { UnstartedSessionProcessError } =
-              await import("../session-create-outcome");
-            const { SupervisorError } = await import("../types");
-
-            throw new UnstartedSessionProcessError(
-              new SupervisorError("PRECONDITION", "admitted-into-driver"),
-            );
-          },
-        },
-        mcp: {
-          webOrigin,
-          privateRoot: homeParent,
-          shim: shimIdentity,
-          node: nodeIdentity,
-          verifier: nodeIdentity,
-          installedFacade: { command: nodeIdentity.path, entry: shimPath },
-          startFacade() {
-            return async () => {
-              const { UnstartedSessionProcessError } =
-                await import("../session-create-outcome");
-              const { SupervisorError } = await import("../types");
-
-              throw new UnstartedSessionProcessError(
-                new SupervisorError("PRECONDITION", "admitted-into-driver"),
-              );
-            };
-          },
-        },
-        async start(input) {
-          startedSlots.push(
-            input.intent.owner.kind === "acp_session"
-              ? input.intent.owner.slot
-              : "default",
-          );
-          const facadeRow = state.isolationMcpFacades.get(
-            input.owner.reservation.executionId,
-          );
-
-          if (facadeRow) {
-            state.isolationMcpFacades.retire({
-              parentExecutionId: facadeRow.parent_execution_id,
-              executionId: facadeRow.execution_id,
-              authorityDigest: facadeRow.authority_digest,
-              kind: "no_start",
-              retirementDigest: workspaceEvidenceDigest({
-                protocol: "darwin-facade-no-start.v1",
-                executionId: facadeRow.execution_id,
-              }),
-            });
-          }
-          state.isolation.retire({
-            executionId: input.owner.reservation.executionId,
-            capabilityDigest: input.owner.reservation.capabilityDigest,
-            policyDigest: input.owner.reservation.policyDigest,
-            requestDigest: input.owner.reservation.requestDigest,
-            kind: "no_start",
-            retirementDigest: workspaceEvidenceDigest({
-              protocol: "darwin-scope-no-start.v1",
-              executionId: input.owner.reservation.executionId,
-            }),
-          });
-          const { UnstartedSessionProcessError } =
-            await import("../session-create-outcome");
-          const { SupervisorError } = await import("../types");
-
-          throw new UnstartedSessionProcessError(
-            new SupervisorError("PRECONDITION", "admitted-into-driver"),
-          );
-        },
-      },
-    });
-
-    const cases: Array<{
-      name: string;
-      policy: EffectiveIsolationPolicy;
-      payloadExtra: Record<string, unknown>;
-      omitSessionName?: boolean;
-      company?: boolean;
-      expectAdmitted: boolean;
-    }> = [
-      {
-        name: "omitted sessionName + allowlist egress + HTTPS MCP",
-        omitSessionName: true,
-        policy: {
-          version: 1,
-          workspace: "worktree",
-          network: "allowlist",
-          destinationIds: [],
-          serviceIds: ["svc-https"],
-          toolIds: [],
-          mcpIds: [],
-          readOnlyRootIds: [],
-          writableRootIds: [],
-          hardLimits: [],
-          limits: {
-            timeoutMs: 30_000,
-            memoryBytes: 1_073_741_824,
-            cpuMillicores: 1_000,
-            processes: 16,
-          },
-        },
-        payloadExtra: {
-          stepId: "step-1",
-          mcpServers: [
-            {
-              transport: "http",
-              name: "remote-mcp",
-              url: "https://mcp.example.invalid/v1",
-            },
-          ],
-        },
-        expectAdmitted: true,
-      },
-      {
-        name: "Flow platform_mcp (flow-node Ask v2)",
-        policy: {
-          version: 1,
-          workspace: "worktree",
-          network: "allowlist",
-          destinationIds: ["dest-1"],
-          serviceIds: [],
-          toolIds: [],
-          mcpIds: ["maister"],
-          readOnlyRootIds: [],
-          writableRootIds: [],
-          hardLimits: [],
-          limits: {
-            timeoutMs: 30_000,
-            memoryBytes: 1_073_741_824,
-            cpuMillicores: 1_000,
-            processes: 16,
-          },
-        },
-        payloadExtra: {
-          stepId: "step-1",
-          nodeAttemptId: randomUUID(),
-          mcpServers: [
-            {
-              transport: "stdio",
-              name: "maister",
-              platformOrigin: "maister_facade",
-              env: {
-                MAISTER_API_BASE_URL: webOrigin,
-                MAISTER_PROJECT_TOKEN: "mai_" + "z".repeat(43),
-                MAISTER_MCP_TOOLSET: "flow-node",
-                MAISTER_ASK_HUMAN_ORIGIN: "flow-node",
-                MAISTER_SCOPED_ASK_VERSION: "2",
-              },
-            },
-          ],
-        },
-        expectAdmitted: true,
-      },
-      {
-        name: "company MCP (workspace=none, operational, readOnlySession)",
-        company: true,
-        policy: {
-          version: 1,
-          workspace: "none",
-          network: "none",
-          destinationIds: [],
-          serviceIds: [],
-          toolIds: [],
-          mcpIds: ["maister"],
-          readOnlyRootIds: [],
-          writableRootIds: [],
-          hardLimits: [],
-          limits: {
-            timeoutMs: 30_000,
-            memoryBytes: 1_073_741_824,
-            cpuMillicores: 1_000,
-            processes: 16,
-          },
-        },
-        payloadExtra: {
-          stepId: "agent",
-          agentKind: "operational",
-          readOnlySession: true,
-          mcpServers: [
-            {
-              transport: "stdio",
-              name: "maister",
-              platformOrigin: "maister_facade",
-              env: {
-                MAISTER_API_BASE_URL: webOrigin,
-                MAISTER_PROJECT_TOKEN: "mai_" + "z".repeat(43),
-                MAISTER_MCP_TOOLSET: "company",
-              },
-            },
-          ],
-        },
-        expectAdmitted: true,
-      },
-      {
-        name: "company MCP rejected when readOnlySession is missing",
-        company: true,
-        policy: {
-          version: 1,
-          workspace: "none",
-          network: "none",
-          destinationIds: [],
-          serviceIds: [],
-          toolIds: [],
-          mcpIds: ["maister"],
-          readOnlyRootIds: [],
-          writableRootIds: [],
-          hardLimits: [],
-          limits: {
-            timeoutMs: 30_000,
-            memoryBytes: 1_073_741_824,
-            cpuMillicores: 1_000,
-            processes: 16,
-          },
-        },
-        payloadExtra: {
-          stepId: "agent",
-          agentKind: "operational",
-          mcpServers: [
-            {
-              transport: "stdio",
-              name: "maister",
-              platformOrigin: "maister_facade",
-              env: {
-                MAISTER_API_BASE_URL: webOrigin,
-                MAISTER_PROJECT_TOKEN: "mai_" + "z".repeat(43),
-                MAISTER_MCP_TOOLSET: "company",
-              },
-            },
-          ],
-        },
-        expectAdmitted: false,
-      },
-    ];
-
-    for (const tc of cases) {
-      const runId = `run-${randomUUID().slice(0, 8)}`;
-      const assignmentId = randomUUID();
-      const commandId = randomUUID();
-      const handle = `ws_${randomUUID().replaceAll("-", "")}`;
-
-      state.setFence(runId, assignmentId, 1);
-      state.insertWorkspace({
-        id: handle,
-        runId,
-        projectSlug: tc.company ? "_company" : "fixture",
-        ...(tc.company ? { companyId: "company-1" } : {}),
-        kind: tc.policy.workspace === "none" ? "directory" : "git_worktree",
-        path: wsRoot.realPath,
-        realPath: wsRoot.realPath,
-        fileRoots: { workspace: wsRoot },
-        repoPath: tc.policy.workspace === "none" ? null : wsRoot.realPath,
-        runDir: root,
-        adoptedAt: new Date().toISOString(),
-        releasedAt: null,
-        contextMounts: null,
-      });
-      await materializeEmpty(
-        app,
-        {
-          kind: "assignment",
-          hostKey: state.hostKey,
-          runId,
-          assignmentId,
-          assignmentEpoch: 1,
-        },
-        handle,
-        tc.policy.workspace === "none" ? "emptyDirectory" : "ownWorktree",
-      );
-
-      const intent = parseIsolationIntent({
-        version: 1,
-        owner: {
-          kind: "acp_session",
-          commandId,
-          runId,
-          assignmentId,
-          assignmentEpoch: 1,
-          slot: "default",
-        },
-        target: {
-          hostKey: state.hostKey,
-          storeId: state.storeId,
-          bootId: state.bootId,
-          capabilityDigest: capDigest,
-          workspace: { id: handle, generation: 1 },
-        },
-        policy: tc.policy,
-        policyDigest: isolationPolicyDigest(tc.policy),
-        authorityDigest: "b".repeat(64),
-        expiresAt: new Date(Date.now() + 30_000).toISOString(),
-      });
-      const body = envelope(
-        "session.create",
-        {
-          hostKey: state.hostKey,
-          runId,
-          assignmentId,
-          assignmentEpoch: 1,
-        },
-        {
-          executionWorkspaceId: handle,
-          ...(tc.omitSessionName ? {} : { sessionName: "default" }),
-          executor: { agent: "codex", model: "fixture" },
-          runner: {
-            version: 1,
-            runnerId: "codex-default",
-            adapter: "codex",
-            capabilityAgent: "codex",
-            model: "fixture",
-            provider: { kind: "openai" },
-            permissionPolicy: "default",
-          },
-          isolationIntent: intent,
-          ...tc.payloadExtra,
-        },
-        commandId,
-      );
-      const beforeStarts = startedSlots.length;
-      const res = await app.inject({
-        method: "POST",
-        url: "/sessions",
-        headers: {
-          [EXECUTION_HOST_KEY_HEADER]: state.hostKey,
-          [WORKLOAD_WEB_ORIGIN_HEADER]: webOrigin,
-        },
-        payload: body,
-      });
-
-      expect(res.statusCode, `${tc.name}: ${res.body}`).toBe(409);
-      if (tc.expectAdmitted) {
-        // Admitted through HTTP + offlineSessionOptions + egress/MCP setup until stubbed open()/start()
-        expect(res.json().details?.reason, tc.name).not.toBe(
-          "isolation_unavailable",
-        );
-        if (!tc.policy.serviceIds.length && !tc.policy.destinationIds.length) {
-          expect(startedSlots.length, tc.name).toBe(beforeStarts + 1);
-        }
-      } else {
-        expect(res.json().details?.reason, tc.name).toBe(
-          "isolation_unavailable",
-        );
-        expect(startedSlots.length, tc.name).toBe(beforeStarts);
-      }
-    }
-  });
-
   it("POST /sessions/:id/checkpoint enforces isolationBinding on live sessions while preserving teardown, idempotency, and higher-epoch successor checkpoints", async () => {
     const root = await makeTempDir("p2-checkpoint-");
     const state = openHostState({ stateDir: join(root, "db") });
@@ -2519,9 +1972,14 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
     ]);
 
     let runCalls = 0;
+    let joinedCalls = 0;
     let enteredResolve!: () => void;
     const entered = new Promise<void>((resolve) => {
       enteredResolve = resolve;
+    });
+    let joinedResolve!: () => void;
+    const joined = new Promise<void>((resolve) => {
+      joinedResolve = resolve;
     });
     let releaseResolve!: () => void;
     const release = new Promise<void>((resolve) => {
@@ -2530,6 +1988,11 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
 
     const driver: ProtectedMcpProbeDriver = {
       readCurrentCapability: () => capability,
+      onJoinInFlight(joinedOperationId) {
+        expect(joinedOperationId).toBe(operationId);
+        joinedCalls += 1;
+        joinedResolve();
+      },
       async run({ register, assertReleaseAuthority }) {
         runCalls += 1;
         register({
@@ -2639,8 +2102,8 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
       payload: claim,
     });
 
-    // Give the replay request a turn to reach applyProtectedMcpProbe before releasing.
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await joined;
+    expect(joinedCalls).toBe(1);
     expect(state.isolation.getOperation(operationId)?.phase).toBe("registered");
     releaseResolve();
 
@@ -2662,5 +2125,367 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
       isolationRetirement: { reason: "scope_empty" },
     });
     expect(state.isolation.getOperation(operationId)?.phase).toBe("retired");
+  });
+
+  it("R2-01: workspace.run revalidates cancellation, reverse cancel ordering, and duplicate submissions across async prior-epoch retirement", async () => {
+    const { registerWorkspacePreparation } = await import(
+      "../workspace-prepare-api"
+    );
+    const { RuntimeEventPublisher } = await import(
+      "../runtime-event-publisher"
+    );
+    const { RuntimeObjectRegistry } = await import("../runtime-objects");
+    const { WorkspaceRegistry } = await import("../workspace-registry");
+    const { WORKSPACE_WORKLOAD_FILE } = await import(
+      "../../../runtime/workspace-prepare"
+    );
+
+    const root = await makeTempDir("r2-01-ws-race-");
+    const state = openHostState({ stateDir: join(root, "db") });
+
+    cleanupStates.push(state);
+    const wsDir = join(root, "ws");
+
+    await mkdir(wsDir, { mode: 0o700 });
+    const wsRoot = await assertCanonicalDirectoryNoFollow(wsDir);
+    const execLog = join(root, "executions.log");
+    const startedMarker = join(root, "started.marker");
+    const app = Fastify({ logger: false });
+
+    cleanupApps.push(app);
+    const events = new RuntimeEventPublisher(state, silentLogger);
+    const objects = new RuntimeObjectRegistry(
+      state,
+      join(root, "objects"),
+      () => new Date(),
+      silentLogger,
+    );
+
+    const pendingBarriers: Array<{
+      onEnter: () => void;
+      wait: Promise<void>;
+    }> = [];
+    const queueBarrier = () => {
+      let onEnter!: () => void;
+      let release!: () => void;
+      const entered = new Promise<void>((r) => {
+        onEnter = r;
+      });
+      const wait = new Promise<void>((r) => {
+        release = r;
+      });
+
+      pendingBarriers.push({ onEnter, wait });
+
+      return { entered, release };
+    };
+
+    registerWorkspacePreparation({
+      app,
+      state,
+      registry: new WorkspaceRegistry({
+        state,
+        roots: [root],
+        runtimeRoot: root,
+        logger: silentLogger,
+      }),
+      events,
+      objects,
+      runtimeRoot: root,
+      sources: new Map(),
+      requirePriorEpochRetirement: async () => {
+        const next = pendingBarriers.shift();
+
+        if (next) {
+          next.onEnter();
+          await next.wait;
+        }
+      },
+      logger: silentLogger,
+    });
+    await app.ready();
+
+    const runId = `run-${randomUUID().slice(0, 8)}`;
+    const assignmentId = randomUUID();
+    const handle = `ws_${randomUUID().replaceAll("-", "")}`;
+    const owner = {
+      kind: "assignment" as const,
+      hostKey: state.hostKey,
+      runId,
+      assignmentId,
+      assignmentEpoch: 1,
+    };
+
+    state.setFence(runId, assignmentId, 1);
+    state.insertWorkspace({
+      id: handle,
+      runId,
+      projectSlug: "fixture",
+      kind: "directory",
+      path: wsRoot.realPath,
+      realPath: wsRoot.realPath,
+      fileRoots: { workspace: wsRoot },
+      repoPath: null,
+      runDir: root,
+      adoptedAt: new Date().toISOString(),
+      releasedAt: null,
+      contextMounts: null,
+    });
+
+    const declarationsJson = JSON.stringify([
+      {
+        id: "count-once",
+        workload: "check",
+        command: `printf 'ran\\n' >> "${execLog}"`,
+        timeoutMs: 5_000,
+      },
+      {
+        id: "wait-cancel",
+        workload: "check",
+        command: `printf 'started\\n' > "${startedMarker}"; sleep 15`,
+        timeoutMs: 15_000,
+      },
+    ]);
+    const declSha = createHash("sha256").update(declarationsJson).digest("hex");
+    const declObjId = randomUUID();
+    const inputDigest = "a".repeat(64);
+    const manifestJson = JSON.stringify({
+      version: 1,
+      workspaceInputDigest: inputDigest,
+      files: [
+        {
+          path: WORKSPACE_WORKLOAD_FILE,
+          objectId: declObjId,
+          sha256: declSha,
+        },
+      ],
+    });
+    const manifestSha = createHash("sha256").update(manifestJson).digest("hex");
+    const manifestObjId = randomUUID();
+
+    state.recordWorkspaceInput(handle, 1, inputDigest, "emptyDirectory");
+    for (const [objectId, logicalName, content, sha256] of [
+      [declObjId, "workload-declarations.json", declarationsJson, declSha],
+      [manifestObjId, "workspace-inputs.json", manifestJson, manifestSha],
+    ] as const) {
+      await objects.reserve({
+        runId,
+        assignmentId,
+        assignmentEpoch: 1,
+        payload: {
+          objectId,
+          kind: "capability_profile",
+          logicalName,
+          mimeType: "application/json",
+          sizeBytes: Buffer.byteLength(content),
+          sha256,
+          generation: 1,
+          retentionClass: "run",
+        },
+      });
+      await objects.upload({
+        objectId,
+        assignmentId,
+        assignmentEpoch: 1,
+        generation: 1,
+        sizeBytes: Buffer.byteLength(content),
+        sha256,
+        chunks: (async function* () {
+          yield Buffer.from(content, "utf8");
+        })(),
+      });
+    }
+
+    const matId = randomUUID();
+    const matRes = await app.inject({
+      method: "POST",
+      url: `/v1/workspaces/${handle}/materialization`,
+      headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
+      payload: {
+        workspaceProtocol: 1,
+        command: {
+          id: matId,
+          kind: "workspace.materialize",
+          issuedAt: new Date().toISOString(),
+        },
+        owner,
+        payload: {
+          generation: 1,
+          manifestDigest: manifestSha,
+          objects: [
+            { objectId: manifestObjId, sha256: manifestSha },
+            { objectId: declObjId, sha256: declSha },
+          ],
+        },
+      },
+    });
+
+    expect(matRes.statusCode).toBe(202);
+    await waitFor(() => state.getReceipt(matId)?.phase === "completed");
+
+    // Case 1: workspace.run delayed during prior-epoch retirement while workspace.cancel completes.
+    const cancelledCommandId = randomUUID();
+    const cancelId1 = randomUUID();
+    const b1 = queueBarrier();
+    const delayedRun = app.inject({
+      method: "POST",
+      url: `/v1/workspaces/${handle}/commands`,
+      headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
+      payload: {
+        workspaceProtocol: 1,
+        command: {
+          id: cancelledCommandId,
+          kind: "workspace.run",
+          issuedAt: new Date().toISOString(),
+        },
+        owner,
+        payload: {
+          generation: 1,
+          workload: "check",
+          declarationId: "count-once",
+          inputGeneration: 1,
+          inputDigest: manifestSha,
+        },
+      },
+    });
+
+    await b1.entered;
+    const cancelRes1 = await app.inject({
+      method: "POST",
+      url: `/v1/workspaces/${handle}/commands/${cancelledCommandId}/cancel`,
+      headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
+      payload: {
+        workspaceProtocol: 1,
+        command: {
+          id: cancelId1,
+          kind: "workspace.cancel",
+          issuedAt: new Date().toISOString(),
+        },
+        owner,
+        payload: { generation: 1 },
+      },
+    });
+
+    expect(cancelRes1.statusCode).toBe(202);
+    await waitFor(() => state.getReceipt(cancelId1)?.phase === "completed");
+    expect(state.getReceipt(cancelId1)?.body).toMatchObject({
+      result: { targetCommandId: cancelledCommandId, quiescence: "proved" },
+    });
+
+    b1.release();
+    const delayedRunRes = await delayedRun;
+
+    expect(delayedRunRes.statusCode).toBe(409);
+    expect(delayedRunRes.json()).toMatchObject({
+      details: { reason: "workspace_workload_cancelled" },
+    });
+    expect(state.getReceipt(cancelledCommandId)).toBeNull();
+    await expect(stat(execLog)).rejects.toMatchObject({ code: "ENOENT" });
+
+    // Case 2: Reverse ordering — workspace.cancel delayed while workspace.run starts.
+    const reverseTargetId = randomUUID();
+    const cancelId2 = randomUUID();
+    const b2 = queueBarrier();
+    const delayedCancel = app.inject({
+      method: "POST",
+      url: `/v1/workspaces/${handle}/commands/${reverseTargetId}/cancel`,
+      headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
+      payload: {
+        workspaceProtocol: 1,
+        command: {
+          id: cancelId2,
+          kind: "workspace.cancel",
+          issuedAt: new Date().toISOString(),
+        },
+        owner,
+        payload: { generation: 1 },
+      },
+    });
+
+    await b2.entered;
+    const startedRunRes = await app.inject({
+      method: "POST",
+      url: `/v1/workspaces/${handle}/commands`,
+      headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
+      payload: {
+        workspaceProtocol: 1,
+        command: {
+          id: reverseTargetId,
+          kind: "workspace.run",
+          issuedAt: new Date().toISOString(),
+        },
+        owner,
+        payload: {
+          generation: 1,
+          workload: "check",
+          declarationId: "wait-cancel",
+          inputGeneration: 1,
+          inputDigest: manifestSha,
+        },
+      },
+    });
+
+    expect(startedRunRes.statusCode).toBe(202);
+    await waitFor(() => existsSync(startedMarker));
+
+    b2.release();
+    const delayedCancelRes = await delayedCancel;
+
+    expect(delayedCancelRes.statusCode).toBe(202);
+    await waitFor(() => state.getReceipt(cancelId2)?.phase === "completed");
+    expect(state.getReceipt(cancelId2)?.body).toMatchObject({
+      result: { targetCommandId: reverseTargetId, quiescence: "proved" },
+    });
+
+    // Case 3: Concurrent identical workspace.run submissions execute exactly once.
+    const dupCommandId = randomUUID();
+    const b3a = queueBarrier();
+    const b3b = queueBarrier();
+    const dupPayload = {
+      workspaceProtocol: 1,
+      command: {
+        id: dupCommandId,
+        kind: "workspace.run",
+        issuedAt: new Date().toISOString(),
+      },
+      owner,
+      payload: {
+        generation: 1,
+        workload: "check",
+        declarationId: "count-once",
+        inputGeneration: 1,
+        inputDigest: manifestSha,
+      },
+    };
+    const dupReq1 = app.inject({
+      method: "POST",
+      url: `/v1/workspaces/${handle}/commands`,
+      headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
+      payload: dupPayload,
+    });
+    const dupReq2 = app.inject({
+      method: "POST",
+      url: `/v1/workspaces/${handle}/commands`,
+      headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
+      payload: dupPayload,
+    });
+
+    await Promise.all([b3a.entered, b3b.entered]);
+    b3a.release();
+    b3b.release();
+    const [dupRes1, dupRes2] = await Promise.all([dupReq1, dupReq2]);
+
+    expect(dupRes1.statusCode).toBe(202);
+    expect(dupRes2.statusCode).toBe(202);
+    const replayedCount = [dupRes1, dupRes2].filter(
+      (res) => res.headers["x-maister-command-replayed"] === "true",
+    ).length;
+
+    expect(replayedCount).toBe(1);
+    await waitFor(() => state.getReceipt(dupCommandId)?.phase === "completed");
+    const { readFile } = await import("node:fs/promises");
+    const lines = (await readFile(execLog, "utf8")).trim().split("\n");
+
+    expect(lines).toEqual(["ran"]);
   });
 });

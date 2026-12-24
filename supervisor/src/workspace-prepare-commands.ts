@@ -222,26 +222,6 @@ export function registerWorkspaceCommandRoutes(
             ),
           );
 
-      if (
-        request.owner.hostKey === state.hostKey &&
-        !state.getReceipt(request.command.id) &&
-        state.isWorkspaceWorkloadCancelled({
-          ...request.owner,
-          commandId: request.command.id,
-          handle: handle.data,
-          generation: request.payload.generation,
-        })
-      )
-        return reply
-          .status(409)
-          .send(
-            refusal(
-              "CONFLICT",
-              "workspace_workload_cancelled",
-              "The retained cancellation forbids admitting this workload",
-            ),
-          );
-
       return admit(reply, {
         request,
         binding: {
@@ -253,6 +233,22 @@ export function registerWorkspaceCommandRoutes(
           },
         },
         sourceDigest: null,
+        revalidateBeforeAdmit: () =>
+          state.isWorkspaceWorkloadCancelled({
+            ...request.owner,
+            commandId: request.command.id,
+            handle: handle.data,
+            generation: request.payload.generation,
+          })
+            ? {
+                status: 409,
+                body: refusal(
+                  "CONFLICT",
+                  "workspace_workload_cancelled",
+                  "The retained cancellation forbids admitting this workload",
+                ),
+              }
+            : null,
         async run(assertOwner, _assertMayCreate, qualification) {
           const controller = new AbortController();
 
@@ -305,41 +301,32 @@ export function registerWorkspaceCommandRoutes(
             ),
           );
       const request = parsed.data;
-      const original = state.getReceipt(targetId.data);
-      const originalTarget = (
-        original?.body as { workspaceTarget?: unknown } | undefined
-      )?.workspaceTarget;
-      const workspace = state.getWorkspace(handle.data);
-      const matchingOriginal =
-        original &&
-        original.kind === "workspace.run" &&
-        original.runId === request.owner.runId &&
-        original.assignmentId === request.owner.assignmentId &&
-        original.epoch === request.owner.assignmentEpoch &&
-        isWorkspaceGenerationTarget(originalTarget) &&
-        originalTarget.handle === handle.data &&
-        originalTarget.generation === request.payload.generation;
-      const pendingTarget =
-        !original &&
-        workspace?.runId === request.owner.runId &&
-        workspace.releasedAt === null &&
-        state.getWorkspaceExecutionState(handle.data)?.generation ===
-          request.payload.generation;
+      const resolveCancelTarget = () => {
+        const original = state.getReceipt(targetId.data);
+        const originalTarget = (
+          original?.body as { workspaceTarget?: unknown } | undefined
+        )?.workspaceTarget;
+        const workspace = state.getWorkspace(handle.data);
+        const matchingOriginal = Boolean(
+          original &&
+          original.kind === "workspace.run" &&
+          original.runId === request.owner.runId &&
+          original.assignmentId === request.owner.assignmentId &&
+          original.epoch === request.owner.assignmentEpoch &&
+          isWorkspaceGenerationTarget(originalTarget) &&
+          originalTarget.handle === handle.data &&
+          originalTarget.generation === request.payload.generation,
+        );
+        const pendingTarget = Boolean(
+          !original &&
+          workspace?.runId === request.owner.runId &&
+          workspace.releasedAt === null &&
+          state.getWorkspaceExecutionState(handle.data)?.generation ===
+            request.payload.generation,
+        );
 
-      if (
-        !state.getReceipt(request.command.id) &&
-        !matchingOriginal &&
-        !pendingTarget
-      )
-        return reply
-          .status(409)
-          .send(
-            refusal(
-              "FENCED",
-              "stale_workspace_generation",
-              "The cancellation owner differs from the retained workload",
-            ),
-          );
+        return { original, matchingOriginal, pendingTarget };
+      };
 
       return admit(reply, {
         request,
@@ -353,9 +340,24 @@ export function registerWorkspaceCommandRoutes(
           },
         },
         sourceDigest: null,
+        revalidateBeforeAdmit: () => {
+          const { matchingOriginal, pendingTarget } = resolveCancelTarget();
+
+          return !matchingOriginal && !pendingTarget
+            ? {
+                status: 409,
+                body: refusal(
+                  "FENCED",
+                  "stale_workspace_generation",
+                  "The cancellation owner differs from the retained workload",
+                ),
+              }
+            : null;
+        },
         async run(assertOwner) {
           assertOwner();
           const targetCommandId = targetId.data;
+          const { original, matchingOriginal } = resolveCancelTarget();
 
           if (!original) {
             if (

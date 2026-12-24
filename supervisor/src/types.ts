@@ -844,6 +844,7 @@ export const REASON_TOKENS = [
   "workspace_setup_unavailable",
   "workspace_checkpoint_unknown",
   "workspace_writer_active",
+  "workspace_workload_cancelled",
   "target_ref_changed",
   "publication_provider_unavailable",
   "publication_refused",

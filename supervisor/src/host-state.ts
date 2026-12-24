@@ -3223,6 +3223,32 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
               "Protected v2 create rejection requires its canonical event",
             );
           admitRuntimeReceipt(row, admission);
+          if (row.phase === "accepted") {
+            const existingRow = db
+              .prepare(`SELECT phase FROM command_receipts WHERE command_id = ?`)
+              .get(row.commandId) as { phase: string } | undefined;
+            if (existingRow && existingRow.phase !== "accepted") {
+              throw new HostRuntimeEventError(
+                "command_invariant_conflict",
+                "Cannot overwrite a terminal receipt with an accepted receipt",
+              );
+            }
+            if (
+              !existingRow &&
+              row.kind === "workspace.run" &&
+              db
+                .prepare(
+                  `SELECT 1 FROM workspace_workload_cancel_fences WHERE target_command_id = ?`,
+                )
+                .get(row.commandId)
+            ) {
+              throw new SupervisorError(
+                "CONFLICT",
+                "The retained cancellation forbids admitting this workload",
+                { details: { reason: "workspace_workload_cancelled" } },
+              );
+            }
+          }
           const dispositionId = (row.body as { archiveDispositionId?: unknown }).archiveDispositionId;
           if (row.kind === "workspace.release" && row.phase === "accepted" && typeof dispositionId === "string" &&
             db.prepare(`SELECT 1 FROM command_receipts WHERE kind='workspace.release'
@@ -4170,6 +4196,10 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
             UPDATE command_receipts SET body_json=json_set(body_json, '$.workspaceProcess', json(?))
             WHERE command_id=? AND kind='workspace.run' AND phase='accepted'
               AND json_type(body_json, '$.workspaceProcess') IS NULL
+              AND NOT EXISTS (
+                SELECT 1 FROM workspace_workload_cancel_fences cancel
+                WHERE cancel.target_command_id=command_receipts.command_id
+              )
               AND EXISTS (SELECT 1 FROM run_fences
                 WHERE run_fences.run_id=command_receipts.run_id
                   AND run_fences.assignment_id=command_receipts.assignment_id

@@ -574,91 +574,153 @@ export function createWorkspaceReceiptCoordinator(
         );
     const { command, owner } = request;
     const requestDigest = workspaceCommandRequestDigest(request, binding);
-    const existing = state.getReceipt(command.id);
-    const historical = existing?.body as
-      | {
-          workspacePhase?: string;
-          sourceDigest?: string | null;
-          projectBindingDigest?: string;
-        }
-      | undefined;
-    const reconcile =
-      existing &&
-      isUnconfirmedWorkspaceReceipt(existing) &&
-      retainsReconciliationOwner(existing, effect);
-
-    if (
-      existing &&
-      (existing.requestSchema !== WORKSPACE_COMMAND_SCHEMA ||
-        existing.requestDigest !== requestDigest)
-    )
-      return reply
-        .status(409)
-        .send(
-          refusal(
-            "CONFLICT",
-            "command_digest_mismatch",
-            "Command ID already binds a different workspace request",
-          ),
-        );
     const accept = () =>
       reply
         .header("location", `/v1/commands/${command.id}`)
         .status(202)
         .send(acceptance(command.id));
 
-    if (existing) reply.header(REPLAYED_HEADER, "true");
-    if (effect.preparationStop && existing?.phase === "accepted") {
-      assertCurrent(existing);
-      state.recordWorkspacePreparationStop(command.id, requestDigest);
-      logger.info(
-        {
-          commandId: command.id,
-          runId: existing.runId,
-          assignmentId: existing.assignmentId,
-          active: inflight.has(command.id),
-        },
-        "workspace preparation Stop retained",
+    const inspectExisting = ():
+      | { kind: "reply"; response: FastifyReply }
+      | {
+          kind: "proceed";
+          existing: CommandReceiptRow | null;
+          reconcile: boolean;
+        } => {
+      const existing = state.getReceipt(command.id);
+      const historical = existing?.body as
+        | {
+            workspacePhase?: string;
+            sourceDigest?: string | null;
+            projectBindingDigest?: string;
+          }
+        | undefined;
+      const reconcile = Boolean(
+        existing &&
+        isUnconfirmedWorkspaceReceipt(existing) &&
+        retainsReconciliationOwner(existing, effect),
       );
-    }
-    if (
-      existing &&
-      request.command.kind === "workspace.run" &&
-      !inflight.has(command.id) &&
-      (existing.phase === "accepted" ||
-        isUnconfirmedWorkspaceReceipt(existing)) &&
-      state.isolation.getCommand(command.id)?.phase === "retired"
-    ) {
-      state.recoverIsolatedWorkspaceCommand(command.id);
 
-      return accept();
-    }
-    if (
-      existing &&
-      ((existing.phase !== "accepted" && !reconcile) ||
-        inflight.has(command.id) ||
-        (request.command.kind === "workspace.run" &&
-          state.isolation.getCommand(command.id)))
-    )
-      return accept();
-
-    if (
-      existing &&
-      !effect.preparationStop &&
-      (!reconcile || historical?.sourceDigest !== undefined) &&
-      (historical?.sourceDigest !== sourceDigest ||
-        (historical?.projectBindingDigest !== undefined &&
-          historical.projectBindingDigest !== effect.projectBindingDigest))
-    )
-      return reply
-        .status(409)
-        .send(
-          refusal(
-            "PRECONDITION",
-            "source_ref_unapproved",
-            "Workspace source approval changed since acceptance",
-          ),
+      if (
+        existing &&
+        (existing.requestSchema !== WORKSPACE_COMMAND_SCHEMA ||
+          existing.requestDigest !== requestDigest)
+      )
+        return {
+          kind: "reply",
+          response: reply
+            .status(409)
+            .send(
+              refusal(
+                "CONFLICT",
+                "command_digest_mismatch",
+                "Command ID already binds a different workspace request",
+              ),
+            ),
+        };
+      if (existing) reply.header(REPLAYED_HEADER, "true");
+      if (effect.preparationStop && existing?.phase === "accepted") {
+        assertCurrent(existing);
+        state.recordWorkspacePreparationStop(command.id, requestDigest);
+        logger.info(
+          {
+            commandId: command.id,
+            runId: existing.runId,
+            assignmentId: existing.assignmentId,
+            active: inflight.has(command.id),
+          },
+          "workspace preparation Stop retained",
         );
+      }
+      if (
+        existing &&
+        request.command.kind === "workspace.run" &&
+        !inflight.has(command.id) &&
+        (existing.phase === "accepted" ||
+          isUnconfirmedWorkspaceReceipt(existing)) &&
+        state.isolation.getCommand(command.id)?.phase === "retired"
+      ) {
+        state.recoverIsolatedWorkspaceCommand(command.id);
+
+        return { kind: "reply", response: accept() };
+      }
+      if (
+        existing &&
+        ((existing.phase !== "accepted" && !reconcile) ||
+          inflight.has(command.id) ||
+          (request.command.kind === "workspace.run" &&
+            state.isolation.getCommand(command.id)))
+      )
+        return { kind: "reply", response: accept() };
+
+      if (
+        existing &&
+        !effect.preparationStop &&
+        (!reconcile || historical?.sourceDigest !== undefined) &&
+        (historical?.sourceDigest !== sourceDigest ||
+          (historical?.projectBindingDigest !== undefined &&
+            historical.projectBindingDigest !== effect.projectBindingDigest))
+      )
+        return {
+          kind: "reply",
+          response: reply
+            .status(409)
+            .send(
+              refusal(
+                "PRECONDITION",
+                "source_ref_unapproved",
+                "Workspace source approval changed since acceptance",
+              ),
+            ),
+        };
+
+      return { kind: "proceed", existing, reconcile };
+    };
+
+    const pre = inspectExisting();
+
+    if (pre.kind === "reply") return pre.response;
+    if (!pre.existing) {
+      const preRefusal = effect.revalidateBeforeAdmit?.();
+
+      if (preRefusal)
+        return reply.status(preRefusal.status).send(preRefusal.body);
+    }
+
+    if (owner.kind === "assignment") {
+      const { hostKey, runId, assignmentId, assignmentEpoch }: CommandFence =
+        owner;
+
+      applyFence({
+        state,
+        fence: { hostKey, runId, assignmentId, assignmentEpoch },
+        logger,
+      });
+      if (!pre.existing || pre.existing.phase === "accepted") {
+        await args.requirePriorEpochRetirement?.({
+          hostKey,
+          runId,
+          assignmentId,
+          assignmentEpoch,
+        });
+      }
+    }
+
+    // Revalidate all durable and in-flight ownership synchronously after any
+    // async prior-epoch retirement so cancellation, fencing, or duplicate
+    // submissions cannot race command reservation and launch.
+    const post = inspectExisting();
+
+    if (post.kind === "reply") return post.response;
+    const { existing, reconcile } = post;
+
+    if (!existing) {
+      const postRefusal = effect.revalidateBeforeAdmit?.();
+
+      if (postRefusal)
+        return reply.status(postRefusal.status).send(postRefusal.body);
+    }
+
     if (
       !existing &&
       owner.kind === "assignment" &&
@@ -728,14 +790,6 @@ export function createWorkspaceReceiptCoordinator(
         fence: { hostKey, runId, assignmentId, assignmentEpoch },
         logger,
       });
-      if (!existing || existing.phase === "accepted") {
-        await args.requirePriorEpochRetirement?.({
-          hostKey,
-          runId,
-          assignmentId,
-          assignmentEpoch,
-        });
-      }
       provenance = owner;
     } else if (owner.kind === "retained") {
       const workspace = state.getWorkspace(owner.workspaceHandle);
@@ -850,21 +904,39 @@ export function createWorkspaceReceiptCoordinator(
       completedAt: null,
     };
 
-    if (!existing)
-      state.putReceipt(
-        row,
-        {
-          kind:
-            effect.preparationStop ||
-            command.kind === "workspace.cancel" ||
-            command.kind === "workspace.release"
-              ? "teardown"
-              : command.kind === "workspace.integrity.verify"
-                ? "resolve"
-                : "new_work",
-        },
-        qualification?.reservation,
-      );
+    if (!existing) {
+      try {
+        state.putReceipt(
+          row,
+          {
+            kind:
+              effect.preparationStop ||
+              command.kind === "workspace.cancel" ||
+              command.kind === "workspace.release"
+                ? "teardown"
+                : command.kind === "workspace.integrity.verify"
+                  ? "resolve"
+                  : "new_work",
+          },
+          qualification?.reservation,
+        );
+      } catch (error) {
+        if (
+          isSupervisorError(error) &&
+          error.details?.reason === "workspace_workload_cancelled"
+        )
+          return reply
+            .status(409)
+            .send(
+              refusal(
+                "CONFLICT",
+                "workspace_workload_cancelled",
+                error.message,
+              ),
+            );
+        throw error;
+      }
+    }
 
     const execution = finish(
       row,

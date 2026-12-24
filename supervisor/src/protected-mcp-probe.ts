@@ -47,6 +47,7 @@ export type ProtectedMcpProbeSpec = Readonly<{
 /** Trusted local driver composition for bounded stdio MCP probes under Seatbelt. */
 export type ProtectedMcpProbeDriver = Readonly<{
   readCurrentCapability: () => IsolationCapability | null;
+  onJoinInFlight?: (operationId: string) => void;
   run: (
     input: Readonly<{
       spec: ProtectedMcpProbeSpec;
@@ -270,6 +271,8 @@ export async function applyProtectedMcpProbe(
       unavailable(
         "Protected MCP probe replay differs from the live in-flight operation",
       );
+
+    driver?.onJoinInFlight?.(claim.operationId);
 
     return await existingInFlight.promise;
   }

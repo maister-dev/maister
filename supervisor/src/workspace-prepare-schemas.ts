@@ -377,6 +377,9 @@ export type WorkspaceEffect = (
     sourceDigest: string | null;
     projectBindingDigest?: string;
     preparationStop?: true;
+    revalidateBeforeAdmit?: () =>
+      | { status: number; body: ReturnType<typeof refusal> }
+      | null;
     run: (
       assertOwner: () => void,
       assertMayCreate: () => void,
