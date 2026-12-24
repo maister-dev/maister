@@ -22,7 +22,9 @@ import type {
 import { randomUUID } from "node:crypto";
 
 import { WORKLOAD_WEB_ORIGIN_HEADER } from "../../runtime/execution-host-address";
+import { parseIsolationRetirement } from "../../runtime/execution-isolation";
 import { safeErrorCauseChain } from "../../runtime/safe-error-cause";
+import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 
 import {
   MAX_RUNTIME_OBJECT_BYTES,
@@ -30,9 +32,11 @@ import {
 } from "./runtime-objects";
 import { createAcpConnection } from "./acp-client";
 import { addressedClaudeSettings } from "./claude-tool-arbitration";
-import { REPLAYED_HEADER } from "./command-receipts";
+import { commandReceiptPayloadV2 } from "./command-event";
+import { commandRequestDigest, REPLAYED_HEADER } from "./command-receipts";
 import { attachCost } from "./cost";
 import { applyFence, terminateSessionProcess } from "./execution-fence";
+import { HostRuntimeEventError } from "./host-runtime-errors";
 import { parseCommandBody } from "./http-route-helpers";
 import { workspaceIsolationKey } from "./isolation-store";
 import { workloadMcpServer } from "./mcp-workload";
@@ -55,6 +59,8 @@ import {
 } from "./session-create-outcome";
 import { spawnSession } from "./spawn";
 import {
+  errorBody,
+  httpStatusForCode,
   isSupervisorError,
   legacySessionPathField,
   type RuntimeObjectOutputBinding,
@@ -572,66 +578,180 @@ export function registerSessionCreateRoute(deps: {
       const intent = readOfflineIntent(envelope.payload.isolationIntent);
 
       receipts.isTerminalReplay(envelope, undefined, 2);
-      applyFence({
-        state: hostState,
-        fence: envelope.fence,
-        expectedRunId: handle?.runId,
-        logger: fenceLog,
-      });
-      await runner.requirePriorEpochRetirement(envelope);
-      const outcome = await executeQualifiedProtectedCreate({
-        state: hostState,
-        receipts,
-        registry,
-        envelope,
-        killGraceMs,
-        signal: hostLifetime.signal,
-        logger,
-        trackPending(pending) {
-          pendingProtectedCreates.set(pending.hostSessionId, pending);
+      try {
+        applyFence({
+          state: hostState,
+          fence: envelope.fence,
+          expectedRunId: handle?.runId,
+          logger: fenceLog,
+        });
+        await runner.requirePriorEpochRetirement(envelope);
+        const outcome = await executeQualifiedProtectedCreate({
+          state: hostState,
+          receipts,
+          registry,
+          envelope,
+          killGraceMs,
+          signal: hostLifetime.signal,
+          logger,
+          trackPending(pending) {
+            pendingProtectedCreates.set(pending.hostSessionId, pending);
 
-          return () => {
-            if (pendingProtectedCreates.get(pending.hostSessionId) === pending)
-              pendingProtectedCreates.delete(pending.hostSessionId);
-          };
-        },
-        qualification: {
-          intent,
-          ...(driver.mcp &&
-          intent.policy.mcpIds.includes("maister") &&
-          request.mcpServers?.length
-            ? { scopedMcp: true }
-            : {}),
-          readCurrentCapability() {
-            const capability = currentIsolationCapability(
-              hostState,
-              installedRelease,
-              opts.verifiedIsolation,
-            );
-
-            if (!capability) return null;
-            assertOfflineReady(driver, request, intent, workloadOrigin);
-
-            return capability;
+            return () => {
+              if (pendingProtectedCreates.get(pending.hostSessionId) === pending)
+                pendingProtectedCreates.delete(pending.hostSessionId);
+            };
           },
-        },
-        async launch(admission) {
-          const result = await initialize(admission);
+          qualification: {
+            intent,
+            ...(driver.mcp &&
+            intent.policy.mcpIds.includes("maister") &&
+            request.mcpServers?.length
+              ? { scopedMcp: true }
+              : {}),
+            readCurrentCapability() {
+              const capability = currentIsolationCapability(
+                hostState,
+                installedRelease,
+                opts.verifiedIsolation,
+              );
 
-          if (!result.application)
-            throw new SupervisorError(
-              "PRECONDITION",
-              "Missing protected session evidence",
+              if (!capability) return null;
+              assertOfflineReady(driver, request, intent, workloadOrigin);
+
+              return capability;
+            },
+          },
+          async launch(admission) {
+            const result = await initialize(admission);
+
+            if (!result.application)
+              throw new SupervisorError(
+                "PRECONDITION",
+                "Missing protected session evidence",
+              );
+
+            return result.application;
+          },
+        });
+
+        if (outcome.replayed) reply.header(REPLAYED_HEADER, "true");
+        reply.status(outcome.status).send(outcome.body);
+
+        return;
+      } catch (error) {
+        const pressureError =
+          error instanceof HostRuntimeEventError
+            ? error.reason === "runtime_storage_pressure" ||
+              error.reason.startsWith("event_outbox_")
+              ? new SupervisorError("EXECUTOR_UNAVAILABLE", error.message, {
+                  details: {
+                    reason:
+                      error.reason === "runtime_storage_pressure"
+                        ? "runtime_storage_pressure"
+                        : "event_outbox_backpressure",
+                  },
+                })
+              : null
+            : null;
+        const refusalError =
+          pressureError ??
+          (isSupervisorError(error) &&
+          (error.code === "FENCED" ||
+            error.code === "PRECONDITION" ||
+            (error.code === "CONFLICT" &&
+              error.details?.reason !== "command_digest_mismatch" &&
+              error.details?.reason !== "command_invariant_conflict") ||
+            (error.code === "EXECUTOR_UNAVAILABLE" &&
+              (error.details?.reason === "event_outbox_backpressure" ||
+                error.details?.reason === "runtime_storage_pressure")))
+            ? error
+            : null);
+
+        if (
+          refusalError &&
+          envelope.target === undefined &&
+          envelope.requestVersion === undefined &&
+          hostState.runtimeStorageAvailable() &&
+          hostState.getReceipt(envelope.command.id) === null &&
+          hostState.isolation.getCommand(envelope.command.id) === null &&
+          intent.owner.kind === "acp_session" &&
+          intent.owner.commandId === envelope.command.id &&
+          intent.owner.runId === envelope.fence.runId &&
+          intent.owner.assignmentId === envelope.fence.assignmentId &&
+          intent.owner.assignmentEpoch === envelope.fence.assignmentEpoch &&
+          intent.target.hostKey === hostState.hostKey &&
+          intent.target.storeId === hostState.storeId
+        ) {
+          const observedAt = new Date().toISOString();
+          const requestDigest = commandRequestDigest(envelope, null);
+          const proof = parseIsolationRetirement({
+            version: 1,
+            owner: intent.owner,
+            target: intent.target,
+            policyDigest: intent.policyDigest,
+            reason: "no_start",
+            observedAt,
+            evidenceDigest: workspaceEvidenceDigest({
+              protocol: "session-create-prelaunch-no-start.v1",
+              commandId: envelope.command.id,
+              requestDigest,
+              code: refusalError.code,
+              reason: refusalError.details?.reason ?? null,
+              observedAt,
+            }),
+          });
+
+          try {
+            const rejectedRow = {
+              commandId: envelope.command.id,
+              runId: envelope.fence.runId,
+              assignmentId: envelope.fence.assignmentId,
+              epoch: envelope.fence.assignmentEpoch,
+              kind: "session.create" as const,
+              hostKey: hostState.hostKey,
+              hostSessionId: null,
+              requestVersion: 2 as const,
+              requestSchema: "maister.command.request.v2" as const,
+              requestDigest,
+              eventId: null,
+              phase: "rejected" as const,
+              httpStatus: httpStatusForCode(refusalError.code),
+              body: {
+                ...errorBody(refusalError),
+                _preLaunchNoStartRetirement: proof,
+              },
+              receivedAt: observedAt,
+              completedAt: observedAt,
+            };
+
+            hostState.putReceiptWithRuntimeEvent(rejectedRow, {
+              terminal: true,
+              draft: {
+                runId: rejectedRow.runId,
+                assignmentId: rejectedRow.assignmentId,
+                assignmentEpoch: rejectedRow.epoch,
+                hostSessionId: null,
+                eventType: "session.command",
+                occurredAt: observedAt,
+                payload: commandReceiptPayloadV2(rejectedRow, hostState),
+              },
+            });
+          } catch (receiptError) {
+            logger.warn(
+              {
+                commandId: envelope.command.id,
+                err:
+                  receiptError instanceof Error
+                    ? receiptError.message
+                    : String(receiptError),
+              },
+              "protected-create-prelaunch-receipt-write-skipped",
             );
-
-          return result.application;
-        },
-      });
-
-      if (outcome.replayed) reply.header(REPLAYED_HEADER, "true");
-      reply.status(outcome.status).send(outcome.body);
-
-      return;
+          }
+        }
+        throw error;
+      }
     }
 
     await runner.runCommand({

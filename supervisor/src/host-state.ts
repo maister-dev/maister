@@ -692,6 +692,8 @@ export type HostState = {
   registerSessionProcess(input: RegisterSessionProcess): void;
   pendingSessionProcesses(): readonly SessionProcessObligation[];
   outstandingWorkspaceWorkloads(): boolean;
+  hasUnretiredIsolationScopes(): boolean;
+  unretiredAcpScopesForRun(runId: string): readonly IsolationProcessScope[];
   sessionProcessesForRun(runId: string): readonly SessionProcessObligation[];
   releaseSessionProcess(commandId: string, retiredAt: string): void;
   releaseSessionProcessesFromPriorBoot(): number;
@@ -3097,6 +3099,35 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
         ) LIMIT 1
       `).get());
     },
+    hasUnretiredIsolationScopes() {
+      return Boolean(
+        db
+          .prepare(
+            `SELECT 1 FROM isolation_process_scopes
+             WHERE store_id = ? AND host_key = ? AND phase <> 'retired'
+             LIMIT 1`,
+          )
+          .get(storeId, hostKey) ||
+          db
+            .prepare(
+              `SELECT 1 FROM isolation_mcp_facades f
+               JOIN isolation_process_scopes p ON p.execution_id = f.parent_execution_id
+               WHERE p.store_id = ? AND p.host_key = ? AND f.phase <> 'retired'
+               LIMIT 1`,
+            )
+            .get(storeId, hostKey),
+      );
+    },
+    unretiredAcpScopesForRun(runId) {
+      return db
+        .prepare(
+          `SELECT * FROM isolation_process_scopes
+           WHERE store_id = ? AND host_key = ? AND owner_kind = 'acp_session'
+             AND run_id = ? AND phase <> 'retired'
+           ORDER BY execution_id ASC`,
+        )
+        .all(storeId, hostKey, runId) as IsolationProcessScope[];
+    },
     pendingSessionProcesses() {
       return db
         .prepare(
@@ -3681,60 +3712,62 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
         settleLostSessionWallet(wallet);
       }
 
-      // Hold stale-boot pending workspace_command scopes on same OS boot (never
-      // fabricate no_start when native bootstrap may have already started).
-      // Only retire automatically when the authoritative OS boot identity changed.
-      const staleBootWorkspaceScopes = db
+      // Hold ALL stale-boot non-retired pending isolation scopes (and companion
+      // MCP facades) on the same OS boot. Prior-OS-boot scopes were already
+      // retired above by retireIsolationScopesFromPriorOsBoot(). Never fabricate
+      // no_start when a native launch may have started before restart.
+      const staleBootPendingFacades = db
         .prepare(
-          `SELECT s.execution_id, s.capability_digest, s.policy_digest,
-                  s.request_digest, s.os_boot_identity
-           FROM isolation_process_scopes s
-           JOIN command_receipts r ON r.command_id = s.command_id
-           WHERE r.kind = 'workspace.run'
-             AND r.request_schema = ?
-             AND (r.phase = 'accepted' OR (r.phase = 'rejected' AND json_extract(r.body_json, '$.workspacePhase') = 'indeterminate'))
-             AND s.owner_kind = 'workspace_command'
-             AND s.phase = 'pending'
-             AND s.registered_at IS NULL
-             AND s.supervisor_boot_id <> ?
-           ORDER BY r.received_at ASC, r.command_id ASC`,
+          `SELECT f.parent_execution_id, f.execution_id, f.authority_digest
+           FROM isolation_mcp_facades f
+           JOIN isolation_process_scopes p ON p.execution_id = f.parent_execution_id
+           WHERE p.store_id = ?
+             AND p.host_key = ?
+             AND p.supervisor_boot_id <> ?
+             AND f.phase = 'pending'
+           ORDER BY f.parent_execution_id ASC`,
         )
-        .all(WORKSPACE_COMMAND_SCHEMA, bootId) as Array<{
+        .all(storeId, hostKey, bootId) as Array<{
+        parent_execution_id: string;
+        execution_id: string;
+        authority_digest: string;
+      }>;
+
+      for (const staleFacade of staleBootPendingFacades) {
+        isolationMcpFacades.hold({
+          parentExecutionId: staleFacade.parent_execution_id,
+          executionId: staleFacade.execution_id,
+          authorityDigest: staleFacade.authority_digest,
+        });
+      }
+
+      const staleBootPendingScopes = db
+        .prepare(
+          `SELECT execution_id, capability_digest, policy_digest, request_digest
+           FROM isolation_process_scopes
+           WHERE store_id = ?
+             AND host_key = ?
+             AND phase = 'pending'
+             AND registered_at IS NULL
+             AND supervisor_boot_id <> ?
+           ORDER BY execution_id ASC`,
+        )
+        .all(storeId, hostKey, bootId) as Array<{
         execution_id: string;
         capability_digest: string;
         policy_digest: string;
         request_digest: string;
-        os_boot_identity: string;
       }>;
 
-      for (const stale of staleBootWorkspaceScopes) {
-        if (stale.os_boot_identity !== processContext.osBootIdentity) {
-          isolation.retire({
-            executionId: stale.execution_id,
-            capabilityDigest: stale.capability_digest,
-            policyDigest: stale.policy_digest,
-            requestDigest: stale.request_digest,
-            kind: "os_boot_changed",
-            observedOsBootIdentity: processContext.osBootIdentity,
-            retirementDigest: workspaceEvidenceDigest({
-              protocol: "workspace-command-os-boot-changed.v1",
-              executionId: stale.execution_id,
-              capabilityDigest: stale.capability_digest,
-              policyDigest: stale.policy_digest,
-              requestDigest: stale.request_digest,
-              observedOsBootIdentity: processContext.osBootIdentity,
-            }),
-          });
-        } else {
-          isolation.hold({
-            executionId: stale.execution_id,
-            capabilityDigest: stale.capability_digest,
-            policyDigest: stale.policy_digest,
-            requestDigest: stale.request_digest,
-            reason: "scope_unverified",
-            nextRetryAt: now().toISOString(),
-          });
-        }
+      for (const stale of staleBootPendingScopes) {
+        isolation.hold({
+          executionId: stale.execution_id,
+          capabilityDigest: stale.capability_digest,
+          policyDigest: stale.policy_digest,
+          requestDigest: stale.request_digest,
+          reason: "scope_unverified",
+          nextRetryAt: now().toISOString(),
+        });
       }
 
       for (;;) {

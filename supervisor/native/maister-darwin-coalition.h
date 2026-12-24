@@ -92,7 +92,10 @@ static int retire_coalition_members(struct darwin_coalition scope,
                 resource_coalition_id(candidate) != scope.resource_id) continue;
             if (stop_coalition_member(candidate, scope) != 0) return -1;
         }
-        if (nanosleep(&recheck, NULL) != 0) return -1;
+        struct timespec remaining = recheck;
+        while (nanosleep(&remaining, &remaining) != 0) {
+            if (errno != EINTR) return -1;
+        }
     } while (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) < deadline);
     return -1;
 }

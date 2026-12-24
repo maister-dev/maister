@@ -471,6 +471,29 @@ export async function reconcileRunSessionProcesses(
     state.releaseSessionProcess(obligation.commandId, new Date().toISOString());
     state.recoverReleasedSessionProcess(obligation.commandId);
   }
+
+  // Unregistered (session_process_command_id IS NULL) non-retired acp_session
+  // scopes from a prior supervisor boot or already placed in held must still
+  // block replacement admission and inventory until physically retired.
+  for (const scope of state.unretiredAcpScopesForRun(runId)) {
+    if (
+      scope.session_process_command_id === null &&
+      (scope.phase === "held" || scope.supervisor_boot_id !== state.bootId)
+    ) {
+      throw new SupervisorError(
+        "EXECUTOR_UNAVAILABLE",
+        "The original native isolation scope still holds this session",
+        {
+          details: {
+            reason: "session_process_owner_unconfirmed",
+            runId,
+            ...(scope.epoch !== null ? { commandEpoch: scope.epoch } : {}),
+            stage: "process_exit",
+          },
+        },
+      );
+    }
+  }
 }
 
 /** Startup observations are bounded; unproven owners remain scoped obligations, not global admission failures. */

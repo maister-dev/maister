@@ -209,7 +209,10 @@ export class CommandReceipts {
 
       return {
         status: existing.httpStatus,
-        body: existing.body,
+        body:
+          existing.body && typeof existing.body === "object"
+            ? publicReceiptBody(existing.body as Record<string, unknown>)
+            : existing.body,
         replayed: true,
       };
     }
@@ -663,6 +666,15 @@ type LegacyCommandReceipt = {
   inflight: boolean;
 };
 
+function publicReceiptBody(
+  body: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!Object.hasOwn(body, "_preLaunchNoStartRetirement")) return body;
+  const { _preLaunchNoStartRetirement: _ignored, ...rest } = body;
+
+  return rest;
+}
+
 /** V2 evidence is formatted only from durable native fields. Legacy rows keep
  * their original wire protocol until their owners are explicitly migrated.
  */
@@ -671,9 +683,14 @@ export function receiptToResponse(
   inflight: boolean,
   isolationRetirement?: IsolationRetirement,
 ): LegacyCommandReceipt | CommandReceiptV2 {
+  const cleanBody =
+    row.body && typeof row.body === "object"
+      ? publicReceiptBody(row.body as Record<string, unknown>)
+      : {};
+
   if (row.requestVersion === 2) {
     const failed = row.phase === "rejected";
-    const error = failed && isErrorBody(row.body) ? row.body : null;
+    const error = failed && isErrorBody(cleanBody) ? cleanBody : null;
 
     return parseCommandReceiptV2({
       receiptVersion: 2,
@@ -702,7 +719,7 @@ export function receiptToResponse(
               eventId: row.eventId,
               streamId: row.terminalStreamId,
               sequence: row.terminalSequence,
-              result: failed ? null : row.body,
+              result: failed ? null : cleanBody,
               error,
             },
       ...(isolationRetirement ? { isolationRetirement } : {}),
@@ -716,10 +733,7 @@ export function receiptToResponse(
     assignmentEpoch: row.epoch,
     phase: row.phase,
     httpStatus: row.httpStatus,
-    body:
-      row.body && typeof row.body === "object"
-        ? (row.body as Record<string, unknown>)
-        : {},
+    body: cleanBody,
     eventId: row.eventId,
     receivedAt: row.receivedAt,
     completedAt: row.completedAt,

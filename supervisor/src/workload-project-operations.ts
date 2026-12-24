@@ -107,6 +107,11 @@ export function registerProjectOperations(
         { operationId, reason: "mcp_probe_failed" },
         "interrupted MCP probe requires a new check",
       );
+    for (const operationId of state.projectOperations.rejectInterruptedProjectSetups())
+      app.log.warn(
+        { operationId, reason: "source_unavailable" },
+        "interrupted dependency setup requires a new attempt",
+      );
   });
   const onRequest = async (request: FastifyRequest, reply: FastifyReply) => {
     if (request.headers[EXECUTION_HOST_KEY_HEADER] !== state.hostKey)

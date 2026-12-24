@@ -74,8 +74,42 @@ export function readCommandIsolationRetirement(
     return;
   const scope = state.isolation.getCommand(receipt.commandId);
 
+  if (!scope) {
+    if (receipt.phase !== "rejected" || !receipt.assignmentId) return;
+    const rawPreLaunch = (
+      receipt.body as { _preLaunchNoStartRetirement?: unknown } | null
+    )?._preLaunchNoStartRetirement;
+
+    if (!rawPreLaunch) return;
+    if (
+      state
+        .sessionProcessesForRun(receipt.runId)
+        .some(({ commandId }) => commandId === receipt.commandId)
+    )
+      return;
+    try {
+      const proof = parseIsolationRetirement(rawPreLaunch);
+
+      if (
+        proof.reason === "no_start" &&
+        proof.executionId === undefined &&
+        proof.owner.kind === "acp_session" &&
+        proof.owner.commandId === receipt.commandId &&
+        proof.owner.runId === receipt.runId &&
+        proof.owner.assignmentId === receipt.assignmentId &&
+        proof.owner.assignmentEpoch === receipt.epoch &&
+        proof.target.hostKey === state.hostKey &&
+        proof.target.storeId === state.storeId
+      )
+        return proof;
+    } catch {
+      return;
+    }
+
+    return;
+  }
+
   if (
-    !scope ||
     scope.phase !== "retired" ||
     scope.owner_kind !== "acp_session" ||
     !matchesCommandScope(scope, state, receipt) ||

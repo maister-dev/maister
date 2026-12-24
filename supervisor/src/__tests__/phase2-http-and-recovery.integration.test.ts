@@ -3021,4 +3021,303 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
     });
     expect(registry.get(live.hostSessionId)).toBeDefined();
   });
+
+  it("R3-05: same-boot restart holds unregistered pending acp_session scopes and blocks reconcileRunSessionProcesses & quiescence; reboot rejects interrupted project_setup receipts", async () => {
+    const root = await makeTempDir("r3-05-unreg-and-setup-");
+    const dbDir = join(root, "db");
+    const wsDir = join(root, "ws");
+
+    await mkdir(wsDir, { mode: 0o700 });
+    const first = openHostState({ stateDir: dbDir });
+    const runId = `run-r3-05-${randomUUID().slice(0, 8)}`;
+    const assignId = randomUUID();
+    const cmdId = randomUUID();
+    const execId = randomUUID();
+    const wsHandle = `ws-${randomUUID().slice(0, 8)}`;
+    const nowIso = new Date().toISOString();
+    const wsRoot = await assertCanonicalDirectoryNoFollow(wsDir);
+    const wsKey = workspaceIsolationKey(wsRoot.realPath);
+
+    first.setFence(runId, assignId, 1);
+    first.insertWorkspace({
+      id: wsHandle,
+      runId,
+      projectSlug: "fixture",
+      kind: "directory",
+      path: wsRoot.realPath,
+      realPath: wsRoot.realPath,
+      fileRoots: { workspace: wsRoot },
+      repoPath: null,
+      runDir: root,
+      adoptedAt: nowIso,
+      releasedAt: null,
+      contextMounts: null,
+    });
+    const reqDigest = sha256Hex(`r3-05-acp-${cmdId}`);
+
+    first.putReceipt(
+      {
+        commandId: cmdId,
+        runId,
+        assignmentId: assignId,
+        epoch: 1,
+        kind: "session.create",
+        hostKey: first.hostKey,
+        hostSessionId: null,
+        requestVersion: 2,
+        requestSchema: "maister.command.request.v2",
+        requestDigest: reqDigest,
+        eventId: null,
+        phase: "accepted",
+        httpStatus: 202,
+        body: {},
+        receivedAt: nowIso,
+        completedAt: null,
+      },
+      { kind: "producer", outputBindingCount: 0 },
+      {
+        executionId: execId,
+        owner: {
+          kind: "acp_session",
+          commandId: cmdId,
+          slot: "default",
+          runId,
+          assignmentId: assignId,
+          epoch: 1,
+        },
+        driver: "darwin_seatbelt",
+        capabilityDigest: "1".repeat(64),
+        policyDigest: "2".repeat(64),
+        requestDigest: reqDigest,
+        authorityDigest: "3".repeat(64),
+        workspace: { handle: wsHandle, generation: 1 },
+        physical: { key: wsKey, generation: 1 },
+        nextRetryAt: nowIso,
+      },
+    );
+
+    // Also seed an accepted dependency_setup receipt (no live scope left after reboot).
+    const setupOpId = randomUUID();
+    const setupAuthDigest = sha256Hex("r3-05-setup-auth");
+    const setupProjectId = "proj-r3-05";
+    const setupHostId = "host-r3-05";
+    const setupRunnerDigest = sha256Hex("r3-05-runner");
+    const setupScriptDigest = sha256Hex("echo ok\n");
+    const setupPackageId = "pkg-r3-05";
+    const setupMemberId = "member-r3-05";
+    const setupMemberRef = "member-ref-r3-05";
+    const setupPhysicalKey = setupResourceKey(setupProjectId, setupMemberRef);
+    const setupBaseFields = {
+      operationId: setupOpId,
+      hostId: setupHostId,
+      storeId: first.storeId,
+      authorityDigest: setupAuthDigest,
+      deadline: new Date(Date.now() + 60_000).toISOString(),
+      projectId: setupProjectId,
+      grantRevision: "1",
+      sourceRevision: "1",
+      installGeneration: 1,
+      trustRevision: 1,
+      physicalKey: setupPhysicalKey,
+      scriptDigest: setupScriptDigest,
+      packageId: setupPackageId,
+      memberId: setupMemberId,
+      memberRef: setupMemberRef,
+      runnerDigest: setupRunnerDigest,
+      projection: {
+        objectId: setupOpId,
+        byteLength: 16,
+        sha256: sha256Hex("r3-05-proj"),
+      },
+    };
+    const materialKey = setupMaterialKey(setupBaseFields);
+    const setupClaim = {
+      ...setupBaseFields,
+      materialKey,
+      requestDigest: setupOperationDigest({
+        ...setupBaseFields,
+        materialKey,
+      }),
+    };
+
+    first.applyProjectBinding({
+      kind: "install",
+      projectId: setupProjectId,
+      repositoryId: setupProjectId,
+      sourceRevision: "1",
+      revision: "1",
+      digest: setupAuthDigest,
+      locator: "https://example.invalid/repo.git",
+      ref: "refs/heads/main",
+    });
+    first.projectOperations.acceptSetup(setupClaim);
+    first.close();
+
+    // Same-OS-boot supervisor restart: unregistered pending acp_session scope
+    // MUST move to held, remain visible to reconcileRunSessionProcesses & quiescence,
+    // and interrupted dependency_setup receipt MUST be rejected.
+    const second = openHostState({ stateDir: dbDir });
+
+    cleanupStates.push(second);
+    const { registry } = createProtectedApp({ state: second, runtimeRoot: root });
+    const { CommandReceipts } = await import("../command-receipts");
+    const { reconcileRunSessionProcesses } = await import(
+      "../session-process-ownership"
+    );
+
+    new CommandReceipts(second, pino({ level: "silent" })).recoverAcceptedPrompts();
+    expect(second.isolation.get(execId)).toMatchObject({
+      phase: "held",
+      hold_reason: "scope_unverified",
+    });
+    expect(second.hasUnretiredIsolationScopes()).toBe(true);
+    await expect(
+      reconcileRunSessionProcesses(second, registry, runId),
+    ).rejects.toMatchObject({
+      code: "EXECUTOR_UNAVAILABLE",
+      details: { reason: "session_process_owner_unconfirmed" },
+    });
+
+    const rejectedSetups =
+      second.projectOperations.rejectInterruptedProjectSetups();
+
+    expect(rejectedSetups).toContain(setupOpId);
+    expect(second.projectOperations.lookup(setupClaim)).toMatchObject({
+      phase: "rejected",
+      error: { reason: "source_unavailable" },
+    });
+  });
+
+  it("R3-07: pre-launch 409 FENCED protected session.create writes durable no_start refusal receipt without advancing run_fences", async () => {
+    const root = await makeTempDir("r3-07-prelaunch-fenced-");
+    const state = openHostState({ stateDir: join(root, "db") });
+
+    cleanupStates.push(state);
+    const wsDir = join(root, "ws");
+
+    await mkdir(wsDir, { mode: 0o700 });
+    const { app, registry } = createProtectedApp({
+      state,
+      runtimeRoot: root,
+      offlineIsolation: {
+        launch: async () => {
+          throw new Error("should not launch fenced create");
+        },
+      } as unknown as OfflineIsolationDriver,
+    });
+    const runId = `run-r3-07-${randomUUID().slice(0, 8)}`;
+    const assign1 = randomUUID();
+    const assign2 = randomUUID();
+    const live = seedProtectedLiveSession({
+      state,
+      registry,
+      workspaceDir: wsDir,
+      runId,
+      assignmentId: assign2,
+      epoch: 2,
+    });
+
+    // Send a stale epoch-1 protected session.create against the epoch-2 run.
+    const staleCmdId = randomUUID();
+    const policy: EffectiveIsolationPolicy = {
+      version: 1,
+      workspace: "worktree",
+      network: "none",
+      destinationIds: [],
+      serviceIds: [],
+      toolIds: [],
+      mcpIds: [],
+      readOnlyRootIds: [],
+      writableRootIds: [],
+      hardLimits: [],
+      limits: {
+        timeoutMs: 60_000,
+        memoryBytes: 512 * 1024 * 1024,
+        processes: 64,
+        cpuMillicores: 1000,
+      },
+    };
+    const intent = parseIsolationIntent({
+      version: 1,
+      owner: {
+        kind: "acp_session",
+        commandId: staleCmdId,
+        runId,
+        assignmentId: assign1,
+        assignmentEpoch: 1,
+        slot: "default",
+      },
+      target: {
+        hostKey: state.hostKey,
+        storeId: state.storeId,
+        bootId: state.bootId,
+        capabilityDigest: "1".repeat(64),
+        workspace: { id: live.workspaceId, generation: 1 },
+      },
+      policy,
+      policyDigest: isolationPolicyDigest(policy),
+      authorityDigest: "3".repeat(64),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/sessions",
+      headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
+      payload: envelope(
+        "session.create",
+        {
+          hostKey: state.hostKey,
+          runId,
+          assignmentId: assign1,
+          assignmentEpoch: 1,
+        },
+        {
+          stepId: "agent",
+          executionWorkspaceId: live.workspaceId,
+          executor: { agent: "codex", model: "fixture" },
+          isolationIntent: intent,
+        },
+        staleCmdId,
+      ),
+    });
+
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({
+      code: "FENCED",
+      details: { reason: "assignment_fenced" },
+    });
+    // run_fences stays at epoch 2.
+    expect(state.getFence(runId)).toMatchObject({
+      assignmentId: assign2,
+      epoch: 2,
+    });
+    // GET /commands/:id returns the durable v2 rejected receipt with no_start proof
+    // and does NOT leak internal _preLaunchNoStartRetirement in terminal.error.
+    const receiptRes = await app.inject({
+      method: "GET",
+      url: `/commands/${staleCmdId}`,
+      headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
+    });
+
+    expect(receiptRes.statusCode).toBe(200);
+    const body = receiptRes.json();
+
+    expect(body).toMatchObject({
+      receiptVersion: 2,
+      phase: "rejected",
+      terminal: {
+        status: "fenced",
+        error: { code: "FENCED", details: { reason: "assignment_fenced" } },
+      },
+      isolationRetirement: {
+        version: 1,
+        reason: "no_start",
+        owner: intent.owner,
+        target: intent.target,
+        policyDigest: intent.policyDigest,
+      },
+    });
+    expect(body.terminal.error).not.toHaveProperty("_preLaunchNoStartRetirement");
+  });
 });

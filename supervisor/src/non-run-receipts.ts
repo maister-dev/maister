@@ -483,6 +483,32 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         .map((row) => String(row.operation_id)),
     );
   }
+  function rejectInterruptedProjectSetups(): readonly string[] {
+    const failure: ProjectFailure = {
+      status: 503,
+      code: "EXECUTOR_UNAVAILABLE",
+      reason: "source_unavailable",
+    };
+
+    return write(() =>
+      db
+        .prepare(
+          `UPDATE non_run_command_receipts SET phase='rejected',error_json=?,updated_at=?
+         WHERE purpose='dependency_setup' AND phase IN ('accepted','indeterminate')
+           AND host_key=? AND store_id=?
+           AND NOT EXISTS (SELECT 1 FROM isolation_process_scopes s
+             WHERE s.operation_id=non_run_command_receipts.operation_id AND s.phase<>'retired')
+           RETURNING operation_id`,
+        )
+        .all(
+          JSON.stringify(failure),
+          now().toISOString(),
+          ctx.hostKey,
+          ctx.storeId,
+        )
+        .map((row) => String(row.operation_id)),
+    );
+  }
   function rejectInterruptedInspections(): readonly string[] {
     const failure: ProjectFailure = {
       status: 503,
@@ -1152,6 +1178,7 @@ export function projectReceiptStore(ctx: ReceiptContext) {
     requireProtectedSetup,
     rejectInterruptedInspections,
     rejectInterruptedMcpProbes,
+    rejectInterruptedProjectSetups,
     completeInspection: (receipt: ProjectReceipt) => {
       if (receipt.phase !== "completed" || !receipt.preview) conflict();
 

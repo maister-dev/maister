@@ -316,6 +316,7 @@ export async function start(
     app.get("/_workload/quiescence", async (_req, reply) => {
       if (!hostState.runtimeStorageAvailable()) return reply.code(503).send();
       if (registry.size() > 0 || hostState.pendingSessionProcesses().length > 0 ||
+          hostState.hasUnretiredIsolationScopes() ||
           hostState.outstandingWorkspaceWorkloads() || !runnerChecks.fenceIdleChecks()) return reply.code(409).send();
       return reply.send(identity);
     });
@@ -324,6 +325,7 @@ export async function start(
       const outbox = hostState.runtimeEventOutboxStats();
       const next = hostState.nextRuntimeEventPosition();
       if (runnerChecks.busy() || registry.size() !== 0 || hostState.pendingSessionProcesses().length !== 0 ||
+        hostState.hasUnretiredIsolationScopes() ||
         outbox.unacknowledgedCount !== 0 || outbox.acknowledgedThrough === null ||
         next.streamId !== outbox.streamId ||
         BigInt(next.sequence) !== BigInt(outbox.acknowledgedThrough) + 1n)

@@ -303,9 +303,11 @@ static int execute_confined(char **arguments, char **environment,
         close(APPLIED_FD);
     }
 
-    // SETEXEC retains the process identity that the supervisor started and
-    // atomically closes exec_error_fd (FD_CLOEXEC + POSIX_SPAWN_CLOEXEC_DEFAULT)
-    // on success so the monitor distinguishes genuine workload exit 125 from refusal.
+    // Write 'X' right before SETEXEC so the monitor can distinguish pre-exec
+    // signal death (0 bytes), pre-exec refusal ('R'), exec failure ('X','R'),
+    // and successful posix_spawn(SETEXEC) (exact single 'X' followed by CLOEXEC EOF).
+    if (exec_error_fd >= 0 && write_exact(exec_error_fd, "X", 1) != 0)
+        return refuse_confined(exec_error_fd, "exec marker");
     posix_spawn(NULL, arguments[1], &descriptors, &attributes, &arguments[1], environment);
     return refuse_confined(exec_error_fd, "exec");
 }
@@ -722,12 +724,20 @@ static int supervise(char **arguments, char **environment, int timeout_ms, int64
     int status;
     if (reap(child, &status) != 0)
         return refuse("worker retirement");
-    char exec_marker = 0;
-    ssize_t exec_read;
-    do { exec_read = read(exec_error[0], &exec_marker, 1); }
-    while (exec_read < 0 && errno == EINTR);
+    char exec_buf[2] = { 0, 0 };
+    size_t exec_bytes = 0;
+    while (exec_bytes < sizeof(exec_buf)) {
+        const ssize_t n = read(exec_error[0], exec_buf + exec_bytes, sizeof(exec_buf) - exec_bytes);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            exec_bytes = 0;
+            break;
+        }
+        if (n == 0) break;
+        exec_bytes += (size_t)n;
+    }
     close(exec_error[0]);
-    const bool worker_exec_succeeded = (exec_read == 0);
+    const bool worker_exec_succeeded = (exec_bytes == 1 && exec_buf[0] == 'X');
     if (coalition != NULL &&
         acknowledge_coalition_retirement(*coalition, watcher[0], monitor[1]) != 0)
         return refuse("coalition acknowledgement");
@@ -737,15 +747,17 @@ static int supervise(char **arguments, char **environment, int timeout_ms, int64
         return refuse("coalition retirement");
     if (event == SCOPE_ERROR)
         return refuse("scope event");
-    const int expired = event == SCOPE_DEADLINE &&
+    const bool monitor_killed = event != SCOPE_EXIT &&
         WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL;
+    const int expired = event == SCOPE_DEADLINE && monitor_killed;
     if (coalition == NULL && write_exact(RETIRED_FD, expired ? "T" : "1", 1) != 0) {
         return refuse("retirement evidence");
     }
-    if (command_exit_proof && event == SCOPE_EXIT && worker_exec_succeeded) {
+    if (command_exit_proof && worker_exec_succeeded && !monitor_killed) {
         // The watcher proved emptiness, the monitor checked its final membership,
-        // and EOF on exec_error proved posix_spawn(SETEXEC) succeeded — so a
-        // genuine workload exit 125 is distinct from a gate refusal.
+        // and the single 'X'+EOF marker proved posix_spawn(SETEXEC) succeeded —
+        // emit exit/signal proof even if SCOPE_STOP/SCOPE_DEADLINE raced a natural
+        // worker exit, so a genuine exit 0/125/signal is distinct from gate refusal.
         char proof[16];
         int length = 0;
         if (WIFEXITED(status)) {

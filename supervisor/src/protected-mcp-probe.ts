@@ -388,24 +388,43 @@ export async function applyProtectedMcpProbe(
           ? { requiredTools: effectiveRequiredTools }
           : {}),
       };
-      const result = await qualification.run(spec, () => {
-        executed = true;
-      });
+      let verifiedRetirement:
+        | Awaited<ReturnType<typeof qualification.run>>["completion"]["retirement"]
+        | undefined;
+      try {
+        const result = await qualification.run(spec, () => {
+          executed = true;
+        });
 
-      if (!result.ok) {
-        state.isolation.retire(result.completion.retirement);
+        verifiedRetirement = result.completion.retirement;
+        if (!result.ok) {
+          state.isolation.retire(result.completion.retirement);
 
-        return reject();
+          return reject();
+        }
+        qualification.assertCompletionAuthority();
+        assertCurrent();
+
+        return ledger.complete(
+          claim,
+          emptyProbeResult(claim.operationId),
+          undefined,
+          result.completion,
+        );
+      } catch (postRunError) {
+        if (verifiedRetirement) {
+          // Preserve verified scope_empty retirement even if post-run completion
+          // authority or storage threw, rather than holding an empty scope.
+          if (state.isolation.getOperation(claim.operationId)?.phase !== "retired") {
+            state.isolation.retire(verifiedRetirement);
+          }
+          if (ledger.lookup(claim)?.phase === "accepted") {
+            ledger.markIndeterminate(claim);
+          }
+          throw postRunError;
+        }
+        throw postRunError;
       }
-      qualification.assertCompletionAuthority();
-      assertCurrent();
-
-      return ledger.complete(
-        claim,
-        emptyProbeResult(claim.operationId),
-        undefined,
-        result.completion,
-      );
     } catch (error) {
       if (!executed) {
         if (
@@ -426,7 +445,9 @@ export async function applyProtectedMcpProbe(
           return reject();
         }
       }
-      qualification.hold();
+      if (state.isolation.getOperation(claim.operationId)?.phase !== "retired") {
+        qualification.hold();
+      }
       if (ledger.lookup(claim)?.phase === "accepted")
         ledger.markIndeterminate(claim);
       throw error;

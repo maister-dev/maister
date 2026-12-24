@@ -347,6 +347,9 @@ async function applySetup(
 
       // Exclusive creation survives process death. A missing verified receipt
       // never authorizes a second process, even for a changed generation.
+      let protectedResult:
+        | Awaited<ReturnType<NonNullable<typeof isolation>["run"]>>
+        | undefined;
       try {
         const remaining = Date.parse(claim.deadline) - Date.now();
 
@@ -370,7 +373,7 @@ async function applySetup(
         const launchRemaining = Date.parse(claim.deadline) - Date.now();
 
         if (launchRemaining <= 0) return await rejectSetup(false);
-        const protectedResult = isolation
+        protectedResult = isolation
           ? await isolation.run(
               await assertCanonicalDirectoryNoFollow(cwd),
               () => {
@@ -456,7 +459,17 @@ async function applySetup(
         }
         if (ownerCreated && !executed)
           await unlink(owner).catch(() => undefined);
-        isolation?.hold();
+        if (
+          protectedResult?.completion.retirement &&
+          state.isolation.getOperation(claim.operationId)?.phase !== "retired"
+        ) {
+          // Scope already proved empty; retire instead of holding an empty scope.
+          state.isolation.retire(protectedResult.completion.retirement);
+        } else if (
+          state.isolation.getOperation(claim.operationId)?.phase !== "retired"
+        ) {
+          isolation?.hold();
+        }
         if (receipts.lookup(claim)?.phase === "accepted")
           receipts.markIndeterminate(claim);
         throw error;
