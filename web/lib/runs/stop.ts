@@ -2,7 +2,7 @@ import "server-only";
 
 import type { Run } from "@/lib/db/schema";
 import type { Db } from "@/lib/execution-host/db";
-import type { StopWorkbenchRunResult } from "@/lib/workbench-lifecycle/service";
+import type { StopWorkbenchRunResult } from "@/lib/workbench-lifecycle/types";
 import type { AddressedStopClaim } from "@/lib/execution-host/workspace-stop";
 
 import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
@@ -67,11 +67,9 @@ import {
   unavailableScratchRun,
 } from "@/lib/scratch-runs/visibility";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
-import {
-  recordProjectRunStopped,
-  stopWorkbenchRun,
-  workbenchLifecycleDepsForUser,
-} from "@/lib/workbench-lifecycle/service";
+import { recordProjectRunStopped } from "@/lib/workbench-lifecycle/claims";
+import { workbenchLifecycleDepsForUser } from "@/lib/workbench-lifecycle/deps";
+import { stopWorkbenchRun } from "@/lib/workbench-lifecycle/stop";
 
 const log = pino({ name: "run-stop", level: process.env.LOG_LEVEL ?? "info" });
 

@@ -3095,7 +3095,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
-      "lib/workbench-lifecycle/service.ts",
+      "lib/workbench-lifecycle/deps.ts",
       "repository-worktree",
       "worktree, repository, package and capability materialization on the shared checkout — Stage C repository cut",
       [["worktreeExists", "node:fs/promises.access", "stat"]],
