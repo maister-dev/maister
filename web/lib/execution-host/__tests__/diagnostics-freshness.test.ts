@@ -38,7 +38,7 @@ const FRESHNESS_CLASSES: Record<string, FreshnessClass> = {
   "lib/execution-host/client.ts": "fresh",
   "lib/execution-host/owned-session-create.ts": "fresh",
   "lib/execution-host/registrar.ts": "fresh",
-  "lib/flows/graph/runner-graph.ts": "fresh",
+  "lib/flows/graph/runner/capabilities.ts": "fresh",
   "lib/services/runs.ts": "fresh",
 };
 

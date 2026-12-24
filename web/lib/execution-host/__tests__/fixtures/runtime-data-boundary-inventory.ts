@@ -236,7 +236,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
-      "lib/flows/graph/runner-graph.ts",
+      "lib/flows/graph/runner/capabilities.ts",
       "repository-worktree",
       "Prepare the selected skill view for the current Run and node attempt.",
       [
