@@ -2530,6 +2530,8 @@ it("IT-ISO-10 protects a project setup receipt before any Run and reopens a lost
         state: "retired", isolationIntent: null, compactedAt: expect.any(Date), executionId,
         physicalRetiredAt: new Date(retirement.observedAt),
       });
+      // R2-03: same-material reservation replay stays idempotent after compaction.
+      expect(await reserve()).toBe(operationId);
       await db.update(projectDependencyAttempts).set({ dueAt: new Date(0) })
         .where(eq(projectDependencyAttempts.id, dependencyAttempt.id));
       await serviceDependency(db, AbortSignal.timeout(5_000), dependencyAttempt.id);

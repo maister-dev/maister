@@ -51,6 +51,7 @@ import {
   protectProjectSetup,
   protectedSetupUnavailable,
   readOwnedSetup,
+  readOwnedSetupRecord,
 } from "./project-setup-isolation";
 
 const log = pino({ name: "project-setup-authority" });
@@ -261,9 +262,10 @@ export async function reserveProtectedDependencySetup(
       receipt.hostStoreId === command.storeId &&
       receipt.materialKey === command.materialKey);
     if (same && same.receipt.status !== "failed") {
-      const previous = readOwnedSetup(same.operation);
+      const previous = readOwnedSetupRecord(same.operation);
       if (
-        !previous.isolationIntent ||
+        (!previous.compacted && !previous.isolationIntent) ||
+        previous.setup.materialKey !== command.materialKey ||
         same.operation.isolationDecision?.policyDigest !== decision.policyDigest ||
         workspaceEvidenceDigest(same.operation.isolationDecision.sourceRevisions) !==
           workspaceEvidenceDigest(decision.sourceRevisions)

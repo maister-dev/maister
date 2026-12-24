@@ -211,6 +211,7 @@ export async function failCheckpointedFlowPermission(
       input.id,
       null,
       prepared.inputReceipt.body!,
+      { transportState: "acknowledged" },
     );
 
     if (!settled.changed && settled.row?.state !== "failed")

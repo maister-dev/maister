@@ -241,8 +241,12 @@ async function reconcilePermission(
     return;
   await db.transaction(async (tx) => {
     const settled = rejected
-      ? await markFailed(tx, input.id, null, receipt.body)
-      : await markSucceeded(tx, input.id, null, receipt.body);
+      ? await markFailed(tx, input.id, null, receipt.body, {
+          transportState: "acknowledged",
+        })
+      : await markSucceeded(tx, input.id, null, receipt.body, {
+          transportState: "acknowledged",
+        });
 
     if (
       !settled.changed &&

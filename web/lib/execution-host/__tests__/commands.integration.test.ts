@@ -13,6 +13,7 @@ import pino from "pino";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import * as fullSchema from "@/lib/db/schema";
+import { freshQualificationSafetyReason } from "@/lib/agents/retry-guards";
 import {
   holdOutboundCommandForReceipt,
   recordOutboundPreflightRefusal,
@@ -986,5 +987,63 @@ describe("prompt receipt reconciliation", () => {
       nextAttemptAt: null,
     });
     expect(wasProvenUnsent(afterRace!)).toBe(true);
+  });
+
+  it("R2-02: markSucceeded transitions dispatching transportState to acknowledged so fresh_qualification retry stays eligible", async () => {
+    const taskId = `task-r2-02-${randomUUID().slice(0, 8)}`;
+    await db.insert(fullSchema.tasks).values({
+      id: taskId,
+      projectId,
+      number: 99,
+      title: "R2-02 retry eligibility",
+      prompt: "Verify R2-02 fresh_qualification eligibility after immediate ACK",
+      status: "in_progress",
+      position: 0,
+    });
+    const runId = `run-r2-02-${randomUUID().slice(0, 8)}`;
+    await db.insert(fullSchema.runs).values({
+      id: runId,
+      projectId,
+      taskId,
+      runKind: "agent",
+      workspaceMode: "host_owned",
+      flowVersion: "1.0.0",
+      status: "Running",
+      startedAt: new Date(),
+    });
+    const assignment = await db.transaction((tx) =>
+      mintAssignment(tx as unknown as Db, { runId, hostId, reason: "launch" }),
+    );
+    const cmd = await insertCommand(db, {
+      runId,
+      assignmentId: assignment.id,
+      hostId,
+      assignmentEpoch: assignment.epoch,
+      kind: "session.cancel",
+      payload: { reason: "r2-02-immediate-ack" },
+      maxAttempts: 3,
+    });
+
+    const claimed = await claimDelivering(db, cmd.id, 0);
+    expect(claimed.changed).toBe(true);
+    expect(claimed.row?.transportState).toBe("dispatching");
+
+    const succeeded = await markSucceeded(db, cmd.id, 1, { ok: true });
+    expect(succeeded.changed).toBe(true);
+    expect(succeeded.row?.state).toBe("succeeded");
+    expect(succeeded.row?.transportState).toBe("acknowledged");
+
+    const endedAt = new Date();
+    await db
+      .update(fullSchema.executionAssignments)
+      .set({ state: "released", endedAt, releasedReason: "failed" })
+      .where(eq(fullSchema.executionAssignments.id, assignment.id));
+    const [failedRun] = await db
+      .update(fullSchema.runs)
+      .set({ status: "Failed", endedAt })
+      .where(eq(fullSchema.runs.id, runId))
+      .returning();
+
+    expect(await freshQualificationSafetyReason(db, failedRun!)).toBeNull();
   });
 });

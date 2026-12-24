@@ -34,7 +34,7 @@ import {
 } from "./launch-v2";
 
 import { tasks, projects } from "@/lib/db/schema";
-import { MaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { loadProjectRunnerCatalog } from "@/lib/acp-runners/catalog";
 import {
   bindTaskLaunchPlacementToken,
@@ -229,26 +229,34 @@ export async function taskLaunchOptionsSnapshot(
 
     return { settings, settingsToken: request.expectedSettingsToken };
   })();
-  const [state, runners, directFallbackPlacement, enrolled] = await Promise.all(
-    [
-      taskLaunchPreviewState(db, row.task.id),
-      loadProjectRunnerCatalog(db, row.project, {
-        executionHostId: selection.executionHostId,
-      }),
-      placement
-        ? Promise.resolve(null)
-        : resolveTaskLaunchPlacement(db, row.project, undefined).catch(
-            () => null,
-          ),
-      viewer?.actorId
-        ? projectEnrolledLaunchChoices(
-            db,
-            row.project,
-            viewer.actorId,
-          ).catch(() => ({ hosts: [], nextCursor: null }))
-        : Promise.resolve(null),
-    ],
-  );
+  const state = await taskLaunchPreviewState(db, row.task.id);
+  const runners = await loadProjectRunnerCatalog(db, row.project, {
+    executionHostId: selection.executionHostId,
+  });
+  let directFallbackPlacement: Awaited<
+    ReturnType<typeof resolveTaskLaunchPlacement>
+  > | null = null;
+  if (!placement) {
+    try {
+      directFallbackPlacement = await resolveTaskLaunchPlacement(
+        db,
+        row.project,
+        undefined,
+      );
+    } catch (error) {
+      const reason = isMaisterError(error) ? error.details?.reason : undefined;
+      if (
+        reason !== "host_ineligible" &&
+        reason !== "launch_policy_requires_v2" &&
+        reason !== "launch_execution_host_unavailable"
+      )
+        throw error;
+    }
+  }
+  const enrolled =
+    agentPlacement && settings.kind === "agent" && viewer?.actorId
+      ? await projectEnrolledLaunchChoices(db, row.project, viewer.actorId)
+      : null;
   const executionHostOptions =
     placement?.hostOptions ?? directFallbackPlacement?.hostOptions;
   const previewSelection = {

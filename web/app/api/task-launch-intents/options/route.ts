@@ -35,53 +35,72 @@ export async function GET(request: Request): Promise<NextResponse> {
     if (versioned) selectionUrl.searchParams.delete("placement");
     const selection = readTaskLaunchOptions(new Request(selectionUrl));
     const db = getDb();
-    const [task] = await db
-      .select({ projectId: tasks.projectId })
-      .from(tasks)
-      .where(eq(tasks.id, selection.taskId));
-
-    if (!task) throw launchRefusal("launch_not_found", "PRECONDITION");
     try {
-      const active = await db.transaction(async (tx) => {
-        await assertTaskLaunchUserAuthority(tx, task.projectId, user.id, ["launchRun"]);
-        return lifecycle ? activeVersionedTaskLaunch(tx, task.projectId, selection.taskId) : null;
-      });
-      if (lifecycle) {
-        const acceptsJson = request.headers.get("accept")?.split(",").some((media) => media.trim().toLowerCase() === "application/json");
+      return await db.transaction(async (tx) => {
+        const [task] = await tx
+          .select({ projectId: tasks.projectId })
+          .from(tasks)
+          .where(eq(tasks.id, selection.taskId));
 
-        if (acceptsJson && selection.agentId && selection.workspace !== undefined) {
-          const snapshot = await taskLaunchOptionsSnapshot(
-            db,
-            task.projectId,
-            selection,
-            {
-              ...placement,
-              activeLaunch: active,
-            },
-            { actorId: user.id },
-          );
+        if (!task) throw launchRefusal("launch_not_found", "PRECONDITION");
+        await assertTaskLaunchUserAuthority(tx, task.projectId, user.id, [
+          "launchRun",
+        ]);
+        const active = lifecycle
+          ? await activeVersionedTaskLaunch(tx, task.projectId, selection.taskId)
+          : null;
 
-          return NextResponse.json(snapshot, {
-            headers: { "Cache-Control": "private, no-store", Vary: "Accept" },
+        if (lifecycle) {
+          const acceptsJson = request.headers
+            .get("accept")
+            ?.split(",")
+            .some((media) => media.trim().toLowerCase() === "application/json");
+
+          if (
+            acceptsJson &&
+            selection.agentId &&
+            selection.workspace !== undefined
+          ) {
+            const snapshot = await taskLaunchOptionsSnapshot(
+              tx,
+              task.projectId,
+              selection,
+              {
+                ...placement,
+                activeLaunch: active,
+              },
+              { actorId: user.id },
+            );
+
+            return NextResponse.json(snapshot, {
+              headers: { "Cache-Control": "private, no-store", Vary: "Accept" },
+            });
+          }
+          const preview = await taskLaunchV2Preview(tx, selection.taskId, {
+            ...selection,
+            ...placement,
+          });
+          return taskLaunchLifecycleResponse({
+            ...preview,
+            activeLaunch: active?.receipt ?? null,
           });
         }
-        const preview = await taskLaunchV2Preview(db, selection.taskId, { ...selection, ...placement });
-        return taskLaunchLifecycleResponse({ ...preview, activeLaunch: active?.receipt ?? null });
-      }
-      if (versioned)
-        return taskLaunchV2Response(await taskLaunchV2Preview(
-          db, selection.taskId, { ...selection, ...placement },
-        ));
-      const snapshot = await taskLaunchOptionsSnapshot(
-        db,
-        task.projectId,
-        selection,
-        undefined,
-        { actorId: user.id },
-      );
+        if (versioned)
+          return taskLaunchV2Response(
+            await taskLaunchV2Preview(tx, selection.taskId, {
+              ...selection,
+              ...placement,
+            }),
+          );
+        const snapshot = await taskLaunchOptionsSnapshot(
+          tx,
+          task.projectId,
+          selection,
+        );
 
-      return NextResponse.json(snapshot, {
-        headers: { "Cache-Control": "no-store", Vary: "Accept" },
+        return NextResponse.json(snapshot, {
+          headers: { "Cache-Control": "no-store", Vary: "Accept" },
+        });
       });
     } catch (error) {
       if (isMaisterError(error) && error.code === "UNAUTHORIZED")

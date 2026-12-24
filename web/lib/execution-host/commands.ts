@@ -464,10 +464,10 @@ export async function markSucceeded(
       state: "succeeded",
       completedAt: now,
       result,
-      transportState:
-        opts.transportState ??
-        sql`CASE WHEN ${executionCommands.transportState} IN ('unknown', 'reconciliation_required')
-          THEN 'acknowledged' ELSE ${executionCommands.transportState} END`,
+      // Every command transitioning from delivering/accepted into succeeded
+      // was acknowledged by the host; leaving `dispatching` would falsely
+      // block fresh_qualification retries.
+      transportState: opts.transportState ?? "acknowledged",
     },
     { ...opts, now },
   );

@@ -686,6 +686,23 @@ export function readProjectSetup(input: unknown): ProjectSetup {
   return claim;
 }
 
+/**
+ * Verified parser for compacted terminal protected dependency_setup rows whose
+ * private `isolationIntent` was atomically stripped at receipt retirement.
+ * Callers must pair this with stored row ownership, `retiredAt`, and digest
+ * checks rather than using it for live/unretired delivery or receipt checks.
+ */
+export function readCompactedProjectSetup(input: unknown): ProjectSetup {
+  if (
+    typeof input !== "object" ||
+    input === null ||
+    Array.isArray(input) ||
+    Object.hasOwn(input, "isolationIntent")
+  )
+    throw new Error("Compacted dependency setup must not retain isolationIntent");
+  return readProjectSetupFields(input);
+}
+
 function readProjectSetupFields(input: unknown): ProjectSetup {
   const r = exactRecord(input, [
     ...lookupFields,

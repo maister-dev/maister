@@ -28,7 +28,11 @@ import { runCapabilityRevisionSetup } from "@/lib/capabilities/import";
 import { settleTrustedPackageSetup } from "@/lib/packages/attach";
 import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
 import { reserveProtectedDependencySetup } from "@/lib/execution-host/project-setup-authority";
-import { mayReplaceUnstartedSetup, protectedSetupUnavailable, readOwnedSetup } from "@/lib/execution-host/project-setup-isolation";
+import {
+  mayReplaceUnstartedSetup,
+  protectedSetupUnavailable,
+  readOwnedSetupRecord,
+} from "@/lib/execution-host/project-setup-isolation";
 
 function changed(): never {
   throw new MaisterError(
@@ -50,7 +54,7 @@ async function protectedCapabilitySetupPending(
     if (
       !operation ||
       operation.projectId !== claim.projectId ||
-      readOwnedSetup(operation).memberId !== memberId ||
+      readOwnedSetupRecord(operation).setup.memberId !== memberId ||
       operation.isolationCaptureVersion !== 1
     )
       protectedSetupUnavailable();

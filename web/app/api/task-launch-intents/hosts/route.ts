@@ -20,16 +20,28 @@ export async function GET(request: Request): Promise<Response> {
     const task = projectTaskId.safeParse(new URL(request.url).searchParams.get("taskId"));
     if (!task.success) throw new MaisterError("CONFIG", "Supply the task ID whose eligible supervisors are requested");
     return await getDb().transaction(async (tx) => {
-      const [project] = await tx.select({ id: projects.id, executionHostSourceRevision: projects.executionHostSourceRevision })
-        .from(tasks).innerJoin(projects, eq(tasks.projectId, projects.id))
-        .where(and(eq(tasks.id, task.data), isNull(projects.archivedAt)));
-      if (!project) throw launchRefusal("launch_not_found", "PRECONDITION");
+      const [taskRow] = await tx
+        .select({ projectId: tasks.projectId })
+        .from(tasks)
+        .where(eq(tasks.id, task.data));
+      if (!taskRow) throw launchRefusal("launch_not_found", "PRECONDITION");
       try {
-        await assertTaskLaunchUserAuthority(tx, project.id, actor.id, ["launchRun"]);
+        await assertTaskLaunchUserAuthority(tx, taskRow.projectId, actor.id, [
+          "launchRun",
+        ]);
       } catch (error) {
-        if (isMaisterError(error) && error.code === "UNAUTHORIZED") throw launchRefusal("launch_not_found", "PRECONDITION");
+        if (isMaisterError(error) && error.code === "UNAUTHORIZED")
+          throw launchRefusal("launch_not_found", "PRECONDITION");
         throw error;
       }
+      const [project] = await tx
+        .select({
+          id: projects.id,
+          executionHostSourceRevision: projects.executionHostSourceRevision,
+        })
+        .from(projects)
+        .where(and(eq(projects.id, taskRow.projectId), isNull(projects.archivedAt)));
+      if (!project) throw launchRefusal("launch_not_found", "PRECONDITION");
       return privateJson(await projectEnrolledLaunchChoices(tx, project, actor.id, request.url));
     });
   } catch (error) {

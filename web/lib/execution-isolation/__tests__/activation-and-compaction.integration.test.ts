@@ -19,7 +19,10 @@ import {
   users,
 } from "@/lib/db/schema";
 import { activeMcpProbe } from "@/lib/execution-host/project-mcp-authority";
-import { readOwnedSetup } from "@/lib/execution-host/project-setup-isolation";
+import {
+  readOwnedSetup,
+  readOwnedSetupRecord,
+} from "@/lib/execution-host/project-setup-isolation";
 import {
   captureOptionalProjectOperationIsolation,
   captureOptionalRunIsolation,
@@ -337,8 +340,24 @@ describe("P1-06 activation/drain optional capture & Spec-Retention protected ope
           .returning();
       });
 
-      // activeMcpProbe must NOT reject an optional (required: false) v1 capture with isolation_unavailable
-      await expect(activeMcpProbe(db, probeRow)).rejects.not.toMatchObject({
+      // Test-1: activeMcpProbe passes the isolation gate for optional (required: false) v1 capture
+      // and reaches the expected post-gate binding check (`project_binding_required`).
+      await expect(activeMcpProbe(db, probeRow)).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "project_binding_required" },
+      });
+
+      // Negative control: a required: true capture on the ordinary activeMcpProbe path MUST refuse
+      // with `isolation_unavailable` at the isolation gate.
+      const requiredProbeRow = {
+        ...probeRow,
+        isolationDecision: {
+          ...probeRow.isolationDecision!,
+          required: true,
+        },
+      };
+      await expect(activeMcpProbe(db, requiredProbeRow)).rejects.toMatchObject({
+        code: "PRECONDITION",
         details: { reason: "isolation_unavailable" },
       });
     }
@@ -575,5 +594,35 @@ describe("P1-06 activation/drain optional capture & Spec-Retention protected ope
     expect("isolationIntent" in compactedOp.requestPayload).toBe(false);
     expect(compactedBinding.compactedAt).not.toBeNull();
     expect(compactedBinding.isolationIntent).toBeNull();
+
+    // R2-03 + Test-5: compacted terminal recovery reader succeeds with verified
+    // ownership & digests while live `readOwnedSetup` stays strictly closed.
+    const owned = readOwnedSetupRecord(compactedOp);
+    expect(owned.compacted).toBe(true);
+    expect(owned.isolationIntent).toBeUndefined();
+    expect(owned.setup.operationId).toBe(opId);
+    expect(owned.setup.memberId).toBe(setupBase.memberId);
+    expect(owned.setup.materialKey).toBe(unsigned.materialKey);
+    expect(owned.setup.requestDigest).toBe(requestPayload.requestDigest);
+
+    // Live/unretired reader refuses compacted payloads without isolationIntent.
+    expect(() => readOwnedSetup(compactedOp)).toThrow();
+
+    // Tampered compacted authority digest or leaked receiptRef is refused.
+    expect(() =>
+      readOwnedSetupRecord({
+        ...compactedOp,
+        receiptRef: "leaked",
+      }),
+    ).toThrow();
+    expect(() =>
+      readOwnedSetupRecord({
+        ...compactedOp,
+        requestPayload: {
+          ...(compactedOp.requestPayload as Record<string, unknown>),
+          authorityDigest: "0".repeat(64),
+        },
+      }),
+    ).toThrow();
   });
 });

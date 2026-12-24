@@ -9,7 +9,12 @@ import type { ActiveDeliveryLease } from "./enrollment/session-lease";
 import { and, eq, ne } from "drizzle-orm";
 
 import { resolveIsolationPolicy } from "../../../runtime/isolation-access-policy";
-import { readProjectReceipt, readProjectSetupRequest, setupOperationDigest } from "../../../runtime/execution-host-project-operation";
+import {
+  readCompactedProjectSetup,
+  readProjectReceipt,
+  readProjectSetupRequest,
+  setupOperationDigest,
+} from "../../../runtime/execution-host-project-operation";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { loadRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
 import { executionHosts, executionIsolationBindings as bindings, projectHostOperations } from "@/lib/db/schema";
@@ -136,6 +141,54 @@ export function readOwnedSetup(row: Operation): ProjectSetupRequest {
   ))
     protectedSetupUnavailable();
   return request;
+}
+
+export type OwnedSetupRecord = Readonly<{
+  setup: ProjectSetup;
+  isolationIntent?: IsolationIntent;
+  compacted: boolean;
+}>;
+
+/**
+ * Ownership reader for terminal/replay setup consumers that may run after
+ * receipt retirement has atomically stripped `isolationIntent` and `receiptRef`.
+ * Live/unretired rows still go through strict `readOwnedSetup`.
+ */
+export function readOwnedSetupRecord(row: Operation): OwnedSetupRecord {
+  const protectedSetup = isProtectedSetupOperation(row);
+  if (protectedSetup && row.retiredAt !== null) {
+    const terminal =
+      row.state === "succeeded" ||
+      row.state === "failed" ||
+      row.state === "cancelled";
+    if (!terminal || row.receiptRef !== null) protectedSetupUnavailable();
+    let setup: ProjectSetup;
+    try {
+      setup = readCompactedProjectSetup(row.requestPayload);
+    } catch {
+      protectedSetupUnavailable();
+    }
+    if (
+      row.purpose !== "dependency_setup" ||
+      setup.projectId !== row.projectId ||
+      setup.storeId !== row.hostStoreId ||
+      setup.hostId !== row.executionHostId ||
+      setup.operationId !== row.id ||
+      setup.requestDigest !== row.requestDigest ||
+      setup.deadline !== row.deadlineAt.toISOString() ||
+      row.isolationDecision?.required !== true ||
+      row.isolationDecision.sourceRevisions.authorityDigest !==
+        setup.authorityDigest
+    )
+      protectedSetupUnavailable();
+    return { setup, compacted: true };
+  }
+  const request = readOwnedSetup(row);
+  return {
+    setup: request,
+    isolationIntent: request.isolationIntent,
+    compacted: false,
+  };
 }
 
 function proofContext(value: Pick<IsolationIntent, "owner" | "target" | "policyDigest">) {

@@ -229,14 +229,19 @@ export async function projectEnrolledLaunchChoices(
   const { rows } = await db.execute<{ id: string; displayName: string }>(sql`
     SELECT host.id, host.display_name AS "displayName"
     FROM execution_host_project_grants scope
+    JOIN projects project ON project.id = scope.project_id
     JOIN execution_host_enrollments enrollment ON enrollment.host_id = scope.host_id
     JOIN execution_hosts host ON host.id = scope.host_id
     LEFT JOIN users owner ON owner.id = enrollment.owner_user_id
     LEFT JOIN execution_host_project_offers offer ON offer.host_id = scope.host_id
       AND offer.project_id = scope.project_id AND offer.revision = scope.offer_revision
     WHERE scope.project_id = ${project.id}
+      AND project.archived_at IS NULL
+      AND scope.source_revision = project.execution_host_source_revision::text
       AND scope.source_revision = ${project.executionHostSourceRevision.toString()}
-      AND scope.revoked_at IS NULL AND host.retired_at IS NULL AND enrollment.credential_revoked_at IS NULL
+      AND scope.revoked_at IS NULL AND host.retired_at IS NULL
+      AND host.kind = 'outbound'
+      AND enrollment.credential_revoked_at IS NULL
       AND (enrollment.owner_user_id IS NULL OR (owner.account_status = 'active'
         AND offer.revision IS NOT NULL AND offer.withdrawn_at IS NULL))
       ${after ? sql`AND (host.display_name, host.id) > (${after.displayName}, ${after.id})` : sql``}
