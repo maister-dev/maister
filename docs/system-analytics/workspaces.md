@@ -1204,7 +1204,7 @@ remove from a sibling repo that never registered it.
 - Supervisor wire: `contextMounts[]` on `POST /sessions` —
   [`../api/supervisor.openapi.yaml`](../api/supervisor.openapi.yaml),
   [`../supervisor.md`](../supervisor.md) (`MAISTER_CONTEXT_REPOS` child env).
-- Source: `web/lib/worktree.ts` (`addDetachedWorktree`, `removeWorktree`),
+- Source: `web/lib/worktree.ts` (facade) + `web/lib/worktree/lifecycle.ts` (`addDetachedWorktree`, `removeWorktree`),
   `web/lib/context-mounts/service.ts` (resolve + materialize + release),
   `web/lib/context-mounts/launch.ts` (the snapshot write),
   `web/lib/context-mounts/types.ts` (`contextMountsToWire`, the snapshot→wire
@@ -1256,8 +1256,14 @@ remove from a sibling repo that never registered it.
   [`artifacts.md`](artifacts.md) (promotion `commit_set`/`diff` artifact),
   [`workbench.md`](workbench.md) (the worktree is the **tracked-file
   source** for the read-only file-tree + base→run diff).
-- Source: `web/lib/worktree.ts`; scratch recovery routes under
+- Source: `web/lib/worktree.ts` (facade) + `web/lib/worktree/*` (`branches.ts`,
+  `delivery-history.ts`, `diff.ts`, `git-exec.ts`, `lifecycle.ts`, `preview.ts`,
+  `promotion.ts`, `remotes.ts`, `schemas.ts`, `sync.ts`, `tree.ts`,
+  `working-tree.ts`); scratch recovery routes under
   `web/app/api/scratch-runs/[runId]/recover/`. **(Implemented)**
-  `web/lib/runs/promote.ts` (shared `promoteRun`), `web/lib/runs/pr-adapter.ts`.
+  `web/lib/runs/promote.ts` (shared `promoteRun` facade) + `web/lib/runs/promote/*`
+  (`types.ts`, `queries.ts`, `shared-tree.ts`, `addressed.ts`,
+  `merge-delivery.ts`, `pull-request.ts`, `workspace-flow.ts`, `scratch.ts`),
+  `web/lib/runs/pr-adapter.ts`.
   Full Flow reconciliation remains designed.
 

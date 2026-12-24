@@ -1,3 +1,6 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { defineConfig, globalIgnores } from "eslint/config";
 import unusedImports from "eslint-plugin-unused-imports";
 import typescriptEslint from "@typescript-eslint/eslint-plugin";
@@ -5,7 +8,19 @@ import prettierRecommended from "eslint-plugin-prettier/recommended";
 import stylistic from "@stylistic/eslint-plugin";
 import globals from "globals";
 import tsParser from "@typescript-eslint/parser";
-import { importX } from "eslint-plugin-import-x";
+import { createNodeResolver, importX } from "eslint-plugin-import-x";
+
+const supervisorTsExtensions = [".ts", ".cts", ".mts"];
+const supervisorImportExtensions = [
+  ...supervisorTsExtensions,
+  ".js",
+  ".cjs",
+  ".mjs",
+];
+const supervisorTsconfigPath = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "tsconfig.json",
+);
 
 export default defineConfig([
   globalIgnores([
@@ -33,6 +48,25 @@ export default defineConfig([
       parser: tsParser,
       ecmaVersion: 12,
       sourceType: "module",
+    },
+
+    settings: {
+      "import-x/extensions": supervisorImportExtensions,
+      "import-x/external-module-folders": [
+        "node_modules",
+        "node_modules/@types",
+      ],
+      "import-x/parsers": {
+        "@typescript-eslint/parser": supervisorTsExtensions,
+      },
+      "import-x/resolver-next": [
+        createNodeResolver({
+          extensions: [...supervisorImportExtensions, ".json", ".node"],
+          tsconfig: {
+            configFile: supervisorTsconfigPath,
+          },
+        }),
+      ],
     },
 
     files: ["**/*.ts"],
@@ -89,6 +123,18 @@ export default defineConfig([
           next: ["const", "let", "var"],
         },
       ],
+    },
+  },
+  {
+    files: [
+      "src/host-state.ts",
+      "src/host-state/**",
+      "src/http-api.ts",
+      "src/http-api/**",
+    ],
+
+    rules: {
+      "import-x/no-cycle": ["error", { maxDepth: 8, ignoreExternal: true }],
     },
   },
 ]);

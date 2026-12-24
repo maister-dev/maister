@@ -112,6 +112,19 @@ export async function commitFile(
   return gitIn(cwd, ["rev-parse", "HEAD"]);
 }
 
+// Stage an already-written file in a test repo or worktree and commit it with
+// the fixture's pinned git identity (safe on unborn HEADs and empty HOME).
+export async function commitWorktreeFile(args: {
+  repo: string;
+  file: string;
+  message: string;
+}): Promise<string> {
+  await gitIn(args.repo, ["add", "--", args.file]);
+  await gitIn(args.repo, ["commit", "-q", "-m", args.message]);
+
+  return gitIn(args.repo, ["rev-parse", "HEAD"]);
+}
+
 // Commit onto `branch` of the bare remote from a throwaway clone (someone
 // else's push), creating the branch from `main` when it does not exist yet.
 // Returns the new remote head.

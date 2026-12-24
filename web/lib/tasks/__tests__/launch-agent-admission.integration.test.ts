@@ -2324,7 +2324,8 @@ it("prepares and reuses the actual writable shared child tree while retaining it
     await import("@/lib/tasks/qualification-admission");
   const { addTaskRelation } = await import("@/lib/social/relations");
   const { findSharedTreeWorkspace } = await import("@/lib/runs/shared-tree");
-  const { commitFile, resolveBaseCommit } = await import("@/lib/worktree");
+  const { resolveBaseCommit } = await import("@/lib/worktree");
+  const { commitWorktreeFile } = await import("@/test-support/git-remote-fixture");
   const { stat, readFile } = await import("node:fs/promises");
   const { tryStartRun } = await import("@/lib/scheduler");
   const previousAgents = process.env.MAISTER_MAX_CONCURRENT_AGENTS;
@@ -2409,7 +2410,7 @@ it("prepares and reuses the actual writable shared child tree while retaining it
     const marker = path.join(workspace.worktreePath, "shared-owner-proof.txt");
 
     await writeFile(marker, "Retain the existing shared root bytes\n");
-    await commitFile({
+    await commitWorktreeFile({
       repo: workspace.worktreePath,
       file: "shared-owner-proof.txt",
       message: "Shared child proof",
@@ -2423,7 +2424,7 @@ it("prepares and reuses the actual writable shared child tree while retaining it
       path.join(fixture.repo, "later-main-proof.txt"),
       "A later main revision\n",
     );
-    await commitFile({
+    await commitWorktreeFile({
       repo: fixture.repo,
       file: "later-main-proof.txt",
       message: "Later main proof",

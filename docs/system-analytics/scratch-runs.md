@@ -1079,10 +1079,15 @@ localized feedback, not browser console diagnostics or raw server messages.
   scratch reply projection moved onto the canonical transcript projector; see
   [`hitl.md`](hitl.md) §Gate-chat.
 - Source areas: `web/app/api/scratch-runs/*`,
-  `web/components/scratch/*`, `web/lib/scratch-runs/*`,
+  `web/components/scratch/*`, `web/lib/scratch-runs/service.ts` (facade) +
+  `web/lib/scratch-runs/*` (incl. `service-types.ts`, `ambient-service.ts`,
+  `crash-and-retry.ts`, `branch-publish.ts`, `project-launch-helpers.ts`,
+  `project-launch.ts`, `local-package-assistant.ts`, `message-append.ts`,
+  `queued-dispatch.ts`, `lifecycle-control.ts`),
   `web/lib/capabilities/*`, `web/lib/queries/portfolio.ts`,
-  `web/lib/db/schema.ts`, `web/lib/supervisor-client.ts`, and
-  `supervisor/src/http-api.ts`.
+  `web/lib/db/schema.ts` + `web/lib/db/schema/scratch-product.ts`,
+  `web/lib/supervisor-client.ts`, and
+  `supervisor/src/http-api.ts` + `supervisor/src/http-api/*`.
 
 ## Product workspace (Implemented)
 

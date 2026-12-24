@@ -407,6 +407,10 @@ exists. Both directions are matrix-tested. See [`branch-sync.md`](branch-sync.md
 - Successor for the git actions (ADR-181): [`workbench-git.md`](workbench-git.md)
   — one status-independent policy, publish under a public name, update, PR
   before promotion, discard, re-attach; archive/drop stay here.
-- Source: `web/lib/workbench-lifecycle/*`,
+- Source: `web/lib/workbench-lifecycle/service.ts` (facade) +
+  `web/lib/workbench-lifecycle/*` (`types.ts`, `db.ts`,
+  `orchestrator-cascade.ts`, `context.ts`, `claims.ts`, `deps.ts`,
+  `addressed-disposal.ts`, `removal.ts`, `git-ops.ts`, `stop.ts`,
+  `stop-dispose.ts`, `budget-park.ts`, `policy.ts`),
   `web/components/workbench/lifecycle-actions.tsx`,
-  `web/lib/worktree.ts`.
+  `web/lib/worktree.ts` (facade) + `web/lib/worktree/*`.

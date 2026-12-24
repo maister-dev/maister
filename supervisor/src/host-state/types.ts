@@ -31,7 +31,6 @@ import path from "node:path";
 
 import { EXECUTION_HOST_KEY_PATTERN } from "../../../runtime/execution-host-address";
 import { HostRuntimeEventError } from "../host-runtime-errors";
-import { DEFAULT_RUNTIME_LIMITS } from "../runtime-limits";
 
 export { HostRuntimeEventError };
 
@@ -46,16 +45,6 @@ export const EXECUTION_HOST_PROTOCOL_VERSION = 1;
 // `PRAGMA user_version` of the state file; bumped with every migration.
 export const HOST_STATE_SCHEMA_VERSION = 31;
 
-export const HARD_RUNTIME_EVENT_OUTBOX_BYTES =
-  DEFAULT_RUNTIME_LIMITS.eventHardBytes;
-export const SOFT_RUNTIME_EVENT_OUTBOX_BYTES =
-  DEFAULT_RUNTIME_LIMITS.eventSoftBytes;
-export const TERMINAL_RUNTIME_EVENT_RESERVE_BYTES =
-  DEFAULT_RUNTIME_LIMITS.eventControlBytes;
-export const MAX_RUNTIME_EVENT_OUTBOX_BYTES =
-  HARD_RUNTIME_EVENT_OUTBOX_BYTES + TERMINAL_RUNTIME_EVENT_RESERVE_BYTES;
-export const RUNTIME_EVENT_ACK_PRUNE_GRACE_MS =
-  DEFAULT_RUNTIME_LIMITS.eventAckGraceMs;
 export const RUNTIME_EVENT_PRUNE_INTERVAL_MS = 60 * 60 * 1_000;
 
 export type CommandRetirementProof = {
@@ -458,7 +447,6 @@ export type HostState = {
   ): string | undefined;
   countProjectRepositories(): number;
   applyCompanyBinding(request: CompanyBindingRequest): CompanyBindingOutcome;
-  getCompanyBinding(companyId: string): HostCompanyBindingRow | undefined;
   getActiveCompanyBinding(companyId: string): HostCompanyBindingRow | undefined;
   countActiveCompanyBindings(): number;
   // Realpath of the state dir (null in memory): path checks against it must

@@ -1,3 +1,6 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { defineConfig, globalIgnores } from "eslint/config";
 import unusedImports from "eslint-plugin-unused-imports";
 import typescriptEslint from "@typescript-eslint/eslint-plugin";
@@ -12,7 +15,20 @@ import reactDom from "eslint-plugin-react-dom";
 import reactJsx from "eslint-plugin-react-jsx";
 import reactHooks from "eslint-plugin-react-hooks";
 import jsxA11y from "eslint-plugin-jsx-a11y-x";
-import { importX } from "eslint-plugin-import-x";
+import { createNodeResolver, importX } from "eslint-plugin-import-x";
+
+const webTsExtensions = [".ts", ".tsx", ".cts", ".mts"];
+const webImportExtensions = [
+  ...webTsExtensions,
+  ".js",
+  ".jsx",
+  ".cjs",
+  ".mjs",
+];
+const webTsconfigPath = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "tsconfig.json",
+);
 
 const cronerRestriction = {
   name: "croner",
@@ -154,6 +170,22 @@ export default defineConfig([
       react: {
         version: "detect",
       },
+      "import-x/extensions": webImportExtensions,
+      "import-x/external-module-folders": [
+        "node_modules",
+        "node_modules/@types",
+      ],
+      "import-x/parsers": {
+        "@typescript-eslint/parser": webTsExtensions,
+      },
+      "import-x/resolver-next": [
+        createNodeResolver({
+          extensions: [...webImportExtensions, ".json", ".node"],
+          tsconfig: {
+            configFile: webTsconfigPath,
+          },
+        }),
+      ],
     },
 
     files: ["**/*.ts", "**/*.tsx"],
@@ -313,6 +345,77 @@ export default defineConfig([
 
     rules: {
       "no-restricted-imports": "off",
+    },
+  },
+  {
+    files: [
+      "lib/worktree.ts",
+      "lib/worktree/**",
+      "lib/db/schema.ts",
+      "lib/db/schema/**",
+      "lib/agents/launch.ts",
+      "lib/agents/admission-persist.ts",
+      "lib/agents/session-workspace-prep.ts",
+      "lib/agents/trigger-source.ts",
+      "lib/agents/workspace-paths.ts",
+      "lib/agents/qualification-policy.ts",
+      "lib/agents/launch-types.ts",
+      "lib/agents/launch-runtime.ts",
+      "lib/agents/facade-mcp.ts",
+      "lib/agents/workspace-ref.ts",
+      "lib/agents/execution-binding.ts",
+      "lib/agents/persistent-park.ts",
+      "lib/agents/external-dispatch-guard.ts",
+      "lib/agents/prompt-builder.ts",
+      "lib/agents/profile-mcp.ts",
+      "lib/agents/session-consumer.ts",
+      "lib/agents/interactive-turns.ts",
+      "lib/agents/flow-agent-launch.ts",
+      "lib/agents/session-driver.ts",
+      "lib/agents/admission.ts",
+      "lib/agents/external-launch.ts",
+      "lib/agents/flow-launch-authority.ts",
+      "lib/agents/retry-preparation.ts",
+      "lib/agents/retry-types.ts",
+      "lib/services/hitl.ts",
+      "lib/services/hitl/**",
+      "lib/scratch-runs/service.ts",
+      "lib/scratch-runs/service-types.ts",
+      "lib/scratch-runs/ambient-service.ts",
+      "lib/scratch-runs/crash-and-retry.ts",
+      "lib/scratch-runs/branch-publish.ts",
+      "lib/scratch-runs/project-launch-helpers.ts",
+      "lib/scratch-runs/project-launch.ts",
+      "lib/scratch-runs/local-package-assistant.ts",
+      "lib/scratch-runs/message-append.ts",
+      "lib/scratch-runs/queued-dispatch.ts",
+      "lib/scratch-runs/lifecycle-control.ts",
+      "lib/scratch-runs/idle-resume.ts",
+      "lib/scratch-runs/owned-create-dispatch.ts",
+      "lib/scratch-runs/pending-recovery.ts",
+      "lib/scratch-runs/question-facade.ts",
+      "lib/runs/promote.ts",
+      "lib/runs/promote/**",
+      "lib/runs/stop.ts",
+      "lib/workbench-lifecycle/service.ts",
+      "lib/workbench-lifecycle/**",
+      "lib/workbench-git/publication.ts",
+      "lib/flows/graph/runner-graph.ts",
+      "lib/flows/graph/runner/**",
+    ],
+
+    rules: {
+      // Enforce zero static import cycles across all R2-refactored acyclic
+      // domains; outer dynamic `await import(...)` dispatchers (e.g.
+      // scheduler/gc/sync-target) are tracked separately for R3.
+      "import-x/no-cycle": [
+        "error",
+        {
+          maxDepth: 8,
+          ignoreExternal: true,
+          allowUnsafeDynamicCyclicDependency: true,
+        },
+      ],
     },
   },
 ]);

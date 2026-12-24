@@ -14,7 +14,6 @@ import {
   absolutePathSchema,
   commitMessageSchema,
   gitCommitSchema,
-  repoRelPathSchema,
   RESCUE_REF_ROOT,
   runIdSchema,
   validate,
@@ -367,55 +366,4 @@ export async function discardWorktreeChanges(
   await runGit(wt, ["clean", "-fd", "--quiet"]);
 
   log.info({ worktreePath: wt }, "worktree changes discarded to HEAD");
-}
-
-export type CommitFileArgs = {
-  repo: string;
-  file: string;
-  message: string;
-};
-
-export type CommitFileResult = {
-  usedDefaultAuthor: boolean;
-};
-
-// ADR-093 (persist-config): stage one repo-relative file and commit it. When the
-// host git author is UNSET, supply a default identity PER-FIELD via `-c` (a
-// configured host name/email is never overridden — only the missing one is
-// defaulted) and report `usedDefaultAuthor` so the UI can nudge the operator.
-// Works on an unborn HEAD (the first commit of a fresh `git init` repo). NOT a
-// network op — push is the caller's opt-in step.
-export async function commitFile(
-  args: CommitFileArgs,
-): Promise<CommitFileResult> {
-  const repo = validate(absolutePathSchema, args.repo, "repo");
-  const file = validate(repoRelPathSchema, args.file, "file");
-  const message = validate(commitMessageSchema, args.message, "commitMessage");
-
-  log.info({ repo, file }, "commitFile");
-
-  try {
-    await runGit(repo, ["add", "--", file]);
-
-    const identityArgs = await commitIdentityArgs(repo);
-    const usedDefaultAuthor = identityArgs.length > 0;
-
-    const { stdout, stderr } = await runGit(repo, [
-      ...identityArgs,
-      "commit",
-      "-m",
-      message,
-    ]);
-
-    log.info({ repo, file, usedDefaultAuthor }, "commitFile done");
-    log.debug({ stdout, stderr }, "commitFile git output");
-
-    return { usedDefaultAuthor };
-  } catch (err) {
-    throw new MaisterError(
-      "PRECONDITION",
-      `git commit failed: ${errorText(err) || asError(err).message}`,
-      { cause: asError(err) },
-    );
-  }
 }

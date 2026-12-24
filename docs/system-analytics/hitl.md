@@ -1768,8 +1768,12 @@ commented rework, even at the `max_decision_reworks` bound.
   loop-exhaustion refusal).
 - Source: `web/lib/config.ts` (`validateFormSchemaVersion`),
   `web/lib/atomic.ts` (`atomicWriteJson`),
-  `web/lib/db/schema.ts` (hitl_requests table),
-  `web/lib/services/agent-question.ts`, `web/lib/services/hitl.ts`,
+  `web/lib/db/schema.ts` + `web/lib/db/schema/hitl-collaboration.ts` (`hitl_requests` table),
+  `web/lib/services/agent-question.ts`, `web/lib/services/hitl.ts` (facade) +
+  `web/lib/services/hitl/*` (`types.ts`, `shared.ts`, `resume-slots.ts`,
+  `permission.ts`, `permission-idle-resume.ts`, `plan-review.ts`,
+  `form-human.ts`, `budget-shared.ts`, `budget-restart.ts`, `budget-breach.ts`,
+  `recovery-and-hooks.ts`, `node-interrupt.ts`, `agent-question.ts`),
   `web/app/api/v1/ext/projects/[slug]/tasks/[taskId]/human-asks/route.ts`,
   `web/app/api/v1/ext/runs/[runId]/hitl/route.ts`,
   `web/app/api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond/route.ts`,

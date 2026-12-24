@@ -43,14 +43,15 @@ guide](docs/deployment.md) for service layout and selected-supervisor setup.
 
 | When changing | Start here |
 | --- | --- |
-| Flow grammar, node execution or package pins | [Manifest parser](web/lib/flows/manifest-parser.ts), [runner](web/lib/flows/runner.ts), [packages](web/lib/packages/) and [Flow DSL](docs/flow-dsl.md) |
+| Flow grammar, node execution or package pins | [Manifest parser](web/lib/flows/manifest-parser.ts), [runner](web/lib/flows/runner.ts) ([graph runner](web/lib/flows/graph/runner-graph.ts) & [runner modules](web/lib/flows/graph/runner/)), [packages](web/lib/packages/) and [Flow DSL](docs/flow-dsl.md) |
 | Run admission, continuations, host commands or event projection | [Scheduler](web/lib/scheduler.ts), [workers](web/lib/workers/), [execution-host boundary](web/lib/execution-host/) and [host contract](docs/system-analytics/execution-hosts.md) |
-| Host behavior, ACP adapters or readiness | [Supervisor entry](supervisor/src/main.ts), [HTTP routes](supervisor/src/http-api.ts), [adapter registry](supervisor/src/adapter-registry.ts) and [supervisor reference](docs/supervisor.md) |
-| Task admission, agents, specialist assignments or results | [Tasks](web/lib/tasks/), [agents](web/lib/agents/), [assignment store](web/lib/specialist-assignments/store.ts) and [result ledger](web/lib/run-results/) |
+| Host behavior, ACP adapters or readiness | [Supervisor entry](supervisor/src/main.ts), [HTTP routes](supervisor/src/http-api.ts) ([registrars](supervisor/src/http-api/)), [host store](supervisor/src/host-state.ts) ([modules](supervisor/src/host-state/)), [adapter registry](supervisor/src/adapter-registry.ts) and [supervisor reference](docs/supervisor.md) |
+| Task admission, agents, specialist assignments or results | [Tasks](web/lib/tasks/), [agents](web/lib/agents/), [HITL](web/lib/services/hitl.ts) ([handlers](web/lib/services/hitl/)), [assignment store](web/lib/specialist-assignments/store.ts) and [result ledger](web/lib/run-results/) |
+| Worktrees, promotion, scratch or workbench lifecycle | [Worktree](web/lib/worktree.ts) ([modules](web/lib/worktree/)), [promotion](web/lib/runs/promote.ts) ([modules](web/lib/runs/promote/)), [scratch runs](web/lib/scratch-runs/service.ts) ([modules](web/lib/scratch-runs/)) and [workbench lifecycle](web/lib/workbench-lifecycle/) |
 | Knowledge, access or cross-project coordination | [Brain](web/lib/brain/), [company authority](web/lib/company/), [Librarian](web/lib/librarian/) and [Spaces](web/lib/spaces/) |
 | Memory retrieval, injection and disclosure | [Search and ranking](web/lib/brain/hybrid-search.ts), [ambient context](web/lib/brain/ambient-context.ts) and [viewer-authorized snapshot reads](web/lib/brain/injected-memory-read.ts) |
 | Sign-in, identity providers or federated logout | [Authentication](web/lib/auth/), [identity and access](docs/system-analytics/identity-access.md) and [federation contract](docs/system-analytics/oidc-federation.md) |
-| Database changes | [Drizzle schema](web/lib/db/schema.ts), [migration guide](web/lib/db/README.md) and [data model index](docs/db/README.md) |
+| Database changes | [Drizzle schema](web/lib/db/schema.ts) ([domain modules](web/lib/db/schema/)), [migration guide](web/lib/db/README.md) and [data model index](docs/db/README.md) |
 | User surfaces or API contracts | [Screen index](docs/screens/README.md), [domain index](docs/system-analytics/README.md) and [API schemas](docs/api/) |
 
 ## AI Factory

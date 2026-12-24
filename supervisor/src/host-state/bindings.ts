@@ -160,7 +160,6 @@ export type BindingsStore = Pick<
   | "getProjectRepositoryRevision"
   | "countProjectRepositories"
   | "applyCompanyBinding"
-  | "getCompanyBinding"
   | "getActiveCompanyBinding"
   | "countActiveCompanyBindings"
 >;
@@ -212,15 +211,6 @@ export function createBindingsStore(ctx: HostStateContext): BindingsStore {
       return storage.write(() =>
         applyHostCompanyBinding(db, request, now().toISOString()),
       );
-    },
-    getCompanyBinding(companyId) {
-      const row = db
-        .prepare(
-          "SELECT company_id, revision, digest, applied_at, removed_at FROM host_company_bindings WHERE company_id = ?",
-        )
-        .get(companyId) as StoredCompanyBinding | undefined;
-
-      return row ? toCompanyBindingRow(row) : undefined;
     },
     getActiveCompanyBinding(companyId) {
       const row = db

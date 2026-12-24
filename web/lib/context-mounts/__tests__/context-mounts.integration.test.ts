@@ -35,7 +35,8 @@ import { runWorkspaceReconciliationSweep } from "@/lib/gc/workspace-reconciler";
 import { worktreesRoot } from "@/lib/instance-config";
 import { runFlow } from "@/lib/flows/runner";
 import { fakeGraphHosts } from "@/test-support/fake-execution-host";
-import { commitFile, listWorktrees } from "@/lib/worktree";
+import { commitWorktreeFile } from "@/test-support/git-remote-fixture";
+import { listWorktrees } from "@/lib/worktree";
 import {
   schema,
   seedGraphRun,
@@ -101,15 +102,15 @@ type SiblingRepo = {
 };
 
 // A throwaway donor repo (mirrors real-git.integration.test.ts). Every commit
-// goes through the repo's own commitFile helper, so the suite passes under an
-// empty HOME + GIT_CONFIG_NOSYSTEM=1.
+// goes through the test fixture's commitWorktreeFile helper, so the suite
+// passes under an empty HOME + GIT_CONFIG_NOSYSTEM=1.
 async function createSiblingProject(marker: string): Promise<SiblingRepo> {
   const repoPath = await mkdtemp(join(tmpdir(), "maister-sibling-"));
 
   createdPaths.push(repoPath);
   await git(repoPath, "init", "-q", "-b", "main");
   await writeFile(join(repoPath, "CONTRACT.md"), `${marker}\n`);
-  await commitFile({
+  await commitWorktreeFile({
     repo: repoPath,
     file: "CONTRACT.md",
     message: "contract",
@@ -306,7 +307,7 @@ describe("context mounts — flow launch, snapshot, and terminal release", () =>
     const firstSha = sibling.headSha;
 
     await writeFile(join(sibling.repoPath, "CONTRACT.md"), "CONTRACT-V2\n");
-    await commitFile({
+    await commitWorktreeFile({
       repo: sibling.repoPath,
       file: "CONTRACT.md",
       message: "v2",

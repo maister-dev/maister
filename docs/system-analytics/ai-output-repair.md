@@ -130,3 +130,4 @@ Uses existing `pino` loggers governed by `LOG_LEVEL` (default `info`). Never log
 - [Implementation plan](../../.ai-factory/plans/ai_output_repair_plan.md)
 - [AI output verification](ai-output-verification.md) · [Rework session selection](rework-session-selection.md) · [Flow graph](flow-graph.md) · [Execution prompt lifecycle](execution-prompt-lifecycle.md) · [Run results](run-results.md)
 - [Web Runs AsyncAPI](../api/async/web-runs.asyncapi.yaml) · [Supervisor OpenAPI](../api/supervisor.openapi.yaml)
+- Source: `web/lib/flows/graph/runner-graph.ts` (facade) + `web/lib/flows/graph/runner/output-repair-loop.ts` & `web/lib/flows/graph/runner/post-action.ts`, `web/lib/flows/graph/output-repair.ts`, `web/lib/flows/graph/output-repair-runtime.ts`, `web/lib/flows/graph/repair-feedback.ts`, `web/lib/db/schema.ts` + `web/lib/db/schema/run-attempts-outcomes.ts` (`node_attempts`)

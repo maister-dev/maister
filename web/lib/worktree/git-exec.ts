@@ -124,7 +124,7 @@ export async function gitConfigValue(
 // author is unset — a configured host name/email is never overridden, only the
 // missing field is defaulted. Without this a `git commit` on a host (or CI
 // runner) with no global identity fails with "empty ident name not allowed".
-// Shared by commitFile, snapshotDirtyWorktree, and squashRunBranch.
+// Shared by snapshotDirtyWorktree and squashRunBranch.
 export async function commitIdentityArgs(repo: string): Promise<string[]> {
   const [name, email] = await Promise.all([
     gitConfigValue(repo, "user.name"),

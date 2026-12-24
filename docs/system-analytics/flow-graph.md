@@ -1046,8 +1046,12 @@ before card creation.
   [`../system-analytics/flow-studio.md`](flow-studio.md) + ADR-067.
 - Source (Implemented): `web/lib/config.schema.ts` (node/gate schema),
   `web/lib/config.ts` (`loadFlowManifest`),
-  `web/lib/flows/graph/compile.ts`, `web/lib/flows/graph/runner-graph.ts`,
+  `web/lib/flows/graph/compile.ts`, `web/lib/flows/graph/runner-graph.ts`
+  (state-machine facade) + `web/lib/flows/graph/runner/*` (`types.ts`,
+  `graph-utils.ts`, `hitl.ts`, `capabilities.ts`, `node-action.ts`,
+  `output-repair-loop.ts`, `post-action.ts`, `admission.ts`,
+  `attempt-lifecycle.ts`, `transitions.ts`, `terminal.ts`),
   `web/lib/flows/graph/ledger.ts`, `web/lib/flows/graph/gate-store.ts`,
-  `web/lib/flows/graph/gates-exec.ts`, `web/lib/db/schema.ts`
-  (`node_attempts`, `gate_results`).
+  `web/lib/flows/graph/gates-exec.ts`, `web/lib/db/schema.ts` +
+  `web/lib/db/schema/run-attempts-outcomes.ts` (`node_attempts`, `gate_results`).
 ```

@@ -331,16 +331,24 @@ describe("scratch launch takes the shared MCP gate (ADR-179 D17)", () => {
     // has no project: it cannot load bindings (`loadProjectMcpOverlays` keys on
     // projectId) and resolves no project catalog. Assert the reason rather than
     // the absence, so a future assistant that DOES gain a project fails here.
-    const source = await readFile(
-      new URL("../service.ts", import.meta.url),
-      "utf8",
-    );
-    const gateCalls = source.match(/gateAndOverlayMcpServers\(/g) ?? [];
+    const [projectLaunchSource, assistantSource] = await Promise.all([
+      readFile(new URL("../project-launch.ts", import.meta.url), "utf8"),
+      readFile(
+        new URL("../local-package-assistant.ts", import.meta.url),
+        "utf8",
+      ),
+    ]);
+    const projectGateCalls =
+      projectLaunchSource.match(/gateAndOverlayMcpServers\(/g) ?? [];
+    const assistantGateCalls =
+      assistantSource.match(/gateAndOverlayMcpServers\(/g) ?? [];
 
-    // One import + one call. A second call would mean the assistant path grew
-    // one, and this test should be replaced by a real behavioural case.
-    expect(gateCalls).toHaveLength(1);
-    expect(source).toContain("the assistant has no project");
+    // One call in project-launch.ts and zero in local-package-assistant.ts. A
+    // call in the assistant path would mean it grew an MCP gate, and this test
+    // should be replaced by a real behavioural case.
+    expect(projectGateCalls).toHaveLength(1);
+    expect(assistantGateCalls).toHaveLength(0);
+    expect(assistantSource).toContain("the assistant has no project");
   });
 
   it("applies a project overlay to a scratch launch", async () => {

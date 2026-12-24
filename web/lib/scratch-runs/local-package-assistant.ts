@@ -458,6 +458,10 @@ async function persistLocalPackageAssistantTx(args: {
       reasoningEffort: policy.reasoningEffort,
       profile,
     });
+    // T5.3: seed the flow-authoring skill into the session's per-adapter target
+    // (the assistant has no project catalog, so this is its only skill). The
+    // returned env (codex CODEX_HOME redirect; empty for cwd adapters) is merged
+    // into the session adapterLaunch below.
     const authoringSkill = await materializeFlowAuthoringSkill({
       agent: executor.agent,
       worktreePath: workingDir,
