@@ -20269,6 +20269,23 @@ export type OperationalIntegrityObservation =
 export type NewOperationalIntegrityObservation =
   typeof operationalIntegrityObservations.$inferInsert;
 
+export const runnerIsolationRevisionFloors = pgTable(
+  "runner_isolation_revision_floors",
+  {
+    runnerId: text("runner_id").primaryKey(),
+    minRevision: bigint("min_revision", { mode: "bigint" }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    check(
+      "runner_isolation_revision_floors_shape_ck",
+      sql`length(${t.runnerId}) BETWEEN 1 AND 256 AND ${t.minRevision} BETWEEN 1 AND 9007199254740991`,
+    ),
+  ],
+);
+
 export const executionIsolationSettingEdits = pgTable(
   "execution_isolation_setting_edits",
   {

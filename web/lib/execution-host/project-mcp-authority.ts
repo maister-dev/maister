@@ -21,6 +21,7 @@ import {
   projectMcpBindings as bindings,
   capabilityRecords,
 } from "@/lib/db/schema";
+import { captureOptionalProjectOperationIsolation } from "@/lib/execution-isolation/optional-capture";
 import { MaisterError } from "@/lib/errors";
 import { applyMcpOverlays } from "@/lib/mcp/materialization-gate";
 import { resolveBindTarget } from "@/lib/mcp/binding-service";
@@ -218,7 +219,10 @@ async function material(
 }
 
 export async function activeMcpProbe(db: Db, row: Operation) {
-  if (row.isolationCaptureVersion !== null || row.isolationDecision !== null)
+  if (
+    row.isolationDecision?.required === true ||
+    (row.isolationCaptureVersion !== null) !== (row.isolationDecision !== null)
+  )
     throw new MaisterError(
       "PRECONDITION",
       "Protected project MCP probes are not available",
@@ -325,6 +329,13 @@ export async function reserveMcpProbe(
       refused();
     return prior.id;
   }
+  const isolationCapture = await captureOptionalProjectOperationIsolation(db, {
+    projectId,
+    purpose: "mcp_probe",
+    runnerId: command.runnerId,
+    authorityDigest: command.authorityDigest,
+  });
+
   await db.insert(ops).values({
     id,
     projectId,
@@ -343,6 +354,7 @@ export async function reserveMcpProbe(
     maxAttempts: 3,
     nextAttemptAt: now,
     deadlineAt: deadline,
+    ...isolationCapture,
   });
   return id;
 }

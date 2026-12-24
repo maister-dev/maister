@@ -43,6 +43,7 @@ import {
   SPACE_ASK_PROMPT,
   SPACE_MEDIA_ASK_PROMPT,
 } from "./structured-ask-contract";
+import { captureOptionalRunIsolation } from "@/lib/execution-isolation/optional-capture";
 import { spaceUuidSchema } from "./schemas";
 import {
   gatherScopedTurnContext,
@@ -1277,6 +1278,15 @@ export async function dispatchSpaceDiscussionTurn(
       now.getTime() + SPACE_LIBRARIAN_TURN_MAX_MINUTES * 60_000,
     );
 
+    const isolationCapture = await captureOptionalRunIsolation(
+      tx as unknown as ExecutionDb,
+      {
+        projectId: null,
+        slots: [{ slotKey: "default", runnerId: runnerEntry.id }],
+        authoritySource: ["space-librarian", turn.spaceId, turn.discussionId, turn.id],
+      },
+    );
+
     await tx.insert(runs).values({
       id: runId,
       runKind: "space_librarian",
@@ -1292,6 +1302,7 @@ export async function dispatchSpaceDiscussionTurn(
       agentWorkspace: "none",
       executionDataPlaneMode: executionDataPlaneModeForHost(host),
       startedAt: now,
+      ...isolationCapture,
     });
 
     await tx.insert(runSessions).values({

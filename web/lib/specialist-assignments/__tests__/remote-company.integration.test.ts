@@ -5114,6 +5114,46 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         .set({ isolationAdmissionState: "active" })
         .where(eq(platformRuntimeSettings.id, "singleton"));
 
+      const activeFlowAssign = await coPkg.createFlowAssignment!();
+      const activeFlowReserved = await reserveCompanyFlowRun(
+        isoDb as never,
+        isoAdminId,
+        {
+          companyId: isoCompanyId,
+          assignmentId: activeFlowAssign.assignmentId,
+          assignmentRevision: 1,
+          inputRevision: 1,
+          bindingId: coPkg.flowSpecialistBindingId!,
+          bindingRevision: 1,
+          coordinatorBindingId: coPkg.flowBindingId!,
+          coordinatorBindingRevision: 1,
+          triggerSource: "manual",
+        },
+        hosts,
+      );
+      const [activeFlowRun] = await isoDb
+        .select({
+          isolationCaptureVersion: runs.isolationCaptureVersion,
+          isolationDecisions: runs.isolationDecisions,
+        })
+        .from(runs)
+        .where(eq(runs.id, activeFlowReserved.runId));
+      expect(activeFlowRun?.isolationCaptureVersion).toBe(1);
+      expect(activeFlowRun?.isolationDecisions?.slots.length).toBeGreaterThan(0);
+      expect(
+        activeFlowRun?.isolationDecisions?.slots.every((slot) => slot.required === false),
+      ).toBe(true);
+
+      // Required isolation still refuses unsupported company Flow launches preflight.
+      const [flowRunnerBefore] = await isoDb
+        .select({ isolationRevision: platformAcpRunners.isolationRevision })
+        .from(platformAcpRunners)
+        .where(eq(platformAcpRunners.id, coPkg.runnerId));
+      const reqRev = (flowRunnerBefore?.isolationRevision ?? 0n) + 1n;
+      await isoDb
+        .update(platformAcpRunners)
+        .set({ isolationRevision: reqRev, isolationPolicy: { required: true } })
+        .where(eq(platformAcpRunners.id, coPkg.runnerId));
       const blockedFlowAssign = await coPkg.createFlowAssignment!();
       await expect(
         reserveCompanyFlowRun(
@@ -5136,6 +5176,10 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         code: "PRECONDITION",
         details: { reason: "launch_isolation_unavailable" },
       });
+      await isoDb
+        .update(platformAcpRunners)
+        .set({ isolationRevision: reqRev + 1n, isolationPolicy: null })
+        .where(eq(platformAcpRunners.id, coPkg.runnerId));
 
       const specIntake = await reserveCompanyManualAssignment(
         isoDb,

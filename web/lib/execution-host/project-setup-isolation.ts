@@ -13,6 +13,7 @@ import { readProjectReceipt, readProjectSetupRequest, setupOperationDigest } fro
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { loadRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
 import { executionHosts, executionIsolationBindings as bindings, projectHostOperations } from "@/lib/db/schema";
+import { isProtectedSetupOperation } from "@/lib/execution-isolation/optional-capture";
 import { MaisterError } from "@/lib/errors";
 import { readQualifiedIsolationCapability } from "./capability-evidence";
 
@@ -110,6 +111,7 @@ export async function protectProjectSetup(db: Db, base: ProjectSetup, lease: Act
 export function readOwnedSetup(row: Operation): ProjectSetupRequest {
   const request = readProjectSetupRequest(row.requestPayload);
   const intent = request.isolationIntent;
+  const protectedSetup = isProtectedSetupOperation(row);
   if (
     row.purpose !== "dependency_setup" ||
     request.projectId !== row.projectId ||
@@ -117,7 +119,7 @@ export function readOwnedSetup(row: Operation): ProjectSetupRequest {
     request.hostId !== row.executionHostId ||
     request.operationId !== row.id ||
     request.requestDigest !== row.requestDigest ||
-    (row.isolationCaptureVersion === 1) !== (intent !== undefined)
+    protectedSetup !== (intent !== undefined)
   )
     protectedSetupUnavailable();
   if (intent && (
@@ -165,7 +167,7 @@ export function verifySetupIsolationReceipt(row: Operation, receipt: ProjectRece
 
 /** A cancelled queued writer has no path to its native start operation. */
 export async function retireUnsentProtectedSetup(tx: Db, row: Operation, now: Date): Promise<void> {
-  if (row.purpose !== "dependency_setup" || row.isolationCaptureVersion !== 1) return;
+  if (!isProtectedSetupOperation(row)) return;
   const { isolationIntent: intent } = readOwnedSetup(row);
   if (
     !intent || row.state !== "cancelled" || row.claimToken || row.leaseExpiresAt ||
@@ -190,7 +192,7 @@ export async function retireUnsentProtectedSetup(tx: Db, row: Operation, now: Da
 }
 
 export async function mayReplaceUnstartedSetup(db: Db, row: Operation): Promise<boolean> {
-  if (row.isolationCaptureVersion !== 1 || (row.state !== "cancelled" && row.state !== "failed"))
+  if (!isProtectedSetupOperation(row) || (row.state !== "cancelled" && row.state !== "failed"))
     return false;
   const [binding] = await db.select().from(bindings).where(eq(bindings.operationId, row.id));
   return binding?.requestDigest === row.requestDigest &&
@@ -198,7 +200,7 @@ export async function mayReplaceUnstartedSetup(db: Db, row: Operation): Promise<
 }
 
 export async function holdProtectedSetup(tx: Db, row: Operation): Promise<void> {
-  if (row.purpose !== "dependency_setup" || row.isolationCaptureVersion !== 1) return;
+  if (!isProtectedSetupOperation(row)) return;
   await tx.update(bindings).set({
     state: "held",
     holdReason: "scope_unverified",
@@ -208,7 +210,7 @@ export async function holdProtectedSetup(tx: Db, row: Operation): Promise<void> 
 /** Retain positive physical retirement even when readback happens on a later Supervisor boot. */
 export async function readBackSetupIsolation(tx: Db, row: Operation, receipt: ProjectReceipt): Promise<void> {
   verifySetupIsolationReceipt(row, receipt);
-  if (row.isolationCaptureVersion !== 1) return;
+  if (!isProtectedSetupOperation(row)) return;
   const retirement = receipt.isolationRetirement;
   const prior = row.receiptRef && readProjectReceipt(row.receiptRef).isolationRetirement;
   if (prior && (!retirement || workspaceEvidenceDigest(prior) !== workspaceEvidenceDigest(retirement)))

@@ -159,6 +159,7 @@ async function execute(
       await assertLaunchIsolationBeforePreparation(db, {
         projectId: context.projectId,
         runnerIds: session?.runnerId ? [session.runnerId] : [],
+        allowOptionalCapture: true,
       });
     }
 

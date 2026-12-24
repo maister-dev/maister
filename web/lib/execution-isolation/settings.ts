@@ -2,7 +2,7 @@ import "server-only";
 
 import type { ExecutionDbTransaction } from "@/lib/execution-host/db";
 
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -16,6 +16,7 @@ import {
   platformAcpRunners,
   platformRuntimeSettings,
   projects,
+  runnerIsolationRevisionFloors,
   users,
 } from "@/lib/db/schema";
 import {
@@ -256,9 +257,26 @@ export async function prepareRunnerIsolationWrite(
   actorId: string,
   runnerId: string | null,
   patch: IsolationPatch,
+  createRunnerId?: string,
 ): Promise<Columns> {
   await lockAdministrator(tx, actorId);
-  if (runnerId === null) return nextColumns(0n, patch);
+  if (runnerId === null) {
+    if (patch.expectedRevision !== 0) throw revisionChanged();
+    if (!createRunnerId) return nextColumns(0n, patch);
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${`maister.isolation.runner:${createRunnerId}`}, 0))`,
+    );
+    const [floorRow] = await tx
+      .select({ minRevision: runnerIsolationRevisionFloors.minRevision })
+      .from(runnerIsolationRevisionFloors)
+      .where(eq(runnerIsolationRevisionFloors.runnerId, createRunnerId));
+    const floor = floorRow?.minRevision ?? 0n;
+
+    return nextColumns(floor, {
+      expectedRevision: Number(floor),
+      value: patch.value,
+    });
+  }
   const [current] = await tx
     .select({ revision: platformAcpRunners.isolationRevision })
     .from(platformAcpRunners)

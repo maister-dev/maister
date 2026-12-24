@@ -57,7 +57,9 @@ BEGIN
     IF OLD.compacted_at IS NOT NULL OR OLD.state <> 'retired' OR NEW.isolation_intent IS NOT NULL
        OR NEW.compacted_at IS NULL OR NEW.compacted_at IS DISTINCT FROM receipt_retired_at
        OR (NEW.command_id IS NOT NULL AND (command.create_intent IS NOT NULL OR command.request_canonical_json IS NOT NULL
-           OR command.receipt_evidence IS NOT NULL)) THEN
+           OR command.receipt_evidence IS NOT NULL))
+       OR (NEW.operation_id IS NOT NULL AND (operation.request_payload ? 'isolationIntent'
+           OR operation.receipt_ref IS NOT NULL)) THEN
       RAISE check_violation USING MESSAGE='Compaction requires the matching retired receipt', CONSTRAINT='isolation_binding_immutable';
     END IF;
   END IF;

@@ -91,7 +91,11 @@ export function lockedTaskIsolationWitness(
   capture: StoredIsolationCapture | null,
 ): TaskIsolationWitness | undefined {
   if (!capture && settings.admissionState === "prepare") return undefined;
-  if (!capture || !settings.project || settings.admissionState !== "active")
+  if (!capture || !settings.project) throw unavailable();
+  const captureRequired =
+    capture.slots.some((slot) => slot.required) ||
+    Boolean(capture.workspace?.required);
+  if (captureRequired && settings.admissionState !== "active")
     throw unavailable();
   for (const decision of [
     ...capture.slots,

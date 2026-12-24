@@ -119,6 +119,7 @@ async function begin(db: Db, audit: Audit, slug: string) {
   await assertLaunchIsolationBeforePreparation(db, {
     projectId,
     runnerIds: [body.runnerId],
+    allowOptionalCapture: true,
   });
   const { mainBranch } = await project(db, projectId);
   const inputIds = body.inputIds ?? [];

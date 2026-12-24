@@ -221,11 +221,30 @@ export async function privateDirectory(
   return verified.realPath;
 }
 
-/** Git creates the checkout using the host umask. Seal only a freshly created private root. */
+/** Git creates the checkout using the host umask. Seal the private ancestor fence
+ * and enforce platform-appropriate worktree permissions without breaking Linux
+ * read-only Live Preview containers (UID 65532) when isolation is disabled. */
 async function secureNewWorktree(
   path: string,
   parent: string,
 ): Promise<WorkspaceFileRoot> {
+  const parentRoot = await assertCanonicalDirectoryNoFollow(parent);
+  const parentHandle = await open(
+    parentRoot.realPath,
+    constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+  );
+  try {
+    const parentInfo = await parentHandle.stat({ bigint: true });
+    if (
+      !parentInfo.isDirectory() ||
+      Number(parentInfo.uid) !== process.geteuid?.() ||
+      (Number(parentInfo.mode) & 0o7777) !== 0o700
+    )
+      throw operationalPathUnsafeError("Managed workspaces parent is not private");
+  } finally {
+    await parentHandle.close();
+  }
+
   const root = await assertCanonicalDirectoryNoFollow(path, parent);
   const handle = await open(
     path,
@@ -245,9 +264,22 @@ async function secureNewWorktree(
       throw operationalPathUnsafeError(
         "New worktree owner or identity changed",
       );
-    await handle.chmod(0o700);
-    if (((await handle.stat()).mode & 0o7777) !== 0o700)
-      throw operationalPathUnsafeError("New worktree is not private");
+    if (process.platform === "darwin") {
+      // Darwin's Seatbelt coalition gate requires 0700 on the worktree root.
+      await handle.chmod(0o700);
+      if (((await handle.stat()).mode & 0o7777) !== 0o700)
+        throw operationalPathUnsafeError("New worktree is not private");
+    } else {
+      // On Linux, the 0700 `runs/` ancestor blocks other local host users,
+      // while preserving owner-only write (no group/other write) keeps fresh
+      // worktrees traversable by unprivileged Live Preview containers (65532).
+      const mode = Number(info.mode) & 0o7777;
+      if ((mode & 0o022) !== 0) {
+        await handle.chmod(mode & 0o755);
+      }
+      if (((await handle.stat()).mode & 0o022) !== 0)
+        throw operationalPathUnsafeError("New worktree is group or world writable");
+    }
     await verifyWorkspaceFileRoot(root);
 
     return root;

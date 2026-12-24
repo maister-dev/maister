@@ -2,7 +2,7 @@ import type { LivePreviewContainer, LivePreviewProfile } from "../../runtime/liv
 
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -182,13 +182,13 @@ export async function openLivePreviewRelay(leaseId: string, containerId: string,
   }
 }
 
-function requestUnixHttp(input: {
+export function requestUnixHttp(input: {
   socketPath: string;
   path: string;
   method: string;
   headers?: Headers;
   body?: Uint8Array<ArrayBuffer>;
-  drainBody?: boolean;
+  headersOnly?: boolean;
   maxResponseBytes?: number;
   signal: AbortSignal;
 }): Promise<{ status: number; headers: Headers; body: Uint8Array<ArrayBuffer> }> {
@@ -208,6 +208,7 @@ function requestUnixHttp(input: {
     }
     const req = httpRequest(
       {
+        agent: false,
         socketPath: input.socketPath,
         path: input.path,
         method: input.method,
@@ -222,14 +223,12 @@ function requestUnixHttp(input: {
           else if (Array.isArray(value) && value.length > 0) responseHeaders.set(name, value.join(", "));
         }
         const status = res.statusCode ?? 500;
-        if (input.drainBody) {
-          res.on("error", finishError);
-          res.on("end", () => {
-            if (settled) return;
-            settled = true;
-            resolve({ status, headers: responseHeaders, body: new Uint8Array(0) });
-          });
-          res.resume();
+        if (input.headersOnly) {
+          settled = true;
+          res.on("error", () => {});
+          res.destroy();
+          req.destroy();
+          resolve({ status, headers: responseHeaders, body: new Uint8Array(0) });
           return;
         }
         const chunks: Uint8Array[] = [];
@@ -246,6 +245,11 @@ function requestUnixHttp(input: {
           chunks.push(chunk);
         });
         res.on("error", finishError);
+        res.once("close", () => {
+          if (!settled && !res.complete) {
+            finishError(serviceError("Live preview response ended prematurely"));
+          }
+        });
         res.on("end", () => {
           if (settled) return;
           settled = true;
@@ -292,6 +296,12 @@ export async function startLivePreviewContainer(input: {
   const { leaseId, profile, worktree, expiresAt, signal, authorizeStart } = input;
   if (!await livePreviewExecutorReady()) throw serviceError("Live preview requires Docker network isolation");
   if (worktree.includes(",") || expiresAt <= Date.now()) throw serviceError("Live preview workspace or lease is invalid");
+  if (process.platform === "linux") {
+    const info = await stat(worktree).catch(() => null);
+    if (!info?.isDirectory() || (info.uid !== 65532 && (info.mode & 0o005) !== 0o005)) {
+      throw serviceError("Live preview workspace is not readable by the preview container user");
+    }
+  }
   let container = await inspect(leaseId, undefined, signal);
   if (!container) {
     await authorizeStart();
@@ -338,7 +348,7 @@ export async function startLivePreviewContainer(input: {
           socketPath: relay.socketPath,
           path: profile.readinessPath,
           method: "GET",
-          drainBody: true,
+          headersOnly: true,
           signal: probe,
         });
         if (response.status >= 200 && response.status < 300) return { leaseId, containerId: container.Id, state: "ready" };

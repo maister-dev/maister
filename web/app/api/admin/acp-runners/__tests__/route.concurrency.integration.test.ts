@@ -286,4 +286,127 @@ describe("POST /api/admin/acp-runners — concurrency (real postgres)", () => {
         .where(eq(platformAcpRunners.id, id)),
     ).toHaveLength(0);
   });
+
+  it("F13: runner isolation revisions stay strictly monotonic across delete and recreate of the same runner ID", async () => {
+    const deleteRequest = (id: string) =>
+      new Request(`${origin}/api/admin/acp-runners/${id}`, {
+        method: "DELETE",
+        headers: { origin },
+      }) as unknown as NextRequest;
+
+    // Case A: Rev 0 -> Delete -> Recreate (no policy) -> stale PATCH with expectedRevision: 0 must fail 409
+    const idA = `recreate-rev0-${randomUUID().slice(0, 8)}`;
+    const paramsA = { params: Promise.resolve({ runnerId: idA }) };
+
+    expect(
+      (
+        await routes.POST(
+          mutation({
+            id: idA,
+            adapter: "claude",
+            model: "v1",
+            provider: { kind: "anthropic" },
+          }),
+        )
+      ).status,
+    ).toBe(201);
+    const delA = await runner.DELETE(deleteRequest(idA), paramsA);
+
+    expect(delA.status, await delA.clone().text()).toBe(204);
+    expect(
+      (
+        await routes.POST(
+          mutation({
+            id: idA,
+            adapter: "claude",
+            model: "v2",
+            provider: { kind: "anthropic" },
+          }),
+        )
+      ).status,
+    ).toBe(201);
+
+    const [recreatedA] = await db
+      .select()
+      .from(platformAcpRunners)
+      .where(eq(platformAcpRunners.id, idA));
+
+    expect(recreatedA.isolationRevision).toBe(1n);
+
+    const stalePatchA = await runner.PATCH(
+      mutation(
+        { isolation: { expectedRevision: 0, value: { network: "none" } } },
+        idA,
+      ),
+      paramsA,
+    );
+
+    expect(stalePatchA.status).toBe(409);
+    expect(await stalePatchA.json()).toMatchObject({
+      details: { reason: "isolation_settings_revision_changed" },
+    });
+
+    // Case B: Rev 1 -> Delete -> Recreate with isolation -> stale clear PATCH (expectedRevision: 1) must fail 409
+    const idB = `recreate-rev1-${randomUUID().slice(0, 8)}`;
+    const paramsB = { params: Promise.resolve({ runnerId: idB }) };
+
+    expect(
+      (
+        await routes.POST(
+          mutation({
+            id: idB,
+            adapter: "claude",
+            model: "v1",
+            provider: { kind: "anthropic" },
+            isolation: { expectedRevision: 0, value: { network: "none" } },
+          }),
+        )
+      ).status,
+    ).toBe(201);
+    expect((await runner.DELETE(deleteRequest(idB), paramsB)).status).toBe(204);
+    expect(
+      (
+        await routes.POST(
+          mutation({
+            id: idB,
+            adapter: "claude",
+            model: "v2",
+            provider: { kind: "anthropic" },
+            isolation: {
+              expectedRevision: 0,
+              value: { workspace: "repo_read", network: "none" },
+            },
+          }),
+        )
+      ).status,
+    ).toBe(201);
+
+    const [recreatedB] = await db
+      .select()
+      .from(platformAcpRunners)
+      .where(eq(platformAcpRunners.id, idB));
+
+    expect(recreatedB.isolationRevision).toBe(3n);
+
+    const staleClearB = await runner.PATCH(
+      mutation({ isolation: { expectedRevision: 1, value: null } }, idB),
+      paramsB,
+    );
+
+    expect(staleClearB.status).toBe(409);
+    expect(await staleClearB.json()).toMatchObject({
+      details: { reason: "isolation_settings_revision_changed" },
+    });
+
+    const { rows: editRows } = await testDatabase.pool.query(
+      `SELECT revision, cleared FROM execution_isolation_setting_edits
+       WHERE scope = 'runner' AND owner_id = $1 ORDER BY id`,
+      [idB],
+    );
+
+    expect(editRows).toEqual([
+      { revision: "1", cleared: false },
+      { revision: "3", cleared: false },
+    ]);
+  });
 });

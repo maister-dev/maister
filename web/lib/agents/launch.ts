@@ -10,6 +10,7 @@ import {
   captureStandaloneAgentIsolation,
   preflightStandaloneAgentIsolation,
 } from "@/lib/execution-isolation/standalone-agent-admission";
+import { captureOptionalRunIsolation } from "@/lib/execution-isolation/optional-capture";
 
 import type { ReserveMessage } from "@/lib/tokens/operator-admission";
 import type { ScheduledAgentRequestSnapshot } from "@/lib/agents/scheduled-request";
@@ -1789,6 +1790,7 @@ async function launchAgentRunWithAdmission(
     await assertLaunchIsolationBeforePreparation(_db, {
       projectId: input.projectId,
       capture: taskLaunchIsolation,
+      allowOptionalCapture: !acceptedExecution,
     });
     if (input.consensusDispatchDb)
       throw new MaisterError(
@@ -1998,6 +2000,7 @@ async function launchAgentRunWithAdmission(
       projectId: input.projectId,
       runnerIds,
       capture: acceptedIsolation,
+      allowOptionalCapture: !acceptedExecution,
     });
   const consensusAdmission = input.consensusAdmission;
   const taskAdmission =
@@ -3319,6 +3322,25 @@ async function launchAgentRunWithAdmission(
             scratchAutomationTriggerRunId(input.trigger.payload),
           );
 
+        const optionalAgentCapture =
+          !standaloneCapture &&
+          !operationalCapture &&
+          !runRow.isolationCaptureVersion
+            ? await captureOptionalRunIsolation(tx as unknown as ExecutionDb, {
+                projectId: input.projectId,
+                slots: [
+                  { slotKey: "default", runnerId: resolution.runnerSnapshot.id },
+                ],
+                authoritySource: [
+                  "agent-run",
+                  input.projectId,
+                  input.agentId,
+                  input.trigger.source,
+                  runId,
+                ],
+              })
+            : {};
+
         const rows = await tx
           .insert(runs)
           .values({
@@ -3328,7 +3350,7 @@ async function launchAgentRunWithAdmission(
                   isolationCaptureVersion: 1,
                   isolationDecisions: standaloneCapture ?? operationalCapture,
                 }
-              : {}),
+              : optionalAgentCapture),
             projectAgentProfile:
               projectAgentProfile && addressedInputs
                 ? {

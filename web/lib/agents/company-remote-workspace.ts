@@ -132,6 +132,7 @@ export async function resolveCompanyExecutionHost(
     runnerIds?: readonly string[];
     standaloneRunnerId?: string;
     hasInstallationGrant?: boolean;
+    allowOptionalCapture?: boolean;
     requireSessionResume?: boolean;
     transport?: ExecutionHostTransport;
   }>,
@@ -149,6 +150,7 @@ export async function resolveCompanyExecutionHost(
     await assertLaunchIsolationBeforePreparation(db, {
       projectId: null,
       runnerIds: input.runnerIds,
+      allowOptionalCapture: input.allowOptionalCapture,
     });
   }
 

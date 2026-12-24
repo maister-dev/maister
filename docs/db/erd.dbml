@@ -5342,6 +5342,12 @@ table run_waits {
   }
 }
 
+table runner_isolation_revision_floors {
+  runner_id text [pk, not null]
+  min_revision bigint [not null]
+  updated_at "timestamp with time zone" [not null, default: `now()`]
+}
+
 table runs {
   isolation_capture_version smallint
   isolation_decisions jsonb

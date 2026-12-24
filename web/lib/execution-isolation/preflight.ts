@@ -276,9 +276,15 @@ export async function assertLaunchIsolationBeforePreparation(
     projectId: string | null;
     runnerIds?: readonly string[];
     capture?: PlacementDemand["isolation"];
+    allowOptionalCapture?: boolean;
   }>,
 ): Promise<void> {
-  const { projectId, runnerIds = [], capture } = input;
+  const {
+    projectId,
+    runnerIds = [],
+    capture,
+    allowOptionalCapture = false,
+  } = input;
   const settings = await readRunnerIsolationSettings(
     { projectId, runnerIds },
     db,
@@ -289,8 +295,8 @@ export async function assertLaunchIsolationBeforePreparation(
       return;
   } else if (
     capture === undefined &&
-    settings.admissionState === "prepare" &&
-    !settingsRequireIsolation(settings)
+    !settingsRequireIsolation(settings) &&
+    (settings.admissionState === "prepare" || allowOptionalCapture)
   ) {
     return;
   }

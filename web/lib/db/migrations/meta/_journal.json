@@ -3802,6 +3802,13 @@
       "when": 1797888308951,
       "tag": "0546_isolation_command_expiry",
       "breakpoints": true
+    },
+    {
+      "idx": 547,
+      "version": "7",
+      "when": 1798099982154,
+      "tag": "0547_isolation_revisions_and_compaction",
+      "breakpoints": true
     }
   ]
 }

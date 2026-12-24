@@ -333,7 +333,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     // returning() yields the documented 409 without a unique-violation crash.
     await db.transaction(async (tx) => {
       const columns = patch
-        ? await prepareRunnerIsolationWrite(tx, actor.id, null, patch)
+        ? await prepareRunnerIsolationWrite(tx, actor.id, null, patch, body.id)
         : undefined;
       const [inserted] = await tx
         .insert(platformAcpRunners)

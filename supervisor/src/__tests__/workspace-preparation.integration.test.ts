@@ -16,7 +16,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { afterEach, expect, it, vi } from "vitest";
@@ -1410,7 +1410,14 @@ it("IT-MP-01 C-06 observes an approved Git ref and replays pinned workspace prep
   const path = join(workspace.realPath, "input.txt");
 
   if (process.platform !== "win32") {
-    expect((await stat(workspace.realPath)).mode & 0o777).toBe(0o700);
+    expect((await stat(dirname(workspace.realPath))).mode & 0o777).toBe(0o700);
+    const worktreeMode = (await stat(workspace.realPath)).mode & 0o777;
+    if (process.platform === "darwin") {
+      expect(worktreeMode).toBe(0o700);
+    } else {
+      expect(worktreeMode & 0o022).toBe(0);
+      expect(worktreeMode & 0o005).toBe(0o005);
+    }
     // Model a retained checkout from a previous host release.
     await chmod(workspace.realPath, 0o750);
   }

@@ -55,6 +55,10 @@ import {
 } from "../../../runtime/execution-host-project-operation";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { executionIsolationBindings, projectHostOperations as ops, projects } from "@/lib/db/schema";
+import {
+  isProtectedProjectOperation,
+  isProtectedSetupOperation,
+} from "@/lib/execution-isolation/optional-capture";
 import { MaisterError } from "@/lib/errors";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { projectChecksControl, providerObservationId } from "./project-checks";
@@ -540,7 +544,7 @@ export async function projectWorkloadControl(
     };
   if (relay.operation === "settleProjectOperation") {
     if (row.completedAt || row.appliedAt) conflict();
-    const setupRequest = row.purpose === "dependency_setup" && row.isolationCaptureVersion === 1
+    const setupRequest = isProtectedSetupOperation(row)
       ? readOwnedSetup(row)
       : undefined;
     return {
@@ -737,23 +741,34 @@ export async function recordProjectReply(
     const receipt = matchingReply(row, relay, reply);
     if (relay.operation === "retireProjectOperation") {
       if (receipt.phase !== "retired") conflict();
-      if (row.isolationCaptureVersion === 1 && row.purpose === "dependency_setup") {
+      const protectedSetup = isProtectedSetupOperation(row);
+      const protectedOperation = isProtectedProjectOperation(row);
+      if (protectedSetup) {
         if (!receipt.isolationRetirement) conflict();
         await readBackSetupIsolation(tx, row, receipt);
       }
       await retireConfig(tx, row, now);
       await tx
         .update(ops)
-        .set({ retiredAt: now, updatedAt: now })
+        .set({
+          retiredAt: now,
+          updatedAt: now,
+          ...(protectedOperation
+            ? {
+                requestPayload: sql`${ops.requestPayload} - 'isolationIntent'`,
+                receiptRef: null,
+              }
+            : {}),
+        })
         .where(eq(ops.id, row.id));
-      if (row.isolationCaptureVersion === 1 && row.purpose === "dependency_setup")
+      if (protectedOperation)
         await tx.update(executionIsolationBindings)
           .set({ compactedAt: now, isolationIntent: null })
           .where(eq(executionIsolationBindings.operationId, row.id));
       return;
     }
     if (receipt.phase === "retired") conflict();
-    const protectedSetup = row.isolationCaptureVersion === 1 && row.purpose === "dependency_setup";
+    const protectedSetup = isProtectedSetupOperation(row);
     const terminal =
       receipt.phase === "completed" || receipt.phase === "rejected";
     const receiptDigest = projectReceiptDigest(receipt);

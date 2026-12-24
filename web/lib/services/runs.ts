@@ -7,6 +7,7 @@ import {
   refuseUnqualifiedCompanion,
   requireProtectedRunnerReadiness,
 } from "@/lib/execution-isolation/preflight";
+import { captureOptionalRunIsolation } from "@/lib/execution-isolation/optional-capture";
 
 import type { PoolCapFence } from "@/lib/scheduler";
 import type { TasklessAgentFlowCarrierAdmission } from "@/lib/agents/carrier-launch-authority";
@@ -836,6 +837,7 @@ async function* executeFlowLaunch(
   await assertLaunchIsolationBeforePreparation(hostDb, {
     projectId: project.id,
     capture: acceptedIsolation,
+    allowOptionalCapture: !accepted,
   });
   const taskAdmission =
     accepted?.admission ??
@@ -1549,6 +1551,7 @@ async function* executeFlowLaunch(
       await assertLaunchIsolationBeforePreparation(hostDb, {
         projectId: project.id,
         runnerIds,
+        allowOptionalCapture: !accepted,
       });
     }
     if (protectedLaunch) {
@@ -2445,6 +2448,51 @@ async function* executeFlowLaunch(
           flowOrAgentDefault: manifest.ambient_memory_enabled,
           runOverride: input.brainContext ?? null,
         });
+        const persistedSessions = [
+          ...(hostPreparesWorkspace ? roles : sessionResolutions),
+          ...Array.from(compiled.nodes.values()).flatMap((node) => {
+            const declared = node.session ?? "default";
+            const name = sessionNameForPackageNode(
+              resolvedCapabilitySet.delivery,
+              node.id,
+              declared,
+            );
+
+            if (name === declared) return [];
+            const runner = sessionResolutions.find(
+              (session) => session.sessionName === declared,
+            );
+
+            if (!runner)
+              throw new MaisterError(
+                "CONFIG",
+                `Agent node ${node.id} has no runner for session ${declared}`,
+              );
+
+            return [{ ...runner, sessionName: name }];
+          }),
+        ];
+        const optionalFlowCapture = !accepted
+          ? await captureOptionalRunIsolation(tx as unknown as ExecutionDb, {
+              projectId: project.id,
+              slots: Array.from(
+                new Map(
+                  persistedSessions.map((session) => [
+                    session.sessionName,
+                    session.runnerId,
+                  ]),
+                ).entries(),
+              ).map(([slotKey, runnerId]) => ({ slotKey, runnerId })),
+              authoritySource: [
+                "flow-run",
+                project.id,
+                flow.id,
+                revision.id,
+                task.id,
+                runId,
+              ],
+            })
+          : {};
         const insertedRun = await tx
           .insert(runs)
           .values({
@@ -2453,7 +2501,13 @@ async function* executeFlowLaunch(
             taskId: task.id,
             taskAdmissionSnapshot: taskAdmission.snapshot,
             taskLaunchIntentId: accepted?.intent.id ?? null,
-            isolationCaptureVersion: accepted?.intent.isolationCaptureVersion ?? null,
+            isolationCaptureVersion:
+              accepted?.intent.isolationCaptureVersion ??
+              optionalFlowCapture.isolationCaptureVersion ??
+              null,
+            ...(optionalFlowCapture.isolationDecisions
+              ? { isolationDecisions: optionalFlowCapture.isolationDecisions }
+              : {}),
             projectId: project.id,
             flowId: flow.id,
             // M42 (ADR-114): the runner identity + resume handle live on
@@ -2638,30 +2692,7 @@ async function* executeFlowLaunch(
         // Inserted in the SAME transaction as `runs` (atomic: a crash before
         // commit leaves no run; the sweep recovers a commit-without-spawn).
         await tx.insert(runSessions).values(
-          [
-            ...(hostPreparesWorkspace ? roles : sessionResolutions),
-            ...Array.from(compiled.nodes.values()).flatMap((node) => {
-              const declared = node.session ?? "default";
-              const name = sessionNameForPackageNode(
-                resolvedCapabilitySet.delivery,
-                node.id,
-                declared,
-              );
-
-              if (name === declared) return [];
-              const runner = sessionResolutions.find(
-                (session) => session.sessionName === declared,
-              );
-
-              if (!runner)
-                throw new MaisterError(
-                  "CONFIG",
-                  `Agent node ${node.id} has no runner for session ${declared}`,
-                );
-
-              return [{ ...runner, sessionName: name }];
-            }),
-          ].map((session) => ({
+          persistedSessions.map((session) => ({
             id: randomUUID(),
             runId,
             sessionName: session.sessionName,

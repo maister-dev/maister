@@ -1,0 +1,579 @@
+import type { Db } from "@/lib/execution-host/db";
+
+import { randomUUID } from "node:crypto";
+
+import { eq, sql } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import {
+  executionHostEnrollments,
+  executionHostProjectGrants,
+  executionHosts,
+  executionIsolationBindings,
+  platformAcpRunners,
+  platformRuntimeSettings,
+  projectHostOperations,
+  projects,
+  runs,
+  users,
+} from "@/lib/db/schema";
+import { activeMcpProbe } from "@/lib/execution-host/project-mcp-authority";
+import { readOwnedSetup } from "@/lib/execution-host/project-setup-isolation";
+import {
+  captureOptionalProjectOperationIsolation,
+  captureOptionalRunIsolation,
+  isProtectedSetupOperation,
+} from "@/lib/execution-isolation/optional-capture";
+import {
+  isolationPolicyDigest,
+  parseIsolationRestriction,
+  resolveIsolationPolicy,
+} from "../../../../runtime/isolation-access-policy";
+import {
+  projectMcpProbeDigest,
+  setupMaterialKey,
+  setupOperationDigest,
+  setupResourceKey,
+} from "../../../../runtime/execution-host-project-operation";
+import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
+import {
+  declareCurrentTestDatabaseWriter,
+  startMainPostgresTestDb,
+  type StartedPostgresTestDb,
+} from "@/test-support/pg-container";
+
+let database: StartedPostgresTestDb;
+let db: Db;
+const userId = randomUUID();
+const projectId = randomUUID();
+const runnerId = "runner-opt-1";
+const hostId = randomUUID();
+const hostKey = "host_" + "a".repeat(32);
+const storeId = "store-" + randomUUID();
+const bootId = randomUUID();
+const capabilityDigest = "c".repeat(64);
+
+beforeAll(async () => {
+  database = await startMainPostgresTestDb({
+    databaseName: "isolation_activation_compaction",
+  });
+  db = database.db as unknown as Db;
+  await declareCurrentTestDatabaseWriter(database);
+
+  await db.insert(users).values({
+    id: userId,
+    email: "activation-admin@example.test",
+    role: "admin",
+    accountStatus: "active",
+  });
+  await db.insert(platformAcpRunners).values({
+    id: runnerId,
+    adapter: "codex",
+    capabilityAgent: "codex",
+    model: "gpt-5-codex",
+    provider: { kind: "openai" },
+    enabled: true,
+    readinessStatus: "Ready",
+  });
+  await db.insert(projects).values({
+    id: projectId,
+    slug: `proj-act-${randomUUID().slice(0, 8)}`,
+    name: "Activation Project",
+    taskKey: "ACT",
+    repoPath: "/tmp/activation-project",
+    executionHostSourceRevision: 1n,
+  });
+  await db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx.insert(executionHosts).values({
+      id: hostId,
+      hostKey,
+      kind: "outbound",
+      displayName: "Activation Host",
+      transport: { kind: "outbound" },
+      lastBootId: bootId,
+      capabilities: {
+        isolation: {
+          version: 1,
+          driver: "darwin_seatbelt",
+          hostKey,
+          storeId,
+          bootId,
+          releaseId: "rel-1",
+          profiles: [
+            {
+              workloadClass: "project_setup",
+              workspace: "none",
+              network: "none",
+              hardLimits: [],
+            },
+          ],
+        },
+      },
+    });
+    await tx.insert(executionHostEnrollments).values({
+      hostId,
+      storeId,
+      instanceId: randomUUID(),
+    });
+    await tx.insert(executionHostProjectGrants).values({
+      hostId,
+      projectId,
+      repositoryId: projectId,
+      revision: 1n,
+      approvedByUserId: userId,
+      sourceRevision: "1",
+      bindingDigest: "f".repeat(64),
+      appliedAt: new Date(),
+      bindingAckGeneration: 1n,
+      bindingAckAction: "install",
+    });
+  });
+}, 120_000);
+
+afterAll(async () => {
+  await database?.stop();
+});
+
+async function setAdmissionState(state: "prepare" | "active" | "drain") {
+  await database.pool.query(
+    `INSERT INTO platform_runtime_settings (id, isolation_admission_state, isolation_revision)
+     VALUES ('singleton', 'prepare', 0)
+     ON CONFLICT (id) DO NOTHING`,
+  );
+  if (state === "active") {
+    await database.pool.query(
+      `UPDATE platform_runtime_settings SET isolation_admission_state = 'active' WHERE id = 'singleton'`,
+    );
+  } else if (state === "drain") {
+    await database.pool.query(
+      `UPDATE platform_runtime_settings SET isolation_admission_state = 'drain' WHERE id = 'singleton'`,
+    );
+  }
+}
+
+describe("P1-06 activation/drain optional capture & Spec-Retention protected operation compaction", () => {
+  it("writes version-1 required:false captures for runs and project operations across prepare, active, and drain", async () => {
+    const authorityDigest = "a".repeat(64);
+    const now = new Date();
+    const deadline = new Date(now.getTime() + 120_000);
+
+    // 1. In prepare: optional capture returns {} (NULL columns permitted).
+    const prepRunCapture = await captureOptionalRunIsolation(db, {
+      projectId: null,
+      slots: [{ slotKey: "default", runnerId }],
+      authoritySource: ["librarian", "prepare"],
+    });
+    expect(prepRunCapture).toEqual({});
+
+    // 2. Activate: both active and drain accept version-1 required:false captures.
+    for (const mode of ["active", "drain"] as const) {
+      await setAdmissionState(mode);
+
+      // Run writers (librarian / company_flow / space_librarian / scratch)
+      for (const [runKind, proj] of [
+        ["librarian", null],
+        ["space_librarian", null],
+        ["scratch", projectId],
+      ] as const) {
+        const runCapture = await captureOptionalRunIsolation(db, {
+          projectId: proj,
+          slots: [{ slotKey: "default", runnerId }],
+          authoritySource: [runKind, mode],
+        });
+
+        expect(runCapture.isolationCaptureVersion).toBe(1);
+        expect(runCapture.isolationDecisions?.slots[0]?.required).toBe(false);
+
+        const runId = randomUUID();
+
+        await db.insert(runs).values({
+          id: runId,
+          runKind,
+          projectId: proj,
+          flowVersion: runKind,
+          flowRevision: "manual",
+          status: "Pending",
+          persistent: runKind === "librarian",
+          createdByUserId: userId,
+          agentWorkspace: "none",
+          ...runCapture,
+        });
+      }
+
+      // Optional dependency_setup operation (required: false)
+      const setupOpId = randomUUID();
+      const memberRef = `pkg:${mode}:member`;
+      const physicalKey = setupResourceKey(projectId, memberRef);
+      const setupBase = {
+        operationId: setupOpId,
+        hostId,
+        storeId,
+        authorityDigest,
+        deadline: deadline.toISOString(),
+        projectId,
+        sourceRevision: "1",
+        grantRevision: "1",
+        installGeneration: 1,
+        trustRevision: 1,
+        physicalKey,
+        scriptDigest: "2".repeat(64),
+        packageId: randomUUID(),
+        memberId: randomUUID(),
+        memberRef,
+        runnerDigest: "3".repeat(64),
+        projection: {
+          objectId: setupOpId,
+          byteLength: 10,
+          sha256: "4".repeat(64),
+        },
+      };
+      const setupUnsigned = {
+        ...setupBase,
+        materialKey: setupMaterialKey(setupBase),
+      };
+      const setupCommand = {
+        ...setupUnsigned,
+        requestDigest: setupOperationDigest(setupUnsigned),
+      };
+      const setupCapture = await captureOptionalProjectOperationIsolation(db, {
+        projectId,
+        purpose: "dependency_setup",
+        runnerId: null,
+        authorityDigest,
+      });
+
+      expect(setupCapture.isolationCaptureVersion).toBe(1);
+      expect(setupCapture.isolationDecision?.required).toBe(false);
+
+      const [setupRow] = await db.transaction(async (tx) => {
+        await tx.execute(sql`SET LOCAL maister.remote_project_ops_writer = 'v1'`);
+        return tx
+          .insert(projectHostOperations)
+          .values({
+            id: setupOpId,
+            projectId,
+            executionHostId: hostId,
+            hostStoreId: storeId,
+            scopedKey: setupOpId,
+            purpose: "dependency_setup",
+            serviceOwnerRef: randomUUID(),
+            sourceRevision: 1n,
+            grantRevision: 1n,
+            requestDigest: setupCommand.requestDigest,
+            requestPayload: setupCommand,
+            state: "queued",
+            maxAttempts: 3,
+            nextAttemptAt: now,
+            deadlineAt: deadline,
+            ...setupCapture,
+          })
+          .returning();
+      });
+
+      expect(isProtectedSetupOperation(setupRow)).toBe(false);
+      expect(readOwnedSetup(setupRow).operationId).toBe(setupOpId);
+
+      // Optional mcp_probe operation (required: false)
+      const probeOpId = randomUUID();
+      const probeUnsigned = {
+        operationId: probeOpId,
+        hostId,
+        storeId,
+        authorityDigest,
+        deadline: deadline.toISOString(),
+        projectId,
+        sourceRevision: "1",
+        grantRevision: "1",
+        runnerId,
+        runnerRevision: "5".repeat(64),
+        approvedProfile: "5".repeat(64),
+        bindingId: randomUUID(),
+        serverId: randomUUID(),
+        transport: "stdio" as const,
+        projection: {
+          objectId: probeOpId,
+          byteLength: 10,
+          sha256: "6".repeat(64),
+        },
+      };
+      const probeCommand = {
+        ...probeUnsigned,
+        requestDigest: projectMcpProbeDigest(probeUnsigned),
+      };
+      const probeCapture = await captureOptionalProjectOperationIsolation(db, {
+        projectId,
+        purpose: "mcp_probe",
+        runnerId,
+        authorityDigest,
+      });
+
+      expect(probeCapture.isolationCaptureVersion).toBe(1);
+      expect(probeCapture.isolationDecision?.required).toBe(false);
+
+      const [probeRow] = await db.transaction(async (tx) => {
+        await tx.execute(sql`SET LOCAL maister.remote_project_ops_writer = 'v1'`);
+        return tx
+          .insert(projectHostOperations)
+          .values({
+            id: probeOpId,
+            projectId,
+            actorUserId: userId,
+            executionHostId: hostId,
+            hostStoreId: storeId,
+            scopedKey: probeOpId,
+            purpose: "mcp_probe",
+            sourceRevision: 1n,
+            grantRevision: 1n,
+            requestDigest: probeCommand.requestDigest,
+            requestPayload: probeCommand,
+            state: "queued",
+            maxAttempts: 3,
+            nextAttemptAt: now,
+            deadlineAt: deadline,
+            ...probeCapture,
+          })
+          .returning();
+      });
+
+      // activeMcpProbe must NOT reject an optional (required: false) v1 capture with isolation_unavailable
+      await expect(activeMcpProbe(db, probeRow)).rejects.not.toMatchObject({
+        details: { reason: "isolation_unavailable" },
+      });
+    }
+  });
+
+  it("Spec-Retention: protected project_host_operations compaction atomically strips isolationIntent and receipt_ref", async () => {
+    await setAdmissionState("active");
+    // Require isolation on the project so we can seed a protected dependency_setup operation.
+    await database.pool.query(
+      `UPDATE projects
+         SET isolation_revision = isolation_revision + 1,
+             isolation_policy = '{"required":true,"workspace":"none","network":"none"}'::jsonb
+       WHERE id = $1`,
+      [projectId],
+    );
+    const [proj] = await db
+      .select()
+      .from(projects)
+      .where(eq(projects.id, projectId));
+    const [plat] = await db
+      .select()
+      .from(platformRuntimeSettings)
+      .where(eq(platformRuntimeSettings.id, "singleton"));
+    const resolved = resolveIsolationPolicy({
+      platform: null,
+      restrictions: [
+        {
+          layer: "project",
+          restriction: parseIsolationRestriction(proj.isolationPolicy!),
+        },
+      ],
+      assignedGrants: {},
+      demand: { required: true, workspace: "none", network: "none" },
+    });
+
+    expect(resolved.allowed).toBe(true);
+    if (!resolved.allowed) return;
+
+    const authorityDigest = "7".repeat(64);
+    const policyDigest = isolationPolicyDigest(resolved.policy);
+    const opId = randomUUID();
+    const now = new Date();
+    const deadline = new Date(now.getTime() + 120_000);
+    const intent = {
+      version: 1 as const,
+      owner: {
+        kind: "project_setup" as const,
+        operationId: opId,
+        scope: { kind: "project" as const, projectId },
+      },
+      target: {
+        hostKey,
+        storeId,
+        bootId,
+        capabilityDigest,
+        workspace: null,
+      },
+      policy: resolved.policy,
+      policyDigest,
+      authorityDigest,
+      expiresAt: deadline.toISOString(),
+    };
+    const memberRef = `pkg:compact:${opId}`;
+    const physicalKey = setupResourceKey(projectId, memberRef);
+    const setupBase = {
+      operationId: opId,
+      hostId,
+      storeId,
+      authorityDigest,
+      deadline: deadline.toISOString(),
+      projectId,
+      sourceRevision: "1",
+      grantRevision: "1",
+      installGeneration: 1,
+      trustRevision: 1,
+      physicalKey,
+      scriptDigest: "9".repeat(64),
+      packageId: randomUUID(),
+      memberId: randomUUID(),
+      memberRef,
+      runnerDigest: "a".repeat(64),
+      projection: {
+        objectId: opId,
+        byteLength: 10,
+        sha256: "b".repeat(64),
+      },
+    };
+    const unsigned = {
+      ...setupBase,
+      materialKey: setupMaterialKey(setupBase),
+      isolationIntent: intent,
+    };
+    const requestPayload = {
+      ...unsigned,
+      requestDigest: setupOperationDigest(unsigned),
+    };
+    const decision = {
+      version: 1 as const,
+      slot: "dependency_setup",
+      runnerId: null,
+      required: true,
+      policy: resolved.policy,
+      policyDigest,
+      sourceRevisions: {
+        platform: Number(plat.isolationRevision),
+        project: { id: projectId, revision: Number(proj.isolationRevision) },
+        runner: null,
+        authorityDigest,
+      },
+    };
+
+    const bindingId = randomUUID();
+
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL maister.remote_project_ops_writer = 'v1'`);
+      await tx.insert(projectHostOperations).values({
+        id: opId,
+        projectId,
+        executionHostId: hostId,
+        hostStoreId: storeId,
+        scopedKey: opId,
+        purpose: "dependency_setup",
+        serviceOwnerRef: randomUUID(),
+        sourceRevision: 1n,
+        grantRevision: 1n,
+        requestDigest: requestPayload.requestDigest,
+        requestPayload,
+        state: "queued",
+        maxAttempts: 3,
+        nextAttemptAt: now,
+        deadlineAt: deadline,
+        isolationCaptureVersion: 1,
+        isolationDecision: decision,
+      });
+      await tx.insert(executionIsolationBindings).values({
+        id: bindingId,
+        ownerKind: "project_setup",
+        operationId: opId,
+        executionHostId: hostId,
+        hostKey,
+        hostStoreId: storeId,
+        hostBootId: bootId,
+        capabilityDigest,
+        policyDigest,
+        authorityDigest,
+        requestDigest: requestPayload.requestDigest,
+        isolationIntent: intent,
+        state: "pending",
+        retryDeadlineAt: deadline,
+      });
+    });
+
+    // Advance operation to succeeded with receipt_ref and retire the binding.
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL maister.remote_project_ops_writer = 'v1'`);
+      await tx
+        .update(projectHostOperations)
+        .set({
+          state: "delivering",
+          attempts: 1,
+          claimToken: randomUUID(),
+          leaseExpiresAt: deadline,
+        })
+        .where(eq(projectHostOperations.id, opId));
+      await tx
+        .update(projectHostOperations)
+        .set({
+          state: "succeeded",
+          acceptedAt: now,
+          completedAt: now,
+          appliedAt: now,
+          receiptDigest: "d".repeat(64),
+          receiptRef: { phase: "completed", operationId: opId },
+          claimToken: null,
+          leaseExpiresAt: null,
+        })
+        .where(eq(projectHostOperations.id, opId));
+    });
+    await db
+      .update(executionIsolationBindings)
+      .set({
+        state: "retired",
+        executionId: randomUUID(),
+        retirementKind: "scope_empty",
+        retirementDigest: "e".repeat(64),
+        physicalRetiredAt: now,
+        nextRetryAt: null,
+      })
+      .where(eq(executionIsolationBindings.id, bindingId));
+
+    // Trying to set retired_at WITHOUT stripping isolationIntent & receipt_ref must fail the DB guard.
+    const retiredAt = new Date();
+
+    await expect(
+      db.transaction(async (tx) => {
+        await tx.execute(sql`SET LOCAL maister.remote_project_ops_writer = 'v1'`);
+        await tx
+          .update(projectHostOperations)
+          .set({ retiredAt, updatedAt: retiredAt })
+          .where(eq(projectHostOperations.id, opId));
+      }),
+    ).rejects.toThrow();
+
+    // Atomic compaction succeeds and leaves zero private intent or receipt body on either row.
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL maister.remote_project_ops_writer = 'v1'`);
+      await tx
+        .update(projectHostOperations)
+        .set({
+          retiredAt,
+          updatedAt: retiredAt,
+          requestPayload: sql`${projectHostOperations.requestPayload} - 'isolationIntent'`,
+          receiptRef: null,
+        })
+        .where(eq(projectHostOperations.id, opId));
+      await tx
+        .update(executionIsolationBindings)
+        .set({ compactedAt: retiredAt, isolationIntent: null })
+        .where(eq(executionIsolationBindings.id, bindingId));
+    });
+
+    const [compactedOp] = await db
+      .select()
+      .from(projectHostOperations)
+      .where(eq(projectHostOperations.id, opId));
+    const [compactedBinding] = await db
+      .select()
+      .from(executionIsolationBindings)
+      .where(eq(executionIsolationBindings.id, bindingId));
+
+    expect(compactedOp.retiredAt).not.toBeNull();
+    expect(compactedOp.receiptRef).toBeNull();
+    expect(compactedOp.receiptDigest).toBe("d".repeat(64));
+    expect("isolationIntent" in compactedOp.requestPayload).toBe(false);
+    expect(compactedBinding.compactedAt).not.toBeNull();
+    expect(compactedBinding.isolationIntent).toBeNull();
+  });
+});

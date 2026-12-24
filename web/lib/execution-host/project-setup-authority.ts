@@ -34,6 +34,10 @@ import {
   workspaceInputCaptures,
   executionAssignments,
 } from "@/lib/db/schema";
+import {
+  captureOptionalProjectOperationIsolation,
+  isProtectedSetupOperation,
+} from "@/lib/execution-isolation/optional-capture";
 import { MaisterError } from "@/lib/errors";
 import { requireDependencyAdmin } from "@/lib/project-dependencies/claims";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
@@ -380,7 +384,13 @@ export async function reserveDependencySetups(
       sql`SELECT pg_advisory_xact_lock(hashtextextended(${physicalKey},0))`,
     );
     const history = await db
-      .select({ receipt: receipts, state: ops.state, isolationCaptureVersion: ops.isolationCaptureVersion })
+      .select({
+        receipt: receipts,
+        state: ops.state,
+        purpose: ops.purpose,
+        isolationCaptureVersion: ops.isolationCaptureVersion,
+        isolationDecision: ops.isolationDecision,
+      })
       .from(receipts)
       .innerJoin(ops, eq(ops.id, receipts.hostOperationId))
       .where(
@@ -390,7 +400,7 @@ export async function reserveDependencySetups(
         ),
       )
       .for("update", { of: receipts });
-    if (history.some(({ isolationCaptureVersion }) => isolationCaptureVersion === 1))
+    if (history.some((row) => isProtectedSetupOperation(row)))
       protectedSetupUnavailable();
     if (
       history.some(
@@ -451,6 +461,13 @@ export async function reserveDependencySetups(
         .delete(receipts)
         .where(eq(receipts.materialKey, prior.receipt.materialKey));
     }
+    const isolationCapture = await captureOptionalProjectOperationIsolation(db, {
+      projectId,
+      purpose: "dependency_setup",
+      runnerId: null,
+      authorityDigest: command.authorityDigest,
+    });
+
     await db.insert(ops).values({
       id: operationId,
       projectId,
@@ -467,6 +484,7 @@ export async function reserveDependencySetups(
       maxAttempts: 3,
       nextAttemptAt: now,
       deadlineAt: deadline,
+      ...isolationCapture,
     });
     await db.insert(receipts).values({
       materialKey,

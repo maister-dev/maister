@@ -161,7 +161,7 @@ only in the combinations specified after the table.
 | `operation_id` | `uuid`, from `project_host_operations.id` |
 | `execution_host_id`, `host_key`, `host_store_id`, `host_boot_id`, `capability_digest` | `text NOT NULL` for each, with `sha256` shape for the digest. Frozen selected host, authenticated store, supervisor boot and negotiated build/driver capability from `isolationIntent.target`. The OS boot witness stays on the host. |
 | `workspace_handle`, `workspace_generation` | `text`, `integer`. Either both absent when the scope has no adopted workspace handle, or both present with positive generation. Operations with separate checkout owners still bind that generation through the operation row. |
-| `slot_key`, `session_name`, `create_generation` | `text`, `text`, `integer`. All present for ACP only. The slot key follows `AdmissionSlot` and names the frozen role, including a logical consensus slot. `session_name` is the actual logical session addressed by the command. Validate the mapping under the frozen create owner, and its positive generation. |
+| `slot_key`, `session_name`, `create_generation` | `text`, `text`, `integer`. All present for ACP only. The slot key follows `AdmissionSlot` and names the frozen role, including a logical consensus slot. `session_name` is the actual logical session addressed by the command. Validate the mapping under the frozen create owner, and its non-negative generation (`>= 0`, with initial create at generation `0`). |
 | `policy_digest`, `authority_digest`, `request_digest` | `sha256 NOT NULL` for each. Policy and authority come from the captured decision and must match the intent and applied proof. The request digest covers the frozen dispatch intent and transport-independent owner. |
 | `isolation_intent` | `jsonb`. Private `isolationIntent` for dispatch and replay, shape checked and limited to 20480 bytes. Present until the owner receipt is compacted. For ACP, require exact equality with `execution_commands.create_intent.isolationIntent`. |
 | `execution_id`, `incarnation_id` | `uuid`, `text`. Host's opaque scope ID may first arrive with application or retirement proof. The incarnation ID appears only with applied ACP evidence under the current owner. |
@@ -214,12 +214,25 @@ Use partial UNIQUE indexes on each of `command_id`, `operation_id`,
 nullable identity present. The recovery index is
 `(execution_host_id,host_store_id,next_retry_at,id)` WHERE
 `state <> 'retired' AND next_retry_at IS NOT NULL`. Index
-`(execution_host_id,host_store_id,workspace_handle,workspace_generation)`
+`(execution_host_id,workspace_handle,host_store_id,workspace_generation)`
 WHERE `state <> 'retired' AND workspace_handle IS NOT NULL` for addressed
-release/cleanup checks. When retirement sweeps a Run or assignment, index
-`(run_id,assignment_id,id)` WHERE `command_id IS NOT NULL AND state <> 'retired'`.
-Verify the due scan and cleanup blockers using `EXPLAIN` on representative
-populated stores.
+release/cleanup checks (matching predicates that filter by host and workspace
+handle before checking store or generation). When retirement sweeps a Run or
+assignment, index `(run_id,assignment_id,id)` WHERE
+`run_id IS NOT NULL AND state <> 'retired'`. For Run projection reads across
+both active and historical bindings, maintain the unfiltered index
+`isolation_binding_run_projection_idx` on `(run_id,assignment_id,slot_key)`.
+Verify the due scan, cleanup blockers and projection reads using `EXPLAIN` on
+representative populated stores.
+
+To keep runner isolation revisions strictly monotonic even when a runner ID is
+deleted and recreated (migration `0547_isolation_revisions_and_compaction`),
+maintain `runner_isolation_revision_floors(runner_id PRIMARY KEY, min_revision)`
+via `guard_isolation_settings` on `platform_acp_runners` `DELETE` and `INSERT`.
+Deleting a runner records `GREATEST(existing, OLD.isolation_revision + 1)`, so
+recreating the same runner ID starts at `min_revision` (without policy) or
+`min_revision + 1` (with initial policy) and stale forms, launch tokens and
+audit records can never collide on a recycled revision.
 
 ## Transactions and writer guards
 
@@ -292,8 +305,13 @@ terminal retention and the live Run exclusion. Add a matching positive
 physical-retirement witness, durable host-first receipt retirement, and the
 protected owner CAS. The once-only compaction sets `compacted_at` with
 `retired_at` on the owner and clears private intent and receipt bodies in
-the same transaction. Keep owner, generation, policy, authority, request,
-application and retirement digests, outcome and correlation IDs. Subsequent identical
+the same transaction (for `execution_commands`, clearing `create_intent`,
+`request_canonical_json`, and `receipt_evidence`; for protected
+`project_host_operations`, stripping `isolationIntent` from `request_payload`
+and setting `receipt_ref = NULL`, enforced by `guard_project_operation_source`,
+`guard_project_operation_settlement`, and `guard_isolation_binding`). Keep
+owner, generation, policy, authority, request, application and retirement
+digests, outcome and correlation IDs. Subsequent identical
 retirement acknowledgements return the retained outcome. Late events
 addressed to that tuple may advance ordinary ingest cursors. They cannot
 recreate a binding or rerun a command.
@@ -335,8 +353,11 @@ on the host connection. Enforce unique active native scope by
 `(store_id,os_boot_identity,pid_namespace,driver,native_scope_key)` with
 `WHERE phase <> 'retired' AND native_scope_key IS NOT NULL`. Index pending
 recovery by `(store_id,next_retry_at,execution_id)` for due, non-retired
-rows and workspace cleanup by `(store_id,physical_key,physical_generation)`
-for unresolved addressed targets.
+rows, workspace cleanup by `(store_id,physical_key,physical_generation)` for
+unresolved addressed targets, active Run checks by
+`isolation_scope_active_run_idx (run_id) WHERE phase <> 'retired' AND run_id IS NOT NULL`,
+and active workspace handle checks by
+`isolation_scope_active_workspace_idx (workspace_handle) WHERE phase <> 'retired' AND workspace_handle IS NOT NULL`.
 
 Commit the accepted receipt and reserved scope ID before asking the native
 driver to prepare the gated owner. After preparation, commit scope and ACP
@@ -465,7 +486,7 @@ bindings and real registered/unproven process obligations. Include populated
 Preserve null legacy root witnesses, outbox sequence and acknowledgement
 offsets, receipt identity, leases and retained evidence. Leave older
 launches visibly unverified. Preserve the existing
-[0543 output-repair migration test](../../web/lib/db/__tests__/output-repair-migration.integration.test.ts)
+[0544 output-repair migration test](../../web/lib/db/__tests__/output-repair-migration.integration.test.ts)
 and
 [operational integrity and company upgrade tests](../../supervisor/src/__tests__/operational-integrity-upgrade.integration.test.ts).
 
