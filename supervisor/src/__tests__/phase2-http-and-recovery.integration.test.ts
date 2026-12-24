@@ -630,7 +630,6 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
       status: "exited",
     });
 
-    await new Promise((resolve) => setTimeout(resolve, 10));
     const exitedRes = await app.inject({
       method: "POST",
       url: `/sessions/${exited.hostSessionId}/checkpoint`,

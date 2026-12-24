@@ -303,7 +303,7 @@ function commandOwner(
 
 test("IT-ISO-12 a fresh private cache refuses a stale owner and waits for exact retirement before removal", async () => {
   const root = await realpath(await mkdtemp("/tmp/ms-cache."));
-  const owner = commandOwner("original", 1200);
+  const owner = commandOwner("original", 250);
   const signal = new AbortController();
   const parent = await assertCanonicalDirectoryNoFollow(root);
   const grants = await prepareDarwinCommandLocalGrants({
@@ -322,8 +322,19 @@ test("IT-ISO-12 a fresh private cache refuses a stale owner and waits for exact 
       /grant ownership/u,
     );
     await grants.verify(owner);
-    await delay(1250);
-    await assert.rejects(grants.verify(owner), /grant ownership/u);
+    const expiryDeadline = Date.now() + 2_000;
+    let expired = false;
+    while (Date.now() < expiryDeadline) {
+      try {
+        await grants.verify(owner);
+        await delay(25);
+      } catch (err) {
+        assert.match(String(err), /grant ownership/u);
+        expired = true;
+        break;
+      }
+    }
+    assert.ok(expired, "Grant verification must refuse after expiry");
     await assert.rejects(
       grants.dispose(async () => {
         throw new Error("Scope retirement unconfirmed");

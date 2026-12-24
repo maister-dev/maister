@@ -17542,6 +17542,9 @@ paths:
       responses:
         "200":
           description: Current Run slot evidence
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["private, no-store"] }
           content:
             application/json:
               schema:
@@ -17552,12 +17555,52 @@ paths:
                   isolation: { $ref: "#/components/schemas/ExecutionIsolationRunProjection" }
         "400":
           description: Invalid Run identifier
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["private, no-store"] }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RunIsolationErrorBody" }
         "401":
           description: Active browser session required
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["private, no-store"] }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RunIsolationErrorBody" }
+        "403":
+          description: Inactive account, required password change, or forbidden reader action
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["private, no-store"] }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RunIsolationErrorBody" }
         "404":
           description: Run unavailable to the current reader
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["private, no-store"] }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RunIsolationErrorBody" }
         "409":
           description: Current knowledge source unavailable
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["private, no-store"] }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RunIsolationErrorBody" }
+        "503":
+          description: Temporary storage or execution-host unavailability
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["private, no-store"] }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RunIsolationErrorBody" }
   /api/runs/{runId}/isolation/retry-verification:
     post:
       tags: [runs]
@@ -17607,28 +17650,52 @@ paths:
                   isolation: { $ref: "#/components/schemas/ExecutionIsolationRunProjection" }
         "400":
           description: Invalid Run identifier
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["private, no-store"] }
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+              schema: { $ref: "#/components/schemas/RunIsolationErrorBody" }
         "401":
-          $ref: "#/components/responses/Unauthenticated"
+          description: Active browser session required
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["private, no-store"] }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RunIsolationErrorBody" }
         "403":
-          $ref: "#/components/responses/Forbidden"
+          description: Same-origin check, active account, or recovery authority refused
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["private, no-store"] }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RunIsolationErrorBody" }
         "404":
           description: Run unavailable to the current reader
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["private, no-store"] }
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+              schema: { $ref: "#/components/schemas/RunIsolationErrorBody" }
         "409":
-          description: Held isolation state or current source authority conflict
+          description: Held isolation state (`isolation_verification_not_held`) or current source authority conflict
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["private, no-store"] }
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+              schema: { $ref: "#/components/schemas/RunIsolationErrorBody" }
         "503":
-          description: Original execution host temporarily unavailable
+          description: Original execution host temporarily unavailable (`execution_host_unavailable`)
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["private, no-store"] }
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+              schema: { $ref: "#/components/schemas/RunIsolationErrorBody" }
   /api/runs/{runId}/stream:
     get:
       tags: [runs]
@@ -24314,6 +24381,9 @@ paths:
       responses:
         "200":
           description: Approved host identities and display labels for the authorized project
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ["private, no-store"] }
           content:
             application/json:
               schema:
@@ -24328,6 +24398,10 @@ paths:
                   nextCursor: { type: string, nullable: true }
         "400":
           description: Invalid or out-of-scope cursor
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           description: Task unavailable to the current reader
   /api/task-launch-intents/options:
@@ -41791,6 +41865,39 @@ components:
             os: { type: string, enum: [darwin, linux] }
             workspace: { $ref: "#/components/schemas/ExecutionIsolationWorkspace" }
             retirement: { type: string, enum: [active, pending, verified, held] }
+    RunIsolationErrorBody:
+      x-implementation-status: Implemented
+      type: object
+      additionalProperties: false
+      required: [code, reason, message]
+      description: |
+        Flat error payload returned by `GET /api/runs/{runId}/isolation` and
+        `POST /api/runs/{runId}/isolation/retry-verification` (`peekFailure`
+        and the same-origin `403` guard). Documented `reason` tokens include
+        `invalid_run_id`, `launch_interactive_origin_required`,
+        `company_grant_required`, `project_less_run`, `run_unavailable`,
+        `isolation_verification_not_held`, `execution_host_unavailable`, and
+        `read_failed`.
+      properties:
+        code:
+          type: string
+          enum:
+            - CONFIG
+            - UNAUTHENTICATED
+            - UNAUTHORIZED
+            - ACCOUNT_INACTIVE
+            - PASSWORD_CHANGE_REQUIRED
+            - PRECONDITION
+            - CONFLICT
+            - EXECUTOR_UNAVAILABLE
+            - CRASH
+        reason:
+          type: string
+          pattern: '^[a-z][a-z0-9_]{0,127}$'
+        message:
+          type: string
+          minLength: 1
+          maxLength: 512
     TaskLaunchError:
       type: object
       additionalProperties: false
@@ -65731,7 +65838,7 @@ components:
           items: { $ref: "#/components/schemas/ProjectExecutionHostChoice" }
     TaskLaunchOptionsV2:
       type: object
-      required: [taskId, taskRevision, settingsToken, placement]
+      required: [taskId, taskRevision, settingsToken, placement, isolation]
       properties:
         taskId: { type: string, minLength: 1 }
         taskRevision: { type: integer, minimum: 0 }

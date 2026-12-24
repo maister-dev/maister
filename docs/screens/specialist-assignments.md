@@ -81,7 +81,7 @@ block with package revision, definition digest and a readable authority summary
   cancelling stops it first. A run that only stops into Review keeps its diff for a
   human decision. A run the stop cannot end (a reviewer holds it) refuses the cancel
   with a localized error and restores keyboard focus;
-- runs with kind, start time and status.
+- runs with kind, start time and status; project-scoped Runs link to the Run inspector, while projectless company Runs render as non-link headers with an inline `RunIsolationInspector` card backed by `GET /api/runs/{runId}/isolation` and `POST /api/runs/{runId}/isolation/retry-verification` (without opening duplicate per-run SSE EventSources alongside the assignment's live refresh channel).
 
 ### Stand operation controls
 
@@ -128,9 +128,11 @@ controls call `POST /api/specialist-assignments` (JSON or `multipart/form-data`)
 
 [#adr-203](../decisions.md#adr-203-durable-specialist-assignments-and-company-coordinator-flows),
 [#adr-205](../decisions.md#adr-205-stand-operation-intents-and-independent-verification),
+[#adr-253](../decisions.md#adr-253-bind-workload-isolation-to-the-assigned-execution-owner),
 [specialist assignments](../system-analytics/specialist-assignments.md),
 [specialist cooperation](../system-analytics/specialist-cooperation.md),
-[stand maintenance](../system-analytics/stand-maintenance.md).
+[stand maintenance](../system-analytics/stand-maintenance.md),
+[execution isolation](../system-analytics/execution-isolation.md).
 
 Assignment intake and filters use shared fields and action controls. Filters
 keep the existing status, owner, and mine query names. A fixed project defines

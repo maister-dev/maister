@@ -6711,6 +6711,16 @@ components:
       type: object
       additionalProperties: false
       required: [version, workspace, network, destinationIds, serviceIds, toolIds, mcpIds, readOnlyRootIds, writableRootIds, limits, hardLimits]
+      anyOf:
+        - properties:
+            network: { type: string, enum: [none] }
+            destinationIds: { type: array, maxItems: 0 }
+            serviceIds: { type: array, maxItems: 0 }
+        - properties:
+            network: { type: string, enum: [public] }
+            destinationIds: { type: array, maxItems: 0 }
+        - properties:
+            network: { type: string, enum: [allowlist] }
       properties:
         version: { type: integer, enum: [1] }
         workspace: { type: string, enum: [none, repo_read, worktree] }
@@ -7665,7 +7675,6 @@ components:
         - isolation_proof_unavailable
         - isolation_payload_changed
         - execution_host_unavailable
-        - session_create_exit_unconfirmed
         - workspace_workload_cancelled
         - workspace_diff_range_invalid
         - workspace_diff_too_large

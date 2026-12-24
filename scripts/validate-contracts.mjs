@@ -1044,6 +1044,32 @@ function validateIsolationWebExamples(ajv, legacy) {
   const wake = readYaml("docs/api/async/web-runs.asyncapi.yaml").components.messages.RunIsolationChanged;
   checkIsolationExample(ajv, wake.payload, wake.examples[0].payload);
   expectIsolationFields(wake.examples[0].payload, { type: "execution.isolation_changed", hostSessionId: null }, "Run wake");
+
+  // Validate real RunIsolationErrorBody responses emitted by GET /api/runs/{runId}/isolation
+  // and POST /api/runs/{runId}/isolation/retry-verification.
+  const webAjv = addFormats(new Ajv({ strict: true, strictRequired: false }));
+  webAjv.addVocabulary(["components", "example", "paths", "x-implementation-status", "x-execution-isolation-v1"]);
+  webAjv.addSchema({ components: web.components, paths: web.paths }, "web-ops");
+  const retryErrors = [
+    ["400", { code: "CONFIG", reason: "invalid_run_id", message: "Run content is unavailable" }],
+    ["401", { code: "UNAUTHENTICATED", reason: "read_failed", message: "Run content is unavailable" }],
+    ["403", { code: "UNAUTHORIZED", reason: "launch_interactive_origin_required", message: "An interactive request must use the same origin" }],
+    ["404", { code: "PRECONDITION", reason: "run_unavailable", message: "Run content is unavailable" }],
+    ["409", { code: "CONFLICT", reason: "isolation_verification_not_held", message: "Run content is unavailable" }],
+    ["503", { code: "EXECUTOR_UNAVAILABLE", reason: "execution_host_unavailable", message: "Run content could not be loaded" }],
+  ];
+  for (const [status, body] of retryErrors) {
+    checkIsolationExample(
+      webAjv,
+      `web-ops#/paths/~1api~1runs~1{runId}~1isolation~1retry-verification/post/responses/${status}/content/application~1json/schema`,
+      body,
+    );
+    checkIsolationExample(
+      webAjv,
+      `web-ops#/paths/~1api~1runs~1{runId}~1isolation/get/responses/${status}/content/application~1json/schema`,
+      body,
+    );
+  }
 }
 
 function validateIsolationTransport(ajv, { request, response, wssCommand, wssReply, httpsReceive, httpsSend }) {
@@ -1162,6 +1188,35 @@ export function validateExecutionIsolationContract(
   // Validate the unmodified maister.session.created.v2 event against both OpenAPI and AsyncAPI contracts.
   host("RuntimeEventEnvelope", event);
   checkIsolationExample(asyncEventsAjv, "async-events#/components/schemas/RuntimeEventEnvelope", event);
+  // Validate a real pre-launch protected create rejection event (maister.session.command.v2)
+  // carrying sessionCreateQuiescence against both OpenAPI and AsyncAPI contracts.
+  const preLaunchRejectionEvent = {
+    ...event,
+    eventId: "22222222-2222-4222-8222-222222222222",
+    sequence: "2",
+    hostSessionId: null,
+    eventType: "session.command",
+    payloadSchema: "maister.session.command.v2",
+    payload: {
+      commandId: command.id,
+      kind: "session.create",
+      phase: "rejected",
+      httpStatus: 409,
+      requestSha256,
+      result: null,
+      error: {
+        code: "PRECONDITION",
+        message: "Protected create refused before process start",
+        details: {
+          reason: "isolation_unavailable",
+          sessionCreateQuiescence: { version: 1, process: "not_started" },
+        },
+      },
+      completedAt: event.emittedAt,
+    },
+  };
+  host("RuntimeEventEnvelope", preLaunchRejectionEvent);
+  checkIsolationExample(asyncEventsAjv, "async-events#/components/schemas/RuntimeEventEnvelope", preLaunchRejectionEvent);
   expectIsolationFields(event, { hostKey, hostBootId: target.bootId, runId, assignmentId, assignmentEpoch,
     hostSessionId: sessionId }, "session.created");
   expectIsolationFields(event.payload, { createdByCommandId: command.id, adapter: payload.runner.adapter,

@@ -306,10 +306,16 @@ physical-retirement witness, durable host-first receipt retirement, and the
 protected owner CAS. The once-only compaction sets `compacted_at` with
 `retired_at` on the owner and clears private intent and receipt bodies in
 the same transaction (for `execution_commands`, clearing `create_intent`,
-`request_canonical_json`, and `receipt_evidence`; for protected
-`project_host_operations`, stripping `isolationIntent` from `request_payload`
-and setting `receipt_ref = NULL`, enforced by `guard_project_operation_source`,
-`guard_project_operation_settlement`, and `guard_isolation_binding`). Keep
+`request_canonical_json`, `receipt_evidence`, and `workspace.run`
+`payload.isolationIntent`; for protected `project_host_operations` — including
+`dependency_setup` rows retired on `succeeded`, `failed`, or `cancelled` and
+`mcp_probe` rows settled/retired on their host scope — stripping
+`isolationIntent` from `request_payload` and setting `receipt_ref = NULL`,
+enforced by `guard_project_operation_source`,
+`guard_project_operation_settlement`, and `guard_isolation_binding`). Terminal
+post-compaction setup consumers verify ownership, material identity, digests,
+and positive retirement via `readCompactedProjectSetup` (`web/lib/execution-host/project-setup-isolation.ts`)
+rather than reparsing stripped live `isolationIntent` payloads. Keep
 owner, generation, policy, authority, request, application and retirement
 digests, outcome and correlation IDs. Subsequent identical
 retirement acknowledgements return the retained outcome. Late events
@@ -492,7 +498,7 @@ and
 
 | Stage | Required observation |
 | --- | --- |
-| Prepare | Deploy readers able to parse both old and new records before activation. Apply PostgreSQL migrations 0545, 0546 and 0547 in order (`0546` tightens the command expiry guard; `0547` adds runner isolation revision floors and atomic protected-operation compaction guards). Check the journal, snapshot ID chain, increasing tags/indices/timestamps, canonical SQL and generated ERD. Use `upgradeMainTestDb` on the populated predecessor. Run clean install, a repeated no-op migration, and `db:check` on the isolated target. |
+| Prepare | Deploy readers able to parse both old and new records before activation. Apply PostgreSQL migrations 0545, 0546, 0547 and 0548 in order (`0546` tightens the command expiry guard; `0547` adds runner isolation revision floors and atomic protected-operation compaction guards; `0548` allows `retired_at` on cancelled protected setups and hardens `guard_isolation_binding` intent and compaction invariants). Check the journal, snapshot ID chain, increasing tags/indices/timestamps, canonical SQL and generated ERD. Use `upgradeMainTestDb` on the populated predecessor. Run clean install, a repeated no-op migration, and `db:check` on the isolated target. |
 | PostgreSQL contract | Declare current capability on each independent fixture connection using `declareCurrentTestDatabaseWriter`. Use a separate old writer to exercise direct missing-decision insert and downgrade attempts during active enforcement. Verify actual migration-session lock/statement timeouts and session settings after success, lock timeout and rollback. Test the settings/source-promotion race and binding/retirement CAS with two connections and controlled barriers. |
 | Supervisor upgrade | Validate the existing fingerprint and version before journal-mode changes or SQL writes. Check the v32 scope, v33 checkpoint and v34 companion tables, required columns, foreign keys, triggers and indexes while keeping the [pilot-store refusal](../../supervisor/src/host-state.ts). Install missing isolation structures under `BEGIN IMMEDIATE`, check foreign keys and set `user_version=34` last. Verify fresh v34, interrupted upgrade rollback, successful retry, reopen, populated v31, v32 and v33 upgrades and refusal by predecessor binaries. For a rejected pilot fixture compare original bytes and ensure no alternate store was created. |
 | Mixed deployment | Run both upgrade orders and interrupt between stores. Readers can inspect historical evidence. Enable protected admissions only when writer floor and the selected host's negotiated isolation support are present. An older Web worker cannot perform protected writes or claim new admissions once enforced. A v31, v32 or v33 supervisor cannot open v34 and an old peer cannot negotiate protected work. Keep supported readers through drain. |

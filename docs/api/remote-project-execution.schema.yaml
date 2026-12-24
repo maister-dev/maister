@@ -127,6 +127,7 @@ x-errors: &failures
   - {"status":409,"code":"PRECONDITION","reason":"project_binding_required"}
   - {"status":409,"code":"PRECONDITION","reason":"host_setup_unverified"}
   - {"status":409,"code":"PRECONDITION","reason":"mcp_probe_failed"}
+  - {"status":409,"code":"PRECONDITION","reason":"isolation_unavailable"}
   - {"status":413,"code":"CONFIG","reason":"json_body_too_large"}
   - {"status":413,"code":"PRECONDITION","reason":"source_limit_exceeded"}
   - {"status":422,"code":"CONFIG","reason":"source_locator_unapproved"}

@@ -34,6 +34,8 @@ export const laneSuites = {
     "https-poll-multi-window", "data-plane-capabilities", "workload-project-probes",
     "workspace-file-ref", "non-run-receipts", "local-slot-admission", "host-state-stage-d",
     "operational-integrity", "operational-integrity-upgrade", "isolation-upgrade",
+    "isolation-upgrade-retained", "command-isolation-retirement",
+    "phase2-http-and-recovery",
     "protected-create-admission", "protected-session-created",
     "session-isolation-authority", "session-process-isolation",
   ].map((name) => `src/__tests__/${name}.integration.test.ts`),
@@ -49,11 +51,14 @@ export const laneSuites = {
     "lib/execution-host/__tests__/isolation-follow-up.integration.test.ts",
     "lib/execution-host/__tests__/isolation-interruption-matrix.integration.test.ts",
     "lib/execution-host/__tests__/isolation-mcp-postgres.integration.test.ts",
+    "lib/execution-host/transports/__tests__/local-direct-isolation.integration.test.ts",
+    "lib/execution-isolation/__tests__/activation-and-compaction.integration.test.ts",
     "lib/execution-isolation/__tests__/agent-authority.integration.test.ts",
     "lib/execution-isolation/__tests__/flow-authority.integration.test.ts",
     "lib/execution-isolation/__tests__/preflight.integration.test.ts",
     "lib/execution-isolation/__tests__/run-projection.integration.test.ts",
     "lib/execution-isolation/__tests__/retry-verification.integration.test.ts",
+    "lib/execution-isolation/__tests__/settings.integration.test.ts",
     "lib/__tests__/supervisor-client-binary.integration.test.ts",
     // R9: crash settlement, CLI liveness and the durable dispatch schema are
     // mandatory owning controls alongside the existing prompt-owner seams.

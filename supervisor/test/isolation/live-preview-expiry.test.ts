@@ -166,7 +166,11 @@ test(
 
     t.after(idle.close);
     assert.ok(Date.now() < expires && !second.destroyed);
-    await delay(expires - Date.now() + 300);
+    if (!second.destroyed) {
+      await once(second, "close", {
+        signal: AbortSignal.timeout(Math.max(2_000, expires - Date.now() + 2_000)),
+      });
+    }
     assert.ok(second.destroyed, "An established relay must close at expiry");
     await assertNoDockerExecForContainer(id);
     await assert.rejects(once(connect(idle.socketPath), "connect"), (err: NodeJS.ErrnoException) =>

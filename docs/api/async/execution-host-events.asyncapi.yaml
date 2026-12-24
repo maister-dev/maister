@@ -616,10 +616,42 @@ components:
       additionalProperties: false
       description: |
         (Implemented — ADR-166) Typed error details. Passed through verbatim to
-        the web-tier `MaisterError.details`.
+        the web-tier `MaisterError.details` and `maister.session.command.v2`
+        terminal rejection events. Kept aligned with `supervisor.openapi.yaml`.
       properties:
         reason:
           $ref: "#/components/schemas/ReasonToken"
+        adapter:
+          type: string
+          enum: [claude, codex, gemini, opencode, mimo, agy]
+        artifactDigest:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        outputFailure:
+          type: string
+          enum:
+            - producer_retained_limit
+            - producer_chunk_limit
+            - producer_frame_limit
+            - producer_spool_incomplete
+            - producer_frame_incomplete
+            - producer_output_storage
+            - producer_json_complexity
+            - producer_frame_invalid
+            - producer_permission_limit
+            - producer_permission_invalid
+            - producer_permission_failed
+            - producer_response_failed
+            - producer_update_invalid
+            - producer_method_unsupported
+            - producer_output_incomplete
+        acpMethod:
+          type: string
+          maxLength: 128
+          pattern: '^[A-Za-z_][A-Za-z0-9_.-]*(/[A-Za-z0-9_.-]+)*$'
+        acpMessageKind:
+          type: string
+          enum: [request, notification]
         rule:
           $ref: "#/components/schemas/WorkspaceRule"
         field:
@@ -630,16 +662,72 @@ components:
           description: (`workspace_rejected` on a context mount) The offending mount's slug.
         runId:
           type: string
+        sessionId:
+          type: string
+        stage:
+          type: string
+          enum: [process_exit, terminal_output, process_group_active, process_group_unavailable]
+        killGraceMs:
+          type: integer
+          minimum: 0
+        sessionCreateQuiescence:
+          type: object
+          additionalProperties: false
+          required: [version, process]
+          properties:
+            version: { type: integer, enum: [1] }
+            process: { type: string, enum: [not_started, terminated] }
+        sessionCreateFailure:
+          type: object
+          additionalProperties: false
+          required: [version, stage, causeChain]
+          properties:
+            version: { type: integer, enum: [1] }
+            stage: { type: string, enum: [spawn, acp_handshake] }
+            causeChain:
+              type: array
+              maxItems: 4
+              items:
+                type: object
+                additionalProperties: false
+                required: [name]
+                properties:
+                  name: { type: string, pattern: "^[A-Za-z_][A-Za-z0-9_]{0,63}$" }
+                  code:
+                    oneOf:
+                      - { type: integer, minimum: -9007199254740991, maximum: 9007199254740991 }
+                      - { type: string, pattern: "^(?:[A-Za-z_][A-Za-z0-9_]{0,63}|[0-9A-Z]{5})$" }
+                  syscall: { type: string, pattern: "^[A-Za-z_][A-Za-z0-9_]{0,63}$" }
+                  signal: { type: string, pattern: "^[A-Za-z_][A-Za-z0-9_]{0,63}$" }
         commandEpoch:
           type: integer
           minimum: 0
+        processGroup:
+          type: integer
+          minimum: 1
         hostEpoch:
           type: integer
           minimum: 0
+        parentCommandId:
+          type: string
+          format: uuid
+        activePromptCommandId:
+          type: string
+          format: uuid
+          nullable: true
+        adapterOutcome:
+          type: string
+          enum: [promptRequired, startedNewTurn, failed, error]
         cause:
           type: string
           enum: [outbox_pressure]
           description: (Implemented — ADR-183, with `session_checkpointed` on a prompt rejection) The host's own pause bound checkpointed the session while the prompt ran; the manager parks the run instead of failing it.
+        stopReason:
+          type: string
+          enum: [checkpoint, no_progress, repetition, path_guard, capability_guard]
+        outboxLimit:
+          type: string
+          enum: [unacknowledged, retained, physical, control, wallet]
     ReasonToken:
       type: string
       enum:
@@ -650,10 +738,57 @@ components:
         - turn_lost
         - unknown_workspace
         - workspace_released
+        - stale_source
+        - stale_witness
+        - resource_unavailable
+        - changed_file_deleted
+        - unsupported_representation
+        - change_inventory_too_large
         - workspace_rejected
+        - source_ref_unapproved
+        - source_commit_unavailable
+        - invalid_request
+        - request_too_large
+        - stale_assignment_epoch
+        - stale_workspace_generation
+        - workspace_generation_mismatch
+        - workspace_preparation_pending
+        - workspace_input_changed
+        - read_only_process_unavailable
+        - isolation_unavailable
+        - access_exceeds_ceiling
+        - isolation_intent_required
+        - isolation_proof_unavailable
+        - isolation_payload_changed
+        - execution_host_unavailable
+        - workspace_workload_cancelled
+        - workspace_diff_range_invalid
+        - workspace_diff_too_large
+        - workspace_log_cursor_invalid
+        - workspace_log_too_large
+        - workspace_template_context_invalid
+        - workspace_setup_unavailable
+        - workspace_checkpoint_unknown
+        - workspace_writer_active
+        - target_ref_changed
+        - publication_provider_unavailable
+        - publication_refused
+        - sync_conflict
+        - non_fast_forward
+        - head_changed
+        - stale_workspace_claim
+        - retained_disposition_required
+        - tool_not_declared
+        - workspace_protocol_unsupported
+        - addressed_stop_before_workspace_delivery
+        - restart_checkpoint_ignored_files
+        - workspace_in_use
+        - invalid_librarian_workspace
         - legacy_field
         - missing_envelope
+        - stream_health_unavailable
         - invalid_event_sequence
+        - invalid_event_span
         - replay_floor_lost
         - stream_identity_conflict
         - ack_not_contiguous
@@ -662,20 +797,84 @@ components:
         - event_redaction_failed
         - event_payload_oversize
         - event_outbox_backpressure
+        - health_query_invalid
+        - diagnostics_query_invalid
+        - provider_throttled
+        - provider_unavailable
+        - runtime_storage_unavailable
+        - runtime_storage_pressure
+        - runtime_output_buffer_capacity
+        - runtime_output_frame_too_large
+        - required_output_incomplete
+        - mcp_distribution_unsupported
+        - mcp_distribution_runtime
+        - mcp_distribution_untrusted
+        - mcp_distribution_integrity
+        - package_skill_view_integrity
+        - unsupported_adapter_skill_discovery
+        - dangerous_permissions_incompatible
+        - context_exhausted
+        - max_output_tokens
+        - session_delete_exit_unconfirmed
+        - session_create_exit_unconfirmed
+        - session_eviction_exit_unconfirmed
+        - process_identity_unavailable
+        - session_process_owner_unconfirmed
         - runtime_object_missing
         - runtime_object_range_invalid
         - runtime_object_integrity_mismatch
         - runtime_object_too_large
         - runtime_object_upload_interrupted
+        - runtime_object_delete_failed
         - invalid_file_reference
+        - command_invariant_conflict
+        - command_digest_mismatch
+        - command_in_progress
+        - import_admission_disabled
+        - import_admission_revoked
+        - import_generation_stale
+        - import_manifest_mismatch
+        - import_item_unknown
+        - import_item_sealed
+        - import_item_incomplete
+        - import_offset_mismatch
+        - import_chunk_conflict
+        - import_seal_conflict
+        - import_chunk_too_large
         - session_checkpointed
-        - isolation_unavailable
-        - access_exceeds_ceiling
-        - isolation_intent_required
-        - isolation_proof_unavailable
-        - isolation_payload_changed
-        - execution_host_unavailable
-        - session_create_exit_unconfirmed
+        - session_ended
+        - permission_not_pending
+        - steer_unsupported
+        - steer_no_active_turn
+        - steer_timeout
+        - operational_preparation_path_unsafe
+        - operation_busy
+        - operational_integrity_limits_expired
+        - operational_execution_not_quiescent
+        - operational_integrity_probe_failed
+        - operational_integrity_limit
+        - operational_source_changed
+        - operational_history_changed
+        - operational_index_changed
+        - operational_owned_refs_changed
+        - operational_context_integrity_refused
+        - operational_materialization_conflict
+        - operational_integrity_refused
+        - operational_evidence_limit
+        - operational_evidence_race
+        - operational_delivery_forbidden
+        - company_binding_required
+        - runner_check_drained
+        - invalid_runner_check_profile
+        - operational_integrity_file_race
+        - operational_integrity_symlink_race
+        - operational_integrity_root_replaced
+        - operational_baseline_missing
+        - gh_cli_missing
+        - gh_auth_missing
+        - gh_probe_timeout
+        - workload_origin_unavailable
+        - facade_not_installed
       description: |
         (Implemented — ADR-166) Machine-readable refusal discriminator carried in
         `SupervisorErrorBody.details.reason`. Tests assert the token, never

@@ -344,13 +344,30 @@ it("IT-PVE-04 IT-PVE-05 E2E-PVE-06 E2E-PVE-07 QL-PVE-08 IT-EDGE-PVE-01 runs and 
   await reader.cancel();
   try {
     await db.update(livePreviewLeases).set({ expiresAt: new Date(0) }).where(eq(livePreviewLeases.id, expiring.id));
-    // Let the periodic broker sweep run with no Open, frame read or stream active.
-    await new Promise((resolve) => setTimeout(resolve, 6_000));
+    // Poll boundedly until the periodic broker sweep retires the expired session.
+    const sweepDeadline = Date.now() + 10_000;
+    let swept = false;
+    while (Date.now() < sweepDeadline) {
+      try {
+        await readLivePreviewFrame(db, expiringOwner, disconnected.sessionId, disconnected.frameId);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      } catch (error) {
+        if (
+          typeof error === "object" &&
+          error !== null &&
+          "details" in error &&
+          (error as { details?: { reason?: unknown } }).details?.reason === "resource_unavailable"
+        ) {
+          swept = true;
+          break;
+        }
+        throw error;
+      }
+    }
+    expect(swept).toBe(true);
   } finally {
     await db.update(livePreviewLeases).set({ expiresAt: expiring.expiresAt }).where(eq(livePreviewLeases.id, expiring.id));
   }
-  await expect(readLivePreviewFrame(db, expiringOwner, disconnected.sessionId, disconnected.frameId))
-    .rejects.toMatchObject({ details: { reason: "resource_unavailable" } });
   await stopManagedLivePreview(db, runId, expiring.id, ownerId);
 
   if (deployed) {

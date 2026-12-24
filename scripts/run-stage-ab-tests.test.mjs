@@ -692,21 +692,25 @@ test("every lane still declares its owning suites and package", () => {
     "lib/execution-host/__tests__/isolation-follow-up.integration.test.ts",
     "lib/execution-host/__tests__/isolation-interruption-matrix.integration.test.ts",
     "lib/execution-host/__tests__/isolation-mcp-postgres.integration.test.ts",
+    "lib/execution-host/transports/__tests__/local-direct-isolation.integration.test.ts",
+    "lib/execution-isolation/__tests__/activation-and-compaction.integration.test.ts",
     "lib/execution-isolation/__tests__/agent-authority.integration.test.ts",
     "lib/execution-isolation/__tests__/flow-authority.integration.test.ts",
     "lib/execution-isolation/__tests__/preflight.integration.test.ts",
     "lib/execution-isolation/__tests__/run-projection.integration.test.ts",
     "lib/execution-isolation/__tests__/retry-verification.integration.test.ts",
+    "lib/execution-isolation/__tests__/settings.integration.test.ts",
   ]) assert.ok(laneSuites.web.includes(file), `Isolation owner is mandatory: ${file}`);
   for (const owner of [
-    "isolation-upgrade", "protected-create-admission", "protected-session-created",
+    "isolation-upgrade", "isolation-upgrade-retained", "command-isolation-retirement",
+    "phase2-http-and-recovery", "protected-create-admission", "protected-session-created",
     "session-isolation-authority", "session-process-isolation",
   ]) assert.ok(laneSuites.supervisor.includes(`src/__tests__/${owner}.integration.test.ts`));
-  assert.equal(laneSuites.web.length, 99);
-  assert.equal(laneSuites.supervisor.length, 26);
+  assert.equal(laneSuites.web.length, 102);
+  assert.equal(laneSuites.supervisor.length, 29);
   assert.deepEqual(
     [1, 2, 3].map((i) => webShardFiles(laneSuites.web, i, 3).length),
-    [33, 33, 33],
+    [34, 34, 34],
   );
   const restartControl = "lib/scratch-runs/__tests__/dispatch-window.integration.test.ts";
   assert.ok(laneSuites.isolation.includes(restartControl));

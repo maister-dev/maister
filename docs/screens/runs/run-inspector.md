@@ -260,7 +260,8 @@ reviewable changes. Other scope controls remain forensic and explicitly named.
 - Behavior: [`../../system-analytics/runs.md`](../../system-analytics/runs.md),
   [`../../system-analytics/scratch-runs.md`](../../system-analytics/scratch-runs.md),
   [`../../system-analytics/flow-graph.md`](../../system-analytics/flow-graph.md),
-  [`../../system-analytics/branch-sync.md`](../../system-analytics/branch-sync.md).
+  [`../../system-analytics/branch-sync.md`](../../system-analytics/branch-sync.md),
+  [`../../system-analytics/execution-isolation.md`](../../system-analytics/execution-isolation.md).
 - ADRs: [ADR-052](../../decisions.md#adr-052-live-node-status-coloring-via-sse-triggered-graph-status-refetch),
   [ADR-058](../../decisions.md#adr-058-branch-targeting-at-launch-shared-promotion-service-promote-time-readiness-re-gate-m18m15-carve),
   [ADR-066](../../decisions.md#adr-066-editor-and-diff-rendering-stack-shiki-git-diff-view-codemirror),
@@ -303,3 +304,7 @@ Show the source-authorized question and accepted attachment in the transcript an
 Authorized reviewers open the authoring-guide receipt, ordered search/read results, proposal diff and linked evidence from the Run.
 
 [Workspace contract](../../system-analytics/shared-knowledge-workspace.md).
+
+## Execution isolation panel (Implemented — ADR-253)
+
+Shows per-slot isolation verification and retirement status (`RunIsolationInspector`) backed by `GET /api/runs/{runId}/isolation` and `execution.isolation_changed` invalidations. Readers with recovery authority (`recoverRun` or `assignments:recover`) see one Run-wide **Retry verification** control (`POST /api/runs/{runId}/isolation/retry-verification`) while any slot is held; read-only viewers see the pending status explanation without the mutation button. Behavior and proof invariants are owned by [execution isolation](../../system-analytics/execution-isolation.md).

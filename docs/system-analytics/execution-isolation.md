@@ -45,7 +45,7 @@ provider authentication proxying and credential migration are separate work.
 | --- | --- | --- |
 | Policy settings | Platform administrator owns the ceiling, a runner administrator owns the runner restriction and an authorized project editor owns the project override. Personal and company workloads use their existing authorities. | A monotonic revision identifies each edit or clear. Scope, authority and the expected revision are checked in the owning mutation. |
 | Admission decision | Web resolves each slot at task, standalone, Flow or non-Run operation admission under the existing owner transaction. | Version, requirement, effective grants, limits, setting and grant revisions and `policyDigest` are immutable. `task_launch_requests.request_witness` pins a source-pending request. The admitted task snapshot retains its per-slot decisions in `task_launch_intents.settings_snapshot.sessions`. |
-| Delivery identity | Web owns the existing Run assignment, epoch and command. Non-Run operations retain their native project, company or installation scope. Host and store identify the recipient. | The command carries `isolationIntent` v1 and correlates its decision with the command or operation, assignment and epoch where applicable, observed boot, `capabilityDigest`, and opaque workspace identity and generation. |
+| Delivery identity | Web owns the existing Run assignment, epoch and command. Non-Run operations retain their native project, company or installation scope. Host and store identify the recipient. | The command carries `isolationIntent` v1 and correlates its decision with the command or operation, assignment and epoch where applicable, observed boot, `capabilityDigest`, and opaque workspace identity and generation. For a protected single-session Flow whose author node uses a session-mode package agent, the frozen ACP slot uses the deterministic `bound-<32hex>` identifier derived from `(nodeId, agentId)`. |
 | Scope and applied proof | The assigned supervisor owns native registration and the private process obligation. Web binds an ACP session under its current incarnation. | The host commits registration before releasing the launch gate. `isolationApplied` v1 correlates the policy digest with the physical execution, exact driver and target. The protected response, retained receipt and `session.created` event carry the same validated proof or its exact durable reference. |
 | Retirement and hold | The host owns process and route teardown. The Web command recovery worker reconciles the original host and store. The operator can request verification of a held resource. | The physical process obligation survives timeout, crash, stop and receipt compaction. Only positive retirement settles it. Historical safe evidence survives compaction. |
 | Result and disposition | The Run, Flow output reader, Git checkpoint and publication, or non-Run operation retain their existing owners. | Run status, result validity, sealed objects, Git publication, receipt acknowledgement and physical disposal are independently recorded facts. |
@@ -375,7 +375,9 @@ The frozen record stays immutable.
   destination IDs that satisfy every applicable ceiling. An empty destination
   list in `allowlist` prevents all general egress. Reviewed `serviceIds` can
   still grant specific local services. `public` uses no named destination list
-  and still denies private, metadata, link-local and other reserved endpoints.
+  (`destinationIds` stays empty), preserves explicitly owner-approved
+  `serviceIds` bounded by platform and runner ceilings, and still denies
+  private, metadata, link-local and other reserved endpoints.
   A policy can narrow inherited `public` access with `allowlist` or `none`.
   `none` permits no destination or local service IDs. Deny direct paths.
   Resolve every connection to its actual destination
