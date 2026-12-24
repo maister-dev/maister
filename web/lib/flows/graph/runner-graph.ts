@@ -17,12 +17,10 @@ import type { CapabilityCatalogRecord } from "@/lib/capabilities/types";
 import type { AgentMcpServer } from "@/lib/capabilities/agent-map";
 import type { CapabilityBundleContent } from "@/lib/execution-host/capability-profile";
 import type {
-  FormSettings,
-  PlanReviewSettings,
   RetryPolicy,
   SessionPolicy,
 } from "@/lib/config.schema";
-import type { ExecutionFlowContext, StepResult } from "../types";
+import type { ExecutionFlowContext } from "../types";
 import type {
   AgentExecution,
   AgentSessionCapabilities,
@@ -32,20 +30,17 @@ import type {
 import type { CompiledNode, FlowGraph } from "./compile";
 import type { Db, LoadedRun, RunFlowOptions } from "./runner-core";
 import type { FlowDriverClaim } from "./driver-claim";
-import type { EmitWebhookEventInput } from "@/lib/webhooks/outbox";
-import type { RunDomainEventScope } from "@/lib/domain-events/outbox";
 import type { SupervisorDiagnosticsStatus } from "@/lib/execution-host";
 import type {
   AddressedPackageSkill,
   PackageSkillView,
 } from "../../../../runtime/package-skill-tree";
 
-import { randomUUID } from "node:crypto";
-import { readFile, stat, unlink } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import path from "node:path";
 
-import { and, desc, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
-import pino from "pino";
+import { and, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
+import type pino from "pino";
 
 import {
   applyFreshAttemptContextFilter,
@@ -59,14 +54,7 @@ import type { NodeOutput } from "@/lib/config.schema";
 import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
 import { declaredWorkloadArtifacts, nodeWorkloadDeclarationId } from "../addressed-workload-input";
 import { retainAddressedVisualOutput } from "./visual-output";
-import {
-  parsePlanReviewContract,
-  type PlanReviewV1,
-} from "../plan-review-contract";
-import {
-  acpContextFailureReason,
-  type AcpContextFailureReason,
-} from "../../../../runtime/acp-context-failure";
+import { acpContextFailureReason } from "../../../../runtime/acp-context-failure";
 
 import {
   asError,
@@ -118,7 +106,6 @@ import {
   latestVerifiedArtifactsMap,
 } from "@/lib/execution-host/workspace-output-verification-control";
 import type { RepairPreservedOutput } from "./repair-feedback";
-import { flowFormConsumerKinds } from "./form-consumers";
 import {
   transitionFailureReason,
   transitionNodeId,
@@ -126,6 +113,39 @@ import {
 } from "./transition-target";
 import { computeDecideOutcome, type DecideVerdict } from "./decide-eval";
 import { runConsensusNode } from "./consensus/runtime";
+import {
+  appliedWorkspacePolicy,
+  emitNeedsInputStreamEvent,
+  emitProjectFlowWebhook,
+  graphDomainEventScope,
+  graphLog as log,
+  HARD_NODE_EXECUTION_CEILING,
+  refusalReason,
+  type AutoRetryDecision,
+  type MaterializedNodeCapabilities,
+  type NodeResult,
+  type RunGraphOptions,
+} from "./runner/types";
+import {
+  carryPlanReviewAnswers,
+  classifyResumeModes,
+  collectDeclaredCommentsVars,
+  countPlanReviewDecisionReworks,
+  downstreamOf,
+  evaluateAutoRetryEligibility,
+  planReviewCaptureTargetForProducer,
+  planReviewSettingsForNode,
+  resolveForwardShipOutcome,
+  restoreContinuationState,
+  selectNextRepairFallbackMode,
+} from "./runner/graph-utils";
+import {
+  escalateAutoRetryExhaustion,
+  findLatestRespondedHitl,
+  recordComposedCommentsEvidence,
+  runFormCollect,
+  runReviewHuman,
+} from "./runner/hitl";
 import {
   ensureRunContextExcluded,
   runContextPath,
@@ -206,17 +226,14 @@ import {
   type PlanReviewOutputBindings,
 } from "./plan-review-artifact";
 import {
-  createPlanReviewDecisionRequests,
-  type PlanReviewCarriedAnswer,
-} from "./plan-review-decisions";
-import { recordDefaultArtifacts } from "./default-artifacts";
-import { assertEvidenceReady } from "./evidence-readiness";
-import {
   captureNodeStartHead,
   resolveDiffRange,
   restrictionPathSets,
+  runDirPath,
   type RestrictionPathSet,
 } from "./mutation-check";
+import { recordDefaultArtifacts } from "./default-artifacts";
+import { assertEvidenceReady } from "./evidence-readiness";
 
 import {
   readWorkspaceIntegrityLimit,
@@ -237,7 +254,6 @@ import {
   evaluateTargetSessionEligibility,
   resolveRunnerReworkSessionPolicy,
 } from "@/lib/runs/rework-session-eligibility";
-import { createHitlRequest } from "@/lib/runs/hitl-create";
 import { staleSessionBinding } from "@/lib/execution-host/session-binding";
 import {
   loadPendingOperatorCorrection,
@@ -271,17 +287,6 @@ import {
   runnerSupervisorInput,
 } from "@/lib/acp-runners/spawn-intent";
 import { getAdapterSupportById } from "@/lib/acp-runners/adapter-support";
-import {
-  readHitlFormSchemaDoc,
-  validateFormSchemaVersion,
-} from "@/lib/config";
-import {
-  assertDataPlaneMediaAssignment,
-  assertMediaQuestionAssignment,
-  bindFormAuthorMedia,
-} from "@/lib/services/structured-ask-media";
-import { isMediaStructuredAsk, storeHumanAskForm } from "@/lib/services/agent-question-contract";
-import { formAnswerBindingProblem } from "@/lib/flows/artifact-validate";
 import { semverGte } from "@/lib/flows/engine-version";
 import {
   assertNodeLaunchable,
@@ -314,15 +319,11 @@ import {
   issueCompanyFlowNodeRunToken,
   revokeOrchestratorRunTokensForRun,
 } from "@/lib/agents/tokens";
-import { atomicWriteJson } from "@/lib/atomic";
 import { extractWaitContentReferences } from "@/lib/waits/prompt-data";
 import { prepareContextMounts } from "@/lib/context-mounts/launch";
 import { releaseRunContextMounts } from "@/lib/context-mounts/terminal";
-import {
-  createHitlAssignmentForRun,
-  systemCloseActiveAssignmentsForRun,
-} from "@/lib/assignments/service";
-import { headCommit, resolveBaseRef, resolveRefSha } from "@/lib/worktree";
+import { systemCloseActiveAssignmentsForRun } from "@/lib/assignments/service";
+import { resolveBaseRef, resolveRefSha } from "@/lib/worktree";
 import {
   allNodeMcpRefs,
   normalizeNodeMcps,
@@ -346,21 +347,14 @@ import {
   releaseAssignmentForRun,
 } from "@/lib/execution-host";
 import { deliverRunIfAutoReady } from "@/lib/runs/auto-delivery";
-import { appendManagerRunStreamEvent } from "@/lib/runs/run-stream-event";
 import { closeFlowNodeQuestions } from "@/lib/runs/flow-question-lifecycle";
 import {
   checksFromSnapshot,
-  dirtyResolveFromSnapshot,
-  humanGateFromSnapshot,
-  onStuckFromSnapshot,
   permissionsFromSnapshot,
   presetFromSnapshot,
-  resolveAutoRetryPolicy,
-  resolveHumanGateDisposition,
   reworkExhaustionFromSnapshot,
   type CheckStrictness,
 } from "@/lib/runs/execution-policy";
-import { autoResolveDirtyAtReview } from "@/lib/runs/dirty-resolution";
 import {
   artifactInlineMaxBytes,
   autoRetryMaxAttempts,
@@ -391,13 +385,16 @@ import {
   MaisterError,
   type MaisterErrorCode,
 } from "@/lib/errors";
-import * as schemaModule from "@/lib/db/schema";
 import { WORKSPACE_GIT_CHECKPOINT_PREFIX } from "../../../../runtime/workspace-prepare";
 
-import { executionRuntimeObjects, nodeAttempts } from "@/lib/db/schema";
+import {
+  artifactInstances,
+  executionRuntimeObjects,
+  nodeAttempts,
+  runs,
+} from "@/lib/db/schema";
 import { getDb } from "@/lib/db/client";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
-import { causeReason } from "@/lib/domain-events/taxonomy";
 import { childLaunchPromptContext } from "@/lib/orchestrator/child-launch-context";
 import {
   childObligationCounts,
@@ -410,7 +407,6 @@ import {
   hasFailedCoordinatorWake,
 } from "@/lib/domain-events/coordinator-wake-intent";
 import { emitDelegatedReviewIfChild } from "@/lib/runs/delegated-review-emit";
-import { emitWebhookEvent } from "@/lib/webhooks/outbox";
 import { companyAgentWorkdirPath } from "@/lib/agents/workspace-paths";
 import { materializeCompanyFlowNodeCapabilities } from "@/lib/agents/company-flow-materialization";
 import { resolveFlowBoundAgent } from "@/lib/agents/flow-binding";
@@ -424,140 +420,15 @@ import { attemptCheckpointKey, verifiedAttemptCheckpoint } from "@/lib/execution
 import { requireFlowWorktree } from "@/lib/execution-host/legacy-workspace";
 import { readAddressedHeadCommitSet, readAddressedWorkspacePatch } from "@/lib/execution-host/workspace-review";
 
-// FIXME(any): dual drizzle-orm peer-dep variants.
-const { runs, hitlRequests, artifactInstances } =
-  schemaModule as unknown as Record<string, any>;
-
-// B6: a refusal's own reason token, for the terminal event's cause.
-function refusalReason(err: MaisterError): string | undefined {
-  const reason = err.details?.reason;
-
-  return typeof reason === "string" ? causeReason(reason) : undefined;
-}
-
-const log = pino({
-  name: "flow-runner-graph",
-  level: process.env.LOG_LEVEL ?? "info",
-});
-
-type TransactionalDb = Db & {
-  transaction: <T>(fn: (tx: Db) => Promise<T>) => Promise<T>;
+export {
+  carryPlanReviewAnswers,
+  collectDeclaredCommentsVars,
+  countPlanReviewDecisionReworks,
+  downstreamOf,
+  planReviewCaptureTargetForProducer,
+  runFormCollect,
+  runReviewHuman,
 };
-
-// Hard backstop on total node executions per run — a defense beyond per-node
-// rework.maxLoops so a misdeclared graph can never spin forever.
-const HARD_NODE_EXECUTION_CEILING = 500;
-
-// T4: the form_schema doc version this runner collects against.
-const FORM_SCHEMA_VERSION = 1;
-
-type NodeResult = StepResult & {
-  needsInput?: boolean;
-  waitsForChildren?: boolean;
-  acpSessionId?: string;
-  decision?: string;
-  workspacePolicy?: string;
-  // ADR-252: optional per-rework session policy submitted by the operator.
-  sessionPolicy?: SessionPolicy;
-  // M30 (ADR-081): the dispatch requested a resume but fell back to a fresh
-  // session (gone/unresumable prior session).
-  sessionFallback?: boolean;
-  /** ADR-252 (T13): applied prompt commandId and optional kept live ACP session. */
-  appliedCommandId?: string | null;
-  keptSession?: KeptAgentSession;
-};
-
-function runDir(
-  runtimeRoot: string,
-  projectSlug: string,
-  runId: string,
-): string {
-  return path.join(runtimeRoot, ".maister", projectSlug, "runs", runId);
-}
-
-// A non-agent gate (human / form / review / infra_recovery) parks the run at
-// NeedsInput with no live supervisor session, so no host event is emitted and
-// open run-detail tabs need a manager-owned SSE tick to surface the
-// freshly-rendered review panel. Append one durable transition event so the SSE
-// tail fires after the commit. Best-effort: a failed append never blocks the
-// run (the next user reload still renders the gate from the DB).
-async function emitNeedsInputStreamEvent(
-  db: Db,
-  runtimeRoot: string,
-  projectSlug: string,
-  runId: string,
-  nodeId: string,
-  reason: string,
-): Promise<void> {
-  try {
-    await appendManagerRunStreamEvent(db, {
-      runId,
-      sourceKey: `run-needs-input:${nodeId}:${reason}`,
-      event: { type: "run.needs_input", data: { nodeId, reason } },
-    });
-  } catch (err) {
-    log.warn(
-      { runId, nodeId, err: (err as Error).message },
-      "run.needs_input stream-event append failed",
-    );
-  }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-type PlanReviewCaptureTarget = {
-  reviewNode: CompiledNode;
-  settings: PlanReviewSettings;
-};
-
-function planReviewSettingsForNode(
-  node: CompiledNode,
-): PlanReviewSettings | undefined {
-  if (node.nodeType !== "human" || !isRecord(node.settings)) {
-    return undefined;
-  }
-
-  const settings = node.settings as { plan_review?: PlanReviewSettings };
-
-  return settings.plan_review;
-}
-
-/** ADR-252 (T06): persist the actually applied policy when a legacy worktree degrades to keep. */
-function appliedWorkspacePolicy(
-  requested: WorkspacePolicy,
-  degradedToKeep: boolean,
-): WorkspacePolicy {
-  return degradedToKeep ? "keep" : requested;
-}
-
-export function planReviewCaptureTargetForProducer(
-  graph: ReturnType<typeof compileManifest>,
-  producerNodeId: string,
-): PlanReviewCaptureTarget | undefined {
-  const producerNode = graph.nodes.get(producerNodeId);
-
-  if (!producerNode) {
-    return undefined;
-  }
-
-  for (const reviewNode of graph.nodes.values()) {
-    const settings = planReviewSettingsForNode(reviewNode);
-
-    if (!settings) continue;
-
-    const isDirectPredecessor = Object.values(
-      producerNode.source.node.transitions ?? {},
-    ).includes(reviewNode.id);
-
-    if (isDirectPredecessor) {
-      return { reviewNode, settings };
-    }
-  }
-
-  return undefined;
-}
 
 // M37 (ADR-098) T5.1 / ADR-100: count an orchestrator run's PENDING (non-SETTLED)
 // children — the rows whose `parent_run_id` is this run and whose status is not
@@ -659,1152 +530,6 @@ async function checkpointCoordinatorSession(
       );
     }
   }
-}
-
-async function tryReadInputArtifact(
-  inputPath: string,
-): Promise<Record<string, unknown> | null> {
-  try {
-    const raw = await readFile(inputPath, "utf8");
-    const parsed = JSON.parse(raw) as unknown;
-
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
-    }
-
-    throw new MaisterError(
-      "CONFIG",
-      `input artifact at ${inputPath} is not a JSON object`,
-    );
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
-    if (isMaisterError(err)) throw err;
-    throw new MaisterError(
-      "CONFIG",
-      `failed to read input artifact at ${inputPath}: ${asError(err).message}`,
-      { cause: asError(err) },
-    );
-  }
-}
-
-// B3 (execution-policy onStuck): emit the run.escalated signal — the domain
-// fact log (internal consumers / audit) + the outbound webhook (external
-// notify). Best-effort notification: run.escalated drives no idempotent state
-// transition, so it is not transactionally bound to the pause/ship write that
-// follows.
-function graphDomainEventScope(loaded: LoadedRun): RunDomainEventScope {
-  return isCompanyFlowRun(loaded)
-    ? { companyId: loaded.run.companyId }
-    : { projectId: loaded.run.projectId };
-}
-
-/** Project subscriptions cannot receive company-owned work; assignment delivery owns that separate destination. */
-async function emitProjectFlowWebhook(
-  input: Omit<
-    Extract<EmitWebhookEventInput, { projectId: string }>,
-    "projectId"
-  > & { projectId: string | null },
-): Promise<string | null> {
-  if (input.projectId === null) return null;
-
-  return emitWebhookEvent({ ...input, projectId: input.projectId });
-}
-
-async function emitRunEscalated(args: {
-  db: Db;
-  scope: RunDomainEventScope;
-  runId: string;
-  taskId: string | null;
-  nodeId: string;
-  onStuck: "escalate" | "ship_with_warning" | "notify_only";
-}): Promise<void> {
-  await emitDomainEvent({
-    db: args.db,
-    kind: "run.escalated",
-    ...args.scope,
-    runId: args.runId,
-    taskId: args.taskId,
-    actor: { type: "system", id: null },
-    payload: { runId: args.runId, nodeId: args.nodeId, onStuck: args.onStuck },
-  });
-  await emitProjectFlowWebhook({
-    db: args.db,
-    type: "run.escalated",
-    projectId: args.scope.projectId ?? null,
-    runId: args.runId,
-    data: { nodeId: args.nodeId, onStuck: args.onStuck },
-  });
-}
-
-// A2 (crashRetry=auto_retry) work-preserving recovery: when the SYNTHESIZED
-// auto_retry policy exhausts its bound on a transient code, pause the run for a
-// human INSTEAD of failing — the worktree (and all prior nodes' work) is kept.
-// The failed node's attempt is marked NeedsInput so a resume RE-RUNS it
-// (resumingThisNode → reusesCurrentAttempt); the human's Retry/Abandon arrives on
-// an `infra_recovery` HITL. Honors the run's onStuck axis: escalate /
-// ship_with_warning → an assigned HITL ("Needs you"); notify_only → a HITL with
-// NO assignment (emit-and-don't-route). Always emits run.escalated.
-async function escalateAutoRetryExhaustion(args: {
-  db: Db;
-  loaded: LoadedRun;
-  node: CompiledNode;
-  code: MaisterErrorCode;
-  nodeAttemptId: string;
-  attemptNumber: number;
-  runtimeRoot: string;
-}): Promise<void> {
-  const { db, loaded, node, code, nodeAttemptId, attemptNumber, runtimeRoot } =
-    args;
-  const runId = loaded.run.id;
-  const onStuck = onStuckFromSnapshot(loaded.run.executionPolicy ?? null);
-  const assign = onStuck !== "notify_only";
-  const prompt = `Node "${node.id}" failed after ${attemptNumber} auto-retries (transient: ${code}). Retry once infrastructure has recovered, or abandon the run.`;
-  const schema = {
-    kind: "infra_recovery",
-    code,
-    attempts: attemptNumber,
-    decisions: ["retry", "abandon"],
-  };
-  const needsInputPath = path.join(
-    runDir(runtimeRoot, loaded.projectSlug, runId),
-    "needs-input.json",
-  );
-
-  await atomicWriteJson(needsInputPath, {
-    nodeId: node.id,
-    kind: "infra_recovery",
-    schema,
-    prompt,
-    requestedAt: new Date().toISOString(),
-  });
-
-  const hitlRequestId = randomUUID();
-
-  try {
-    await db.transaction(async (tx: Db) => {
-      await markNodeNeedsInput(nodeAttemptId, tx);
-      await createHitlRequest(tx, {
-        id: hitlRequestId,
-        runId,
-        stepId: node.id,
-        kind: "infra_recovery",
-        schema,
-        prompt,
-      });
-      if (assign) {
-        await createHitlAssignmentForRun({
-          db: tx,
-          runId,
-          hitlRequestId,
-          nodeId: node.id,
-          actionKind: "infra_recovery",
-          roleRefs: [],
-          title: prompt,
-        });
-        await emitProjectFlowWebhook({
-          db: tx,
-          type: "hitl.requested",
-          projectId: loaded.run.projectId,
-          runId,
-          data: { hitlRequestId, kind: "infra_recovery", nodeId: node.id },
-        });
-      }
-      await tx
-        .update(runs)
-        .set({ status: "NeedsInput", currentStepId: node.id })
-        .where(eq(runs.id, runId));
-      await emitProjectFlowWebhook({
-        db: tx,
-        type: "run.needs_input",
-        projectId: loaded.run.projectId,
-        runId,
-        data: { reason: "infra_recovery", nodeId: node.id },
-      });
-    });
-  } catch (err) {
-    await unlink(needsInputPath).catch(() => undefined);
-    throw err;
-  }
-
-  await emitNeedsInputStreamEvent(
-    db,
-    runtimeRoot,
-    loaded.projectSlug,
-    runId,
-    node.id,
-    "infra_recovery",
-  );
-
-  await emitRunEscalated({
-    db,
-    scope: graphDomainEventScope(loaded),
-    runId,
-    taskId: loaded.run.taskId ?? null,
-    nodeId: node.id,
-    onStuck,
-  });
-
-  logExecPolicyAction({
-    runId,
-    kind: "escalated",
-    detail: {
-      nodeId: node.id,
-      reason: "auto_retry_exhausted",
-      code,
-      onStuck,
-      assign,
-    },
-  });
-
-  log.info(
-    { runId, nodeId: node.id, code, onStuck, assign },
-    "[auto_retry] exhausted → escalated (work-preserving NeedsInput)",
-  );
-}
-
-type PlanReviewParentSchema = {
-  schemaVersion: 1;
-  sourceArtifactId: string;
-  sourceArtifactHash: string;
-  documentArtifactId: string;
-  assumptions: PlanReviewV1["assumptions"];
-  decisions: PlanReviewV1["decisions"];
-  answersVar: string;
-  maxDecisionReworks: number;
-  decisionReworkCount: number;
-  /** Present when a rework re-emitted already answered decisions. */
-  carriedAnswers?: PlanReviewCarriedAnswer[];
-};
-
-type PlanReviewParentHistory = {
-  id?: string;
-  stepId: string;
-  schema: unknown;
-  response: unknown;
-  createdAt?: Date | string | null;
-};
-
-type PlanReviewAnsweredRound = {
-  hitlRequestId: string;
-  sourceArtifactId: string;
-  answers: Map<string, string>;
-};
-
-function planReviewRoundAnswers(
-  parent: PlanReviewParentHistory,
-  nodeId: string,
-): { planReview: Record<string, unknown>; answers: unknown[] } | null {
-  if (
-    parent.stepId !== nodeId ||
-    !isRecord(parent.schema) ||
-    !isRecord(parent.response)
-  ) {
-    return null;
-  }
-  const planReview = parent.schema.planReview;
-
-  if (!isRecord(planReview)) return null;
-  const answersVar = planReview.answersVar;
-
-  if (typeof answersVar !== "string") return null;
-  const answerEnvelope = parent.response[answersVar];
-
-  if (!isRecord(answerEnvelope) || !Array.isArray(answerEnvelope.answers)) {
-    return null;
-  }
-
-  return { planReview, answers: answerEnvelope.answers };
-}
-
-function answerDecisionId(answer: unknown): string | null {
-  return isRecord(answer) && typeof answer.decisionId === "string"
-    ? answer.decisionId
-    : null;
-}
-
-/**
- * Decision cycles this review node already spent. An approval is not a rework,
- * and a round whose every answer was carried forward asked nothing new.
- */
-export function countPlanReviewDecisionReworks(
-  parents: readonly PlanReviewParentHistory[],
-  nodeId: string,
-): number {
-  return parents.filter((parent) => {
-    const round = planReviewRoundAnswers(parent, nodeId);
-
-    if (
-      !round ||
-      (parent.response as { decision?: unknown }).decision === "approve"
-    ) {
-      return false;
-    }
-    const carried = new Set(
-      (Array.isArray(round.planReview.carriedAnswers)
-        ? round.planReview.carriedAnswers
-        : []
-      ).map(answerDecisionId),
-    );
-
-    return round.answers.some((answer) => {
-      const decisionId = answerDecisionId(answer);
-
-      return decisionId !== null && !carried.has(decisionId);
-    });
-  }).length;
-}
-
-function latestAnsweredPlanReviewRound(
-  parents: readonly PlanReviewParentHistory[],
-  nodeId: string,
-): PlanReviewAnsweredRound | null {
-  const time = (parent: PlanReviewParentHistory): number =>
-    parent.createdAt ? new Date(parent.createdAt).getTime() : 0;
-  const ordered = [...parents].sort((left, right) => time(right) - time(left));
-
-  for (const parent of ordered) {
-    const round = planReviewRoundAnswers(parent, nodeId);
-
-    if (!round || typeof parent.id !== "string") continue;
-    if (typeof round.planReview.sourceArtifactId !== "string") continue;
-    const answers = new Map<string, string>();
-
-    for (const answer of round.answers) {
-      if (
-        isRecord(answer) &&
-        typeof answer.decisionId === "string" &&
-        typeof answer.optionId === "string"
-      ) {
-        answers.set(answer.decisionId, answer.optionId);
-      }
-    }
-
-    return {
-      hitlRequestId: parent.id,
-      sourceArtifactId: round.planReview.sourceArtifactId,
-      answers,
-    };
-  }
-
-  return null;
-}
-
-/**
- * A rework that re-emits a decision the reviewer already answered (same
- * decision id, the chosen option still offered) keeps that answer instead of
- * asking again. Only the latest answered round of this node counts: its
- * envelope already includes whatever it carried itself.
- */
-export function carryPlanReviewAnswers(
-  parents: readonly PlanReviewParentHistory[],
-  nodeId: string,
-  decisions: PlanReviewV1["decisions"],
-): PlanReviewCarriedAnswer[] {
-  const previous = latestAnsweredPlanReviewRound(parents, nodeId);
-
-  if (!previous) return [];
-
-  return decisions.flatMap((decision) => {
-    const optionId = previous.answers.get(decision.id);
-
-    if (
-      optionId === undefined ||
-      !decision.options.some((option) => option.id === optionId)
-    ) {
-      return [];
-    }
-
-    return [
-      {
-        decisionId: decision.id,
-        optionId,
-        fromHitlRequestId: previous.hitlRequestId,
-        fromSourceArtifactId: previous.sourceArtifactId,
-      },
-    ];
-  });
-}
-
-async function loadPlanReviewParentSchema(
-  node: CompiledNode,
-  loaded: LoadedRun,
-  ctx: { runtimeRoot: string; worktreePath?: string; db: Db },
-): Promise<PlanReviewParentSchema | undefined> {
-  const settings = planReviewSettingsForNode(node);
-
-  if (!settings) return undefined;
-
-  const [sourceArtifact, documentArtifact] = await Promise.all([
-    getCurrentArtifact(loaded.run.id, settings.plan_review_artifact, ctx.db),
-    getCurrentArtifact(loaded.run.id, settings.plan_document_artifact, ctx.db),
-  ]);
-
-  if (
-    !sourceArtifact ||
-    sourceArtifact.kind !== "plan" ||
-    sourceArtifact.hash === null ||
-    !documentArtifact ||
-    documentArtifact.kind !== "plan"
-  ) {
-    throw new MaisterError(
-      "PRECONDITION",
-      `Plan-review node ${node.id} is missing current captured plan artifacts`,
-    );
-  }
-
-  // Host-owned runs expose no web-visible worktree path. Plan-review
-  // artifacts are retained execution objects resolved through the host
-  // runtime plane, so a local worktree path is optional here — only
-  // worktree-bound locators (git-range, git-log) consume it, and
-  // resolveArtifactContent degrades per locator when it is absent.
-  const worktreePath =
-    ctx.worktreePath ?? loaded.workspace?.worktreePath ?? undefined;
-
-  const content = await resolveArtifactContent(sourceArtifact, {
-    runtimeRoot: ctx.runtimeRoot,
-    worktreePath,
-    projectSlug: loaded.projectSlug,
-    runId: loaded.run.id,
-    db: ctx.db,
-    maxBytes: nodeOutputMaxBytes() + 1,
-  });
-
-  if (
-    content.kind !== "text" ||
-    content.truncated ||
-    Buffer.byteLength(content.text, "utf8") > nodeOutputMaxBytes()
-  ) {
-    throw new MaisterError(
-      "PRECONDITION",
-      `Plan-review node ${node.id} cannot read its current review artifact`,
-    );
-  }
-
-  let parsed: PlanReviewV1;
-
-  try {
-    parsed = parsePlanReviewContract(JSON.parse(content.text) as unknown);
-  } catch (err) {
-    throw new MaisterError(
-      "CONFIG",
-      `Plan-review node ${node.id} has an invalid captured review artifact`,
-      { cause: asError(err) },
-    );
-  }
-
-  if (parsed.plan.documentArtifact !== settings.plan_document_artifact) {
-    throw new MaisterError(
-      "CONFIG",
-      `Plan-review node ${node.id} contract references a different plan document artifact`,
-    );
-  }
-
-  const priorParents = (await ctx.db
-    .select({
-      id: hitlRequests.id,
-      stepId: hitlRequests.stepId,
-      schema: hitlRequests.schema,
-      response: hitlRequests.response,
-      createdAt: hitlRequests.createdAt,
-    })
-    .from(hitlRequests)
-    .where(
-      and(
-        eq(hitlRequests.runId, loaded.run.id),
-        eq(hitlRequests.kind, "human"),
-      ),
-    )) as PlanReviewParentHistory[];
-  const decisionReworkCount = countPlanReviewDecisionReworks(
-    priorParents,
-    node.id,
-  );
-  const carriedAnswers = carryPlanReviewAnswers(
-    priorParents,
-    node.id,
-    parsed.decisions,
-  );
-  const openDecisionCount = parsed.decisions.length - carriedAnswers.length;
-
-  // The bound refuses a round that would need new answers. A round with
-  // nothing left to ask only waits for approval or a commented rework.
-  if (
-    openDecisionCount > 0 &&
-    decisionReworkCount >= settings.max_decision_reworks
-  ) {
-    log.warn(
-      {
-        runId: loaded.run.id,
-        nodeId: node.id,
-        decisionReworkCount,
-        maxDecisionReworks: settings.max_decision_reworks,
-        openDecisionCount,
-      },
-      "plan-review decision-rework bound exhausted before pause",
-    );
-    throw new MaisterError(
-      "PRECONDITION",
-      `Plan-review decision rework limit (${settings.max_decision_reworks}) is exhausted`,
-    );
-  }
-
-  const schema = {
-    schemaVersion: 1 as const,
-    sourceArtifactId: sourceArtifact.id,
-    sourceArtifactHash: sourceArtifact.hash,
-    documentArtifactId: documentArtifact.id,
-    assumptions: parsed.assumptions,
-    decisions: parsed.decisions,
-    answersVar: settings.answers_var,
-    maxDecisionReworks: settings.max_decision_reworks,
-    decisionReworkCount,
-    ...(carriedAnswers.length > 0 ? { carriedAnswers } : {}),
-  };
-
-  log.info(
-    {
-      runId: loaded.run.id,
-      nodeId: node.id,
-      sourceArtifactId: schema.sourceArtifactId,
-      sourceArtifactHash: schema.sourceArtifactHash,
-      documentArtifactId: schema.documentArtifactId,
-      assumptions: schema.assumptions.length,
-      decisions: schema.decisions.length,
-      carriedDecisions: carriedAnswers.length,
-      decisionReworkCount,
-    },
-    "plan-review captured artifacts validated for pause",
-  );
-
-  return schema;
-}
-
-// Human review node: on resume read the operator's decision from the input
-// artifact; on first visit create the review HITL (with the manifest-derived
-// allow-list in `schema`) and pause. Full decision validation + rework
-// staleness land in Phase 5; here the decision drives the pointer move.
-export async function runReviewHuman(
-  node: CompiledNode,
-  loaded: LoadedRun,
-  prompt: string,
-  ctx: {
-    runtimeRoot: string;
-    worktreePath?: string;
-    db: Db;
-    gateAttempt: number;
-    // forcePause (rework-exhaustion escalate): always create the HITL pause,
-    // bypassing the B2/B3 auto-pass short-circuit below. The machine is stuck
-    // (rework cap spent) so it must reach a human even under humanGate=auto_pass
-    // — without this the caller would flip the run to NeedsInput while this
-    // function auto-passed and created no HITL request (an unresolvable orphan).
-    forcePause?: boolean;
-  },
-): Promise<NodeResult> {
-  const startedAt = Date.now();
-  const dir = runDir(ctx.runtimeRoot, loaded.projectSlug, loaded.run.id);
-  const inputPath = path.join(dir, `input-${node.id}.json`);
-  const existing = await tryReadInputArtifact(inputPath);
-
-  if (existing) {
-    // Consume the response artifact so a re-entered review node (after a
-    // rework jump) pauses for a FRESH decision rather than re-reading the
-    // stale one. The decision is durably recorded on the hitl_requests row;
-    // this file is only the delivery channel.
-    await unlink(inputPath).catch(() => {});
-
-    const decisions = node.finishHuman?.decisions ?? [];
-    const raw = existing.decision;
-    const decision =
-      typeof raw === "string" &&
-      (decisions.length === 0 || decisions.includes(raw))
-        ? raw
-        : decisions[0];
-
-    const allowedPolicies = node.rework?.workspacePolicies ?? [];
-    const policyParsed = workspacePolicySchema.safeParse(
-      existing.workspacePolicy,
-    );
-    const workspacePolicy: WorkspacePolicy =
-      policyParsed.success &&
-      (allowedPolicies.length === 0 ||
-        allowedPolicies.includes(policyParsed.data))
-        ? policyParsed.data
-        : (allowedPolicies[0] ?? "keep");
-
-    const rawSessionPolicy = existing.sessionPolicy;
-    const sessionPolicy: SessionPolicy | undefined =
-      rawSessionPolicy === "resume" || rawSessionPolicy === "new_session"
-        ? rawSessionPolicy
-        : undefined;
-
-    return {
-      ok: true,
-      stdout: "",
-      vars: existing,
-      durationMs: Date.now() - startedAt,
-      needsInput: false,
-      decision,
-      workspacePolicy,
-      ...(sessionPolicy ? { sessionPolicy } : {}),
-    };
-  }
-
-  const planReview = await loadPlanReviewParentSchema(node, loaded, ctx);
-  const isPlanReview = planReview !== undefined;
-
-  // B2/B3 (execution-policy human-gate auto-pass + on-stuck routing): under the
-  // `unattended` preset (humanGate=auto_pass), resolve this human gate WITHOUT a
-  // human once Group-A machine review has passed (assertEvidenceReady). When it
-  // cannot auto-pass (review not ready, or no safe-default decision), route per
-  // the onStuck axis. Inert (the normal HITL pause) for supervised/assisted
-  // (humanGate=stop) — fail-closed on a null/malformed policy snapshot.
-  let assignHitl = true;
-  const humanGate = humanGateFromSnapshot(loaded.run.executionPolicy ?? null);
-
-  if (humanGate === "auto_pass" && ctx.forcePause !== true && !isPlanReview) {
-    // Safe-default = the forward (non-rework) decision (mirrors A.2's rule).
-    const reworkTargets = node.rework?.allowedTargets ?? [];
-    const safeDefault = (node.finishHuman?.decisions ?? []).find(
-      (d) =>
-        node.transitions[d] !== undefined &&
-        !transitionFailureReason(node.transitions[d]) &&
-        !reworkTargets.some(
-          (target) => target === transitionNodeId(node.transitions[d]),
-        ),
-    );
-    const evidenceReady =
-      safeDefault !== undefined
-        ? (await assertEvidenceReady(loaded.run.id, "review", ctx.db)).ready
-        : false;
-    const disposition = resolveHumanGateDisposition({
-      humanGate,
-      onStuck: onStuckFromSnapshot(loaded.run.executionPolicy ?? null),
-      hasSafeDefault: safeDefault !== undefined,
-      evidenceReady,
-    });
-
-    if (disposition.action === "auto_pass" && safeDefault !== undefined) {
-      logExecPolicyAction({
-        runId: loaded.run.id,
-        kind: "human_gate_auto_passed",
-        detail: { nodeId: node.id, decision: safeDefault },
-      });
-      log.info(
-        { runId: loaded.run.id, nodeId: node.id, decision: safeDefault },
-        "[human-gate.auto-pass] machine review ready → auto-resolved",
-      );
-
-      return {
-        ok: true,
-        stdout: "",
-        vars: {},
-        durationMs: Date.now() - startedAt,
-        needsInput: false,
-        decision: safeDefault,
-      };
-    }
-
-    if (
-      disposition.action === "ship_with_warning" &&
-      safeDefault !== undefined
-    ) {
-      logExecPolicyAction({
-        runId: loaded.run.id,
-        kind: "escalated",
-        detail: { nodeId: node.id, onStuck: "ship_with_warning" },
-      });
-      await emitRunEscalated({
-        db: ctx.db,
-        scope: graphDomainEventScope(loaded),
-        runId: loaded.run.id,
-        taskId: loaded.run.taskId ?? null,
-        nodeId: node.id,
-        onStuck: "ship_with_warning",
-      });
-      log.info(
-        { runId: loaded.run.id, nodeId: node.id, decision: safeDefault },
-        "[on-stuck] ship_with_warning → forward past the human gate",
-      );
-
-      return {
-        ok: true,
-        stdout: "",
-        vars: {
-          execPolicyWarning:
-            "shipped past an unresolved human gate (machine review not ready)",
-        },
-        durationMs: Date.now() - startedAt,
-        needsInput: false,
-        decision: safeDefault,
-      };
-    }
-
-    // Pause route — escalate (assign a human) or notify_only (pause WITHOUT an
-    // assignment: emit the signal, don't actively route to "Needs you").
-    const notifyOnly =
-      disposition.action === "pause" && disposition.assign === false;
-
-    assignHitl = !notifyOnly;
-    const onStuck = notifyOnly ? "notify_only" : "escalate";
-
-    logExecPolicyAction({
-      runId: loaded.run.id,
-      kind: "escalated",
-      detail: { nodeId: node.id, onStuck },
-    });
-    await emitRunEscalated({
-      db: ctx.db,
-      scope: graphDomainEventScope(loaded),
-      runId: loaded.run.id,
-      taskId: loaded.run.taskId ?? null,
-      nodeId: node.id,
-      onStuck,
-    });
-  }
-
-  // Server-state allow-list stored on the row at creation (Phase 5 validates
-  // submissions against it). prompt is the rendered review ask.
-  const schema = {
-    review: true,
-    allowedDecisions: node.finishHuman?.decisions ?? [],
-    transitions: Object.fromEntries(
-      Object.entries(node.transitions).map(([outcome, target]) => [
-        outcome,
-        typeof target === "string" ? target : "done",
-      ]),
-    ),
-    reworkTargets: node.rework?.allowedTargets ?? [],
-    workspacePolicies: node.rework?.workspacePolicies ?? [],
-    commentsVar:
-      node.rework?.commentsVar ?? node.finishHuman?.commentsVar ?? null,
-    // ADR-072 loop fields: gateAttempt is the 1-based visit number of THIS
-    // gate (the current visit's attempt row is appended before the action
-    // runs, so the ledger count equals the visit number); maxLoops is the
-    // node's rework bound — null when the node declares no rework.
-    maxLoops: node.rework?.maxLoops ?? null,
-    gateAttempt: ctx.gateAttempt,
-    planReview,
-  };
-
-  const needsInputPath = path.join(dir, "needs-input.json");
-
-  await atomicWriteJson(needsInputPath, {
-    nodeId: node.id,
-    kind: "human_review",
-    schema,
-    prompt,
-    requestedAt: new Date().toISOString(),
-  });
-
-  const settingsRoleRefs =
-    node.nodeType === "human" &&
-    isRecord(node.settings) &&
-    Array.isArray(node.settings.roles)
-      ? node.settings.roles
-      : [];
-  const roleRefs = Array.from(
-    new Set(
-      [node.finishHuman?.role, ...settingsRoleRefs].filter(
-        (role): role is string => typeof role === "string",
-      ),
-    ),
-  );
-
-  const nodeCriticality =
-    node.nodeType === "human" &&
-    isRecord(node.settings) &&
-    "criticality" in node.settings
-      ? ((
-          node.settings as {
-            criticality?: "low" | "medium" | "high" | "critical";
-          }
-        ).criticality ?? null)
-      : null;
-
-  // M30 (ADR-082): stamp the run-branch tip at THIS review visit — the base
-  // for the `since-last-review` diff scope. Best-effort (non-git fixtures /
-  // missing workspace / detached states leave it NULL and the scope degrades).
-  const addressedWorkspace = loaded.workspace?.ownershipKind === "host_owned"
-    ? loaded.workspace : null;
-  const addressedStatus = addressedWorkspace
-    ? await import("@/lib/execution-host/workspace-preparation")
-        .then(({ readAddressedWorkspaceStatus }) =>
-          readAddressedWorkspaceStatus(ctx.db, addressedWorkspace),
-        )
-        .catch((error: unknown) => {
-          log.warn(
-            {
-              runId: loaded.run.id,
-              nodeId: node.id,
-              errorType: error instanceof Error ? error.name : typeof error,
-            },
-            "review: selected supervisor could not confirm checkout status",
-          );
-          return null;
-        })
-    : null;
-  const reviewTipSha = addressedStatus?.workspace.observedCommit ??
-    (loaded.workspace?.worktreePath
-      ? await headCommit({ worktreePath: loaded.workspace.worktreePath }).catch(() => null)
-      : null);
-
-  // C3 (execution-policy dirtyResolve): when pausing at a review gate, a policy
-  // of commit/proceed auto-resolves a dirty worktree AT creation (no interactive
-  // prompt) and records it on the HITL row; `ask` (supervised default) keeps the
-  // banner; `discard` is NEVER automatic. Best-effort (git error → interactive).
-  const dirtyPolicy = dirtyResolveFromSnapshot(loaded.run.executionPolicy ?? null);
-  const dirtyResolution = addressedWorkspace
-    ? addressedStatus?.workingTree === "dirty" && dirtyPolicy === "proceed"
-      ? "proceed" : null
-    : await autoResolveDirtyAtReview({
-        worktreePath: loaded.workspace?.worktreePath ?? null,
-        policy: dirtyPolicy,
-        nodeId: node.id,
-      });
-  if (addressedStatus?.workingTree === "dirty" && dirtyPolicy === "commit")
-    log.warn(
-      { runId: loaded.run.id, nodeId: node.id, dirtyPolicy },
-      "review: selected checkout requires an interactive decision for uncommitted changes",
-    );
-
-  if (dirtyResolution) {
-    logExecPolicyAction({
-      runId: loaded.run.id,
-      kind: "dirty_auto_resolved",
-      detail: { nodeId: node.id, dirtyResolution },
-    });
-  }
-
-  const existingPlanReviewParent = planReview
-    ? (
-        await ctx.db
-          .select({ id: hitlRequests.id, schema: hitlRequests.schema })
-          .from(hitlRequests)
-          .where(
-            and(
-              eq(hitlRequests.runId, loaded.run.id),
-              eq(hitlRequests.stepId, node.id),
-              eq(hitlRequests.kind, "human"),
-              isNull(hitlRequests.respondedAt),
-            ),
-          )
-      ).find((candidate: { id: string; schema: unknown }) => {
-        if (!isRecord(candidate.schema)) return false;
-        const candidatePlanReview = candidate.schema.planReview;
-
-        return (
-          isRecord(candidatePlanReview) &&
-          candidatePlanReview.sourceArtifactId === planReview.sourceArtifactId
-        );
-      })
-    : undefined;
-
-  if (existingPlanReviewParent && planReview) {
-    const ensureDecisionRequests = async (tx: Db): Promise<void> => {
-      await createPlanReviewDecisionRequests({
-        db: tx,
-        projectId: requireRepositoryFlowRun(loaded).run.projectId,
-        runId: loaded.run.id,
-        nodeId: node.id,
-        parentHitlRequestId: existingPlanReviewParent.id,
-        sourceArtifactId: planReview.sourceArtifactId,
-        decisions: planReview.decisions,
-        carriedAnswers: planReview.carriedAnswers ?? [],
-        roleRefs,
-      });
-    };
-
-    if (
-      typeof (ctx.db as { transaction?: unknown }).transaction === "function"
-    ) {
-      await (ctx.db as TransactionalDb).transaction(ensureDecisionRequests);
-    } else {
-      await ensureDecisionRequests(ctx.db);
-    }
-
-    log.info(
-      {
-        runId: loaded.run.id,
-        nodeId: node.id,
-        hitlRequestId: existingPlanReviewParent.id,
-        sourceArtifactId: planReview.sourceArtifactId,
-      },
-      "plan-review pause replay reused its existing parent and decision requests",
-    );
-
-    return {
-      ok: false,
-      stdout: "",
-      vars: {},
-      durationMs: Date.now() - startedAt,
-      needsInput: true,
-    };
-  }
-
-  const hitlRequestId = randomUUID();
-
-  const persistHitlRequestAndAssignment = async (tx: Db): Promise<void> => {
-    await createHitlRequest(tx, {
-      id: hitlRequestId,
-      runId: loaded.run.id,
-      stepId: node.id,
-      kind: "human",
-      schema,
-      prompt,
-      criticality: nodeCriticality,
-      reviewTipSha,
-      dirtyResolution,
-    });
-    log.debug(
-      { runId: loaded.run.id, nodeId: node.id, criticality: nodeCriticality },
-      "criticality resolved at creation",
-    );
-    // B3 notify_only (assignHitl=false): the HITL request row is still written
-    // so a response CAN resolve the run, but no assignment is created and no
-    // hitl.requested fires — the run pauses without routing to "Needs you" (the
-    // run.escalated signal already notified externally).
-    if (assignHitl) {
-      await createHitlAssignmentForRun({
-        db: tx,
-        runId: loaded.run.id,
-        hitlRequestId,
-        nodeId: node.id,
-        actionKind: "human_review",
-        roleRefs,
-        title: prompt,
-      });
-      await emitProjectFlowWebhook({
-        db: tx,
-        type: "hitl.requested",
-        projectId: loaded.run.projectId,
-        runId: loaded.run.id,
-        data: { hitlRequestId, kind: "human", nodeId: node.id },
-      });
-    }
-    if (planReview) {
-      await createPlanReviewDecisionRequests({
-        db: tx,
-        projectId: requireRepositoryFlowRun(loaded).run.projectId,
-        runId: loaded.run.id,
-        nodeId: node.id,
-        parentHitlRequestId: hitlRequestId,
-        sourceArtifactId: planReview.sourceArtifactId,
-        decisions: planReview.decisions,
-        carriedAnswers: planReview.carriedAnswers ?? [],
-        roleRefs,
-      });
-    }
-  };
-
-  try {
-    if (
-      typeof (ctx.db as { transaction?: unknown }).transaction === "function"
-    ) {
-      await (ctx.db as TransactionalDb).transaction(
-        persistHitlRequestAndAssignment,
-      );
-    } else {
-      await persistHitlRequestAndAssignment(ctx.db);
-    }
-  } catch (err) {
-    await unlink(needsInputPath).catch((cleanupErr: unknown) => {
-      log.error(
-        {
-          runId: loaded.run.id,
-          nodeId: node.id,
-          hitlRequestId,
-          needsInputPath,
-          err: asError(err).message,
-          cleanupErr: asError(cleanupErr).message,
-        },
-        "[FIX:M13] failed to remove review needs-input.json after HITL assignment persistence failure",
-      );
-    });
-    throw err;
-  }
-
-  log.info(
-    { runId: loaded.run.id, nodeId: node.id, hitlRequestId, roleRefs },
-    "[FIX:M13] review HITL assignment created — pausing NeedsInput",
-  );
-
-  return {
-    ok: false,
-    stdout: "",
-    vars: {},
-    durationMs: Date.now() - startedAt,
-    needsInput: true,
-  };
-}
-
-// T4: form intake node. Mirrors runReviewHuman's HITL/needs-input lifecycle but
-// for a value-collection form: on first visit it reads+validates the node's
-// `form_schema` doc, pauses with a `kind:"form"` HITL; on resume the submitted
-// input artifact's object IS the node's output vars (no decision ⇒ the graph
-// outcome resolves to "success", following `transitions.success`).
-export async function runFormCollect(
-  node: CompiledNode,
-  loaded: LoadedRun,
-  settings: FormSettings,
-  ctx: { runtimeRoot: string; db: Db; nodeAttemptId?: string; graph: FlowGraph },
-): Promise<NodeResult> {
-  const startedAt = Date.now();
-  const dir = runDir(ctx.runtimeRoot, loaded.projectSlug, loaded.run.id);
-  const inputPath = path.join(dir, `input-${node.id}.json`);
-  const existing = await tryReadInputArtifact(inputPath);
-
-  if (existing) {
-    // NOT unlinked here (unlike runReviewHuman): the submitted values become the
-    // node's persisted output vars (markNodeSucceeded -> node_attempts.vars),
-    // which is what downstream {{steps.<id>.vars.*}} reads — the file is never
-    // re-read. A form node declares only transitions.success (no rework/on_reject
-    // re-entry in the schema), so a stale artifact can't be re-consumed. If
-    // on_reject is ever added to form nodes, this branch must unlink first.
-    return {
-      ok: true,
-      stdout: "",
-      vars: existing,
-      durationMs: Date.now() - startedAt,
-      needsInput: false,
-    };
-  }
-
-  const document = await readHitlFormSchemaDoc(
-    loaded.flowInstallPath,
-    settings.form_schema,
-    loaded.manifest.compat?.engine_min,
-  );
-
-  if ("schemaVersion" in document) validateFormSchemaVersion(document, FORM_SCHEMA_VERSION);
-  const v2 = isMediaStructuredAsk(document);
-  const bindingProblem = formAnswerBindingProblem(loaded.manifest.nodes ?? [], node.id, document);
-  if (bindingProblem) throw new MaisterError("CONFIG", bindingProblem);
-  if (!v2 && settings.form_attachment_bindings !== undefined)
-    throw new MaisterError("CONFIG", "Form attachments require a Structured Ask v2 document");
-  const schema = storeHumanAskForm(
-    v2
-      ? await bindFormAuthorMedia(ctx.db, loaded.run.id, document, settings.form_attachment_bindings ?? {})
-      : document,
-  );
-  if (v2) {
-    if (!ctx.nodeAttemptId || !loaded.run.projectId || loaded.run.companyId)
-      throw new MaisterError("CONFIG", "Structured Ask v2 requires its project form attempt");
-    schema.formNodeAttemptId = ctx.nodeAttemptId;
-  }
-
-  const prompt = `Awaiting form input for "${node.id}"`;
-  const needsInputPath = path.join(dir, "needs-input.json");
-
-  await atomicWriteJson(needsInputPath, {
-    nodeId: node.id,
-    kind: "form",
-    schema,
-    prompt,
-    requestedAt: new Date().toISOString(),
-  });
-
-  const hitlRequestId = randomUUID();
-  const roleRefs = settings.roles ?? [];
-  const criticality = settings.criticality ?? null;
-
-  const persistHitlRequestAndAssignment = async (tx: Db): Promise<void> => {
-    if (v2) {
-      const [run] = await tx
-        .select({ assignmentId: runs.executionAssignmentId })
-        .from(runs)
-        .where(eq(runs.id, loaded.run.id))
-        .for("no key update");
-      // formAnswerBindingProblem already verified that every binding names
-      // a declared file/image field of this form.
-      const { aiFormConsumerSessions, hasCliCheckFormAnswers } = flowFormConsumerKinds(
-        ctx.graph.nodes.values(),
-        {
-          formId: node.id,
-          delivery: isCompanyFlowRun(loaded) ? undefined : loaded.run.resolvedCapabilitySet?.delivery,
-        },
-      );
-
-      if (hasCliCheckFormAnswers || aiFormConsumerSessions.length === 0)
-        await assertDataPlaneMediaAssignment(tx, run?.assignmentId ?? null);
-      for (const sessionName of aiFormConsumerSessions) {
-        const recipient = loaded.sessions.get(sessionName);
-
-        if (!recipient)
-          throw new MaisterError("CONFIG", `Missing form recipient session "${sessionName}"`);
-        await assertMediaQuestionAssignment(tx, run?.assignmentId ?? null, recipient.runner, {
-          domain: "flow",
-        });
-      }
-    }
-    await createHitlRequest(
-      tx,
-      {
-        id: hitlRequestId,
-        runId: loaded.run.id,
-        stepId: node.id,
-        kind: "form",
-        schema,
-        prompt,
-        criticality,
-      },
-      { transcriptNodeAttemptId: ctx.nodeAttemptId },
-    );
-    await createHitlAssignmentForRun({
-      db: tx,
-      runId: loaded.run.id,
-      hitlRequestId,
-      nodeId: node.id,
-      actionKind: "form",
-      roleRefs,
-      title: prompt,
-    });
-    await emitProjectFlowWebhook({
-      db: tx,
-      type: "hitl.requested",
-      projectId: loaded.run.projectId,
-      runId: loaded.run.id,
-      data: { hitlRequestId, kind: "form", nodeId: node.id },
-    });
-  };
-
-  try {
-    if (
-      typeof (ctx.db as { transaction?: unknown }).transaction === "function"
-    ) {
-      await (ctx.db as TransactionalDb).transaction(
-        persistHitlRequestAndAssignment,
-      );
-    } else {
-      await persistHitlRequestAndAssignment(ctx.db);
-    }
-  } catch (err) {
-    await unlink(needsInputPath).catch((cleanupErr: unknown) => {
-      log.error(
-        {
-          runId: loaded.run.id,
-          nodeId: node.id,
-          hitlRequestId,
-          needsInputPath,
-          err: asError(err).message,
-          cleanupErr: asError(cleanupErr).message,
-        },
-        "failed to remove form needs-input.json after HITL persistence failure",
-      );
-    });
-    throw err;
-  }
-
-  log.info(
-    { runId: loaded.run.id, nodeId: node.id, hitlRequestId, roleRefs },
-    "form intake HITL created — pausing NeedsInput",
-  );
-
-  return {
-    ok: false,
-    stdout: "",
-    vars: {},
-    durationMs: Date.now() - startedAt,
-    needsInput: true,
-  };
 }
 
 // Execute a graph node's action. Reuses the per-step runners by adapting the
@@ -2376,205 +1101,6 @@ async function executeNodeAction(
   }
 }
 
-// Forward-reachable node ids from `startNodeId` in the graph, excluding the
-// start node itself. Used to compute which downstream nodes go stale on rework.
-// M11b (ADR-030) / ADR-228: exported so takeover/rework return can stale
-// `[reentryNode, ...downstreamOf(graph, reentryNode)]` — the start node is
-// excluded by design. When `excludeNodeId` is provided (ADR-228 `complete_node`),
-// traversal stops at `excludeNodeId` so rework/failure edges back to the
-// completed anchor node never stale its freshly captured artifacts.
-export function downstreamOf(
-  graph: ReturnType<typeof compileManifest>,
-  startNodeId: string,
-  excludeNodeId?: string,
-): string[] {
-  const visited = new Set<string>();
-  const queue: string[] = [startNodeId];
-
-  while (queue.length > 0) {
-    const current = queue.shift()!;
-
-    if (visited.has(current)) continue;
-    visited.add(current);
-
-    const node = graph.nodes.get(current);
-
-    if (!node) continue;
-
-    for (const target of Object.values(node.transitions)) {
-      const next = transitionNodeId(target);
-
-      if (next && next !== excludeNodeId && !visited.has(next)) {
-        queue.push(next);
-      }
-    }
-  }
-
-  // Exclude the start node itself — it is the rework target, not downstream.
-  visited.delete(startNodeId);
-  if (excludeNodeId) visited.delete(excludeNodeId);
-
-  return [...visited];
-}
-
-// Every `commentsVar` declared anywhere in the graph (on a node's `rework` or
-// `finish.human`), seeded to "". A rework jump injects the reviewer's actual
-// comments under this key (pendingInjectedVars), but a node that references
-// `{{ <commentsVar> }}` can ALSO run on its initial (non-rework) visit — e.g. a
-// flow whose entry node is also a rework target (aif-bugfix `fix`) — or after a
-// rework with no comments. Strict templating throws on a missing top-level var,
-// so without this seed such a prompt would crash the run. The seed makes a
-// declared commentsVar always renderable (empty outside a rework); the
-// per-rework injection overlays the real comments on the attempt it targets.
-export function collectDeclaredCommentsVars(
-  nodes: Iterable<CompiledNode>,
-): Record<string, string> {
-  const seeded: Record<string, string> = {};
-
-  for (const node of nodes) {
-    const commentsVar =
-      node.rework?.commentsVar ?? node.finishHuman?.commentsVar;
-
-    if (commentsVar) seeded[commentsVar] = "";
-
-    const planReview = planReviewSettingsForNode(node);
-
-    if (planReview) seeded[planReview.answers_var] = "";
-  }
-
-  return seeded;
-}
-
-// ADR-072 (D4) evidence snapshot: the composed rework payload as ONE
-// artifact_instances row (kind human_note, producer runner, locator inline
-// with additive {hitlRequestId, threadIds}), linked to the gate's
-// node_attempt. Distinct from recordDefaultArtifacts' human_note row (locator
-// hitl-response → the raw stored decision payload): this row freezes the
-// composed TEXT the rework attempt actually received. Best-effort like the
-// default-artifact writers — an evidence-write failure never fails the rework.
-async function recordComposedCommentsEvidence(
-  args: {
-    runId: string;
-    nodeId: string;
-    nodeAttemptId: string;
-    attempt: number;
-    composed: string;
-    feedbackFingerprint?: string;
-    hitlRequestId?: string;
-    threadIds: string[];
-  },
-  db: Db,
-  logger: pino.Logger,
-): Promise<void> {
-  try {
-    await recordArtifact(
-      {
-        // Reserved `adr071:` namespace — declared-output ids are
-        // `run:<nodeAttemptId>:<artifactDefId>`, so a def literally named
-        // `rework-comments` can never collide with this runner-internal row.
-        // Frozen as `adr071` despite the ADR-072 renumber: it is an opaque
-        // artifact-id segment, never parsed back to a number, so churning it
-        // would only orphan rows already written under the old id.
-        id: `run:${args.nodeAttemptId}:adr071:rework-comments`,
-        runId: args.runId,
-        nodeAttemptId: args.nodeAttemptId,
-        nodeId: args.nodeId,
-        attempt: args.attempt,
-        kind: "human_note",
-        producer: "runner",
-        locator: {
-          kind: "inline",
-          text: args.composed,
-          ...(args.hitlRequestId !== undefined
-            ? { hitlRequestId: args.hitlRequestId }
-            : {}),
-          threadIds: args.threadIds,
-          ...(args.feedbackFingerprint !== undefined
-            ? { feedbackFingerprint: args.feedbackFingerprint }
-            : {}),
-        },
-        validity: "current",
-      },
-      db,
-    );
-    logger.info(
-      {
-        runId: args.runId,
-        nodeId: args.nodeId,
-        nodeAttemptId: args.nodeAttemptId,
-        ...(args.hitlRequestId !== undefined
-          ? { hitlRequestId: args.hitlRequestId }
-          : {}),
-        threadCount: args.threadIds.length,
-        ...(args.feedbackFingerprint !== undefined
-          ? { feedbackFingerprint: args.feedbackFingerprint }
-          : {}),
-        composedLength: args.composed.length,
-      },
-      "rework comments evidence recorded",
-    );
-  } catch (err) {
-    logger.warn(
-      { runId: args.runId, nodeId: args.nodeId, err: asError(err).message },
-      "rework comments evidence record failed (non-fatal)",
-    );
-  }
-}
-
-type RespondedHitl = {
-  id: string;
-  schema: unknown;
-  sessionPolicy: SessionPolicy | null;
-};
-
-async function findLatestRespondedHitl(
-  runId: string,
-  nodeId: string,
-  db: Db,
-): Promise<RespondedHitl | null> {
-  const rows = (await db
-    .select({
-      id: hitlRequests.id,
-      schema: hitlRequests.schema,
-      sessionPolicy: hitlRequests.sessionPolicy,
-    })
-    .from(hitlRequests)
-    .where(
-      and(
-        eq(hitlRequests.runId, runId),
-        eq(hitlRequests.stepId, nodeId),
-        isNotNull(hitlRequests.response),
-      ),
-    )
-    .orderBy(desc(hitlRequests.createdAt))
-    .limit(1)) as RespondedHitl[];
-
-  return rows[0] ?? null;
-}
-
-// M14 T4.1: resolve + materialize a capability profile for a capability-declaring
-// ai_coding/judge node. Returns undefined when the node declares no
-// capability-bearing settings — EXCEPT a claude node with a configured model,
-// which still materializes a MODEL-ONLY profile so its run model reaches the
-// adapter via settings.local.json (the only writer of that file; ADR-076).
-// Writes NO secrets — mcp creds resolve from the host env via `${NAME}`
-// placeholders the materializer emits (R-SECRET). Does NOT write the
-// materialization ledger (that is T4.2).
-type MaterializedNodeCapabilities = {
-  packageSkillView?: PackageSkillView;
-  addressedPackageSkills?: readonly AddressedPackageSkill[];
-  capabilityProfilePath?: string;
-  capabilityInstructionsPath?: string;
-  capabilityContent?: CapabilityBundleContent;
-  claudePermissions?: ClaudeNativePermissions;
-  adapterLaunch: ScratchAdapterLaunch;
-  mcpServers: AgentMcpServer[];
-  plan: MaterializationPlan;
-  // The node's resolved restriction path sets feed must_not_touch gates.
-  restrictionPaths: RestrictionPathSet[];
-  enforcementProfile?: SessionEnforcementProfile;
-};
-
 function productArtifactsEnabled(node: CompiledNode, loaded: LoadedRun): boolean {
   const definition = node.source.node;
   return (
@@ -2979,10 +1505,6 @@ async function materializeNodeCapabilities(
 // pause, slash-session cleanup, and promoteNextPending. Gate execution
 // (Phase 4) and decision validation + rework staleness (Phase 5) attach at the
 // marked call sites.
-type RunGraphOptions = RunFlowOptions & {
-  driver?: { rootDb: Db; claim: FlowDriverClaim; signal: AbortSignal };
-};
-
 export async function runGraph(
   loaded: LoadedRun,
   opts: RunGraphOptions = {},
@@ -3050,78 +1572,30 @@ export async function runGraph(
     loaded.manifest.compat?.engine_min ?? "0.0.0",
     "1.2.0",
   );
-  const isInFlightNodePermissionContinuation =
+  const hasOpenNodePromptFlag =
     Boolean(opts.driver) &&
     loaded.run.status === "NeedsInput" &&
     (await hasOpenNodePrompt(db, runId));
-  const isInFlightPermissionContinuation =
-    isInFlightNodePermissionContinuation ||
-    (Boolean(opts.driver) &&
-      loaded.run.status === "NeedsInput" &&
-      (await hasOpenGatePrompt(db, runId)));
-  const isNeedsInputResume =
-    !isInFlightPermissionContinuation &&
+  const hasOpenGatePromptFlag =
+    !hasOpenNodePromptFlag &&
+    Boolean(opts.driver) &&
+    loaded.run.status === "NeedsInput" &&
+    (await hasOpenGatePrompt(db, runId));
+  const prePermissionsNeedsInput =
+    !hasOpenNodePromptFlag &&
+    !hasOpenGatePromptFlag &&
     loaded.run.status === "NeedsInput" &&
     loaded.run.currentStepId !== null;
-  const isExternallyCompletedResume =
-    isNeedsInputResume &&
-    opts.completedResume?.targetStepId === loaded.run.currentStepId;
-
-  // M11b (ADR-030, 3.3 CRITICAL): a takeover RETURN flips the run to `Running`
-  // (the AFTER-side marker) and parks `current_step_id` at the
-  // `transitions.takeover` re-entry. The runner MUST resume that node — NEVER
-  // `graph.entry`, which would re-execute the upstream agent and CLOBBER the
-  // human's local edits (ADR-030 item 4 / AC-4). It is detected here, not by a
-  // new run status (the closed enum), via the recorded-return ledger signal.
-  // The status flip to Running is NOT made by this path (it is already Running);
-  // the claim is guarded by a re-entry node_attempt append inside the FOR-UPDATE
-  // transaction, so a concurrent dispatch (the return route's queueMicrotask +
-  // the F3 startup sweep) loses the claim and no-ops.
-  // M19 crash-recover (ADR-034): driveResume re-dispatched a crashed
-  // `retry_safe` session-less node — the run is already `Running` with
-  // current_step_id = the retained crash target. Without this mode runGraph
-  // treats `Running` + existing attempts + no resume as already-owned and
-  // no-ops (Codex round-3). The explicit `opts.crashResume` signal wins over the
-  // takeover path. Claimed below by a single-winner CAS-clear of
-  // resume_started_at.
-  const isCrashResume =
-    Boolean(opts.crashResume) &&
-    !isNeedsInputResume &&
+  const needsTakeoverCheck =
+    !prePermissionsNeedsInput &&
+    !opts.crashResume &&
+    !opts.orchestratorResume &&
+    !opts.consensusResume &&
     loaded.run.status === "Running" &&
     loaded.run.currentStepId !== null;
-  const isFailedNodeRestart = isCrashResume && opts.crashResume?.freshSession;
-
-  // M37 (ADR-098) T5.2: a parked orchestrator woken by a child-terminal event.
-  // The consumer ALREADY won the single-winner CAS (markResumedFromWait flipped
-  // WaitingOnChildren → Running), so the run is `Running` with current_step_id at
-  // the parked orchestrator node and its NeedsInput ledger attempt intact — like
-  // a takeover return, this is a soft re-entry with NO additional CAS here. The
-  // resumingThisNode reuse path picks up the existing NeedsInput attempt; the
-  // dispatch threads the retained acp_session_id so the coordinator resumes its
-  // context (session/resume) instead of re-running from scratch.
-  const isOrchestratorResume =
-    Boolean(opts.orchestratorResume) &&
-    !isNeedsInputResume &&
-    !isCrashResume &&
-    loaded.run.status === "Running" &&
-    loaded.run.currentStepId !== null;
-
-  const isConsensusResume =
-    Boolean(opts.consensusResume) &&
-    !isNeedsInputResume &&
-    !isCrashResume &&
-    !isOrchestratorResume &&
-    loaded.run.status === "Running" &&
-    loaded.run.currentStepId !== null;
-
-  const isTakeoverResume =
-    !isNeedsInputResume &&
-    !isCrashResume &&
-    !isOrchestratorResume &&
-    !isConsensusResume &&
-    loaded.run.status === "Running" &&
-    loaded.run.currentStepId !== null &&
-    (await hasPendingTakeoverResume(runId, loaded.run.currentStepId, db));
+  const hasPendingTakeover = needsTakeoverCheck
+    ? await hasPendingTakeoverResume(runId, loaded.run.currentStepId!, db)
+    : false;
 
   const waitAssignmentId =
     opts.driver?.claim.scope === "assignment"
@@ -3167,29 +1641,40 @@ export async function runGraph(
           nodeAttemptId: gateParentAttempt.id,
         })
       : null;
-  const isDurableContinuation =
-    Boolean(opts.driver) &&
-    !isNeedsInputResume &&
-    !isTakeoverResume &&
-    !isCrashResume &&
-    !isOrchestratorResume &&
-    !isConsensusResume &&
-    priorAttempts.length > 0;
 
-  const isResume =
-    isNeedsInputResume ||
-    isTakeoverResume ||
-    isCrashResume ||
-    isOrchestratorResume ||
-    isConsensusResume ||
-    isDurableContinuation;
-  const resumeNodeId = isResume ? (loaded.run.currentStepId as string) : null;
+  // M11b / M19 / M37 / M41: classify resume mode from persisted status + flags.
+  const {
+    isInFlightNodePermissionContinuation,
+    isInFlightPermissionContinuation,
+    isNeedsInputResume,
+    isExternallyCompletedResume,
+    isCrashResume,
+    isFailedNodeRestart,
+    isOrchestratorResume,
+    isConsensusResume,
+    isTakeoverResume,
+    isDurableContinuation,
+    isResume,
+    resumeNodeId,
+  } = classifyResumeModes({
+    runStatus: loaded.run.status,
+    currentStepId: loaded.run.currentStepId,
+    hasDriver: Boolean(opts.driver),
+    hasOpenNodePrompt: hasOpenNodePromptFlag,
+    hasOpenGatePrompt: hasOpenGatePromptFlag,
+    hasPendingTakeover,
+    priorAttemptsCount: priorAttempts.length,
+    completedResumeTargetStepId: opts.completedResume?.targetStepId,
+    crashResume: opts.crashResume,
+    orchestratorResume: opts.orchestratorResume,
+    consensusResume: opts.consensusResume,
+  });
 
   // For a takeover resume, the claim winner appends the fresh re-entry attempt
   // inside the claim transaction; the main loop reuses it (see resumingThisNode).
   let claimedTakeoverAttemptId: string | null = null;
 
-  if (isNeedsInputResume) {
+  if (isNeedsInputResume && resumeNodeId !== null) {
     // Atomic resume claim (ported from runFlow): only ONE concurrent runGraph
     // call may flip this NeedsInput row to Running and continue.
     const acquired = await db.transaction(async (tx: Db) => {
@@ -3420,17 +1905,19 @@ export async function runGraph(
   // On a rework jump, the reviewer's comments are injected into the rework
   // target's next-attempt context under the node's `commentsVar`; consumed by
   // the immediately-following node, then cleared.
-  const latestFinishAttempt = isDurableContinuation
-    ? [...priorAttempts].reverse().find((attempt) => attempt.finishContinuation)
-    : null;
-  const latestFinish = latestFinishAttempt?.finishContinuation;
-  const restoredFinish =
-    latestFinish?.targetNodeId === loaded.run.currentStepId
-      ? latestFinish
-      : null;
-  let pendingInjectedVars: Record<string, unknown> | undefined = restoredFinish
-    ? { ...restoredFinish.injectedVars }
-    : undefined;
+  const restored = restoreContinuationState({
+    priorAttempts,
+    isDurableContinuation,
+    isCrashResume,
+    isFailedNodeRestart,
+    isExternallyCompletedResume,
+    hasWaitContinuation: waitContinuation !== null,
+    resumeNodeId,
+    currentStepId: loaded.run.currentStepId,
+    graphEntry: graph.entry,
+  });
+  let pendingInjectedVars: Record<string, unknown> | undefined =
+    restored.pendingInjectedVars;
 
   // Seeded once per run so any `{{ <commentsVar> }}` reference is renderable on
   // a node's initial (non-rework) visit too; pendingInjectedVars overlays the
@@ -3459,13 +1946,7 @@ export async function runGraph(
   let classifiedFailure: {
     nodeAttemptId: string;
     reason: TerminalFailureReason;
-  } | null =
-    restoredFinish?.classifiedFailure && latestFinishAttempt
-      ? {
-          nodeAttemptId: latestFinishAttempt.id,
-          reason: restoredFinish.classifiedFailure,
-        }
-      : null;
+  } | null = restored.classifiedFailure;
   let runErrorCode: MaisterErrorCode | null = null;
   let requiresSynthesisRecovery = false;
   // B6: the refusal's own token beside its code — what carries e.g.
@@ -3483,73 +1964,23 @@ export async function runGraph(
   // structured output, runs gates, records artifacts, and evaluates `decide`;
   // only the action dispatch itself is skipped below.
   let pendingCompletedResumeNodeId: string | null =
-    isExternallyCompletedResume || waitContinuation !== null
-      ? resumeNodeId
-      : null;
-  let pendingDurableResumeNodeId: string | null = isDurableContinuation
-    ? resumeNodeId
-    : null;
-  let currentNodeId: string | null = isDurableContinuation
-    ? loaded.run.currentStepId
-    : (resumeNodeId ?? graph.entry);
+    restored.pendingCompletedResumeNodeId;
+  let pendingDurableResumeNodeId: string | null =
+    restored.pendingDurableResumeNodeId;
+  let currentNodeId: string | null = restored.currentNodeId;
   // M30 (ADR-080): set when a failed attempt schedules an auto-retry — the
   // next iteration of the SAME node appends its attempt with auto_retry=true.
-  let pendingAutoRetryNodeId: string | null = restoredFinish?.autoRetry
-    ? restoredFinish.targetNodeId
-    : null;
+  let pendingAutoRetryNodeId: string | null = restored.pendingAutoRetryNodeId;
   // M30 (ADR-081): set by the rework block — the next visit of the TARGET
   // node carries the resolved session policy (resume threads the prior
   // attempt's acp_session_id into the dispatch).
   // ADR-175: a crash-resume appends a FRESH attempt for the recover target (its
   // crashed row was closed `crash_recover`), so the retained ACP handle has to
-  // ride the SAME ADR-081 session policy a rework re-entry uses. That resolution
-  // reads `latestAttemptForNode` — the NODE's own row — which is what keeps a
-  // finished `gate-*` / `*-verify-*` substep session out of the node's dispatch
-  // structurally rather than by filtering. An absent handle already degrades
-  // observably through `setSessionFallback`; no second fallback is added.
-  const latestFinishWithFreshAttempt =
-    isDurableContinuation || isCrashResume
-      ? [...priorAttempts]
-          .reverse()
-          .find(
-            (attempt) => attempt.finishContinuation?.freshAttemptExcludeNodeId,
-          )
-      : null;
-  const freshAttemptFinishIdx = latestFinishWithFreshAttempt
-    ? priorAttempts.indexOf(latestFinishWithFreshAttempt)
-    : -1;
-  const freshAttemptTarget =
-    latestFinishWithFreshAttempt?.finishContinuation
-      ?.freshAttemptExcludeNodeId ?? null;
-  const freshAttemptAlreadySucceeded =
-    freshAttemptTarget !== null && freshAttemptFinishIdx >= 0
-      ? priorAttempts
-          .slice(freshAttemptFinishIdx + 1)
-          .some(
-            (attempt) =>
-              attempt.nodeId === freshAttemptTarget &&
-              attempt.status === "Succeeded",
-          )
-      : false;
+  // ride the SAME ADR-081 session policy a rework re-entry uses.
   let pendingFreshAttemptExcludeNodeId: string | null =
-    restoredFinish?.freshAttemptExcludeNodeId ??
-    (freshAttemptTarget &&
-    freshAttemptTarget === loaded.run.currentStepId &&
-    !freshAttemptAlreadySucceeded
-      ? freshAttemptTarget
-      : null);
+    restored.pendingFreshAttemptExcludeNodeId;
   let pendingSessionPolicy: { nodeId: string; policy: SessionPolicy } | null =
-    restoredFinish?.sessionPolicy && restoredFinish.targetNodeId
-      ? {
-          nodeId: restoredFinish.targetNodeId,
-          policy: restoredFinish.sessionPolicy,
-        }
-      : isCrashResume && resumeNodeId
-        ? {
-            nodeId: resumeNodeId,
-            policy: isFailedNodeRestart ? "new_session" : "resume",
-          }
-        : null;
+    restored.pendingSessionPolicy;
 
   // M30 (ADR-080): auto-retry decision for a failed ai_coding/cli attempt:
   //  - "retry"    → the caller `continue`s on the SAME node (fresh new-session
@@ -3562,7 +1993,6 @@ export async function runGraph(
   //                 author retry_policy exhausting per ADR-080).
   // `attempts` bounds the node's TOTAL ledger attempts — rework re-visits consume
   // the same budget. An apply failure abandons the retry (fails), never corrupts.
-  type AutoRetryDecision = "retry" | "escalate" | "fail";
   const addressedProject = !isCompanyFlowRun(loaded) && loaded.workspace.ownershipKind === "host_owned";
   const checkpointTargets = workspaceCheckpointTargets(graph);
   const addressedGitOwner = () => {
@@ -3623,46 +2053,34 @@ export async function runGraph(
     state: {
       nodeAttemptNumber: number;
       attemptCheckpointRef: string | null;
-      errorReason?: AcpContextFailureReason;
+      errorReason?: Parameters<typeof evaluateAutoRetryEligibility>[0]["errorReason"];
     },
   ): Promise<AutoRetryDecision> => {
-    if (node.nodeType !== "ai_coding" && node.nodeType !== "cli") return "fail";
-    // Author's explicit per-node retry_policy wins; otherwise the run's
-    // execution-policy crashRetry=auto_retry synthesizes one for a retry_safe
-    // node (transient codes, workspace=keep, MAISTER_AUTO_RETRY_MAX_ATTEMPTS).
     const explicit = (node.source.node as { retry_policy?: RetryPolicy })
       .retry_policy;
-    const retryPolicy =
-      explicit ??
-      resolveAutoRetryPolicy({
-        retrySafe: node.retrySafe,
-        executionPolicy: loaded.run.executionPolicy ?? null,
-        maxAttempts: autoRetryMaxAttempts(),
-      });
+    const eligibility = evaluateAutoRetryEligibility({
+      nodeType: node.nodeType,
+      retrySafe: node.retrySafe,
+      explicitRetryPolicy: explicit,
+      executionPolicy: loaded.run.executionPolicy ?? null,
+      maxAutoRetryAttempts: autoRetryMaxAttempts(),
+      code,
+      nodeAttemptNumber: state.nodeAttemptNumber,
+      errorReason: state.errorReason,
+    });
 
-    if (!retryPolicy) return "fail";
-    const codeSelected = retryPolicy.on_errors?.some(
-      (candidate) => candidate === code,
-    );
-    const reasonSelected =
-      code === "ACP_PROTOCOL" &&
-      state.errorReason !== undefined &&
-      retryPolicy.on_reasons?.includes(state.errorReason);
+    if (!eligibility.eligible) {
+      if (eligibility.exhausted) {
+        log2.warn(
+          { nodeId: node.id, code, attempts: eligibility.attempts },
+          "[retry] exhausted",
+        );
+      }
 
-    if (!codeSelected && !reasonSelected) {
-      return "fail";
+      return eligibility.decision;
     }
-    if (state.nodeAttemptNumber >= retryPolicy.attempts) {
-      log2.warn(
-        { nodeId: node.id, code, attempts: retryPolicy.attempts },
-        "[retry] exhausted",
-      );
 
-      // Synthesized auto_retry (no explicit author retry_policy) escalates to a
-      // human on exhaustion to PRESERVE the worktree; an author retry_policy
-      // keeps ADR-080's fail-on-exhaustion (the author owns that node's contract).
-      return explicit ? "fail" : "escalate";
-    }
+    const { retryPolicy } = eligibility;
 
     if (retryPolicy.workspace !== "keep") {
       if (!state.attemptCheckpointRef && !addressedProject) {
@@ -3692,7 +2110,7 @@ export async function runGraph(
     // Funnel the policy-driven retry (no explicit author retry_policy) through
     // the exec-policy audit boundary; an author retry_policy is ADR-080's own
     // mechanism and is not an execution-policy autonomy action.
-    if (!explicit) {
+    if (!eligibility.isExplicitPolicy) {
       logExecPolicyAction({
         runId,
         kind: "auto_retried",
@@ -4372,7 +2790,7 @@ export async function runGraph(
           const startHead = await resolveRefSha(worktreePath, "HEAD");
 
           await captureNodeStartHead(
-            runDir(runtimeRoot, loaded.projectSlug, runId),
+            runDirPath(runtimeRoot, loaded.projectSlug, runId),
             node.id,
             startHead,
           );
@@ -5298,23 +3716,14 @@ export async function runGraph(
 
       const nextFallbackModeFor = (
         resume: FlowOutputRepairResume,
-      ): "session_resume" | "fresh_fallback" | null => {
-        if (
-          resume.dispatchMode === "live_reuse" &&
-          adapterSupportsRepairResume &&
-          resume.resumeSessionId.length > 0
-        ) {
-          return "session_resume";
-        }
-        if (
-          resume.onSessionUnavailable === "new_session" &&
-          resume.fallbackPromptSha256
-        ) {
-          return "fresh_fallback";
-        }
-
-        return null;
-      };
+      ): "session_resume" | "fresh_fallback" | null =>
+        selectNextRepairFallbackMode({
+          dispatchMode: resume.dispatchMode,
+          adapterSupportsRepairResume,
+          resumeSessionId: resume.resumeSessionId,
+          onSessionUnavailable: resume.onSessionUnavailable,
+          fallbackPromptSha256: resume.fallbackPromptSha256,
+        });
 
       const handleRepairExhausted = async (
         evaluated: Awaited<ReturnType<typeof evaluateAiAttemptOutputs>>,
@@ -5781,11 +4190,7 @@ export async function runGraph(
                 err.code === "CHECKPOINT"
               ) {
                 keptSession = null;
-                const checkpointNextMode =
-                  repairPendingResume.onSessionUnavailable === "new_session" &&
-                  repairPendingResume.fallbackPromptSha256
-                    ? ("fresh_fallback" as const)
-                    : null;
+                const checkpointNextMode = nextFallbackModeFor(repairPendingResume);
                 const disposition = await handlePreAcceptSessionLossPromotion(
                   repairPendingResume,
                   checkpointNextMode,
@@ -7645,7 +6050,7 @@ export async function runGraph(
       // Only active when engine_min >= 1.2.0. Runs AFTER action success AND
       // gates pass, BEFORE markNodeSucceeded.
       if (artifactEnforcementActive && node.output?.produces) {
-        const nodeRunDir = runDir(runtimeRoot, loaded.projectSlug, runId);
+        const nodeRunDir = runDirPath(runtimeRoot, loaded.projectSlug, runId);
         const currentAttempt = nodeAttemptNumber;
 
         const missing = fileOutputs.find((file) => !planReviewCapturedArtifactIds.has(file.id) && !files.has(file.id));
@@ -8319,19 +6724,8 @@ export async function runGraph(
         // ship_with_warning: ship past the loop on the node's forward
         // (non-rework) transition — its `success`/approve edge — recording the
         // warning on the attempt rather than jumping back or failing.
-        const reworkTargets = node.rework.allowedTargets;
         const reworkMaxLoops = node.rework.maxLoops;
-        const forwardOutcome =
-          "success" in node.transitions
-            ? "success"
-            : Object.keys(node.transitions).find(
-                (o) =>
-                  !transitionFailureReason(node.transitions[o]) &&
-                  !reworkTargets.some(
-                    (target) =>
-                      target === transitionNodeId(node.transitions[o]),
-                  ),
-              );
+        const forwardOutcome = resolveForwardShipOutcome(node);
 
         const closeOutcome = await closeNodeCompletion(async (tx: Db) => {
           const attemptClose = await closeSucceededAttemptWithResult({

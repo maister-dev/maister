@@ -2168,24 +2168,28 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       "manager-flow-state",
       "flow-engine state the manager owns: installed package content, authored packages, run inputs/outputs under .maister/<slug>/runs",
       [
-        ["tryReadInputArtifact", "node:fs/promises.readFile", "read"],
-        ["escalateAutoRetryExhaustion", "node:fs/promises.unlink", "remove"],
-        ["runReviewHuman", "node:fs/promises.unlink", "remove"],
-        ["runFormCollect", "node:fs/promises.unlink", "remove"],
         ["runGraph", "node:fs/promises.stat", "stat"],
-        [
-          "escalateAutoRetryExhaustion",
-          "lib/atomic.ts#atomicWriteJson",
-          "wrapper",
-        ],
-        ["runReviewHuman", "lib/atomic.ts#atomicWriteJson", "wrapper"],
-        ["runFormCollect", "lib/config.ts#readHitlFormSchemaDoc", "wrapper"],
-        ["runFormCollect", "lib/atomic.ts#atomicWriteJson", "wrapper"],
         [
           "runGraph",
           "lib/flows/graph/mutation-check.ts#captureNodeStartHead",
           "wrapper",
         ],
+      ],
+    ),
+    ...classified(
+      "lib/flows/graph/runner/hitl.ts",
+      "manager-flow-state",
+      "flow-engine state the manager owns: installed package content, authored packages, run inputs/outputs under .maister/<slug>/runs",
+      [
+        ["tryReadInputArtifact", "node:fs/promises.readFile", "read"],
+        ["runReviewHuman", "node:fs/promises.unlink", "remove"],
+        ["writeNeedsInputAndPersistHitl", "node:fs/promises.unlink", "remove"],
+        [
+          "writeNeedsInputAndPersistHitl",
+          "lib/atomic.ts#atomicWriteJson",
+          "wrapper",
+        ],
+        ["runFormCollect", "lib/config.ts#readHitlFormSchemaDoc", "wrapper"],
       ],
     ),
     ...classified(
@@ -4361,8 +4365,11 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["isRunContextWriteSafe", false],
   ]),
   ...wrappers("lib/flows/graph/runner-graph.ts", "manager-flow-state", [
-    ["runFormCollect", false],
     ["runGraph", false],
+  ]),
+  ...wrappers("lib/flows/graph/runner/hitl.ts", "manager-flow-state", [
+    ["escalateAutoRetryExhaustion", false],
+    ["runFormCollect", false],
     ["runReviewHuman", false],
   ]),
   ...wrappers("lib/flows/graph/workspace-checkpoint.ts", "repository-worktree", [
