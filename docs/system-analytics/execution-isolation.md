@@ -2,7 +2,7 @@
 
 **Partially implemented.** The [implementation plan](../../.ai-factory/plans/codex-multihost-agent-isolation.md)
 defines the release checkpoints and the [traceability matrix](execution-isolation-traceability.md)
-tracks the 10 Implemented and 14 Planned requirements. The [settings API](../api/web.openapi.yaml)
+tracks the 9 Implemented and 15 Planned requirements. The [settings API](../api/web.openapi.yaml)
 stores versioned restrictions on the platform, a runner or a project, while writes
 that require protection return `409 isolation_settings_unavailable` until installed-host
 qualification closes.

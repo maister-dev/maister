@@ -273,6 +273,173 @@ test("P1-10 published OpenAPI, AsyncAPI, and Stage C schemas accept unmodified p
   );
 });
 
+test("R2-12 published OpenAPI and AsyncAPI schemas match production supervisor Zod shapes, v1/v2 event discrimination, and Web/External task launch options", () => {
+  const profile = YAML.parse(read("docs/api/execution-isolation.schema.yaml"));
+  const supervisor = YAML.parse(read("docs/api/supervisor.openapi.yaml"));
+  const asyncEvents = YAML.parse(read("docs/api/async/execution-host-events.asyncapi.yaml"));
+  const web = YAML.parse(read("docs/api/web.openapi.yaml"));
+  const ext = YAML.parse(read("docs/api/external/operations.openapi.yaml"));
+
+  const supAjv = addFormats(new Ajv({ strict: true, strictRequired: false }));
+  supAjv.addVocabulary(["components", "example", "paths", "x-designed-execution-isolation-schema"]);
+  supAjv.addSchema({ components: supervisor.components, paths: supervisor.paths }, "sup");
+
+  const asyncAjv = addFormats(new Ajv({ strict: false }));
+  asyncAjv.addSchema({ components: asyncEvents.components }, "async");
+
+  const webAjv = addFormats(new Ajv({ strict: false }));
+  webAjv.addSchema({ components: web.components, paths: web.paths }, "web");
+
+  const extAjv = addFormats(new Ajv({ strict: false }));
+  extAjv.addSchema({ components: ext.components, paths: ext.paths }, "ext");
+
+  // 1. POST /sessions publishes conditional X-Maister-Workload-Web-Origin header.
+  const createParams = supervisor.paths["/sessions"].post.parameters ?? [];
+  assert.ok(
+    createParams.some(
+      (p) => p.in === "header" && p.name === "X-Maister-Workload-Web-Origin",
+    ),
+    "POST /sessions must publish X-Maister-Workload-Web-Origin header",
+  );
+
+  // 2. Production session.create with autoApprovePermissions:false and empty enforcementProfile.tools.allow:[] validates.
+  const { legacyCreate, protectedCreate } = profile["x-examples"];
+  const createReqRef = "sup#/paths/~1sessions/post/requestBody/content/application~1json/schema";
+  assert.equal(
+    supAjv.validate(createReqRef, {
+      ...protectedCreate.request,
+      payload: {
+        ...protectedCreate.request.payload,
+        autoApprovePermissions: false,
+      },
+    }),
+    true,
+    JSON.stringify(supAjv.errors),
+  );
+  assert.equal(
+    supAjv.validate(createReqRef, {
+      ...legacyCreate.request,
+      payload: {
+        ...legacyCreate.request.payload,
+        autoApprovePermissions: false,
+        enforcementProfile: {
+          enforcedClasses: ["tools"],
+          escalationThreshold: 3,
+          tools: { allow: [] },
+        },
+      },
+    }),
+    true,
+    JSON.stringify(supAjv.errors),
+  );
+
+  // 3. SendPromptRequest accepts readOnlyTurn and McpProbeRequest accepts requiredTools.
+  assert.equal(
+    supAjv.validate("sup#/components/schemas/SendPromptRequest", {
+      stepId: "plan",
+      prompt: "Inspect safely",
+      readOnlyTurn: true,
+    }),
+    true,
+    JSON.stringify(supAjv.errors),
+  );
+  assert.equal(
+    supAjv.validate("sup#/components/schemas/McpProbeRequest", {
+      transport: "http",
+      url: "https://mcp.example.invalid/mcp",
+      requiredTools: ["ask_human"],
+    }),
+    true,
+    JSON.stringify(supAjv.errors),
+  );
+
+  // 4. RuntimeEventEnvelope strictly discriminates maister.session.created.v2 vs v1 in BOTH OpenAPI and AsyncAPI.
+  const v2Event = protectedCreate.event;
+  const v2MissingProof = {
+    ...v2Event,
+    payload: { ...v2Event.payload },
+  };
+  delete v2MissingProof.payload.isolationApplied;
+  const v2NullSession = { ...v2Event, hostSessionId: null };
+  const v1WithProof = { ...v2Event, payloadSchema: "maister.session.created.v1" };
+  const v1WithoutProof = {
+    ...v2MissingProof,
+    payloadSchema: "maister.session.created.v1",
+  };
+
+  for (const [label, ajv, ref] of [
+    ["supervisor.openapi", supAjv, "sup#/components/schemas/RuntimeEventEnvelope"],
+    ["execution-host-events.asyncapi", asyncAjv, "async#/components/schemas/RuntimeEventEnvelope"],
+  ]) {
+    assert.equal(ajv.validate(ref, v2Event), true, `${label}: v2 with proof must pass`);
+    assert.equal(ajv.validate(ref, v2MissingProof), false, `${label}: v2 without isolationApplied must fail`);
+    assert.equal(ajv.validate(ref, v2NullSession), false, `${label}: v2 with null hostSessionId must fail`);
+    assert.equal(ajv.validate(ref, v1WithProof), false, `${label}: v1 with isolationApplied must fail`);
+    assert.equal(ajv.validate(ref, v1WithoutProof), true, `${label}: v1 without isolationApplied must pass`);
+  }
+
+  // 5. Web and External TaskLaunchOptions (legacy + V2) accept production host choices, cursor, and isolation preview.
+  const isolationPreview = {
+    version: 1,
+    slots: [
+      {
+        slotKey: "default",
+        class: "legacy",
+        eligible: true,
+        limitingLayer: null,
+        reason: null,
+        action: null,
+      },
+    ],
+  };
+  const legacyOptionsPayload = {
+    taskId: "task-1",
+    taskRevision: 2,
+    settingsToken: "a".repeat(64),
+    qualification: null,
+    activeLaunch: null,
+    target: null,
+    executionHostOptions: {
+      defaultExecutionHostId: "host-1",
+      hosts: [{ id: "host-1", displayName: "Primary Host" }],
+    },
+    enrolledChoices: [{ id: "host-2", displayName: "Enrolled Mac" }],
+    enrolledChoicesCursor: "cursor-token-1",
+    isolation: isolationPreview,
+  };
+  const v2OptionsPayload = {
+    taskId: "task-1",
+    taskRevision: 2,
+    settingsToken: "a".repeat(64),
+    placement: { kind: "anyEligible" },
+    isolation: isolationPreview,
+  };
+
+  assert.equal(
+    webAjv.validate("web#/components/schemas/TaskLaunchOptions", legacyOptionsPayload),
+    true,
+    JSON.stringify(webAjv.errors),
+  );
+  assert.equal(
+    webAjv.validate("web#/components/schemas/TaskLaunchOptionsV2", v2OptionsPayload),
+    true,
+    JSON.stringify(webAjv.errors),
+  );
+  assert.equal(
+    extAjv.validate("ext#/components/schemas/TaskLaunchOptions", legacyOptionsPayload),
+    true,
+    JSON.stringify(extAjv.errors),
+  );
+  assert.equal(
+    extAjv.validate(
+      "ext#/paths/~1api~1v1~1ext~1task-launch-intents~1options/get/responses/200/content/application~1vnd.maister.task-launch.v2+json/schema",
+      v2OptionsPayload,
+    ),
+    true,
+    JSON.stringify(extAjv.errors),
+  );
+});
+
 test("remote project design keeps one closed profile separate from live Stage D operations", () => {
   const profile = "remote-project-execution.schema.yaml";
   for (const file of [

@@ -3149,6 +3149,24 @@ paths:
         the reserved slug and its release cleanup.
       operationId: createSession
       x-designed-execution-isolation-operation: execution-isolation.schema.yaml#/x-operations/createSession
+      parameters:
+        - name: X-Maister-Execution-Host-Key
+          in: header
+          required: false
+          description: Optional authenticated host key binding header checked against the host identity and command fence.
+          schema:
+            type: string
+            pattern: "^[A-Za-z0-9_-]{8,64}$"
+        - name: X-Maister-Workload-Web-Origin
+          in: header
+          required: false
+          description: |
+            Conditional HTTPS/HTTP Web origin header sent on protected `session.create`
+            requests whose `isolationIntent` authorizes the `maister` MCP facade
+            (`MAISTER_API_BASE_URL` must match this origin).
+          schema:
+            type: string
+            format: uri
       requestBody:
         required: true
         content:
@@ -6224,9 +6242,22 @@ components:
     McpProbeRequest:
       allOf:
         - $ref: "#/components/schemas/McpServerFields"
+        - type: object
+          properties:
+            requiredTools:
+              type: array
+              minItems: 1
+              maxItems: 32
+              items:
+                type: string
+                pattern: '^[A-Za-z0-9_.:-]{1,128}$'
+              description: |
+                Optional list of MCP tool names that the probe must observe on the
+                probed server for the check to succeed.
       description: |
         The `POST /mcp-probe` body — the same field set as `McpServerInput`
-        minus `name`. Strict: unknown properties yield `409 PRECONDITION`.
+        minus `name`, plus optional `requiredTools`. Strict: unknown properties
+        yield `409 PRECONDITION`.
       example:
         transport: "stdio"
         command: "npx"
@@ -6507,6 +6538,15 @@ components:
             tier and fail-closed before spawn by the supervisor with `409
             PRECONDITION` and `details.reason =
             "dangerous_permissions_incompatible"`).
+        autoApprovePermissions:
+          type: boolean
+          default: false
+          description: |
+            (Implemented — execution policy `permissions=auto_approve`.) When
+            `true`, the host permission handler auto-selects the allow option for
+            session permission requests below read-only arbitration (read-only
+            always wins). Protected offline/isolated creates refuse `true` and
+            accept `false` or omitted.
         reapOnEndTurn:
           type: boolean
           default: false
@@ -6602,12 +6642,10 @@ components:
               description: |
                 Present iff `tools` is strict-enforced. Allow-list of tool NAMES for
                 the resolved adapter; a tool call whose extracted identity is not in
-                `allow` is denied. Never empty (a strict class with no declared
-                allow-set is a launch-time `CONFIG` refusal).
+                `allow` is denied. May be empty (`[]`) for tool-less summary turns.
               properties:
                 allow:
                   type: array
-                  minItems: 1
                   items:
                     type: string
                     minLength: 1
@@ -6955,6 +6993,13 @@ components:
                   name: { type: string, minLength: 1, maxLength: 255 }
                   mimeType: { type: string, minLength: 1, maxLength: 255 }
                   description: { type: string, maxLength: 4000 }
+        readOnlyTurn:
+          type: boolean
+          default: false
+          description: |
+            (Implemented — ADR-078.) Per-prompt read-only permission arbitration:
+            auto-denies mutating tool calls and auto-approves read-safe kinds for
+            this turn only.
         isolationBinding:
           $ref: "#/components/schemas/SessionIsolationBinding"
     SendPromptStopReason:
@@ -7335,6 +7380,25 @@ components:
               description: Terminal resume handle; null when ACP initialization never completed.
             isolationApplied:
               $ref: "#/components/schemas/SessionIsolationApplied"
+      oneOf:
+        - properties:
+            eventType: { type: string, enum: [session.created] }
+            payloadSchema: { type: string, enum: [maister.session.created.v2] }
+            hostSessionId: { type: string, format: uuid }
+            payload:
+              type: object
+              required: [createdByCommandId, adapter, sessionName, acpSessionId, steeringSupported, isolationApplied]
+              properties:
+                isolationApplied:
+                  $ref: "#/components/schemas/SessionIsolationApplied"
+        - properties:
+            payloadSchema:
+              not:
+                enum: [maister.session.created.v2]
+            payload:
+              type: object
+              not:
+                required: [isolationApplied]
     RuntimeEventSpan:
       type: object
       additionalProperties: false

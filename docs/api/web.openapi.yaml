@@ -41429,6 +41429,14 @@ components:
       properties:
         executionHostSelection:
           $ref: "#/components/schemas/TaskLaunchHostSelection"
+        executionHostOptions:
+          $ref: "#/components/schemas/TaskLaunchHostOptions"
+        enrolledChoices:
+          type: array
+          items: { $ref: "#/components/schemas/ProjectExecutionHostChoice" }
+        enrolledChoicesCursor:
+          type: string
+          minLength: 1
         placementV2:
           $ref: "#/components/schemas/TaskLaunchPlacementV2"
         activeVersionedLaunch:
@@ -65708,6 +65716,19 @@ components:
       properties:
         id: { type: string, minLength: 1, maxLength: 128 }
         displayName: { type: string, minLength: 1, maxLength: 256 }
+    TaskLaunchHostOptions:
+      type: object
+      additionalProperties: false
+      required: [defaultExecutionHostId, hosts]
+      properties:
+        defaultExecutionHostId:
+          type: string
+          minLength: 1
+          maxLength: 256
+          nullable: true
+        hosts:
+          type: array
+          items: { $ref: "#/components/schemas/ProjectExecutionHostChoice" }
     TaskLaunchOptionsV2:
       type: object
       required: [taskId, taskRevision, settingsToken, placement]
@@ -65716,6 +65737,7 @@ components:
         taskRevision: { type: integer, minimum: 0 }
         settingsToken: { type: string, minLength: 1 }
         placement: { $ref: "#/components/schemas/TaskLaunchPlacementV2" }
+        isolation: { $ref: "#/components/schemas/ExecutionIsolationLaunchPreview" }
     TaskLaunchLifecycleOptionsV1:
       allOf:
         - $ref: "#/components/schemas/TaskLaunchOptionsV2"

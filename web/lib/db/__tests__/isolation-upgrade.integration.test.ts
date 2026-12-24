@@ -3522,7 +3522,7 @@ async function assertT38RetainedAndTimelineRedacted(
 }
 
 describe("T38 mixed-deployment upgrade orders, data retention, and drain rollback", () => {
-  it("supports Web upgrading 0544 -> 0545 -> 0546 first in prepare while Supervisor remains v31", async () => {
+  it("supports Web upgrading 0544 -> 0545 -> 0546 -> 0547 first in prepare while Supervisor remains v31", async () => {
     const supervisorRoot = mkdtempSync(
       join(tmpdir(), "maister-t38-supervisor-v31-"),
     );
@@ -3547,10 +3547,11 @@ describe("T38 mixed-deployment upgrade orders, data retention, and drain rollbac
       await database.pool.query("RESET maister.isolation_writer");
       const seeded = await seedT38PredecessorDatabase(database);
 
-      // Step through 0545 then 0546 in prepare while Supervisor remains v31.
+      // Step through 0545, 0546, then 0547 in prepare while Supervisor remains v31.
       for (const tag of [
         "0545_execution_isolation",
         "0546_isolation_command_expiry",
+        "0547_isolation_revisions_and_compaction",
       ]) {
         const stepRoot = await createMigrationRootThrough(
           migrationsFolder,
@@ -3565,6 +3566,67 @@ describe("T38 mixed-deployment upgrade orders, data retention, and drain rollbac
       }
 
       await declareCurrentTestDatabaseWriter(database);
+      expect(
+        (
+          await database.pool.query(
+            "SELECT to_regclass('public.runner_isolation_revision_floors') AS floor_table",
+          )
+        ).rows,
+      ).toEqual([{ floor_table: "runner_isolation_revision_floors" }]);
+
+      // Exercise 0547's runner revision floor trigger on the upgraded database:
+      // deleting a runner with revision 1 preserves min_revision = 2 on recreate.
+      const floorProbeRunnerId = `t38-floor-${randomUUID()}`;
+      const floorProbeProfile = testRunnerSnapshot(floorProbeRunnerId);
+      const floorClient = await database.pool.connect();
+
+      try {
+        await floorClient.query("BEGIN");
+        await floorClient.query("SET LOCAL maister.isolation_writer = 'v1'");
+        await floorClient.query(
+          `INSERT INTO platform_acp_runners(id, adapter, capability_agent, model, provider, isolation_revision)
+           VALUES ($1, $2, $3, $4, $5, 1)`,
+          [
+            floorProbeRunnerId,
+            floorProbeProfile.adapter,
+            floorProbeProfile.capabilityAgent,
+            floorProbeProfile.model,
+            floorProbeProfile.provider,
+          ],
+        );
+        await floorClient.query(
+          `DELETE FROM platform_acp_runners WHERE id = $1`,
+          [floorProbeRunnerId],
+        );
+        expect(
+          (
+            await floorClient.query(
+              `SELECT min_revision::int AS min_revision
+                 FROM runner_isolation_revision_floors
+                WHERE runner_id = $1`,
+              [floorProbeRunnerId],
+            )
+          ).rows,
+        ).toEqual([{ min_revision: 2 }]);
+        const recreated = await floorClient.query(
+          `INSERT INTO platform_acp_runners(id, adapter, capability_agent, model, provider, isolation_revision)
+           VALUES ($1, $2, $3, $4, $5, 0)
+           RETURNING isolation_revision::int AS isolation_revision`,
+          [
+            floorProbeRunnerId,
+            floorProbeProfile.adapter,
+            floorProbeProfile.capabilityAgent,
+            floorProbeProfile.model,
+            floorProbeProfile.provider,
+          ],
+        );
+
+        expect(recreated.rows).toEqual([{ isolation_revision: 2 }]);
+        await floorClient.query("ROLLBACK");
+      } finally {
+        floorClient.release();
+      }
+
       expect(
         (
           await database.pool.query(
@@ -3938,7 +4000,7 @@ describe("T38 mixed-deployment upgrade orders, data retention, and drain rollbac
         { edits_table: null, bindings_table: null, has_admission_col: false },
       ]);
 
-      // Retry Web upgrade cleanly through 0546 in prepare while Supervisor is already v34.
+      // Retry Web upgrade cleanly through 0547 in prepare while Supervisor is already v34.
       await migrate(database.db, { migrationsFolder });
       await declareCurrentTestDatabaseWriter(database);
       await assertT38RetainedAndTimelineRedacted(database, seeded);

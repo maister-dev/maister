@@ -317,6 +317,25 @@ components:
               description: Identifies a workspace capture and must match its reserved runtime object ID.
           additionalProperties: true
           description: Open JSON only after a known eventType/payloadSchema validator and deterministic redactor accepts it.
+      oneOf:
+        - properties:
+            eventType: { type: string, enum: [session.created] }
+            payloadSchema: { type: string, enum: [maister.session.created.v2] }
+            hostSessionId: { type: string, format: uuid }
+            payload:
+              type: object
+              required: [createdByCommandId, adapter, sessionName, acpSessionId, steeringSupported, isolationApplied]
+              properties:
+                isolationApplied:
+                  $ref: "#/components/schemas/SessionIsolationApplied"
+        - properties:
+            payloadSchema:
+              not:
+                enum: [maister.session.created.v2]
+            payload:
+              type: object
+              not:
+                required: [isolationApplied]
       example:
         envelopeVersion: 1
         eventId: "6f63db3b-1843-5475-b293-b4b995a38a5d"

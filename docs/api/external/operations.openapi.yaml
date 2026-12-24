@@ -6515,7 +6515,7 @@ paths:
               schema: { $ref: "#/components/schemas/TaskLaunchOptions" }
             application/vnd.maister.task-launch.v2+json:
               schema:
-                $ref: "#/components/schemas/TaskLaunchOptions"
+                $ref: "#/components/schemas/TaskLaunchOptionsV2"
           headers:
             Vary:
               schema:
@@ -20944,6 +20944,18 @@ components:
       properties:
         executionHostSelection:
           $ref: "#/components/schemas/TaskLaunchHostSelection"
+        executionHostOptions:
+          $ref: "#/components/schemas/TaskLaunchHostOptions"
+        enrolledChoices:
+          type: array
+          items: { $ref: "#/components/schemas/ProjectExecutionHostChoice" }
+        enrolledChoicesCursor:
+          type: string
+          minLength: 1
+        placementV2:
+          $ref: "#/components/schemas/TaskLaunchPlacementV2"
+        isolation:
+          $ref: "#/components/schemas/ExecutionIsolationLaunchPreview"
         taskId: { type: string, minLength: 1, maxLength: 256 }
         taskRevision: { type: integer, minimum: 0, maximum: 9007199254740991 }
         settingsToken: { type: string, minLength: 1, maxLength: 256 }
@@ -21395,6 +21407,88 @@ components:
         effectiveExecutionHostId: { type: string, minLength: 1, maxLength: 256 }
         provenance: { type: string, enum: [explicit, projectDefault, instanceDefault, sharedRoot] }
         eligibilityRevision: { type: string, pattern: '^[a-f0-9]{64}$' }
+    ProjectExecutionHostChoice:
+      type: object
+      additionalProperties: false
+      required: [id, displayName]
+      properties:
+        id: { type: string, minLength: 1, maxLength: 128 }
+        displayName: { type: string, minLength: 1, maxLength: 256 }
+    TaskLaunchHostOptions:
+      type: object
+      additionalProperties: false
+      required: [defaultExecutionHostId, hosts]
+      properties:
+        defaultExecutionHostId:
+          type: string
+          minLength: 1
+          maxLength: 256
+          nullable: true
+        hosts:
+          type: array
+          items: { $ref: "#/components/schemas/ProjectExecutionHostChoice" }
+    ExecutionIsolationAdmissionSlot:
+      x-implementation-status: Implemented
+      type: string
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$'
+    ExecutionIsolationLimitingLayer:
+      x-implementation-status: Implemented
+      type: string
+      nullable: true
+      enum: [platform, runner, project, company, personal, workspace, workload, host, null]
+    ExecutionIsolationAction:
+      x-implementation-status: Implemented
+      type: string
+      nullable: true
+      enum: [choose_host, refresh_settings, adjust_settings, wait_for_host, retry_verification, null]
+    ExecutionIsolationLaunchPreview:
+      x-implementation-status: Implemented
+      type: object
+      additionalProperties: false
+      required: [version, slots]
+      properties:
+        version: { type: integer, enum: [1] }
+        slots:
+          type: array
+          maxItems: 64
+          items:
+            type: object
+            additionalProperties: false
+            required: [slotKey, class, eligible, limitingLayer, reason, action]
+            properties:
+              slotKey:
+                type: string
+                minLength: 1
+                maxLength: 256
+                pattern: '^[^\x00-\x1f\x7f]+$'
+              class: { type: string, enum: [isolated, legacy] }
+              eligible: { type: boolean }
+              limitingLayer: { $ref: "#/components/schemas/ExecutionIsolationLimitingLayer" }
+              reason: { type: string, nullable: true, enum: [launch_isolation_unavailable, launch_isolation_access_exceeds_ceiling, launch_isolation_executor_unavailable, null] }
+              action: { $ref: "#/components/schemas/ExecutionIsolationAction" }
+            oneOf:
+              - properties:
+                  eligible: { type: boolean, enum: [true] }
+                  reason: { type: string, nullable: true, enum: [null] }
+                anyOf:
+                  - properties:
+                      class: { type: string, enum: [legacy] }
+                  - properties:
+                      class: { type: string, enum: [isolated] }
+                      slotKey: { $ref: "#/components/schemas/ExecutionIsolationAdmissionSlot" }
+              - properties:
+                  eligible: { type: boolean, enum: [false] }
+                  reason: { type: string }
+    TaskLaunchOptionsV2:
+      type: object
+      additionalProperties: false
+      required: [taskId, taskRevision, settingsToken, placement, isolation]
+      properties:
+        taskId: { type: string, minLength: 1 }
+        taskRevision: { type: integer, minimum: 0 }
+        settingsToken: { type: string, minLength: 1 }
+        placement: { $ref: "#/components/schemas/TaskLaunchPlacementV2" }
+        isolation: { $ref: "#/components/schemas/ExecutionIsolationLaunchPreview" }
 
     TaskLaunchReceipt:
       type: object
