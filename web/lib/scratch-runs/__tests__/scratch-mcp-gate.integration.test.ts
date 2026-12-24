@@ -332,7 +332,7 @@ describe("scratch launch takes the shared MCP gate (ADR-179 D17)", () => {
     // projectId) and resolves no project catalog. Assert the reason rather than
     // the absence, so a future assistant that DOES gain a project fails here.
     const [projectLaunchSource, assistantSource] = await Promise.all([
-      readFile(new URL("../project-launch.ts", import.meta.url), "utf8"),
+      readFile(new URL("../project-launch-local.ts", import.meta.url), "utf8"),
       readFile(
         new URL("../local-package-assistant.ts", import.meta.url),
         "utf8",
@@ -343,7 +343,7 @@ describe("scratch launch takes the shared MCP gate (ADR-179 D17)", () => {
     const assistantGateCalls =
       assistantSource.match(/gateAndOverlayMcpServers\(/g) ?? [];
 
-    // One call in project-launch.ts and zero in local-package-assistant.ts. A
+    // One call in project-launch-local.ts and zero in local-package-assistant.ts. A
     // call in the assistant path would mean it grew an MCP gate, and this test
     // should be replaced by a real behavioural case.
     expect(projectGateCalls).toHaveLength(1);

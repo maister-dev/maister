@@ -391,13 +391,31 @@ async function lockAddressedDisposalRun(
   return { ...run, runKind: run.runKind };
 }
 
-export async function disposeAddressedWorkbench(
+type ReservedAddressedDisposal =
+  | Readonly<{ completed: AddressedDisposalReceipt }>
+  | Readonly<{
+      completed?: undefined;
+      target: {
+        runId: string;
+        hostId: string;
+        targetSessionId: string;
+        assignmentId: string;
+        assignmentEpoch: number;
+      };
+      preserve: ExecutionCommand;
+      run: Awaited<ReturnType<typeof lockAddressedDisposalRun>>;
+      generation: number;
+      attemptId: string;
+    }>;
+
+async function reserveAddressedDisposalInTx(
   client: ExecutionDb,
   candidate: Workspace,
   owner: AddressedDisposalOwner,
-): Promise<AddressedDisposalReceipt> {
+): Promise<ReservedAddressedDisposal> {
   const runId = candidate.runId;
-  const reserved = await client.transaction(async (tx) => {
+
+  return client.transaction(async (tx) => {
     const [workspace] = await tx
       .select()
       .from(workspaces)
@@ -591,8 +609,15 @@ export async function disposeAddressedWorkbench(
       attemptId: claim.attemptId,
     } as const;
   });
+}
 
-  if (reserved.completed) return reserved.completed;
+async function settlePreservationAndInsertRelease(
+  client: ExecutionDb,
+  candidate: Workspace,
+  owner: AddressedDisposalOwner,
+  reserved: Extract<ReservedAddressedDisposal, { completed?: undefined }>,
+) {
+  const runId = candidate.runId;
   const preservation = await settleRetainedWorkspaceCommand(
     client,
     reserved.preserve,
@@ -683,6 +708,19 @@ export async function disposeAddressedWorkbench(
       },
     });
   });
+
+  return { preservation, archive: archive.data, release };
+}
+
+async function settleReleaseAndRecordDrop(
+  client: ExecutionDb,
+  candidate: Workspace,
+  owner: AddressedDisposalOwner,
+  reserved: Extract<ReservedAddressedDisposal, { completed?: undefined }>,
+  settled: Awaited<ReturnType<typeof settlePreservationAndInsertRelease>>,
+): Promise<AddressedDisposalReceipt> {
+  const runId = candidate.runId;
+  const { preservation, archive, release } = settled;
   const released = await settleRetainedWorkspaceCommand(client, release);
 
   if (released.state !== "succeeded")
@@ -705,23 +743,23 @@ export async function disposeAddressedWorkbench(
   const removal = parsedRemoval.data;
 
   if (
-    removal.handle !== archive.data.handle ||
-    removal.generation !== archive.data.generation ||
+    removal.handle !== archive.handle ||
+    removal.generation !== archive.generation ||
     removal.dispositionId !== preservation.id ||
-    removal.proof !== archive.data.proof ||
-    removal.disposition !== archive.data.disposition ||
-    removal.fence !== archive.data.fence ||
-    removal.claimId !== archive.data.claimId ||
-    removal.quiescenceId !== archive.data.quiescenceId
+    removal.proof !== archive.proof ||
+    removal.disposition !== archive.disposition ||
+    removal.fence !== archive.fence ||
+    removal.claimId !== archive.claimId ||
+    removal.quiescenceId !== archive.quiescenceId
   )
     throw new MaisterError(
       "ACP_PROTOCOL",
       "Workspace removal does not match the preservation receipt",
     );
   const preservationOutcome =
-    archive.data.disposition === "archive"
+    archive.disposition === "archive"
       ? "snapshot_created"
-      : archive.data.disposition === "diagnostic_archive"
+      : archive.disposition === "diagnostic_archive"
         ? "diagnostic_archived"
         : "not_needed";
   const now = owner.kind === "retention_gc" ? owner.now : new Date();
@@ -742,10 +780,10 @@ export async function disposeAddressedWorkbench(
     archivedAt: now,
     archivedBranch: null,
     archivedCommit:
-      archive.data.disposition === "archive"
-        ? archive.data.retainedCommit
-        : archive.data.disposition === "diagnostic_archive"
-          ? (archive.data.retainedCommit ?? null)
+      archive.disposition === "archive"
+        ? archive.retainedCommit
+        : archive.disposition === "diagnostic_archive"
+          ? (archive.retainedCommit ?? null)
           : null,
     preservationOutcome,
     removalKind: owner.kind,
@@ -767,6 +805,24 @@ export async function disposeAddressedWorkbench(
     idempotent: false,
     preservationOutcome,
   };
+}
+
+export async function disposeAddressedWorkbench(
+  client: ExecutionDb,
+  candidate: Workspace,
+  owner: AddressedDisposalOwner,
+): Promise<AddressedDisposalReceipt> {
+  const reserved = await reserveAddressedDisposalInTx(client, candidate, owner);
+
+  if (reserved.completed) return reserved.completed;
+  const settled = await settlePreservationAndInsertRelease(
+    client,
+    candidate,
+    owner,
+    reserved,
+  );
+
+  return settleReleaseAndRecordDrop(client, candidate, owner, reserved, settled);
 }
 
 export async function removeAddressedWorkbench(

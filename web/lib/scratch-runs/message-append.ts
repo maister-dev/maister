@@ -3,11 +3,7 @@ import "server-only";
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type { AmbientMemoryBundle } from "@/lib/brain/ambient-context";
 import type { RunStatus, ScratchDialogStatus } from "@/lib/db/schema";
-import type {
-  BoundClient,
-  ExecutionHosts,
-  SendPromptInput,
-} from "@/lib/execution-host";
+import type { ExecutionHosts, SendPromptInput } from "@/lib/execution-host";
 import type { PreparedSteer } from "@/lib/execution-host/client";
 import type { ReserveMessage } from "@/lib/tokens/operator-admission";
 import type {
@@ -20,7 +16,7 @@ import type { ScratchExecution } from "./events";
 
 import { randomUUID } from "node:crypto";
 
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 
 import { MAX_OBJECT_RESPONSE_BYTES } from "../../../runtime/object-transfer-windows";
 
@@ -29,6 +25,10 @@ import {
   persistScratchAmbientSnapshotInTx,
 } from "./ambient-service";
 import { failScratchMessageTurn } from "./crash-and-retry";
+import {
+  deliverBusyScratchSteer,
+  prepareBusyScratchSteer,
+} from "./message-steer";
 import { wakeQueuedScratchDispatch } from "./queued-dispatch";
 import {
   assertLocalPackageAssistantActor,
@@ -46,7 +46,6 @@ import { requireActiveSession } from "@/lib/authz";
 import { authorizeRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import {
-  executionCommands,
   projects,
   runMessages,
   runs,
@@ -60,11 +59,6 @@ import { isMaisterError, MaisterError } from "@/lib/errors";
 import { evaluateHostCapability } from "@/lib/execution-host/capability-decision";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
-import { canSteerPrompt } from "@/lib/execution-host/steer-admission";
-import {
-  settleSteerCommand,
-  steerRefusalReason,
-} from "@/lib/execution-host/steer-settlement";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import {
   metadataAttachmentRow,
@@ -119,107 +113,6 @@ import {
   requireScratchFileSupport,
   throwScratchFileCapabilityRefusal,
 } from "@/lib/scratch-runs/workspace-files";
-
-/** ADR-182 D-D1/D-D2: the running turn a busy message can be steered into —
- * the run's newest owned scratch prompt, accepted on the current assignment and
- * session, on an incarnation that advertised steering. Anything else queues. */
-export async function prepareBusyScratchSteer(
-  tx: ExecutionDb,
-  input: {
-    runId: string;
-    assignmentId: string | null;
-    hostSessionId: string;
-    client: BoundClient;
-    contentBlocks: NonNullable<ReturnType<typeof scratchPromptContentBlocks>>;
-  },
-): Promise<(PreparedSteer & { parentCommandId: string }) | null> {
-  if (!input.assignmentId || input.client.assignment.id !== input.assignmentId)
-    return null;
-  const [parent] = await tx
-    .select()
-    .from(executionCommands)
-    .where(
-      and(
-        eq(executionCommands.runId, input.runId),
-        eq(executionCommands.kind, "session.prompt"),
-        eq(executionCommands.ownerKind, "scratch_message"),
-        eq(executionCommands.state, "accepted"),
-        eq(executionCommands.executionAssignmentId, input.assignmentId),
-        eq(executionCommands.targetSessionId, input.hostSessionId),
-      ),
-    )
-    .orderBy(desc(executionCommands.createdAt))
-    .limit(1);
-  const incarnationId = (parent?.ownerRef as { incarnationId?: unknown } | null)
-    ?.incarnationId;
-
-  if (!parent || typeof incarnationId !== "string") return null;
-  if (!(await canSteerPrompt(tx, input.client.host, parent, incarnationId)))
-    return null;
-  const prepared = await input.client.prepareSteer(tx, input.hostSessionId, {
-    contentBlocks: input.contentBlocks,
-    parentCommandId: parent.id,
-  });
-
-  return { ...prepared, parentCommandId: parent.id };
-}
-
-/** Deliver a busy-arm steer after its intent committed; the settlement runs in
- * the transaction that writes the ledger's terminal state. */
-export async function deliverBusyScratchSteer(
-  db: ExecutionDb,
-  runId: string,
-  messageId: string,
-  steer: PreparedSteer,
-  executionHosts?: ExecutionHosts,
-): Promise<ScratchMessageDelivery> {
-  const command = { id: steer.commandId, runId };
-  let settled = false;
-
-  try {
-    await steer.deliver({
-      onAck: async (tx) => {
-        await settleSteerCommand(tx, command, { kind: "injected" });
-        settled = true;
-      },
-      onReject: async (tx, error) => {
-        await settleSteerCommand(tx, command, {
-          kind: "refused",
-          reason: steerRefusalReason(error),
-        });
-        settled = true;
-      },
-    });
-  } catch (err) {
-    if (!settled) {
-      log.warn(
-        {
-          runId,
-          messageId,
-          commandId: steer.commandId,
-          code: isMaisterError(err) ? err.code : "UNKNOWN",
-          reason: isMaisterError(err) ? (err.details?.reason ?? null) : null,
-        },
-        "scratch-steer-outcome-pending",
-      );
-
-      return "steered";
-    }
-  }
-  const [row] = await db
-    .select({ delivery: runMessages.delivery })
-    .from(runMessages)
-    .where(eq(runMessages.id, messageId));
-
-  if (row?.delivery !== "queued") return "steered";
-  log.info(
-    { runId, messageId, reason: "steer_refused" },
-    "scratch-message-queued",
-  );
-  wakeQueuedScratchDispatch(db, runId, executionHosts);
-
-  return "queued";
-}
 
 function assertScratchMessageAdmissible(
   runId: string,
@@ -934,6 +827,85 @@ async function commitScratchUserMessageTx(args: {
   };
 }
 
+async function abandonProvisionalScratchUpload(args: {
+  db: ExecutionDb;
+  runId: string;
+  captureId: string;
+  publicationToken: string;
+  execution: ScratchExecution;
+  executionHosts?: ExecutionHosts;
+  reason: string;
+  allowUnleasedStaged: boolean;
+}): Promise<void> {
+  const {
+    db,
+    runId,
+    captureId,
+    publicationToken,
+    execution,
+    executionHosts,
+    reason,
+    allowUnleasedStaged,
+  } = args;
+
+  try {
+    if (allowUnleasedStaged) {
+      const batches = await db.transaction(async (tx) => {
+        await lockScratchRunRows(tx, runId);
+        const [staged] = await tx
+          .select({
+            id: scratchTurnInputCaptures.id,
+            executionAssignmentId:
+              scratchTurnInputCaptures.executionAssignmentId,
+          })
+          .from(scratchTurnInputCaptures)
+          .where(
+            and(
+              eq(scratchTurnInputCaptures.id, captureId),
+              eq(scratchTurnInputCaptures.state, "staged"),
+              isNull(scratchTurnInputCaptures.leaseToken),
+            ),
+          )
+          .for("update");
+
+        if (!staged) return [] as AbandonedProvisionalObjectBatch[];
+
+        return retireScratchCapturesInTx(
+          tx,
+          runId,
+          [staged],
+          "abandoned",
+          reason,
+          new Date(),
+        );
+      });
+
+      if (batches.length > 0) {
+        await cleanupAbandonedProvisionalObjects(db, batches, {
+          client: execution.client,
+          executionHosts,
+        });
+      }
+
+      return;
+    }
+    await abandonScratchTurnInputCapture(db, captureId, "abandoned", reason, {
+      client: execution.client,
+      executionHosts,
+      expectedLeaseToken: publicationToken,
+    });
+  } catch (error) {
+    log.warn(
+      {
+        runId,
+        captureId,
+        code: isMaisterError(error) ? error.code : "CRASH",
+      },
+      "scratch-message-upload-cleanup-deferred",
+    );
+  }
+}
+
 export async function appendScratchUserMessage(
   args: AppendScratchUserMessageArgs,
 ) {
@@ -1045,68 +1017,16 @@ export async function appendScratchUserMessage(
 
     if (!captureId) return;
     provisionalCaptureId = null;
-    try {
-      if (allowUnleasedStaged) {
-        const batches = await args.db.transaction(async (tx) => {
-          await lockScratchRunRows(tx, args.runId);
-          const [staged] = await tx
-            .select({
-              id: scratchTurnInputCaptures.id,
-              executionAssignmentId:
-                scratchTurnInputCaptures.executionAssignmentId,
-            })
-            .from(scratchTurnInputCaptures)
-            .where(
-              and(
-                eq(scratchTurnInputCaptures.id, captureId),
-                eq(scratchTurnInputCaptures.state, "staged"),
-                isNull(scratchTurnInputCaptures.leaseToken),
-              ),
-            )
-            .for("update");
-
-          if (!staged) return [] as AbandonedProvisionalObjectBatch[];
-
-          return retireScratchCapturesInTx(
-            tx,
-            args.runId,
-            [staged],
-            "abandoned",
-            reason,
-            new Date(),
-          );
-        });
-
-        if (batches.length > 0) {
-          await cleanupAbandonedProvisionalObjects(args.db, batches, {
-            client: execution.client,
-            executionHosts: args.executionHosts,
-          });
-        }
-
-        return;
-      }
-      await abandonScratchTurnInputCapture(
-        args.db,
-        captureId,
-        "abandoned",
-        reason,
-        {
-          client: execution.client,
-          executionHosts: args.executionHosts,
-          expectedLeaseToken: publicationToken,
-        },
-      );
-    } catch (error) {
-      log.warn(
-        {
-          runId: args.runId,
-          captureId,
-          code: isMaisterError(error) ? error.code : "CRASH",
-        },
-        "scratch-message-upload-cleanup-deferred",
-      );
-    }
+    await abandonProvisionalScratchUpload({
+      db: args.db,
+      runId: args.runId,
+      captureId,
+      publicationToken,
+      execution,
+      executionHosts: args.executionHosts,
+      reason,
+      allowUnleasedStaged,
+    });
   };
 
   let uploadedAttachments: ReturnType<typeof uploadedFileMetadata>[] = [];

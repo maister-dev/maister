@@ -2973,7 +2973,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
-      "lib/scratch-runs/project-launch.ts",
+      "lib/scratch-runs/project-launch-local.ts",
       "repository-worktree",
       "A checkpoint branch launches in a new local Git worktree and consumes verified files staged in that worktree.",
       [

@@ -1082,7 +1082,8 @@ localized feedback, not browser console diagnostics or raw server messages.
   `web/components/scratch/*`, `web/lib/scratch-runs/service.ts` (facade) +
   `web/lib/scratch-runs/*` (incl. `service-types.ts`, `ambient-service.ts`,
   `crash-and-retry.ts`, `branch-publish.ts`, `project-launch-helpers.ts`,
-  `project-launch.ts`, `local-package-assistant.ts`, `message-append.ts`,
+  `project-launch-persist.ts`, `project-launch-local.ts`, `project-launch.ts`,
+  `local-package-assistant.ts`, `message-steer.ts`, `message-append.ts`,
   `queued-dispatch.ts`, `lifecycle-control.ts`),
   `web/lib/capabilities/*`, `web/lib/queries/portfolio.ts`,
   `web/lib/db/schema.ts` + `web/lib/db/schema/scratch-product.ts`,

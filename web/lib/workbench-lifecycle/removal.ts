@@ -75,42 +75,21 @@ export async function archiveWorkbench(
   });
 }
 
-export async function archiveWorkbenchForCtx(
-  runId: string,
-  ctx: LifecycleContext,
-  deps: WorkbenchLifecycleDeps,
-  options?: { allowPausedBudgetRun?: boolean },
-): Promise<ArchiveWorkbenchResult> {
-  const workspaceRecord = requireWorkspaceRecord(ctx);
-
-  if (workspaceRecord.removedAt !== null) {
-    if (isReplayableRemoval(workspaceRecord, "archive")) {
-      return {
-        ok: true,
-        runId,
-        operation: "archive",
-        runStatus: ctx.run.status,
-        workspaceRemoved: true,
-        idempotent: true,
-        preservationOutcome: workspaceRecord.preservationOutcome,
-        archived: workspaceRecord.preservationOutcome !== "not_needed",
-        archivedBranch: workspaceRecord.archivedBranch,
-        snapshotted: workspaceRecord.preservationOutcome === "snapshot_created",
-      };
-    }
-
-    return throwRemovedWorkspaceConflict(workspaceRecord);
-  }
-
-  requireActionAllowed(ctx, "archive", options);
-
-  const workspace = workspaceRecord;
+async function executeLocalWorkbenchRemoval(args: {
+  runId: string;
+  ctx: LifecycleContext;
+  deps: WorkbenchLifecycleDeps;
+  operation: "archive" | "drop" | "discard";
+  workspace: NonNullable<LifecycleContext["workspace"]>;
+  nextRunStatus: "Abandoned" | null;
+}) {
+  const { runId, ctx, deps, operation, workspace, nextRunStatus } = args;
 
   log.info(
     {
       runId,
       workspaceId: workspace.id,
-      operation: "archive",
+      operation,
       expectedRunStatus: ctx.run.status,
     },
     "workbench lifecycle removal started",
@@ -118,7 +97,7 @@ export async function archiveWorkbenchForCtx(
   const claim = await deps.claimLifecycleOperation({
     runId,
     workspaceId: workspace.id,
-    operation: "archive",
+    operation,
     expectedRunStatus: ctx.run.status,
     actorUserId: ctx.viewerUserId ?? null,
   });
@@ -151,7 +130,7 @@ export async function archiveWorkbenchForCtx(
       });
     } else {
       log.info(
-        { runId, workspaceId: workspace.id, operation: "archive" },
+        { runId, workspaceId: workspace.id, operation },
         "workbench lifecycle finalized removal after filesystem recovery",
       );
     }
@@ -164,12 +143,12 @@ export async function archiveWorkbenchForCtx(
       workspaceId: workspace.id,
       removedAt,
       expectedRunStatus: ctx.run.status,
-      nextRunStatus: null,
+      nextRunStatus,
       archivedBranch: removal.preservation.archivedBranch,
       archivedAt: removal.preservation.archivedAt,
       archivedCommit: removal.preservation.archivedCommit,
       preservationOutcome: removal.preservation.preservationOutcome,
-      removalKind: "archive",
+      removalKind: operation,
       attemptId: claim.attemptId,
     });
 
@@ -177,7 +156,7 @@ export async function archiveWorkbenchForCtx(
       {
         runId,
         workspaceId: workspace.id,
-        operation: "archive",
+        operation,
         attemptId: claim.attemptId,
         preservationOutcome: removal.preservation.preservationOutcome,
       },
@@ -185,24 +164,16 @@ export async function archiveWorkbenchForCtx(
     );
 
     return {
-      ok: true,
-      runId,
-      operation: "archive",
-      runStatus: ctx.run.status,
-      workspaceRemoved: true,
-      idempotent: false,
+      runStatus: nextRunStatus ?? ctx.run.status,
       preservationOutcome: removal.preservation.preservationOutcome,
-      archived: removal.preservation.preservationOutcome !== "not_needed",
       archivedBranch: removal.preservation.archivedBranch,
-      snapshotted:
-        removal.preservation.preservationOutcome === "snapshot_created",
     };
   } catch (err) {
     log.warn(
       {
         runId,
         workspaceId: workspace.id,
-        operation: "archive",
+        operation,
         attemptId: claim.attemptId,
         errorCode: err instanceof MaisterError ? err.code : "unknown",
       },
@@ -217,6 +188,58 @@ export async function archiveWorkbenchForCtx(
 
     throw err;
   }
+}
+
+export async function archiveWorkbenchForCtx(
+  runId: string,
+  ctx: LifecycleContext,
+  deps: WorkbenchLifecycleDeps,
+  options?: { allowPausedBudgetRun?: boolean },
+): Promise<ArchiveWorkbenchResult> {
+  const workspaceRecord = requireWorkspaceRecord(ctx);
+
+  if (workspaceRecord.removedAt !== null) {
+    if (isReplayableRemoval(workspaceRecord, "archive")) {
+      return {
+        ok: true,
+        runId,
+        operation: "archive",
+        runStatus: ctx.run.status,
+        workspaceRemoved: true,
+        idempotent: true,
+        preservationOutcome: workspaceRecord.preservationOutcome,
+        archived: workspaceRecord.preservationOutcome !== "not_needed",
+        archivedBranch: workspaceRecord.archivedBranch,
+        snapshotted: workspaceRecord.preservationOutcome === "snapshot_created",
+      };
+    }
+
+    return throwRemovedWorkspaceConflict(workspaceRecord);
+  }
+
+  requireActionAllowed(ctx, "archive", options);
+
+  const completed = await executeLocalWorkbenchRemoval({
+    runId,
+    ctx,
+    deps,
+    operation: "archive",
+    workspace: workspaceRecord,
+    nextRunStatus: null,
+  });
+
+  return {
+    ok: true,
+    runId,
+    operation: "archive",
+    runStatus: completed.runStatus,
+    workspaceRemoved: true,
+    idempotent: false,
+    preservationOutcome: completed.preservationOutcome,
+    archived: completed.preservationOutcome !== "not_needed",
+    archivedBranch: completed.archivedBranch,
+    snapshotted: completed.preservationOutcome === "snapshot_created",
+  };
 }
 
 export async function dropWorkbench(
@@ -305,117 +328,25 @@ export async function removeWorkbenchForCtx(
   // sub-tree first. After a stop (stopThenDrop) this is an idempotent no-op.
   await deps.cascadeOrchestratorIfNeeded(ctx.run);
 
-  const workspace = workspaceRecord;
-
-  log.info(
-    {
-      runId,
-      workspaceId: workspace.id,
-      operation,
-      expectedRunStatus: ctx.run.status,
-    },
-    "workbench lifecycle removal started",
-  );
-  const claim = await deps.claimLifecycleOperation({
+  const completed = await executeLocalWorkbenchRemoval({
     runId,
-    workspaceId: workspace.id,
+    ctx,
+    deps,
     operation,
-    expectedRunStatus: ctx.run.status,
-    actorUserId: ctx.viewerUserId ?? null,
+    workspace: workspaceRecord,
+    nextRunStatus: ctx.run.status === "Done" ? null : "Abandoned",
   });
 
-  try {
-    const removal = await prepareWorkspaceRemoval({
-      runId,
-      ctx,
-      workspace,
-      attemptId: claim.attemptId,
-      deps,
-    });
-
-    await deps.assertWorkspaceRemovalAllowed({
-      run: ctx.run,
-      workspace,
-    });
-
-    await deps.renewLifecycleOperationLease({
-      workspaceId: workspace.id,
-      attemptId: claim.attemptId,
-    });
-
-    if (removal.worktreePresent) {
-      await deps.removeOwnedWorktree({
-        projectRepoPath: workspace.parentRepoPath,
-        worktreePath: workspace.worktreePath,
-        allowedRoot: deps.worktreesRoot(),
-        force: true,
-      });
-    } else {
-      log.info(
-        { runId, workspaceId: workspace.id, operation },
-        "workbench lifecycle finalized removal after filesystem recovery",
-      );
-    }
-
-    const nextRunStatus = ctx.run.status === "Done" ? null : "Abandoned";
-    const removedAt = new Date();
-
-    await deps.recordDrop({
-      runId,
-      runKind: ctx.run.runKind,
-      workspaceId: workspace.id,
-      removedAt,
-      expectedRunStatus: ctx.run.status,
-      nextRunStatus,
-      archivedBranch: removal.preservation.archivedBranch,
-      archivedAt: removal.preservation.archivedAt,
-      archivedCommit: removal.preservation.archivedCommit,
-      preservationOutcome: removal.preservation.preservationOutcome,
-      removalKind: operation,
-      attemptId: claim.attemptId,
-    });
-
-    log.info(
-      {
-        runId,
-        workspaceId: workspace.id,
-        operation,
-        attemptId: claim.attemptId,
-        preservationOutcome: removal.preservation.preservationOutcome,
-      },
-      "workbench lifecycle removal completed",
-    );
-
-    return {
-      ok: true,
-      runId,
-      operation,
-      runStatus: nextRunStatus ?? ctx.run.status,
-      workspaceRemoved: true,
-      idempotent: false,
-      preservationOutcome: removal.preservation.preservationOutcome,
-      archivedBranch: removal.preservation.archivedBranch,
-    };
-  } catch (err) {
-    log.warn(
-      {
-        runId,
-        workspaceId: workspace.id,
-        operation,
-        attemptId: claim.attemptId,
-        errorCode: err instanceof MaisterError ? err.code : "unknown",
-      },
-      "workbench lifecycle removal failed",
-    );
-    await markLifecycleClaimFailed({
-      deps,
-      workspaceId: workspace.id,
-      attemptId: claim.attemptId,
-      err,
-    });
-
-    throw err;
-  }
+  return {
+    ok: true,
+    runId,
+    operation,
+    runStatus: completed.runStatus,
+    workspaceRemoved: true,
+    idempotent: false,
+    preservationOutcome: completed.preservationOutcome,
+    archivedBranch: completed.archivedBranch,
+  };
 }
 
 // ADR-034 amendment: the token-authority twin of `discardWorkbench`, for
