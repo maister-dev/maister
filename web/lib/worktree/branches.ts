@@ -8,6 +8,7 @@ import {
   errorText,
   EXEC_MAX_BUFFER,
   GIT_TIMEOUT_MS,
+  gitErrorFields,
   isGitMissingRef,
   log,
   runGit,
@@ -136,14 +137,16 @@ export async function assertBaseCommitReachable(
       lastResolveErr = err;
       const stderrText = errorText(err);
 
+      const errFields = gitErrorFields(err);
+
       log.warn(
         {
           projectRepoPath: repo,
           baseRef,
           resolvedBaseRef: ref,
           baseCommit,
-          gitExitCode: (err as { code?: unknown }).code,
-          gitSignal: (err as { signal?: unknown }).signal,
+          gitExitCode: errFields?.code,
+          gitSignal: errFields?.signal,
           stderrText,
         },
         "pinned base commit reachability check failed",
@@ -181,7 +184,7 @@ export async function branchExists(args: BranchRefArgs): Promise<boolean> {
 
     return true;
   } catch (err) {
-    const exitCode = (err as { code?: unknown }).code;
+    const exitCode = gitErrorFields(err)?.code;
 
     if (exitCode === 1) return false;
 
@@ -711,7 +714,7 @@ export async function inspectDeliveryBase(args: {
 
     return { base, alreadyInTarget: merged.stdout.trim() === targetTree };
   } catch (err) {
-    if ((err as { code?: unknown }).code === 1)
+    if (gitErrorFields(err)?.code === 1)
       return { base, alreadyInTarget: false };
     throw err;
   }

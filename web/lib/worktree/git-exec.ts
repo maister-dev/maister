@@ -92,16 +92,33 @@ export async function withRepoPromotionLock<T>(
   return run;
 }
 
-export function errorText(err: unknown): string {
-  const e = err as NodeJS.ErrnoException & { stderr?: string };
+export function gitErrorFields(err: unknown): {
+  code?: unknown;
+  signal?: unknown;
+  killed?: unknown;
+  stdout?: unknown;
+  stderr?: unknown;
+  message?: unknown;
+} | null {
+  return err !== null && typeof err === "object"
+    ? (err as Record<string, unknown>)
+    : null;
+}
 
-  return (e.stderr ?? e.message ?? "").toString().trim();
+export function errorText(err: unknown): string {
+  const fields = gitErrorFields(err);
+
+  if (!fields) {
+    return err === null || err === undefined ? "" : String(err).trim();
+  }
+
+  return (fields.stderr ?? fields.message ?? "").toString().trim();
 }
 
 export function isGitMissingRef(err: unknown): boolean {
-  const e = err as NodeJS.ErrnoException & { code?: number };
+  const code = gitErrorFields(err)?.code;
 
-  return e.code === 1 || e.code === 2;
+  return code === 1 || code === 2;
 }
 
 // Read a single git config value (any scope). null when unset (exit 1) so the
@@ -223,7 +240,7 @@ export async function isAncestor(
 
     return true;
   } catch (err) {
-    if ((err as { code?: unknown }).code === 1) return false;
+    if (gitErrorFields(err)?.code === 1) return false;
 
     throw new MaisterError(
       "CONFLICT",

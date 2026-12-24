@@ -14,6 +14,7 @@ import {
   errorText,
   EXEC_MAX_BUFFER,
   GIT_TIMEOUT_MS,
+  gitErrorFields,
   isAncestor,
   log,
   pathExists,
@@ -420,18 +421,17 @@ export async function hasConflictMarkers(
 
     return false;
   } catch (err) {
-    const e = err as NodeJS.ErrnoException & {
-      stdout?: string;
-      stderr?: string;
-    };
-    const report = `${e.stdout ?? ""}${e.stderr ?? ""}`;
+    const fields = gitErrorFields(err);
+    const stdout = typeof fields?.stdout === "string" ? fields.stdout : "";
+    const stderr = typeof fields?.stderr === "string" ? fields.stderr : "";
+    const report = `${stdout}${stderr}`;
 
     if (/leftover conflict marker/i.test(report)) return true;
 
-    if (/^fatal:/im.test(e.stderr ?? "")) {
+    if (/^fatal:/im.test(stderr)) {
       throw new MaisterError(
         "CONFLICT",
-        `git diff --check failed: ${(e.stderr ?? "").trim() || asError(err).message}`,
+        `git diff --check failed: ${stderr.trim() || asError(err).message}`,
         { cause: asError(err) },
       );
     }

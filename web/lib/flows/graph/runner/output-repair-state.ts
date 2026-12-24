@@ -397,7 +397,6 @@ export async function closeRepairUnavailable(
   now: Date,
   originalFailure?: ReturnType<typeof toOriginalFailureSummary>,
 ): Promise<void> {
-  await dropKeptSession(ctx);
   await closeAndEmitRepairState(ctx, {
     status: "session_unavailable",
     disposition: reason,
@@ -419,6 +418,7 @@ export async function closeRepairUnavailable(
       logEvent: "output_repair.stopped",
     },
   });
+  await dropKeptSession(ctx);
   ctx.outcome.failureSite = "output_repair_session_unavailable";
   ctx.outcome.failureCode = "PRECONDITION";
   ctx.outcome.failureMessage = `output repair session unavailable (${reason})`;
@@ -434,8 +434,7 @@ export async function closeRepairCancelled(
     snapshotBase?: NodeAttemptOutputRepairSnapshot;
   },
 ): Promise<void> {
-  await dropKeptSession(ctx);
-  await closeAndEmitRepairState(ctx, {
+  const { fencedYielded } = await closeAndEmitRepairState(ctx, {
     status: "cancelled",
     disposition: reason,
     roundOutcome:
@@ -458,6 +457,10 @@ export async function closeRepairCancelled(
       logEvent: "output_repair.stopped",
     },
   });
+
+  if (!fencedYielded) {
+    await dropKeptSession(ctx);
+  }
   ctx.outcome.kind = "return";
 }
 
@@ -594,8 +597,6 @@ export async function handleRepairExhausted(
   now: Date,
 ): Promise<void> {
   const { db, node, nodeAttemptId } = ctx.args;
-
-  await dropKeptSession(ctx);
   const shouldCloseRecord =
     ctx.repairPolicy.enabled || ctx.state.currentOutputRepair !== null;
   let closed: NodeAttemptOutputRepair | null = null;
@@ -634,6 +635,8 @@ export async function handleRepairExhausted(
       driverClaim: ctx.repairDriverClaim,
     });
   }
+
+  await dropKeptSession(ctx);
 
   const onMismatch = node.output?.result?.on_mismatch;
   // ADR-252 (AOR-01): when output.repair is disabled/omitted on a node

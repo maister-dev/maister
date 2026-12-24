@@ -10,6 +10,7 @@ import {
   errorText,
   EXEC_MAX_BUFFER,
   GIT_TIMEOUT_MS,
+  gitErrorFields,
   isGitMissingRef,
   log,
   NETWORK_GIT_ENV,
@@ -655,8 +656,7 @@ export async function pullRemote(
       // calling it terminal would tell an unattended caller not to retry.
       throw pullFailure(
         err,
-        asError(err).name === "AbortError" ||
-          (err as { killed?: boolean }).killed
+        asError(err).name === "AbortError" || gitErrorFields(err)?.killed === true
           ? "EXECUTOR_UNAVAILABLE"
           : "CONFLICT",
       );

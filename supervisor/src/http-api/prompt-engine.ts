@@ -537,9 +537,10 @@ function createGateChatCapture(
 ) {
   const chatHitlId = parseGateChatHitlId(stepId);
   let chatBuf = "";
+  let detached = false;
   const chatBudget = retainedOutputBudget();
   const chatListener = (event: SessionEvent): void => {
-    if (event.type !== "session.update") return;
+    if (detached || event.type !== "session.update") return;
     const update = event.update as {
       sessionUpdate?: string;
       content?: { type?: string; text?: string };
@@ -559,6 +560,8 @@ function createGateChatCapture(
 
   return {
     detachListener: (): void => {
+      if (detached) return;
+      detached = true;
       if (chatHitlId) entry.emitter.off(SESSION_EVENT_CHANNEL, chatListener);
     },
     emitTurn: (): void => {
@@ -801,8 +804,6 @@ export async function executePromptTurn(
   if (body.nodeAttemptId) entry.record.nodeAttemptId = body.nodeAttemptId;
   else delete entry.record.nodeAttemptId;
 
-  const chatCapture = createGateChatCapture(entry, sessionId, body.stepId);
-
   entry.record.readOnlyTurn = body.readOnlyTurn === true;
   const mountPreamble = takeContextMountPreamble(entry.record);
   const workspacePreamble = entry.record.workspacePackageInstructions;
@@ -827,6 +828,8 @@ export async function executePromptTurn(
   let awaitingAcpResponse = true;
 
   await awaitSteerBarrier(ctx, entry);
+  const chatCapture = createGateChatCapture(entry, sessionId, body.stepId);
+
   try {
     throwIfFenced(entry, parsed.envelope);
     if (!entry.record.cancelRequested)
@@ -883,6 +886,9 @@ export async function executePromptTurn(
       response = { stopReason: response.stopReason };
     }
   } catch (error) {
+    // Detach before releasing so trailing chunks emitted during child-exit
+    // settlement cannot reserve global retainedOutputBudget after release.
+    chatCapture.detachListener();
     chatCapture.releaseBudget();
 
     return await settleInterruptedPromptTurn(

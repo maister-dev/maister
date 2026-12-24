@@ -640,9 +640,9 @@ export async function handleNonOkOrPausedRepairTurn(
     );
   }
 
-  await dropKeptSession(ctx);
   // ADR-215: context_exhausted / max_output_tokens / protocol errors
-  // never enter auto-repair; close any active repair record cleanly.
+  // never enter auto-repair; close any active repair record cleanly before
+  // dropping the kept session so a fenced driver cannot tear down a takeover.
   if (ctx.state.currentOutputRepair) {
     const now = new Date();
     const isContextLimit =
@@ -670,6 +670,7 @@ export async function handleNonOkOrPausedRepairTurn(
       },
     });
   }
+  await dropKeptSession(ctx);
   ctx.outcome.kind = "proceed_raw";
 
   return "break";
@@ -1131,7 +1132,6 @@ export async function evaluateAndDecideRepairTurn(
   };
 
   if (evaluated.classified.ok) {
-    await dropKeptSession(ctx);
     if (ctx.state.currentOutputRepair) {
       const { resolvedCodes } = diffRoundDeficiencyCodes(
         ctx.state.currentOutputRepair.rounds[
@@ -1172,6 +1172,7 @@ export async function evaluateAndDecideRepairTurn(
         driverClaim: ctx.repairDriverClaim,
       });
     }
+    await dropKeptSession(ctx);
     ctx.outcome.kind = "proceed_validated";
 
     return "break";
@@ -1185,7 +1186,6 @@ export async function evaluateAndDecideRepairTurn(
     .join("; ");
 
   if (!evaluated.classified.recoverable) {
-    await dropKeptSession(ctx);
     if (ctx.repairPolicy.enabled || ctx.state.currentOutputRepair !== null) {
       const { resolvedCodes, remainingCodes } = diffRoundDeficiencyCodes(
         ctx.state.currentOutputRepair?.rounds[
@@ -1234,6 +1234,7 @@ export async function evaluateAndDecideRepairTurn(
         "output validation non_recoverable failure with output.repair disabled",
       );
     }
+    await dropKeptSession(ctx);
     ctx.outcome.failureSite = "output_repair_non_recoverable";
     ctx.outcome.failureCode = (evaluated.classified.primaryErrorCode ??
       "CONFIG") as MaisterErrorCode;

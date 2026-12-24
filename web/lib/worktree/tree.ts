@@ -13,6 +13,7 @@ import {
   cLocaleGitEnv,
   EXEC_MAX_BUFFER,
   GIT_TIMEOUT_MS,
+  gitErrorFields,
   log,
   runGit,
 } from "./git-exec";
@@ -229,10 +230,7 @@ export async function readBlob(args: ReadBlobArgs): Promise<RepoBlobResult> {
   } catch (err) {
     // A blob whose bytes exceed EXEC_MAX_BUFFER (e.g. maxBytes mis-set above the
     // buffer bound) reports too-large rather than crashing the route as a 500.
-    if (
-      (err as NodeJS.ErrnoException).code ===
-      "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
-    )
+    if (gitErrorFields(err)?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER")
       return { kind: "too-large", size };
 
     return { kind: "not-found" };
