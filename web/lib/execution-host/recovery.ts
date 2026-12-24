@@ -726,7 +726,17 @@ async function orphan(
   reason: "ORPHANED" | "receipt_missing",
   now: Date,
   logger: Logger,
+  transportState?: ExecutionCommand["transportState"],
 ): Promise<void> {
+  const resolvedTransportState: ExecutionCommand["transportState"] =
+    transportState ??
+    (reason === "receipt_missing"
+      ? "reconciliation_required"
+      : row.transportState === "not_sent" ||
+          row.attempts === 0 ||
+          wasProvenUnsent(row)
+        ? "not_sent"
+        : "reconciliation_required");
   // ADR-182 W1: an orphaned steer never reached the host, so converting it
   // delivers the message exactly once.
   await settleInLedgerTx(
@@ -736,10 +746,22 @@ async function orphan(
     logger,
     now,
     (tx) =>
-      markFailed(tx, row.id, null, { code: "CRASH", reason }, { logger, now }),
+      markFailed(
+        tx,
+        row.id,
+        null,
+        { code: "CRASH", reason },
+        { logger, now, transportState: resolvedTransportState },
+      ),
   );
   logger.warn(
-    { commandId: row.id, commandKind: row.kind, runId: row.runId, reason },
+    {
+      commandId: row.id,
+      commandKind: row.kind,
+      runId: row.runId,
+      reason,
+      transportState: resolvedTransportState,
+    },
     "command-orphaned",
   );
 }
@@ -1216,6 +1238,7 @@ export async function recoverExecutionCommands(
         const requeued = await requeueDelivering(db, open.id, {
           logger,
           now: at,
+          transportState: "not_sent",
         });
 
         if (requeued.changed && requeued.row) await redeliver(requeued.row);
@@ -1239,6 +1262,7 @@ export async function recoverExecutionCommands(
       const requeued = await requeueDelivering(db, open.id, {
         logger,
         now: at,
+        transportState: "acknowledged",
       });
 
       if (requeued.changed && requeued.row) await redeliver(requeued.row);

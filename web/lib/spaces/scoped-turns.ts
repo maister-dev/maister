@@ -942,11 +942,17 @@ async function stopOwnedSpaceExecution(
       );
 
     for (const command of queuedCreates) {
-      await markFailed(tx, command.id, 0, {
-        code: "CANCELLED",
-        message: "Space discussion stopped before session delivery",
-        reason: "space_turn_stop_before_session_delivery",
-      });
+      await markFailed(
+        tx,
+        command.id,
+        0,
+        {
+          code: "CANCELLED",
+          message: "Space discussion stopped before session delivery",
+          reason: "space_turn_stop_before_session_delivery",
+        },
+        { transportState: "not_sent" },
+      );
     }
 
     return (

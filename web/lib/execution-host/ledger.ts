@@ -264,7 +264,7 @@ export async function issueCommand<TPayload>(
       row.id,
       null,
       { code: "CONFLICT", reason: "assignment_fenced", local: true },
-      { logger },
+      { logger, transportState: "not_sent" },
     );
     logger.error(
       {

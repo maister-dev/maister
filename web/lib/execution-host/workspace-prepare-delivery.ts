@@ -620,11 +620,17 @@ export async function recoverWorkspacePreparation(
         if (setup.failed || !setup.running) {
           // A terminal receipt can be stale after detach. Fence only the
           // never-dispatched command and let normal admission observe failure.
-          await markFailed(db, command.id, 0, {
-            reason: "host_setup_unverified",
-            runId: command.runId,
-            hostId: host.id,
-          });
+          await markFailed(
+            db,
+            command.id,
+            0,
+            {
+              reason: "host_setup_unverified",
+              runId: command.runId,
+              hostId: host.id,
+            },
+            { transportState: "not_sent" },
+          );
         }
         return false;
       }

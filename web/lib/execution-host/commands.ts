@@ -418,7 +418,17 @@ export async function requeueDelivering(
     id,
     ["delivering"],
     null,
-    { state: "queued", deliveringSince: null, nextAttemptAt: null },
+    {
+      state: "queued",
+      deliveringSince: null,
+      nextAttemptAt: null,
+      // Never leave an in-flight `dispatching` marker on a requeued row;
+      // coerce unproved `dispatching` to `unknown` unless the caller supplies
+      // explicit transport evidence (e.g. `not_sent` after reachable 404).
+      transportState:
+        opts.transportState ??
+        sql`CASE WHEN ${executionCommands.transportState} = 'dispatching' THEN 'unknown' ELSE ${executionCommands.transportState} END`,
+    },
     { ...opts, now },
   );
 }
@@ -491,9 +501,10 @@ export async function markFailed(
       state: "failed",
       completedAt: now,
       lastError: error,
-      ...(opts.transportState !== undefined
-        ? { transportState: opts.transportState }
-        : {}),
+      // A terminal failed command must never retain in-flight `dispatching`.
+      transportState:
+        opts.transportState ??
+        sql`CASE WHEN ${executionCommands.transportState} = 'dispatching' THEN 'reconciliation_required' ELSE ${executionCommands.transportState} END`,
     },
     { ...opts, now },
   );
@@ -517,9 +528,10 @@ export async function markFenced(
       state: "fenced",
       completedAt: now,
       lastError: error,
-      ...(opts.transportState !== undefined
-        ? { transportState: opts.transportState }
-        : {}),
+      // A terminal fenced command must never retain in-flight `dispatching`.
+      transportState:
+        opts.transportState ??
+        sql`CASE WHEN ${executionCommands.transportState} = 'dispatching' THEN 'reconciliation_required' ELSE ${executionCommands.transportState} END`,
     },
     { ...opts, now },
   );
