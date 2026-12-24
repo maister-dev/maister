@@ -14,9 +14,6 @@ import type { AgentExecution } from "../runner-agent";
 import type { CompiledNode } from "./compile";
 import type { Db, LoadedRun, RunFlowOptions } from "./runner-core";
 
-import { stat } from "node:fs/promises";
-import path from "node:path";
-
 import { and, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
 
 import {
@@ -25,9 +22,6 @@ import {
   buildCompanyContext,
 } from "../context";
 import { bindExecution } from "../runner-agent";
-import type { NodeOutput } from "@/lib/config.schema";
-import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
-import { retainAddressedVisualOutput } from "./visual-output";
 
 import {
   asError,
@@ -36,18 +30,15 @@ import {
   isAddressedCompanyFlow,
   isCompanyFlowRun,
   requireProjectFlowRun,
-  requireRepositoryFlowRun,
 } from "./runner-core";
 import { compileManifest, resolveTransition } from "./compile";
 import { isAiOutputNodeType } from "./output-repair";
-import { waitForProjectedRuntimeObjects } from "./output-repair-runtime";
-import { declaredAiWorkspaceFiles } from "@/lib/execution-host/workspace-output-verification-control";
 import {
   transitionFailureReason,
   transitionNodeId,
   type TerminalFailureReason,
 } from "./transition-target";
-import { computeDecideOutcome, type DecideVerdict } from "./decide-eval";
+import { computeDecideOutcome } from "./decide-eval";
 import {
   appliedWorkspacePolicy,
   assertNever,
@@ -74,27 +65,33 @@ import {
   restoreContinuationState,
 } from "./runner/graph-utils";
 import {
-  escalateAutoRetryExhaustion,
   findLatestRespondedHitl,
   recordComposedCommentsEvidence,
   runFormCollect,
   runReviewHuman,
 } from "./runner/hitl";
 import { prepareNodeCapabilitiesAndEnforcement } from "./runner/capabilities";
-import {
-  checkpointCoordinatorSession,
-  resolveNodeArtifactContents,
-} from "./runner/node-action";
+import { resolveNodeArtifactContents } from "./runner/node-action";
 import {
   executeNodeWithOutputRepair,
   type OutputRepairPlanReviewState,
 } from "./runner/output-repair-loop";
 import {
+  captureAndRecordNodeArtifacts,
+  closeCoordinatorDelegation,
+  closeNodeCompletion,
+  createOutputArtifactRecorder,
+  failNodeAndBreak,
+  finishWaitApplication,
+  parkNodeForInput,
+  runPostActionValidationAndOnMismatch,
+  runPreFinishGates,
+} from "./runner/post-action";
+import {
   ensureRunContextExcluded,
   writeRunContext,
   type BrainAmbientEntry,
 } from "./run-context";
-import { runNodeGates } from "./gates-exec";
 import { FlowPromptContinuationPending } from "./prompt-owner";
 import {
   FlowWorkloadContinuationPending,
@@ -108,10 +105,7 @@ import {
 } from "./finish-continuation";
 import { loadGatePermissionContinuation } from "./gate-permission-resume";
 import { hasOpenGatePrompt, hasOpenNodePrompt } from "./prompt-permission";
-import {
-  validateNodeStructuredOutput,
-  type StructuredOutputOutcome,
-} from "./node-output";
+import { type StructuredOutputOutcome } from "./node-output";
 import {
   appendNodeAttempt,
   getNodeAttemptsForRun,
@@ -134,39 +128,27 @@ import {
 import {
   applyWorkspacePolicy,
   captureCheckpoint,
-  deleteRunCheckpointRefs,
 } from "./workspace-checkpoint";
 import { workspaceCheckpointTargets } from "./traversal-requirements";
 import { resolveSessionPolicy } from "./session-policy";
-import { captureExternalArtifactText } from "./artifact-content";
 import {
-  failArtifact,
   getCurrentArtifact,
   getArtifactsForRun,
-  recordArtifact,
-  recordCurrentArtifact,
 } from "./artifact-store";
 import {
-  capturePlanReviewArtifacts,
   planReviewOutputBindings,
   type ResolvedPlanReviewObjectIds,
 } from "./plan-review-artifact";
 import {
   captureNodeStartHead,
-  resolveDiffRange,
   runDirPath,
 } from "./mutation-check";
-import { recordDefaultArtifacts } from "./default-artifacts";
 import { assertEvidenceReady } from "./evidence-readiness";
 
 import {
   readWorkspaceIntegrityLimit,
   type WorkspaceIntegrityLimit,
 } from "@/lib/agents/operational-diagnostics";
-import {
-  captureGateEvidence,
-  confirmGateEvidence,
-} from "@/lib/auto-promotion/gate-evidence";
 import { finalizeClassifiedFlowFailure } from "@/lib/auto-promotion/classified-failure";
 import { redactQueryError } from "@/lib/db/pg-error";
 import { isProjectionTransactionUnavailable } from "@/lib/execution-host/events/projection-transaction";
@@ -179,6 +161,7 @@ import {
   resolveRunnerReworkSessionPolicy,
 } from "@/lib/runs/rework-session-eligibility";
 import { staleSessionBinding } from "@/lib/execution-host/session-binding";
+import { declaredAiWorkspaceFiles } from "@/lib/execution-host/workspace-output-verification-control";
 import { parkNodeForHostPressure } from "@/lib/runs/node-interrupt";
 import { isReviewSchema } from "@/lib/flows/hitl-validate";
 import { getAmbientBrainProjection } from "@/lib/brain/ambient";
@@ -193,7 +176,7 @@ import { cleanupNodeMaterialization } from "@/lib/capabilities/cleanup";
 import { revokeOrchestratorRunTokensForRun } from "@/lib/agents/tokens";
 import { releaseRunContextMounts } from "@/lib/context-mounts/terminal";
 import { systemCloseActiveAssignmentsForRun } from "@/lib/assignments/service";
-import { resolveBaseRef, resolveRefSha } from "@/lib/worktree";
+import { resolveRefSha } from "@/lib/worktree";
 import {
   workspacePolicySchema,
   type WorkspacePolicy,
@@ -219,10 +202,7 @@ import {
   checksFromSnapshot,
   reworkExhaustionFromSnapshot,
 } from "@/lib/runs/execution-policy";
-import {
-  autoRetryMaxAttempts,
-  nodeOutputMaxBytes,
-} from "@/lib/instance-config";
+import { autoRetryMaxAttempts } from "@/lib/instance-config";
 import {
   assertSucceededAttemptResult,
   closeSucceededAttemptWithResult,
@@ -247,20 +227,12 @@ import { WORKSPACE_GIT_CHECKPOINT_PREFIX } from "../../../../runtime/workspace-p
 
 import {
   artifactInstances,
-  executionRuntimeObjects,
   nodeAttempts,
   runs,
 } from "@/lib/db/schema";
 import { getDb } from "@/lib/db/client";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
-import {
-  childObligationCounts,
-  hasUnobservedChildOutcome,
-} from "@/lib/orchestrator/child-obligations";
-import {
-  clearFailedCoordinatorWake,
-  hasFailedCoordinatorWake,
-} from "@/lib/domain-events/coordinator-wake-intent";
+import { clearFailedCoordinatorWake } from "@/lib/domain-events/coordinator-wake-intent";
 import { emitDelegatedReviewIfChild } from "@/lib/runs/delegated-review-emit";
 import { companyAgentWorkdirPath } from "@/lib/agents/workspace-paths";
 import { prepareCompanyFlowWorkspace } from "@/lib/agents/company-flow-workspace";
@@ -268,7 +240,6 @@ import { finalizeCompanyFlowRun } from "@/lib/run-results/company-flow-terminal"
 import { assertTaskAdmissionForDispatch } from "@/lib/tasks/qualification-admission";
 import { attemptCheckpointKey, verifiedAttemptCheckpoint } from "@/lib/execution-host/workspace-checkpoint";
 import { requireFlowWorktree } from "@/lib/execution-host/legacy-workspace";
-import { readAddressedHeadCommitSet, readAddressedWorkspacePatch } from "@/lib/execution-host/workspace-review";
 
 export {
   carryPlanReviewAnswers,
@@ -2001,1322 +1972,190 @@ export async function runGraph(
 
       if (repairOutcome.kind === "break") break;
 
-      const parkNodeForInput = async (): Promise<boolean> => {
-        // Coordinator nodes park on WaitingOnChildren (they yield awaiting child
-        // runs), NOT NeedsInput (a HITL signal). The ledger NeedsInput mark is
-        // kept either way — the attempt is paused — but the RUN status and the
-        // outbox diverge: no run.needs_input webhook fires for a coordinator.
-        const isCoordinatorNode =
-          result.waitsForChildren ??
-          (node.nodeType === "orchestrator" || node.nodeType === "consensus");
-        const parkStatus = isCoordinatorNode
-          ? "WaitingOnChildren"
-          : "NeedsInput";
+      const recorder = createOutputArtifactRecorder({
+        loaded,
+        node,
+        runId,
+        nodeAttemptId,
+        nodeAttemptNumber,
+        artifactEnforcementActive,
+        declaredAiFiles,
+        sealedArtifacts: result.sealedArtifacts,
+        isAiFilesPromoted: () => aiFilesPromoted,
+        db,
+        rootDb,
+        opts,
+        log: log2,
+      });
 
-        if (isCoordinatorNode) {
-          try {
-            await checkpointCoordinatorSession(
-              runId,
-              await ensureExecution(),
-              nodeSession?.hostSessionId ?? null,
-              node.nodeType as "orchestrator" | "consensus",
-              log2,
-            );
-          } catch (err) {
-            if (!isFencedError(err)) throw err;
-            // ADR-166 E-EH-11: a newer generation owns the run — no default
-            // artifacts, no slot release, no further writes from this driver.
-            log2.warn(
-              {
-                nodeId: node.id,
-                nodeAttemptId,
-                assignmentId: execution?.client.assignment.id,
-                assignmentEpoch: execution?.client.assignment.epoch,
-              },
-              "driver-yielded",
-            );
+      const postActionOutcome = await runPostActionValidationAndOnMismatch({
+        loaded,
+        graph,
+        node,
+        runId,
+        nodeAttemptId,
+        nodeAttemptNumber,
+        nodeReworkBaseline,
+        attempts,
+        reusesCurrentAttempt,
+        attemptCheckpointRef,
+        completedAction,
+        nodeSession,
+        addressedProject,
+        worktreePath,
+        runtimeRoot,
+        db,
+        rootDb,
+        opts,
+        log: log2,
+        getExecution: () => execution,
+        ensureExecution,
+        repairOutcomeKind: repairOutcome.kind,
+        result,
+        initialStructuredOutput: structuredOutput,
+        initialAiFilesPromoted: aiFilesPromoted,
+        declaredAiFiles,
+        repairFailure,
+        failTerminalOutputContract,
+        recorder,
+        parkOrYield,
+        applyGraphWorkspacePolicy,
+        recordActionFailure,
+        safeProject,
+      });
 
-            return false;
-          }
+      if (postActionOutcome.kind === "return") return;
+      if (postActionOutcome.kind === "retry") {
+        pendingAutoRetryNodeId = postActionOutcome.pendingAutoRetryNodeId;
+        continue;
+      }
+      if (postActionOutcome.kind === "rework_continue") {
+        if (postActionOutcome.pendingInjectedVars !== undefined) {
+          pendingInjectedVars = postActionOutcome.pendingInjectedVars;
         }
-        // M12 (T3.3): record defaults at pause so HITL/diff evidence exists for
-        // the paused node even when it hasn't finished yet.
-        await recordDefaultArtifacts(
-          {
-            runId,
-            nodeAttemptId,
-            nodeId: node.id,
-            attempt: nodeAttemptNumber,
-            workspace: loaded.workspace,
-            sourceDb: rootDb,
-            signal: opts.driver?.signal,
-          },
-          db,
-        ).catch((err) => {
-          log2.warn(
-            { nodeId: node.id, err: (err as Error).message },
-            "recordDefaultArtifacts (NeedsInput) failed (non-fatal)",
-          );
-        });
-
-        // Ledger mark + status flip + run.needs_input outbox row are one
-        // logical transition — they commit atomically or not at all.
-        await db.transaction(async (tx: Db) => {
-          await markNodeNeedsInput(nodeAttemptId, tx);
-          const flipped = await tx
-            .update(runs)
-            .set({ status: parkStatus, currentStepId: node.id })
-            .where(eq(runs.id, runId))
-            .returning({ projectId: runs.projectId });
-
-          if (flipped.length > 0 && isCoordinatorNode)
-            await releaseAssignmentForRun(tx, runId, "waiting_on_children");
-          if (flipped.length > 0 && !isCoordinatorNode) {
-            await emitProjectFlowWebhook({
-              db: tx,
-              type: "run.needs_input",
-              projectId: flipped[0].projectId,
-              runId,
-              data: {
-                reason: node.nodeType as "human" | "form",
-                nodeId: node.id,
-              },
-            });
-          }
-        });
-        if (!isCoordinatorNode) {
-          await emitNeedsInputStreamEvent(
-            db,
-            runtimeRoot,
-            loaded.projectSlug,
-            runId,
-            node.id,
-            node.nodeType,
-          );
+        if (postActionOutcome.pendingSessionPolicy !== undefined) {
+          pendingSessionPolicy = postActionOutcome.pendingSessionPolicy;
         }
-        // M37 (ADR-098) T5.1: an orchestrator park checkpoints its (usually
-        // already-exited) supervisor session and releases its scheduler slot —
-        // WaitingOnChildren is not cap-counted, so the parked coordinator must
-        // not keep a slot. A human/form NeedsInput keeps its slot (an operator
-        // is actively expected), so only the orchestrator parks the slot.
-        // Like the run-bound facade token, the node's capability materialization
-        // is INTENTIONALLY left on disk across the park (every NeedsInput pause
-        // does the same) so the resumed coordinator reuses it; run-level GC
-        // reclaims it at termination.
-        if (isCoordinatorNode) {
-          await releaseSlotOnIdle({ runId, db: rootDb }).catch(
-            (error: unknown) => {
-              log2.warn(
-                {
-                  runId,
-                  nodeId: node.id,
-                  code: isMaisterError(error) ? error.code : "UNKNOWN",
-                },
-                "coordinator park — slot promotion failed",
-              );
-            },
-          );
+        if (postActionOutcome.classifiedFailure !== undefined) {
+          classifiedFailure = postActionOutcome.classifiedFailure;
         }
-        needsInput = true;
-        log2.info({ nodeId: node.id }, "node requested NeedsInput");
-
-        return true;
-      };
-
-      const closeCoordinatorDelegation = async (tx: Db): Promise<boolean> => {
-        if (node.nodeType !== "orchestrator") return true;
-        // Acceptance holds this row FOR SHARE through its intent INSERT.
-        // Commit credential retirement before checkout effects; Git runs after this transaction.
-        await tx
-          .select({ id: runs.id })
-          .from(runs)
-          .where(eq(runs.id, runId))
-          .for("update");
-        if (
-          (await childObligationCounts(tx, runId)).pending > 0 ||
-          (await hasFailedCoordinatorWake(tx, runId)) ||
-          (await hasUnobservedChildOutcome(tx, runId))
-        )
-          return false;
-        await revokeOrchestratorRunTokensForRun(runId, tx);
-
-        return true;
-      };
-      const closeNodeCompletion = async <Completion>(
-        writeCompletion: (tx: Db) => Promise<Completion>,
-      ): Promise<Readonly<{ value: Completion }> | null> =>
-        db.transaction(async (tx: Db) => {
-          if (!(await closeCoordinatorDelegation(tx))) return null;
-
-          return { value: await writeCompletion(tx) };
-        });
-      const finishWaitApplication = async (tx: Db): Promise<void> => {
-        if (
-          waitContinuation?.nodeAttemptId === nodeAttemptId &&
-          waitAssignmentId
-        )
-          await finishConditionWaitResume(
-            tx,
-            waitContinuation.id,
-            waitAssignmentId,
-          );
-      };
-      const addressedVisualOutputs = artifactEnforcementActive && loaded.workspace?.ownershipKind === "host_owned"
-        ? (node.output?.produces ?? []).flatMap((item) => item.path && item.visual_evidence ? [{ ...item, path: item.path }] : [])
-        : [];
-      type VisualArtifact = typeof addressedVisualOutputs[number];
-      type Declaration = NonNullable<NodeOutput["produces"]>[number];
-      const recordSealedArtifact = async (
-        tx: Db, produces: Declaration, seal: { objectId: string; sha256: string; sizeBytes: number; name?: string },
-        validity: "current" | "failed",
-      ): Promise<void> => {
-        const artifact = {
-          id: `run:${nodeAttemptId}:${produces.id}`,
-          runId, nodeAttemptId, nodeId: node.id, attempt: nodeAttemptNumber,
-          artifactDefId: produces.id, kind: produces.kind, producer: "runner" as const,
-          locator: { kind: "execution-object" as const, objectId: seal.objectId, ...(seal.name && { mediaName: seal.name }) },
-          hash: seal.sha256, sizeBytes: seal.sizeBytes, validity,
-          visibility: produces.visibility ?? "internal", retention: produces.retention ?? "run",
-        };
-        if (validity === "failed") await recordArtifact(artifact, tx);
-        else await recordCurrentArtifact({ ...artifact, requiredFor: produces.requiredFor }, tx);
-        log2.info({ nodeAttemptId, artifactId: produces.id, objectId: seal.objectId, byteCount: seal.sizeBytes, validity },
-          "workload-artifact-recorded");
-      };
-      const fileOutputs = artifactEnforcementActive && loaded.workspace?.ownershipKind === "host_owned"
-        ? (node.output?.produces ?? []).filter((item) => item.path !== undefined && !item.visual_evidence)
-        : [];
-      const files = new Map(result.sealedArtifacts?.map((seal) => [seal.id, seal]));
-      const recordFiles = async (validity: "current" | "failed"): Promise<void> => {
-        if (!fileOutputs.length) return;
-        const seals = [...files.values()];
-        if (declaredAiFiles.length > 0 && seals.length > 0) {
-          if (validity === "current") {
-            await waitForProjectedRuntimeObjects({
-              db,
-              runId,
-              objectIds: seals.map((seal) => seal.objectId),
-              signal: opts.driver?.signal,
-            });
-          } else {
-            await waitForProjectedRuntimeObjects({
-              db,
-              runId,
-              objectIds: seals.map((seal) => seal.objectId),
-              signal: opts.driver?.signal,
-              timeoutMs: 2_000,
-            }).catch(() => {});
-          }
+        currentNodeId = postActionOutcome.nextNodeId;
+        continue;
+      }
+      if (postActionOutcome.kind === "break") {
+        if (postActionOutcome.needsInput) needsInput = true;
+        if (postActionOutcome.checkpointed) checkpointed = true;
+        if (postActionOutcome.failed) failed = true;
+        if (postActionOutcome.errorCode !== undefined) {
+          runErrorCode = postActionOutcome.errorCode;
         }
-        await db.transaction(async (tx: Db) => {
-          if (opts.driver) {
-            if (validity === "current" && opts.driver.claim.scope === "assignment") {
-              await assertFlowDriverCommit(tx, opts.driver.claim);
-            } else {
-              await assertFlowDriverClaim(tx, opts.driver.claim);
-            }
-          }
-          const idsToRecord =
-            validity === "failed" && declaredAiFiles.length > 0
-              ? (
-                  await tx
-                    .select({ id: executionRuntimeObjects.id })
-                    .from(executionRuntimeObjects)
-                    .where(
-                      and(
-                        eq(executionRuntimeObjects.runId, runId),
-                        inArray(
-                          executionRuntimeObjects.id,
-                          seals.length > 0 ? seals.map((s) => s.objectId) : ["00000000-0000-0000-0000-000000000000"],
-                        ),
-                      ),
-                    )
-                ).map((r: { id: string }) => r.id)
-              : seals.map((seal) => seal.objectId);
-          const idSet = new Set(idsToRecord);
-          await assertRuntimeObjectsReferenceable(tx, idsToRecord);
-          for (const output of fileOutputs) {
-            if (validity === "failed") {
-              const prior = await getCurrentArtifact(runId, output.id, tx);
-              if (
-                prior?.nodeId === node.id &&
-                (prior.nodeAttemptId !== nodeAttemptId || aiFilesPromoted)
-              )
-                await failArtifact(prior.id, tx);
-            }
-            const seal = files.get(output.id);
-            if (seal && idSet.has(seal.objectId)) {
-              await recordSealedArtifact(tx, output, seal, validity);
-            }
-          }
-        });
-        if (declaredAiFiles.length > 0) {
-          log2.info(
-            {
-              runId,
-              nodeId: node.id,
-              nodeAttemptId,
-              count: seals.length,
-              validity,
-            },
-            validity === "current"
-              ? "output_repair.artifacts_promoted"
-              : "output_repair.artifacts_retained_failed",
-          );
+        if (postActionOutcome.errorReason !== undefined) {
+          runErrorReason = postActionOutcome.errorReason;
         }
-      };
-      const recordVisualArtifact = async (produces: VisualArtifact, validity: "current" | "failed"): Promise<void> => {
-        const claim = opts.driver?.claim;
-        const media = await retainAddressedVisualOutput(rootDb, {
-          runId, nodeAttemptId, id: produces.id, path: produces.path,
-          signal: opts.driver?.signal,
-          driverClaim: claim,
-        });
-        await db.transaction(async (tx: Db) => {
-          await media.authorize(tx);
-          await recordSealedArtifact(tx, produces, media, validity);
-        });
-      };
-      const retainFailedOutputs = async (): Promise<void> => {
-        await recordFiles("failed");
-        for (const produces of addressedVisualOutputs) {
-          try {
-            await recordVisualArtifact(produces, "failed");
-          } catch (error) {
-            if (isFlowDriverClaimLost(error) || isFencedError(error) || isProjectionTransactionUnavailable(error)) throw error;
-            log2.warn({ nodeAttemptId, artifactId: produces.id,
-              ...(isMaisterError(error) ? { code: error.code, reason: refusalReason(error) } : { code: "CRASH" }),
-            }, "failed-node-visual-output-unavailable");
-          }
-        }
-      };
-
-      if (result.needsInput) {
-        if (!(await parkNodeForInput())) return;
         break;
       }
 
-      if (result.errorCode === "STEP_CHECKPOINTED") {
-        await markNodeNeedsInput(nodeAttemptId, db);
-        checkpointed = true;
-        log2.info({ nodeId: node.id }, "node paused by supervisor checkpoint");
-        break;
-      }
+      structuredOutput = postActionOutcome.structuredOutput;
+      aiFilesPromoted = postActionOutcome.aiFilesPromoted;
 
-      // M30 (ADR-078 DD11): this node was resumed from a pause and is now
-      // past it (success, failure, or rework — all leave the pause), so the
-      // gate-chat L3 baseline refs for the run are stale — GC them. Bounded
-      // at 1 per hitlRequest; best-effort (non-git fixtures / no refs).
-      if (worktreePath && reusesCurrentAttempt && !isCompanyFlowRun(loaded)) {
-        try {
-          await deleteRunCheckpointRefs(worktreePath, runId, [
-            "chat-checkpoints",
-          ]);
-        } catch {
-          log2.debug(
-            { nodeId: node.id },
-            "[checkpoint] chat baseline GC skipped (no git worktree)",
-          );
-        }
-      }
+      const gatesOutcome = await runPreFinishGates({
+        loaded,
+        node,
+        runId,
+        nodeAttemptId,
+        attemptCheckpointRef,
+        context,
+        runtimeRoot,
+        worktreePath,
+        db,
+        rootDb,
+        opts,
+        log: log2,
+        getExecution: () => execution,
+        ensureExecution,
+        materialized,
+        humanReworkRestrictionPaths,
+        result,
+        recorder,
+      });
 
-      // M30 (ADR-081): the dispatch requested a resume but the session was
-      // gone/unresumable — runner-agent fell back to a fresh session; record
-      // it on the attempt row (observable, never silent).
-      if (result.sessionFallback) {
-        await setSessionFallback(nodeAttemptId, db);
-      }
-
-      if (!result.ok && result.reason === "host_pressured") {
-        // ADR-183 D-M1/D-M2: live and replayed alike — the host parked this
-        // turn under outbox pressure. `not_parked` means another owner (a
-        // pending permission) already holds the run; either way nothing fails.
-        await parkOrYield(nodeAttemptId, completedAction?.commandId ?? null);
-        needsInput = true;
-        break;
-      }
-
-      if (!result.ok) {
-        const code = (result.errorCode ?? "PRECONDITION") as MaisterErrorCode;
-        await retainFailedOutputs();
-
-        const failRetry = await recordActionFailure(
-          node,
-          nodeAttemptId,
-          {
-            errorCode: code,
-            errorReason: result.errorReason,
-            acpSessionId: result.acpSessionId,
-            exitCode: result.exitCode,
-            stdout: result.stdout,
-          },
-          { nodeAttemptNumber, attemptCheckpointRef },
-        );
-
-        if (failRetry === "retry") {
-          pendingAutoRetryNodeId = node.id;
-          continue;
-        }
-        if (failRetry === "escalate") {
-          await escalateAutoRetryExhaustion({
-            db,
-            loaded,
-            node,
-            code,
-            nodeAttemptId,
-            attemptNumber: nodeAttemptNumber,
-            runtimeRoot,
-          });
-          needsInput = true;
-          break;
-        }
+      if (gatesOutcome.kind === "driver_yielded") return;
+      if (gatesOutcome.kind === "fail") {
         failed = true;
-        runErrorCode = code;
-        runErrorReason = result.errorReason;
-        log2.warn(
-          { nodeId: node.id, errorCode: code, reason: result.errorReason },
-          "node failed",
-        );
+        runErrorCode = gatesOutcome.errorCode;
+        runErrorReason = gatesOutcome.errorReason;
         break;
       }
 
-      // ADR-252 (T06): every post-action markNodeFailed site retains the
-      // producing attempt's acpSessionId when present, so subsequent human or
-      // engine rework can resume or inspect the producing conversation.
+      const decideVerdict = gatesOutcome.decideVerdict;
+
+      const artifactsOutcome = await captureAndRecordNodeArtifacts({
+        loaded,
+        node,
+        runId,
+        nodeAttemptId,
+        nodeAttemptNumber,
+        artifactEnforcementActive,
+        planReviewCaptureTarget,
+        planReviewState,
+        result,
+        recorder,
+        aiFilesPromoted,
+        runtimeRoot,
+        db,
+        rootDb,
+        opts,
+        log: log2,
+      });
+
+      if (artifactsOutcome.kind === "fail") {
+        failed = true;
+        runErrorCode = artifactsOutcome.errorCode;
+        if (artifactsOutcome.errorReason !== undefined) {
+          runErrorReason = artifactsOutcome.errorReason;
+        }
+        break;
+      }
+
+      const parkNode = async (): Promise<boolean> => {
+        const parked = await parkNodeForInput({
+          result,
+          node,
+          loaded,
+          runId,
+          nodeAttemptId,
+          nodeAttemptNumber,
+          nodeSession,
+          runtimeRoot,
+          db,
+          rootDb,
+          opts,
+          log: log2,
+          getExecution: () => execution,
+          ensureExecution,
+        });
+
+        if (parked === "driver_yielded") return false;
+        needsInput = true;
+
+        return true;
+      };
+
       const failPostActionNode = async (
         failureSite: string,
         patch: Parameters<typeof markNodeFailed>[1],
       ): Promise<void> => {
-        const acpSessionId = patch.acpSessionId ?? result?.acpSessionId;
-
-        log2.debug(
-          {
-            runId,
-            nodeId: node.id,
-            nodeAttemptId,
-            hasAcpSessionId: Boolean(acpSessionId),
-            failureSite,
-          },
-          "post-action markNodeFailed",
-        );
-        await markNodeFailed(nodeAttemptId, { ...patch, acpSessionId }, db);
-      };
-
-      if (repairFailure) {
-        await retainFailedOutputs();
-        const base = result.stdout ?? "";
-        const stdout = `${base}${base.length > 0 && !base.endsWith("\n") ? "\n" : ""}[output repair] ${repairFailure.message}`;
-
-        await failPostActionNode(repairFailure.failureSite, {
-          errorCode: repairFailure.errorCode,
-          stdout,
-          ...(failTerminalOutputContract
-            ? { outputContract: failTerminalOutputContract }
-            : {}),
-        });
-        failed = true;
-        runErrorCode = repairFailure.errorCode;
-        break;
-      }
-
-      // M26 P1 (ADR-063): structured-output validate seam — post-action,
-      // pre-gates. A failure marks the attempt Failed (CONFIG) inside the
-      // seam and aborts the finish exactly like the action-failure path
-      // above; gates MUST NOT run after a seam failure. On success the seam
-      // mutates result.vars in place — markNodeSucceeded below persists it.
-      if (
-        repairOutcome.kind === "proceed" ||
-        repairOutcome.kind === "proceed_raw"
-      ) {
-        structuredOutput = await validateNodeStructuredOutput({
-          node,
-          result,
-          attempt: nodeAttemptNumber,
-          nodeAttemptId,
-          runId,
-          projectSlug: loaded.projectSlug,
-          runtimeRoot,
-          flowInstallPath: loaded.flowInstallPath,
-          // ADR-165: a producer of the run's public result is judged by the
-          // LAUNCH snapshot, not by a fresh read of the pinned revision.
-          resultContract: loaded.run.resultContract ?? null,
-          knowledgeAccess: loaded.run.knowledgeAccess,
+        await failNodeAndBreak({
           db,
-        });
-      }
-
-      if (!structuredOutput.ok) {
-        await recordFiles("failed");
-        // M38 (ADR-103): engine-initiated rework on malformed structured output.
-        // `on_mismatch: retry` re-runs THIS node (self-target); any other value
-        // routes via transitions[onMismatch] to a rework target (∈
-        // rework.allowedTargets, compile-enforced). The validation-error text is
-        // injected into the node's commentsVar so the next attempt's prompt shows
-        // what to fix. Reuses the human-rework write sequence (markNodeReworked →
-        // session-policy → markDownstreamStale → pendingInjectedVars), bounded by
-        // the loop-top rework.maxLoops backstop — an infinite-mismatch node halts
-        // at maxLoops (CONFIG). Default-absent on_mismatch → today's hard CONFIG.
-        const onMismatch = node.output?.result?.on_mismatch;
-        const reworkTarget =
-          onMismatch === undefined
-            ? undefined
-            : onMismatch === "retry"
-              ? node.id
-              : (resolveTransition(node, onMismatch) ?? undefined);
-
-        if (structuredOutput.nonCorrectable && onMismatch !== undefined) {
-          log2.warn(
-            {
-              runId,
-              nodeId: node.id,
-              reasonCode: structuredOutput.reasonCode ?? "non_correctable",
-              on_mismatch: onMismatch,
-            },
-            "[on_mismatch] bypassed for non-correctable structured output error",
-          );
-        }
-
-        if (
-          !structuredOutput.nonCorrectable &&
-          onMismatch !== undefined &&
-          node.rework !== undefined &&
-          reworkTarget !== undefined
-        ) {
-          const effectiveAttempt = effectiveAttempts(
-            nodeAttemptNumber,
-            nodeReworkBaseline,
-            nonCorrectionAttemptCount(attempts, node.id),
-          );
-
-          // ADR-252 (T07): honor rework.onExhaustion before looping past
-          // maxLoops on on_mismatch rework (keeping the loop-top CONFIG
-          // backstop unchanged when onExhaustion is unset).
-          if (
-            effectiveAttempt > node.rework.maxLoops &&
-            node.rework.onExhaustion !== undefined
-          ) {
-            const onExhaustion = node.rework.onExhaustion;
-
-            log2.info(
-              {
-                runId,
-                nodeId: node.id,
-                effectiveAttempt,
-                maxLoops: node.rework.maxLoops,
-                onExhaustion,
-              },
-              "output_repair.on_mismatch_exhausted",
-            );
-            if (!Object.hasOwn(node.transitions, onExhaustion)) {
-              const msg = `node "${node.id}" rework.onExhaustion "${onExhaustion}" is not a declared transition (run ${runId})`;
-
-              await failPostActionNode("on_mismatch_exhaustion_unknown", {
-                errorCode: "CONFIG",
-                stdout: msg,
-              });
-              failed = true;
-              runErrorCode = "CONFIG";
-              break;
-            }
-            const next = resolveTransition(node, onExhaustion);
-            const exhaustionFailure = transitionFailureReason(
-              node.transitions[onExhaustion],
-            );
-
-            if (next === null && !exhaustionFailure) {
-              const readiness = await assertEvidenceReady(runId, "review", db);
-
-              if (!readiness.ready) {
-                const msg = `review refused: evidence not ready — ${readiness.reasons.join("; ")}`;
-
-                await failPostActionNode(
-                  "on_mismatch_exhaustion_review_refusal",
-                  { errorCode: "PRECONDITION", stdout: msg },
-                );
-                failed = true;
-                runErrorCode = "PRECONDITION";
-                break;
-              }
-            }
-            const commentsVar = node.rework.commentsVar;
-            const mismatchReason = structuredOutput.reason;
-            const exhaustionClosed = await closeNodeCompletion(
-              async (tx: Db) => {
-                await markNodeReworked(
-                  nodeAttemptId,
-                  { decision: onExhaustion, workspacePolicy: "keep" },
-                  tx,
-                );
-                if (commentsVar) {
-                  pendingInjectedVars = {
-                    [commentsVar]: mismatchReason,
-                  };
-                }
-                if (opts.driver)
-                  await persistFinishContinuation(tx, runId, nodeAttemptId, {
-                    version: 1,
-                    targetNodeId: next,
-                    ...(exhaustionFailure
-                      ? { classifiedFailure: exhaustionFailure }
-                      : {}),
-                    injectedVars: commentsVar
-                      ? { [commentsVar]: mismatchReason }
-                      : {},
-                    sessionPolicy: null,
-                    autoRetry: false,
-                  });
-              },
-            );
-
-            if (!exhaustionClosed) {
-              result = { ...result, needsInput: true, waitsForChildren: true };
-              if (!(await parkNodeForInput())) return;
-              break;
-            }
-            await safeProject();
-            if (exhaustionFailure)
-              classifiedFailure = { nodeAttemptId, reason: exhaustionFailure };
-            currentNodeId = next;
-            continue;
-          }
-          // M38 (ADR-103): honor the author's declared rework.workspacePolicies
-          // instead of hardcoding "keep". workspacePolicies is min(1) (schema),
-          // so [0] is the engine's default choice — the same fallback the
-          // human-rework path uses when no operator choice applies. Apply it for
-          // real against the rework TARGET's pre-attempt checkpoint BEFORE the
-          // ledger writes (X-ATOMIC: a crash after the git mutation leaves the
-          // workspace rewound with this attempt still open — re-running the node
-          // re-applies idempotently). "keep" is a no-op; a non-keep policy with
-          // no captured checkpoint degrades to keep with a WARN (pre-M30 rows /
-          // non-git fixtures); a git failure fails the node (CHECKPOINT), same
-          // as the human-review and auto-retry apply paths.
-          const onMismatchPolicy: WorkspacePolicy =
-            node.rework.workspacePolicies[0] ?? "keep";
-          let onMismatchDegradedToKeep = false;
-          const mismatchRework = node.rework;
-
-          if (onMismatchPolicy !== "keep") {
-            const targetAttempt = await latestAttemptForNode(
-              runId,
-              reworkTarget,
-              db,
-            );
-            const checkpointRef = targetAttempt?.checkpointRef ?? null;
-
-            if (!checkpointRef && !addressedProject) {
-              requireFlowWorktree(worktreePath);
-              onMismatchDegradedToKeep = true;
-              log2.warn(
-                {
-                  nodeId: node.id,
-                  reworkTarget,
-                  requestedWorkspacePolicy: onMismatchPolicy,
-                  appliedWorkspacePolicy: "keep",
-                  reason: "checkpoint_ref_missing",
-                },
-                "[checkpoint] no checkpoint_ref on on_mismatch rework target — policy degraded to keep",
-              );
-            } else {
-              if (
-                node.nodeType === "orchestrator" &&
-                !(await db.transaction(closeCoordinatorDelegation))
-              ) {
-                result = {
-                  ...result,
-                  needsInput: true,
-                  waitsForChildren: true,
-                };
-                if (!(await parkNodeForInput())) return;
-                break;
-              }
-              try {
-                await applyGraphWorkspacePolicy(onMismatchPolicy, checkpointRef, `mismatch:${nodeAttemptId}:${reworkTarget}`, reworkTarget);
-                log2.info(
-                  {
-                    nodeId: node.id,
-                    reworkTarget,
-                    workspacePolicy: onMismatchPolicy,
-                    checkpointRef,
-                  },
-                  "[checkpoint] on_mismatch apply policy",
-                );
-              } catch (err) {
-                if (err instanceof FlowWorkloadContinuationPending || isFencedError(err) || isFlowDriverClaimLost(err)) throw err;
-                const e = isMaisterError(err)
-                  ? err
-                  : new MaisterError("CHECKPOINT", asError(err).message, {
-                      cause: asError(err),
-                    });
-
-                log2.error(
-                  { nodeId: node.id, code: e.code, err: e.message },
-                  "[checkpoint] git failed — on_mismatch workspacePolicy apply aborted, node Failed",
-                );
-                await failPostActionNode("on_mismatch_workspace_policy", {
-                  errorCode: e.code,
-                  stdout: e.message,
-                });
-                failed = true;
-                runErrorCode = e.code;
-                runErrorReason = refusalReason(e);
-                break;
-              }
-            }
-          }
-
-          const mismatchReason = structuredOutput.reason;
-          const closed = await closeNodeCompletion(async (tx: Db) => {
-            await markNodeReworked(
-              nodeAttemptId,
-              {
-                decision: onMismatch,
-                workspacePolicy: appliedWorkspacePolicy(
-                  onMismatchPolicy,
-                  onMismatchDegradedToKeep,
-                ),
-              },
-              tx,
-            );
-
-            const targetDef = graph.nodes.get(reworkTarget)?.source.node as
-              { session_policy?: SessionPolicy } | undefined;
-            const resolved = resolveSessionPolicy({
-              reworkPolicy: mismatchRework.session_policy,
-              nodePolicy: targetDef?.session_policy,
-              flowDefault: (
-                loaded.manifest as {
-                  defaults?: { session_policy?: SessionPolicy };
-                }
-              ).defaults?.session_policy,
-            });
-
-            pendingSessionPolicy = {
-              nodeId: reworkTarget,
-              policy: resolved.policy,
-            };
-
-            const downstream = downstreamOf(graph, reworkTarget);
-
-            if (downstream.length > 0) {
-              await markDownstreamStale(runId, downstream, tx);
-            }
-
-            const commentsVar = mismatchRework.commentsVar;
-
-            if (commentsVar) {
-              pendingInjectedVars = { [commentsVar]: mismatchReason };
-            }
-
-            if (opts.driver)
-              await persistFinishContinuation(tx, runId, nodeAttemptId, {
-                version: 1,
-                targetNodeId: reworkTarget,
-                injectedVars: pendingInjectedVars ?? {},
-                sessionPolicy: resolved.policy,
-                autoRetry: false,
-              });
-          });
-
-          if (!closed) {
-            result = { ...result, needsInput: true, waitsForChildren: true };
-            if (!(await parkNodeForInput())) return;
-            break;
-          }
-
-          log2.debug(
-            {
-              nodeId: node.id,
-              reason: structuredOutput.reason,
-              on_mismatch: onMismatch,
-              target: reworkTarget,
-              attempt: nodeAttemptNumber,
-            },
-            "[on_mismatch] engine-initiated rework",
-          );
-          await safeProject();
-          currentNodeId = reworkTarget;
-          continue;
-        }
-
-        failed = true;
-        runErrorCode = "CONFIG";
-        log2.warn(
-          { nodeId: node.id, reason: structuredOutput.reason },
-          "structured output validation failed — node Failed",
-        );
-        break;
-      }
-
-      // ADR-252 (T21, AOV-08): promote verified AI file outputs atomically before
-      // pre_finish.gates once every declared deterministic output has passed.
-      if (
-        declaredAiFiles.length > 0 &&
-        !aiFilesPromoted &&
-        (repairOutcome.kind === "proceed" ||
-          repairOutcome.kind === "proceed_validated")
-      ) {
-        await recordFiles("current");
-        aiFilesPromoted = true;
-      }
-
-      // Run pre_finish.gates after the action succeeds, before the node
-      // finishes (ADR-028). Each gate writes a gate_results row for THIS
-      // attempt, so a re-run node (after rework) re-executes its gates — the
-      // prior attempt's gates were flipped stale by markDownstreamStale. A
-      // blocking gate failure aborts the finish: the node goes Failed -> run
-      // Failed. Advisory gates record + continue. M11a gate results FEED but do
-      // NOT gate promotion (M15/M18).
-      // M38 (ADR-103): the verdict a `decide:{from:verdict}` node routes on,
-      // surfaced by the verdict-producing gate below (undefined otherwise).
-      let decideVerdict: DecideVerdict | undefined;
-
-      if (node.gates.length > 0) {
-        const grant = !isCompanyFlowRun(loaded)
-          ? loaded.run.autonomousCompletionGrant
-          : null;
-        const publicationGrant = !isCompanyFlowRun(loaded)
-          ? loaded.run.flowPublicationGrant
-          : null;
-        const gateEvidence =
-          grant &&
-          publicationGrant &&
-          [grant.declaration.review, ...grant.declaration.gates].some(
-            (reference) => reference.node === node.id,
-          )
-            ? {
-                db,
-                client: (await ensureExecution()).client,
-                nodeAttemptId,
-                targetBranch: publicationGrant.targetBranch,
-                repoIdentity: publicationGrant.repoIdentity,
-              }
-            : null;
-
-        if (gateEvidence) await captureGateEvidence(gateEvidence);
-        const gateOutcome = await runNodeGates(
-          node,
-          nodeAttemptId,
-          requireRepositoryFlowRun(loaded),
-          context,
-          {
-            runtimeRoot,
-            worktreePath,
-            execution: execution ?? undefined,
-            bindExecution: ensureExecution,
-            flowDriverClaim: opts.driver?.claim,
-            signal: opts.driver?.signal,
-            rootDb,
-            // M29 (ADR-074): the node's resolved restriction path sets for
-            // must_not_touch — undefined for capability-less nodes.
-            restrictionPaths:
-              materialized?.restrictionPaths ?? humanReworkRestrictionPaths,
-            workspaceCheckpointRef: attemptCheckpointRef,
-            db,
-          },
-        );
-
-        // ADR-166 E-EH-11: a gate's agent turn was fenced — a newer generation
-        // owns the run; record no verdict, fail no node, leave the traversal.
-        if (gateOutcome.fenced) {
-          log2.warn(
-            {
-              nodeId: node.id,
-              nodeAttemptId,
-              assignmentId: execution?.client.assignment.id,
-              assignmentEpoch: execution?.client.assignment.epoch,
-            },
-            "driver-yielded",
-          );
-
-          return;
-        }
-
-        if (!gateOutcome.ok) {
-          const errorReason = gateOutcome.blockingFailureReason;
-          const errorCode = errorReason ? "ACP_PROTOCOL" : "PRECONDITION";
-
-          await retainFailedOutputs();
-          await failPostActionNode("blocking_gate_failed", { errorCode });
-          failed = true;
-          runErrorCode = errorCode;
-          runErrorReason = errorReason;
-          log2.warn(
-            {
-              nodeId: node.id,
-              gateId: gateOutcome.blockingFailedGateId,
-              reason: errorReason,
-            },
-            "blocking gate failed — node Failed",
-          );
-          break;
-        }
-        if (gateEvidence) await confirmGateEvidence(gateEvidence);
-
-        decideVerdict = gateOutcome.verdict as DecideVerdict | undefined;
-      }
-
-      const planReviewCapturedArtifactIds = new Set<string>();
-
-      if (planReviewCaptureTarget && planReviewState.bindings) {
-        try {
-          const captured = await capturePlanReviewArtifacts({
-            db,
-            runId,
-            bindings: planReviewState.bindings,
-            resolvedObjectIds: planReviewState.resolvedObjectIds,
-            maxBytes: nodeOutputMaxBytes(),
-            transportForHost: opts.executionHosts?.transport
-              ? async () => opts.executionHosts!.transport!
-              : undefined,
-          });
-          const definitions = new Map(
-            (node.output?.produces ?? []).map((produces) => [
-              produces.id,
-              produces,
-            ]),
-          );
-          const planDocumentDefinition = definitions.get(
-            planReviewCaptureTarget.settings.plan_document_artifact,
-          );
-          const planReviewDefinition = definitions.get(
-            planReviewCaptureTarget.settings.plan_review_artifact,
-          );
-
-          if (!planDocumentDefinition || !planReviewDefinition) {
-            throw new MaisterError(
-              "CONFIG",
-              `Plan-review artifacts are not declared on producer ${node.id}`,
-            );
-          }
-
-          await recordCurrentArtifact(
-            {
-              id: `run:${nodeAttemptId}:${planDocumentDefinition.id}`,
-              runId,
-              nodeAttemptId,
-              nodeId: node.id,
-              attempt: nodeAttemptNumber,
-              artifactDefId: planDocumentDefinition.id,
-              kind: "plan",
-              producer: "runner",
-              locator: {
-                kind: "execution-object",
-                objectId: captured.planDocument.objectId,
-              },
-              hash: captured.planDocument.hash,
-              sizeBytes: captured.planDocument.bytes,
-              validity: "current",
-              requiredFor: planDocumentDefinition.requiredFor,
-              visibility: planDocumentDefinition.visibility ?? "internal",
-              retention: planDocumentDefinition.retention ?? "run",
-            },
-            db,
-          );
-          await recordCurrentArtifact(
-            {
-              id: `run:${nodeAttemptId}:${planReviewDefinition.id}`,
-              runId,
-              nodeAttemptId,
-              nodeId: node.id,
-              attempt: nodeAttemptNumber,
-              artifactDefId: planReviewDefinition.id,
-              kind: "plan",
-              producer: "runner",
-              locator: {
-                kind: "execution-object",
-                objectId: captured.planReview.objectId,
-              },
-              hash: captured.planReview.hash,
-              sizeBytes: captured.planReview.bytes,
-              validity: "current",
-              requiredFor: planReviewDefinition.requiredFor,
-              visibility: planReviewDefinition.visibility ?? "internal",
-              retention: planReviewDefinition.retention ?? "run",
-            },
-            db,
-          );
-          planReviewCapturedArtifactIds.add(planDocumentDefinition.id);
-          planReviewCapturedArtifactIds.add(planReviewDefinition.id);
-          log2.info(
-            {
-              nodeId: node.id,
-              reviewNodeId: planReviewCaptureTarget.reviewNode.id,
-              nodeAttemptId,
-              planDocumentArtifactId: planDocumentDefinition.id,
-              planDocumentHash: captured.planDocument.hash,
-              planDocumentBytes: captured.planDocument.bytes,
-              planReviewArtifactId: planReviewDefinition.id,
-              planReviewHash: captured.planReview.hash,
-              planReviewBytes: captured.planReview.bytes,
-            },
-            "plan-review output artifacts captured",
-          );
-        } catch (err) {
-          if (isProjectionTransactionUnavailable(err)) throw err;
-          const error = isMaisterError(err)
-            ? err
-            : new MaisterError("CRASH", asError(err).message, {
-                cause: asError(err),
-              });
-
-          log2.warn(
-            { nodeId: node.id, nodeAttemptId, code: error.code },
-            "plan-review output capture failed — node Failed",
-          );
-          await failPostActionNode("plan_review_capture_failed", {
-            errorCode: error.code,
-            stdout: error.message,
-          });
-          failed = true;
-          runErrorCode = error.code;
-          runErrorReason = refusalReason(error);
-          break;
-        }
-      }
-
-      // M12 (T3.2): output artifact recording — path/diff/commit_set kinds plus
-      // the F1 catch-all inline producer for every OTHER declared kind
-      // (lint_report/ai_judgment/etc.), sourced from the node's captured output.
-      // Only active when engine_min >= 1.2.0. Runs AFTER action success AND
-      // gates pass, BEFORE markNodeSucceeded.
-      if (artifactEnforcementActive && node.output?.produces) {
-        const nodeRunDir = runDirPath(runtimeRoot, loaded.projectSlug, runId);
-        const currentAttempt = nodeAttemptNumber;
-
-        const missing = fileOutputs.find((file) => !planReviewCapturedArtifactIds.has(file.id) && !files.has(file.id));
-        if (missing) {
-          await recordFiles("failed");
-          await failPostActionNode("workload_artifact_unavailable", {
-            errorCode: "PRECONDITION",
-            stdout: `Missing or invalid declared file for artifact ${missing.id}`,
-          });
-          log2.warn({ nodeAttemptId, artifactId: missing.id }, "workload-artifact-unavailable");
-          failed = true;
-          runErrorCode = "PRECONDITION";
-          break;
-        }
-
-        for (const produces of node.output.produces) {
-          if (planReviewCapturedArtifactIds.has(produces.id) || files.has(produces.id)) continue;
-
-          const visual = addressedVisualOutputs.find(({ id }) => id === produces.id);
-          if (visual) {
-            try {
-              await recordVisualArtifact(visual, "current");
-            } catch (error) {
-              if (isFlowDriverClaimLost(error) || isFencedError(error) || isProjectionTransactionUnavailable(error)) throw error;
-              await recordFiles("failed");
-              const refusal = isMaisterError(error) ? error : new MaisterError("CRASH", "Visual output capture failed", { cause: error });
-              runErrorCode = refusal.code;
-              runErrorReason = refusalReason(refusal);
-              await failPostActionNode("visual_output_capture_refused", { errorCode: refusal.code, stdout: "Visual output could not be retained" });
-              log2.warn({ nodeAttemptId, artifactId: visual.id, code: refusal.code, reason: runErrorReason }, "visual-output-capture-refused");
-              failed = true;
-              break;
-            }
-          } else if (produces.path !== undefined) {
-            // File kind: verify a regular file exists under the run dir.
-            // stat().isFile() (not access()) so an empty/dot path resolving to
-            // the run directory is rejected, never recorded as a file artifact.
-            const filePath = path.join(nodeRunDir, produces.path);
-            let fileOk = false;
-
-            try {
-              fileOk = (await stat(filePath)).isFile();
-            } catch {
-              fileOk = false;
-            }
-
-            if (!fileOk) {
-              const msg = `produced output file ${produces.path} not found for artifact ${produces.id}`;
-
-              log2.warn({ nodeId: node.id, artifactId: produces.id }, msg);
-              await failPostActionNode("declared_file_missing", {
-                errorCode: "PRECONDITION",
-                stdout: msg,
-              });
-              failed = true;
-              runErrorCode = "PRECONDITION";
-              break;
-            }
-
-            const newId = `run:${nodeAttemptId}:${produces.id}`;
-            const preview =
-              produces.visibility === "shared"
-                ? await captureExternalArtifactText({
-                    locatorPath: produces.path,
-                    projectSlug: loaded.projectSlug,
-                    runId,
-                    runtimeRoot,
-                  })
-                : undefined;
-
-            await recordCurrentArtifact(
-              {
-                id: newId,
-                runId,
-                nodeAttemptId,
-                nodeId: node.id,
-                attempt: currentAttempt,
-                artifactDefId: produces.id,
-                kind: produces.kind,
-                producer: "runner",
-                locator: {
-                  kind: "file",
-                  path: produces.path,
-                  ...(preview ? { externalTextPreview: preview } : {}),
-                },
-                validity: "current",
-                requiredFor: produces.requiredFor,
-                visibility: produces.visibility ?? "internal",
-                retention: produces.retention ?? "run",
-              },
-              db,
-            );
-          } else if (
-            loaded.workspace?.ownershipKind === "host_owned" &&
-            (produces.kind === "diff" || produces.kind === "commit_set")
-          ) {
-            const workspace = loaded.workspace;
-            const current = await getCurrentArtifact(runId, produces.id, db);
-            if (current?.nodeAttemptId === nodeAttemptId && current.locator.kind === "execution-object") continue;
-            if (!workspace.baseCommit)
-              throw new MaisterError("PRECONDITION", "The assigned workspace has no pinned base for a Git artifact");
-            const source = {
-              db: rootDb,
-              workspace,
-              signal: opts.driver?.signal ?? AbortSignal.timeout(12_000),
-            };
-            const { reference, sizeBytes } = produces.kind === "diff"
-              ? await readAddressedWorkspacePatch({ ...source, range: { base: workspace.baseCommit } })
-              : await readAddressedHeadCommitSet({ ...source, base: workspace.baseCommit });
-
-            await recordSealedArtifact(db, produces, { ...reference, sizeBytes }, "current");
-          } else if (produces.kind === "diff") {
-            // Diff kind: always record with git-range locator. The range
-            // (merge-base vs main → immutable head SHA, EMPTY_TREE /
-            // branch-name fallbacks) is shared with the M29 mutation sensor
-            // via resolveDiffRange (ADR-074) — recording and gates must
-            // compute byte-identical locators.
-            const range = await resolveDiffRange({
-              worktreePath:
-                requireProjectFlowRun(loaded).workspace.worktreePath,
-              branch: requireProjectFlowRun(loaded).workspace.branch,
-            });
-
-            if (range.headError !== undefined) {
-              // no real git repo — keep the branch name
-              log2.warn(
-                {
-                  nodeId: node.id,
-                  branch: requireProjectFlowRun(loaded).workspace.branch,
-                  err: range.headError,
-                },
-                "resolveRefSha failed — storing mutable branch headRef",
-              );
-            }
-
-            const baseCommit = range.base;
-            const headRef = range.head;
-
-            const newId = `run:${nodeAttemptId}:${produces.id}`;
-
-            await recordCurrentArtifact(
-              {
-                id: newId,
-                runId,
-                nodeAttemptId,
-                nodeId: node.id,
-                attempt: currentAttempt,
-                artifactDefId: produces.id,
-                kind: "diff",
-                producer: "runner",
-                locator: {
-                  kind: "git-range",
-                  baseCommit,
-                  headRef,
-                },
-                validity: "current",
-                requiredFor: produces.requiredFor,
-                visibility: produces.visibility ?? "internal",
-                retention: produces.retention ?? "run",
-              },
-              db,
-            );
-          } else if (produces.kind === "commit_set") {
-            // Commit set kind: always record with git-log locator. baseRef is
-            // the merge-base against main (same resolution as the diff kind) so
-            // the payload renders `git log baseRef..headRef` = the branch's own
-            // commits. Storing the branch name as baseRef (as before) resolved
-            // baseRef == headRef → an empty/wrong log. Branch-name fallback only
-            // when git is unavailable (synthetic-flow test envs).
-            let baseRef = requireProjectFlowRun(loaded).workspace.branch;
-
-            try {
-              baseRef = await resolveBaseRef({
-                worktreePath:
-                  requireProjectFlowRun(loaded).workspace.worktreePath,
-                branch: requireProjectFlowRun(loaded).workspace.branch,
-                mainBranch: "main",
-              });
-            } catch (err) {
-              log2.warn(
-                {
-                  nodeId: node.id,
-                  branch: requireProjectFlowRun(loaded).workspace.branch,
-                  err: (err as Error).message,
-                },
-                "resolveBaseRef failed — storing mutable branch baseRef for commit_set",
-              );
-            }
-
-            // F3: store the immutable head SHA; branch-name fallback when git
-            // is unavailable (synthetic-flow test envs).
-            let headRef = requireProjectFlowRun(loaded).workspace.branch;
-
-            try {
-              headRef = await resolveRefSha(
-                requireProjectFlowRun(loaded).workspace.worktreePath,
-                requireProjectFlowRun(loaded).workspace.branch,
-              );
-            } catch (err) {
-              // no real git repo — keep the branch name
-              log2.warn(
-                {
-                  nodeId: node.id,
-                  branch: requireProjectFlowRun(loaded).workspace.branch,
-                  err: (err as Error).message,
-                },
-                "resolveRefSha failed — storing mutable branch headRef",
-              );
-            }
-
-            const newId = `run:${nodeAttemptId}:${produces.id}`;
-
-            await recordCurrentArtifact(
-              {
-                id: newId,
-                runId,
-                nodeAttemptId,
-                nodeId: node.id,
-                attempt: currentAttempt,
-                artifactDefId: produces.id,
-                kind: "commit_set",
-                producer: "runner",
-                locator: {
-                  kind: "git-log",
-                  baseRef,
-                  headRef,
-                },
-                validity: "current",
-                requiredFor: produces.requiredFor,
-                visibility: produces.visibility ?? "internal",
-                retention: produces.retention ?? "run",
-              },
-              db,
-            );
-          } else {
-            // F1 catch-all: any other declared kind with no `path` and not
-            // diff/commit_set (lint_report, ai_judgment, human_note,
-            // test_report, …). The canonical event consumer already captures
-            // the host transcript; persist the bounded projection inline and
-            // never probe an execution host's run directory.
-            const stdoutText = result.stdout ?? "";
-            const hasContent = stdoutText.trim().length > 0;
-
-            if (hasContent) {
-              const newId = `run:${nodeAttemptId}:${produces.id}`;
-
-              await recordCurrentArtifact(
-                {
-                  id: newId,
-                  runId,
-                  nodeAttemptId,
-                  nodeId: node.id,
-                  attempt: currentAttempt,
-                  artifactDefId: produces.id,
-                  kind: produces.kind,
-                  producer: "runner",
-                  locator: {
-                    kind: "inline",
-                    // Cap inline payload to match the ledger's 1 MB stdout
-                    // cap (runner-cli buffers up to 4 MB) — bound the row.
-                    text: stdoutText.slice(0, 1024 * 1024),
-                  },
-                  validity: "current",
-                  requiredFor: produces.requiredFor,
-                  visibility: produces.visibility ?? "internal",
-                  retention: produces.retention ?? "run",
-                },
-                db,
-              );
-            }
-          }
-        }
-
-        if (failed) break;
-        if (!aiFilesPromoted) await recordFiles("current");
-      }
-
-      // F1 §3.6 backstop: every declared output MUST have a current artifact by
-      // node finish, else the node fails. Catches kinds the producers above
-      // could not source (for example, empty canonical stdout) so a `requiredFor`
-      // output is never silently skipped while the run reaches Review.
-      if (artifactEnforcementActive && node.output?.produces) {
-        let missingId: string | undefined;
-
-        for (const produces of node.output.produces) {
-          const current = await getCurrentArtifact(runId, produces.id, db);
-
-          if (!current) {
-            missingId = produces.id;
-            break;
-          }
-
-          // A current row exists but from a PRIOR attempt — THIS attempt did not
-          // re-produce the declared output (e.g. empty stdout on a rework run).
-          // Leaving the prior row current would let stale evidence satisfy
-          // review/merge readiness, so retire it (FSM current → failed) and fail
-          // the node just as a never-produced output would.
-          if (current.nodeAttemptId !== nodeAttemptId) {
-            await failArtifact(current.id, db);
-            missingId = produces.id;
-            break;
-          }
-        }
-
-        if (missingId) {
-          const msg = `${missingId} declared but not produced`;
-
-          await failPostActionNode("declared_artifact_not_produced", {
-            errorCode: "PRECONDITION",
-            stdout: msg,
-          });
-          log2.warn({ nodeId: node.id, artifactId: missingId }, msg);
-          failed = true;
-          runErrorCode = "PRECONDITION";
-          break;
-        }
-      }
-
-      // M12 (T3.3): record default artifacts at node finish.
-      await recordDefaultArtifacts(
-        {
           runId,
-          nodeAttemptId,
           nodeId: node.id,
-          attempt: nodeAttemptNumber,
-          workspace: loaded.workspace,
-          sourceDb: rootDb,
-          signal: opts.driver?.signal,
-        },
-        db,
-      ).catch((err) => {
-        log2.warn(
-          { nodeId: node.id, err: (err as Error).message },
-          "recordDefaultArtifacts failed (non-fatal)",
-        );
-      });
+          nodeAttemptId,
+          acpSessionId: result?.acpSessionId,
+          failureSite,
+          patch,
+          log: log2,
+        });
+      };
 
       // Determine the outcome that drives the transition. Without `decide` an
       // action node finishes with "success" and a human review node with its
@@ -3489,45 +2328,53 @@ export async function runGraph(
             }
           }
 
-          const closeOutcome = await closeNodeCompletion(async (tx: Db) => {
-            const attemptClose = await closeSucceededAttemptWithResult({
-              db: tx,
-              runId: loaded.run.id,
-              nodeId: node.id,
-              nodeAttemptId,
-              patch: {
-                stdout: result.stdout,
-                vars: result.vars as Record<string, unknown>,
-                exitCode: result.exitCode,
-                decision: onExhaustion,
-                acpSessionId: result.acpSessionId,
-              },
-              resultContract: loaded.run.resultContract ?? null,
-              knowledgeAccess: loaded.run.knowledgeAccess,
-              structuredOutput,
-            });
-
-            if (attemptClose.kind === "succeeded" && opts.driver)
-              await persistFinishContinuation(tx, runId, nodeAttemptId, {
-                version: 1,
-                targetNodeId: next,
-                ...(exhaustionFailure
-                  ? { classifiedFailure: exhaustionFailure }
-                  : {}),
-                injectedVars: {},
-                sessionPolicy: null,
-                autoRetry: false,
+          const closeOutcome = await closeNodeCompletion(
+            db,
+            { nodeType: node.nodeType, runId },
+            async (tx: Db) => {
+              const attemptClose = await closeSucceededAttemptWithResult({
+                db: tx,
+                runId: loaded.run.id,
+                nodeId: node.id,
+                nodeAttemptId,
+                patch: {
+                  stdout: result.stdout,
+                  vars: result.vars as Record<string, unknown>,
+                  exitCode: result.exitCode,
+                  decision: onExhaustion,
+                  acpSessionId: result.acpSessionId,
+                },
+                resultContract: loaded.run.resultContract ?? null,
+                knowledgeAccess: loaded.run.knowledgeAccess,
+                structuredOutput,
               });
 
-            if (attemptClose.kind === "succeeded")
-              await finishWaitApplication(tx);
+              if (attemptClose.kind === "succeeded" && opts.driver)
+                await persistFinishContinuation(tx, runId, nodeAttemptId, {
+                  version: 1,
+                  targetNodeId: next,
+                  ...(exhaustionFailure
+                    ? { classifiedFailure: exhaustionFailure }
+                    : {}),
+                  injectedVars: {},
+                  sessionPolicy: null,
+                  autoRetry: false,
+                });
 
-            return attemptClose;
-          });
+              if (attemptClose.kind === "succeeded")
+                await finishWaitApplication(tx, {
+                  waitContinuation,
+                  nodeAttemptId,
+                  waitAssignmentId,
+                });
+
+              return attemptClose;
+            },
+          );
 
           if (!closeOutcome) {
             result = { ...result, needsInput: true, waitsForChildren: true };
-            if (!(await parkNodeForInput())) return;
+            if (!(await parkNode())) return;
             break;
           }
           assertSucceededAttemptResult(closeOutcome.value);
@@ -3657,48 +2504,56 @@ export async function runGraph(
         const reworkMaxLoops = node.rework.maxLoops;
         const forwardOutcome = resolveForwardShipOutcome(node);
 
-        const closeOutcome = await closeNodeCompletion(async (tx: Db) => {
-          const attemptClose = await closeSucceededAttemptWithResult({
-            db: tx,
-            runId: loaded.run.id,
-            nodeId: node.id,
-            nodeAttemptId,
-            patch: {
-              stdout: result.stdout,
-              vars: {
-                ...(result.vars as Record<string, unknown>),
-                execPolicyWarning: `shipped past rework cap (${reworkMaxLoops}) without resolving the review`,
+        const closeOutcome = await closeNodeCompletion(
+          db,
+          { nodeType: node.nodeType, runId },
+          async (tx: Db) => {
+            const attemptClose = await closeSucceededAttemptWithResult({
+              db: tx,
+              runId: loaded.run.id,
+              nodeId: node.id,
+              nodeAttemptId,
+              patch: {
+                stdout: result.stdout,
+                vars: {
+                  ...(result.vars as Record<string, unknown>),
+                  execPolicyWarning: `shipped past rework cap (${reworkMaxLoops}) without resolving the review`,
+                },
+                exitCode: result.exitCode,
+                decision: forwardOutcome,
+                acpSessionId: result.acpSessionId,
               },
-              exitCode: result.exitCode,
-              decision: forwardOutcome,
-              acpSessionId: result.acpSessionId,
-            },
-            resultContract: loaded.run.resultContract ?? null,
-            knowledgeAccess: loaded.run.knowledgeAccess,
-            structuredOutput,
-          });
-
-          if (attemptClose.kind === "succeeded" && opts.driver)
-            await persistFinishContinuation(tx, runId, nodeAttemptId, {
-              version: 1,
-              targetNodeId:
-                forwardOutcome === undefined
-                  ? null
-                  : resolveTransition(node, forwardOutcome),
-              injectedVars: {},
-              sessionPolicy: null,
-              autoRetry: false,
+              resultContract: loaded.run.resultContract ?? null,
+              knowledgeAccess: loaded.run.knowledgeAccess,
+              structuredOutput,
             });
 
-          if (attemptClose.kind === "succeeded")
-            await finishWaitApplication(tx);
+            if (attemptClose.kind === "succeeded" && opts.driver)
+              await persistFinishContinuation(tx, runId, nodeAttemptId, {
+                version: 1,
+                targetNodeId:
+                  forwardOutcome === undefined
+                    ? null
+                    : resolveTransition(node, forwardOutcome),
+                injectedVars: {},
+                sessionPolicy: null,
+                autoRetry: false,
+              });
 
-          return attemptClose;
-        });
+            if (attemptClose.kind === "succeeded")
+              await finishWaitApplication(tx, {
+                waitContinuation,
+                nodeAttemptId,
+                waitAssignmentId,
+              });
+
+            return attemptClose;
+          },
+        );
 
         if (!closeOutcome) {
           result = { ...result, needsInput: true, waitsForChildren: true };
-          if (!(await parkNodeForInput())) return;
+          if (!(await parkNode())) return;
           break;
         }
         assertSucceededAttemptResult(closeOutcome.value);
@@ -3792,10 +2647,15 @@ export async function runGraph(
           } else {
             if (
               node.nodeType === "orchestrator" &&
-              !(await db.transaction(closeCoordinatorDelegation))
+              !(await db.transaction((tx: Db) =>
+                closeCoordinatorDelegation(tx, {
+                  nodeType: node.nodeType,
+                  runId,
+                }),
+              ))
             ) {
               result = { ...result, needsInput: true, waitsForChildren: true };
-              if (!(await parkNodeForInput())) return;
+              if (!(await parkNode())) return;
               break;
             }
             // X-ATOMIC: the git mutation runs BEFORE the ledger rework
@@ -3844,8 +2704,11 @@ export async function runGraph(
         // workspace-policy apply above is the only non-DB mutation and stays
         // before the transaction; the session-policy resolution below writes no
         // DB rows (it sets in-memory `pendingSessionPolicy` for the next append).
-        const closed = await closeNodeCompletion(async (tx: Db) => {
-          await markNodeReworked(
+        const closed = await closeNodeCompletion(
+          db,
+          { nodeType: node.nodeType, runId },
+          async (tx: Db) => {
+            await markNodeReworked(
             nodeAttemptId,
             // outcome is defined here: isRework ⟹ target defined ⟹ outcome defined.
             {
@@ -4082,7 +2945,11 @@ export async function runGraph(
               autoRetry: false,
               ...(prConflict ? { prConflict } : {}),
             });
-          await finishWaitApplication(tx);
+            await finishWaitApplication(tx, {
+              waitContinuation,
+              nodeAttemptId,
+              waitAssignmentId,
+            });
           if (prConflict) {
             const [parked] = await tx
               .update(runs)
@@ -4111,7 +2978,7 @@ export async function runGraph(
 
         if (!closed) {
           result = { ...result, needsInput: true, waitsForChildren: true };
-          if (!(await parkNodeForInput())) return;
+          if (!(await parkNode())) return;
           break;
         }
         if (prConflict) {
@@ -4124,49 +2991,59 @@ export async function runGraph(
         // ADR-162 (C-9): the contract identity rides the SAME closing UPDATE as
         // the vars it validated. ADR-165 (D9) widens that transaction to carry
         // the public result too, when this node is one of its producers.
-        const closeOutcome = await closeNodeCompletion(async (tx: Db) => {
-          const attemptClose = await closeSucceededAttemptWithResult({
-            db: tx,
-            runId: loaded.run.id,
-            nodeId: node.id,
-            nodeAttemptId,
-            patch: {
-              stdout: result.stdout,
-              vars: result.vars,
-              exitCode: result.exitCode,
-              decision:
-                outcome === "success" && node.source.node.type !== "wait"
-                  ? undefined
-                  : outcome,
-              acpSessionId: result.acpSessionId,
-            },
-            resultContract: loaded.run.resultContract ?? null,
-            knowledgeAccess: loaded.run.knowledgeAccess,
-            structuredOutput,
-          });
-
-          if (attemptClose.kind === "succeeded" && opts.driver)
-            await persistFinishContinuation(tx, runId, nodeAttemptId, {
-              version: 1,
-              targetNodeId:
-                outcome === undefined ? null : resolveTransition(node, outcome),
-              ...(selectedFailure
-                ? { classifiedFailure: selectedFailure }
-                : {}),
-              injectedVars: {},
-              sessionPolicy: null,
-              autoRetry: false,
+        const closeOutcome = await closeNodeCompletion(
+          db,
+          { nodeType: node.nodeType, runId },
+          async (tx: Db) => {
+            const attemptClose = await closeSucceededAttemptWithResult({
+              db: tx,
+              runId: loaded.run.id,
+              nodeId: node.id,
+              nodeAttemptId,
+              patch: {
+                stdout: result.stdout,
+                vars: result.vars,
+                exitCode: result.exitCode,
+                decision:
+                  outcome === "success" && node.source.node.type !== "wait"
+                    ? undefined
+                    : outcome,
+                acpSessionId: result.acpSessionId,
+              },
+              resultContract: loaded.run.resultContract ?? null,
+              knowledgeAccess: loaded.run.knowledgeAccess,
+              structuredOutput,
             });
 
-          if (attemptClose.kind === "succeeded")
-            await finishWaitApplication(tx);
+            if (attemptClose.kind === "succeeded" && opts.driver)
+              await persistFinishContinuation(tx, runId, nodeAttemptId, {
+                version: 1,
+                targetNodeId:
+                  outcome === undefined
+                    ? null
+                    : resolveTransition(node, outcome),
+                ...(selectedFailure
+                  ? { classifiedFailure: selectedFailure }
+                  : {}),
+                injectedVars: {},
+                sessionPolicy: null,
+                autoRetry: false,
+              });
 
-          return attemptClose;
-        });
+            if (attemptClose.kind === "succeeded")
+              await finishWaitApplication(tx, {
+                waitContinuation,
+                nodeAttemptId,
+                waitAssignmentId,
+              });
+
+            return attemptClose;
+          },
+        );
 
         if (!closeOutcome) {
           result = { ...result, needsInput: true, waitsForChildren: true };
-          if (!(await parkNodeForInput())) return;
+          if (!(await parkNode())) return;
           break;
         }
         assertSucceededAttemptResult(closeOutcome.value);

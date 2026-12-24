@@ -2168,13 +2168,18 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       "manager-flow-state",
       "flow-engine state the manager owns: installed package content, authored packages, run inputs/outputs under .maister/<slug>/runs",
       [
-        ["runGraph", "node:fs/promises.stat", "stat"],
         [
           "runGraph",
           "lib/flows/graph/mutation-check.ts#captureNodeStartHead",
           "wrapper",
         ],
       ],
+    ),
+    ...classified(
+      "lib/flows/graph/runner/post-action.ts",
+      "manager-flow-state",
+      "flow-engine state the manager owns: installed package content, authored packages, run inputs/outputs under .maister/<slug>/runs",
+      [["captureSingleDeclaredArtifact", "node:fs/promises.stat", "stat"]],
     ),
     ...classified(
       "lib/flows/graph/runner/hitl.ts",
@@ -4364,8 +4369,8 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["ensureRunContextExcluded", false],
     ["isRunContextWriteSafe", false],
   ]),
-  ...wrappers("lib/flows/graph/runner-graph.ts", "manager-flow-state", [
-    ["runGraph", false],
+  ...wrappers("lib/flows/graph/runner/post-action.ts", "manager-flow-state", [
+    ["captureAndRecordNodeArtifacts", false],
   ]),
   ...wrappers("lib/flows/graph/runner/hitl.ts", "manager-flow-state", [
     ["escalateAutoRetryExhaustion", false],
