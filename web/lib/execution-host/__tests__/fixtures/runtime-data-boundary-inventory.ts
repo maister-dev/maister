@@ -2806,7 +2806,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
-      "lib/runs/promote.ts",
+      "lib/runs/promote/pull-request.ts",
       "repository-worktree",
       "Inspect the recorded Run worktree's merge base before preparing the promoted change.",
       [

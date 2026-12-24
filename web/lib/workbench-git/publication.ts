@@ -122,6 +122,51 @@ export function resolvePublishName(input: PublishNameInput): {
   };
 }
 
+export type WorkspacePublishNameInput = {
+  runId: string;
+  remote: string;
+  requested: string | null;
+  workspace: {
+    branch: string;
+    publishedBranch?: string | null;
+    publishedRemote?: string | null;
+    prUrl?: string | null;
+  };
+  project?: {
+    publicBranchTemplate?: string | null;
+    taskKey?: string | null;
+  } | null;
+  task?: {
+    number: number;
+    title: string | null;
+  } | null;
+  upstream: BranchUpstream | null;
+};
+
+export function resolveWorkspacePublishName(input: WorkspacePublishNameInput): {
+  name: string;
+  source: PublishNameSource;
+} {
+  return resolvePublishName({
+    runId: input.runId,
+    internalBranch: input.workspace.branch,
+    remote: input.remote,
+    requested: input.requested,
+    template: input.project?.publicBranchTemplate,
+    taskKey:
+      input.task && input.project?.taskKey
+        ? `${input.project.taskKey}-${input.task.number}`
+        : null,
+    taskTitle: input.task?.title ?? null,
+    recordedBranch: input.workspace.publishedBranch ?? null,
+    recordedRemote: input.workspace.publishedRemote ?? null,
+    legacyPrHead:
+      (input.workspace.prUrl ?? null) !== null &&
+      (input.workspace.publishedBranch ?? null) === null,
+    upstream: input.upstream,
+  });
+}
+
 // ADR-181 D7: where a run's branch lives on a remote — its publication when
 // recorded, else `origin` under the internal name (the pre-ADR-181 shape). The
 // sync push and its recovery, the re-attach revival and the reattach-source
