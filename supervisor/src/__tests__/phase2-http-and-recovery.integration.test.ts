@@ -2488,4 +2488,355 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
 
     expect(lines).toEqual(["ran"]);
   });
+
+  it("R2-06: OS reboot after same-OS restart recovers held workspace_command, acp_session with MCP facade companion, and workspace release without manual retirement", async () => {
+    const root = await makeTempDir("r2-06-reboot-");
+    const dbDir = join(root, "db");
+    const ws1Dir = join(root, "ws1");
+    const ws2Dir = join(root, "ws2");
+
+    await mkdir(ws1Dir, { mode: 0o700 });
+    await mkdir(ws2Dir, { mode: 0o700 });
+    const ws1Root = await assertCanonicalDirectoryNoFollow(ws1Dir);
+    const ws2Root = await assertCanonicalDirectoryNoFollow(ws2Dir);
+
+    const first = openHostState({ stateDir: dbDir });
+    const runWs = `run-ws-${randomUUID().slice(0, 8)}`;
+    const assignWs = randomUUID();
+    const wsHandle = `ws_${randomUUID().replaceAll("-", "")}`;
+    const wsCmdId = randomUUID();
+    const wsExecId = randomUUID();
+
+    const runAcp = `run-acp-${randomUUID().slice(0, 8)}`;
+    const assignAcp = randomUUID();
+    const acpHandle = `ws_${randomUUID().replaceAll("-", "")}`;
+    const acpCmdId = randomUUID();
+    const acpExecId = randomUUID();
+    const facadeExecId = randomUUID();
+    const hostSessionId = randomUUID();
+    const nowIso = new Date().toISOString();
+    const futureIso = new Date(Date.now() + 60_000).toISOString();
+
+    first.setFence(runWs, assignWs, 1);
+    first.insertWorkspace({
+      id: wsHandle,
+      runId: runWs,
+      projectSlug: "fixture",
+      kind: "directory",
+      path: ws1Root.realPath,
+      realPath: ws1Root.realPath,
+      fileRoots: { workspace: ws1Root },
+      repoPath: null,
+      runDir: root,
+      adoptedAt: nowIso,
+      releasedAt: null,
+      contextMounts: null,
+    });
+    const wsReqDigest = sha256Hex("ws-reboot-" + wsCmdId);
+    const wsCapDigest = "1".repeat(64);
+    const wsPolDigest = "2".repeat(64);
+    const wsAuthDigest = "3".repeat(64);
+    const wsKey = workspaceIsolationKey(ws1Root.realPath);
+
+    first.putReceipt(
+      {
+        commandId: wsCmdId,
+        runId: runWs,
+        assignmentId: assignWs,
+        epoch: 1,
+        kind: "workspace.run",
+        hostKey: first.hostKey,
+        hostSessionId: null,
+        requestVersion: 1,
+        requestSchema: WORKSPACE_COMMAND_SCHEMA,
+        requestDigest: wsReqDigest,
+        eventId: null,
+        phase: "accepted",
+        httpStatus: 202,
+        body: {
+          sourceDigest: null,
+          workspaceTarget: { kind: "workspace", handle: wsHandle, generation: 1 },
+        },
+        receivedAt: nowIso,
+        completedAt: null,
+      },
+      { kind: "new_work" },
+      {
+        executionId: wsExecId,
+        owner: {
+          kind: "workspace_command",
+          commandId: wsCmdId,
+          runId: runWs,
+          assignmentId: assignWs,
+          epoch: 1,
+        },
+        driver: "darwin_seatbelt",
+        capabilityDigest: wsCapDigest,
+        policyDigest: wsPolDigest,
+        requestDigest: wsReqDigest,
+        authorityDigest: wsAuthDigest,
+        workspace: {
+          handle: wsHandle,
+          generation: 1,
+        },
+        physical: {
+          key: wsKey,
+          generation: 1,
+        },
+        nextRetryAt: nowIso,
+      },
+    );
+
+    first.setFence(runAcp, assignAcp, 1);
+    first.insertWorkspace({
+      id: acpHandle,
+      runId: runAcp,
+      projectSlug: "fixture",
+      kind: "directory",
+      path: ws2Root.realPath,
+      realPath: ws2Root.realPath,
+      fileRoots: { workspace: ws2Root },
+      repoPath: null,
+      runDir: root,
+      adoptedAt: nowIso,
+      releasedAt: null,
+      contextMounts: null,
+    });
+    const acpReqDigest = sha256Hex("acp-reboot-" + acpCmdId);
+    const acpKey = workspaceIsolationKey(ws2Root.realPath);
+
+    first.putReceipt(
+      {
+        commandId: acpCmdId,
+        runId: runAcp,
+        assignmentId: assignAcp,
+        epoch: 1,
+        kind: "session.create",
+        hostKey: first.hostKey,
+        hostSessionId: null,
+        requestVersion: 2,
+        requestSchema: "maister.command.request.v2",
+        requestDigest: acpReqDigest,
+        eventId: null,
+        phase: "accepted",
+        httpStatus: 202,
+        body: {},
+        receivedAt: nowIso,
+        completedAt: null,
+      },
+      { kind: "producer", outputBindingCount: 0 },
+      {
+        executionId: acpExecId,
+        owner: {
+          kind: "acp_session",
+          commandId: acpCmdId,
+          runId: runAcp,
+          assignmentId: assignAcp,
+          epoch: 1,
+          slot: "default",
+        },
+        driver: "darwin_seatbelt",
+        capabilityDigest: wsCapDigest,
+        policyDigest: wsPolDigest,
+        requestDigest: acpReqDigest,
+        authorityDigest: wsAuthDigest,
+        workspace: {
+          handle: acpHandle,
+          generation: 1,
+        },
+        physical: {
+          key: acpKey,
+          generation: 1,
+        },
+        nextRetryAt: nowIso,
+      },
+      {
+        parentExecutionId: acpExecId,
+        executionId: facadeExecId,
+        authorityDigest: wsAuthDigest,
+        hostSessionId,
+        expiresAt: futureIso,
+      },
+    );
+    first.registerSessionProcess({
+      commandId: acpCmdId,
+      runId: runAcp,
+      assignmentId: assignAcp,
+      epoch: 1,
+      hostSessionId,
+      processGroup: 8888,
+      isolation: {
+        executionId: acpExecId,
+        capabilityDigest: wsCapDigest,
+        policyDigest: wsPolDigest,
+        requestDigest: acpReqDigest,
+        witness: {
+          driver: "darwin_seatbelt",
+          scopeKey: "123456",
+          monitorPid: 7777,
+        },
+      },
+    });
+    first.close();
+
+    // Step 1: Same-OS supervisor restart places pending workspace.run into `held`.
+    const sameOsBoot = openHostState({ stateDir: dbDir });
+
+    sameOsBoot.recoverAcceptedPromptReceipts();
+    expect(sameOsBoot.isolation.get(wsExecId)?.phase).toBe("held");
+    expect(sameOsBoot.isolation.hasWorkspaceHold(wsKey)).toBe(true);
+    expect(sameOsBoot.isolation.hasWorkspaceHold(acpKey)).toBe(true);
+    sameOsBoot.close();
+
+    // Step 2: Simulate authoritative OS reboot by backdating os_boot_identity in SQLite.
+    // openHostState immediately re-creates isolation_scope_update_guard on boot.
+    const priorOsBoot = randomUUID();
+    const raw = new DatabaseSync(join(dbDir, HOST_STATE_FILE));
+
+    try {
+      const triggerSql = (
+        raw
+          .prepare(
+            "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'isolation_scope_update_guard'",
+          )
+          .get() as { sql: string }
+      ).sql;
+
+      raw.exec("PRAGMA foreign_keys = OFF;");
+      raw.exec("DROP TRIGGER isolation_scope_update_guard;");
+      raw
+        .prepare("UPDATE isolation_process_scopes SET os_boot_identity = ?")
+        .run(priorOsBoot);
+      raw
+        .prepare("UPDATE session_process_obligations SET os_boot_identity = ?")
+        .run(priorOsBoot);
+      raw.exec(triggerSql);
+    } finally {
+      raw.close();
+    }
+
+    // Step 3: Fresh supervisor boot after OS reboot recovers everything automatically.
+    const rebooted = openHostState({ stateDir: dbDir });
+
+    cleanupStates.push(rebooted);
+    const { app } = createProtectedApp({ state: rebooted, runtimeRoot: root });
+
+    await app.ready();
+
+    // Held workspace_command retired & rejected; workspace can now be released.
+    expect(rebooted.isolation.get(wsExecId)).toMatchObject({
+      phase: "retired",
+      retirement_kind: "os_boot_changed",
+    });
+    expect(rebooted.getReceipt(wsCmdId)?.phase).toBe("rejected");
+    expect(rebooted.isolation.hasWorkspaceHold(wsKey)).toBe(false);
+    expect(rebooted.releaseWorkspace(wsHandle, new Date().toISOString())).toBe(
+      true,
+    );
+
+    // Companion MCP facade AND parent ACP scope retired; session obligation released; receipt rejected.
+    expect(rebooted.isolationMcpFacades.get(acpExecId)).toMatchObject({
+      phase: "retired",
+      retirement_kind: "os_boot_changed",
+    });
+    expect(rebooted.isolation.get(acpExecId)).toMatchObject({
+      phase: "retired",
+      retirement_kind: "os_boot_changed",
+    });
+    expect(rebooted.sessionProcessesForRun(runAcp)[0]?.phase).toBe("released");
+    expect(rebooted.getReceipt(acpCmdId)?.phase).toBe("rejected");
+    expect(rebooted.isolation.hasWorkspaceHold(acpKey)).toBe(false);
+    expect(rebooted.releaseWorkspace(acpHandle, new Date().toISOString())).toBe(
+      true,
+    );
+  });
+
+  it("R2-13: receipt prevalidation rejects mutated higher-epoch replay of an accepted receipt before advancing run_fences or evicting live sessions", async () => {
+    const root = await makeTempDir("r2-13-accepted-preval-");
+    const state = openHostState({ stateDir: join(root, "db") });
+
+    cleanupStates.push(state);
+    const wsDir = join(root, "ws");
+
+    await mkdir(wsDir, { mode: 0o700 });
+    const { app, registry } = createProtectedApp({ state, runtimeRoot: root });
+    const runId = `run-r2-13-${randomUUID().slice(0, 8)}`;
+    const assign1 = randomUUID();
+    const assign2 = randomUUID();
+    const live = seedProtectedLiveSession({
+      state,
+      registry,
+      workspaceDir: wsDir,
+      runId,
+      assignmentId: assign1,
+      epoch: 1,
+    });
+
+    // Record an accepted command at epoch 1 (e.g. in-flight session.cancel).
+    const acceptedCmdId = randomUUID();
+    const originalCancel = envelope(
+      "session.cancel",
+      {
+        hostKey: state.hostKey,
+        runId,
+        assignmentId: assign1,
+        assignmentEpoch: 1,
+      },
+      {},
+      acceptedCmdId,
+    );
+    const { commandRequestDigest } = await import("../command-receipts");
+
+    state.putReceipt(
+      {
+        commandId: acceptedCmdId,
+        runId,
+        assignmentId: assign1,
+        epoch: 1,
+        kind: "session.cancel",
+        hostKey: state.hostKey,
+        hostSessionId: live.hostSessionId,
+        requestVersion: 1,
+        requestSchema: "maister.command.request.v1",
+        requestDigest: commandRequestDigest(originalCancel, live.hostSessionId),
+        eventId: null,
+        phase: "accepted",
+        httpStatus: 202,
+        body: {},
+        receivedAt: new Date().toISOString(),
+        completedAt: null,
+      },
+      { kind: "teardown" },
+    );
+
+    // Send a mutated higher-epoch request reusing the SAME command.id.
+    const mutatedHigherEpoch = envelope(
+      "session.cancel",
+      {
+        hostKey: state.hostKey,
+        runId,
+        assignmentId: assign2,
+        assignmentEpoch: 2,
+      },
+      {},
+      acceptedCmdId,
+    );
+    const res = await app.inject({
+      method: "POST",
+      url: `/sessions/${live.hostSessionId}/cancel`,
+      headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
+      payload: mutatedHigherEpoch,
+    });
+
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({
+      details: { reason: "command_invariant_conflict" },
+    });
+    // run_fences MUST remain at epoch 1 and live epoch-1 session MUST NOT be evicted!
+    expect(state.getFence(runId)).toMatchObject({
+      assignmentId: assign1,
+      epoch: 1,
+    });
+    expect(registry.get(live.hostSessionId)).toBeDefined();
+  });
 });

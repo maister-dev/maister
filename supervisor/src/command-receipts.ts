@@ -106,7 +106,11 @@ export class CommandReceipts {
     return this.inflight.has(commandId);
   }
 
-  /** A terminal reply can be replayed after the workload grant has ended. */
+  /**
+   * Prevalidates any existing receipt (both accepted and terminal) before
+   * advancing run fences or evicting prior-epoch sessions, and reports whether
+   * a terminal reply can be replayed without re-entering admission.
+   */
   isTerminalReplay(
     envelope: CommandEnvelope,
     hostSessionId?: string,
@@ -114,7 +118,7 @@ export class CommandReceipts {
   ): boolean {
     const existing = this.lookup(envelope.command.id);
 
-    if (!existing || existing.phase === "accepted") return false;
+    if (!existing) return false;
     assertRequestTarget(envelope, hostSessionId);
     const scopedLegacyCreate =
       receiptVersion === 2 &&
@@ -129,7 +133,7 @@ export class CommandReceipts {
       scopedLegacyCreate ? 1 : receiptVersion,
     );
 
-    return true;
+    return existing.phase !== "accepted";
   }
 
   // ACP processes are intentionally not recovered across a supervisor restart.

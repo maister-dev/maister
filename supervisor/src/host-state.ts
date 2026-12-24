@@ -695,6 +695,7 @@ export type HostState = {
   sessionProcessesForRun(runId: string): readonly SessionProcessObligation[];
   releaseSessionProcess(commandId: string, retiredAt: string): void;
   releaseSessionProcessesFromPriorBoot(): number;
+  retireIsolationScopesFromPriorOsBoot(): number;
   getReceipt(commandId: string): CommandReceiptRow | null;
   // ADR-183 D5: an accepted receipt names its admission; a settlement
   // (completed / rejected) admits nothing, so it names none.
@@ -3166,6 +3167,92 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
         ),
       );
     },
+    retireIsolationScopesFromPriorOsBoot() {
+      const observedOsBootIdentity = processContext.osBootIdentity;
+      let retired = 0;
+
+      // 1. Retire companion MCP facades from prior OS boots FIRST so the
+      //    parent-update trigger permits retiring their owning ACP scopes.
+      const priorFacades = db
+        .prepare(
+          `SELECT f.parent_execution_id, f.execution_id, f.authority_digest
+           FROM isolation_mcp_facades f
+           JOIN isolation_process_scopes p ON p.execution_id = f.parent_execution_id
+           WHERE p.store_id = ?
+             AND p.host_key = ?
+             AND p.os_boot_identity <> ?
+             AND f.phase <> 'retired'
+           ORDER BY f.parent_execution_id ASC`,
+        )
+        .all(storeId, hostKey, observedOsBootIdentity) as Array<{
+        parent_execution_id: string;
+        execution_id: string;
+        authority_digest: string;
+      }>;
+
+      for (const facade of priorFacades) {
+        isolationMcpFacades.retire({
+          parentExecutionId: facade.parent_execution_id,
+          executionId: facade.execution_id,
+          authorityDigest: facade.authority_digest,
+          kind: "os_boot_changed",
+          observedOsBootIdentity,
+          retirementDigest: workspaceEvidenceDigest({
+            protocol: "isolation-mcp-facade-os-boot-changed.v1",
+            parentExecutionId: facade.parent_execution_id,
+            executionId: facade.execution_id,
+            authorityDigest: facade.authority_digest,
+            observedOsBootIdentity,
+          }),
+        });
+        retired += 1;
+      }
+
+      // 2. Retire ALL non-retired isolation scopes (pending, registered,
+      //    applied, retiring, held) across every owner_kind from prior OS boots.
+      //    For acp_session scopes, isolation.retire() atomically releases the
+      //    linked session_process_obligations row as well.
+      const priorScopes = db
+        .prepare(
+          `SELECT execution_id, owner_kind, capability_digest, policy_digest, request_digest
+           FROM isolation_process_scopes
+           WHERE store_id = ?
+             AND host_key = ?
+             AND os_boot_identity <> ?
+             AND phase <> 'retired'
+           ORDER BY execution_id ASC`,
+        )
+        .all(storeId, hostKey, observedOsBootIdentity) as Array<{
+        execution_id: string;
+        owner_kind: string;
+        capability_digest: string;
+        policy_digest: string;
+        request_digest: string;
+      }>;
+
+      for (const scope of priorScopes) {
+        isolation.retire({
+          executionId: scope.execution_id,
+          capabilityDigest: scope.capability_digest,
+          policyDigest: scope.policy_digest,
+          requestDigest: scope.request_digest,
+          kind: "os_boot_changed",
+          observedOsBootIdentity,
+          retirementDigest: workspaceEvidenceDigest({
+            protocol: "isolation-scope-os-boot-changed.v1",
+            ownerKind: scope.owner_kind,
+            executionId: scope.execution_id,
+            capabilityDigest: scope.capability_digest,
+            policyDigest: scope.policy_digest,
+            requestDigest: scope.request_digest,
+            observedOsBootIdentity,
+          }),
+        });
+        retired += 1;
+      }
+
+      return retired;
+    },
     getReceipt(commandId) {
       const row = db
         .prepare(
@@ -3492,6 +3579,11 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
     recoverAcceptedPromptReceipts() {
       let recoveredCount = 0;
 
+      // Authoritative OS boot change retires every prior-OS-boot isolation scope
+      // (including previously held scopes and companion MCP facades) before
+      // settling lost session and workspace receipts.
+      state.retireIsolationScopesFromPriorOsBoot();
+
       // This is an unresolved outcome update, not a fabricated terminal fact.
       // Keep the existing safe handshake cause and all producer credits open.
       for (const process of state.pendingSessionProcesses()) {
@@ -3694,54 +3786,43 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
         scope.epoch !== row.epoch ||
         scope.request_digest !== row.requestDigest ||
         scope.host_key !== hostKey ||
-        scope.applied_at !== null ||
-        scope.applied_digest !== null ||
         scope.workspace_handle === null ||
         scope.workspace_generation === null
       )
         return false;
 
       if (
+        scope.phase !== "retired" &&
+        scope.os_boot_identity !== processContext.osBootIdentity
+      ) {
+        state.retireIsolationScopesFromPriorOsBoot();
+        scope = isolation.getCommand(commandId);
+      } else if (
         scope.phase === "pending" &&
         scope.registered_at === null &&
         scope.supervisor_boot_id !== bootId
       ) {
-        if (scope.os_boot_identity !== processContext.osBootIdentity) {
-          isolation.retire({
-            executionId: scope.execution_id,
-            capabilityDigest: scope.capability_digest,
-            policyDigest: scope.policy_digest,
-            requestDigest: scope.request_digest,
-            kind: "os_boot_changed",
-            observedOsBootIdentity: processContext.osBootIdentity,
-            retirementDigest: workspaceEvidenceDigest({
-              protocol: "workspace-command-os-boot-changed.v1",
-              executionId: scope.execution_id,
-              capabilityDigest: scope.capability_digest,
-              policyDigest: scope.policy_digest,
-              requestDigest: scope.request_digest,
-              observedOsBootIdentity: processContext.osBootIdentity,
-            }),
-          });
-          scope = isolation.getCommand(commandId);
-        } else {
-          // A new supervisor boot on the same OS boot cannot prove that native
-          // bootstrap never ran. Hold the scope until positive retirement proof
-          // or an authoritative OS reboot.
-          isolation.hold({
-            executionId: scope.execution_id,
-            capabilityDigest: scope.capability_digest,
-            policyDigest: scope.policy_digest,
-            requestDigest: scope.request_digest,
-            reason: "scope_unverified",
-            nextRetryAt: now().toISOString(),
-          });
+        // A new supervisor boot on the same OS boot cannot prove that native
+        // bootstrap never ran. Hold the scope until positive retirement proof
+        // or an authoritative OS reboot.
+        isolation.hold({
+          executionId: scope.execution_id,
+          capabilityDigest: scope.capability_digest,
+          policyDigest: scope.policy_digest,
+          requestDigest: scope.request_digest,
+          reason: "scope_unverified",
+          nextRetryAt: now().toISOString(),
+        });
 
-          return false;
-        }
+        return false;
       }
 
       if (!scope || scope.phase !== "retired" || !scope.retirement_kind)
+        return false;
+      if (
+        scope.retirement_kind !== "os_boot_changed" &&
+        (scope.applied_at !== null || scope.applied_digest !== null)
+      )
         return false;
 
       const workspaceHandle = scope.workspace_handle;

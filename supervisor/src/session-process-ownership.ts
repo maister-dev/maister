@@ -393,6 +393,7 @@ export async function reconcileRunSessionProcesses(
   registry: SessionRegistry,
   runId: string,
 ): Promise<void> {
+  state.retireIsolationScopesFromPriorOsBoot();
   state.releaseSessionProcessesFromPriorBoot();
   const context = readHostProcessContext();
 
@@ -477,6 +478,7 @@ export async function recoverSessionProcessesOnBoot(
   state: HostState,
   registry: SessionRegistry,
 ): Promise<void> {
+  state.retireIsolationScopesFromPriorOsBoot();
   state.releaseSessionProcessesFromPriorBoot();
   const runs = [
     ...new Set(

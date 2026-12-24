@@ -100,6 +100,7 @@ export function registerProjectOperations(
   protectedMcpProbe?: ProtectedMcpProbeDriver,
 ): void {
   app.addHook("onReady", async () => {
+    state.retireIsolationScopesFromPriorOsBoot();
     await recoverRegistrationInspections(state);
     for (const operationId of state.projectOperations.rejectInterruptedMcpProbes())
       app.log.warn(

@@ -72,22 +72,26 @@ export function registerRuntimeObjectRoutes(deps: {
     }) => AppendRuntimeEventInput | null;
     execute: () => Promise<CommandOutcome>;
   }): Promise<void> {
-    applyFence({
-      state: hostState,
-      fence: args.parsed.envelope.fence,
-      expectedRunId: args.expectedRunId,
-      logger: fenceLog,
-    });
-    await requirePriorEpochRetirement(args.parsed.envelope);
+    const objectId =
+      args.parsed.envelope.payload &&
+      typeof args.parsed.envelope.payload === "object" &&
+      "objectId" in args.parsed.envelope.payload
+        ? String(args.parsed.envelope.payload.objectId)
+        : undefined;
+
+    if (!receipts.isTerminalReplay(args.parsed.envelope, objectId)) {
+      applyFence({
+        state: hostState,
+        fence: args.parsed.envelope.fence,
+        expectedRunId: args.expectedRunId,
+        logger: fenceLog,
+      });
+      await requirePriorEpochRetirement(args.parsed.envelope);
+    }
     const outcome = await receipts.executeRestartableUpload({
       admission: receiptAdmission("runtime_object.upload", {}),
       envelope: args.parsed.envelope,
-      hostSessionId:
-        args.parsed.envelope.payload &&
-        typeof args.parsed.envelope.payload === "object" &&
-        "objectId" in args.parsed.envelope.payload
-          ? String(args.parsed.envelope.payload.objectId)
-          : undefined,
+      hostSessionId: objectId,
       persistReceipt: (transition) => {
         const event = args.runtimeEvent(transition);
 

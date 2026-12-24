@@ -291,16 +291,14 @@ test("Darwin boot retirement requires an OS boot change under the original store
             return parseCommandReceiptV2(response.json());
           };
 
-          assert.equal((await read()).isolationRetirement, undefined);
-          assert.equal(state.isolation.hasWorkspaceHold(physicalKey), true);
-
-          // Exercise the existing writer with an independently read OS identity.
-          // The historical row represents an offline fixture with no route owner.
-          // Startup has no route-closure witness and must leave it held above.
-          state.isolation.retire(observation);
+          // R2-06: Startup automatically retires prior-OS-boot isolation scopes,
+          // releases linked session process obligations and workspace holds,
+          // and settles the interrupted create receipt without manual injection.
           const settled = state.isolation.get(proof.executionId);
 
           assert.ok(settled?.retired_at);
+          assert.equal(settled.phase, "retired");
+          assert.equal(settled.retirement_kind, "os_boot_changed");
           assert.equal(
             settled.retired_os_boot_identity,
             current.osBootIdentity,
@@ -312,17 +310,24 @@ test("Darwin boot retirement requires an OS boot change under the original store
           assert.equal(released.retiredAt, settled.retired_at);
           assert.equal(released.retiredOsBootIdentity, current.osBootIdentity);
 
-          state.isolation.retire(observation);
+          // Idempotent replay with the persisted proof succeeds; conflicting digest rejects.
+          const settledObservation = {
+            ...proof,
+            kind: "os_boot_changed" as const,
+            observedOsBootIdentity: current.osBootIdentity,
+            retirementDigest: settled.retirement_digest!,
+          };
+
+          state.isolation.retire(settledObservation);
           assert.deepEqual(state.isolation.get(proof.executionId), settled);
           assert.throws(
             () =>
               state.isolation.retire({
-                ...observation,
+                ...settledObservation,
                 retirementDigest: "f".repeat(64),
               }),
             /differs from the original proof/u,
           );
-          assert.equal(state.recoverReleasedSessionProcess(owner.commandId), 1);
           const receipt = await read();
 
           assert.equal(receipt.phase, "rejected");
@@ -334,7 +339,7 @@ test("Darwin boot retirement requires an OS boot change under the original store
           );
           assert.equal(
             receipt.isolationRetirement.evidenceDigest,
-            observation.retirementDigest,
+            settled.retirement_digest,
           );
           assert.equal(
             receipt.isolationRetirement.target.bootId,
