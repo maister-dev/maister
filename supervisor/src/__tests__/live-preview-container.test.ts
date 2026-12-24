@@ -1,11 +1,24 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { createServer, type RequestListener, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { requestUnixHttp } from "../live-preview-container";
+import {
+  isLivePreviewStatReadableByContainer,
+  requestUnixHttp,
+} from "../live-preview-container";
+import { grantLinuxPreviewReadAccess } from "../prepare-owned-workspace";
 
 const tempDirs: string[] = [];
 const servers: Server[] = [];
@@ -134,5 +147,105 @@ describe("requestUnixHttp (F15 live preview readiness & buffering)", () => {
         signal: AbortSignal.timeout(1_000),
       }),
     ).rejects.toThrow(/prematurely|socket hang up|aborted/i);
+  });
+});
+
+describe("R2-07 Linux live preview container readability under UMask=0077", () => {
+  it("accepts UID 65532, GID 65532 group-readable, and world-readable entries while rejecting private 0700 dirs", () => {
+    expect(
+      isLivePreviewStatReadableByContainer({
+        isDirectory: () => true,
+        uid: 65532,
+        gid: 65532,
+        mode: 0o700,
+      }),
+    ).toBe(true);
+    expect(
+      isLivePreviewStatReadableByContainer({
+        isDirectory: () => true,
+        uid: 1000,
+        gid: 65532,
+        mode: 0o750,
+      }),
+    ).toBe(true);
+    expect(
+      isLivePreviewStatReadableByContainer({
+        isDirectory: () => false,
+        uid: 1000,
+        gid: 65532,
+        mode: 0o640,
+      }),
+    ).toBe(true);
+    expect(
+      isLivePreviewStatReadableByContainer({
+        isDirectory: () => true,
+        uid: 1000,
+        gid: 1000,
+        mode: 0o755,
+      }),
+    ).toBe(true);
+    expect(
+      isLivePreviewStatReadableByContainer({
+        isDirectory: () => true,
+        uid: 1000,
+        gid: 1000,
+        mode: 0o700,
+      }),
+    ).toBe(false);
+    expect(
+      isLivePreviewStatReadableByContainer({
+        isDirectory: () => true,
+        uid: 1000,
+        gid: 65532,
+        mode: 0o700,
+      }),
+    ).toBe(false);
+  });
+
+  it("normalizes nested UMask=0077 worktree files and directories for UID 65532 while keeping .git private and skipping symlinks", async () => {
+    const root = await mkdtemp(join(tmpdir(), "maister-lp-umask-"));
+
+    tempDirs.push(root);
+    const externalTarget = join(root, "outside-secret.txt");
+
+    await writeFile(externalTarget, "secret\n", { mode: 0o600 });
+    await chmod(externalTarget, 0o600);
+
+    const worktree = join(root, "worktree");
+    const nested = join(worktree, "src", "app");
+
+    await mkdir(nested, { recursive: true, mode: 0o700 });
+    await chmod(worktree, 0o700);
+    await chmod(join(worktree, "src"), 0o700);
+    await chmod(nested, 0o700);
+
+    const gitFile = join(worktree, ".git");
+    const sourceFile = join(nested, "index.html");
+    const scriptFile = join(nested, "start.sh");
+    const linkPath = join(nested, "escape.link");
+
+    await writeFile(gitFile, "gitdir: /private/repo\n", { mode: 0o600 });
+    await chmod(gitFile, 0o600);
+    await writeFile(sourceFile, "<h1>hi</h1>\n", { mode: 0o600 });
+    await chmod(sourceFile, 0o600);
+    await writeFile(scriptFile, "#!/bin/sh\necho ok\n", { mode: 0o700 });
+    await chmod(scriptFile, 0o700);
+    await symlink(externalTarget, linkPath);
+
+    await grantLinuxPreviewReadAccess(worktree, { force: true });
+
+    expect((await stat(worktree)).mode & 0o777).toBe(0o755);
+    expect((await stat(join(worktree, "src"))).mode & 0o777).toBe(0o755);
+    expect((await stat(nested)).mode & 0o777).toBe(0o755);
+    expect((await stat(sourceFile)).mode & 0o777).toBe(0o644);
+    expect((await stat(scriptFile)).mode & 0o777).toBe(0o755);
+    expect((await stat(gitFile)).mode & 0o777).toBe(0o600);
+    expect((await lstat(externalTarget)).mode & 0o777).toBe(0o600);
+    expect(isLivePreviewStatReadableByContainer(await stat(worktree))).toBe(
+      true,
+    );
+    expect(isLivePreviewStatReadableByContainer(await stat(sourceFile))).toBe(
+      true,
+    );
   });
 });

@@ -14,6 +14,7 @@ import { isLivePreviewProfile, LIVE_PREVIEW_MAX_DURATION_MS, LIVE_PREVIEW_MAX_RE
 import { livePreviewExecutorReady, livePreviewHttpResponse, readLivePreviewContainerLogs, retireDueLivePreviewContainers,
   startLivePreviewContainer, stopLivePreviewContainer } from "./live-preview-container";
 import { createLivePreviewSockets } from "./live-preview-sockets";
+import { grantLinuxPreviewReadAccess } from "./prepare-owned-workspace";
 import { SupervisorError } from "./types";
 
 const startSchema = z.strictObject({
@@ -117,6 +118,9 @@ export function registerLivePreviewApi(app: FastifyInstance, state: HostState, w
         if (resolved.runId !== input.runId || !workspace?.materializationDigest)
           throw refusal("Live preview no longer owns the selected workspace");
         try {
+          if (process.platform === "linux") {
+            await grantLinuxPreviewReadAccess(resolved.cwd);
+          }
           const receipt = await startLivePreviewContainer({
             leaseId, worktree: resolved.cwd, profile: input.profile, expiresAt: input.expiresAt,
             signal: abort.signal, authorizeStart,

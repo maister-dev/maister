@@ -753,11 +753,23 @@ for (const fixture of [
           else capabilityCurrent = false;
         }
         if (fixture === "exit_125") {
-          await assert.rejects(running);
-          assert.equal(state.isolation.getCommand(commandId)?.phase, "held");
+          const exit125Result = await running;
+
+          assert.equal(exit125Result.exitCode, 125);
+          assert.equal(exit125Result.signal, null);
+          assert.equal(
+            state.isolation.getCommand(commandId)?.phase,
+            "retired",
+          );
           assert.equal(
             state.isolation.getCommand(commandId)?.retirement_kind,
-            null,
+            "scope_empty",
+          );
+          assert.equal(
+            state.isolation.hasWorkspaceHold(
+              workspaceIsolationKey(workspace.checkout),
+            ),
+            false,
           );
 
           return;
@@ -860,3 +872,39 @@ for (const fixture of [
       }
     },
   );
+
+test("R2-14: observeCommandTerminal accepts CE125\\n worker exit proof while refusing bare C + status 125 gate refusal", async () => {
+  const { observeCommandTerminal } = await import(
+    "../../scripts/isolation/darwin-launch-channels"
+  );
+  const root = await realpath(await mkdtemp("/tmp/ms-r2-14."));
+
+  try {
+    const uid = process.geteuid?.() ?? 0;
+    const worker125 = join(root, "worker-125");
+    const gateRefusal = join(root, "gate-125");
+
+    await writeFile(worker125, "CE125\n", { mode: 0o600 });
+    await writeFile(gateRefusal, "C", { mode: 0o600 });
+
+    const observed = await observeCommandTerminal(worker125, uid, {
+      pid: null,
+      exitCode: 125,
+      signal: null,
+    });
+
+    assert.equal(observed.workerExitCode, 125);
+    assert.equal(observed.workerSignal, undefined);
+
+    await assert.rejects(
+      observeCommandTerminal(gateRefusal, uid, {
+        pid: null,
+        exitCode: 125,
+        signal: null,
+      }),
+      /lacks a matching worker exit witness/u,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

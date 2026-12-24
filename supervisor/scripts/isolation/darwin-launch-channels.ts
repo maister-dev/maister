@@ -301,9 +301,11 @@ export async function observeCommandTerminal(
   if (exitProof) {
     const workerExitCode = Number(exitProof[1]);
 
+    // R2-14: CE125\n is emitted by the native monitor ONLY when the CLOEXEC
+    // exec-error pipe reaches EOF (proving posix_spawn(SETEXEC) succeeded),
+    // distinguishing a genuine CLI exit 125 from a gate refusal (bare "C").
     if (
       workerExitCode <= 255 &&
-      workerExitCode !== 125 &&
       workerExitCode === state.exitCode &&
       !state.signal
     )

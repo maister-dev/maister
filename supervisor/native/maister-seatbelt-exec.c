@@ -262,42 +262,52 @@ static int lower_limit(int resource, rlim_t ceiling) {
     return 0;
 }
 
+static int refuse_confined(int exec_error_fd, const char *reason) {
+    if (exec_error_fd >= 0) (void)write_exact(exec_error_fd, "R", 1);
+    return refuse(reason);
+}
+
 static int execute_confined(char **arguments, char **environment,
-        enum launch_scope scope, struct workload_limits limits) {
+        enum launch_scope scope, struct workload_limits limits, int exec_error_fd) {
     const struct rlimit core_limit = { .rlim_cur = 0, .rlim_max = 0 };
-    if (setrlimit(RLIMIT_CORE, &core_limit) != 0) return refuse("core limit");
-    if (lower_limit(RLIMIT_CPU, limits.cpu_seconds) != 0) return refuse("CPU limit");
+    if (setrlimit(RLIMIT_CORE, &core_limit) != 0)
+        return refuse_confined(exec_error_fd, "core limit");
+    if (lower_limit(RLIMIT_CPU, limits.cpu_seconds) != 0)
+        return refuse_confined(exec_error_fd, "CPU limit");
     if (lower_limit(RLIMIT_AS, limits.address_space_bytes) != 0)
-        return refuse("address-space limit");
+        return refuse_confined(exec_error_fd, "address-space limit");
 
     posix_spawnattr_t attributes;
     posix_spawn_file_actions_t descriptors;
     if (posix_spawnattr_init(&attributes) != 0 ||
         posix_spawn_file_actions_init(&descriptors) != 0)
-        return refuse("spawn configuration");
+        return refuse_confined(exec_error_fd, "spawn configuration");
     if (posix_spawnattr_setflags(&attributes,
             POSIX_SPAWN_SETEXEC | POSIX_SPAWN_CLOEXEC_DEFAULT) != 0)
-        return refuse("spawn flags");
+        return refuse_confined(exec_error_fd, "spawn flags");
     for (int descriptor = STDIN_FILENO; descriptor <= STDERR_FILENO; descriptor++) {
         if (posix_spawn_file_actions_addinherit_np(&descriptors, descriptor) != 0)
-            return refuse("stdio");
+            return refuse_confined(exec_error_fd, "stdio");
     }
-    if (enter_sandbox(arguments[0]) != 0) return refuse("profile");
+    if (enter_sandbox(arguments[0]) != 0)
+        return refuse_confined(exec_error_fd, "profile");
     if (scope == MONITORED_SINGLE &&
         (verify_fork_denial() != 0 ||
         verify_spawn_denial(&arguments[1], environment) != 0))
-        return refuse("process boundary");
+        return refuse_confined(exec_error_fd, "process boundary");
     if (scope != UNMONITORED) {
         // Keep the installed single-process ABI distinct from coalition evidence.
         const char *proof = scope == MONITORED_SINGLE ? "1" : "C";
         if (write_exact(APPLIED_FD, proof, 1) != 0)
-            return refuse("application evidence");
+            return refuse_confined(exec_error_fd, "application evidence");
         close(APPLIED_FD);
     }
 
-    // SETEXEC retains the process identity that the supervisor started.
+    // SETEXEC retains the process identity that the supervisor started and
+    // atomically closes exec_error_fd (FD_CLOEXEC + POSIX_SPAWN_CLOEXEC_DEFAULT)
+    // on success so the monitor distinguishes genuine workload exit 125 from refusal.
     posix_spawn(NULL, arguments[1], &descriptors, &attributes, &arguments[1], environment);
-    return refuse("exec");
+    return refuse_confined(exec_error_fd, "exec");
 }
 
 static int watch_coalition(int monitor, int witness,
@@ -353,7 +363,7 @@ static int watch_worker_scope(pid_t worker, int monitor, int armed, int witness,
 
 static int protect_worker(int monitor, int watcher,
         const struct darwin_coalition *coalition, pid_t coordinator,
-        int registration_ready, int barrier_read) {
+        int registration_ready, int barrier_read, int exec_error_write) {
     const pid_t worker = getpid();
     int armed[2];
     if (setsid() != worker || pipe(armed) != 0) return -1;
@@ -363,6 +373,7 @@ static int protect_worker(int monitor, int watcher,
         close(armed[0]);
         if (barrier_read >= 0) close(barrier_read);
         if (registration_ready >= 0) close(registration_ready);
+        if (exec_error_write >= 0) close(exec_error_write);
         const pid_t protection = fork();
         if (protection < 0) _exit(125);
         // The watcher stays in the session and holds the lifetime pipe to exit.
@@ -632,8 +643,12 @@ static int supervise(char **arguments, char **environment, int timeout_ms, int64
     int barrier[2];
     int monitor[2];
     int watcher[2];
+    int exec_error[2];
     int registration_ready[2] = { -1, -1 };
     if (queue < 0 || pipe(barrier) < 0 || pipe(monitor) < 0 || pipe(watcher) < 0 ||
+        pipe(exec_error) < 0 ||
+        fcntl(exec_error[0], F_SETFD, FD_CLOEXEC) < 0 ||
+        fcntl(exec_error[1], F_SETFD, FD_CLOEXEC) < 0 ||
         (scope == MONITORED_OWNED_COALITION && pipe(registration_ready) < 0))
         return refuse("scope setup");
     const pid_t coordinator = getpid();
@@ -645,42 +660,47 @@ static int supervise(char **arguments, char **environment, int timeout_ms, int64
         close(barrier[1]);
         close(monitor[1]);
         close(watcher[0]);
+        close(exec_error[0]);
         close(queue);
         if (scope == MONITORED_OWNED_COALITION) {
             close(registration_ready[0]);
             if (protect_worker(monitor[0], watcher[1], coalition, coordinator,
-                    registration_ready[1], barrier[0]) != 0)
-                _exit(refuse("worker session protection"));
+                    registration_ready[1], barrier[0], exec_error[1]) != 0)
+                _exit(refuse_confined(exec_error[1], "worker session protection"));
             if (enter_coalition_workspace(view) != 0)
-                _exit(refuse("owned workspace"));
+                _exit(refuse_confined(exec_error[1], "owned workspace"));
             // Arm the independent watcher before signaling the monitor to publish readiness.
             if (write_exact(registration_ready[1], "1", 1) != 0)
-                _exit(refuse("scope registration channel"));
+                _exit(refuse_confined(exec_error[1], "scope registration channel"));
             close(registration_ready[1]);
         }
         char owned_payload[OWNED_ENV_MAX_BYTES];
         char *owned_environment[OWNED_ENV_MAX_ENTRIES + 1];
         if (scope == MONITORED_OWNED_COALITION) {
             if (read_owned_environment(barrier[0], owned_payload, owned_environment) != 0)
-                _exit(refuse("scope environment authorization"));
+                _exit(refuse_confined(exec_error[1], "scope environment authorization"));
             environment = owned_environment;
         } else {
             char start = 0;
-            if (read_exact(barrier[0], &start, 1) != 0 || start != '1') _exit(125);
+            if (read_exact(barrier[0], &start, 1) != 0 || start != '1') {
+                (void)write_exact(exec_error[1], "R", 1);
+                _exit(125);
+            }
         }
         close(barrier[0]);
         if (scope != MONITORED_OWNED_COALITION &&
-            protect_worker(monitor[0], watcher[1], coalition, coordinator, -1, -1) != 0)
-            _exit(refuse("worker session protection"));
+            protect_worker(monitor[0], watcher[1], coalition, coordinator, -1, -1, exec_error[1]) != 0)
+            _exit(refuse_confined(exec_error[1], "worker session protection"));
         if (coalition != NULL) close(RETIRED_FD);
         if (scope == MONITORED_OWNED_COALITION) {
-            if (!same_coalition_workspace(view)) _exit(refuse("owned workspace changed"));
+            if (!same_coalition_workspace(view))
+                _exit(refuse_confined(exec_error[1], "owned workspace changed"));
         } else if (view != NULL) {
             const int entered = coalition == NULL
                 ? enter_reviewed_view(view) : enter_coalition_workspace(view);
-            if (entered != 0) _exit(refuse("reviewed workspace"));
+            if (entered != 0) _exit(refuse_confined(exec_error[1], "reviewed workspace"));
         }
-        _exit(execute_confined(arguments, environment, scope, limits));
+        _exit(execute_confined(arguments, environment, scope, limits, exec_error[1]));
     }
 
     close(APPLIED_FD);
@@ -688,6 +708,7 @@ static int supervise(char **arguments, char **environment, int timeout_ms, int64
     close(barrier[0]);
     close(monitor[0]);
     close(watcher[1]);
+    close(exec_error[1]);
     // Keep monitor[1] open until exit so the watcher observes monitor death.
     enum scope_event event = SCOPE_ERROR;
     if ((coalition != NULL && resource_coalition_id(child) != coalition->resource_id) ||
@@ -701,6 +722,12 @@ static int supervise(char **arguments, char **environment, int timeout_ms, int64
     int status;
     if (reap(child, &status) != 0)
         return refuse("worker retirement");
+    char exec_marker = 0;
+    ssize_t exec_read;
+    do { exec_read = read(exec_error[0], &exec_marker, 1); }
+    while (exec_read < 0 && errno == EINTR);
+    close(exec_error[0]);
+    const bool worker_exec_succeeded = (exec_read == 0);
     if (coalition != NULL &&
         acknowledge_coalition_retirement(*coalition, watcher[0], monitor[1]) != 0)
         return refuse("coalition acknowledgement");
@@ -715,12 +742,13 @@ static int supervise(char **arguments, char **environment, int timeout_ms, int64
     if (coalition == NULL && write_exact(RETIRED_FD, expired ? "T" : "1", 1) != 0) {
         return refuse("retirement evidence");
     }
-    if (command_exit_proof && event == SCOPE_EXIT) {
-        // The watcher proved emptiness and the monitor checked its final membership.
-        // Gate refusals reserve status 125 and never acquire a command exit witness.
+    if (command_exit_proof && event == SCOPE_EXIT && worker_exec_succeeded) {
+        // The watcher proved emptiness, the monitor checked its final membership,
+        // and EOF on exec_error proved posix_spawn(SETEXEC) succeeded — so a
+        // genuine workload exit 125 is distinct from a gate refusal.
         char proof[16];
         int length = 0;
-        if (WIFEXITED(status) && WEXITSTATUS(status) != 125) {
+        if (WIFEXITED(status)) {
             length = snprintf(proof, sizeof(proof), "E%d\n", WEXITSTATUS(status));
         } else if (WIFSIGNALED(status)) {
             length = snprintf(proof, sizeof(proof), "S%d\n", WTERMSIG(status));
@@ -896,5 +924,5 @@ int main(int argc, char **argv, char **environment) {
             owned ? MONITORED_OWNED_COALITION : cohort ? MONITORED_COALITION : MONITORED_SINGLE,
             cohort ? &coalition : NULL, limits, command_exit_proof);
     }
-    return execute_confined(&argv[first], environment, UNMONITORED, limits);
+    return execute_confined(&argv[first], environment, UNMONITORED, limits, -1);
 }

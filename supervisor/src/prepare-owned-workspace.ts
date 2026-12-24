@@ -9,7 +9,7 @@ import type { WorkspaceRegistry } from "./workspace-registry";
 
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { mkdir, open, realpath, rm } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readdir, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
@@ -271,12 +271,10 @@ async function secureNewWorktree(
         throw operationalPathUnsafeError("New worktree is not private");
     } else {
       // On Linux, the 0700 `runs/` ancestor blocks other local host users,
-      // while preserving owner-only write (no group/other write) keeps fresh
-      // worktrees traversable by unprivileged Live Preview containers (65532).
-      const mode = Number(info.mode) & 0o7777;
-      if ((mode & 0o022) !== 0) {
-        await handle.chmod(mode & 0o755);
-      }
+      // while normalizing the worktree tree under UMask=0077 keeps owner-only
+      // write (no group/other write) and allows unprivileged read-only Live
+      // Preview containers (UID 65532) to traverse and read nested files.
+      await grantLinuxPreviewReadAccess(root.realPath);
       if (((await handle.stat()).mode & 0o022) !== 0)
         throw operationalPathUnsafeError("New worktree is group or world writable");
     }
@@ -285,6 +283,74 @@ async function secureNewWorktree(
     return root;
   } finally {
     await handle.close();
+  }
+}
+
+const MAX_PREVIEW_PERMISSION_WALK_ENTRIES = 100_000;
+
+/**
+ * Ensures a supervisor-owned worktree tree (living under a private 0700 `runs/`
+ * parent) is readable and traversable by read-only Live Preview containers
+ * running as UID 65532 even when the installed systemd service uses UMask=0077.
+ * Never follows symlinks, never crosses filesystem devices, leaves `.git`
+ * metadata private, and strips any group/world write bits.
+ */
+export async function grantLinuxPreviewReadAccess(
+  worktreePath: string,
+  opts?: Readonly<{ force?: boolean }>,
+): Promise<void> {
+  if (!opts?.force && process.platform !== "linux") return;
+  const euid = process.geteuid?.();
+  const rootHandle = await open(
+    worktreePath,
+    constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+  );
+  let rootDev: bigint;
+  try {
+    const rootInfo = await rootHandle.stat({ bigint: true });
+    if (!rootInfo.isDirectory()) return;
+    if (euid !== undefined && Number(rootInfo.uid) !== euid) return;
+    rootDev = rootInfo.dev;
+    const current = Number(rootInfo.mode) & 0o7777;
+    const target = (current & ~0o022) | 0o055;
+    if (current !== target) await rootHandle.chmod(target);
+  } finally {
+    await rootHandle.close();
+  }
+
+  const stack: string[] = [worktreePath];
+  let visited = 0;
+  while (stack.length > 0 && visited < MAX_PREVIEW_PERMISSION_WALK_ENTRIES) {
+    const dirPath = stack.pop()!;
+    let entries;
+    try {
+      entries = await readdir(dirPath, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.name === ".git") continue;
+      if (++visited > MAX_PREVIEW_PERMISSION_WALK_ENTRIES) break;
+      const fullPath = join(dirPath, entry.name);
+      let info;
+      try {
+        info = await lstat(fullPath, { bigint: true });
+      } catch {
+        continue;
+      }
+      if (info.dev !== rootDev || info.isSymbolicLink()) continue;
+      if (euid !== undefined && Number(info.uid) !== euid) continue;
+      const mode = Number(info.mode) & 0o7777;
+      if (info.isDirectory()) {
+        const target = (mode & ~0o022) | 0o055;
+        if (mode !== target) await chmod(fullPath, target);
+        stack.push(fullPath);
+      } else if (info.isFile()) {
+        const execBits = (mode & 0o100) !== 0 ? 0o011 : 0;
+        const target = (mode & ~0o022) | 0o044 | execBits;
+        if (mode !== target) await chmod(fullPath, target);
+      }
+    }
   }
 }
 

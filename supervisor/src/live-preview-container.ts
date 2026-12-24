@@ -289,6 +289,27 @@ export async function retireDueLivePreviewContainers(
   return retired;
 }
 
+export function isLivePreviewStatReadableByContainer(
+  info: Readonly<{
+    isDirectory: () => boolean;
+    uid: number;
+    gid: number;
+    mode: number;
+  }>,
+): boolean {
+  const dir = info.isDirectory();
+  if (info.uid === 65532) {
+    const need = dir ? 0o500 : 0o400;
+    return (info.mode & need) === need;
+  }
+  if (info.gid === 65532) {
+    const need = dir ? 0o050 : 0o040;
+    if ((info.mode & need) === need) return true;
+  }
+  const worldNeed = dir ? 0o005 : 0o004;
+  return (info.mode & worldNeed) === worldNeed;
+}
+
 export async function startLivePreviewContainer(input: {
   leaseId: string; worktree: string; profile: LivePreviewProfile; expiresAt: number; signal: AbortSignal;
   authorizeStart: () => Promise<void>;
@@ -298,7 +319,7 @@ export async function startLivePreviewContainer(input: {
   if (worktree.includes(",") || expiresAt <= Date.now()) throw serviceError("Live preview workspace or lease is invalid");
   if (process.platform === "linux") {
     const info = await stat(worktree).catch(() => null);
-    if (!info?.isDirectory() || (info.uid !== 65532 && (info.mode & 0o005) !== 0o005)) {
+    if (!info?.isDirectory() || !isLivePreviewStatReadableByContainer(info)) {
       throw serviceError("Live preview workspace is not readable by the preview container user");
     }
   }
