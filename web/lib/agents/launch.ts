@@ -66,10 +66,8 @@ export {
   sendAgentMessage,
   sendDelegatedAgentSteer,
 } from "./interactive-turns";
-export {
-  prepareAgentSpecialistInputMedia,
-  startAgentSession,
-} from "./session-driver";
+export { prepareAgentSpecialistInputMedia } from "./session-retained-turn";
+export { startAgentSession } from "./session-driver";
 export {
   launchAcceptedTaskAgentRun,
   launchAgentRun,

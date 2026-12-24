@@ -12,7 +12,7 @@ import type {
   AdmissionPreflightContext,
   AdmissionSpecialistAssignment,
   AgentRetryIntent,
-} from "./admission-persist";
+} from "./admission-types";
 import type { AgentEventClaim } from "./event-claims";
 import type {
   AgentTriggerSource,
@@ -30,15 +30,17 @@ import { and, eq } from "drizzle-orm";
 import pino from "pino";
 
 import {
-  allocateLocalWorktreeIfNeeded,
   buildAdmittedRunRow,
   buildConsensusTaskAdmission,
   eventWinner,
   loadDefaultTaskAdmission,
   nativeAgentLaunchInput,
   persistAdmittedAgentRunTx,
-  resolveWorkspaceRefCommittish,
 } from "./admission-persist";
+import {
+  allocateLocalWorktreeIfNeeded,
+  resolveWorkspaceRefCommittish,
+} from "./admission-worktree";
 import { settleUndispatchedAgentFailure } from "./create-failure";
 import { lockAgentEventClaim, withEventAllocation } from "./event-claims";
 import { launchAgentDrivenFlowRun } from "./flow-agent-launch";
@@ -127,7 +129,7 @@ import { loadTaskQualificationInput } from "@/lib/tasks/qualification";
 import { qualificationSource } from "@/lib/tasks/qualification-source";
 import { resolveBaseCommit, statusPorcelain } from "@/lib/worktree";
 
-export { resolveWorkspaceRefCommittish } from "./admission-persist";
+export { resolveWorkspaceRefCommittish } from "./admission-worktree";
 
 const log = pino({
   name: "agents-launch",

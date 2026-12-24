@@ -1493,7 +1493,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       [["resolveFlowBoundAgent", "node:fs/promises.readFile", "read"]],
     ),
     ...classified(
-      "lib/agents/session-driver.ts",
+      "lib/agents/session-prompt-assembly.ts",
       "repository-worktree",
       "worktree, repository, package and capability materialization on the shared checkout — Stage C repository cut",
       [["assemblePromptAndCapabilities", "node:fs/promises.mkdir", "write"]],
@@ -4167,8 +4167,8 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["launchAgentRun", false],
     ["launchConsensusDraftAgentRun", false],
   ]),
-  ...wrappers("lib/agents/session-driver.ts", "repository-worktree", [
-    ["startAgentSession", false],
+  ...wrappers("lib/agents/session-prompt-assembly.ts", "repository-worktree", [
+    ["assemblePromptAndCapabilities", false],
   ]),
   ...wrappers("lib/agents/session-workspace-prep.ts", "repository-worktree", [
     ["prepareLocalWorkspaceCheckout", false],

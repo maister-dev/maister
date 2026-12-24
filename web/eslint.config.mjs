@@ -393,8 +393,13 @@ export default defineConfig([
     files: [
       "lib/agents/launch.ts",
       "lib/agents/admission.ts",
+      "lib/agents/admission-types.ts",
+      "lib/agents/admission-worktree.ts",
       "lib/agents/admission-persist.ts",
       "lib/agents/session-driver.ts",
+      "lib/agents/session-retained-turn.ts",
+      "lib/agents/session-consensus-draft.ts",
+      "lib/agents/session-prompt-assembly.ts",
       "lib/agents/session-workspace-prep.ts",
       "lib/agents/session-consumer.ts",
       "lib/agents/interactive-turns.ts",

@@ -19,7 +19,7 @@ const ADMISSION_SITES = [
   "lib/runs/sync-prompt-owner.ts",
   "lib/scratch-runs/prompt-owner.ts",
   "lib/agents/prompt-owner.ts",
-  "lib/agents/session-driver.ts",
+  "lib/agents/session-retained-turn.ts",
   "lib/agents/session-consumer.ts",
   "lib/agents/turn-claim.ts",
 ] as const;
