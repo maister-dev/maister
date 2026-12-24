@@ -3000,7 +3000,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       [["ensureLocalGateChatBaseline", "node:child_process.execFile", "spawn", "git"]],
     ),
     ...classified(
-      "lib/services/hitl.ts",
+      "lib/services/hitl/plan-review.ts",
       "manager-flow-state",
       "form/HITL input artifacts (input-<step>.json) written for the runner under the web's runtime root",
       [
@@ -3019,8 +3019,13 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
           "lib/atomic.ts#atomicWriteJson",
           "wrapper",
         ],
-        ["handleFormHumanResponse", "lib/atomic.ts#atomicWriteJson", "wrapper"],
       ],
+    ),
+    ...classified(
+      "lib/services/hitl/form-human.ts",
+      "manager-flow-state",
+      "form/HITL input artifacts (input-<step>.json) written for the runner under the web's runtime root",
+      [["handleFormHumanResponse", "lib/atomic.ts#atomicWriteJson", "wrapper"]],
     ),
     ...classified(
       "lib/services/runs.ts",

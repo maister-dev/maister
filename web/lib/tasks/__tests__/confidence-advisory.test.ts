@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -16,11 +16,33 @@ const ADMISSION_PATHS = [
   "lib/services/hitl.ts",
 ];
 
+function collectTsFiles(relDir: string): string[] {
+  const dirPath = resolve(process.cwd(), relDir);
+
+  if (!existsSync(dirPath)) return [];
+  const results: string[] = [];
+
+  for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
+    const relEntry = `${relDir}/${entry.name}`;
+
+    if (entry.isDirectory()) {
+      results.push(...collectTsFiles(relEntry));
+    } else if (entry.isFile() && entry.name.endsWith(".ts")) {
+      results.push(relEntry);
+    }
+  }
+
+  return results.sort();
+}
+
 describe("INV-5: triage_confidence is advisory (never read by admission/launch)", () => {
   it("no admission/launch/scheduler module references triage_confidence", () => {
     const scanned: string[] = [];
+    const hitlFiles = collectTsFiles("lib/services/hitl");
 
-    for (const rel of ADMISSION_PATHS) {
+    expect(hitlFiles.length).toBeGreaterThan(0);
+
+    for (const rel of [...ADMISSION_PATHS, ...hitlFiles]) {
       const path = resolve(process.cwd(), rel);
 
       if (!existsSync(path)) continue;
