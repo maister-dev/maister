@@ -50,10 +50,16 @@ export async function GET(request: Request): Promise<NextResponse> {
         const acceptsJson = request.headers.get("accept")?.split(",").some((media) => media.trim().toLowerCase() === "application/json");
 
         if (acceptsJson && selection.agentId && selection.workspace !== undefined) {
-          const snapshot = await taskLaunchOptionsSnapshot(db, task.projectId, selection, {
-            ...placement,
-            activeLaunch: active,
-          });
+          const snapshot = await taskLaunchOptionsSnapshot(
+            db,
+            task.projectId,
+            selection,
+            {
+              ...placement,
+              activeLaunch: active,
+            },
+            { actorId: user.id },
+          );
 
           return NextResponse.json(snapshot, {
             headers: { "Cache-Control": "private, no-store", Vary: "Accept" },
@@ -70,6 +76,8 @@ export async function GET(request: Request): Promise<NextResponse> {
         db,
         task.projectId,
         selection,
+        undefined,
+        { actorId: user.id },
       );
 
       return NextResponse.json(snapshot, {

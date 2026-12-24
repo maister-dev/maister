@@ -1839,7 +1839,7 @@ Work without platform MCP.
     // Simulate Project B catalog sync overwriting global agents.sourcePath between admission and dispatch!
     await db
       .update(agents)
-      .set({ sourcePath: agentBPath, packageInstallId: pkgBId })
+      .set({ sourcePath: agentBPath })
       .where(eq(agents.id, fixture.agentId));
 
     // 1. Canonical resolver still reads Project A's pinned install (platform_mcp: true) and Project B's (false).

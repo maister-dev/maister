@@ -69,6 +69,8 @@ export function TaskAgentLaunchControl({
   );
   const [publishBranch, setPublishBranch] = useState(false);
   const [runnerId, setRunnerId] = useState("");
+  const [executionHostChoice, setExecutionHostChoice] = useState("");
+  const [hostChoiceTouched, setHostChoiceTouched] = useState(false);
   const [reload, setReload] = useState(0);
   const [preview, setPreview] = useState<{
     key: string;
@@ -114,10 +116,75 @@ export function TaskAgentLaunchControl({
       ...(runnerId ? { runnerId } : {}),
       ...(selectPublishBranch ? { deliveryPolicy: PUBLISH_BRANCH_POLICY } : {}),
     }),
-    [taskId, agentId, workspace, runnerId, target.kind, selectPublishBranch],
+    [
+      taskId,
+      agentId,
+      workspace,
+      runnerId,
+      target.kind,
+      selectPublishBranch,
+    ],
   );
-  const key = JSON.stringify([selection, reload]);
+  const key = JSON.stringify([
+    selection,
+    executionHostChoice,
+    hostChoiceTouched,
+    reload,
+  ]);
   const currentPreview = preview?.key === key ? preview.snapshot : null;
+  const latestSnapshot = currentPreview ?? preview?.snapshot ?? null;
+  const hostChoices = useMemo(() => {
+    const merged = [
+      ...(latestSnapshot?.executionHostOptions?.hosts ?? []),
+      ...(latestSnapshot?.enrolledChoices ?? []),
+    ];
+    const unique = new Map<string, { id: string; displayName: string }>();
+
+    for (const host of merged) {
+      if (!unique.has(host.id)) unique.set(host.id, host);
+    }
+
+    return [...unique.values()];
+  }, [latestSnapshot]);
+  const defaultHostName = useMemo(() => {
+    const defaultId =
+      latestSnapshot?.executionHostOptions?.defaultExecutionHostId ?? null;
+
+    if (!defaultId) return null;
+
+    return hostChoices.find((host) => host.id === defaultId)?.displayName ?? null;
+  }, [hostChoices, latestSnapshot]);
+  const showHostSelector =
+    hostChoices.length > 0 ||
+    Boolean(latestSnapshot?.placementV2) ||
+    Boolean(replacementCurrent?.placement);
+  const effectiveHostSelectValue = hostChoiceTouched
+    ? executionHostChoice
+    : replacementCurrent?.placement?.kind === "pinned"
+      ? replacementCurrent.placement.executionHostId
+      : replacementCurrent?.placement?.kind === "anyEligible"
+        ? "anyEligible"
+        : "";
+  const pinnedReplacementHostId =
+    replacementCurrent?.placement?.kind === "pinned"
+      ? replacementCurrent.placement.executionHostId
+      : null;
+  const unavailablePinnedOption =
+    !hostChoiceTouched &&
+    pinnedReplacementHostId !== null &&
+    !hostChoices.some((host) => host.id === pinnedReplacementHostId)
+      ? [
+          {
+            value: pinnedReplacementHostId,
+            label: t("admission.reason.executionHostUnavailable"),
+            disabled: true,
+          },
+        ]
+      : [];
+  const pinnedHostId =
+    effectiveHostSelectValue && effectiveHostSelectValue !== "anyEligible"
+      ? effectiveHostSelectValue
+      : undefined;
   const blockedIsolationSlot = currentPreview?.isolation?.slots.find(
     (slot) => !slot.eligible,
   );
@@ -176,7 +243,19 @@ export function TaskAgentLaunchControl({
 
     if (deliveryPolicy)
       query.set("deliveryPolicy", JSON.stringify(deliveryPolicy));
-    if (replacementCurrent?.placement) {
+    if (hostChoiceTouched) {
+      if (executionHostChoice === "anyEligible") {
+        query.set("placement", "anyEligible");
+      } else if (executionHostChoice) {
+        if (
+          replacementCurrent?.versioned ||
+          preview?.snapshot.placementV2 ||
+          target.kind === "agent"
+        )
+          query.set("placement", "pinned");
+        query.set("executionHostId", executionHostChoice);
+      }
+    } else if (replacementCurrent?.placement) {
       const placement = replacementCurrent.placement;
 
       query.set("placement", placement.kind);
@@ -306,6 +385,8 @@ export function TaskAgentLaunchControl({
     agentId,
     workspace,
     target.kind,
+    executionHostChoice,
+    hostChoiceTouched,
     reload,
     replacementCurrent,
     intent.receipt,
@@ -329,7 +410,11 @@ export function TaskAgentLaunchControl({
         ...selection,
         expectedTaskRevision: currentPreview.taskRevision,
         expectedSettingsToken: currentPreview.settingsToken,
-        ...(placement ? { placement } : {}),
+        ...(placement
+          ? { placement }
+          : pinnedHostId
+            ? { executionHostId: pinnedHostId }
+            : {}),
         ...(replacementCurrent
           ? { expectedStateVersion: replacementCurrent.stateVersion }
           : {}),
@@ -362,6 +447,8 @@ export function TaskAgentLaunchControl({
   function newLaunch(): void {
     intent.clearCompleted();
     setReplacement(null);
+    setExecutionHostChoice("");
+    setHostChoiceTouched(false);
     resetPreview();
   }
 
@@ -401,6 +488,16 @@ export function TaskAgentLaunchControl({
                     ? { placement: receipt.placement }
                     : {}),
                 });
+                if ("placement" in receipt && receipt.placement) {
+                  setExecutionHostChoice(
+                    receipt.placement.kind === "pinned"
+                      ? receipt.placement.executionHostId
+                      : "anyEligible",
+                  );
+                } else {
+                  setExecutionHostChoice("");
+                }
+                setHostChoiceTouched(false);
                 resetPreview();
               }}
               onReset={newLaunch}
@@ -467,6 +564,43 @@ export function TaskAgentLaunchControl({
                   value={runnerId}
                   onChange={(value) => {
                     setRunnerId(value);
+                    resetPreview();
+                  }}
+                />
+              ) : null}
+              {showHostSelector ? (
+                <SelectField
+                  disabled={intent.busy}
+                  label={t("executionHost")}
+                  options={[
+                    {
+                      value: "",
+                      label: defaultHostName
+                        ? t("executionHostDefaultNamed", {
+                            name: defaultHostName,
+                          })
+                        : t("executionHostDefault"),
+                    },
+                    ...(latestSnapshot?.placementV2 ||
+                    replacementCurrent?.versioned
+                      ? [
+                          {
+                            value: "anyEligible",
+                            label: t("executionHostAutomatic"),
+                          },
+                        ]
+                      : []),
+                    ...unavailablePinnedOption,
+                    ...hostChoices.map((host) => ({
+                      value: host.id,
+                      label: host.displayName,
+                    })),
+                  ]}
+                  size="sm"
+                  value={effectiveHostSelectValue}
+                  onChange={(value) => {
+                    setExecutionHostChoice(value);
+                    setHostChoiceTouched(true);
                     resetPreview();
                   }}
                 />
@@ -561,6 +695,13 @@ export function TaskAgentLaunchControl({
                     label: slot.sessionName,
                   }))}
                 />
+              ) : null}
+              {!previewFailed &&
+              blockedIsolationSlot?.action === "choose_host" &&
+              hostChoices.length === 0 ? (
+                <p className="text-xs text-mute" role="note">
+                  {t("executionHostUnavailableHint")}
+                </p>
               ) : null}
               {!previewFailed &&
               currentLaunchRefusal &&

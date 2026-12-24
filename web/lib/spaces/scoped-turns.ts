@@ -1283,7 +1283,12 @@ export async function dispatchSpaceDiscussionTurn(
       {
         projectId: null,
         slots: [{ slotKey: "default", runnerId: runnerEntry.id }],
-        authoritySource: ["space-librarian", turn.spaceId, turn.discussionId, turn.id],
+        authoritySource: [
+          "space-librarian",
+          ...(discussion.spaceId ? [discussion.spaceId] : []),
+          turn.discussionId,
+          turn.id,
+        ],
       },
     );
 

@@ -3394,6 +3394,7 @@
     },
     "refreshPreview": "Refresh preview",
     "executionHostDefaultNamed": "Default · {name}",
+    "executionHostUnavailableHint": "No eligible execution host is available here. Configure a qualified host in project or platform settings.",
     "scheduleDefaultHost": "Scheduled runs use the project's default supervisor.",
     "returnToLaunch": "Back to launch",
     "pinnedModel": "Pinned model: {model}",
@@ -3767,6 +3768,7 @@
       "retryVerificationSuccess": "Isolation verification completed.",
       "retryVerificationPending": "Verification requested; waiting for host confirmation.",
       "retryVerificationError": "Could not verify isolation on the assigned host. Try again.",
+      "retryVerificationReadOnly": "Verification is pending. An operator with recovery access can retry verification on the assigned host.",
       "class": {
         "isolated": "Protected execution",
         "legacy": "Legacy execution"

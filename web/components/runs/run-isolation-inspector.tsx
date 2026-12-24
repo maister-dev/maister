@@ -24,6 +24,7 @@ export type RunIsolationInspectorLabels = {
   retryVerificationSuccess: string;
   retryVerificationPending: string;
   retryVerificationError: string;
+  retryVerificationReadOnly?: string;
   class: Record<RunIsolationSlot["class"], string>;
   status: Record<RunIsolationSlot["status"], string>;
   os: Record<NonNullable<RunIsolationSlot["os"]>, string>;
@@ -37,19 +38,15 @@ type Props = {
   runId: string;
   initial: RunIsolationProjection;
   labels: RunIsolationInspectorLabels;
+  canRetryVerification?: boolean;
 };
 
-type Refresh = {
+type ProjectionState = {
   runId: string;
   initial: RunIsolationProjection;
-  tick: number;
-  value: RunIsolationProjection | null;
-};
-
-type ManualOverride = {
-  runId: string;
-  initial: RunIsolationProjection;
-  value: RunIsolationProjection;
+  /** `undefined` = authorized refresh in flight (e.g. post-reconnect reauth); `null` = unavailable/refused. */
+  value: RunIsolationProjection | null | undefined;
+  needsReauth: boolean;
 };
 
 type RetryFeedback = {
@@ -95,6 +92,7 @@ export function RunIsolationInspector({
   runId,
   initial,
   labels,
+  canRetryVerification = false,
 }: Props): ReactElement | null {
   const visible = useContext(InspectorVisibilityContext);
   const {
@@ -103,18 +101,29 @@ export function RunIsolationInspector({
     liveness,
     error: streamError,
   } = useRunPageStream(runId, false);
-  const [refresh, setRefresh] = useState<Refresh | null>(null);
-  const [manualOverride, setManualOverride] = useState<ManualOverride | null>(
-    null,
-  );
+  const [projection, setProjection] = useState<ProjectionState | null>(null);
   const [retrying, setRetrying] = useState(false);
   const retryInFlight = useRef(false);
+  const requestGenRef = useRef(0);
+  const activeControllerRef = useRef<AbortController | null>(null);
+  const wasDisconnectedRef = useRef(false);
+  const lastFetchedTickRef = useRef<{
+    runId: string;
+    initial: RunIsolationProjection;
+    tick: number;
+  } | null>(null);
   const [retryFeedback, setRetryFeedback] = useState<RetryFeedback | null>(
     null,
   );
   const sectionRef = useRef<HTMLElement | null>(null);
   const lastRetryTriggerRef = useRef<HTMLElement | null>(null);
   const pendingFocusRestore = useRef(false);
+
+  const streamDisconnected =
+    status === "closed" &&
+    (liveness === "reconnecting" ||
+      liveness === "disconnected" ||
+      Boolean(streamError));
 
   useEffect(() => {
     if (retrying || !pendingFocusRestore.current) return;
@@ -126,11 +135,66 @@ export function RunIsolationInspector({
     }
   }, [retrying]);
 
+  // Abort any in-flight request when switching runs or unmounting.
   useEffect(() => {
-    if (!visible || status !== "open" || isolationTick === 0) return;
+    wasDisconnectedRef.current = false;
+    lastFetchedTickRef.current = null;
 
+    return () => {
+      activeControllerRef.current?.abort();
+      activeControllerRef.current = null;
+      requestGenRef.current += 1;
+      retryInFlight.current = false;
+    };
+  }, [runId, initial]);
+
+  // On stream disconnect, immediately invalidate any in-flight request and
+  // require fresh authorization before showing proof again after reconnect.
+  useEffect(() => {
+    if (!streamDisconnected) return;
+    wasDisconnectedRef.current = true;
+    activeControllerRef.current?.abort();
+    activeControllerRef.current = null;
+    requestGenRef.current += 1;
+    setProjection({
+      runId,
+      initial,
+      value: null,
+      needsReauth: true,
+    });
+  }, [initial, runId, streamDisconnected]);
+
+  useEffect(() => {
+    if (!visible || status !== "open") return;
+    const reconnected = wasDisconnectedRef.current;
+    const prevTick =
+      lastFetchedTickRef.current?.runId === runId &&
+      lastFetchedTickRef.current.initial === initial
+        ? lastFetchedTickRef.current.tick
+        : 0;
+    const tickAdvanced = isolationTick > 0 && isolationTick !== prevTick;
+
+    if (!reconnected && !tickAdvanced) return;
+
+    wasDisconnectedRef.current = false;
+    lastFetchedTickRef.current = { runId, initial, tick: isolationTick };
+
+    activeControllerRef.current?.abort();
     const controller = new AbortController();
+
+    activeControllerRef.current = controller;
+    const generation = ++requestGenRef.current;
     const { signal } = controller;
+
+    if (reconnected) {
+      // Never flash cached proof on reconnect before fresh authorization completes.
+      setProjection({
+        runId,
+        initial,
+        value: undefined,
+        needsReauth: true,
+      });
+    }
 
     async function read(): Promise<void> {
       let value: RunIsolationProjection | null = null;
@@ -153,37 +217,62 @@ export function RunIsolationInspector({
         // Hide the earlier proof when the authorized snapshot cannot be read.
       }
 
-      if (!signal.aborted) {
-        setRefresh({ runId, initial, tick: isolationTick, value });
-        setManualOverride((current) =>
-          current?.runId === runId && current.initial === initial
-            ? null
-            : current,
-        );
+      if (!signal.aborted && generation === requestGenRef.current) {
+        setProjection({
+          runId,
+          initial,
+          value,
+          needsReauth: false,
+        });
       }
     }
 
     void read();
 
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      if (activeControllerRef.current === controller)
+        activeControllerRef.current = null;
+    };
   }, [initial, isolationTick, runId, status, visible]);
 
   async function handleRetryVerification(
     trigger: HTMLElement | null,
   ): Promise<void> {
-    if (retryInFlight.current) return;
+    if (!canRetryVerification || retryInFlight.current) return;
     retryInFlight.current = true;
     lastRetryTriggerRef.current = trigger;
     setRetrying(true);
     setRetryFeedback(null);
 
+    activeControllerRef.current?.abort();
+    const controller = new AbortController();
+
+    activeControllerRef.current = controller;
+    const generation = ++requestGenRef.current;
+    const { signal } = controller;
+
     try {
       const response = await fetch(
         `/api/runs/${encodeURIComponent(runId)}/isolation/retry-verification`,
-        { method: "POST", cache: "no-store" },
+        { method: "POST", cache: "no-store", signal },
       );
 
+      if (signal.aborted || generation !== requestGenRef.current) return;
+
       if (!response.ok) {
+        if (
+          response.status === 401 ||
+          response.status === 403 ||
+          response.status === 404
+        ) {
+          setProjection({
+            runId,
+            initial,
+            value: null,
+            needsReauth: false,
+          });
+        }
         setRetryFeedback({
           runId,
           tone: "alert",
@@ -197,8 +286,15 @@ export function RunIsolationInspector({
         isolation?: RunIsolationProjection;
       };
 
+      if (signal.aborted || generation !== requestGenRef.current) return;
+
       if (isolation?.version === 1 && Array.isArray(isolation.slots)) {
-        setManualOverride({ runId, initial, value: isolation });
+        setProjection({
+          runId,
+          initial,
+          value: isolation,
+          needsReauth: false,
+        });
       }
 
       setRetryFeedback({
@@ -210,37 +306,36 @@ export function RunIsolationInspector({
             : labels.retryVerificationPending,
       });
     } catch {
+      if (signal.aborted || generation !== requestGenRef.current) return;
       setRetryFeedback({
         runId,
         tone: "alert",
         message: labels.retryVerificationError,
       });
     } finally {
+      if (activeControllerRef.current === controller)
+        activeControllerRef.current = null;
       retryInFlight.current = false;
       pendingFocusRestore.current = true;
       setRetrying(false);
     }
   }
 
-  const streamDisconnected =
-    status === "closed" &&
-    (liveness === "reconnecting" ||
-      liveness === "disconnected" ||
-      Boolean(streamError));
-  const hasRefreshForContext =
-    refresh?.runId === runId && refresh.initial === initial;
-  const hasOverrideForContext =
-    manualOverride?.runId === runId && manualOverride.initial === initial;
-  const evidence = streamDisconnected
+  const hasProjectionForContext =
+    projection?.runId === runId && projection.initial === initial;
+  const evidence: RunIsolationProjection | null | undefined = streamDisconnected
     ? null
-    : hasOverrideForContext
-      ? manualOverride.value
-      : hasRefreshForContext
-        ? refresh.value
-        : initial;
+    : hasProjectionForContext
+      ? projection.needsReauth
+        ? undefined
+        : projection.value
+      : initial;
 
   if (evidence?.slots.length === 0) return null;
 
+  const hasRetryableSlot = Boolean(
+    evidence?.slots.some((slot) => slot.action === "retry_verification"),
+  );
   const activeFeedback =
     retryFeedback?.runId === runId ? retryFeedback : null;
 
@@ -256,70 +351,81 @@ export function RunIsolationInspector({
         {labels.heading}
       </h3>
       {evidence ? (
-        <ul className="mt-2 flex list-none flex-col gap-2 p-0 text-[13px] text-ink">
-          {evidence.slots.map((slot) => (
-            <li
-              key={slot.slotKey}
-              className="flex flex-col gap-1 border-b border-line pb-2 last:border-0 last:pb-0"
-            >
-              <div>
-                <StatusChip
-                  casing="normal"
-                  className="max-w-full whitespace-normal text-left"
-                  tone={STATUS_TONE[slot.status]}
-                >
-                  <span aria-hidden="true">{STATUS_GLYPH[slot.status]}</span>
-                  <span>
-                    {labels.class[slot.class]} · {labels.status[slot.status]}
-                  </span>
-                </StatusChip>
-              </div>
-              {slot.os ? <p>{labels.os[slot.os]}</p> : null}
-              {slot.workspace ? (
-                <p>{labels.workspace[slot.workspace]}</p>
-              ) : null}
-              {slot.class === "isolated" ? (
+        <>
+          <ul className="mt-2 flex list-none flex-col gap-2 p-0 text-[13px] text-ink">
+            {evidence.slots.map((slot) => (
+              <li
+                key={slot.slotKey}
+                className="flex flex-col gap-1 border-b border-line pb-2 last:border-0 last:pb-0"
+              >
                 <div>
                   <StatusChip
                     casing="normal"
                     className="max-w-full whitespace-normal text-left"
-                    size="sm"
-                    tone={RETIREMENT_TONE[slot.retirement]}
+                    tone={STATUS_TONE[slot.status]}
                   >
-                    <span aria-hidden="true">
-                      {RETIREMENT_GLYPH[slot.retirement]}
+                    <span aria-hidden="true">{STATUS_GLYPH[slot.status]}</span>
+                    <span>
+                      {labels.class[slot.class]} · {labels.status[slot.status]}
                     </span>
-                    <span>{labels.retirement[slot.retirement]}</span>
                   </StatusChip>
                 </div>
-              ) : null}
-              {slot.limitingLayer ? (
-                <p>{labels.limitingLayer[slot.limitingLayer]}</p>
-              ) : null}
-              {slot.action ? <p>{labels.action[slot.action]}</p> : null}
-              {slot.action === "retry_verification" ? (
-                <div className="pt-1">
-                  <Button
-                    disabled={retrying}
-                    isDisabled={retrying}
-                    size="sm"
-                    type="button"
-                    variant="secondary"
-                    onClick={(event) =>
-                      void handleRetryVerification(
-                        event.currentTarget as HTMLElement,
-                      )
-                    }
-                  >
-                    {retrying
-                      ? labels.retryingVerification
-                      : labels.retryVerification}
-                  </Button>
-                </div>
-              ) : null}
-            </li>
-          ))}
-        </ul>
+                {slot.os ? <p>{labels.os[slot.os]}</p> : null}
+                {slot.workspace ? (
+                  <p>{labels.workspace[slot.workspace]}</p>
+                ) : null}
+                {slot.class === "isolated" ? (
+                  <div>
+                    <StatusChip
+                      casing="normal"
+                      className="max-w-full whitespace-normal text-left"
+                      size="sm"
+                      tone={RETIREMENT_TONE[slot.retirement]}
+                    >
+                      <span aria-hidden="true">
+                        {RETIREMENT_GLYPH[slot.retirement]}
+                      </span>
+                      <span>{labels.retirement[slot.retirement]}</span>
+                    </StatusChip>
+                  </div>
+                ) : null}
+                {slot.limitingLayer ? (
+                  <p>{labels.limitingLayer[slot.limitingLayer]}</p>
+                ) : null}
+                {slot.action ? <p>{labels.action[slot.action]}</p> : null}
+              </li>
+            ))}
+          </ul>
+          {hasRetryableSlot ? (
+            canRetryVerification ? (
+              <div className="mt-2 border-t border-line pt-2">
+                <Button
+                  disabled={retrying}
+                  isDisabled={retrying}
+                  size="sm"
+                  type="button"
+                  variant="secondary"
+                  onClick={(event) =>
+                    void handleRetryVerification(
+                      event.currentTarget as HTMLElement,
+                    )
+                  }
+                >
+                  {retrying
+                    ? labels.retryingVerification
+                    : labels.retryVerification}
+                </Button>
+              </div>
+            ) : labels.retryVerificationReadOnly ? (
+              <p
+                className="mt-2 border-t border-line pt-2 text-xs text-mute"
+                role="note"
+              >
+                {labels.retryVerificationReadOnly}
+              </p>
+            ) : null
+          ) : null}
+        </>
       ) : (
         <p className="mt-2 text-[13px] text-mute" role="status">
           {evidence === null ? labels.unavailable : labels.checking}

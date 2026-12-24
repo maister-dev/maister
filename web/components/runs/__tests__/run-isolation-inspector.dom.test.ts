@@ -553,6 +553,7 @@ it("handles interactive Retry verification with duplicate-submit guard, projecti
           runId: "run-held",
           initial: held,
           labels: messages.run.isolation,
+          canRetryVerification: true,
         }),
       ),
     ),
@@ -612,6 +613,7 @@ it("handles interactive Retry verification with duplicate-submit guard, projecti
           runId: "run-held-2",
           initial: held,
           labels: messages.run.isolation,
+          canRetryVerification: true,
         }),
       ),
     ),
@@ -627,4 +629,272 @@ it("handles interactive Retry verification with duplicate-submit guard, projecti
     "Could not verify isolation on the assigned host. Try again.",
   );
   expect(document.activeElement).toBe(retryBtn2);
+});
+
+it("UI-P2-1 prevents late GET or late POST responses from overwriting newer verification or refusal and hides cached proof across reconnect", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+  const requests: Array<{
+    url: string;
+    method: string;
+    deferred: ReturnType<typeof Promise.withResolvers<Response>>;
+  }> = [];
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((url: string, init?: RequestInit) => {
+      const deferred = Promise.withResolvers<Response>();
+
+      requests.push({
+        url,
+        method: init?.method ?? "GET",
+        deferred,
+      });
+
+      return deferred.promise;
+    }),
+  );
+
+  const held: RunIsolationProjection = {
+    version: 1,
+    slots: [
+      {
+        slotKey: "slot-race",
+        class: "isolated",
+        status: "verified",
+        os: "darwin",
+        workspace: "worktree",
+        retirement: "held",
+        limitingLayer: "host",
+        action: "retry_verification",
+      },
+    ],
+  };
+  const verified: RunIsolationProjection = {
+    version: 1,
+    slots: [
+      {
+        ...held.slots[0]!,
+        retirement: "verified",
+        limitingLayer: null,
+        action: null,
+      },
+    ],
+  };
+
+  div = document.createElement("div");
+  document.body.append(div);
+  root = createRoot(div);
+
+  const renderStream = (
+    overrides: Partial<{
+      isolationTick: number;
+      status: "open" | "closed";
+      liveness: "live" | "reconnecting" | "disconnected" | "closed";
+      error: string | null;
+    }> = {},
+  ) =>
+    act(async () =>
+      root?.render(
+        withChildren(
+          RunStreamValueProvider,
+          {
+            runId: "run-race",
+            stream: {
+              events: [],
+              eventCount: overrides.isolationTick ?? 0,
+              workspaceTick: 0,
+              usageTick: 0,
+              isolationTick: overrides.isolationTick ?? 0,
+              status: overrides.status ?? "open",
+              liveness: overrides.liveness ?? "live",
+              lastEventId: null,
+              error: overrides.error ?? null,
+              reconnect: vi.fn(),
+            },
+          },
+          createElement(RunIsolationInspector, {
+            runId: "run-race",
+            initial: held,
+            labels: messages.run.isolation,
+            canRetryVerification: true,
+          }),
+        ),
+      ),
+    );
+
+  // 1. Automatic GET starts (gen 1), then manual POST retry starts & finishes (gen 2).
+  // Late GET (gen 1) resolving with stale held data MUST NOT replace gen 2 verified proof.
+  await renderStream({ isolationTick: 1 });
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.method).toBe("GET");
+
+  const retryButton = div.querySelector("button")!;
+
+  act(() => retryButton.click());
+  expect(requests).toHaveLength(2);
+  expect(requests[1]?.method).toBe("POST");
+
+  await act(async () =>
+    requests[1]!.deferred.resolve(Response.json({ isolation: verified })),
+  );
+  expect(div.textContent).toContain("Scope retirement verified");
+
+  // Resolve stale gen 1 GET late: must be ignored!
+  await act(async () =>
+    requests[0]!.deferred.resolve(Response.json({ isolation: held })),
+  );
+  expect(div.textContent).toContain("Scope retirement verified");
+  expect(div.textContent).not.toContain("Scope held pending proof");
+
+  // 2. Reconnect after disconnect MUST NOT flash cached proof before fresh GET authorizes.
+  await renderStream({
+    isolationTick: 1,
+    status: "closed",
+    liveness: "reconnecting",
+    error: "lost",
+  });
+  expect(div.textContent).not.toContain("Scope retirement verified");
+  expect(div.textContent).toContain("Isolation evidence unavailable");
+
+  // Reconnect with same isolationTick: shows checking state until fresh GET finishes.
+  await renderStream({ isolationTick: 1, status: "open", liveness: "live" });
+  expect(requests).toHaveLength(3);
+  expect(requests[2]?.method).toBe("GET");
+  expect(div.textContent).toContain("Checking isolation evidence");
+  expect(div.textContent).not.toContain("Scope retirement verified");
+
+  // Restore held state so we can test late POST vs newer 403 refusal.
+  await act(async () =>
+    requests[2]!.deferred.resolve(Response.json({ isolation: held })),
+  );
+  expect(div.textContent).toContain("Scope held pending proof");
+
+  // 3. Start manual POST retry (gen N), then newer GET arrives & returns 403 refusal (gen N+1).
+  // Late POST resolving with 200 verified MUST NOT restore proof after authorization refusal!
+  const container = div;
+
+  if (!container) throw new Error("Expected rendered inspector container");
+  act(() => container.querySelector("button")!.click());
+  expect(requests).toHaveLength(4);
+  expect(requests[3]?.method).toBe("POST");
+
+  await renderStream({ isolationTick: 2, status: "open", liveness: "live" });
+  expect(requests).toHaveLength(5);
+  expect(requests[4]?.method).toBe("GET");
+
+  await act(async () =>
+    requests[4]!.deferred.resolve(new Response(null, { status: 403 })),
+  );
+  expect(div.textContent).toContain("Isolation evidence unavailable");
+  expect(div.textContent).not.toContain("Scope held pending proof");
+
+  await act(async () =>
+    requests[3]!.deferred.resolve(Response.json({ isolation: verified })),
+  );
+  expect(div.textContent).toContain("Isolation evidence unavailable");
+  expect(div.textContent).not.toContain("Scope retirement verified");
+});
+
+it("UI-P3 renders one Run-wide Retry button for authorized operators and hides it for read-only viewers", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+  const twoHeldSlots: RunIsolationProjection = {
+    version: 1,
+    slots: [
+      {
+        slotKey: "slot-a",
+        class: "isolated",
+        status: "verified",
+        os: "darwin",
+        workspace: "worktree",
+        retirement: "held",
+        limitingLayer: "host",
+        action: "retry_verification",
+      },
+      {
+        slotKey: "slot-b",
+        class: "isolated",
+        status: "verified",
+        os: "darwin",
+        workspace: "worktree",
+        retirement: "held",
+        limitingLayer: "host",
+        action: "retry_verification",
+      },
+    ],
+  };
+
+  div = document.createElement("div");
+  document.body.append(div);
+  root = createRoot(div);
+
+  const closedStream = {
+    events: [],
+    eventCount: 0,
+    workspaceTick: 0,
+    usageTick: 0,
+    isolationTick: 0,
+    status: "closed" as const,
+    liveness: "closed" as const,
+    lastEventId: null,
+    error: null,
+    reconnect: vi.fn(),
+  };
+
+  // Authorized operator sees exactly ONE Run-level Retry button across multiple held slots.
+  await act(async () =>
+    root?.render(
+      withChildren(
+        RunStreamValueProvider,
+        { runId: "run-two-held", stream: closedStream },
+        createElement(RunIsolationInspector, {
+          runId: "run-two-held",
+          initial: twoHeldSlots,
+          labels: messages.run.isolation,
+          canRetryVerification: true,
+        }),
+      ),
+    ),
+  );
+  expect(div.querySelectorAll("button")).toHaveLength(1);
+  expect(div.querySelector("button")?.textContent).toBe("Retry verification");
+
+  // Read-only viewer (default/false) sees ZERO Retry buttons and a passive note in EN & RU.
+  await act(async () =>
+    root?.render(
+      withChildren(
+        RunStreamValueProvider,
+        { runId: "run-two-held", stream: closedStream },
+        createElement(RunIsolationInspector, {
+          runId: "run-two-held",
+          initial: twoHeldSlots,
+          labels: messages.run.isolation,
+          canRetryVerification: false,
+        }),
+      ),
+    ),
+  );
+  expect(div.querySelectorAll("button")).toHaveLength(0);
+  expect(div.textContent).toContain(
+    messages.run.isolation.retryVerificationReadOnly,
+  );
+
+  await act(async () =>
+    root?.render(
+      withChildren(
+        RunStreamValueProvider,
+        { runId: "run-two-held", stream: closedStream },
+        createElement(RunIsolationInspector, {
+          runId: "run-two-held",
+          initial: twoHeldSlots,
+          labels: messagesRu.run.isolation,
+        }),
+      ),
+    ),
+  );
+  expect(div.querySelectorAll("button")).toHaveLength(0);
+  expect(div.textContent).toContain(
+    messagesRu.run.isolation.retryVerificationReadOnly,
+  );
 });

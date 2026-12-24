@@ -6,7 +6,10 @@ import type { TaskLaunchReceipt } from "./launch-types";
 import type { TaskQualificationSummary } from "./qualification-queries";
 import type { StoredDeliveryPolicy } from "@/lib/runs/delivery-policy";
 import type { ExecutionPolicy } from "@/lib/runs/execution-policy";
-import type { TaskLaunchHostSelection } from "@/lib/execution-host/project-preference";
+import type {
+  TaskLaunchHostOptions,
+  TaskLaunchHostSelection,
+} from "@/lib/execution-host/project-preference";
 import type { TaskLaunchPlacementPolicy } from "./launch-schema";
 import type { TaskLaunchLifecycle } from "./launch-v2-receipt";
 
@@ -25,7 +28,10 @@ import {
   taskLaunchPolicyRawMetadataToken,
 } from "./launch-resolution";
 import { requiresVersionedTaskLaunchPlacement } from "./launch-intent";
-import { taskLaunchV2Preview } from "./launch-v2";
+import {
+  projectEnrolledLaunchChoices,
+  taskLaunchV2Preview,
+} from "./launch-v2";
 
 import { tasks, projects } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -121,6 +127,9 @@ export type TaskLaunchOptionsSnapshot = Readonly<{
   activeLaunch: TaskLaunchReceipt | null;
   target: TaskLaunchOptionsTarget | null;
   executionHostSelection?: TaskLaunchHostSelection;
+  executionHostOptions?: TaskLaunchHostOptions;
+  enrolledChoices?: ReadonlyArray<Readonly<{ id: string; displayName: string }>>;
+  enrolledChoicesCursor?: string;
   placementV2?: TaskLaunchPlacementPolicy;
   activeVersionedLaunch?: TaskLaunchLifecycle | null;
   isolation: TaskIsolationPreview;
@@ -137,6 +146,7 @@ export async function taskLaunchOptionsSnapshot(
   projectId: string,
   selection: TaskLaunchOptionsRequest,
   agentPlacement?: AgentLaunchPlacementPreview,
+  viewer?: Readonly<{ actorId?: string }>,
 ): Promise<TaskLaunchOptionsSnapshot> {
   const [row] = await db
     .select({ task: tasks, project: projects })
@@ -219,12 +229,28 @@ export async function taskLaunchOptionsSnapshot(
 
     return { settings, settingsToken: request.expectedSettingsToken };
   })();
-  const [state, runners] = await Promise.all([
-    taskLaunchPreviewState(db, row.task.id),
-    loadProjectRunnerCatalog(db, row.project, {
-      executionHostId: selection.executionHostId,
-    }),
-  ]);
+  const [state, runners, directFallbackPlacement, enrolled] = await Promise.all(
+    [
+      taskLaunchPreviewState(db, row.task.id),
+      loadProjectRunnerCatalog(db, row.project, {
+        executionHostId: selection.executionHostId,
+      }),
+      placement
+        ? Promise.resolve(null)
+        : resolveTaskLaunchPlacement(db, row.project, undefined).catch(
+            () => null,
+          ),
+      viewer?.actorId
+        ? projectEnrolledLaunchChoices(
+            db,
+            row.project,
+            viewer.actorId,
+          ).catch(() => ({ hosts: [], nextCursor: null }))
+        : Promise.resolve(null),
+    ],
+  );
+  const executionHostOptions =
+    placement?.hostOptions ?? directFallbackPlacement?.hostOptions;
   const previewSelection = {
     projectId,
     flowRevisionId: settings.flowRevisionId ?? undefined,
@@ -287,6 +313,15 @@ export async function taskLaunchOptionsSnapshot(
       ? { activeVersionedLaunch: agentPlacement.activeLaunch }
       : {}),
     ...(placement ? { executionHostSelection: placement.selection } : {}),
+    ...(executionHostOptions ? { executionHostOptions } : {}),
+    ...(enrolled?.hosts.length
+      ? {
+          enrolledChoices: enrolled.hosts,
+          ...(enrolled.nextCursor
+            ? { enrolledChoicesCursor: enrolled.nextCursor }
+            : {}),
+        }
+      : {}),
     isolation,
     ...state,
     target: {

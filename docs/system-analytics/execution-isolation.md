@@ -217,9 +217,12 @@ The [cleanup owner](../../web/lib/gc/operational-remote-disposition.ts)
 folds the matching creation receipt before preservation and release.
 Pending physical retirement holds the workspace regardless of Run status.
 An exact retry while the original incarnation is live returns that incarnation.
-After checkpoint the same command is fenced. The pre-resume integrity check
-uses the original baseline. A clean verdict alone cannot authorize a new
-assignment to resume the protected operational session.
+After checkpoint the same command is fenced. Same-host operational resume
+authorizes a successor assignment created by idle wake (`placementReason = "resume"`
+with a strictly newer assignment epoch) only when the original baseline,
+checkpointed ACP handle, matching host/store/workspace generation, confirmed
+prior-scope retirement and a clean `pre_resume` V3 integrity verdict all agree;
+a clean verdict alone cannot authorize an unrelated assignment or stale epoch.
 
 On operational cleanup the [archive owner](../../supervisor/src/workspace-archive.ts)
 uses the sealed archive's parent commit as the expected worktree head.
