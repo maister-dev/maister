@@ -462,8 +462,9 @@ function seedProtectedLiveSession(input: {
 }
 
 describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
-  it("POST /sessions admits omitted sessionName, allowlist egress, HTTPS MCP, Flow platform_mcp, and company MCP", async () => {
-    if (process.platform !== "darwin") return;
+  it.runIf(process.platform === "darwin")(
+    "POST /sessions admits omitted sessionName, allowlist egress, HTTPS MCP, Flow platform_mcp, and company MCP",
+    async () => {
     const root = await makeTempDir("p2-create-modes-");
     const state = openHostState({ stateDir: join(root, "db") });
 
@@ -1281,7 +1282,7 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
         enteredLaunch = resolve;
       });
 
-    const { app } = createProtectedApp({
+    const { app, registry } = createProtectedApp({
       state,
       runtimeRoot: root,
       installedRelease: release,
@@ -1552,7 +1553,23 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
     expect(lowerStop.statusCode).toBe(409);
     expect(lowerStop.json().code).toBe("FENCED");
 
-    // Higher-epoch Stop (epoch 3 > 2) succeeds with 204, emits session.command, and updates fence
+    // Seed a live sibling session on the same run under epoch 2 (separate worktree)
+    // to verify P1-04: higher-epoch DELETE on a pending protected create must also
+    // evict lower-epoch live sibling sessions before returning 204.
+    const siblingWs = join(root, "ws-sibling");
+
+    await mkdir(siblingWs, { mode: 0o700 });
+    const sibling = seedProtectedLiveSession({
+      state,
+      registry,
+      workspaceDir: siblingWs,
+      runId: run1,
+      assignmentId: a1,
+      epoch: 2,
+    });
+
+    // Higher-epoch Stop (epoch 3 > 2) succeeds with 204, evicts epoch-2 sibling,
+    // emits session.command, and updates fence
     const higherStopEnvelope = envelope("session.delete", {
       hostKey: state.hostKey,
       runId: run1,
@@ -1568,6 +1585,8 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
 
     expect(higherStop.statusCode, higherStop.body).toBe(204);
     expect(currentLaunchSignal?.aborted).toBe(true);
+    expect(sibling.child.killed).toBe(true);
+    expect(registry.get(sibling.hostSessionId)?.record.fencedByEpoch).toBe(3);
     const createResult1 = await createPromise1;
 
     expect(createResult1.statusCode).toBe(409);
@@ -1575,6 +1594,26 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
       assignmentId: a2,
       epoch: 3,
     });
+
+    // Mismatched terminal DELETE replay with epoch 4 must be rejected 409
+    // WITHOUT advancing run_fences to epoch 4.
+    const mutatedReplay = await app.inject({
+      method: "DELETE",
+      url: `/sessions/${pendingSessionId}`,
+      headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
+      payload: {
+        ...higherStopEnvelope,
+        fence: {
+          hostKey: state.hostKey,
+          runId: run1,
+          assignmentId: randomUUID(),
+          assignmentEpoch: 4,
+        },
+      },
+    });
+
+    expect(mutatedReplay.statusCode).toBe(409);
+    expect(state.getFence(run1)?.epoch).toBe(3);
 
     // Outbox has canonical session.command event for the pending delete
     const events1 = state.runtimeEventsAfter(
@@ -1783,7 +1822,7 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
     });
   });
 
-  it("workspace.run crash recovery settles interrupted accepted commands via GET /v1/commands/:id and clears outstandingWorkspaceWorkloads()", async () => {
+  it("P1-01: same-OS-boot supervisor restart holds pending unregistered workspace.run instead of fabricating no_start", async () => {
     const root = await makeTempDir("p2-ws-recover-");
     const dbDir = join(root, "db");
     const wsDir = join(root, "ws");
@@ -1800,6 +1839,7 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
     const polDigest = "b".repeat(64);
     const reqDigest = "c".repeat(64);
     const authDigest = "d".repeat(64);
+    const physicalKey = workspaceIsolationKey(wsDir);
 
     firstState.setFence(runId, assignmentId, 1);
     firstState.insertWorkspace({
@@ -1853,26 +1893,62 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
         authorityDigest: authDigest,
         requestDigest: reqDigest,
         workspace: { handle, generation: 1 },
-        physical: { key: workspaceIsolationKey(wsDir), generation: 1 },
+        physical: { key: physicalKey, generation: 1 },
         nextRetryAt: at,
       },
     );
     expect(firstState.outstandingWorkspaceWorkloads()).toBe(true);
     firstState.close();
 
-    // Restart supervisor (new bootId): pending un-registered workspace.run from prior boot recovers cleanly
+    // Restart supervisor on the SAME OS boot (new bootId only): a crash between
+    // native bootstrap and registration cannot be proven no_start. Scope MUST
+    // move to held (scope_unverified) and keep workspace/quiescence held.
     const reopened = openHostState({ stateDir: dbDir });
 
     cleanupStates.push(reopened);
+    expect(reopened.recoverAcceptedPromptReceipts()).toBe(0);
+    expect(reopened.isolation.getCommand(commandId)).toMatchObject({
+      phase: "held",
+      hold_reason: "scope_unverified",
+      retirement_kind: null,
+    });
+    expect(reopened.outstandingWorkspaceWorkloads()).toBe(true);
+    expect(reopened.isolation.hasWorkspaceHold(physicalKey)).toBe(true);
+
     const { app } = createProtectedApp({ state: reopened, runtimeRoot: root });
-    const res = await app.inject({
+    const heldRes = await app.inject({
       method: "GET",
       url: `/v1/commands/${commandId}`,
       headers: { [EXECUTION_HOST_KEY_HEADER]: reopened.hostKey },
     });
 
-    expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({
+    expect(heldRes.statusCode).toBe(200);
+    expect(heldRes.json()).toMatchObject({
+      commandId,
+      phase: "accepted",
+    });
+    expect(reopened.outstandingWorkspaceWorkloads()).toBe(true);
+    expect(reopened.isolation.hasWorkspaceHold(physicalKey)).toBe(true);
+
+    // Only positive retirement proof (e.g., driver-verified no_start or
+    // scope_empty / os_boot_changed) settles the receipt and clears holds.
+    reopened.isolation.retire({
+      executionId,
+      capabilityDigest: capDigest,
+      policyDigest: polDigest,
+      requestDigest: reqDigest,
+      kind: "no_start",
+      retirementDigest: "e".repeat(64),
+    });
+
+    const settledRes = await app.inject({
+      method: "GET",
+      url: `/v1/commands/${commandId}`,
+      headers: { [EXECUTION_HOST_KEY_HEADER]: reopened.hostKey },
+    });
+
+    expect(settledRes.statusCode).toBe(200);
+    expect(settledRes.json()).toMatchObject({
       commandId,
       phase: "rejected",
       refusal: { details: { reason: "isolation_unavailable" } },
@@ -1882,7 +1958,189 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
       },
     });
     expect(reopened.outstandingWorkspaceWorkloads()).toBe(false);
+    expect(reopened.isolation.hasWorkspaceHold(physicalKey)).toBe(false);
     expect(reopened.isolation.getCommand(commandId)?.phase).toBe("retired");
+  });
+
+  it("P1-01 + F12: workspace_command and acp_session enforce symmetric physical workspace exclusion and atomic workload registration", async () => {
+    const root = await makeTempDir("p2-f12-excl-");
+    const wsDir = join(root, "ws");
+
+    await mkdir(wsDir, { mode: 0o700 });
+    const state = openHostState({ stateDir: join(root, "db") });
+
+    cleanupStates.push(state);
+    const runId = `run-f12-${randomUUID().slice(0, 8)}`;
+    const assignmentId = randomUUID();
+    const wsCmdId = randomUUID();
+    const wsExecId = randomUUID();
+    const acpCmdId = randomUUID();
+    const acpExecId = randomUUID();
+    const handle = `ws_${randomUUID().replaceAll("-", "")}`;
+    const at = new Date().toISOString();
+    const capDigest = "a".repeat(64);
+    const polDigest = "b".repeat(64);
+    const reqDigest = "c".repeat(64);
+    const authDigest = "d".repeat(64);
+    const physicalKey = workspaceIsolationKey(wsDir);
+
+    state.setFence(runId, assignmentId, 1);
+    state.insertWorkspace({
+      id: handle,
+      runId,
+      projectSlug: "fixture",
+      kind: "directory",
+      path: wsDir,
+      realPath: wsDir,
+      repoPath: null,
+      runDir: root,
+      adoptedAt: at,
+      releasedAt: null,
+      contextMounts: null,
+    });
+    state.putReceipt(
+      {
+        commandId: wsCmdId,
+        runId,
+        assignmentId,
+        epoch: 1,
+        hostKey: state.hostKey,
+        kind: "workspace.run",
+        hostSessionId: null,
+        requestVersion: 1,
+        requestSchema: WORKSPACE_COMMAND_SCHEMA,
+        requestDigest: reqDigest,
+        eventId: null,
+        phase: "accepted",
+        httpStatus: 202,
+        body: {
+          operationId: WORKSPACE_RUN_OPERATION,
+          workspaceTarget: { kind: "workspace", handle, generation: 1 },
+        },
+        receivedAt: at,
+        completedAt: null,
+      },
+      { kind: "new_work" },
+      {
+        executionId: wsExecId,
+        owner: {
+          kind: "workspace_command",
+          commandId: wsCmdId,
+          runId,
+          assignmentId,
+          epoch: 1,
+        },
+        driver: "darwin_seatbelt",
+        capabilityDigest: capDigest,
+        policyDigest: polDigest,
+        authorityDigest: authDigest,
+        requestDigest: reqDigest,
+        workspace: { handle, generation: 1 },
+        physical: { key: physicalKey, generation: 1 },
+        nextRetryAt: at,
+      },
+    );
+
+    // Atomic recordWorkspaceWorkloadProcess + isolation registration: a failing
+    // isolation proof must roll back $.workspaceProcess so both stay consistent.
+    expect(() =>
+      state.recordWorkspaceWorkloadProcess(wsCmdId, 4242, physicalKey, undefined, {
+        executionId: wsExecId,
+        capabilityDigest: "0".repeat(64), // deliberate mismatch
+        policyDigest: polDigest,
+        requestDigest: reqDigest,
+        witness: { driver: "darwin_seatbelt", scopeKey: "999", monitorPid: 4242 },
+      }),
+    ).toThrow();
+    expect(
+      (state.getReceipt(wsCmdId)?.body as { workspaceProcess?: unknown })
+        ?.workspaceProcess,
+    ).toBeUndefined();
+    expect(state.isolation.getCommand(wsCmdId)?.phase).toBe("pending");
+
+    // F12: protected acp_session reservation targeting the held physical
+    // workspace must be rejected symmetrically at isolation-store level.
+    expect(() =>
+      state.putReceipt(
+        {
+          commandId: acpCmdId,
+          runId,
+          assignmentId,
+          epoch: 1,
+          hostKey: state.hostKey,
+          kind: "session.create",
+          hostSessionId: null,
+          requestVersion: 2,
+          requestSchema: null,
+          requestDigest: "e".repeat(64),
+          eventId: null,
+          phase: "accepted",
+          httpStatus: 202,
+          body: {},
+          receivedAt: at,
+          completedAt: null,
+        },
+        { kind: "producer", outputBindingCount: 0 },
+        {
+          executionId: acpExecId,
+          owner: {
+            kind: "acp_session",
+            commandId: acpCmdId,
+            runId,
+            assignmentId,
+            epoch: 1,
+            slot: "default",
+          },
+          driver: "darwin_seatbelt",
+          capabilityDigest: capDigest,
+          policyDigest: polDigest,
+          authorityDigest: authDigest,
+          requestDigest: "e".repeat(64),
+          workspace: { handle, generation: 1 },
+          physical: { key: physicalKey, generation: 1 },
+          nextRetryAt: at,
+        },
+      ),
+    ).toThrow(/already holds this physical workspace/);
+    expect(state.isolation.getCommand(acpCmdId)).toBeNull();
+
+    // Ordinary POST /sessions targeting the held physical workspace must also be refused 409.
+    const { app } = createProtectedApp({ state, runtimeRoot: root });
+    const ordinaryRes = await app.inject({
+      method: "POST",
+      url: "/sessions",
+      headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
+      payload: envelope(
+        "session.create",
+        {
+          hostKey: state.hostKey,
+          runId,
+          assignmentId,
+          assignmentEpoch: 1,
+        },
+        {
+          executionWorkspaceId: handle,
+          stepId: "step-1",
+          executor: { agent: "claude", model: "fixture" },
+          runner: {
+            version: 1,
+            runnerId: "claude-default",
+            adapter: "claude",
+            capabilityAgent: "claude",
+            model: "fixture",
+            provider: { kind: "anthropic" },
+            permissionPolicy: "default",
+          },
+        },
+      ),
+    });
+
+    expect(ordinaryRes.statusCode).toBe(409);
+    expect(ordinaryRes.json()).toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "workspace_in_use" },
+    });
+    expect(state.isolation.getCommand(wsCmdId)?.phase).toBe("pending");
   });
 
   it("project-dependency-setup keeps complete marker and SQLite commit atomic on DB failure and cleans up on reject", async () => {
@@ -2208,5 +2466,201 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
     const statDir = await stat(state.stateDirReal!);
 
     expect(statDir.isDirectory()).toBe(true);
+  });
+
+  it("P1-08: concurrent identical replay of protected MCP probe joins live owner without holding or invalidating it", async () => {
+    const root = await makeTempDir("p2-mcp-probe-race-");
+    const dbDir = join(root, "db");
+    const state = openHostState({ stateDir: dbDir });
+
+    cleanupStates.push(state);
+    const projectId = "proj-mcp-race";
+    const revision = "1";
+    const sourceRevision = "1";
+    const runnerDigest = "1".repeat(64);
+    const authorityDigest = "2".repeat(64);
+
+    state.applyProjectBinding({
+      kind: "install",
+      projectId,
+      repositoryId: projectId,
+      sourceRevision,
+      revision,
+      digest: authorityDigest,
+      locator: "https://git.example.invalid/team/proj.git",
+      ref: "refs/heads/main",
+    });
+
+    const policy: EffectiveIsolationPolicy = {
+      version: 1,
+      workspace: "none",
+      network: "none",
+      destinationIds: [],
+      serviceIds: [],
+      toolIds: [],
+      mcpIds: [],
+      readOnlyRootIds: [],
+      writableRootIds: [],
+      hardLimits: [],
+      limits: {
+        timeoutMs: 10_000,
+        memoryBytes: 1_073_741_824,
+        cpuMillicores: 1_000,
+        processes: 16,
+      },
+    };
+    const capability = makeCapability(state, "release-race", [
+      {
+        workloadClass: "mcp_probe",
+        workspace: "none",
+        network: "none",
+        hardLimits: [],
+      },
+    ]);
+
+    let runCalls = 0;
+    let enteredResolve!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      enteredResolve = resolve;
+    });
+    let releaseResolve!: () => void;
+    const release = new Promise<void>((resolve) => {
+      releaseResolve = resolve;
+    });
+
+    const driver: ProtectedMcpProbeDriver = {
+      readCurrentCapability: () => capability,
+      async run({ register, assertReleaseAuthority }) {
+        runCalls += 1;
+        register({
+          driver: "darwin_seatbelt",
+          scopeKey: "778",
+          monitorPid: 667,
+        });
+        assertReleaseAuthority();
+        enteredResolve();
+        await release;
+
+        return {
+          scopeKey: "778",
+          ok: true,
+          exitCode: 0,
+          retirementDigest: "f".repeat(64),
+        };
+      },
+    };
+
+    const app = Fastify({ logger: false });
+
+    cleanupApps.push(app);
+    registerWorkloadProjectBindings(
+      app,
+      state,
+      () => ({ adapter: "claude", provider: { kind: "anthropic" } }),
+      root,
+      undefined,
+      driver,
+    );
+
+    const operationId = randomUUID();
+    const deadline = new Date(Date.now() + 20_000).toISOString();
+    const specBytes = Buffer.from(
+      JSON.stringify({
+        transport: "stdio",
+        command: "/usr/bin/true",
+        args: [],
+      }),
+    );
+    const projection = {
+      objectId: operationId,
+      byteLength: specBytes.byteLength,
+      sha256: sha256Hex(specBytes),
+    };
+
+    await stageProjectInput(state.stateDirReal!, projection, specBytes);
+
+    const intent = parseIsolationIntent({
+      version: 1,
+      owner: {
+        kind: "mcp_probe",
+        operationId,
+        scope: { kind: "project", projectId },
+      },
+      target: {
+        hostKey: state.hostKey,
+        storeId: state.storeId,
+        bootId: state.bootId,
+        capabilityDigest: isolationCapabilityDigest(capability),
+        workspace: null,
+      },
+      policy,
+      policyDigest: isolationPolicyDigest(policy),
+      authorityDigest,
+      expiresAt: deadline,
+    });
+    const unsigned = {
+      operationId,
+      hostId: "host-1",
+      storeId: state.storeId,
+      authorityDigest,
+      deadline,
+      projectId,
+      sourceRevision,
+      grantRevision: revision,
+      runnerId: "runner-1",
+      runnerRevision: runnerDigest,
+      approvedProfile: runnerDigest,
+      bindingId: "binding-1",
+      serverId: "server-1",
+      transport: "stdio" as const,
+      projection,
+    };
+    const claim: ProjectMcpProbe = {
+      ...unsigned,
+      isolationIntent: intent,
+      requestDigest: projectMcpProbeDigest({
+        ...unsigned,
+        isolationIntent: intent,
+      }),
+    };
+
+    const req1 = app.inject({
+      method: "POST",
+      url: `/v1/projects/${projectId}/mcp-probe`,
+      headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
+      payload: claim,
+    });
+
+    await entered;
+    const req2 = app.inject({
+      method: "POST",
+      url: `/v1/projects/${projectId}/mcp-probe`,
+      headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
+      payload: claim,
+    });
+
+    // Give the replay request a turn to reach applyProtectedMcpProbe before releasing.
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(state.isolation.getOperation(operationId)?.phase).toBe("registered");
+    releaseResolve();
+
+    const [res1, res2] = await Promise.all([req1, req2]);
+
+    expect(runCalls).toBe(1);
+    expect(res1.statusCode).toBe(202);
+    expect(res2.statusCode).toBe(202);
+    expect(res1.json()).toMatchObject({
+      operationId,
+      phase: "completed",
+      isolationApplied: { owner: { kind: "mcp_probe", operationId } },
+      isolationRetirement: { reason: "scope_empty" },
+    });
+    expect(res2.json()).toMatchObject({
+      operationId,
+      phase: "completed",
+      isolationApplied: { owner: { kind: "mcp_probe", operationId } },
+      isolationRetirement: { reason: "scope_empty" },
+    });
+    expect(state.isolation.getOperation(operationId)?.phase).toBe("retired");
   });
 });

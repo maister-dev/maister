@@ -34,6 +34,7 @@ import { REPLAYED_HEADER } from "./command-receipts";
 import { attachCost } from "./cost";
 import { applyFence, terminateSessionProcess } from "./execution-fence";
 import { parseCommandBody } from "./http-route-helpers";
+import { workspaceIsolationKey } from "./isolation-store";
 import { workloadMcpServer } from "./mcp-workload";
 import {
   assertOfflineReady,
@@ -150,6 +151,18 @@ export function registerSessionCreateRoute(deps: {
           workspaceInputs === undefined
             ? resolvedWorkspace
             : { ...resolvedWorkspace, ...workspaceInputs };
+
+        if (
+          !admission &&
+          hostState.isolation.hasWorkspaceHold(
+            workspaceIsolationKey(handle?.realPath ?? workspace.cwd),
+          )
+        )
+          throw new SupervisorError(
+            "CONFLICT",
+            "An isolated scope still owns the workspace",
+            { details: { reason: "workspace_in_use" } },
+          );
 
         let validatedWorkspaceBytes = 0;
 
@@ -558,6 +571,7 @@ export function registerSessionCreateRoute(deps: {
     if (driver && Object.hasOwn(envelope.payload, "isolationIntent")) {
       const intent = readOfflineIntent(envelope.payload.isolationIntent);
 
+      receipts.isTerminalReplay(envelope, undefined, 2);
       applyFence({
         state: hostState,
         fence: envelope.fence,

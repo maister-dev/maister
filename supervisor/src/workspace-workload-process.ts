@@ -1,3 +1,4 @@
+import type { IsolationRegistration } from "./isolation-store";
 import type { ProtectedFlowSetupIdentity } from "./workspace-flow-setup";
 import type { WorkspaceWorkloadKind, WorkspaceWorkloadRequest } from "../../runtime/workspace-prepare";
 
@@ -40,7 +41,7 @@ export type QualifiedWorkspaceCommand = (
     signal: AbortSignal;
     outputRoot?: string;
     flowSetup?: ProtectedFlowSetupIdentity;
-    register: (group: number) => void;
+    register: (group: number, isolation?: IsolationRegistration) => void;
   }>,
 ) => Promise<WorkloadProcessResult>;
 

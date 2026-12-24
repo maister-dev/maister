@@ -309,6 +309,7 @@ export function registerRoutes(opts: RegisterRoutesOptions): void {
         installedRelease,
         opts.verifiedIsolation,
       ),
+    requirePriorEpochRetirement: runner.requirePriorEpochRetirementForFence,
     onWorkspaceReleased: ({ runId, workspaceId, generation }) =>
       turnWorkspaceViews.releaseWorkspaceViews(runId, workspaceId, generation),
     logger,

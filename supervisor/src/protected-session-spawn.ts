@@ -93,6 +93,11 @@ export function assertProtectedSpawnOwner(
     scope.workspace_generation !== target.workspace?.generation ||
     scope.physical_key !== workspaceIsolationKey(workspace.realPath) ||
     scope.physical_generation !== target.workspace?.generation ||
+    state.isolation.hasOtherWorkspaceHold(
+      scope.physical_key,
+      scope.execution_id,
+    ) ||
+    state.hasActiveWorkspaceWorkload(scope.physical_key) ||
     execution?.generation !== target.workspace?.generation ||
     execution?.operationClaimId !== null
   )

@@ -600,8 +600,10 @@ export function createIsolationStore(context: IsolationStoreContext) {
 
       return "existing";
     }
-    if (owner.kind === "workspace_command" && request.physical &&
-        hasOtherWorkspaceHold(request.physical.key, request.executionId))
+    if (
+      request.physical &&
+      hasOtherWorkspaceHold(request.physical.key, request.executionId)
+    )
       conflict("A protected process already holds this physical workspace");
     db.prepare(
       `INSERT INTO isolation_process_scopes (${immutableColumns.join(",")},next_retry_at,acp_slot)
@@ -639,8 +641,10 @@ export function createIsolationStore(context: IsolationStoreContext) {
       return;
     if (scope.phase !== "pending")
       conflict("Isolation owner cannot register or replace its native scope");
-    if (scope.owner_kind === "workspace_command" && scope.physical_key &&
-        hasOtherWorkspaceHold(scope.physical_key, scope.execution_id))
+    if (
+      scope.physical_key &&
+      hasOtherWorkspaceHold(scope.physical_key, scope.execution_id)
+    )
       conflict("A protected process already holds this physical workspace");
     const command = scope.command_id;
 

@@ -57,7 +57,7 @@ import {
 
 export type WorkspaceReceiptCoordinator = Readonly<{
   inflight: Map<string, Promise<void>>;
-  admit: (reply: FastifyReply, effect: WorkspaceEffect) => FastifyReply;
+  admit: (reply: FastifyReply, effect: WorkspaceEffect) => Promise<FastifyReply>;
   assertCurrent: (row: CommandReceiptRow) => void;
   settleStoppedWorkload: (
     receipt: CommandReceiptRow,
@@ -556,7 +556,10 @@ export function createWorkspaceReceiptCoordinator(
       );
   }
 
-  function admit(reply: FastifyReply, effect: WorkspaceEffect): FastifyReply {
+  async function admit(
+    reply: FastifyReply,
+    effect: WorkspaceEffect,
+  ): Promise<FastifyReply> {
     const { request, binding, sourceDigest } = effect;
 
     if (request.owner.hostKey !== state.hostKey)
@@ -725,6 +728,14 @@ export function createWorkspaceReceiptCoordinator(
         fence: { hostKey, runId, assignmentId, assignmentEpoch },
         logger,
       });
+      if (!existing || existing.phase === "accepted") {
+        await args.requirePriorEpochRetirement?.({
+          hostKey,
+          runId,
+          assignmentId,
+          assignmentEpoch,
+        });
+      }
       provenance = owner;
     } else if (owner.kind === "retained") {
       const workspace = state.getWorkspace(owner.workspaceHandle);

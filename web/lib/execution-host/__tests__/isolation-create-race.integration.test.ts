@@ -20,9 +20,14 @@ import {
 } from "@/lib/execution-host/command-receipt";
 import { UNKNOWN_OUTCOME_DETAIL } from "@/lib/execution-host/contracts";
 import { readCreateIntent } from "@/lib/execution-host/create-intent";
+import { wasProvenUnsent } from "@/lib/execution-host/outbound-command-continuity";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
 import { readOfflineAdmission } from "@/lib/execution-host/session-isolation";
 import { SessionInventoryPending } from "@/lib/execution-host/session-inventory";
+import {
+  claimAddressedRunStop,
+  settleAddressedWorkloadStops,
+} from "@/lib/execution-host/workspace-stop";
 import { MaisterError } from "@/lib/errors";
 import { createFakeExecutionHost } from "@/test-support/fake-execution-host";
 import {
@@ -198,6 +203,17 @@ it("IT-ISO-04 serializes concurrent protected creates and refuses changed input 
       id: issued[0],
       attempts: 1,
       state: "queued",
+      transportState: "not_sent",
+    });
+    expect(wasProvenUnsent(rows[0])).toBe(true);
+    expect(rows[0].lastError).toMatchObject({
+      details: {
+        transport: "not_sent",
+        managerReadiness: {
+          reason: "session_inventory_pending",
+          createPostSent: false,
+        },
+      },
     });
     expect(envelope.payload.stepId).toBe(payload.stepId);
     expect(await bindings()).toMatchObject([
@@ -210,6 +226,282 @@ it("IT-ISO-04 serializes concurrent protected creates and refuses changed input 
     ]);
     expect(createSession).toHaveBeenCalledTimes(1);
     expect(createSession.mock.calls[0][0]).toEqual(envelope);
+
+    // P1-03: Stop after pre-POST inventory deferral must fold no_start
+    // retirement, settle the queued command, and allow workspace release.
+    const stopClaim = await claimAddressedRunStop(
+      db,
+      assignment.runId,
+      fixture.userId,
+    );
+
+    await settleAddressedWorkloadStops(db, stopClaim, { timeoutMs: 2_000 });
+    expect(await commands()).toMatchObject([
+      {
+        id: issued[0],
+        state: "failed",
+        transportState: "not_sent",
+        lastError: {
+          isolationRetirement: { reason: "no_start" },
+        },
+      },
+    ]);
+    expect(await bindings()).toMatchObject([
+      {
+        commandId: issued[0],
+        state: "retired",
+        retirementKind: "no_start",
+      },
+    ]);
+  } finally {
+    resetResolverForTests();
+    await database.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 180_000);
+
+it("P1-02: a stale pre-claim caller cannot retire or fail another caller's in-flight protected session.create", async () => {
+  const database = await startMainPostgresTestDb({
+    databaseName: "isolation_create_inflight_race",
+    poolMax: 6,
+  });
+  const root = await mkdtempReal("isolation-inflight-race-");
+
+  try {
+    await declareCurrentTestDatabaseWriter(database);
+    const db = database.db as unknown as Db;
+    const { fixture, host, bootId, storeId, assignment, owner, payload } =
+      await seedOwnedCreate(database, root);
+    const fake = createFakeExecutionHost({
+      hostKey: host.hostKey,
+      bootId,
+      storeId,
+    });
+    const postInFlight = Promise.withResolvers<void>();
+    const releasePost = Promise.withResolvers<void>();
+    const callerBAdmitted = Promise.withResolvers<void>();
+    const releaseCallerB = Promise.withResolvers<void>();
+
+    const createSession = vi.fn<typeof fake.transport.createSession>(
+      async (env) => {
+        postInFlight.resolve();
+        await releasePost.promise;
+        const intent = env.payload.isolationIntent!;
+        const sessionId = randomUUID();
+
+        return {
+          sessionId,
+          acpSessionId: `acp-${randomUUID().slice(0, 8)}`,
+          steeringSupported: true,
+          isolationApplied: {
+            version: 1 as const,
+            owner: intent.owner,
+            target: {
+              hostKey: intent.target.hostKey,
+              storeId: intent.target.storeId,
+              bootId: intent.target.bootId,
+              capabilityDigest: intent.target.capabilityDigest,
+              workspace: intent.target.workspace,
+            },
+            driver: "darwin_seatbelt" as const,
+            class: "isolated" as const,
+            executionId: randomUUID(),
+            hostSessionId: sessionId,
+            policyDigest: intent.policyDigest,
+            authorityDigest: intent.authorityDigest,
+            appliedAt: new Date().toISOString(),
+          },
+        };
+      },
+    );
+    const client = await createExecutionHosts({
+      db,
+      transport: { ...fake.transport, createSession },
+    }).forAssignment(assignment);
+
+    const callerA = client.createOwnedSession(owner, async () => payload, {
+      onAdmitted: async () => {
+        // Wait for Caller B to observe the same queued command (attempts = 0)
+        // before Caller A advances into deliverCommand and sends POST /sessions.
+        await callerBAdmitted.promise;
+      },
+    });
+    const callerB = client.createOwnedSession(owner, async () => payload, {
+      onAdmitted: async () => {
+        callerBAdmitted.resolve();
+        await releaseCallerB.promise;
+      },
+    });
+
+    // Caller A claims delivering (attempts = 1, transportState = dispatching)
+    // and holds POST /sessions in flight.
+    await postInFlight.promise;
+    const [inFlightRow] = await db
+      .select()
+      .from(executionCommands)
+      .where(eq(executionCommands.kind, "session.create"));
+
+    expect(inFlightRow).toMatchObject({
+      state: "delivering",
+      attempts: 1,
+      transportState: "dispatching",
+    });
+    expect(wasProvenUnsent(inFlightRow)).toBe(false);
+
+    // Mutate agent authority so Caller B fails its pre-delivery isolation check
+    // while Caller A's POST /sessions is still in flight.
+    await writeFile(
+      fixture.source,
+      fixture.definition.replace("platform_mcp: false\n", ""),
+    );
+    releaseCallerB.resolve();
+    await expect(callerB).rejects.toMatchObject({
+      details: { reason: "session_create_pending" },
+      cause: { details: { reason: "isolation_unavailable" } },
+    });
+
+    // Caller B's refusal MUST NOT retire or fail Caller A's in-flight command.
+    const [afterRefusal] = await db
+      .select()
+      .from(executionCommands)
+      .where(eq(executionCommands.id, inFlightRow.id));
+    const [bindingAfterRefusal] = await db
+      .select()
+      .from(executionIsolationBindings)
+      .where(eq(executionIsolationBindings.commandId, inFlightRow.id));
+
+    expect(afterRefusal).toMatchObject({
+      state: "delivering",
+      attempts: 1,
+      transportState: "dispatching",
+    });
+    expect(bindingAfterRefusal).toMatchObject({ state: "pending" });
+
+    // Restore authority and complete Caller A's in-flight HTTP 201 cleanly.
+    await writeFile(fixture.source, fixture.definition);
+    releasePost.resolve();
+    const created = await callerA;
+
+    expect(created.sessionId).toBeTruthy();
+    const [finalRow] = await db
+      .select()
+      .from(executionCommands)
+      .where(eq(executionCommands.id, inFlightRow.id));
+    const [finalBinding] = await db
+      .select()
+      .from(executionIsolationBindings)
+      .where(eq(executionIsolationBindings.commandId, inFlightRow.id));
+
+    expect(finalRow).toMatchObject({ state: "succeeded" });
+    expect(finalBinding).toMatchObject({ state: "applied" });
+    expect(createSession).toHaveBeenCalledTimes(1);
+  } finally {
+    resetResolverForTests();
+    await database.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 180_000);
+
+it("P1-03 uncertainty control: Attempt 2 SessionInventoryPending after Attempt 1 unknown_outcome keeps Stop blocked", async () => {
+  const database = await startMainPostgresTestDb({
+    databaseName: "isolation_inventory_uncertainty",
+    poolMax: 4,
+  });
+  const root = await mkdtempReal("isolation-inventory-uncertainty-");
+
+  try {
+    await declareCurrentTestDatabaseWriter(database);
+    const db = database.db as unknown as Db;
+    const { fixture, host, bootId, storeId, assignment, owner, payload } =
+      await seedOwnedCreate(database, root);
+    const fake = createFakeExecutionHost({
+      hostKey: host.hostKey,
+      bootId,
+      storeId,
+    });
+    let calls = 0;
+    const createSession = vi.fn<typeof fake.transport.createSession>(
+      async () => {
+        calls += 1;
+        if (calls === 1) {
+          throw new MaisterError(
+            "EXECUTOR_UNAVAILABLE",
+            "Attempt 1 lost the reply after POST",
+            { details: { transport: UNKNOWN_OUTCOME_DETAIL } },
+          );
+        }
+        throw new SessionInventoryPending(
+          assignment.runId,
+          new Error("Attempt 2 deferred before POST"),
+        );
+      },
+    );
+    const client = await createExecutionHosts({
+      db,
+      transport: { ...fake.transport, createSession },
+    }).forAssignment(assignment);
+
+    // Attempt 1: unknown_outcome
+    await expect(
+      client.createOwnedSession(owner, async () => payload),
+    ).rejects.toMatchObject({
+      details: { reason: "session_create_pending" },
+    });
+    // Advance past retry backoff so Attempt 2 actually enters deliverCommand.
+    await db
+      .update(executionCommands)
+      .set({ nextAttemptAt: new Date(Date.now() - 1_000) })
+      .where(eq(executionCommands.kind, "session.create"));
+    // Attempt 2: SessionInventoryPending must NOT overwrite unknown_outcome
+    await expect(
+      client.createOwnedSession(owner, async () => payload),
+    ).rejects.toMatchObject({
+      details: { reason: "session_create_pending" },
+    });
+
+    const [row] = await db
+      .select()
+      .from(executionCommands)
+      .where(eq(executionCommands.kind, "session.create"));
+
+    expect(row).toMatchObject({
+      attempts: 2,
+      state: "queued",
+      transportState: "unknown",
+      lastError: {
+        details: {
+          transport: UNKNOWN_OUTCOME_DETAIL,
+          managerReadiness: {
+            reason: "session_inventory_pending",
+            createPostSent: false,
+          },
+        },
+      },
+    });
+    expect(wasProvenUnsent(row)).toBe(false);
+
+    // Stop must NOT fabricate no_start when Attempt 1 may have reached the host.
+    const stopClaim = await claimAddressedRunStop(
+      db,
+      assignment.runId,
+      fixture.userId,
+    );
+    const [afterStop] = await db
+      .select()
+      .from(executionCommands)
+      .where(eq(executionCommands.id, row.id));
+    const [bindingAfterStop] = await db
+      .select()
+      .from(executionIsolationBindings)
+      .where(eq(executionIsolationBindings.commandId, row.id));
+
+    expect(afterStop.state).toBe("queued");
+    expect(bindingAfterStop.state).toBe("pending");
+    await expect(
+      settleAddressedWorkloadStops(db, stopClaim, { timeoutMs: 300 }),
+    ).rejects.toMatchObject({
+      details: { reason: "addressed_stop_pending" },
+    });
   } finally {
     resetResolverForTests();
     await database.stop();
@@ -226,7 +518,7 @@ it("IT-EDGE-ISO-19 defers the next protected create until the original slot has 
   try {
     await declareCurrentTestDatabaseWriter(database);
     const db = database.db as unknown as Db;
-    const { host, bootId, storeId, assignment, owner, payload } =
+    const { fixture, host, bootId, storeId, assignment, owner, payload } =
       await seedOwnedCreate(database, root);
     const fake = createFakeExecutionHost({
       hostKey: host.hostKey,

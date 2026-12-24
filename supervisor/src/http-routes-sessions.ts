@@ -22,6 +22,7 @@ import { checkpointSession } from "./checkpoint-teardown";
 import { REPLAYED_HEADER } from "./command-receipts";
 import {
   applyFence,
+  evictLowerEpochSessions,
   terminateSessionProcess,
   waitForChildExit,
 } from "./execution-fence";
@@ -236,6 +237,9 @@ export function registerSessionRoutes(deps: {
       existingReceipt.kind === "session.delete" &&
       existingReceipt.hostSessionId === sessionId
     ) {
+      // Validate replay invariants before applyFence so a mutated higher-epoch
+      // replay of an older terminal delete cannot advance run_fences.
+      receipts.isTerminalReplay(parsed.envelope, sessionId);
       applyFence({
         state: hostState,
         fence: parsed.envelope.fence,
@@ -285,18 +289,36 @@ export function registerSessionRoutes(deps: {
           "Stop does not own the protected create assignment",
           { details: { reason: "assignment_fenced" } },
         );
+      receipts.isTerminalReplay(envelope, target.hostSessionId);
       applyFence({
         state: hostState,
         fence,
         expectedRunId: target.fence.runId,
         logger: fenceLog,
       });
+      const sameEpoch = fence.assignmentEpoch === target.fence.assignmentEpoch;
+
+      if (sameEpoch) {
+        // Evict any strictly lower-epoch siblings before stopping target;
+        // defer process reconciliation until after target itself retires.
+        await evictLowerEpochSessions({
+          registry,
+          runId: fence.runId,
+          epoch: fence.assignmentEpoch,
+          killGraceMs,
+          logger: fenceLog,
+          pendingCreates: pendingProtectedCreates.values(),
+        });
+      } else {
+        // Higher-epoch Stop must retire every lower-epoch sibling session and
+        // pending protected create and reconcile obligations before returning 204.
+        await runner.requirePriorEpochRetirement(envelope);
+      }
       let pendingMonotonicId = 0;
       const commandEvents = new Map<
         "accepted" | "completed" | "rejected",
         SessionCommandEvent
       >();
-      const sameEpoch = fence.assignmentEpoch === target.fence.assignmentEpoch;
       const pendingSlot =
         hostState.isolation.getCommand(target.commandId)?.acp_slot ?? "default";
       const outcome = await receipts.execute({
@@ -393,6 +415,11 @@ export function registerSessionRoutes(deps: {
                 },
               },
             );
+          await reconcileRunSessionProcesses(
+            hostState,
+            registry,
+            fence.runId,
+          );
 
           return { status: 204, body: {} };
         },

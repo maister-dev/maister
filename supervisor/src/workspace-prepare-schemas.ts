@@ -74,6 +74,7 @@ import {
   restorePayloadSchema,
 } from "../../runtime/workspace-recovery";
 
+import type { CommandFence } from "./types";
 import { isSupervisorError, SupervisorError } from "./types";
 
 export const opaqueId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
@@ -358,6 +359,7 @@ export type WorkspacePrepareOptions = {
   sources: Pick<WorkspaceSources, "get" | "revision">;
   offlineWorkspaceCommand?: OfflineWorkspaceCommandDriver;
   readCurrentIsolationCapability?: () => IsolationCapability | undefined;
+  requirePriorEpochRetirement?: (fence: CommandFence) => Promise<void>;
   onWorkspaceReleased?: (info: {
     runId: string;
     workspaceId: string;

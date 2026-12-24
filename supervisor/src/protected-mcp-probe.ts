@@ -12,6 +12,7 @@ import type { ApprovedRunner } from "./runner-smoke-engine";
 
 import { createHash } from "node:crypto";
 
+import { canonicalCommandJson } from "../../runtime/command-json";
 import { parseIsolationIntent } from "../../runtime/execution-isolation";
 import { readProjectMcpProbe } from "../../runtime/execution-host-project-operation";
 
@@ -213,6 +214,32 @@ function protectedMcpProbeReplay(
   });
 }
 
+type ActiveProtectedMcpProbe = Readonly<{
+  projectId: string;
+  requestDigest: string;
+  authorityDigest: string;
+  intentJson: string;
+  promise: Promise<ProjectReceipt>;
+}>;
+
+const inFlightProtectedMcpProbes = new WeakMap<
+  HostState,
+  Map<string, ActiveProtectedMcpProbe>
+>();
+
+function activeProtectedMcpProbes(
+  state: HostState,
+): Map<string, ActiveProtectedMcpProbe> {
+  let map = inFlightProtectedMcpProbes.get(state);
+
+  if (!map) {
+    map = new Map();
+    inFlightProtectedMcpProbes.set(state, map);
+  }
+
+  return map;
+}
+
 export async function applyProtectedMcpProbe(
   input: Readonly<{
     state: HostState;
@@ -229,157 +256,193 @@ export async function applyProtectedMcpProbe(
     input.allowedEnvNames ?? operatorApprovedMcpEnvAllowlist();
   const claim = readProjectMcpProbe(input.claim);
   const intent = parseIsolationIntent(input.intent);
+  const intentJson = canonicalCommandJson(intent);
+  const inFlight = activeProtectedMcpProbes(state);
+  const existingInFlight = inFlight.get(claim.operationId);
+
+  if (existingInFlight) {
+    if (
+      existingInFlight.projectId !== claim.projectId ||
+      existingInFlight.requestDigest !== claim.requestDigest ||
+      existingInFlight.authorityDigest !== claim.authorityDigest ||
+      existingInFlight.intentJson !== intentJson
+    )
+      unavailable(
+        "Protected MCP probe replay differs from the live in-flight operation",
+      );
+
+    return await existingInFlight.promise;
+  }
+
   const ledger = state.projectOperations;
   const prior = ledger.lookup(claim);
 
   if (prior) return protectedMcpProbeReplay(state, claim, intent, prior);
   if (!driver) unavailable("Protected MCP probe driver is unavailable");
 
-  const qualification = qualifyProtectedMcpProbe({
-    state,
-    claim,
-    intent,
-    driver,
-  });
-
-  const assertCurrent = (): void => {
-    ledger.requireSetup(claim);
-    const profile = approved(claim);
-
-    if (!profile || (profile.adapter === "codex" && claim.transport === "sse"))
-      throw new SupervisorError(
-        "PRECONDITION",
-        "MCP probe requires the approved runner and transport",
-      );
-  };
-
-  assertCurrent();
-  if (!state.stateDirReal)
-    throw new SupervisorError(
-      "PRECONDITION",
-      "MCP probe requires a persistent host store",
-    );
-
-  const bytes = await readProjectInput(state.stateDirReal, claim.projection);
-  let target;
-
-  try {
-    target = McpProbeRequestSchema.parse(JSON.parse(bytes.toString("utf8")));
-  } catch {
-    throw new SupervisorError(
-      "PRECONDITION",
-      "Invalid MCP probe configuration",
-    );
-  }
-  if (target.transport !== claim.transport || target.transport !== "stdio")
-    unavailable("Protected project MCP probe requires stdio transport");
-
-  const normalizedClaimTools = claim.requiredTools
-    ? [...new Set(claim.requiredTools)].sort()
-    : undefined;
-  const normalizedTargetTools = target.requiredTools
-    ? [...new Set(target.requiredTools)].sort()
-    : undefined;
-
-  if (
-    normalizedClaimTools !== undefined &&
-    (normalizedTargetTools === undefined ||
-      normalizedClaimTools.length !== normalizedTargetTools.length ||
-      normalizedClaimTools.some((tool, i) => tool !== normalizedTargetTools[i]))
-  ) {
-    throw new SupervisorError(
-      "PRECONDITION",
-      "MCP probe required tools changed",
-    );
-  }
-
-  validateProtectedMcpEnv(target.env, allowedEnvNames);
-
-  assertCurrent();
-  qualification.assertCapability();
-  const replay = ledger.acceptMcpProbe(claim, qualification.reservation);
-
-  if (replay) return protectedMcpProbeReplay(state, claim, intent, replay);
-
-  const reject = () =>
-    ledger.reject(claim, {
-      status: 409,
-      code: "PRECONDITION",
-      reason: "mcp_probe_failed",
-    });
-
-  let executed = false;
-
-  try {
-    const { requiredTools, ...serverSpec } = target;
-    const effectiveRequiredTools = normalizedClaimTools ?? requiredTools;
-    const server = serverSpec.distribution
-      ? await workloadMcpServer(
-          { ...serverSpec, name: "probe" },
-          runtimeRoot,
-          assertCurrent,
-        )
-      : serverSpec;
-
-    if (!server.command)
-      throw new SupervisorError(
-        "PRECONDITION",
-        "Protected stdio MCP probe requires a resolved command",
-      );
-
-    qualification.assertAuthority();
-    assertCurrent();
-    const spec: ProtectedMcpProbeSpec = {
-      command: server.command,
-      args: server.args ?? [],
-      ...(server.env
-        ? { env: resolveProtectedMcpEnv(server.env, allowedEnvNames) }
-        : {}),
-      ...(effectiveRequiredTools
-        ? { requiredTools: effectiveRequiredTools }
-        : {}),
-    };
-    const result = await qualification.run(spec, () => {
-      executed = true;
-    });
-
-    if (!result.ok) {
-      state.isolation.retire(result.completion.retirement);
-
-      return reject();
-    }
-    qualification.assertCompletionAuthority();
-    assertCurrent();
-
-    return ledger.complete(
+  const runPromise = (async (): Promise<ProjectReceipt> => {
+    const qualification = qualifyProtectedMcpProbe({
+      state,
       claim,
-      emptyProbeResult(claim.operationId),
-      undefined,
-      result.completion,
-    );
-  } catch (error) {
-    if (!executed) {
-      if (
-        error instanceof SupervisorError &&
-        error.code === "EXECUTOR_UNAVAILABLE"
-      ) {
-        qualification.noStart();
+      intent,
+      driver,
+    });
 
-        return ledger.reject(claim, {
-          status: 503,
-          code: "EXECUTOR_UNAVAILABLE",
-          reason: "source_unavailable",
-        });
-      }
-      if (error instanceof SupervisorError && error.code === "PRECONDITION") {
-        qualification.noStart();
+    const assertCurrent = (): void => {
+      ledger.requireSetup(claim);
+      const profile = approved(claim);
+
+      if (!profile || (profile.adapter === "codex" && claim.transport === "sse"))
+        throw new SupervisorError(
+          "PRECONDITION",
+          "MCP probe requires the approved runner and transport",
+        );
+    };
+
+    assertCurrent();
+    if (!state.stateDirReal)
+      throw new SupervisorError(
+        "PRECONDITION",
+        "MCP probe requires a persistent host store",
+      );
+
+    const bytes = await readProjectInput(state.stateDirReal, claim.projection);
+    let target;
+
+    try {
+      target = McpProbeRequestSchema.parse(JSON.parse(bytes.toString("utf8")));
+    } catch {
+      throw new SupervisorError(
+        "PRECONDITION",
+        "Invalid MCP probe configuration",
+      );
+    }
+    if (target.transport !== claim.transport || target.transport !== "stdio")
+      unavailable("Protected project MCP probe requires stdio transport");
+
+    const normalizedClaimTools = claim.requiredTools
+      ? [...new Set(claim.requiredTools)].sort()
+      : undefined;
+    const normalizedTargetTools = target.requiredTools
+      ? [...new Set(target.requiredTools)].sort()
+      : undefined;
+
+    if (
+      normalizedClaimTools !== undefined &&
+      (normalizedTargetTools === undefined ||
+        normalizedClaimTools.length !== normalizedTargetTools.length ||
+        normalizedClaimTools.some((tool, i) => tool !== normalizedTargetTools[i]))
+    ) {
+      throw new SupervisorError(
+        "PRECONDITION",
+        "MCP probe required tools changed",
+      );
+    }
+
+    validateProtectedMcpEnv(target.env, allowedEnvNames);
+
+    assertCurrent();
+    qualification.assertCapability();
+    const replay = ledger.acceptMcpProbe(claim, qualification.reservation);
+
+    if (replay) return protectedMcpProbeReplay(state, claim, intent, replay);
+
+    const reject = () =>
+      ledger.reject(claim, {
+        status: 409,
+        code: "PRECONDITION",
+        reason: "mcp_probe_failed",
+      });
+
+    let executed = false;
+
+    try {
+      const { requiredTools, ...serverSpec } = target;
+      const effectiveRequiredTools = normalizedClaimTools ?? requiredTools;
+      const server = serverSpec.distribution
+        ? await workloadMcpServer(
+            { ...serverSpec, name: "probe" },
+            runtimeRoot,
+            assertCurrent,
+          )
+        : serverSpec;
+
+      if (!server.command)
+        throw new SupervisorError(
+          "PRECONDITION",
+          "Protected stdio MCP probe requires a resolved command",
+        );
+
+      qualification.assertAuthority();
+      assertCurrent();
+      const spec: ProtectedMcpProbeSpec = {
+        command: server.command,
+        args: server.args ?? [],
+        ...(server.env
+          ? { env: resolveProtectedMcpEnv(server.env, allowedEnvNames) }
+          : {}),
+        ...(effectiveRequiredTools
+          ? { requiredTools: effectiveRequiredTools }
+          : {}),
+      };
+      const result = await qualification.run(spec, () => {
+        executed = true;
+      });
+
+      if (!result.ok) {
+        state.isolation.retire(result.completion.retirement);
 
         return reject();
       }
+      qualification.assertCompletionAuthority();
+      assertCurrent();
+
+      return ledger.complete(
+        claim,
+        emptyProbeResult(claim.operationId),
+        undefined,
+        result.completion,
+      );
+    } catch (error) {
+      if (!executed) {
+        if (
+          error instanceof SupervisorError &&
+          error.code === "EXECUTOR_UNAVAILABLE"
+        ) {
+          qualification.noStart();
+
+          return ledger.reject(claim, {
+            status: 503,
+            code: "EXECUTOR_UNAVAILABLE",
+            reason: "source_unavailable",
+          });
+        }
+        if (error instanceof SupervisorError && error.code === "PRECONDITION") {
+          qualification.noStart();
+
+          return reject();
+        }
+      }
+      qualification.hold();
+      if (ledger.lookup(claim)?.phase === "accepted")
+        ledger.markIndeterminate(claim);
+      throw error;
     }
-    qualification.hold();
-    if (ledger.lookup(claim)?.phase === "accepted")
-      ledger.markIndeterminate(claim);
-    throw error;
+  })();
+
+  const entry: ActiveProtectedMcpProbe = {
+    projectId: claim.projectId,
+    requestDigest: claim.requestDigest,
+    authorityDigest: claim.authorityDigest,
+    intentJson,
+    promise: runPromise,
+  };
+
+  inFlight.set(claim.operationId, entry);
+  try {
+    return await runPromise;
+  } finally {
+    if (inFlight.get(claim.operationId) === entry)
+      inFlight.delete(claim.operationId);
   }
 }

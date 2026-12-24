@@ -42,6 +42,7 @@ import {
   StartSessionRequestSchema,
   SupervisorError,
   type CommandEnvelope,
+  type CommandFence,
   type CommandKind,
   type SessionEvent,
   type SessionStatus,
@@ -483,25 +484,27 @@ export function createCommandRunner(deps: {
     fenceLog,
   } = deps;
 
+  async function requirePriorEpochRetirementForFence(
+    fence: CommandFence,
+  ): Promise<void> {
+    await evictLowerEpochSessions({
+      registry,
+      runId: fence.runId,
+      epoch: fence.assignmentEpoch,
+      killGraceMs,
+      logger: fenceLog,
+      pendingCreates: pendingProtectedCreates.values(),
+    });
+    await reconcileRunSessionProcesses(hostState, registry, fence.runId);
+  }
+
   async function requirePriorEpochRetirement(
     envelope: CommandEnvelope,
   ): Promise<void> {
     const previous = receipts.lookup(envelope.command.id);
 
     if (previous && previous.phase !== "accepted") return;
-    await evictLowerEpochSessions({
-      registry,
-      runId: envelope.fence.runId,
-      epoch: envelope.fence.assignmentEpoch,
-      killGraceMs,
-      logger: fenceLog,
-      pendingCreates: pendingProtectedCreates.values(),
-    });
-    await reconcileRunSessionProcesses(
-      hostState,
-      registry,
-      envelope.fence.runId,
-    );
+    await requirePriorEpochRetirementForFence(envelope.fence);
   }
 
   async function runCommand(args: {
@@ -539,6 +542,9 @@ export function createCommandRunner(deps: {
       "accepted" | "completed" | "rejected",
       SessionCommandEvent
     >();
+
+    // Reject mismatched terminal replays before advancing run_fences.
+    receipts.isTerminalReplay(envelope, entry?.record.sessionId);
 
     applyFence({
       state: hostState,
@@ -644,7 +650,11 @@ export function createCommandRunner(deps: {
     reply.status(outcome.status).send(outcome.body);
   }
 
-  return { requirePriorEpochRetirement, runCommand };
+  return {
+    requirePriorEpochRetirement,
+    requirePriorEpochRetirementForFence,
+    runCommand,
+  };
 }
 
 export type CommandRunner = ReturnType<typeof createCommandRunner>;

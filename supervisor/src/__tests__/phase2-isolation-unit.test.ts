@@ -131,9 +131,9 @@ describe("Darwin Seatbelt /opt/homebrew narrowing & tcp4 egress rule", () => {
     ).rejects.toThrow(/\/opt\/homebrew/);
   });
 
-  it("openDarwinOwnedEgress emits an IPv4-only tcp4 localhost seatbelt rule", async () => {
-    if (process.platform !== "darwin") return;
-
+  it.skipIf(process.platform === "win32")(
+    "openDarwinOwnedEgress emits an IPv4-only tcp4 localhost seatbelt rule",
+    async () => {
     const dir = await mkdtemp(join(tmpdir(), "egress-tcp4-"));
 
     tempDirs.push(dir);

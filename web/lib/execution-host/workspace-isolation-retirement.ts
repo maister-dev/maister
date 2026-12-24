@@ -253,11 +253,15 @@ export async function refuseUnsentWorkspaceDispatch(
       ? sql`${executionCommands.transportState} = 'reconciliation_required' AND
           ${executionCommands.lastError} #>> '{details,reason}' = ${OUTBOUND_RECEIPT_UNPROVEN}`
       : sql`false`;
+    const allowedTransport =
+      command.state === "delivering"
+        ? sql`${executionCommands.transportState} IN ('not_sent', 'dispatching')`
+        : sql`${executionCommands.transportState} = 'not_sent'`;
     const locked = await casTransition(tx, command.id, [command.state], command.attempts, {
       transportState: "not_sent", lastError: error,
     }, {
       where: sql`${executionCommands.acceptedAt} IS NULL AND
-        (${executionCommands.transportState} = 'not_sent' OR (${observerHold}))`,
+        (${allowedTransport} OR (${observerHold}))`,
     });
     if (!locked.changed || !locked.row) return;
     const isolationRetirement = await foldUnsentWorkspaceIsolationRetirement(tx, locked.row, hostKey);

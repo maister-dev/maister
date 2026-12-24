@@ -107,12 +107,27 @@ export class CommandReceipts {
   }
 
   /** A terminal reply can be replayed after the workload grant has ended. */
-  isTerminalReplay(envelope: CommandEnvelope, hostSessionId: string): boolean {
+  isTerminalReplay(
+    envelope: CommandEnvelope,
+    hostSessionId?: string,
+    receiptVersion?: 1 | 2,
+  ): boolean {
     const existing = this.lookup(envelope.command.id);
 
     if (!existing || existing.phase === "accepted") return false;
     assertRequestTarget(envelope, hostSessionId);
-    assertReceiptInvariant(existing, envelope, hostSessionId);
+    const scopedLegacyCreate =
+      receiptVersion === 2 &&
+      existing.requestVersion !== 2 &&
+      this.state.isolation.getCommand(envelope.command.id)?.owner_kind ===
+        "acp_session";
+
+    assertReceiptInvariant(
+      existing,
+      envelope,
+      hostSessionId,
+      scopedLegacyCreate ? 1 : receiptVersion,
+    );
 
     return true;
   }

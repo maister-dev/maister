@@ -170,7 +170,10 @@ export async function executeQualifiedProtectedCreate(
     });
   }
 
-  function assertWorkspaceAndCapability(intent: IsolationIntent) {
+  function assertWorkspaceAndCapability(
+    intent: IsolationIntent,
+    ownExecutionId?: string,
+  ) {
     const { target, policy } = intent;
     const address = target.workspace;
     const currentFence = state.getFence(fence.runId);
@@ -205,6 +208,18 @@ export async function executeQualifiedProtectedCreate(
     )
       return unavailable(
         "Protected create lost its current capability, assignment, workspace, or deadline",
+      );
+
+    const physicalKey = workspaceIsolationKey(workspace.realPath);
+    const heldByOther = ownExecutionId
+      ? state.isolation.hasOtherWorkspaceHold(physicalKey, ownExecutionId)
+      : state.isolation.hasWorkspaceHold(physicalKey);
+
+    if (heldByOther || state.hasActiveWorkspaceWorkload(physicalKey))
+      throw new SupervisorError(
+        "CONFLICT",
+        "Another isolated scope or workspace workload already owns this physical workspace",
+        { details: { reason: "workspace_in_use" } },
       );
 
     return { address, workspace };
@@ -349,8 +364,10 @@ export async function executeQualifiedProtectedCreate(
       nextRetryAt: now().toISOString(),
     });
     const assertCurrent = (): void => {
-      const { workspace: currentWorkspace } =
-        assertWorkspaceAndCapability(intent);
+      const { workspace: currentWorkspace } = assertWorkspaceAndCapability(
+        intent,
+        reservation.executionId,
+      );
       const receipt = state.getReceipt(command.id);
       const scope = state.isolation.getCommand(command.id);
 

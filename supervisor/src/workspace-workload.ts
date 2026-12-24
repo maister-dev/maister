@@ -44,6 +44,7 @@ import { MAX_LOGICAL_OBJECT_BYTES, STRUCTURED_ASK_UPLOAD_OBJECT_NAME } from "../
 
 import { openPrivateOutput, verifyPrivateOutput } from "./runtime-object-files";
 import { SupervisorError } from "./types";
+import type { IsolationRegistration } from "./isolation-store";
 import { isUnconfirmedWorkspaceReceipt } from "./host-state";
 import { workspaceShellLaunch } from "./workspace-platform";
 import { readHostProcessContext, workspaceProcessSchema } from "./session-process-context";
@@ -527,7 +528,11 @@ export async function runWorkspaceWorkload(
     flowInstallPath?: string,
     flowSetup?: ProtectedFlowSetupIdentity,
   ) => {
-    function register(pid: number, ownerToken?: string): void {
+    function register(
+      pid: number,
+      ownerToken?: string,
+      isolation?: IsolationRegistration,
+    ): void {
       assertOwner();
       const physicalKey = createHash("sha256")
         .update(workspace!.realPath)
@@ -539,6 +544,7 @@ export async function runWorkspaceWorkload(
           pid,
           physicalKey,
           ownerToken,
+          isolation,
         )
       )
         throw new SupervisorError(
@@ -554,11 +560,11 @@ export async function runWorkspaceWorkload(
       cwd,
       timeoutMs: declaration.timeoutMs,
       signal: input.signal,
-      register,
     };
     const completed = qualifiedCommand
       ? await qualifiedCommand({
           ...common,
+          register: (pid, isolation) => register(pid, undefined, isolation),
           command,
           request,
           outputRoot: artifactRoot ?? outputDirectory,
@@ -566,6 +572,7 @@ export async function runWorkspaceWorkload(
         })
       : await executeWorkspaceWorkloadProcess({
           ...common,
+          register: (pid, ownerToken) => register(pid, ownerToken),
           launch: launch!,
           outputFile,
           flowInstallPath,

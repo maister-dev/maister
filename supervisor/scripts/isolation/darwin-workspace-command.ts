@@ -198,8 +198,7 @@ export function qualifyDarwinWorkspaceCommand(
         target,
         async registerScope({ registration, workerPid }) {
           assertOwner("pending");
-          register(workerPid);
-          state.isolation.registerCommand(registration);
+          register(workerPid, registration);
         },
         async assertCurrent() {
           assertOwner("registered");

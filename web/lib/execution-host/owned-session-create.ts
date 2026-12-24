@@ -856,7 +856,10 @@ async function createOwnedSessionFromIntent(
     let activeCommand = current;
 
     if (current.state === "delivering") {
-      if (client.host.kind === "outbound" && !wasProvenUnsent(current)) {
+      if (
+        (client.host.kind === "outbound" || envelope.payload.isolationIntent) &&
+        !wasProvenUnsent(current)
+      ) {
         const startedAt = current.deliveringSince ?? current.updatedAt;
 
         if (
@@ -864,8 +867,10 @@ async function createOwnedSessionFromIntent(
           COMMAND_POLICY["session.create"].timeoutMs
         )
           throw new SessionCreatePending(current.id);
-        await holdOutboundCommandForReceipt(db, current, new Date());
-        throw new SessionCreatePending(current.id);
+        if (client.host.kind === "outbound") {
+          await holdOutboundCommandForReceipt(db, current, new Date());
+          throw new SessionCreatePending(current.id);
+        }
       }
       const requeued = await db.transaction(async (tx) => {
         await lockConsensusDraftCommandAdmission(tx, current.runId);
@@ -889,8 +894,15 @@ async function createOwnedSessionFromIntent(
       throw new SessionCreatePending(current.id);
     }
     const unsentBeforeDelivery = wasProvenUnsent(activeCommand);
-    const settlePreWireUnsent = async (refusal: unknown): Promise<void> => {
-      if (!envelope.payload.isolationIntent || !unsentBeforeDelivery) return;
+    const settlePreWireUnsent = async (
+      refusal: unknown,
+      expected: Readonly<{
+        state: "queued" | "delivering";
+        attempts: number;
+        unsent: boolean;
+      }>,
+    ): Promise<void> => {
+      if (!envelope.payload.isolationIntent || !expected.unsent) return;
       if (refusal instanceof SessionCreatePending || isUnknownOutcome(refusal))
         return;
       await db.transaction(async (tx) => {
@@ -905,14 +917,22 @@ async function createOwnedSessionFromIntent(
           .where(eq(executionCommands.id, activeCommand.id))
           .for("update");
 
+        const expectedTransport =
+          expected.state === "queued" ? "not_sent" : "dispatching";
+
+        // Bind no-start settlement strictly to the caller's observed state and
+        // attempt so a stale pre-claim caller can never retire another caller's
+        // in-flight POST /sessions.
         if (
           !locked ||
-          (locked.state !== "queued" && locked.state !== "delivering") ||
-          locked.transportState !== "not_sent" ||
+          locked.state !== expected.state ||
+          locked.attempts !== expected.attempts ||
+          locked.transportState !== expectedTransport ||
           locked.acceptedAt ||
           locked.terminalEventId
         )
           return;
+        if (expected.state === "queued" && !wasProvenUnsent(locked)) return;
 
         const baseError = errorRecord(refusal);
         const existingDetails =
@@ -931,8 +951,8 @@ async function createOwnedSessionFromIntent(
           const stamped = await casTransition(
             tx,
             locked.id,
-            [locked.state],
-            locked.attempts,
+            [expected.state],
+            expected.attempts,
             { transportState: "not_sent", lastError: errorWithTransport },
             { logger },
           );
@@ -1002,7 +1022,11 @@ async function createOwnedSessionFromIntent(
           envelope.payload,
         );
       } catch (preWireError) {
-        await settlePreWireUnsent(preWireError);
+        await settlePreWireUnsent(preWireError, {
+          state: "queued",
+          attempts: activeCommand.attempts,
+          unsent: unsentBeforeDelivery,
+        });
         throw preWireError;
       }
 
@@ -1011,16 +1035,22 @@ async function createOwnedSessionFromIntent(
         command: activeCommand,
         envelope,
         logger,
-        send: async () => {
+        send: async (_env, delivery) => {
+          const deliveringOwnership = {
+            state: "delivering" as const,
+            attempts: delivery.attempt,
+            unsent: delivery.unsentBeforeClaim,
+          };
+
           try {
             await assertCurrentSessionIsolation(
               db,
               client.assignment,
-              activeCommand,
+              delivery.command,
               envelope.payload,
             );
           } catch (isolationError) {
-            await settlePreWireUnsent(isolationError);
+            await settlePreWireUnsent(isolationError, deliveringOwnership);
             throw isolationError;
           }
           if (!envelope.payload.isolationIntent)
@@ -1037,7 +1067,7 @@ async function createOwnedSessionFromIntent(
               isMaisterError(transportError) &&
               transportError.details?.transport === "not_sent"
             ) {
-              await settlePreWireUnsent(transportError);
+              await settlePreWireUnsent(transportError, deliveringOwnership);
             }
             throw transportError;
           }

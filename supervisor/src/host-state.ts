@@ -750,7 +750,14 @@ export type HostState = {
   journalWorkspaceRemoval(commandId: string, dispositionId: string, proof: string): void;
   recordWorkspaceInput(id: string, generation: number, digest: string, mode: WorkspacePrepareInput["mode"]): void;
   recordWorkspaceMaterialization(id: string, generation: number, digest: string): void;
-  recordWorkspaceWorkloadProcess(commandId: string, group: number, physicalKey: string, ownerToken?: string): boolean;
+  recordWorkspaceWorkloadProcess(
+    commandId: string,
+    group: number,
+    physicalKey: string,
+    ownerToken?: string,
+    isolation?: IsolationRegistration,
+  ): boolean;
+  hasActiveWorkspaceWorkload(physicalKey: string): boolean;
   recordWorkspacePreparationStop(commandId: string, requestDigest: string): void;
   recordWorkspaceWorkloadRetirement(commandId: string, group: number): void;
   pinCheckpointCommit(commandId: string, snapshot: string): boolean;
@@ -3527,6 +3534,62 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
         settleLostSessionWallet(wallet);
       }
 
+      // Hold stale-boot pending workspace_command scopes on same OS boot (never
+      // fabricate no_start when native bootstrap may have already started).
+      // Only retire automatically when the authoritative OS boot identity changed.
+      const staleBootWorkspaceScopes = db
+        .prepare(
+          `SELECT s.execution_id, s.capability_digest, s.policy_digest,
+                  s.request_digest, s.os_boot_identity
+           FROM isolation_process_scopes s
+           JOIN command_receipts r ON r.command_id = s.command_id
+           WHERE r.kind = 'workspace.run'
+             AND r.request_schema = ?
+             AND (r.phase = 'accepted' OR (r.phase = 'rejected' AND json_extract(r.body_json, '$.workspacePhase') = 'indeterminate'))
+             AND s.owner_kind = 'workspace_command'
+             AND s.phase = 'pending'
+             AND s.registered_at IS NULL
+             AND s.supervisor_boot_id <> ?
+           ORDER BY r.received_at ASC, r.command_id ASC`,
+        )
+        .all(WORKSPACE_COMMAND_SCHEMA, bootId) as Array<{
+        execution_id: string;
+        capability_digest: string;
+        policy_digest: string;
+        request_digest: string;
+        os_boot_identity: string;
+      }>;
+
+      for (const stale of staleBootWorkspaceScopes) {
+        if (stale.os_boot_identity !== processContext.osBootIdentity) {
+          isolation.retire({
+            executionId: stale.execution_id,
+            capabilityDigest: stale.capability_digest,
+            policyDigest: stale.policy_digest,
+            requestDigest: stale.request_digest,
+            kind: "os_boot_changed",
+            observedOsBootIdentity: processContext.osBootIdentity,
+            retirementDigest: workspaceEvidenceDigest({
+              protocol: "workspace-command-os-boot-changed.v1",
+              executionId: stale.execution_id,
+              capabilityDigest: stale.capability_digest,
+              policyDigest: stale.policy_digest,
+              requestDigest: stale.request_digest,
+              observedOsBootIdentity: processContext.osBootIdentity,
+            }),
+          });
+        } else {
+          isolation.hold({
+            executionId: stale.execution_id,
+            capabilityDigest: stale.capability_digest,
+            policyDigest: stale.policy_digest,
+            requestDigest: stale.request_digest,
+            reason: "scope_unverified",
+            nextRetryAt: now().toISOString(),
+          });
+        }
+      }
+
       for (;;) {
         const workspaceRows = db
           .prepare(
@@ -3537,11 +3600,11 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
                AND r.request_schema = ?
                AND (r.phase = 'accepted' OR (r.phase = 'rejected' AND json_extract(r.body_json, '$.workspacePhase') = 'indeterminate'))
                AND s.owner_kind = 'workspace_command'
-               AND (s.phase = 'retired' OR (s.phase = 'pending' AND s.registered_at IS NULL AND s.supervisor_boot_id <> ?))
+               AND s.phase = 'retired'
              ORDER BY r.received_at ASC, r.command_id ASC
              LIMIT 100`,
           )
-          .all(WORKSPACE_COMMAND_SCHEMA, bootId) as Array<{ command_id: string }>;
+          .all(WORKSPACE_COMMAND_SCHEMA) as Array<{ command_id: string }>;
 
         if (workspaceRows.length === 0) break;
         let settledAny = false;
@@ -3589,21 +3652,39 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
         scope.registered_at === null &&
         scope.supervisor_boot_id !== bootId
       ) {
-        isolation.retire({
-          executionId: scope.execution_id,
-          capabilityDigest: scope.capability_digest,
-          policyDigest: scope.policy_digest,
-          requestDigest: scope.request_digest,
-          kind: "no_start",
-          retirementDigest: workspaceEvidenceDigest({
-            protocol: "workspace-command-no-start.v1",
+        if (scope.os_boot_identity !== processContext.osBootIdentity) {
+          isolation.retire({
             executionId: scope.execution_id,
             capabilityDigest: scope.capability_digest,
             policyDigest: scope.policy_digest,
             requestDigest: scope.request_digest,
-          }),
-        });
-        scope = isolation.getCommand(commandId);
+            kind: "os_boot_changed",
+            observedOsBootIdentity: processContext.osBootIdentity,
+            retirementDigest: workspaceEvidenceDigest({
+              protocol: "workspace-command-os-boot-changed.v1",
+              executionId: scope.execution_id,
+              capabilityDigest: scope.capability_digest,
+              policyDigest: scope.policy_digest,
+              requestDigest: scope.request_digest,
+              observedOsBootIdentity: processContext.osBootIdentity,
+            }),
+          });
+          scope = isolation.getCommand(commandId);
+        } else {
+          // A new supervisor boot on the same OS boot cannot prove that native
+          // bootstrap never ran. Hold the scope until positive retirement proof
+          // or an authoritative OS reboot.
+          isolation.hold({
+            executionId: scope.execution_id,
+            capabilityDigest: scope.capability_digest,
+            policyDigest: scope.policy_digest,
+            requestDigest: scope.request_digest,
+            reason: "scope_unverified",
+            nextRetryAt: now().toISOString(),
+          });
+
+          return false;
+        }
       }
 
       if (!scope || scope.phase !== "retired" || !scope.retirement_kind)
@@ -3622,6 +3703,11 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
               workspaceProcess?: unknown;
             })
           : undefined;
+      if (
+        scope.retirement_kind === "no_start" &&
+        existingBody?.workspaceProcess !== undefined
+      )
+        return false;
       const workspaceTarget = isWorkspaceGenerationTarget(existingBody?.workspaceTarget)
         ? existingBody.workspaceTarget
         : {
@@ -3643,6 +3729,9 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
             };
       const outcomeSha256 = workspaceEvidenceDigest({ refusal });
       const completedAt = now().toISOString();
+      const provedProcessRetired =
+        scope.retirement_kind === "scope_empty" ||
+        scope.retirement_kind === "os_boot_changed";
 
       const assignmentId = row.assignmentId;
       state.putReceiptWithRuntimeEvent(
@@ -3663,7 +3752,7 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
             ...(existingBody?.workspaceProcess !== undefined
               ? {
                   workspaceProcess: existingBody.workspaceProcess,
-                  workspaceProcessRetired: true,
+                  ...(provedProcessRetired ? { workspaceProcessRetired: true } : {}),
                 }
               : {}),
           },
@@ -4033,7 +4122,13 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
           );
       });
     },
-    recordWorkspaceWorkloadProcess(commandId, group, physicalKey, ownerToken) {
+    recordWorkspaceWorkloadProcess(
+      commandId,
+      group,
+      physicalKey,
+      ownerToken,
+      isolationRegistration,
+    ) {
       return storage.write(() => {
         const witness = workspaceProcessSchema(processContext).safeParse({
           group, physicalKey, ...processContext,
@@ -4041,31 +4136,60 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
         });
         if (!witness.success)
           throw new HostRuntimeEventError("command_invariant_conflict", "Workload process witness is invalid");
-        const updated = db.prepare(`
-          UPDATE command_receipts SET body_json=json_set(body_json, '$.workspaceProcess', json(?))
-          WHERE command_id=? AND kind='workspace.run' AND phase='accepted'
-            AND json_type(body_json, '$.workspaceProcess') IS NULL
-            AND EXISTS (SELECT 1 FROM run_fences
-              WHERE run_fences.run_id=command_receipts.run_id
-                AND run_fences.assignment_id=command_receipts.assignment_id
-                AND run_fences.epoch=command_receipts.epoch)
-            AND NOT EXISTS (
-              SELECT 1 FROM command_receipts active
-              WHERE active.command_id <> command_receipts.command_id AND active.kind='workspace.run'
-                AND json_extract(active.body_json, '$.workspaceProcess.physicalKey')=?
-                AND json_extract(active.body_json, '$.workspaceProcessRetired') IS NOT 1
-                AND json_extract(active.body_json, '$.result.quiescence') IS NOT 'proved'
-            )
-            AND NOT EXISTS (
-              SELECT 1 FROM workspaces owned JOIN workspaces physical ON physical.real_path=owned.real_path
-              JOIN workspace_execution_state operation ON operation.workspace_id=physical.id
-              WHERE owned.id=json_extract(command_receipts.body_json, '$.workspaceTarget.handle')
-                AND operation.operation_claim_id IS NOT NULL
-            )
-        `).run(JSON.stringify(witness.data), commandId, physicalKey);
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          const updated = db.prepare(`
+            UPDATE command_receipts SET body_json=json_set(body_json, '$.workspaceProcess', json(?))
+            WHERE command_id=? AND kind='workspace.run' AND phase='accepted'
+              AND json_type(body_json, '$.workspaceProcess') IS NULL
+              AND EXISTS (SELECT 1 FROM run_fences
+                WHERE run_fences.run_id=command_receipts.run_id
+                  AND run_fences.assignment_id=command_receipts.assignment_id
+                  AND run_fences.epoch=command_receipts.epoch)
+              AND NOT EXISTS (
+                SELECT 1 FROM command_receipts active
+                WHERE active.command_id <> command_receipts.command_id AND active.kind='workspace.run'
+                  AND json_extract(active.body_json, '$.workspaceProcess.physicalKey')=?
+                  AND json_extract(active.body_json, '$.workspaceProcessRetired') IS NOT 1
+                  AND json_extract(active.body_json, '$.result.quiescence') IS NOT 'proved'
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM workspaces owned JOIN workspaces physical ON physical.real_path=owned.real_path
+                JOIN workspace_execution_state operation ON operation.workspace_id=physical.id
+                WHERE owned.id=json_extract(command_receipts.body_json, '$.workspaceTarget.handle')
+                  AND operation.operation_claim_id IS NOT NULL
+              )
+          `).run(JSON.stringify(witness.data), commandId, physicalKey);
 
-        return updated.changes === 1;
+          if (updated.changes !== 1) {
+            db.exec("ROLLBACK");
+
+            return false;
+          }
+          if (isolationRegistration)
+            isolation.registerInTransaction(isolationRegistration, null);
+          db.exec("COMMIT");
+
+          return true;
+        } catch (error) {
+          if (db.isTransaction) db.exec("ROLLBACK");
+          throw error;
+        }
       });
+    },
+    hasActiveWorkspaceWorkload(physicalKey) {
+      return Boolean(
+        db
+          .prepare(
+            `SELECT 1 FROM command_receipts workload
+             WHERE workload.kind = 'workspace.run'
+               AND json_extract(workload.body_json, '$.workspaceProcess.physicalKey') = ?
+               AND json_extract(workload.body_json, '$.workspaceProcessRetired') IS NOT 1
+               AND json_extract(workload.body_json, '$.result.quiescence') IS NOT 'proved'
+             LIMIT 1`,
+          )
+          .get(physicalKey),
+      );
     },
     recordWorkspacePreparationStop(commandId, requestDigest) {
       storage.write(() => {

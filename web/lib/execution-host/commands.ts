@@ -290,7 +290,12 @@ export async function claimDelivering(
       attempts: expectedAttempts + 1,
       deliveringSince: now,
       nextAttemptAt: null,
-      ...(opts.transportState ? { transportState: opts.transportState } : {}),
+      // Move `not_sent` to `dispatching` on claim so no in-flight attempt
+      // can satisfy `wasProvenUnsent()` while a transport request may cross
+      // the wire, while preserving `unknown` / `reconciliation_required`.
+      transportState:
+        opts.transportState ??
+        sql`CASE WHEN ${executionCommands.transportState} = 'not_sent' THEN 'dispatching' ELSE ${executionCommands.transportState} END`,
     },
     { ...opts, now },
   );
