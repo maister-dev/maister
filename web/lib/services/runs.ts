@@ -8,6 +8,10 @@ import {
   requireProtectedRunnerReadiness,
 } from "@/lib/execution-isolation/preflight";
 import { captureOptionalRunIsolation } from "@/lib/execution-isolation/optional-capture";
+import {
+  BOUND_PACKAGE_SLOT_PATTERN,
+  effectiveOfflineFlowSessionName,
+} from "@/lib/execution-isolation/flow-authority";
 
 import type { PoolCapFence } from "@/lib/scheduler";
 import type { TasklessAgentFlowCarrierAdmission } from "@/lib/agents/carrier-launch-authority";
@@ -1354,6 +1358,20 @@ async function* executeFlowLaunch(
     // session (the legacy single-runner-per-run behavior). Resolution THROWS on an
     // unbound/ambiguous/no-host slot — the launch fails clean before any worktree.
     const bindings = await loadFlowRunnerBindings(_db, project.id, revision.id);
+    const acceptedBoundDefaultSlot =
+      accepted &&
+      accepted.settings.sessions.length === 1 &&
+      BOUND_PACKAGE_SLOT_PATTERN.test(accepted.settings.sessions[0].sessionName) &&
+      effectiveOfflineFlowSessionName(
+        manifest,
+        accepted.settings.resolvedCapabilitySet,
+      ) === accepted.settings.sessions[0].sessionName
+        ? accepted.settings.sessions[0].sessionName
+        : null;
+    const acceptedSlotName = (declared: string): string =>
+      declared === "default" && acceptedBoundDefaultSlot
+        ? acceptedBoundDefaultSlot
+        : declared;
     const runnerInspection = inspectFlowRunners({
       manifest,
       bindings: accepted
@@ -1376,12 +1394,15 @@ async function* executeFlowLaunch(
       taskRunnerId: task.runnerId,
       launchOverrideRunnerId: accepted ? undefined : input.runnerId,
       sessionRunnerOverrides: accepted
-        ? Object.fromEntries(
-            accepted.settings.sessions.map((slot) => [
+        ? Object.fromEntries([
+            ...accepted.settings.sessions.map((slot) => [
               slot.sessionName,
               slot.runnerId,
             ]),
-          )
+            ...(acceptedBoundDefaultSlot
+              ? [["default", accepted.settings.sessions[0].runnerId]]
+              : []),
+          ])
         : input.sessionRunnerOverrides,
       projectFlow: { defaultRunnerId: projectFlowDefaultRunnerId },
       platformFlow: { defaultRunnerId: revision.defaultRunnerId },
@@ -1414,7 +1435,7 @@ async function* executeFlowLaunch(
     if (accepted) {
       const actualSlots = [
         ...runnerInspection.sessions.map((slot) => ({
-          name: slot.sessionName,
+          name: acceptedSlotName(slot.sessionName),
           slot,
         })),
         ...consensusRoles.map((slot) => ({
@@ -1460,7 +1481,7 @@ async function* executeFlowLaunch(
 
       if (!accepted) return session.resolution;
       const frozen = accepted.settings.sessions.find(
-        (slot) => slot.sessionName === session.sessionName,
+        (slot) => slot.sessionName === acceptedSlotName(session.sessionName),
       );
 
       if (!frozen?.runnerResolutionTier)

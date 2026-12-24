@@ -302,6 +302,7 @@ export async function executeQualifiedProtectedCreate(
       owner.assignmentEpoch !== fence.assignmentEpoch ||
       target.hostKey !== fence.hostKey ||
       target.workspace?.id !== request.data.executionWorkspaceId ||
+      (owner.slot !== "default" && !/^bound-[a-f0-9]{32}$/u.test(owner.slot)) ||
       owner.slot !== (request.data.sessionName ?? "default") ||
       request.data.executor.agent !== "codex" ||
       (request.data.runner !== undefined &&

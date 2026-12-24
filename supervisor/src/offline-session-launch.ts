@@ -130,12 +130,19 @@ export function assertOfflineReady(
     request.agentKind === "operational" &&
     (workspace === "none" || workspace === "repo_read");
 
+  const requestedSessionName = request.sessionName ?? "default";
+  const allowedOfflineSlot =
+    requestedSessionName === "default" ||
+    /^bound-[a-f0-9]{32}$/u.test(requestedSessionName);
+
   if (
     process.platform !== "darwin" ||
     !request.runner ||
     request.runner.model !== request.executor.model ||
     Object.keys(request.runner.provider).length !== 1 ||
-    (request.sessionName ?? "default") !== "default" ||
+    !allowedOfflineSlot ||
+    (intent.owner.kind === "acp_session" &&
+      requestedSessionName !== intent.owner.slot) ||
     (workspace !== "worktree" &&
       workspace !== "none" &&
       workspace !== "repo_read") ||

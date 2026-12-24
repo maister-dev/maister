@@ -18,7 +18,10 @@ import {
   runSessions,
 } from "@/lib/db/schema";
 import { OWNED_TURN_VARIANTS } from "@/lib/agents/turn-variants";
-import { assertAgentResumeTurn } from "./agent-permission-handoff";
+import {
+  assertAgentPermissionResumeSource,
+  assertAgentResumeTurn,
+} from "./agent-permission-handoff";
 import { PromptOwnerInvariantError } from "./prompt-owner-errors";
 
 export async function readOperationalResume(
@@ -141,6 +144,11 @@ export async function readOperationalResume(
           "checkpointed",
         ]),
       ),
+    )
+    .orderBy(
+      desc(runSessionIncarnations.assignmentEpoch),
+      desc(runSessionIncarnations.createdAt),
+      desc(runSessionIncarnations.id),
     );
 
   if (
@@ -229,26 +237,38 @@ export async function readOperationalResume(
         if (error instanceof PromptOwnerInvariantError) return undefined;
         throw error;
       }
-      const [hitl] = await db
-        .select({ response: hitlRequests.response })
+      const grants = await db
+        .select()
         .from(hitlRequests)
         .where(
           and(
             eq(hitlRequests.runId, runId),
             sql`${hitlRequests.response}->'_agentResume'->>'turnId' = ${successorTurn.id}`,
           ),
-        )
-        .limit(1);
+        );
 
-      if (hitl) {
-        const resumeMeta = (hitl.response as Record<string, unknown> | null)
-          ?._agentResume as Record<string, unknown> | undefined;
+      if (grants.length > 0) {
+        for (const hitl of grants) {
+          let source;
 
-        if (
-          resumeMeta?.resumeSessionId !== checkpointed.acpSessionId ||
-          resumeMeta?.sourceAssignmentId !== priorAssignment.id
-        )
-          return undefined;
+          try {
+            source = await assertAgentPermissionResumeSource(
+              db,
+              hitl,
+              assignment,
+            );
+          } catch (error) {
+            if (error instanceof PromptOwnerInvariantError) return undefined;
+            throw error;
+          }
+          if (
+            source.kind !== "continue" ||
+            source.prior.id !== priorAssignment.id ||
+            source.incarnation.id !== checkpointed.id ||
+            source.incarnation.acpSessionId !== checkpointed.acpSessionId
+          )
+            return undefined;
+        }
       } else if (priorAssignment.releasedReason !== "parked") {
         return undefined;
       }

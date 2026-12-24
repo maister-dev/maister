@@ -46,6 +46,7 @@ import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-setting
 import { offlineAgentIsolationDecision } from "@/lib/execution-isolation/agent-authority";
 import { hasWorkspaceCommands } from "@/lib/execution-isolation/offline-commands";
 import {
+  effectiveOfflineFlowSessionName,
   offlineWorkspaceDecision,
   resolveFlowNodePlatformMcp,
   resolveOfflineFlowAuthority,
@@ -492,7 +493,10 @@ async function taskFlowIsolationPreview(
         ? slots.map((slot, index) => ({
             ...slot,
             ...(capture.slots[index]
-              ? { decision: capture.slots[index] }
+              ? {
+                  slotKey: capture.slots[index].slot,
+                  decision: capture.slots[index],
+                }
               : {}),
             ...(index === 0 ? { workspaceDecision: capture.workspace } : {}),
           }))
@@ -637,6 +641,11 @@ async function offlineFlowIsolationCapture(
     platformPolicy: settings.platform.policy,
   });
 
+  const effectiveSessionName = effectiveOfflineFlowSessionName(
+    input.manifest,
+    resolvedCapabilitySet,
+  );
+
   const authorization = resolveOfflineFlowAuthority({
     projectId: project.id,
     flowId: flow.id,
@@ -644,7 +653,7 @@ async function offlineFlowIsolationCapture(
     manifest: input.manifest,
     flowAssets: input.flowAssets,
     runner,
-    sessionName: session.sessionName,
+    sessionName: effectiveSessionName,
     resolvedCapabilitySet,
     executionPolicy: input.executionPolicy,
     ...(platformMcp ? { platformMcp } : {}),
@@ -657,7 +666,7 @@ async function offlineFlowIsolationCapture(
 
   try {
     const decision = offlineAgentIsolationDecision(settings, {
-      slotKey: session.sessionName,
+      slotKey: effectiveSessionName,
       runner,
       workspace: "worktree",
       authorization,
@@ -1066,7 +1075,10 @@ async function resolveFlowLaunchSettingsForSource(
       ? allSessions.map((slot, index) => ({
           ...slot,
           ...(isolationCapture.slots[index]
-            ? { isolationDecision: isolationCapture.slots[index] }
+            ? {
+                sessionName: isolationCapture.slots[index].slot,
+                isolationDecision: isolationCapture.slots[index],
+              }
             : {}),
         }))
       : allSessions,

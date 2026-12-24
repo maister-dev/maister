@@ -107,6 +107,13 @@ test("POST /sessions admits omitted sessionName, allowlist egress, HTTPS MCP, Fl
     },
     {
       workloadClass: "acp_session",
+      workspace: "worktree",
+      network: "none",
+      hardLimits: [],
+      projectRunMcp: true,
+    },
+    {
+      workloadClass: "acp_session",
       workspace: "none",
       network: "none",
       hardLimits: [],
@@ -357,6 +364,8 @@ test("POST /sessions admits omitted sessionName, allowlist egress, HTTPS MCP, Fl
     policy: EffectiveIsolationPolicy;
     payloadExtra: Record<string, unknown>;
     omitSessionName?: boolean;
+    slotName?: string;
+    requestSessionName?: string;
     company?: boolean;
     expectAdmitted: boolean;
   }> = [
@@ -512,6 +521,98 @@ test("POST /sessions admits omitted sessionName, allowlist egress, HTTPS MCP, Fl
       },
       expectAdmitted: false,
     },
+    {
+      name: "R2-10 bound package Flow Ask slot admitted",
+      slotName: "bound-" + "a".repeat(32),
+      requestSessionName: "bound-" + "a".repeat(32),
+      policy: {
+        version: 1,
+        workspace: "worktree",
+        network: "none",
+        destinationIds: [],
+        serviceIds: [],
+        toolIds: [],
+        mcpIds: ["maister"],
+        readOnlyRootIds: [],
+        writableRootIds: [],
+        hardLimits: [],
+        limits: {
+          timeoutMs: 30_000,
+          memoryBytes: 1_073_741_824,
+          cpuMillicores: 1_000,
+          processes: 16,
+        },
+      },
+      payloadExtra: {
+        stepId: "ask_human",
+        nodeAttemptId: randomUUID(),
+        mcpServers: [
+          {
+            transport: "stdio",
+            name: "maister",
+            platformOrigin: "maister_facade",
+            env: {
+              MAISTER_API_BASE_URL: webOrigin,
+              MAISTER_PROJECT_TOKEN: "mai_" + "b".repeat(43),
+              MAISTER_MCP_TOOLSET: "flow-node",
+              MAISTER_ASK_HUMAN_ORIGIN: "flow-node",
+              MAISTER_SCOPED_ASK_VERSION: "2",
+            },
+          },
+        ],
+      },
+      expectAdmitted: true,
+    },
+    {
+      name: "R2-10 arbitrary non-bound slot refused",
+      slotName: "custom-slot",
+      requestSessionName: "custom-slot",
+      policy: {
+        version: 1,
+        workspace: "worktree",
+        network: "none",
+        destinationIds: [],
+        serviceIds: [],
+        toolIds: [],
+        mcpIds: [],
+        readOnlyRootIds: [],
+        writableRootIds: [],
+        hardLimits: [],
+        limits: {
+          timeoutMs: 30_000,
+          memoryBytes: 1_073_741_824,
+          cpuMillicores: 1_000,
+          processes: 16,
+        },
+      },
+      payloadExtra: { stepId: "ask_human" },
+      expectAdmitted: false,
+    },
+    {
+      name: "R2-10 mismatched bound slot vs default sessionName refused",
+      slotName: "bound-" + "a".repeat(32),
+      requestSessionName: "default",
+      policy: {
+        version: 1,
+        workspace: "worktree",
+        network: "none",
+        destinationIds: [],
+        serviceIds: [],
+        toolIds: [],
+        mcpIds: [],
+        readOnlyRootIds: [],
+        writableRootIds: [],
+        hardLimits: [],
+        limits: {
+          timeoutMs: 30_000,
+          memoryBytes: 1_073_741_824,
+          cpuMillicores: 1_000,
+          processes: 16,
+        },
+      },
+      payloadExtra: { stepId: "ask_human" },
+      expectAdmitted: false,
+    },
   ];
 
   for (const tc of cases) {
@@ -557,7 +658,7 @@ test("POST /sessions admits omitted sessionName, allowlist egress, HTTPS MCP, Fl
         runId,
         assignmentId,
         assignmentEpoch: 1,
-        slot: "default",
+        slot: tc.slotName ?? "default",
       },
       target: {
         hostKey: state.hostKey,
@@ -581,7 +682,9 @@ test("POST /sessions admits omitted sessionName, allowlist egress, HTTPS MCP, Fl
       },
       {
         executionWorkspaceId: handle,
-        ...(tc.omitSessionName ? {} : { sessionName: "default" }),
+        ...(tc.omitSessionName
+          ? {}
+          : { sessionName: tc.requestSessionName ?? "default" }),
         executor: { agent: "codex", model: "fixture" },
         runner: {
           version: 1,
@@ -621,7 +724,11 @@ test("POST /sessions admits omitted sessionName, allowlist egress, HTTPS MCP, Fl
         assert.equal(startedSlots.length, beforeStarts + 1, tc.name);
       }
     } else {
-      assert.equal(parsedBody.details?.reason, "isolation_unavailable", tc.name);
+      assert.equal(
+        parsedBody.details?.reason,
+        "isolation_unavailable",
+        `${tc.name}: ${res.body}`,
+      );
       assert.equal(startedSlots.length, beforeStarts, tc.name);
     }
   }

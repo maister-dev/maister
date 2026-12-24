@@ -37,8 +37,10 @@ import {
 import { runnerCatalogEntry } from "@/lib/acp-runners/catalog";
 import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
 import { snapshotRunner } from "@/lib/acp-runners/resolve";
+import { agentDefinitionSha256 } from "@/lib/agents/activity-snapshot";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { retryDigest } from "@/lib/agents/retry-guards";
+import { sessionNameForPackageNode } from "@/lib/capabilities/package-delivery";
 import { normalizeNodeMcps } from "@/lib/config.schema";
 import {
   agentProjectLinks,
@@ -69,10 +71,39 @@ import {
 
 export type OfflineFlowAuthority = OfflineAgentAuthority;
 
+export const BOUND_PACKAGE_SLOT_PATTERN = /^bound-[a-f0-9]{32}$/u;
+
+export function isOfflineFlowSlotName(slot: string): boolean {
+  return slot === "default" || BOUND_PACKAGE_SLOT_PATTERN.test(slot);
+}
+
+/**
+ * Derive the effective ACP session slot for an offline/protected single-author Flow.
+ * When the sole `ai_coding` author node is bound to a session-mode package agent,
+ * runtime execution uses `bound-<sha256([nodeId, agentId]).slice(0, 32)>`.
+ */
+export function effectiveOfflineFlowSessionName(
+  manifest: FlowYamlV1,
+  resolvedCapabilitySet: ResolvedCapabilitySet | null | undefined,
+): string {
+  const commands = offlineCommandPrefix(manifest);
+  const authorNode = commands ? manifest.nodes[commands.length] : undefined;
+
+  if (!authorNode) return "default";
+
+  return sessionNameForPackageNode(
+    resolvedCapabilitySet?.delivery,
+    authorNode.id,
+    authorNode.session ?? "default",
+  );
+}
+
 export type OfflineFlowPlatformMcp = Readonly<{
   enabled: boolean;
   askVersion: "2";
   agentId?: string;
+  packageInstallId?: string | null;
+  definitionDigest?: string;
 }>;
 
 /**
@@ -138,6 +169,8 @@ export async function resolveFlowNodePlatformMcp(
         enabled: true,
         askVersion: "2",
         agentId: nodeAgentId,
+        packageInstallId: effective.packageInstallId ?? null,
+        definitionDigest: agentDefinitionSha256(effective.parsed),
       };
     }
   } catch (error) {
@@ -408,11 +441,21 @@ function hasOfflineManifest(
   );
 }
 
-function hasEmptyCapabilitySet(
+type VerifiedBoundAuthor = Readonly<{
+  nodeId: string;
+  agentId: string;
+  installId: string;
+  definitionDigest: string;
+  linkRevision: number | null;
+}>;
+
+function readApprovedOfflineCapabilitySet(
   snapshot: ResolvedCapabilitySet | null,
   revisionId: string,
+  manifest: FlowYamlV1,
+  platformMcp?: OfflineFlowPlatformMcp,
   httpMcps?: readonly OfflineFlowHttpMcp[],
-): boolean {
+): Readonly<{ ok: true; boundAuthor?: VerifiedBoundAuthor }> | Readonly<{ ok: false }> {
   const httpRefs = new Set((httpMcps ?? []).map((entry) => entry.refId));
 
   if (
@@ -422,17 +465,67 @@ function hasEmptyCapabilitySet(
     snapshot.mcps.some((entry) => !httpRefs.has(entry.refId)) ||
     snapshot.withheldMcps?.length
   )
-    return false;
+    return { ok: false };
   const delivery = snapshot.delivery;
 
-  return (
-    !delivery ||
-    (delivery.flowPackageName === null &&
-      delivery.packages.length === 0 &&
-      Object.keys(delivery.bindings).every((ref) => httpRefs.has(ref)) &&
-      delivery.nonPackageMcpRefs.every((ref) => httpRefs.has(ref)) &&
-      (delivery.targets?.length ?? 0) === 0)
-  );
+  if (!delivery) return { ok: true };
+  if (
+    delivery.flowPackageName !== null ||
+    delivery.nonPackageMcpRefs.some((ref) => !httpRefs.has(ref)) ||
+    (delivery.targets ?? []).some((target) => !httpRefs.has(target.refId)) ||
+    delivery.packages.some(
+      (pkg) =>
+        pkg.skills.length > 0 ||
+        pkg.bundleIds.length > 0 ||
+        Object.keys(pkg.skillDigests ?? {}).length > 0 ||
+        pkg.mcps.some((mcp) => !httpRefs.has(mcp.refId)),
+    )
+  )
+    return { ok: false };
+
+  const bindingKeys = Object.keys(delivery.bindings);
+
+  if (bindingKeys.length === 0) return { ok: true };
+
+  const commands = offlineCommandPrefix(manifest);
+  const authorNode = commands ? manifest.nodes[commands.length] : undefined;
+
+  if (
+    !authorNode ||
+    !platformMcp?.enabled ||
+    !platformMcp.agentId ||
+    bindingKeys.length !== 1 ||
+    bindingKeys[0] !== authorNode.id
+  )
+    return { ok: false };
+
+  const bound = delivery.bindings[authorNode.id];
+
+  if (
+    !bound ||
+    bound.agentId !== platformMcp.agentId ||
+    bound.mode !== "session" ||
+    (bound.skills?.length ?? 0) > 0 ||
+    bound.promptOverride !== null ||
+    bound.mcpRefs.some((ref) => !httpRefs.has(ref)) ||
+    !delivery.packages.some((pkg) => pkg.installId === bound.installId) ||
+    (platformMcp.packageInstallId !== undefined &&
+      bound.installId !== platformMcp.packageInstallId) ||
+    (platformMcp.definitionDigest !== undefined &&
+      bound.definitionDigest !== platformMcp.definitionDigest)
+  )
+    return { ok: false };
+
+  return {
+    ok: true,
+    boundAuthor: {
+      nodeId: authorNode.id,
+      agentId: bound.agentId,
+      installId: bound.installId,
+      definitionDigest: bound.definitionDigest,
+      linkRevision: bound.linkRevision,
+    },
+  };
 }
 
 /** Resolve the only Flow workload qualified for offline ACP correction. */
@@ -458,6 +551,17 @@ export function resolveOfflineFlowAuthority(
     ...new Set(input.egress?.destinationIds ?? []),
   ].sort();
   const hasEgress = serviceIds.length > 0 || destinationIds.length > 0;
+  const expectedSessionName = effectiveOfflineFlowSessionName(
+    manifest,
+    input.resolvedCapabilitySet,
+  );
+  const capabilityCheck = readApprovedOfflineCapabilitySet(
+    input.resolvedCapabilitySet,
+    revision.id,
+    manifest,
+    platformMcp,
+    httpMcps,
+  );
 
   if (
     !projectId ||
@@ -469,7 +573,8 @@ export function resolveOfflineFlowAuthority(
       ? revision.setupStatus !== "not_required"
       : manifest.setup !== "setup.sh" || revision.setupStatus !== "done") ||
     revision.execTrust !== "trusted" ||
-    input.sessionName !== "default" ||
+    !isOfflineFlowSlotName(expectedSessionName) ||
+    input.sessionName !== expectedSessionName ||
     !isOfflineCodexRunner(runner) ||
     !executionPolicySchema.safeParse(executionPolicy).success ||
     permissionsFromSnapshot(executionPolicy) === "auto_approve" ||
@@ -479,7 +584,7 @@ export function resolveOfflineFlowAuthority(
     !digest.test(flowAssets.contentDigest) ||
     manifestDigest(manifest) !== revision.manifestDigest ||
     (httpMcps.length > 0 && !hasEgress) ||
-    !hasEmptyCapabilitySet(input.resolvedCapabilitySet, revision.id, httpMcps) ||
+    !capabilityCheck.ok ||
     (pairedMcp && platformMcp.askVersion !== "2") ||
     !hasOfflineManifest(manifest, runner, platformMcp, httpMcps)
   )
@@ -498,7 +603,25 @@ export function resolveOfflineFlowAuthority(
         flowAssets,
         runner,
         executionPolicy,
-        ...(pairedMcp ? { platformMcp } : {}),
+        ...(pairedMcp
+          ? {
+              platformMcp: {
+                enabled: true as const,
+                askVersion: platformMcp.askVersion,
+                ...(platformMcp.agentId !== undefined
+                  ? { agentId: platformMcp.agentId }
+                  : {}),
+              },
+            }
+          : {}),
+        ...(capabilityCheck.boundAuthor
+          ? {
+              boundAuthor: {
+                ...capabilityCheck.boundAuthor,
+                sessionName: expectedSessionName,
+              },
+            }
+          : {}),
         ...(httpMcps.length > 0 ? { httpMcps } : {}),
         ...(hasEgress ? { egress: { serviceIds, destinationIds } } : {}),
       }),
@@ -656,7 +779,7 @@ export async function rereadTaskFlowIsolationAuthority(
   const [slot] = settings.sessions;
 
   if (
-    slot.sessionName !== "default" ||
+    !isOfflineFlowSlotName(slot.sessionName) ||
     slot.isolationDecision?.required !== true
   )
     return null;

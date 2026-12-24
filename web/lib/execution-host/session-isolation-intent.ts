@@ -26,6 +26,7 @@ import {
   matchesFlowNodeAskFacade,
   matchesProjectRunFacade,
 } from "@/lib/execution-isolation/project-facade";
+import { BOUND_PACKAGE_SLOT_PATTERN } from "@/lib/execution-isolation/flow-authority";
 
 export type OfflineAdmission = Readonly<{
   webOrigin?: string;
@@ -174,9 +175,12 @@ export function buildOfflineSessionIntent(
   ) {
     isolationCreateUnavailable();
   }
+  const validSlotName =
+    slot.slot === "default" ||
+    (input.source.kind === "flow" && BOUND_PACKAGE_SLOT_PATTERN.test(slot.slot));
   if (
     !slot.required ||
-    slot.slot !== "default" ||
+    !validSlotName ||
     slot.slot !== request.sessionName ||
     !runner ||
     runner.runnerId !== slot.runnerId ||

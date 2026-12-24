@@ -18,12 +18,14 @@ import {
   admitAgentTurnPrompt,
   admitInitialAgentPrompt,
 } from "@/lib/agents/prompt-owner";
+import { authorizeAgentPermissionResume } from "@/lib/agents/permission-resume";
 import {
   agentTurns,
   executionAssignments,
   executionCommands,
   executionHosts,
   executionIsolationBindings,
+  hitlRequests,
   operationalIntegrityObservations,
   operationalWorkspaceResources,
   runs,
@@ -31,7 +33,11 @@ import {
   runSessions,
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
-import { releaseAssignmentForRun } from "@/lib/execution-host/assignments";
+import {
+  mintAssignment,
+  releaseAssignmentForRun,
+} from "@/lib/execution-host/assignments";
+import { agentPermissionResumeSchema } from "@/lib/execution-host/agent-permission-handoff";
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import { readCreateIntent } from "@/lib/execution-host/create-intent";
 import { runRemoteOperationalVerify } from "@/lib/execution-host/operational-integrity";
@@ -921,3 +927,378 @@ for (const workspaceMode of ["none", "repo_read", "worktree"] as const) {
     );
   }, 120_000);
 }
+
+it("R2-11 / T35 resumes a checkpointed HITL permission continuation via authorizeAgentPermissionResume across successor epochs and retires cleanly", async () => {
+  await withNativeBoardHost(
+    "native_operational_hitl_checkpoint_resume",
+    seedTaskLaunchFixture,
+    async ({ db, root, project, host, executionHostId }) => {
+      const agentId = await installNativeOperationalAgent(
+        db,
+        root,
+        project,
+        "none",
+        "",
+      );
+      const launched = await launchAgentRun({
+        agentId,
+        projectId: project.projectId,
+        userId: project.userId,
+        trigger: { source: "manual" },
+        db,
+      });
+      if (!("runId" in launched)) throw new Error("Missing operational Run ID");
+      const { runId } = launched;
+
+      await vi.waitFor(
+        async () => {
+          await recoverExecutionCommands({ db, graceMs: 0 });
+          const [state] = await db
+            .select({
+              ready: workspacePreparationReadySql(sql`${runs.id}`),
+            })
+            .from(runs)
+            .where(eq(runs.id, runId));
+          expect(state?.ready).toBe(true);
+        },
+        { timeout: 15_000, interval: 150 },
+      );
+
+      expect(
+        await promoteNextPending({
+          db,
+          pool: "agent",
+          startAgentRun: async () => {},
+        }),
+      ).toMatchObject({ promotedRunId: runId });
+
+      const [assignment1] = await db
+        .select()
+        .from(executionAssignments)
+        .where(eq(executionAssignments.runId, runId));
+      const admission1 = await readOfflineAdmission(db, assignment1);
+      if (!admission1?.target.workspace)
+        throw new Error("Missing initial protected operational admission");
+
+      const checkout = host.checkoutPath(admission1.target.workspace.id);
+      const physical = await lstat(checkout, { bigint: true });
+      const client1 = await createExecutionHosts({ db }).forAssignment(
+        assignment1,
+      );
+      const turn1 = await db.transaction((tx) =>
+        admitAgentGenerationTurn(tx, {
+          runId,
+          assignmentId: assignment1.id,
+          variant: "initial",
+          prompt: "verify-repository-free",
+        }),
+      );
+      const owner1 = {
+        variant: "agent",
+        turnId: turn1.id,
+        promptOrdinal: turn1.ordinal,
+      } as const;
+      const request = {
+        stepId: "agent",
+        sessionName: "default",
+        agentKind: "operational" as const,
+        readOnlySession: true,
+        executor: runnerExecutorInput(admission1.runner),
+        runner: runnerSupervisorInput({ snapshot: admission1.runner }),
+      };
+
+      await assertOperationalDispatchIntegrity(db, runId, {
+        verifyPhase: "pre_create",
+        assignmentId: assignment1.id,
+      });
+      const original = await client1.createOwnedSession(
+        owner1,
+        async () => request,
+      );
+      const promptHandle1 = await client1.prompt(
+        original.hostSessionId,
+        { stepId: "agent", prompt: turn1.prompt },
+        {
+          admitOwner: (tx) =>
+            admitAgentTurnPrompt(tx, client1, original.hostSessionId, turn1.id),
+        },
+      );
+      expect(
+        (
+          await client1.waitForPrompt(promptHandle1, {
+            signal: AbortSignal.timeout(15_000),
+          })
+        ).stopReason,
+      ).toBe("end_turn");
+
+      expect(await client1.checkpoint(original.sessionId)).toMatchObject({
+        sessionId: original.sessionId,
+        alreadyCheckpointed: false,
+      });
+
+      let incarnation1Id = "";
+      await vi.waitFor(
+        async () => {
+          const [incarnation] = await db
+            .select()
+            .from(runSessionIncarnations)
+            .where(
+              eq(runSessionIncarnations.hostSessionId, original.sessionId),
+            );
+          expect(incarnation).toMatchObject({
+            executionAssignmentId: assignment1.id,
+            acpSessionId: original.acpSessionId,
+            state: "checkpointed",
+          });
+          incarnation1Id = incarnation.id;
+        },
+        { timeout: 10_000, interval: 100 },
+      );
+
+      expect(await recoverExecutionCommands({ db })).toMatchObject({
+        folded: 1,
+        redelivered: 0,
+        errors: [],
+      });
+
+      // Record a real checkpointed `permission` HITL request and human response,
+      // release assignment1 as `checkpointed`, mint successor assignment2 (`resume`),
+      // and invoke the real `authorizeAgentPermissionResume` grant producer.
+      const hitlId = randomUUID();
+      const [promptCmd1] = await db
+        .select()
+        .from(executionCommands)
+        .where(eq(executionCommands.id, promptHandle1.commandId));
+      if (!promptCmd1) throw new Error("Expected settled prompt1 command");
+
+      const assignment2 = await db.transaction(async (tx) => {
+        await tx.insert(hitlRequests).values({
+          id: hitlId,
+          runId,
+          stepId: "agent",
+          kind: "permission",
+          prompt: "Allow read-only workspace inspection",
+          schema: {
+            kind: "permission",
+            requestId: `perm-${randomUUID().slice(0, 8)}`,
+            supervisorSessionId: original.sessionId,
+            options: [{ optionId: "allow_once" }],
+            agentPrompt: {
+              version: 1,
+              commandId: promptCmd1.id,
+              turnId: turn1.id,
+              promptOrdinal: turn1.ordinal,
+              assignmentId: assignment1.id,
+              incarnationId: incarnation1Id,
+            },
+          },
+          response: {
+            optionId: "allow_once",
+          },
+          respondedAt: null,
+        });
+        await tx
+          .update(agentTurns)
+          .set({ state: "dispatched", completedAt: null })
+          .where(eq(agentTurns.id, turn1.id));
+        await tx
+          .update(runs)
+          .set({ status: "NeedsInput", checkpointAt: new Date() })
+          .where(eq(runs.id, runId));
+        await releaseAssignmentForRun(tx, runId, "checkpointed");
+        const next = await mintAssignment(tx, {
+          runId,
+          hostId: executionHostId,
+          reason: "resume",
+        });
+        await tx
+          .update(runs)
+          .set({ status: "Running", checkpointAt: null })
+          .where(eq(runs.id, runId));
+        const [withWorkspace] = await tx
+          .update(executionAssignments)
+          .set({ executionWorkspaceId: assignment1.executionWorkspaceId })
+          .where(eq(executionAssignments.id, next.id))
+          .returning();
+        await authorizeAgentPermissionResume(tx, withWorkspace);
+        return withWorkspace;
+      });
+
+      // Confirm the real grant producer wrote a strict `_agentResume` grant WITHOUT `sourceAssignmentId`.
+      const [grantedHitl] = await db
+        .select()
+        .from(hitlRequests)
+        .where(eq(hitlRequests.id, hitlId));
+      const grantObj = (grantedHitl?.response as Record<string, unknown> | null)
+        ?._agentResume as Record<string, unknown>;
+      expect(agentPermissionResumeSchema.safeParse(grantObj).success).toBe(true);
+      expect("sourceAssignmentId" in grantObj).toBe(false);
+
+      const [resumeTurn] = await db
+        .select()
+        .from(agentTurns)
+        .where(
+          and(
+            eq(agentTurns.runId, runId),
+            eq(agentTurns.executionAssignmentId, assignment2.id),
+            eq(agentTurns.variant, "resume"),
+          ),
+        );
+      expect(resumeTurn).toBeTruthy();
+
+      await assertOperationalDispatchIntegrity(db, runId, {
+        verifyPhase: "pre_resume",
+        assignmentId: assignment2.id,
+      });
+
+      // Negative control: forged resumeSessionId in the HITL grant MUST fail admission.
+      await db
+        .transaction(async (tx) => {
+          await tx
+            .update(hitlRequests)
+            .set({
+              response: {
+                ...(grantedHitl!.response as Record<string, unknown>),
+                _agentResume: {
+                  ...grantObj,
+                  resumeSessionId: "forged-acp-session",
+                },
+              },
+            })
+            .where(eq(hitlRequests.id, hitlId));
+          await expect(readOfflineAdmission(tx, assignment2)).rejects.toMatchObject({
+            details: { reason: "isolation_unavailable" },
+          });
+          throw new Error("rollback_negative_check");
+        })
+        .catch((error: unknown) => {
+          if (
+            !(error instanceof Error) ||
+            error.message !== "rollback_negative_check"
+          )
+            throw error;
+        });
+
+      // Positive control: real checkpointed HITL grant MUST authorize successor epoch 2.
+      const resumeAdmission = await readOfflineAdmission(db, assignment2);
+      expect(resumeAdmission).toMatchObject({
+        operationalResume: { acpSessionId: original.acpSessionId },
+        requireResumeSessionId: true,
+      });
+
+      const client2 = await createExecutionHosts({ db }).forAssignment(
+        assignment2,
+      );
+      const resumeOwner = {
+        variant: "agent",
+        turnId: resumeTurn.id,
+        promptOrdinal: resumeTurn.ordinal,
+      } as const;
+      const resumed = await client2.createOwnedSession(
+        resumeOwner,
+        async () => ({
+          ...request,
+          resumeSessionId: original.acpSessionId,
+        }),
+      );
+      expect(resumed.acpSessionId).toBe(original.acpSessionId);
+      expect(resumed.sessionId).not.toBe(original.sessionId);
+      expect(host.launches()).toBe(2);
+
+      const promptHandle2 = await client2.prompt(
+        resumed.hostSessionId,
+        { stepId: "agent", prompt: resumeTurn.prompt },
+        {
+          admitOwner: (tx) =>
+            admitAgentTurnPrompt(
+              tx,
+              client2,
+              resumed.hostSessionId,
+              resumeTurn.id,
+            ),
+        },
+      );
+      expect(
+        (
+          await client2.waitForPrompt(promptHandle2, {
+            signal: AbortSignal.timeout(15_000),
+          })
+        ).stopReason,
+      ).toBe("end_turn");
+
+      expect(await client2.checkpoint(resumed.sessionId)).toMatchObject({
+        sessionId: resumed.sessionId,
+        alreadyCheckpointed: false,
+      });
+      await vi.waitFor(
+        async () => {
+          const [incarnation] = await db
+            .select()
+            .from(runSessionIncarnations)
+            .where(eq(runSessionIncarnations.hostSessionId, resumed.sessionId));
+          expect(incarnation).toMatchObject({
+            executionAssignmentId: assignment2.id,
+            assignmentEpoch: assignment2.epoch,
+            acpSessionId: original.acpSessionId,
+            state: "checkpointed",
+          });
+        },
+        { timeout: 10_000, interval: 100 },
+      );
+      expect(host.processPhases(runId)).toEqual(["released", "released"]);
+      expect(await recoverExecutionCommands({ db })).toMatchObject({
+        folded: 1,
+        redelivered: 0,
+        errors: [],
+      });
+      // Mark the resumed permission request settled before finalizing the completed Run.
+      await db
+        .update(hitlRequests)
+        .set({ respondedAt: new Date() })
+        .where(eq(hitlRequests.id, hitlId));
+      expect(await lstat(checkout, { bigint: true })).toMatchObject({
+        dev: physical.dev,
+        ino: physical.ino,
+        birthtimeNs: physical.birthtimeNs,
+      });
+
+      const final = await finalizeAgentRun(runId, "Done", {
+        db,
+        expectedAssignmentId: assignment2.id,
+        finalText: [
+          "```json maister:output",
+          JSON.stringify({
+            schemaVersion: 1,
+            outcome: "success",
+            summary: "Verified checkpointed HITL agent_question resume",
+            coverage: { state: "complete", remainingKnown: 0 },
+            counts: {
+              scanned: 1,
+              attempted: 1,
+              completed: 1,
+              failed: 0,
+              skipped: 0,
+              created: 0,
+            },
+            references: [],
+            diagnostics: [],
+          }),
+          "```",
+        ].join("\n"),
+      });
+      expect(final).toMatchObject({ finalized: true, status: "Done" });
+      const afterDispose = await vi.waitUntil(
+        async () => {
+          const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+          return run?.operationalCleanup?.state === "released" ? run : false;
+        },
+        { timeout: 15_000, interval: 100 },
+      );
+      expect(afterDispose.operationalCleanup).toMatchObject({
+        state: "released",
+        errorCode: null,
+      });
+      await expect(lstat(checkout)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+}, 120_000);

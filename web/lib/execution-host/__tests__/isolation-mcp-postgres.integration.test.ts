@@ -79,11 +79,13 @@ import {
 import { readWorkspaceAdmission } from "@/lib/execution-host/workspace-isolation";
 import { offlineAgentIsolationDecision } from "@/lib/execution-isolation/agent-authority";
 import {
+  effectiveOfflineFlowSessionName,
   offlineWorkspaceDecision,
   rereadTaskFlowIsolationAuthority,
   resolveFlowNodePlatformMcp,
   resolveOfflineFlowAuthority,
 } from "@/lib/execution-isolation/flow-authority";
+import { resolveTaskLaunchCapabilities } from "@/lib/tasks/launch-capabilities";
 import {
   matchesCompanyFacade,
   matchesFlowNodeAskFacade,
@@ -1366,6 +1368,25 @@ Work without platform MCP.
 
     await mkdir(join(pkgBPath, "maister-agents"), { recursive: true });
     await writeFile(agentBPath, agentBSource, "utf8");
+    const validPkgManifest = {
+      spec: {
+        schemaVersion: 1,
+        name: pkgA.name,
+        compat: { engine_min: "3.18.0" },
+        flows: [],
+        capabilities: [],
+        mcps: [],
+      },
+      inventory: {
+        skills: [],
+        agents: [],
+        platformAgents: [agentSlug],
+      },
+    };
+    await db
+      .update(packageInstalls)
+      .set({ manifest: validPkgManifest })
+      .where(eq(packageInstalls.id, pkgA.id));
     await db.insert(projects).values({
       id: projectBId,
       slug: `proj-b-${randomUUID().slice(0, 6)}`,
@@ -1379,7 +1400,7 @@ Work without platform MCP.
       name: pkgA.name,
       versionLabel: "v2.0.0",
       resolvedRevision: "rev-b",
-      manifest: pkgA.manifest,
+      manifest: validPkgManifest,
       manifestDigest: createHash("sha256").update(agentBSource).digest("hex"),
       installedPath: pkgBPath,
       packageStatus: "Installed",
@@ -1546,23 +1567,43 @@ Work without platform MCP.
       platformPolicy: settings.platform.policy,
     });
 
-    expect(resolvedA).toEqual({
+    expect(resolvedA).toMatchObject({
       enabled: true,
       askVersion: "2",
       agentId: fixture.agentId,
+      packageInstallId: pkgA.id,
+      definitionDigest: expect.stringMatching(/^[a-f0-9]{64}$/u),
     });
     expect(resolvedB).toBeUndefined();
 
+    // R2-10 / Test-3: use real production package delivery capture (`resolveTaskLaunchCapabilities`)
+    // instead of a synthetic empty capability snapshot!
     const flowAssets = await captureTaskLaunchFlowAssetsFromRevision(revision);
     const executionPolicy = { preset: "supervised" } as const;
-    const resolvedCapabilitySet = {
+    const { resolvedCapabilitySet } = await resolveTaskLaunchCapabilities(db, {
+      projectId: fixture.projectId,
       flowRevisionId: revision.id,
-      flowOrigin: "authored",
-      capabilities: [],
-      mcps: [],
-    } as const satisfies NonNullable<
-      TaskLaunchSettingsV2Snapshot["resolvedCapabilitySet"]
-    >;
+      flowSource: revision.source,
+      flowPackageInstallId: null,
+      flowManifest: revision.manifest,
+    });
+
+    expect(resolvedCapabilitySet.delivery?.flowPackageName).toBeNull();
+    expect(resolvedCapabilitySet.delivery?.packages.length).toBeGreaterThanOrEqual(1);
+    expect(resolvedCapabilitySet.delivery?.bindings["ask_human"]).toMatchObject({
+      agentId: fixture.agentId,
+      installId: pkgA.id,
+      definitionDigest: resolvedA?.definitionDigest,
+      mode: "session",
+    });
+
+    const boundSlotName = effectiveOfflineFlowSessionName(
+      manifest,
+      resolvedCapabilitySet,
+    );
+
+    expect(boundSlotName).toMatch(/^bound-[a-f0-9]{32}$/u);
+
     const authority = resolveOfflineFlowAuthority({
       projectId: fixture.projectId,
       flowId: projectFlow.id,
@@ -1570,13 +1611,85 @@ Work without platform MCP.
       manifest,
       flowAssets,
       runner,
-      sessionName: "default",
+      sessionName: boundSlotName,
       resolvedCapabilitySet,
       executionPolicy,
       platformMcp: resolvedA,
     });
+
+    expect(authority).not.toBeNull();
+
+    // Negative controls for R2-10:
+    // 1. Wrong slot ("default" instead of the bound-<32hex> slot) is refused.
+    expect(
+      resolveOfflineFlowAuthority({
+        projectId: fixture.projectId,
+        flowId: projectFlow.id,
+        revision,
+        manifest,
+        flowAssets,
+        runner,
+        sessionName: "default",
+        resolvedCapabilitySet,
+        executionPolicy,
+        platformMcp: resolvedA,
+      }),
+    ).toBeNull();
+
+    // 2. Skill-bearing package delivery is refused (`package_code` not yet qualified).
+    expect(
+      resolveOfflineFlowAuthority({
+        projectId: fixture.projectId,
+        flowId: projectFlow.id,
+        revision,
+        manifest,
+        flowAssets,
+        runner,
+        sessionName: boundSlotName,
+        resolvedCapabilitySet: {
+          ...resolvedCapabilitySet,
+          delivery: {
+            ...resolvedCapabilitySet.delivery!,
+            packages: resolvedCapabilitySet.delivery!.packages.map((p, i) =>
+              i === 0 ? { ...p, skills: ["unreviewed-skill"] } : p,
+            ),
+          },
+        },
+        executionPolicy,
+        platformMcp: resolvedA,
+      }),
+    ).toBeNull();
+
+    // 3. Mismatched bound author definition digest is refused.
+    expect(
+      resolveOfflineFlowAuthority({
+        projectId: fixture.projectId,
+        flowId: projectFlow.id,
+        revision,
+        manifest,
+        flowAssets,
+        runner,
+        sessionName: boundSlotName,
+        resolvedCapabilitySet: {
+          ...resolvedCapabilitySet,
+          delivery: {
+            ...resolvedCapabilitySet.delivery!,
+            bindings: {
+              ...resolvedCapabilitySet.delivery!.bindings,
+              ask_human: {
+                ...resolvedCapabilitySet.delivery!.bindings["ask_human"]!,
+                definitionDigest: "0".repeat(64),
+              },
+            },
+          },
+        },
+        executionPolicy,
+        platformMcp: resolvedA,
+      }),
+    ).toBeNull();
+
     const slotDecision = offlineAgentIsolationDecision(settings, {
-      slotKey: "default",
+      slotKey: boundSlotName,
       runner,
       workspace: "worktree",
       authorization: authority,
@@ -1694,7 +1807,7 @@ Work without platform MCP.
           definitionSha256: null,
           sessions: [
             {
-              sessionName: "default",
+              sessionName: boundSlotName,
               runnerId: runner.id,
               runnerSnapshot,
               runnerConfigDigest: retryDigest(runner),
@@ -1851,11 +1964,7 @@ Work without platform MCP.
         manifest,
         platformPolicy: settings.platform.policy,
       }),
-    ).toEqual({
-      enabled: true,
-      askVersion: "2",
-      agentId: fixture.agentId,
-    });
+    ).toEqual(resolvedA);
     expect(
       await resolveFlowNodePlatformMcp(db, {
         projectId: projectBId,
@@ -1872,15 +1981,136 @@ Work without platform MCP.
     expect(workspaceAdm?.decision.policy.network).toBe("none");
     expect(workspaceAdm?.commands.map((c) => c.nodeId)).toEqual(["prep"]);
 
-    // 3. Session dispatch admission succeeds despite global agents.sourcePath pointing to Project B's v2.
+    // 3. Session dispatch admission succeeds despite global agents.sourcePath pointing to Project B's v2,
+    //    produces a valid protected IsolationIntent for the bound-<32hex> slot, and persists cleanly
+    //    through PostgreSQL's `guard_isolation_binding` trigger.
     const [assignmentRow] = await db
       .select()
       .from(executionAssignments)
       .where(eq(executionAssignments.id, assignmentId));
     const sessionAdm = await readOfflineAdmission(db, assignmentRow);
 
+    expect(sessionAdm?.slot.slot).toBe(boundSlotName);
     expect(sessionAdm?.slot.policy.mcpIds).toEqual(["maister"]);
     expect(sessionAdm?.authorityDigest).toBe(authority?.authority.authorityDigest);
+
+    const nodeAttemptId = randomUUID();
+    await db.insert(nodeAttempts).values({
+      id: nodeAttemptId,
+      runId,
+      nodeId: "ask_human",
+      nodeType: "ai_coding",
+      attempt: 1,
+      status: "Running",
+    });
+    const issuedAskToken = await issueFlowQuestionNodeToken({
+      runId,
+      projectId: fixture.projectId,
+      nodeAttemptId,
+      assignmentId: assignmentRow.id,
+      promptOrdinal: 1,
+      agentId: fixture.agentId,
+      db,
+    });
+    const createCommandId = randomUUID();
+    const createPayload: CreateSessionPayload = {
+      stepId: "ask_human",
+      nodeAttemptId,
+      sessionName: boundSlotName,
+      executionWorkspaceId: workspaceHandle,
+      executor: runnerExecutorInput(runner),
+      runner: runnerSupervisorInput({ snapshot: runner }),
+      mcpServers: [
+        {
+          name: "maister",
+          platformOrigin: "maister_facade",
+          transport: "stdio",
+          env: {
+            MAISTER_API_BASE_URL: "https://maister.invalid",
+            MAISTER_PROJECT_TOKEN: issuedAskToken.secret,
+            MAISTER_MCP_TOOLSET: "flow-node",
+            MAISTER_ASK_HUMAN_ORIGIN: "flow-node",
+            MAISTER_SCOPED_ASK_VERSION: "2",
+          },
+        },
+      ],
+    };
+
+    // Wrong sessionName ("default") MUST fail buildOfflineSessionIntent for a bound slot.
+    expect(() =>
+      buildOfflineSessionIntent({
+        ...sessionAdm!,
+        owner: { variant: "node", nodeAttemptId, promptOrdinal: 1 },
+        commandId: createCommandId,
+        issuedAt: new Date(),
+        request: { ...createPayload, sessionName: "default" },
+      }),
+    ).toThrow();
+
+    const boundIssuedAt = new Date();
+    const boundIntent = buildOfflineSessionIntent({
+      ...sessionAdm!,
+      owner: { variant: "node", nodeAttemptId, promptOrdinal: 1 },
+      commandId: createCommandId,
+      issuedAt: boundIssuedAt,
+      request: createPayload,
+    });
+
+    expect(boundIntent.owner.kind).toBe("acp_session");
+    if (boundIntent.owner.kind === "acp_session") {
+      expect(boundIntent.owner.slot).toBe(boundSlotName);
+    }
+
+    const boundRequestWithIntent: CreateSessionPayload = {
+      ...createPayload,
+      isolationIntent: boundIntent,
+    };
+    const storedCreateIntent = storeCreateIntent({
+      envelope: {
+        command: {
+          id: asCommandId(createCommandId),
+          kind: "session.create",
+          issuedAt: boundIssuedAt.toISOString(),
+        },
+        fence: sessionAdm!.fence,
+        payload: boundRequestWithIntent,
+      },
+      owner: { variant: "node", nodeAttemptId, promptOrdinal: 1 },
+      generation: 0,
+      sessionFallback: false,
+      supersedesCommandId: null,
+    });
+
+    await db.transaction(async (tx) => {
+      const [insertedCommand] = await tx
+        .insert(executionCommands)
+        .values({
+          id: createCommandId,
+          runId,
+          executionAssignmentId: assignmentRow.id,
+          assignmentEpoch: assignmentRow.epoch,
+          executionHostId: seededHost.id,
+          kind: "session.create",
+          targetSessionId: workspaceHandle,
+          payload: redactPayload("session.create", boundRequestWithIntent),
+          createIntent: storedCreateIntent,
+          state: "queued",
+          attempts: 0,
+          maxAttempts: 3,
+          createdAt: boundIssuedAt,
+        })
+        .returning();
+
+      const bindingId = await persistSessionIsolation(tx, insertedCommand);
+
+      expect(bindingId).toBeTruthy();
+      await assertCurrentSessionIsolation(
+        tx,
+        assignmentRow,
+        insertedCommand,
+        boundRequestWithIntent,
+      );
+    });
   } finally {
     resetResolverForTests();
     vi.unstubAllEnvs();
