@@ -298,15 +298,21 @@ export function qualifyDarwinWorkspaceCommand(
       try {
         const terminal = await transport.waitForRetirement();
         const workerExit = "workerExit" in terminal;
+        const workerSignal = workerExit ? terminal.signal : null;
 
         return {
           stdout: Buffer.concat(stdout),
           stderr: Buffer.concat(stderr),
           exitCode:
-            workerExit && !signal.aborted && !truncated
+            workerExit && workerSignal === null && !signal.aborted && !truncated
               ? terminal.exitCode
               : null,
-          signal: !workerExit && terminal.exitCode === 137 ? "SIGKILL" : null,
+          signal:
+            workerExit && !signal.aborted && !truncated
+              ? workerSignal
+              : !workerExit && terminal.exitCode === 137
+                ? "SIGKILL"
+                : null,
           processOutcome: signal.aborted
             ? "cancelled"
             : truncated
@@ -315,7 +321,9 @@ export function qualifyDarwinWorkspaceCommand(
                 ? performance.now() >= deadline
                   ? "timedOut"
                   : "interrupted"
-                : "exited",
+                : workerSignal !== null
+                  ? "signalled"
+                  : "exited",
           truncated,
           retired,
         };

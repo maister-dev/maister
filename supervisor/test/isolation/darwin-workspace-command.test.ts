@@ -62,6 +62,7 @@ for (const fixture of [
   "missing_artifact",
   "failed_check",
   "exit_42",
+  "exit_143",
   "signal_term",
   "exit_125",
   "timeout",
@@ -191,6 +192,7 @@ for (const fixture of [
             : []),
           ...(fixture === "failed_check" ? ["exit 1"] : []),
           ...(fixture === "exit_42" ? ["exit 42"] : []),
+          ...(fixture === "exit_143" ? ["exit 143"] : []),
           ...(fixture === "signal_term" ? ["kill -TERM $$"] : []),
           ...(fixture === "exit_125" ? ["exit 125"] : []),
         ].join("\n");
@@ -764,15 +766,23 @@ for (const fixture of [
 
         assert.equal(
           result.exitCode,
-          slow || fixture === "stream_overrun"
+          slow || fixture === "stream_overrun" || fixture === "signal_term"
             ? null
             : fixture === "failed_check"
               ? 1
               : fixture === "exit_42"
                 ? 42
-                : fixture === "signal_term"
+                : fixture === "exit_143"
                   ? 143
                   : 0,
+        );
+        assert.equal(
+          result.signal,
+          fixture === "signal_term"
+            ? "SIGTERM"
+            : slow || fixture === "stream_overrun"
+              ? "SIGKILL"
+              : null,
         );
         assert.equal(result.quiescence, "proved");
         assert.equal(
@@ -807,9 +817,13 @@ for (const fixture of [
         if (
           fixture === "failed_check" ||
           fixture === "exit_42" ||
+          fixture === "exit_143" ||
           fixture === "signal_term"
         ) {
-          assert.equal(result.processOutcome, "exited");
+          assert.equal(
+            result.processOutcome,
+            fixture === "signal_term" ? "signalled" : "exited",
+          );
           assert.equal(result.outputState, "unavailable");
           assert.deepEqual(result.objects, []);
 

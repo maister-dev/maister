@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { parseIsolationIntent } from "../../../runtime/execution-isolation";
 import { resolveIsolationPolicy } from "../../../runtime/isolation-access-policy";
+import { observeCommandTerminal } from "../../scripts/isolation/darwin-launch-channels";
 import {
   createDeveloperDarwinLaunchControl,
   parseLaunchctlPrint,
@@ -236,5 +237,56 @@ describe("Darwin Seatbelt /opt/homebrew narrowing & tcp4 egress rule", () => {
     } finally {
       await egress.close();
     }
+  });
+});
+
+describe("observeCommandTerminal (F14 signal vs exit 128+N distinction)", () => {
+  it("preserves workerSignal on CS15 and workerExitCode on CE143 while rejecting mismatches", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "maister-f14-"));
+
+    tempDirs.push(dir);
+    const uid = process.geteuid?.() ?? 0;
+
+    const sigPath = join(dir, "sig-term");
+    const exitPath = join(dir, "exit-143");
+    const badPath = join(dir, "bad-sig");
+
+    await writeFile(sigPath, "CS15\n", { mode: 0o600 });
+    await writeFile(exitPath, "CE143\n", { mode: 0o600 });
+    await writeFile(badPath, "CS99\n", { mode: 0o600 });
+
+    const signalled = await observeCommandTerminal(sigPath, uid, {
+      pid: null,
+      exitCode: 143,
+      signal: null,
+    });
+
+    expect(signalled.workerSignal).toBe("SIGTERM");
+    expect(signalled.workerExitCode).toBeUndefined();
+
+    const exited = await observeCommandTerminal(exitPath, uid, {
+      pid: null,
+      exitCode: 143,
+      signal: null,
+    });
+
+    expect(exited.workerExitCode).toBe(143);
+    expect(exited.workerSignal).toBeUndefined();
+
+    await expect(
+      observeCommandTerminal(sigPath, uid, {
+        pid: null,
+        exitCode: 0,
+        signal: null,
+      }),
+    ).rejects.toThrow("Darwin workspace command lacks a matching worker exit witness");
+
+    await expect(
+      observeCommandTerminal(badPath, uid, {
+        pid: null,
+        exitCode: 227,
+        signal: null,
+      }),
+    ).rejects.toThrow("Darwin workspace command lacks a matching worker exit witness");
   });
 });

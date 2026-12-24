@@ -764,6 +764,9 @@ definitions:
             alias: { type: string, pattern: '^[A-Z][A-Z0-9_]{0,31}$' }
             objectId: { type: string, format: uuid }
             sha256: *a6
+      isolationIntent:
+        description: Optional negotiated isolation intent (`execution.isolation.v1`) binding this workspace command to a verified isolated scope.
+        $ref: "#/definitions/WorkspaceIsolationIntent"
   WorkspaceWorkloadDeclarations:
     description: Optional sealed workload-declarations.json input. The Flow reservation freezes node actions, command-check gates and requirement probes from the admitted revision. The supervisor uses a declaration only when the request selects its exact generation plus ID and workload. Maximum encoded size is 262144 bytes.
     type: array
@@ -1096,6 +1099,9 @@ definitions:
         items: { $ref: "#/definitions/InputObject" }
       quiescence:
         enum: [ proved, uncertain ]
+      isolationApplied:
+        description: Optional opaque proof that this workload ran inside its admitted isolated scope (`execution.isolation.v1`).
+        $ref: "#/definitions/WorkspaceIsolationApplied"
   CancelResult:
     type: object
     additionalProperties: false
@@ -1430,7 +1436,9 @@ definitions:
             operational_evidence_race,
             operational_preparation_path_unsafe,
             operation_busy,
-            company_binding_required
+            company_binding_required,
+            isolation_unavailable,
+            workspace_workload_cancelled
           ]
   Refusal:
     type: object
@@ -1489,6 +1497,9 @@ definitions:
       refusal: { $ref: "#/definitions/Refusal" }
       condition:
         enum: [ effect_unconfirmed, quiescence_unconfirmed ]
+      isolationRetirement:
+        description: Optional native retirement proof attached independently after the original protected command settled (`execution.isolation.v1`).
+        $ref: "#/definitions/WorkspaceIsolationRetirement"
     oneOf:
       - properties: { phase: { const: accepted }, streamId: false, eventId: false, outcomeSha256: false, result: false, refusal: false, condition: false }
         required: [ status, acceptance ]
@@ -1761,3 +1772,108 @@ definitions:
       end: { type: integer, minimum: 0 }
       total: { $ref: "#/definitions/Positive" }
       contentSha256: { $ref: "#/definitions/Digest" }
+  WorkspaceIsolationRefs:
+    type: array
+    uniqueItems: true
+    maxItems: 32
+    items: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$' }
+  WorkspaceIsolationPolicy:
+    type: object
+    additionalProperties: false
+    required: [ version, workspace, network, destinationIds, serviceIds, toolIds, mcpIds, readOnlyRootIds, writableRootIds, limits, hardLimits ]
+    properties:
+      version: { const: 1 }
+      workspace: { enum: [ none, repo_read, worktree ] }
+      network: { enum: [ none, allowlist, public ] }
+      destinationIds: { $ref: "#/definitions/WorkspaceIsolationRefs" }
+      serviceIds: { $ref: "#/definitions/WorkspaceIsolationRefs" }
+      toolIds: { $ref: "#/definitions/WorkspaceIsolationRefs" }
+      mcpIds: { $ref: "#/definitions/WorkspaceIsolationRefs" }
+      readOnlyRootIds: { $ref: "#/definitions/WorkspaceIsolationRefs" }
+      writableRootIds: { $ref: "#/definitions/WorkspaceIsolationRefs" }
+      limits:
+        type: object
+        additionalProperties: false
+        required: [ timeoutMs, memoryBytes, processes, cpuMillicores ]
+        properties:
+          timeoutMs: { type: integer, minimum: 1, maximum: 86400000 }
+          memoryBytes: { type: integer, minimum: 1, maximum: 68719476736 }
+          processes: { type: integer, minimum: 1, maximum: 4096 }
+          cpuMillicores: { type: integer, minimum: 1, maximum: 64000 }
+      hardLimits:
+        type: array
+        uniqueItems: true
+        maxItems: 3
+        items: { enum: [ memoryBytes, processes, cpuMillicores ] }
+  WorkspaceIsolationOwner:
+    type: object
+    additionalProperties: false
+    required: [ kind, commandId, runId, assignmentId, assignmentEpoch ]
+    properties:
+      kind: { const: workspace_command }
+      commandId: *a2
+      runId: { $ref: "#/definitions/OpaqueId" }
+      assignmentId: *a2
+      assignmentEpoch: *a1
+  WorkspaceIsolationTarget:
+    type: object
+    additionalProperties: false
+    required: [ hostKey, storeId, bootId, capabilityDigest, workspace ]
+    properties:
+      hostKey: { $ref: "#/definitions/HostKey" }
+      storeId: { type: string, pattern: '^[A-Za-z0-9_-]{1,128}$' }
+      bootId: *a2
+      capabilityDigest: *a6
+      workspace:
+        type: object
+        additionalProperties: false
+        required: [ id, generation ]
+        properties:
+          id: *a5
+          generation: *a1
+  WorkspaceIsolationIntent:
+    type: object
+    additionalProperties: false
+    required: [ version, policy, policyDigest, authorityDigest, owner, target, expiresAt ]
+    properties:
+      version: { const: 1 }
+      policy: { $ref: "#/definitions/WorkspaceIsolationPolicy" }
+      policyDigest: *a6
+      authorityDigest: *a6
+      owner: { $ref: "#/definitions/WorkspaceIsolationOwner" }
+      target: { $ref: "#/definitions/WorkspaceIsolationTarget" }
+      expiresAt: { type: string, format: date-time, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$' }
+  WorkspaceIsolationApplied:
+    type: object
+    additionalProperties: false
+    required: [ version, policyDigest, authorityDigest, owner, target, executionId, driver, class, appliedAt ]
+    properties:
+      version: { const: 1 }
+      policyDigest: *a6
+      authorityDigest: *a6
+      owner: { $ref: "#/definitions/WorkspaceIsolationOwner" }
+      target: { $ref: "#/definitions/WorkspaceIsolationTarget" }
+      executionId: *a2
+      driver: { enum: [ darwin_seatbelt, linux_bwrap ] }
+      class: { const: isolated }
+      appliedAt: { type: string, format: date-time, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$' }
+  WorkspaceIsolationRetirement:
+    type: object
+    additionalProperties: false
+    required: [ version, owner, target, reason, policyDigest, evidenceDigest, observedAt ]
+    properties:
+      version: { const: 1 }
+      owner: { $ref: "#/definitions/WorkspaceIsolationOwner" }
+      target: { $ref: "#/definitions/WorkspaceIsolationTarget" }
+      reason: { enum: [ scope_empty, boot_changed, no_start ] }
+      policyDigest: *a6
+      evidenceDigest: *a6
+      executionId: *a2
+      observedAt: { type: string, format: date-time, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$' }
+    if:
+      properties:
+        reason: { const: no_start }
+    then:
+      properties: { executionId: false }
+    else:
+      required: [ executionId ]

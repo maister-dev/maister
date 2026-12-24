@@ -929,6 +929,8 @@ const STAGE_C_REFUSALS = {
   launch_settings_changed: [409, "CONFLICT"],
   settings_revision_mismatch: [409, "CONFLICT"],
   insufficient_project_role: [403, "UNAUTHORIZED"],
+  isolation_unavailable: [409, "PRECONDITION"],
+  workspace_workload_cancelled: [409, "PRECONDITION"],
 };
 
 function canonicalSha256(value) {
@@ -1090,22 +1092,49 @@ export function validateExecutionIsolationContract(
   const check = (name, value) => checkIsolationExample(ajv, `${$id}#/definitions/${name}`, value);
   // Existing create and launch schemas declare properties above their nested 'not: required' clauses.
   const legacy = addFormats(new Ajv({ strict: true, strictRequired: false }));
-  legacy.addVocabulary(["components", "example"]);
-  legacy.addSchema({ components: supervisor.components }, "supervisor");
+  legacy.addVocabulary(["components", "example", "paths", "x-designed-execution-isolation-schema"]);
+  legacy.addSchema({ components: supervisor.components, paths: supervisor.paths }, "supervisor");
   const host = (name, value) => checkIsolationExample(legacy, "supervisor#/components/schemas/" + name, value);
+  const hostCreateRequest = "supervisor#/paths/~1sessions/post/requestBody/content/application~1json/schema";
+  const hostCreateResponse = "supervisor#/paths/~1sessions/post/responses/201/content/application~1json/schema";
+  const asyncEventsDoc = readYaml("docs/api/async/execution-host-events.asyncapi.yaml");
+  const asyncEventsAjv = addFormats(new Ajv({ strict: false }));
+  asyncEventsAjv.addSchema({ components: asyncEventsDoc.components }, "async-events");
   const { legacyCreate, protectedCreate, acceptedUnknown, preEffectRefusal, stopConfirmed, noStartConfirmed } =
     profile["x-examples"];
   host("CreateSessionCommand", legacyCreate.request);
-  host("StartSessionResponse", legacyCreate.response.body);
-  expectIsolationFields(legacyCreate.response, { status: 201 }, "legacyCreate");
+  checkIsolationExample(legacy, hostCreateRequest, legacyCreate.request);
+  if (legacy.validate("supervisor#/components/schemas/ProtectedCreateSessionCommand", legacyCreate.request))
+    throw new Error("legacyCreate: legacy request must not match ProtectedCreateSessionCommand");
   if (Object.hasOwn(legacyCreate.response.body, "isolationApplied"))
     throw new Error("legacyCreate: unsolicited isolationApplied");
+  host("StartSessionResponse", legacyCreate.response.body);
+  checkIsolationExample(legacy, hostCreateResponse, legacyCreate.response.body);
+  if (legacy.validate("supervisor#/components/schemas/ProtectedStartSessionResponse", legacyCreate.response.body))
+    throw new Error("legacyCreate: legacy response must not match ProtectedStartSessionResponse");
+  expectIsolationFields(legacyCreate.response, { status: 201 }, "legacyCreate");
   const { capability, authorityDefinitions, request, response, receipt, event } = protectedCreate;
   check("IsolationCapability", capability);
-  const { isolationIntent: intent, ...payload } = request.payload;
-  host("CreateSessionCommand", { ...request, payload });
+  const intent = request.payload?.isolationIntent;
+  const payload = request.payload;
   check("IsolationIntent", intent);
+  // Validate the complete, unmodified protected request against the live OpenAPI operation.
+  checkIsolationExample(legacy, hostCreateRequest, request);
+  host("ProtectedCreateSessionCommand", request);
+  if (legacy.validate("supervisor#/components/schemas/CreateSessionCommand", request))
+    throw new Error("protectedCreate: protected request must not match legacy CreateSessionCommand");
   check("ProtectedCreateResponse", response?.body);
+  checkIsolationExample(legacy, hostCreateResponse, response?.body);
+  host("ProtectedStartSessionResponse", response?.body);
+  if (legacy.validate("supervisor#/components/schemas/StartSessionResponse", response?.body))
+    throw new Error("protectedCreate: protected response must not match legacy StartSessionResponse");
+  // Incompatible legacy/protected hybrid combinations must fail the published operation schemas.
+  if (legacy.validate(hostCreateResponse, { ...response.body, pid: 4242 }))
+    throw new Error("protectedCreate: hybrid pid + isolationApplied response must be rejected");
+  if (legacy.validate(hostCreateResponse, { ...legacyCreate.response.body, isolationApplied: response.body.isolationApplied }))
+    throw new Error("legacyCreate: hybrid legacy + isolationApplied response must be rejected");
+  if (legacy.validate(hostCreateRequest, { ...legacyCreate.request, payload: { ...legacyCreate.request.payload, isolationIntent: {} } }))
+    throw new Error("legacyCreate: malformed isolationIntent must be rejected by POST /sessions");
   expectIsolationFields(response, { status: 201 }, "protectedCreate");
   const { command, fence } = request;
   const { hostKey, runId, assignmentId, assignmentEpoch } = fence;
@@ -1130,6 +1159,9 @@ export function validateExecutionIsolationContract(
   expectIsolationFields(receipt.terminal, { result: response.body, eventId: event.eventId,
     streamId: event.streamId, sequence: event.sequence }, "receipt terminal");
   check("SessionCreatedWithIsolation", event);
+  // Validate the unmodified maister.session.created.v2 event against both OpenAPI and AsyncAPI contracts.
+  host("RuntimeEventEnvelope", event);
+  checkIsolationExample(asyncEventsAjv, "async-events#/components/schemas/RuntimeEventEnvelope", event);
   expectIsolationFields(event, { hostKey, hostBootId: target.bootId, runId, assignmentId, assignmentEpoch,
     hostSessionId: sessionId }, "session.created");
   expectIsolationFields(event.payload, { createdByCommandId: command.id, adapter: payload.runner.adapter,

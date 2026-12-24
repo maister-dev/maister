@@ -193,7 +193,7 @@ components:
         retentionClass: { type: string, enum: [run] }
         state: { type: string, enum: [available] }
         sealedAt: { type: string, format: date-time }
-        expiresAt: { nullable: true, enum: [null] }
+        expiresAt: { type: string, nullable: true, enum: [null] }
     RuntimeEventEnvelope:
       type: object
       additionalProperties: false
@@ -247,6 +247,7 @@ components:
           type: string
           enum:
             - maister.session.created.v1
+            - maister.session.created.v2
             - maister.session.line.v1
             - maister.session.update.v1
             - maister.session.permission-request.v1
@@ -308,6 +309,8 @@ components:
               type: string
               format: uuid
               description: Identifies the `workspace.preserve` (`diagnostic_archive`) command that sealed this diagnostic runtime object (ADR-251).
+            isolationApplied:
+              $ref: "#/components/schemas/SessionIsolationApplied"
             mediaCaptureCommandId:
               type: string
               format: uuid
@@ -559,6 +562,7 @@ components:
       type: string
       enum:
         - PRECONDITION
+        - CONFLICT
         - SPAWN
         - EXECUTOR_UNAVAILABLE
         - ACP_PROTOCOL
@@ -646,6 +650,13 @@ components:
         - runtime_object_upload_interrupted
         - invalid_file_reference
         - session_checkpointed
+        - isolation_unavailable
+        - access_exceeds_ceiling
+        - isolation_intent_required
+        - isolation_proof_unavailable
+        - isolation_payload_changed
+        - execution_host_unavailable
+        - session_create_exit_unconfirmed
       description: |
         (Implemented — ADR-166) Machine-readable refusal discriminator carried in
         `SupervisorErrorBody.details.reason`. Tests assert the token, never
@@ -667,3 +678,45 @@ components:
       description: |
         (Implemented — ADR-166) Which adoption rule rejected a path; present
         iff `details.reason = workspace_rejected`.
+    SessionIsolationAcpOwner:
+      type: object
+      additionalProperties: false
+      required: [kind, commandId, runId, assignmentId, assignmentEpoch, slot]
+      properties:
+        kind: { type: string, const: acp_session }
+        commandId: { type: string, format: uuid }
+        runId: { type: string, pattern: '^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$' }
+        assignmentId: { type: string, format: uuid }
+        assignmentEpoch: { type: integer, minimum: 1, maximum: 2147483647 }
+        slot: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$' }
+    SessionIsolationTarget:
+      type: object
+      additionalProperties: false
+      required: [hostKey, storeId, bootId, capabilityDigest, workspace]
+      properties:
+        hostKey: { type: string, pattern: '^[A-Za-z0-9_-]{8,64}$' }
+        storeId: { type: string, pattern: '^[A-Za-z0-9_-]{1,128}$' }
+        bootId: { type: string, format: uuid }
+        capabilityDigest: { type: string, pattern: '^[0-9a-f]{64}$' }
+        workspace:
+          type: object
+          additionalProperties: false
+          required: [id, generation]
+          properties:
+            id: { type: string, pattern: '^ws_[0-9a-f]{32}$' }
+            generation: { type: integer, minimum: 1, maximum: 2147483647 }
+    SessionIsolationApplied:
+      type: object
+      additionalProperties: false
+      required: [version, policyDigest, authorityDigest, owner, target, executionId, hostSessionId, driver, class, appliedAt]
+      properties:
+        version: { type: integer, const: 1 }
+        policyDigest: { type: string, pattern: '^[0-9a-f]{64}$' }
+        authorityDigest: { type: string, pattern: '^[0-9a-f]{64}$' }
+        owner: { $ref: "#/components/schemas/SessionIsolationAcpOwner" }
+        target: { $ref: "#/components/schemas/SessionIsolationTarget" }
+        executionId: { type: string, format: uuid }
+        hostSessionId: { type: string, format: uuid }
+        driver: { type: string, enum: [darwin_seatbelt, linux_bwrap] }
+        class: { type: string, const: isolated }
+        appliedAt: { type: string, format: date-time, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$' }

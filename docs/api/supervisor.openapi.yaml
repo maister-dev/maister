@@ -3153,7 +3153,10 @@ paths:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/CreateSessionCommand" }
+            schema:
+              oneOf:
+                - { $ref: "#/components/schemas/CreateSessionCommand" }
+                - { $ref: "#/components/schemas/ProtectedCreateSessionCommand" }
             examples:
               enveloped:
                 summary: Enveloped create against an adopted handle
@@ -3180,7 +3183,10 @@ paths:
               $ref: "#/components/headers/CommandReplayed"
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/StartSessionResponse" }
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/StartSessionResponse" }
+                  - { $ref: "#/components/schemas/ProtectedStartSessionResponse" }
         "409":
           description: |
             Zod validation rejected the request body; or (Implemented — ADR-166)
@@ -6271,19 +6277,22 @@ components:
           - { name: "GITHUB_TOKEN", present: true }
           - { name: "MCP_AUTH", present: false }
           - { name: "PATH", present: true }
-    StartSessionRequest:
+    StartSessionRequestBase:
       type: object
       required: [executionWorkspaceId, stepId, executor]
       additionalProperties: false
       not:
         required: [packageSkillView, addressedPackageSkills]
       description: |
-        (Implemented — ADR-166) The `session.create` payload. `executionWorkspaceId`
-        names an adopted workspace; the host derives `cwd`, the content-block
-        confinement roots, the run dir, `runId`, `projectSlug`, and the context
-        mounts from the handle (server state). The pre-ADR-166 path fields
-        (`runId`, `projectSlug`, `worktreePath`, `repoPath`, `confineRoot`,
-        `contextMounts`, `capabilityProfilePath`, `capabilityInstructionsPath`) are refused by name: their presence is
+        (Implemented — ADR-166) Shared `session.create` payload schema.
+        `StartSessionRequest` forbids `isolationIntent` (legacy create), while
+        `ProtectedStartSessionRequest` requires it (`execution.isolation.v1`).
+        `executionWorkspaceId` names an adopted workspace; the host derives `cwd`,
+        the content-block confinement roots, the run dir, `runId`, `projectSlug`,
+        and the context mounts from the handle (server state). The pre-ADR-166
+        path fields (`runId`, `projectSlug`, `worktreePath`, `repoPath`,
+        `confineRoot`, `contextMounts`, `capabilityProfilePath`,
+        `capabilityInstructionsPath`) are refused by name: their presence is
         `409 PRECONDITION {reason: legacy_field, field}`. Context mounts travel
         on the `workspace.adopt` payload (`AdoptWorkspacePayload.contextMounts`).
       example:
@@ -6645,6 +6654,129 @@ components:
                 halts the session and escalates a `hook_trip` HITL. Web-resolved from
                 `MAISTER_CAPABILITY_DENY_ESCALATION_THRESHOLD` (default 3) and
                 delivered on the profile so the supervisor stays config-free.
+        isolationIntent:
+          $ref: "#/components/schemas/SessionIsolationIntent"
+    StartSessionRequest:
+      description: (Implemented — ADR-166) Legacy `session.create` payload without `isolationIntent`.
+      allOf:
+        - $ref: "#/components/schemas/StartSessionRequestBase"
+        - type: object
+          not:
+            required: [isolationIntent]
+    ProtectedStartSessionRequest:
+      description: (Implemented — `execution.isolation.v1`) Protected `session.create` payload requiring `isolationIntent`.
+      allOf:
+        - $ref: "#/components/schemas/StartSessionRequestBase"
+        - type: object
+          required: [isolationIntent]
+    SessionIsolationPolicy:
+      type: object
+      additionalProperties: false
+      required: [version, workspace, network, destinationIds, serviceIds, toolIds, mcpIds, readOnlyRootIds, writableRootIds, limits, hardLimits]
+      properties:
+        version: { type: integer, enum: [1] }
+        workspace: { type: string, enum: [none, repo_read, worktree] }
+        network: { type: string, enum: [none, allowlist, public] }
+        destinationIds:
+          type: array
+          uniqueItems: true
+          maxItems: 32
+          items: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$' }
+        serviceIds:
+          type: array
+          uniqueItems: true
+          maxItems: 32
+          items: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$' }
+        toolIds:
+          type: array
+          uniqueItems: true
+          maxItems: 32
+          items: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$' }
+        mcpIds:
+          type: array
+          uniqueItems: true
+          maxItems: 32
+          items: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$' }
+        readOnlyRootIds:
+          type: array
+          uniqueItems: true
+          maxItems: 32
+          items: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$' }
+        writableRootIds:
+          type: array
+          uniqueItems: true
+          maxItems: 32
+          items: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$' }
+        limits:
+          type: object
+          additionalProperties: false
+          required: [timeoutMs, memoryBytes, processes, cpuMillicores]
+          properties:
+            timeoutMs: { type: integer, minimum: 1, maximum: 86400000 }
+            memoryBytes: { type: integer, minimum: 1, maximum: 68719476736 }
+            processes: { type: integer, minimum: 1, maximum: 4096 }
+            cpuMillicores: { type: integer, minimum: 1, maximum: 64000 }
+        hardLimits:
+          type: array
+          uniqueItems: true
+          maxItems: 3
+          items: { type: string, enum: [memoryBytes, processes, cpuMillicores] }
+    SessionIsolationAcpOwner:
+      type: object
+      additionalProperties: false
+      required: [kind, commandId, runId, assignmentId, assignmentEpoch, slot]
+      properties:
+        kind: { type: string, enum: [acp_session] }
+        commandId: { type: string, format: uuid }
+        runId: { type: string, pattern: '^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$' }
+        assignmentId: { type: string, format: uuid }
+        assignmentEpoch: { type: integer, minimum: 1, maximum: 2147483647 }
+        slot: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$' }
+    SessionIsolationTarget:
+      type: object
+      additionalProperties: false
+      required: [hostKey, storeId, bootId, capabilityDigest, workspace]
+      properties:
+        hostKey: { type: string, pattern: '^[A-Za-z0-9_-]{8,64}$' }
+        storeId: { type: string, pattern: '^[A-Za-z0-9_-]{1,128}$' }
+        bootId: { type: string, format: uuid }
+        capabilityDigest: { type: string, pattern: '^[0-9a-f]{64}$' }
+        workspace:
+          type: object
+          additionalProperties: false
+          required: [id, generation]
+          properties:
+            id: { type: string, pattern: '^ws_[0-9a-f]{32}$' }
+            generation: { type: integer, minimum: 1, maximum: 2147483647 }
+    SessionIsolationIntent:
+      x-designed-execution-isolation-schema: execution-isolation.schema.yaml#/definitions/IsolationIntent
+      type: object
+      additionalProperties: false
+      required: [version, policy, policyDigest, authorityDigest, owner, target, expiresAt]
+      properties:
+        version: { type: integer, enum: [1] }
+        policy: { $ref: "#/components/schemas/SessionIsolationPolicy" }
+        policyDigest: { type: string, pattern: '^[0-9a-f]{64}$' }
+        authorityDigest: { type: string, pattern: '^[0-9a-f]{64}$' }
+        owner: { $ref: "#/components/schemas/SessionIsolationAcpOwner" }
+        target: { $ref: "#/components/schemas/SessionIsolationTarget" }
+        expiresAt: { type: string, format: date-time, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$' }
+    SessionIsolationApplied:
+      x-designed-execution-isolation-schema: execution-isolation.schema.yaml#/definitions/IsolationApplied
+      type: object
+      additionalProperties: false
+      required: [version, policyDigest, authorityDigest, owner, target, executionId, hostSessionId, driver, class, appliedAt]
+      properties:
+        version: { type: integer, enum: [1] }
+        policyDigest: { type: string, pattern: '^[0-9a-f]{64}$' }
+        authorityDigest: { type: string, pattern: '^[0-9a-f]{64}$' }
+        owner: { $ref: "#/components/schemas/SessionIsolationAcpOwner" }
+        target: { $ref: "#/components/schemas/SessionIsolationTarget" }
+        executionId: { type: string, format: uuid }
+        hostSessionId: { type: string, format: uuid }
+        driver: { type: string, enum: [darwin_seatbelt, linux_bwrap] }
+        class: { type: string, enum: [isolated] }
+        appliedAt: { type: string, format: date-time, pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$' }
     AdapterLaunch:
       type: object
       additionalProperties: false
@@ -6684,6 +6816,7 @@ components:
           description: Adapter arguments appended after supervisor-managed args.
     StartSessionResponse:
       type: object
+      additionalProperties: false
       required: [sessionId, pid, acpSessionId, steeringSupported]
       properties:
         steeringSupported:
@@ -6710,6 +6843,27 @@ components:
             `resumeSessionId`, echoed back unchanged, on a `session/resume`).
             It is the M8 checkpoint/resume handle. Cached at
             `run_sessions.acp_session_id` (per logical session) by the web tier.
+    ProtectedStartSessionResponse:
+      x-designed-execution-isolation-schema: execution-isolation.schema.yaml#/definitions/ProtectedCreateResponse
+      type: object
+      additionalProperties: false
+      required: [sessionId, acpSessionId, steeringSupported, isolationApplied]
+      description: |
+        (Implemented — `execution.isolation.v1`) Protected `POST /sessions` 201
+        response. Omits legacy `pid` and carries opaque `isolationApplied` proof
+        bound to the admitted ACP session.
+      properties:
+        sessionId:
+          type: string
+          format: uuid
+        acpSessionId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        steeringSupported:
+          type: boolean
+        isolationApplied:
+          $ref: "#/components/schemas/SessionIsolationApplied"
     SendPromptRequest:
       type: object
       required: [stepId, prompt]
@@ -6801,6 +6955,8 @@ components:
                   name: { type: string, minLength: 1, maxLength: 255 }
                   mimeType: { type: string, minLength: 1, maxLength: 255 }
                   description: { type: string, maxLength: 4000 }
+        isolationBinding:
+          $ref: "#/components/schemas/SessionIsolationBinding"
     SendPromptStopReason:
       type: string
       enum: [end_turn, max_tokens, max_turn_requests, refusal, cancelled]
@@ -7130,7 +7286,7 @@ components:
         retentionClass: { type: string, enum: [run] }
         state: { type: string, enum: [available] }
         sealedAt: { type: string, format: date-time }
-        expiresAt: { nullable: true, enum: [null] }
+        expiresAt: { type: string, nullable: true, enum: [null] }
     RuntimeEventEnvelope:
       type: object
       additionalProperties: false
@@ -7161,7 +7317,7 @@ components:
         occurredAt: { type: string, format: date-time, description: "Host occurrence metadata, never an ordering authority." }
         payloadSchema:
           type: string
-          enum: [maister.session.created.v1, maister.session.line.v1, maister.session.update.v1, maister.session.permission-request.v1, maister.session.hook-trip.v1, maister.session.command.v1, maister.session.chat-turn.v1, maister.session.exited.v1, maister.session.crashed.v1, maister.usage.recorded.v1, maister.runtime-object.available.v1, maister.runtime-object.state.v1, maister.session.content.v2, maister.session.command.v2]
+          enum: [maister.session.created.v1, maister.session.created.v2, maister.session.line.v1, maister.session.update.v1, maister.session.permission-request.v1, maister.session.hook-trip.v1, maister.session.command.v1, maister.session.chat-turn.v1, maister.session.exited.v1, maister.session.crashed.v1, maister.usage.recorded.v1, maister.runtime-object.available.v1, maister.runtime-object.state.v1, maister.session.content.v2, maister.session.command.v2]
         payload:
           type: object
           additionalProperties: true
@@ -7177,6 +7333,8 @@ components:
               type: string
               nullable: true
               description: Terminal resume handle; null when ACP initialization never completed.
+            isolationApplied:
+              $ref: "#/components/schemas/SessionIsolationApplied"
     RuntimeEventSpan:
       type: object
       additionalProperties: false
@@ -7438,6 +7596,13 @@ components:
         - workspace_input_changed
         - read_only_process_unavailable
         - isolation_unavailable
+        - access_exceeds_ceiling
+        - isolation_intent_required
+        - isolation_proof_unavailable
+        - isolation_payload_changed
+        - execution_host_unavailable
+        - session_create_exit_unconfirmed
+        - workspace_workload_cancelled
         - workspace_diff_range_invalid
         - workspace_diff_too_large
         - workspace_log_cursor_invalid
@@ -8138,7 +8303,7 @@ components:
       type: object
       required: [command, fence, payload]
       additionalProperties: false
-      description: (Implemented — ADR-166) Enveloped `POST /sessions` body.
+      description: (Implemented — ADR-166) Enveloped legacy `POST /sessions` body.
       properties:
         command:
           type: object
@@ -8150,6 +8315,22 @@ components:
             issuedAt: { type: string, format: date-time }
         fence: { $ref: "#/components/schemas/CommandFence" }
         payload: { $ref: "#/components/schemas/StartSessionRequest" }
+    ProtectedCreateSessionCommand:
+      type: object
+      required: [command, fence, payload]
+      additionalProperties: false
+      description: (Implemented — `execution.isolation.v1`) Enveloped protected `POST /sessions` body requiring `payload.isolationIntent`.
+      properties:
+        command:
+          type: object
+          required: [id, kind, issuedAt]
+          additionalProperties: false
+          properties:
+            id: { type: string, format: uuid }
+            kind: { type: string, enum: [session.create] }
+            issuedAt: { type: string, format: date-time }
+        fence: { $ref: "#/components/schemas/CommandFence" }
+        payload: { $ref: "#/components/schemas/ProtectedStartSessionRequest" }
     PromptCommand:
       type: object
       required: [command, fence, payload]
@@ -8266,6 +8447,8 @@ components:
         parentCommandId:
           type: string
           format: uuid
+        isolationBinding:
+          $ref: "#/components/schemas/SessionIsolationBinding"
     SteerResponse:
       type: object
       required: [outcome, parentCommandId, latencyMs]
@@ -8465,6 +8648,8 @@ components:
             Optional, only meaningful for `action == "cancel"`. Logged by
             the supervisor for operator triage; not forwarded to the
             agent. Truncated to 256 chars upstream.
+        isolationBinding:
+          $ref: "#/components/schemas/SessionIsolationBinding"
     ModelSourceKind:
       type: string
       enum: [acp_probe, provider_api, curated, agent_observed]

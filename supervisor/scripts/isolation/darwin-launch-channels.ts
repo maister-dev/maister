@@ -86,7 +86,7 @@ export type DarwinOwnedProbe = Readonly<{
 }>;
 
 export type DarwinObservedTerminal = DarwinFixtureState &
-  Readonly<{ workerExitCode?: number }>;
+  Readonly<{ workerExitCode?: number; workerSignal?: NodeJS.Signals }>;
 
 export type Channel = Readonly<{
   server: Server;
@@ -254,6 +254,39 @@ export async function markerObserved(
   return true;
 }
 
+const DARWIN_SIGNAL_BY_NUMBER: Readonly<Record<number, NodeJS.Signals>> = {
+  1: "SIGHUP",
+  2: "SIGINT",
+  3: "SIGQUIT",
+  4: "SIGILL",
+  5: "SIGTRAP",
+  6: "SIGABRT",
+  8: "SIGFPE",
+  9: "SIGKILL",
+  10: "SIGBUS",
+  11: "SIGSEGV",
+  12: "SIGSYS",
+  13: "SIGPIPE",
+  14: "SIGALRM",
+  15: "SIGTERM",
+  16: "SIGURG",
+  17: "SIGSTOP",
+  18: "SIGTSTP",
+  19: "SIGCONT",
+  20: "SIGCHLD",
+  21: "SIGTTIN",
+  22: "SIGTTOU",
+  23: "SIGIO",
+  24: "SIGXCPU",
+  25: "SIGXFSZ",
+  26: "SIGVTALRM",
+  27: "SIGPROF",
+  28: "SIGWINCH",
+  29: "SIGINFO",
+  30: "SIGUSR1",
+  31: "SIGUSR2",
+};
+
 export async function observeCommandTerminal(
   path: string,
   uid: number,
@@ -279,15 +312,15 @@ export async function observeCommandTerminal(
   const signalProof = /^CS([1-9][0-9]{0,2})\n$/u.exec(marker ?? "");
 
   if (signalProof) {
-    const workerSignal = Number(signalProof[1]);
+    const workerSignalNumber = Number(signalProof[1]);
+    const workerSignal = DARWIN_SIGNAL_BY_NUMBER[workerSignalNumber];
 
     if (
-      workerSignal >= 1 &&
-      workerSignal <= 127 &&
+      workerSignal !== undefined &&
       !state.signal &&
-      state.exitCode === 128 + workerSignal
+      state.exitCode === 128 + workerSignalNumber
     )
-      return { ...state, workerExitCode: 128 + workerSignal };
+      return { ...state, workerSignal };
   }
 
   throw new Error(

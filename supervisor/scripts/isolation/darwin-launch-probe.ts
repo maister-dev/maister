@@ -444,7 +444,13 @@ async function startProbe(
       if (!lifecycle) return;
       let terminal: DarwinVerifiedScopeRetirement["terminal"];
 
-      if (observed.workerExitCode !== undefined)
+      if (observed.workerSignal !== undefined)
+        terminal = {
+          exitCode: null,
+          signal: observed.workerSignal,
+          workerExit: true,
+        };
+      else if (observed.workerExitCode !== undefined)
         terminal = {
           exitCode: observed.workerExitCode,
           signal: null,
@@ -624,8 +630,10 @@ async function startProbe(
 
       observeSessionRetirement = () => {
         result ??= confirmRetirement(async (observed) => {
-          const { exitCode, signal, workerExitCode } = observed;
+          const { exitCode, signal, workerExitCode, workerSignal } = observed;
 
+          if (workerSignal !== undefined)
+            return { exitCode: null, signal: workerSignal, workerExit: true };
           if (workerExitCode !== undefined)
             return { exitCode: workerExitCode, signal: null, workerExit: true };
           if (
