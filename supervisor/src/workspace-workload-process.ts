@@ -91,7 +91,17 @@ export async function executeWorkspaceWorkloadProcess(
     answerFiles: Readonly<Record<string, string>>;
   }>,
 ): Promise<WorkloadProcessResult> {
-  input.signal.throwIfAborted();
+  if (input.signal.aborted) {
+    return {
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+      exitCode: null,
+      signal: null,
+      processOutcome: "cancelled",
+      truncated: false,
+      retired: true,
+    };
+  }
   const child = spawn(process.execPath, [SESSION_PROCESS_GATE_PATH], {
     cwd: input.cwd,
     env: {

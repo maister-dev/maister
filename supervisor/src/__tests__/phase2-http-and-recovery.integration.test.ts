@@ -2839,4 +2839,186 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
     });
     expect(registry.get(live.hostSessionId)).toBeDefined();
   });
+
+  it("R3-01: pre-spawn aborted workspace workload returns proven cancelled without throwing AbortError", async () => {
+    const { executeWorkspaceWorkloadProcess } = await import(
+      "../workspace-workload-process"
+    );
+    const root = await makeTempDir("r3-01-prespawn-abort-");
+    const controller = new AbortController();
+    let registered = false;
+
+    controller.abort();
+    const result = await executeWorkspaceWorkloadProcess({
+      cwd: root,
+      launch: { binary: "/bin/sh", arguments: ["-c", "echo never"] },
+      timeoutMs: 5_000,
+      signal: controller.signal,
+      register: () => {
+        registered = true;
+      },
+      answerFiles: {},
+    });
+
+    expect(registered).toBe(false);
+    expect(result).toMatchObject({
+      processOutcome: "cancelled",
+      retired: true,
+      exitCode: null,
+      signal: null,
+      truncated: false,
+    });
+    expect(result.stdout.length).toBe(0);
+    expect(result.stderr.length).toBe(0);
+  });
+
+  it("R3-04: cross-schema commandId reuse and cross-epoch cancelled workloadId reuse fail 409 before advancing run_fences or evicting live sessions", async () => {
+    const root = await makeTempDir("r3-04-cross-schema-fence-");
+    const state = openHostState({ stateDir: join(root, "db") });
+
+    cleanupStates.push(state);
+    const wsDir = join(root, "ws");
+
+    await mkdir(wsDir, { mode: 0o700 });
+    const { app, registry } = createProtectedApp({ state, runtimeRoot: root });
+    const runId = `run-r3-04-${randomUUID().slice(0, 8)}`;
+    const assign1 = randomUUID();
+    const assign2 = randomUUID();
+    const live = seedProtectedLiveSession({
+      state,
+      registry,
+      workspaceDir: wsDir,
+      runId,
+      assignmentId: assign1,
+      epoch: 1,
+    });
+
+    // (a) Seed an existing WORKSPACE_COMMAND_SCHEMA receipt under epoch 1.
+    const workspaceCmdId = randomUUID();
+
+    state.putReceipt(
+      {
+        commandId: workspaceCmdId,
+        runId,
+        assignmentId: assign1,
+        epoch: 1,
+        kind: "workspace.run",
+        hostKey: state.hostKey,
+        hostSessionId: null,
+        requestVersion: 1,
+        requestSchema: WORKSPACE_COMMAND_SCHEMA,
+        requestDigest: sha256Hex("ws-cmd-r3-04"),
+        eventId: null,
+        phase: "completed",
+        httpStatus: 202,
+        body: { workspacePhase: "completed" },
+        receivedAt: new Date().toISOString(),
+        completedAt: new Date().toISOString(),
+      },
+      { kind: "teardown" },
+    );
+
+    // Higher-epoch session.cancel reusing the workspace commandId must fail 409
+    // BEFORE advancing run_fences or evicting the epoch-1 live session.
+    const crossSchemaRes = await app.inject({
+      method: "POST",
+      url: `/sessions/${live.hostSessionId}/cancel`,
+      headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
+      payload: envelope(
+        "session.cancel",
+        {
+          hostKey: state.hostKey,
+          runId,
+          assignmentId: assign2,
+          assignmentEpoch: 2,
+        },
+        {},
+        workspaceCmdId,
+      ),
+    });
+
+    expect(crossSchemaRes.statusCode).toBe(409);
+    expect(state.getFence(runId)).toMatchObject({
+      assignmentId: assign1,
+      epoch: 1,
+    });
+    expect(registry.get(live.hostSessionId)).toBeDefined();
+
+    // (b) Record a cancel fence for a missing epoch-1 workspace.run commandId.
+    const cancelledTargetId = randomUUID();
+    const cancelCmdId = randomUUID();
+    const handle = live.workspaceId;
+
+    state.recordWorkspaceInput(handle, 1, "a".repeat(64), "ownWorktree");
+    state.recordWorkspaceMaterialization(handle, 1, "b".repeat(64));
+    state.putReceipt(
+      {
+        commandId: cancelCmdId,
+        runId,
+        assignmentId: assign1,
+        epoch: 1,
+        kind: "workspace.cancel",
+        hostKey: state.hostKey,
+        hostSessionId: null,
+        requestVersion: 1,
+        requestSchema: WORKSPACE_COMMAND_SCHEMA,
+        requestDigest: sha256Hex("ws-cancel-r3-04"),
+        eventId: null,
+        phase: "accepted",
+        httpStatus: 202,
+        body: {
+          workspaceTarget: {
+            kind: "cancelWorkload",
+            handle,
+            generation: 1,
+            commandId: cancelledTargetId,
+          },
+        },
+        receivedAt: new Date().toISOString(),
+        completedAt: null,
+      },
+      { kind: "teardown" },
+    );
+    expect(state.hasWorkspaceCancelFence(cancelledTargetId)).toBe(true);
+
+    // Higher-epoch workspace.run reusing cancelledTargetId must fail 409
+    // BEFORE advancing run_fences or evicting the epoch-1 live session.
+    const reuseCancelledRes = await app.inject({
+      method: "POST",
+      url: `/v1/workspaces/${handle}/commands`,
+      headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
+      payload: {
+        workspaceProtocol: 1,
+        command: {
+          id: cancelledTargetId,
+          kind: "workspace.run",
+          issuedAt: new Date().toISOString(),
+        },
+        owner: {
+          kind: "assignment",
+          hostKey: state.hostKey,
+          runId,
+          assignmentId: assign2,
+          assignmentEpoch: 2,
+        },
+        payload: {
+          generation: 1,
+          inputGeneration: 1,
+          inputDigest: "b".repeat(64),
+          workload: "cli",
+          declarationId: "check",
+        },
+      },
+    });
+
+    expect(reuseCancelledRes.statusCode).toBe(409);
+    expect(reuseCancelledRes.json()).toMatchObject({
+      details: { reason: "workspace_workload_cancelled" },
+    });
+    expect(state.getFence(runId)).toMatchObject({
+      assignmentId: assign1,
+      epoch: 1,
+    });
+    expect(registry.get(live.hostSessionId)).toBeDefined();
+  });
 });

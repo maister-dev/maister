@@ -304,7 +304,7 @@ export function isLivePreviewStatReadableByContainer(
   }
   if (info.gid === 65532) {
     const need = dir ? 0o050 : 0o040;
-    if ((info.mode & need) === need) return true;
+    return (info.mode & need) === need;
   }
   const worldNeed = dir ? 0o005 : 0o004;
   return (info.mode & worldNeed) === worldNeed;

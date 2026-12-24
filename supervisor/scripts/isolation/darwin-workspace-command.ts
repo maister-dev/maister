@@ -16,6 +16,7 @@ import { workspaceIsolationKey } from "../../src/isolation-store.ts";
 import { WORKSPACE_FLOW_ASSET_DIRECTORY } from "../../../runtime/workspace-input-policy.ts";
 import { protectedFlowSetupRoot } from "../../src/workspace-flow-setup.ts";
 import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root.ts";
+import { SupervisorError } from "../../src/types.ts";
 
 import {
   prepareDarwinWorkspaceCommandProfile,
@@ -35,10 +36,11 @@ export function qualifyDarwinWorkspaceCommand(
     reservation: IsolationReservation;
     intent: IsolationIntent;
     assertCapability?: () => void;
+    markNativeLaunchStarted?: () => void;
     recordRetirement?: (retirement: IsolationRetirement, appliedAt?: string) => void;
   }>,
 ): QualifiedWorkspaceCommand {
-  const { root, gate, shell, verifier, state, reservation, intent, assertCapability, recordRetirement } = options;
+  const { root, gate, shell, verifier, state, reservation, intent, assertCapability, markNativeLaunchStarted, recordRetirement } = options;
   const { owner } = reservation;
   const proof = {
     executionId: reservation.executionId,
@@ -88,8 +90,19 @@ export function qualifyDarwinWorkspaceCommand(
       bootId: state.bootId,
     };
 
+    function throwIfCancelledBeforeLaunch(): void {
+      if (signal.aborted) {
+        throw new SupervisorError(
+          "CONFLICT",
+          "The workspace workload was cancelled before launch",
+          { details: { reason: "workspace_workload_cancelled" } },
+        );
+      }
+    }
+
     function assertOwner(phase: "pending" | "registered"): string {
-      signal.throwIfAborted();
+      if (phase === "pending") throwIfCancelledBeforeLaunch();
+      else signal.throwIfAborted();
       assertCapability?.();
       const retained = state.isolation.getCommand(commandId);
       const receipt = state.getReceipt(commandId);
@@ -139,6 +152,7 @@ export function qualifyDarwinWorkspaceCommand(
     const projectId = assertOwner("pending");
     const privateRoot = await mkdtemp(join(root, "check."));
     let retired = false;
+    let launched = false;
     let localGrants: DarwinCommandLocalGrants | undefined;
     const cacheLifetime = new AbortController();
     let appliedAt: string | undefined;
@@ -274,6 +288,10 @@ export function qualifyDarwinWorkspaceCommand(
         mode: { kind: "developer" },
         timeoutMs: timeout,
         signal: grants.signal,
+        onBootstrapAttempt() {
+          launched = true;
+          markNativeLaunchStarted?.();
+        },
       });
       const stdout: Buffer[] = [];
       const stderr: Buffer[] = [];
@@ -331,11 +349,20 @@ export function qualifyDarwinWorkspaceCommand(
         grants.signal.removeEventListener("abort", stop);
         await transport.dispose();
       }
+    } catch (error) {
+      if (!launched && signal.aborted) {
+        throw new SupervisorError(
+          "CONFLICT",
+          "The workspace workload was cancelled before launch",
+          { details: { reason: "workspace_workload_cancelled" } },
+        );
+      }
+      throw error;
     } finally {
       cacheLifetime.abort();
-      if (retired) {
+      if (retired || !launched) {
         await localGrants?.dispose(async () => {
-          if (!retired) throw new Error("Private Darwin cache lacks native retirement evidence");
+          if (launched && !retired) throw new Error("Private Darwin cache lacks native retirement evidence");
         });
         await rm(privateRoot, { recursive: true, force: true });
       }

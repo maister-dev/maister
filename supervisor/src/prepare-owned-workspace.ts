@@ -9,8 +9,8 @@ import type { WorkspaceRegistry } from "./workspace-registry";
 
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, lstat, mkdir, open, readdir, realpath, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, open, readdir, realpath, rm } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import pino from "pino";
@@ -288,19 +288,54 @@ async function secureNewWorktree(
 
 const MAX_PREVIEW_PERMISSION_WALK_ENTRIES = 100_000;
 
+export type LinuxPreviewPermissionGrantResult = Readonly<{
+  granted: boolean;
+  truncated: boolean;
+}>;
+
 /**
- * Ensures a supervisor-owned worktree tree (living under a private 0700 `runs/`
- * parent) is readable and traversable by read-only Live Preview containers
- * running as UID 65532 even when the installed systemd service uses UMask=0077.
- * Never follows symlinks, never crosses filesystem devices, leaves `.git`
+ * Ensures a supervisor-owned worktree tree (living under a verified private
+ * 0700 managed parent directory) is readable and traversable by read-only
+ * Live Preview containers running as UID 65532 even when the installed systemd
+ * service uses UMask=0077. Never mutates paths outside a verified 0700 parent,
+ * opens every node with O_NOFOLLOW + fchmod on the open descriptor to prevent
+ * symlink-swap TOCTOU, never crosses filesystem devices, leaves `.git`
  * metadata private, and strips any group/world write bits.
  */
 export async function grantLinuxPreviewReadAccess(
   worktreePath: string,
-  opts?: Readonly<{ force?: boolean }>,
-): Promise<void> {
-  if (!opts?.force && process.platform !== "linux") return;
+  opts?: Readonly<{ force?: boolean; maxEntries?: number }>,
+): Promise<LinuxPreviewPermissionGrantResult> {
+  if (!opts?.force && process.platform !== "linux")
+    return { granted: false, truncated: false };
   const euid = process.geteuid?.();
+  const maxEntries = opts?.maxEntries ?? MAX_PREVIEW_PERMISSION_WALK_ENTRIES;
+
+  // Require a private 0700 supervisor-owned parent directory (e.g. managed
+  // `runs/`) so host-referenced `mode: "directory"` paths outside managed
+  // roots are never broadened to world-readable.
+  const parentPath = dirname(worktreePath);
+  let parentHandle;
+  try {
+    parentHandle = await open(
+      parentPath,
+      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+    );
+  } catch {
+    return { granted: false, truncated: false };
+  }
+  try {
+    const parentInfo = await parentHandle.stat({ bigint: true });
+    if (
+      !parentInfo.isDirectory() ||
+      (euid !== undefined && Number(parentInfo.uid) !== euid) ||
+      (Number(parentInfo.mode) & 0o7777) !== 0o700
+    )
+      return { granted: false, truncated: false };
+  } finally {
+    await parentHandle.close();
+  }
+
   const rootHandle = await open(
     worktreePath,
     constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
@@ -308,8 +343,9 @@ export async function grantLinuxPreviewReadAccess(
   let rootDev: bigint;
   try {
     const rootInfo = await rootHandle.stat({ bigint: true });
-    if (!rootInfo.isDirectory()) return;
-    if (euid !== undefined && Number(rootInfo.uid) !== euid) return;
+    if (!rootInfo.isDirectory()) return { granted: false, truncated: false };
+    if (euid !== undefined && Number(rootInfo.uid) !== euid)
+      return { granted: false, truncated: false };
     rootDev = rootInfo.dev;
     const current = Number(rootInfo.mode) & 0o7777;
     const target = (current & ~0o022) | 0o055;
@@ -318,10 +354,16 @@ export async function grantLinuxPreviewReadAccess(
     await rootHandle.close();
   }
 
-  const stack: string[] = [worktreePath];
+  // BFS prioritizes shallow application roots before deep dependency trees.
+  const queue: string[] = [worktreePath];
+  let head = 0;
   let visited = 0;
-  while (stack.length > 0 && visited < MAX_PREVIEW_PERMISSION_WALK_ENTRIES) {
-    const dirPath = stack.pop()!;
+  let truncated = false;
+  const openFlags =
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+
+  while (head < queue.length) {
+    const dirPath = queue[head++]!;
     let entries;
     try {
       entries = await readdir(dirPath, { withFileTypes: true });
@@ -330,28 +372,43 @@ export async function grantLinuxPreviewReadAccess(
     }
     for (const entry of entries) {
       if (entry.name === ".git") continue;
-      if (++visited > MAX_PREVIEW_PERMISSION_WALK_ENTRIES) break;
+      if (visited >= maxEntries) {
+        truncated = true;
+        break;
+      }
+      visited++;
       const fullPath = join(dirPath, entry.name);
-      let info;
+      let entryHandle;
       try {
-        info = await lstat(fullPath, { bigint: true });
+        entryHandle = await open(fullPath, openFlags);
       } catch {
+        // Skips symlinks (ELOOP), vanished entries (ENOENT), or inaccessible/special nodes.
         continue;
       }
-      if (info.dev !== rootDev || info.isSymbolicLink()) continue;
-      if (euid !== undefined && Number(info.uid) !== euid) continue;
-      const mode = Number(info.mode) & 0o7777;
-      if (info.isDirectory()) {
-        const target = (mode & ~0o022) | 0o055;
-        if (mode !== target) await chmod(fullPath, target);
-        stack.push(fullPath);
-      } else if (info.isFile()) {
-        const execBits = (mode & 0o100) !== 0 ? 0o011 : 0;
-        const target = (mode & ~0o022) | 0o044 | execBits;
-        if (mode !== target) await chmod(fullPath, target);
+      try {
+        const info = await entryHandle.stat({ bigint: true });
+        if (info.dev !== rootDev || info.isSymbolicLink()) continue;
+        if (euid !== undefined && Number(info.uid) !== euid) continue;
+        const mode = Number(info.mode) & 0o7777;
+        if (info.isDirectory()) {
+          const target = (mode & ~0o022) | 0o055;
+          if (mode !== target) await entryHandle.chmod(target);
+          queue.push(fullPath);
+        } else if (info.isFile()) {
+          const execBits = (mode & 0o100) !== 0 ? 0o011 : 0;
+          const target = (mode & ~0o022) | 0o044 | execBits;
+          if (mode !== target) await entryHandle.chmod(target);
+        }
+      } catch {
+        continue;
+      } finally {
+        await entryHandle.close();
       }
     }
+    if (truncated) break;
   }
+
+  return { granted: true, truncated };
 }
 
 async function assertUnrewrittenSourceAddress(

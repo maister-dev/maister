@@ -234,12 +234,7 @@ export function registerWorkspaceCommandRoutes(
         },
         sourceDigest: null,
         revalidateBeforeAdmit: () =>
-          state.isWorkspaceWorkloadCancelled({
-            ...request.owner,
-            commandId: request.command.id,
-            handle: handle.data,
-            generation: request.payload.generation,
-          })
+          state.hasWorkspaceCancelFence(request.command.id)
             ? {
                 status: 409,
                 body: refusal(

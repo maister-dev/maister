@@ -118,8 +118,16 @@ export function registerLivePreviewApi(app: FastifyInstance, state: HostState, w
         if (resolved.runId !== input.runId || !workspace?.materializationDigest)
           throw refusal("Live preview no longer owns the selected workspace");
         try {
-          if (process.platform === "linux") {
-            await grantLinuxPreviewReadAccess(resolved.cwd);
+          if (
+            process.platform === "linux" &&
+            state.getWorkspace(input.workspaceId)?.kind === "git_worktree"
+          ) {
+            const grant = await grantLinuxPreviewReadAccess(resolved.cwd);
+            if (grant.truncated) {
+              throw refusal(
+                "Live preview workspace exceeded the maximum permission normalization entry limit",
+              );
+            }
           }
           const receipt = await startLivePreviewContainer({
             leaseId, worktree: resolved.cwd, profile: input.profile, expiresAt: input.expiresAt,

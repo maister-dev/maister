@@ -116,7 +116,7 @@ export class CommandReceipts {
     hostSessionId?: string,
     receiptVersion?: 1 | 2,
   ): boolean {
-    const existing = this.lookup(envelope.command.id);
+    const existing = this.state.getReceipt(envelope.command.id);
 
     if (!existing) return false;
     assertRequestTarget(envelope, hostSessionId);

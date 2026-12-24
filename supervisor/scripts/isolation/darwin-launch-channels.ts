@@ -83,6 +83,7 @@ export type DarwinOwnedProbe = Readonly<{
   commandEnvironment?: DarwinOwnedCommandEnvironment;
   commandScript?: string;
   scopeServices?: readonly DarwinOwnedScopeService[];
+  onBootstrapAttempt?: () => void;
 }>;
 
 export type DarwinObservedTerminal = DarwinFixtureState &

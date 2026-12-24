@@ -34,6 +34,7 @@ export type OfflineWorkspaceCommandDriver = Readonly<{
       intent: IsolationIntent;
       reservation: IsolationReservation;
       assertCapability: () => void;
+      markNativeLaunchStarted?: () => void;
       recordRetirement: (
         retirement: IsolationRetirement,
         appliedAt?: string,
@@ -163,15 +164,23 @@ export function prepareOfflineWorkspaceCommand(
   const outputEvents: AppendRuntimeEventInput[] = [];
 
   const command: QualifiedWorkspaceCommand = async (commandInput) => {
+    if (commandInput.signal.aborted) {
+      throw new SupervisorError(
+        "CONFLICT",
+        "The workspace workload was cancelled before launch",
+        { details: { reason: "workspace_workload_cancelled" } },
+      );
+    }
     const currentDriver = assertCapability();
-
-    enteredDriver = true;
 
     return currentDriver.createCommand({
       state,
       intent,
       reservation,
       assertCapability,
+      markNativeLaunchStarted() {
+        enteredDriver = true;
+      },
       recordRetirement(evidence, appliedAt) {
         if (
           retirement ||

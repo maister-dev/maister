@@ -328,6 +328,7 @@ async function startProbe(
         ? singleLineSeatbeltProfile(profile)
         : profile;
 
+    owned?.onBootstrapAttempt?.();
     bootstrapAttempted = true;
 
     await control.bootstrap({

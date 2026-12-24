@@ -200,6 +200,24 @@ describe("R2-07 Linux live preview container readability under UMask=0077", () =
         mode: 0o700,
       }),
     ).toBe(false);
+    // Linux POSIX DAC: when gid matches 65532 (and uid does not), kernel checks
+    // only group bits and never falls through to world/other bits.
+    expect(
+      isLivePreviewStatReadableByContainer({
+        isDirectory: () => true,
+        uid: 1000,
+        gid: 65532,
+        mode: 0o705,
+      }),
+    ).toBe(false);
+    expect(
+      isLivePreviewStatReadableByContainer({
+        isDirectory: () => false,
+        uid: 1000,
+        gid: 65532,
+        mode: 0o604,
+      }),
+    ).toBe(false);
   });
 
   it("normalizes nested UMask=0077 worktree files and directories for UID 65532 while keeping .git private and skipping symlinks", async () => {
@@ -232,7 +250,8 @@ describe("R2-07 Linux live preview container readability under UMask=0077", () =
     await chmod(scriptFile, 0o700);
     await symlink(externalTarget, linkPath);
 
-    await grantLinuxPreviewReadAccess(worktree, { force: true });
+    const grant = await grantLinuxPreviewReadAccess(worktree, { force: true });
+    expect(grant).toEqual({ granted: true, truncated: false });
 
     expect((await stat(worktree)).mode & 0o777).toBe(0o755);
     expect((await stat(join(worktree, "src"))).mode & 0o777).toBe(0o755);
@@ -246,6 +265,46 @@ describe("R2-07 Linux live preview container readability under UMask=0077", () =
     );
     expect(isLivePreviewStatReadableByContainer(await stat(sourceFile))).toBe(
       true,
+    );
+  });
+
+  it("R3-03: refuses to chmod unmanaged directories outside a 0700 parent and reports truncation cleanly", async () => {
+    const root = await mkdtemp(join(tmpdir(), "maister-lp-r303-"));
+
+    tempDirs.push(root);
+    // Unmanaged parent with 0755 must not be broadened.
+    const unmanagedParent = join(root, "public-parent");
+    const unmanagedDir = join(unmanagedParent, "private-dir");
+    const secretFile = join(unmanagedDir, "secret.env");
+
+    await mkdir(unmanagedDir, { recursive: true, mode: 0o700 });
+    await chmod(unmanagedParent, 0o755);
+    await chmod(unmanagedDir, 0o700);
+    await writeFile(secretFile, "TOKEN=1\n", { mode: 0o600 });
+    await chmod(secretFile, 0o600);
+
+    const refused = await grantLinuxPreviewReadAccess(unmanagedDir, {
+      force: true,
+    });
+    expect(refused).toEqual({ granted: false, truncated: false });
+    expect((await stat(unmanagedDir)).mode & 0o777).toBe(0o700);
+    expect((await stat(secretFile)).mode & 0o777).toBe(0o600);
+
+    // Managed 0700 parent reports truncation when entry limit is reached.
+    const managedWorktree = join(root, "bounded-wt");
+    await mkdir(join(managedWorktree, "a", "b"), { recursive: true, mode: 0o700 });
+    await writeFile(join(managedWorktree, "top.txt"), "top", { mode: 0o600 });
+    await writeFile(join(managedWorktree, "a", "b", "deep.txt"), "deep", {
+      mode: 0o600,
+    });
+    const bounded = await grantLinuxPreviewReadAccess(managedWorktree, {
+      force: true,
+      maxEntries: 2,
+    });
+    expect(bounded).toEqual({ granted: true, truncated: true });
+    // BFS visited the top-level entries before hitting the cap.
+    expect((await stat(join(managedWorktree, "top.txt"))).mode & 0o777).toBe(
+      0o644,
     );
   });
 });

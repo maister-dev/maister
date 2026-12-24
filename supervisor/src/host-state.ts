@@ -783,6 +783,7 @@ export type HostState = {
     handle: string;
     generation: number;
   }>): boolean;
+  hasWorkspaceCancelFence(commandId: string): boolean;
   insertWorkspace(row: WorkspaceRow): void;
   releaseWorkspace(id: string, releasedAt: string): boolean;
   getWorkspaceWait(waitId: string): WorkspaceWaitWitness | null;
@@ -4429,6 +4430,15 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
           AND assignment_epoch = ? AND workspace_id = ? AND generation = ?
       `).get(input.commandId, input.runId, input.assignmentId, input.assignmentEpoch,
         input.handle, input.generation) !== undefined;
+    },
+    hasWorkspaceCancelFence(commandId) {
+      return (
+        db
+          .prepare(
+            `SELECT 1 FROM workspace_workload_cancel_fences WHERE target_command_id = ?`,
+          )
+          .get(commandId) !== undefined
+      );
     },
     recordWorkspaceMaterialization(id, generation, digest) {
       storage.write(() => {
