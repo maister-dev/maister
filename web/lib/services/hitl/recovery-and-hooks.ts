@@ -1,34 +1,37 @@
 import "server-only";
 
-import { and, eq, inArray } from "drizzle-orm";
+import type { HitlRequest, Run } from "@/lib/db/schema";
+import type { Db } from "@/lib/execution-host/db";
+
+import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 
 import { claimAndResumeAgentRun, scheduleResume } from "./resume-slots";
-import { lockHitlRow, log } from "./shared";
+import {
+  isRecord,
+  lockHitlRow,
+  log,
+  terminalizeHitlRunFailedInTx,
+} from "./shared";
+
 import { systemCloseActiveAssignmentsForRun } from "@/lib/assignments/service";
-import * as schemaModule from "@/lib/db/schema";
-import { emitDomainEvent } from "@/lib/domain-events/outbox";
+import { hitlRequests, runs } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { isMaisterErrorCode } from "@/lib/errors-core";
-import { releaseAssignmentForRun } from "@/lib/execution-host";
-import { closeFlowNodeQuestions } from "@/lib/runs/flow-question-lifecycle";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
-
-// FIXME(any): dual drizzle-orm peer-dep variants.
-const { hitlRequests, runs } = schemaModule as unknown as Record<string, any>;
 
 // infra_recovery (A2 auto_retry exhaustion escalation): a human chooses
 // `retry` or `abandon` on a run paused after the in-run auto-retries were spent.
 // Idempotent on a responded row. Human-actor-only (enforced in respondToHitl).
 export async function handleInfraRecoveryResponse(args: {
-  db: any;
-  hitlRow: any;
-  runRow: any;
+  db: Db;
+  hitlRow: HitlRequest;
+  runRow: Run;
   body: { optionId?: string };
   runId: string;
   hitlRequestId: string;
   startedAt: number;
-  recordSuccessAudit?: (db: any, statusCode: number) => Promise<void>;
+  recordSuccessAudit?: (db: Db, statusCode: number) => Promise<void>;
 }): Promise<NextResponse> {
   const {
     db,
@@ -49,7 +52,7 @@ export async function handleInfraRecoveryResponse(args: {
     );
   }
 
-  const outcome = await db.transaction(async (tx: any) => {
+  const outcome = await db.transaction(async (tx) => {
     const locked = await lockHitlRow(tx, hitlRequestId);
 
     if (!locked) {
@@ -76,64 +79,23 @@ export async function handleInfraRecoveryResponse(args: {
       .where(eq(hitlRequests.id, hitlRequestId));
 
     if (decision === "abandon") {
-      const terminal = await tx
-        .update(runs)
-        .set({ status: "Failed", endedAt: new Date() })
-        .where(
-          and(
-            eq(runs.id, runId),
-            inArray(runs.status, ["NeedsInput", "NeedsInputIdle"]),
-          ),
-        )
-        .returning({
-          projectId: runs.projectId,
-          taskId: runs.taskId,
-          flowId: runs.flowId,
-          runKind: runs.runKind,
-          parentRunId: runs.parentRunId,
-        });
+      const errorCode =
+        isRecord(hitlRow.schema) && typeof hitlRow.schema.code === "string"
+          ? hitlRow.schema.code
+          : "EXECUTOR_UNAVAILABLE";
 
-      if (terminal.length > 0) {
-        if (terminal[0].runKind === "flow")
-          await closeFlowNodeQuestions(tx, runId, "infra-recovery abandoned");
-        await releaseAssignmentForRun(tx, runId, "failed");
-        const errorCode =
-          (hitlRow.schema as { code?: string } | null)?.code ??
-          "EXECUTOR_UNAVAILABLE";
-
-        await emitWebhookEvent({
-          db: tx,
-          type: "run.failed",
-          projectId: terminal[0].projectId,
-          runId,
-          data: { errorCode, reason: "infra_recovery_abandoned" },
-        });
-        await emitDomainEvent({
-          db: tx,
-          kind: "run.failed",
-          projectId: terminal[0].projectId,
-          runId,
-          taskId: terminal[0].taskId,
-          actor: { type: "system", id: null },
-          parentRunId: terminal[0].parentRunId,
-          cause: {
-            code: isMaisterErrorCode(errorCode) ? errorCode : null,
-            reason: "infra_recovery_abandoned",
-            source: "hitl",
-          },
-          payload: {
-            runId,
-            taskId: terminal[0].taskId,
-            flowId: terminal[0].flowId,
-            runKind: terminal[0].runKind,
-            reason: "infra_recovery_abandoned",
-          },
-        });
-      }
-      await systemCloseActiveAssignmentsForRun({
-        db: tx,
+      await terminalizeHitlRunFailedInTx({
+        tx,
         runId,
-        reason: "infra-recovery abandoned",
+        flowQuestionCloseReason: "infra-recovery abandoned",
+        assignmentCloseReason: "infra-recovery abandoned",
+        webhookData: { errorCode, reason: "infra_recovery_abandoned" },
+        domainCause: {
+          code: isMaisterErrorCode(errorCode) ? errorCode : null,
+          reason: "infra_recovery_abandoned",
+          source: "hitl",
+        },
+        domainReason: "infra_recovery_abandoned",
       });
       await recordSuccessAudit?.(tx, 200);
 
@@ -146,13 +108,15 @@ export async function handleInfraRecoveryResponse(args: {
       runId,
       reason: "infra-recovery retry",
     });
-    await emitWebhookEvent({
-      db: tx,
-      type: "hitl.responded",
-      projectId: runRow.projectId,
-      runId,
-      data: { hitlRequestId, kind: "infra_recovery", via: "user" },
-    });
+    if (runRow.projectId) {
+      await emitWebhookEvent({
+        db: tx,
+        type: "hitl.responded",
+        projectId: runRow.projectId,
+        runId,
+        data: { hitlRequestId, kind: "infra_recovery", via: "user" },
+      });
+    }
     await recordSuccessAudit?.(tx, 200);
 
     return { transition: "retry" } as const;
@@ -196,14 +160,14 @@ export async function handleInfraRecoveryResponse(args: {
 
 // ADR-108 (M40): respond to a guardrail trip (NeedsInput hook_trip HITL).
 export async function handleHookTripResponse(args: {
-  db: any;
-  hitlRow: any;
-  runRow: any;
+  db: Db;
+  hitlRow: HitlRequest;
+  runRow: Run;
   body: { optionId?: string };
   runId: string;
   hitlRequestId: string;
   startedAt: number;
-  recordSuccessAudit?: (db: any, statusCode: number) => Promise<void>;
+  recordSuccessAudit?: (db: Db, statusCode: number) => Promise<void>;
 }): Promise<NextResponse> {
   const {
     db,
@@ -225,7 +189,7 @@ export async function handleHookTripResponse(args: {
 
   const isAgent = runRow.runKind === "agent";
 
-  const outcome = await db.transaction(async (tx: any) => {
+  const outcome = await db.transaction(async (tx) => {
     await tx
       .select({ id: runs.id })
       .from(runs)
@@ -240,7 +204,11 @@ export async function handleHookTripResponse(args: {
       );
     }
     if (locked.respondedAt) {
-      if (locked.response?.optionId && locked.response.optionId !== decision)
+      if (
+        isRecord(locked.response) &&
+        locked.response.optionId &&
+        locked.response.optionId !== decision
+      )
         throw new MaisterError(
           "CONFLICT",
           "hook_trip already has a different decision",
@@ -262,63 +230,21 @@ export async function handleHookTripResponse(args: {
       .where(eq(hitlRequests.id, hitlRequestId));
 
     if (decision === "abort") {
-      const terminal = await tx
-        .update(runs)
-        .set({ status: "Failed", endedAt: new Date() })
-        .where(
-          and(
-            eq(runs.id, runId),
-            inArray(runs.status, ["NeedsInput", "NeedsInputIdle"]),
-          ),
-        )
-        .returning({
-          projectId: runs.projectId,
-          taskId: runs.taskId,
-          flowId: runs.flowId,
-          runKind: runs.runKind,
-          parentRunId: runs.parentRunId,
-        });
-
-      if (terminal.length > 0) {
-        if (terminal[0].runKind === "flow")
-          await closeFlowNodeQuestions(tx, runId, "hook trip aborted");
-        await releaseAssignmentForRun(tx, runId, "failed");
-      }
-
-      if (terminal.length > 0 && terminal[0].projectId) {
-        await emitWebhookEvent({
-          db: tx,
-          type: "run.failed",
-          projectId: terminal[0].projectId,
-          runId,
-          data: { errorCode: "PRECONDITION", reason: "hook_trip_abandoned" },
-        });
-        await emitDomainEvent({
-          db: tx,
-          kind: "run.failed",
-          projectId: terminal[0].projectId,
-          runId,
-          taskId: terminal[0].taskId,
-          actor: { type: "system", id: null },
-          parentRunId: terminal[0].parentRunId,
-          cause: {
-            code: "PRECONDITION",
-            reason: "hook_trip_abandoned",
-            source: "hitl",
-          },
-          payload: {
-            runId,
-            taskId: terminal[0].taskId,
-            flowId: terminal[0].flowId,
-            runKind: terminal[0].runKind,
-            reason: "hook_trip_abandoned",
-          },
-        });
-      }
-      await systemCloseActiveAssignmentsForRun({
-        db: tx,
+      await terminalizeHitlRunFailedInTx({
+        tx,
         runId,
-        reason: "hook_trip aborted",
+        flowQuestionCloseReason: "hook trip aborted",
+        assignmentCloseReason: "hook_trip aborted",
+        webhookData: {
+          errorCode: "PRECONDITION",
+          reason: "hook_trip_abandoned",
+        },
+        domainCause: {
+          code: "PRECONDITION",
+          reason: "hook_trip_abandoned",
+          source: "hitl",
+        },
+        domainReason: "hook_trip_abandoned",
       });
       await recordSuccessAudit?.(tx, 200);
 

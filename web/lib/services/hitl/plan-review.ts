@@ -1,7 +1,10 @@
 import "server-only";
 
+import type { HitlRequest } from "@/lib/db/schema";
+import type { Db } from "@/lib/execution-host/db";
 import type {
   HandlerArgs,
+  HitlDb,
   PlanReviewHandoff,
   PlanReviewParentState,
   ResponseAssignmentClaim,
@@ -19,11 +22,18 @@ import {
   lockHitlRow,
   log,
   payloadsEqual,
+  retryableDeliveryResponse,
 } from "./shared";
-import { PENDING_HITL_RUN_STATUS } from "./types";
+import { PENDING_HITL_RUN_STATUS, PENDING_HITL_RUN_STATUSES } from "./types";
+
 import { systemCloseActiveAssignmentsForHitlRequest } from "@/lib/assignments/service";
 import { atomicWriteJson } from "@/lib/atomic";
-import * as schemaModule from "@/lib/db/schema";
+import {
+  artifactInstances,
+  hitlRequests,
+  projects,
+  runs,
+} from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { assertReviewDecision } from "@/lib/flows/hitl-validate";
 import { isPlanReviewDecisionRequestSchema } from "@/lib/flows/graph/plan-review-decisions";
@@ -31,18 +41,14 @@ import { runtimeRoot } from "@/lib/runtime-root";
 import { requireNoLiveGateChatTurn } from "@/lib/services/gate-chat";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
 
-// FIXME(any): dual drizzle-orm peer-dep variants.
-const { artifactInstances, hitlRequests, projects, runs } =
-  schemaModule as unknown as Record<string, any>;
-
 // A Plan-review parent is the serialization boundary for both child answers and
 // direct parent rework. Acquire one transaction-scoped key before row locks so
 // a child-assignment claim cannot invert the parent/child lock order under
 // concurrent responses.
 export async function lockPlanReviewParent(
-  tx: any,
+  tx: Db,
   parentHitlRequestId: string,
-): Promise<any> {
+): Promise<HitlRequest | undefined> {
   const [source] = await tx
     .select({ runId: hitlRequests.runId })
     .from(hitlRequests)
@@ -193,7 +199,7 @@ export function planReviewParentInput({
 }
 
 export async function planReviewInputPath(
-  db: any,
+  db: Db,
   projectId: string,
   runId: string,
   stepId: string,
@@ -219,7 +225,7 @@ export async function planReviewInputPath(
 }
 
 export async function assertCurrentPlanReviewArtifact(
-  tx: any,
+  tx: Db,
   sourceArtifactId: string,
   runId: string,
 ): Promise<void> {
@@ -254,16 +260,16 @@ export function decisionAnswerFromResponse(
 }
 
 export async function completePlanReviewResponse(args: {
-  db: any;
+  db: Db;
   runId: string;
   projectId: string;
   parentHitlRequestId: string;
   childHitlRequestId?: string;
   parentAssignmentClaim?: ResponseAssignmentClaim;
   childAssignmentClaim?: ResponseAssignmentClaim;
-  recordSuccessAudit?: (db: any, statusCode: number) => Promise<void>;
+  recordSuccessAudit?: (db: Db, statusCode: number) => Promise<void>;
 }): Promise<void> {
-  await args.db.transaction(async (tx: any) => {
+  await args.db.transaction(async (tx) => {
     await tx
       .select({ id: runs.id })
       .from(runs)
@@ -325,10 +331,10 @@ export async function completePlanReviewResponse(args: {
 }
 
 export async function loadPlanReviewHandoff(
-  db: any,
+  db: Db,
   parentHitlRequestId: string,
 ): Promise<PlanReviewHandoff> {
-  return db.transaction(async (tx: any) => {
+  return db.transaction(async (tx) => {
     const parent = await lockPlanReviewParent(tx, parentHitlRequestId);
 
     if (
@@ -413,10 +419,10 @@ export async function loadPlanReviewHandoff(
 
 export async function completeRecoveredPlanReviewHandoff(
   args: Extract<PlanReviewHandoff, { kind: "pending-delivery" }> & {
-    db: any;
+    db: Db;
   },
 ): Promise<boolean> {
-  return args.db.transaction(async (tx: any) => {
+  return args.db.transaction(async (tx) => {
     await tx
       .select({ id: runs.id })
       .from(runs)
@@ -486,10 +492,11 @@ export async function completeRecoveredPlanReviewHandoff(
 }
 
 export async function reconcilePlanReviewDecisionHandoffs(args: {
-  db: any;
+  db: HitlDb;
   limit?: number;
 }): Promise<number> {
-  const candidates = await args.db
+  const db = args.db as Db;
+  const candidates = await db
     .select({ id: hitlRequests.id })
     .from(hitlRequests)
     .innerJoin(runs, eq(runs.id, hitlRequests.runId))
@@ -501,7 +508,7 @@ export async function reconcilePlanReviewDecisionHandoffs(args: {
       and(
         eq(hitlRequests.kind, "human"),
         isNotNull(hitlRequests.response),
-        inArray(runs.status, Array.from(PENDING_HITL_RUN_STATUS)),
+        inArray(runs.status, [...PENDING_HITL_RUN_STATUSES]),
         eq(runs.currentStepId, hitlRequests.stepId),
         sql`${hitlRequests.schema} @> '{"planReview": {}}'::jsonb`,
         eq(artifactInstances.runId, runs.id),
@@ -514,13 +521,13 @@ export async function reconcilePlanReviewDecisionHandoffs(args: {
 
   for (const candidate of candidates) {
     try {
-      const handoff = await loadPlanReviewHandoff(args.db, candidate.id);
+      const handoff = await loadPlanReviewHandoff(db, candidate.id);
 
       if (handoff.kind === "not-ready") continue;
 
       if (handoff.kind === "pending-delivery") {
         const inputPath = await planReviewInputPath(
-          args.db,
+          db,
           handoff.projectId,
           handoff.runId,
           handoff.parentStepId,
@@ -530,13 +537,13 @@ export async function reconcilePlanReviewDecisionHandoffs(args: {
 
         const delivered = await completeRecoveredPlanReviewHandoff({
           ...handoff,
-          db: args.db,
+          db,
         });
 
         if (!delivered) continue;
       }
 
-      const resume = await claimGraphResumeSlot(args.db, handoff.runId);
+      const resume = await claimGraphResumeSlot(db, handoff.runId);
 
       if (resume === "ready") scheduleResume(handoff.runId);
       if (resume !== "noop") resumed += 1;
@@ -574,7 +581,7 @@ async function claimPlanReviewDecisionInTx(params: {
     params;
   const { db, runRow, runId, hitlRequestId } = args;
 
-  return db.transaction(async (tx: any) => {
+  return db.transaction(async (tx) => {
     const parent = await lockPlanReviewParent(tx, parentHitlRequestId);
     const child = await lockHitlRow(tx, hitlRequestId);
 
@@ -664,7 +671,7 @@ async function claimPlanReviewDecisionInTx(params: {
           ? response
           : decisionAnswerFromResponse(sibling.response);
 
-      if (siblingAnswer)
+      if (siblingAnswer && sibling.decisionId)
         answers.set(sibling.decisionId, siblingAnswer.optionId);
     }
 
@@ -691,24 +698,26 @@ async function claimPlanReviewDecisionInTx(params: {
       if (stamped.length > 0) {
         await completeResponseAssignment(tx, assignmentClaim, { response });
         await args.recordSuccessAudit?.(tx, 200);
-        await emitWebhookEvent({
-          db: tx,
-          type: "hitl.responded",
-          projectId: runRow.projectId,
-          runId,
-          data: {
-            hitlRequestId,
-            kind: "decision_request",
-            via: "user",
-            planReview: {
-              parentHitlRequestId: parent.id,
-              sourceArtifactId: childSchema.sourceArtifactId,
-              decisionId: childSchema.decisionId,
-              remainingDecisionCount: remaining.length,
-              state: "awaiting-decisions",
+        if (runRow.projectId) {
+          await emitWebhookEvent({
+            db: tx,
+            type: "hitl.responded",
+            projectId: runRow.projectId,
+            runId,
+            data: {
+              hitlRequestId,
+              kind: "decision_request",
+              via: "user",
+              planReview: {
+                parentHitlRequestId: parent.id,
+                sourceArtifactId: childSchema.sourceArtifactId,
+                decisionId: childSchema.decisionId,
+                remainingDecisionCount: remaining.length,
+                state: "awaiting-decisions",
+              },
             },
-          },
-        });
+          });
+        }
       }
 
       return {
@@ -808,11 +817,16 @@ export async function handlePlanReviewDecisionResponse(
       "plan decision request has no parent review",
     );
   }
+  const projectId = runRow.projectId;
+
+  if (!projectId) {
+    throw new MaisterError("PRECONDITION", "project slug not found");
+  }
 
   const assignmentClaim = await claimAssignmentForResponse({
     db,
     hitlRequestId,
-    projectId: runRow.projectId,
+    projectId,
     actor,
   });
   const response = { optionId };
@@ -852,7 +866,7 @@ export async function handlePlanReviewDecisionResponse(
 
   const inputPath = await planReviewInputPath(
     db,
-    runRow.projectId,
+    projectId,
     runId,
     outcome.parentStepId,
   );
@@ -870,21 +884,13 @@ export async function handlePlanReviewDecisionResponse(
       "plan-review final answer input write failed — retryable",
     );
 
-    return NextResponse.json(
-      {
-        code: "EXECUTOR_UNAVAILABLE",
-        message:
-          "Your answer is saved; delivery is pending. Retry delivery to send it.",
-        details: { reason: "delivery_unavailable" },
-      },
-      { status: 503 },
-    );
+    return retryableDeliveryResponse();
   }
 
   await completePlanReviewResponse({
     db,
     runId,
-    projectId: runRow.projectId,
+    projectId,
     parentHitlRequestId: outcome.parentHitlRequestId,
     childHitlRequestId: hitlRequestId,
     childAssignmentClaim: assignmentClaim,
@@ -930,13 +936,18 @@ export async function handlePlanReviewParentResponse(
   const submitted = body.response as { comments?: unknown };
   const comments =
     typeof submitted.comments === "string" ? submitted.comments : "";
+  const projectId = runRow.projectId;
+
+  if (!projectId) {
+    throw new MaisterError("PRECONDITION", "project slug not found");
+  }
   const assignmentClaim = await claimAssignmentForResponse({
     db,
     hitlRequestId,
-    projectId: runRow.projectId,
+    projectId,
     actor,
   });
-  const phaseOne = await db.transaction(async (tx: any) => {
+  const phaseOne = await db.transaction(async (tx) => {
     const parent = await lockPlanReviewParent(tx, hitlRequestId);
 
     if (!parent || parent.kind !== "human") {
@@ -988,7 +999,8 @@ export async function handlePlanReviewParentResponse(
     for (const child of siblings) {
       const answer = decisionAnswerFromResponse(child.response);
 
-      if (answer) answers.set(child.decisionId, answer.optionId);
+      if (answer && child.decisionId)
+        answers.set(child.decisionId, answer.optionId);
     }
     const orderedAnswers = lockedState.decisions
       .map((decision) => {
@@ -1051,7 +1063,7 @@ export async function handlePlanReviewParentResponse(
         await systemCloseActiveAssignmentsForHitlRequest({
           db: tx,
           hitlRequestId: child.id,
-          projectId: runRow.projectId,
+          projectId,
           reason: "parent review reworked",
         });
       }
@@ -1094,7 +1106,7 @@ export async function handlePlanReviewParentResponse(
 
   const inputPath = await planReviewInputPath(
     db,
-    runRow.projectId,
+    projectId,
     runId,
     phaseOne.parent.stepId,
   );
@@ -1112,18 +1124,10 @@ export async function handlePlanReviewParentResponse(
       "plan-review parent input write failed — retryable",
     );
 
-    return NextResponse.json(
-      {
-        code: "EXECUTOR_UNAVAILABLE",
-        message:
-          "Your answer is saved; delivery is pending. Retry delivery to send it.",
-        details: { reason: "delivery_unavailable" },
-      },
-      { status: 503 },
-    );
+    return retryableDeliveryResponse();
   }
 
-  await db.transaction(async (tx: any) => {
+  await db.transaction(async (tx) => {
     const stamped = await tx
       .update(hitlRequests)
       .set({ respondedAt: new Date() })
@@ -1142,7 +1146,7 @@ export async function handlePlanReviewParentResponse(
       await emitWebhookEvent({
         db: tx,
         type: "hitl.responded",
-        projectId: runRow.projectId,
+        projectId,
         runId,
         data: {
           hitlRequestId,

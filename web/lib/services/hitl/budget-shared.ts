@@ -1,17 +1,9 @@
 import "server-only";
 
-import type { Db } from "@/lib/execution-host/db";
-
-import { and, eq, inArray } from "drizzle-orm";
-
-import { log } from "./shared";
-import { systemCloseActiveAssignmentsForRun } from "@/lib/assignments/service";
-import * as schemaModule from "@/lib/db/schema";
-import { emitDomainEvent } from "@/lib/domain-events/outbox";
-import { causeReason } from "@/lib/domain-events/taxonomy";
-import { MaisterError } from "@/lib/errors";
-import { releaseAssignmentForRun, type ExecutionHosts } from "@/lib/execution-host";
+import type { Run } from "@/lib/db/schema";
+import type { ExecutionHosts } from "@/lib/execution-host";
 import type { BudgetExport } from "@/lib/execution-host/budget-park-authority";
+import type { Db } from "@/lib/execution-host/db";
 import type {
   BudgetBreachAvailabilityContext,
   BudgetBreachDecision,
@@ -19,6 +11,21 @@ import type {
   BudgetBreachScope,
   BudgetBreachStagedDecision,
 } from "@/lib/runs/budget-breach-fork";
+
+import { and, eq, inArray } from "drizzle-orm";
+
+import {
+  log,
+  terminalizeHitlRunFailedInTx,
+  type TerminalizedHitlRunRow,
+} from "./shared";
+
+import { systemCloseActiveAssignmentsForRun } from "@/lib/assignments/service";
+import { hitlRequests, runs, workspaces } from "@/lib/db/schema";
+import { emitDomainEvent } from "@/lib/domain-events/outbox";
+import { causeReason } from "@/lib/domain-events/taxonomy";
+import { MaisterError } from "@/lib/errors";
+import { releaseAssignmentForRun } from "@/lib/execution-host";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import { closeFlowNodeQuestions } from "@/lib/runs/flow-question-lifecycle";
 import { actorForUserId } from "@/lib/social/activity";
@@ -34,12 +41,6 @@ import {
 } from "@/lib/workbench-lifecycle/service";
 import { headCommit, localBranchHead, remoteBranchHead } from "@/lib/worktree";
 
-// FIXME(any): dual drizzle-orm peer-dep variants.
-const { hitlRequests, runs, workspaces } = schemaModule as unknown as Record<
-  string,
-  any
->;
-
 export type BudgetBreachSchema = {
   scope: BudgetBreachScope;
   meter: BudgetBreachMeter;
@@ -47,10 +48,18 @@ export type BudgetBreachSchema = {
 };
 
 export async function loadBudgetBreachAvailabilityContext(args: {
-  db: any;
-  runRow: any;
+  db: Db;
+  runRow: Run;
   runId: string;
 }): Promise<BudgetBreachAvailabilityContext> {
+  const runKind = args.runRow.runKind;
+
+  if (runKind !== "flow" && runKind !== "agent" && runKind !== "scratch") {
+    throw new MaisterError(
+      "PRECONDITION",
+      `budget_breach unsupported for runKind=${runKind}`,
+    );
+  }
   const workspaceRows = await args.db
     .select({
       id: workspaces.id,
@@ -61,7 +70,7 @@ export async function loadBudgetBreachAvailabilityContext(args: {
   const workspace = workspaceRows[0] ?? null;
 
   return {
-    runKind: args.runRow.runKind,
+    runKind,
     status: args.runRow.status,
     taskId: args.runRow.taskId ?? null,
     flowId: args.runRow.flowId ?? null,
@@ -110,7 +119,7 @@ export function stagedBudgetDecision(
 }
 
 export async function setBudgetBreachStage(args: {
-  db: any;
+  db: Db;
   hitlRequestId: string;
   decision: BudgetBreachDecision;
   stage: BudgetBreachStagedDecision["stage"];
@@ -131,88 +140,33 @@ export async function setBudgetBreachStage(args: {
 }
 
 export async function terminalizeBudgetRun(args: {
-  tx: any;
+  tx: Db;
   runId: string;
   reason: "budget_abandoned" | "budget_restart";
   assignmentReason: string;
-}): Promise<{
-  projectId: string | null;
-  taskId: string | null;
-  flowId: string | null;
-  runKind: string;
-  parentRunId: string | null;
-} | null> {
-  const terminal = await args.tx
-    .update(runs)
-    .set({ status: "Failed", endedAt: new Date() })
-    .where(
-      and(
-        eq(runs.id, args.runId),
-        inArray(runs.status, ["NeedsInput", "NeedsInputIdle"]),
-      ),
-    )
-    .returning({
-      projectId: runs.projectId,
-      taskId: runs.taskId,
-      flowId: runs.flowId,
-      runKind: runs.runKind,
-      parentRunId: runs.parentRunId,
-    });
-  const row = terminal[0] ?? null;
-
-  if (row) {
-    if (row.runKind === "flow")
-      await closeFlowNodeQuestions(args.tx, args.runId, args.assignmentReason);
-    await releaseAssignmentForRun(args.tx, args.runId, "failed");
-  }
-
-  if (row?.projectId) {
-    await emitWebhookEvent({
-      db: args.tx,
-      type: "run.failed",
-      projectId: row.projectId,
-      runId: args.runId,
-      data: { errorCode: "BUDGET_EXCEEDED", reason: args.reason },
-    });
-    await emitDomainEvent({
-      db: args.tx,
-      kind: "run.failed",
-      projectId: row.projectId,
-      runId: args.runId,
-      taskId: row.taskId,
-      actor: { type: "system", id: null },
-      parentRunId: row.parentRunId,
-      cause: {
-        code: "BUDGET_EXCEEDED",
-        reason: causeReason(args.reason),
-        source: "hitl",
-      },
-      payload: {
-        runId: args.runId,
-        taskId: row.taskId,
-        flowId: row.flowId,
-        runKind: row.runKind,
-        errorCode: "BUDGET_EXCEEDED",
-        reason: args.reason,
-      },
-    });
-  }
-
-  await systemCloseActiveAssignmentsForRun({
-    db: args.tx,
+}): Promise<TerminalizedHitlRunRow | null> {
+  return terminalizeHitlRunFailedInTx({
+    tx: args.tx,
     runId: args.runId,
-    reason: args.assignmentReason,
+    flowQuestionCloseReason: args.assignmentReason,
+    assignmentCloseReason: args.assignmentReason,
+    webhookData: { errorCode: "BUDGET_EXCEEDED", reason: args.reason },
+    domainCause: {
+      code: "BUDGET_EXCEEDED",
+      reason: causeReason(args.reason),
+      source: "hitl",
+    },
+    domainReason: args.reason,
+    domainPayloadExtra: { errorCode: "BUDGET_EXCEEDED" },
   });
-
-  return row;
 }
 
 export async function markBudgetParkedRun(args: {
-  db: any;
+  db: Db;
   runId: string;
   ref: string | null;
 }): Promise<"Abandoned"> {
-  await args.db.transaction(async (tx: any) => {
+  await args.db.transaction(async (tx) => {
     const endedAt = new Date();
     const updated = await tx
       .update(runs)
@@ -305,8 +259,8 @@ export async function preflightParkExportBranch(args: {
 }): Promise<BudgetExport | undefined> {
   const [workspace] = await args.db
     .select()
-    .from(schemaModule.workspaces)
-    .where(eq(schemaModule.workspaces.runId, args.runId));
+    .from(workspaces)
+    .where(eq(workspaces.runId, args.runId));
 
   if (!workspace || workspace.removedAt) {
     throw new MaisterError(
@@ -410,7 +364,7 @@ export async function addBudgetSystemCommentBestEffort(args: {
 }
 
 export async function checkpointBudgetLiveSession(args: {
-  db: any;
+  db: Db;
   executionHosts: ExecutionHosts;
   runId: string;
   hitlRequestId: string;
@@ -444,7 +398,7 @@ export async function checkpointBudgetLiveSession(args: {
 }
 
 export async function performBudgetPark(args: {
-  db: any;
+  db: Db;
   executionHosts: ExecutionHosts;
   decision: Extract<BudgetBreachDecision, { optionId: "park" }>;
   runId: string;

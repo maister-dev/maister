@@ -1,8 +1,14 @@
 import "server-only";
 
+import type { Db } from "@/lib/execution-host/db";
 import type { InteractiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import type { RecoveryIdentity } from "./hitl-delivery-recovery";
-import type { HandlerArgs, HitlActor, RespondInput } from "./hitl/types";
+import type {
+  HandlerArgs,
+  HitlActor,
+  HitlDb,
+  RespondInput,
+} from "./hitl/types";
 
 import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
@@ -30,9 +36,13 @@ import {
   handleScratchQuestionResponse,
   log,
 } from "./hitl/shared";
-import * as schemaModule from "@/lib/db/schema";
+
+import { hitlRequests, runs } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { createExecutionHosts, type ExecutionHosts } from "@/lib/execution-host";
+import {
+  createExecutionHosts,
+  type ExecutionHosts,
+} from "@/lib/execution-host";
 import { unavailableScratchRun } from "@/lib/scratch-runs/visibility";
 
 export type {
@@ -52,15 +62,12 @@ export {
   resumeHostPausedInterrupts,
 } from "./hitl/node-interrupt";
 
-// FIXME(any): dual drizzle-orm peer-dep variants.
-const { hitlRequests, runs } = schemaModule as unknown as Record<string, any>;
-
 export async function respondToHitl(
   input: RespondInput,
   actor: HitlActor,
   deps: {
-    db: any;
-    recordSuccessAudit?: (db: any, statusCode: number) => Promise<void>;
+    db: HitlDb;
+    recordSuccessAudit?: (db: Db, statusCode: number) => Promise<void>;
     onAcceptanceAuditCommitted?: () => void;
     executionHosts?: ExecutionHosts;
     wakeFlowQueue?: () => void;
@@ -68,7 +75,8 @@ export async function respondToHitl(
     recovery?: RecoveryIdentity;
   },
 ): Promise<NextResponse> {
-  const { db, recordSuccessAudit } = deps;
+  const db = deps.db as Db;
+  const { recordSuccessAudit } = deps;
   const executionHosts = deps.executionHosts ?? createExecutionHosts({ db });
   const { runId, hitlRequestId, body } = input;
   const bodyKeys = input.bodyKeys ?? Object.keys(body);
@@ -129,6 +137,7 @@ export async function respondToHitl(
 
   if (hitlRow.kind === "permission") {
     log.debug({ runId, hitlRequestId, branch: "permission" }, "dispatch");
+
     return handlePermissionResponse(baseArgs);
   }
 
@@ -161,16 +170,19 @@ export async function respondToHitl(
 
     if (delegated) return delegated;
     log.debug({ runId, hitlRequestId, branch: "agent_question" }, "dispatch");
+
     return handleAgentQuestionResponse(baseArgs);
   }
 
   if (hitlRow.kind === "infra_recovery") {
     log.debug({ runId, hitlRequestId, branch: "infra_recovery" }, "dispatch");
+
     return handleInfraRecoveryResponse(baseArgs);
   }
 
   if (hitlRow.kind === "budget_breach") {
     log.debug({ runId, hitlRequestId, branch: "budget_breach" }, "dispatch");
+
     return handleBudgetBreachResponse({
       ...baseArgs,
       restartPrincipal: deps.restartPrincipal,
@@ -179,16 +191,19 @@ export async function respondToHitl(
 
   if (hitlRow.kind === "hook_trip") {
     log.debug({ runId, hitlRequestId, branch: "hook_trip" }, "dispatch");
+
     return handleHookTripResponse(baseArgs);
   }
 
   if (hitlRow.kind === "node_interrupt") {
     log.debug({ runId, hitlRequestId, branch: "node_interrupt" }, "dispatch");
+
     return handleNodeInterruptResponse(baseArgs);
   }
 
   if (hitlRow.kind === "decision_request") {
     log.debug({ runId, hitlRequestId, branch: "decision_request" }, "dispatch");
+
     return handlePlanReviewDecisionResponse(baseArgs);
   }
 
@@ -197,6 +212,7 @@ export async function respondToHitl(
       { runId, hitlRequestId, branch: "plan_review_parent" },
       "dispatch",
     );
+
     return handlePlanReviewParentResponse(baseArgs);
   }
 

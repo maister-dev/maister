@@ -1,8 +1,12 @@
 import "server-only";
 
+import type { TerminalCause } from "@/lib/domain-events/taxonomy";
+import type { HitlRequest, Run } from "@/lib/db/schema";
+import type { ExecutionHosts } from "@/lib/execution-host";
 import type { Db } from "@/lib/execution-host/db";
-import type { HumanAnswerAttribution } from "@/lib/hitl-response-contract";
 import type { HitlClosedReason } from "@/lib/hitl-closed-answer";
+import type { HumanAnswerAttribution } from "@/lib/hitl-response-contract";
+import type { RecoveryIdentity } from "../hitl-delivery-recovery";
 import type {
   HandlerArgs,
   HitlActor,
@@ -10,7 +14,7 @@ import type {
   ResponseAssignmentClaim,
 } from "./types";
 
-import { eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import pino from "pino";
 
@@ -19,38 +23,36 @@ import {
   requiresPersonalHumanGrant,
 } from "../human-hitl-authority";
 import { isSpecialPlanReview } from "../personal-hitl-review";
-import type { RecoveryIdentity } from "../hitl-delivery-recovery";
-import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
-import type { ExecutionHosts } from "@/lib/execution-host";
-import { ownsStructuredAskFileDelivery } from "@/lib/hitl-response-contract";
+
 import { assertCompanyRunReadAccess } from "@/lib/agents/company-run-read-access";
+import { humanWorkOwner } from "@/lib/assignments/company-ownership";
 import {
   claimAssignment,
   completeAssignment,
   ensureApiTokenActor,
   ensureCompanyUserActor,
   ensureUserActor,
+  systemCloseActiveAssignmentsForRun,
 } from "@/lib/assignments/service";
-import { humanWorkOwner } from "@/lib/assignments/company-ownership";
 import { requireProjectAction } from "@/lib/authz";
 import { authorizeCompanyUserAction } from "@/lib/company/authority";
-import * as schemaModule from "@/lib/db/schema";
+import { assignments, hitlRequests, runs } from "@/lib/db/schema";
+import { emitDomainEvent } from "@/lib/domain-events/outbox";
 import { MaisterError } from "@/lib/errors";
+import { releaseAssignmentForRun } from "@/lib/execution-host";
+import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { isHostPressuredError } from "@/lib/execution-host/host-pressure";
 import { isConsensusResolutionSchema } from "@/lib/flows/hitl-validate";
+import { ownsStructuredAskFileDelivery } from "@/lib/hitl-response-contract";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
+import { closeFlowNodeQuestions } from "@/lib/runs/flow-question-lifecycle";
 import {
   assertScratchRunVisibleForActor,
   authorizeProjectScratchRun,
   unavailableScratchRun,
 } from "@/lib/scratch-runs/visibility";
 import { structuredAskDeclaration } from "@/lib/structured-ask";
-
-// FIXME(any): dual drizzle-orm peer-dep variants.
-const { assignments, hitlRequests } = schemaModule as unknown as Record<
-  string,
-  any
->;
+import { emitWebhookEvent } from "@/lib/webhooks/outbox";
 
 export const log = pino({
   name: "hitl-service",
@@ -92,9 +94,9 @@ export function assertStructuredAskBodyKeys(
 
 // Acquire a row-level lock on the HITL request row inside a transaction.
 export async function lockHitlRow(
-  tx: any,
+  tx: Db,
   hitlRequestId: string,
-): Promise<any> {
+): Promise<HitlRequest | undefined> {
   const rows = await tx
     .select()
     .from(hitlRequests)
@@ -139,11 +141,13 @@ export function deliveryUnavailableReason(
     : "delivery_unavailable";
 }
 
-export function retryableDeliveryResponse(args: {
-  code?: string;
-  reason?: "delivery_unavailable" | "event_outbox_backpressure";
-  includeTerminal?: boolean;
-}): NextResponse {
+export function retryableDeliveryResponse(
+  args: {
+    code?: string;
+    reason?: "delivery_unavailable" | "event_outbox_backpressure";
+    includeTerminal?: boolean;
+  } = {},
+): NextResponse {
   return NextResponse.json(
     {
       code: args.code ?? "EXECUTOR_UNAVAILABLE",
@@ -154,6 +158,89 @@ export function retryableDeliveryResponse(args: {
     },
     { status: 503 },
   );
+}
+
+export type TerminalizedHitlRunRow = {
+  projectId: string | null;
+  taskId: string | null;
+  flowId: string | null;
+  runKind: string;
+  parentRunId: string | null;
+};
+
+export async function terminalizeHitlRunFailedInTx(args: {
+  tx: Db;
+  runId: string;
+  flowQuestionCloseReason: string;
+  assignmentCloseReason: string;
+  webhookData: Record<string, unknown>;
+  domainCause: TerminalCause;
+  domainReason: string;
+  domainPayloadExtra?: Record<string, unknown>;
+}): Promise<TerminalizedHitlRunRow | null> {
+  const terminal = await args.tx
+    .update(runs)
+    .set({ status: "Failed", endedAt: new Date() })
+    .where(
+      and(
+        eq(runs.id, args.runId),
+        inArray(runs.status, ["NeedsInput", "NeedsInputIdle"]),
+      ),
+    )
+    .returning({
+      projectId: runs.projectId,
+      taskId: runs.taskId,
+      flowId: runs.flowId,
+      runKind: runs.runKind,
+      parentRunId: runs.parentRunId,
+    });
+  const row = terminal[0] ?? null;
+
+  if (row) {
+    if (row.runKind === "flow")
+      await closeFlowNodeQuestions(
+        args.tx,
+        args.runId,
+        args.flowQuestionCloseReason,
+      );
+    await releaseAssignmentForRun(args.tx, args.runId, "failed");
+  }
+
+  if (row?.projectId) {
+    await emitWebhookEvent({
+      db: args.tx,
+      type: "run.failed",
+      projectId: row.projectId,
+      runId: args.runId,
+      data: args.webhookData,
+    });
+    await emitDomainEvent({
+      db: args.tx,
+      kind: "run.failed",
+      projectId: row.projectId,
+      runId: args.runId,
+      taskId: row.taskId,
+      actor: { type: "system", id: null },
+      parentRunId: row.parentRunId,
+      cause: args.domainCause,
+      payload: {
+        runId: args.runId,
+        taskId: row.taskId,
+        flowId: row.flowId,
+        runKind: row.runKind,
+        ...args.domainPayloadExtra,
+        reason: args.domainReason,
+      },
+    });
+  }
+
+  await systemCloseActiveAssignmentsForRun({
+    db: args.tx,
+    runId: args.runId,
+    reason: args.assignmentCloseReason,
+  });
+
+  return row;
 }
 
 export function assignmentResponsePayload(
@@ -222,7 +309,7 @@ export function retainCompanyPermissionConsent(
 }
 
 export async function claimAssignmentForResponse(args: {
-  db: any;
+  db: Db;
   hitlRequestId: string;
   projectId: string | null;
   actor: HitlActor;
@@ -297,7 +384,7 @@ export async function claimAssignmentForResponse(args: {
 }
 
 export async function completeResponseAssignment(
-  db: any,
+  db: Db,
   claim: ResponseAssignmentClaim,
   payload: Record<string, unknown> = {},
 ): Promise<void> {
@@ -318,7 +405,7 @@ export async function recordSuccessAuditInTransaction(
 ): Promise<void> {
   if (!args.recordSuccessAudit) return;
 
-  await args.db.transaction(async (tx: any) => {
+  await args.db.transaction(async (tx) => {
     await args.recordSuccessAudit?.(tx, statusCode);
   });
 }
@@ -394,8 +481,8 @@ export async function authorizeCompanyHitlResponder(
 }
 
 export async function authorizeRespondToHitlRunAccess(
-  db: any,
-  runRow: any,
+  db: Db,
+  runRow: Run,
   runId: string,
   actor: HitlActor,
 ): Promise<void> {
@@ -452,7 +539,7 @@ export async function authorizeRespondToHitlRunAccess(
 }
 
 export function authorizeRespondToHitlRequest(args: {
-  hitlRow: any;
+  hitlRow: HitlRequest;
   actor: HitlActor;
   bodyKeys: readonly string[];
   body: RespondInput["body"];
@@ -508,14 +595,9 @@ export function authorizeRespondToHitlRequest(args: {
       "This request does not accept a stored delivery retry",
     );
 
-  if (
-    structured &&
-    !retryStoredStructuredAnswer &&
-    (!bodyKeys.includes("response") ||
-      bodyKeys.some((key) => key !== "response" && key !== "additionalNote"))
-  )
-    throw new MaisterError(
-      "CONFIG",
+  if (structured && !retryStoredStructuredAnswer)
+    assertStructuredAskBodyKeys(
+      bodyKeys,
       "A Structured Ask accepts response and an optional additional note",
     );
 
@@ -523,14 +605,14 @@ export function authorizeRespondToHitlRequest(args: {
 }
 
 export async function handleScratchQuestionResponse(params: {
-  db: any;
+  db: Db;
   runId: string;
   hitlRequestId: string;
   actor: HitlActor;
   bodyKeys: readonly string[];
   body: { response?: unknown; additionalNote?: unknown };
   executionHosts: ExecutionHosts;
-  recordSuccessAudit?: (db: any, statusCode: number) => Promise<void>;
+  recordSuccessAudit?: (db: Db, statusCode: number) => Promise<void>;
 }): Promise<NextResponse> {
   const {
     db,
@@ -548,14 +630,10 @@ export async function handleScratchQuestionResponse(params: {
       "UNAUTHORIZED",
       "Scratch questions require a current Human responder",
     );
-  if (
-    !bodyKeys.includes("response") ||
-    bodyKeys.some((key) => key !== "response" && key !== "additionalNote")
-  )
-    throw new MaisterError(
-      "CONFIG",
-      "Submit response with an optional additional note",
-    );
+  assertStructuredAskBodyKeys(
+    bodyKeys,
+    "Submit response with an optional additional note",
+  );
   const { answerScratchQuestion } =
     await import("@/lib/scratch-runs/structured-question");
   const result = await answerScratchQuestion(db, {

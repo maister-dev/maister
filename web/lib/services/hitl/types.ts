@@ -1,7 +1,12 @@
 import "server-only";
 
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import type { BoundClient, ExecutionHosts, PreparedInput } from "@/lib/execution-host";
+import type { HitlRequest, Run } from "@/lib/db/schema";
+import type {
+  BoundClient,
+  ExecutionHosts,
+  PreparedInput,
+} from "@/lib/execution-host";
 import type { Db } from "@/lib/execution-host/db";
 import type { ResolvedReviewDecision } from "@/lib/flows/hitl-validate";
 import type { HitlClosedReason } from "@/lib/hitl-closed-answer";
@@ -12,8 +17,15 @@ import type {
 import type { PublicCredential } from "@/lib/tokens/verify";
 import type { RecoveryIdentity } from "../hitl-delivery-recovery";
 
-// Phase 7A preserves Db/any compatibility; Phase 7B eliminates internal `any`.
-export type HitlDb = Db | NodePgDatabase<Record<string, never>> | any;
+export type HitlBoundaryDb = {
+  select: (...args: never[]) => unknown;
+  insert: (...args: never[]) => unknown;
+  update: (...args: never[]) => unknown;
+  transaction: <T>(fn: (tx: unknown) => Promise<T>) => Promise<T>;
+};
+
+export type HitlDb =
+  Db | NodePgDatabase<Record<string, never>> | HitlBoundaryDb;
 
 export const TERMINAL_RUN_STATUS = new Set([
   "Failed",
@@ -43,10 +55,14 @@ export const AGENT_QUESTION_SOURCE_STATUS_SET = new Set<string>([
 // contract) — this guard never flips status. Used as the FRESH-write allow-list
 // on every kind so a future non-terminal status can never slip a `!terminal`
 // deny-list.
-export const PENDING_HITL_RUN_STATUS = new Set([
+export const PENDING_HITL_RUN_STATUSES = [
   "NeedsInput",
   "NeedsInputIdle",
-]);
+] as const;
+
+export const PENDING_HITL_RUN_STATUS = new Set<string>(
+  PENDING_HITL_RUN_STATUSES,
+);
 
 export type BudgetBreachAction = BudgetBreachDecisionId;
 export type BudgetBreachResponse = BudgetBreachDecision;
@@ -101,16 +117,16 @@ export type RespondInput = {
 };
 
 export type HandlerArgs = {
-  db: any;
-  hitlRow: any;
-  runRow: any;
+  db: Db;
+  hitlRow: HitlRequest;
+  runRow: Run;
   bodyKeys: readonly string[];
   body: RespondInput["body"];
   runId: string;
   hitlRequestId: string;
   startedAt: number;
   actor: HitlActor;
-  recordSuccessAudit?: (db: any, statusCode: number) => Promise<void>;
+  recordSuccessAudit?: (db: Db, statusCode: number) => Promise<void>;
   onAcceptanceAuditCommitted?: () => void;
   retryStoredStructuredAnswer?: true;
   recovery?: RecoveryIdentity;

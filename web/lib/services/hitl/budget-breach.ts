@@ -1,6 +1,10 @@
 import "server-only";
 
+import type { HitlRequest, Run } from "@/lib/db/schema";
 import type { ExecutionHosts } from "@/lib/execution-host";
+import type { BudgetExport } from "@/lib/execution-host/budget-park-authority";
+import type { Db } from "@/lib/execution-host/db";
+import type { BudgetBreachDecision } from "@/lib/runs/budget-breach-fork";
 import type {
   BudgetAxis,
   BudgetScope,
@@ -26,14 +30,14 @@ import {
   type BudgetBreachSchema,
 } from "./budget-shared";
 import { scheduleBudgetBreachResume } from "./resume-slots";
-import { lockHitlRow, log } from "./shared";
+import { isRecord, lockHitlRow, log } from "./shared";
+
 import { systemCloseActiveAssignmentsForRun } from "@/lib/assignments/service";
-import * as schemaModule from "@/lib/db/schema";
+import { hitlRequests, runs } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import {
   budgetExportConflict,
   budgetExportSchema,
-  type BudgetExport,
 } from "@/lib/execution-host/budget-park-authority";
 import {
   assertBudgetBreachOptionAvailable,
@@ -42,26 +46,22 @@ import {
   coupledRaiseOverride,
   evaluateBudgetBreachClaim,
   parseBudgetBreachResponse,
-  type BudgetBreachDecision,
 } from "@/lib/runs/budget-breach-fork";
 import { logExecPolicyAction } from "@/lib/runs/exec-policy-audit";
 import { budgetFromSnapshot } from "@/lib/runs/execution-policy";
 import { exportBudgetPark } from "@/lib/workbench-lifecycle/budget-park";
 import { dropWorkbench } from "@/lib/workbench-lifecycle/service";
 
-// FIXME(any): dual drizzle-orm peer-dep variants.
-const { hitlRequests, runs } = schemaModule as unknown as Record<string, any>;
-
 async function claimBudgetBreachInTx(params: {
-  db: any;
-  runRow: any;
+  db: Db;
+  runRow: Run;
   runId: string;
   hitlRequestId: string;
   breach: BudgetBreachSchema;
   scope: BudgetScope;
   decision: Exclude<BudgetBreachDecision, { optionId: "restart" }>;
   reviewedExport: BudgetExport | undefined;
-  recordSuccessAudit?: (db: any, statusCode: number) => Promise<void>;
+  recordSuccessAudit?: (db: Db, statusCode: number) => Promise<void>;
 }) {
   const {
     db,
@@ -76,7 +76,7 @@ async function claimBudgetBreachInTx(params: {
   } = params;
   const meter = breach.meter;
 
-  return db.transaction(async (tx: any) => {
+  return db.transaction(async (tx) => {
     await tx
       .select({ id: runs.id })
       .from(runs)
@@ -129,12 +129,16 @@ async function claimBudgetBreachInTx(params: {
 
     if (claim.kind === "re-drive") {
       if (decision.optionId === "park") {
+        const storedParkExport = isRecord(locked.response)
+          ? locked.response.parkExport
+          : undefined;
+
         return {
           transition: "park-claimed",
           parkExport:
-            locked.response?.parkExport === undefined
+            storedParkExport === undefined
               ? undefined
-              : budgetExportSchema.parse(locked.response.parkExport),
+              : budgetExportSchema.parse(storedParkExport),
           reDrive: true,
           stage: claim.stage,
           ref: budgetBreachClaimRef(locked.response),
@@ -244,9 +248,9 @@ async function claimBudgetBreachInTx(params: {
 }
 
 async function executeBudgetPark(params: {
-  db: any;
+  db: Db;
   executionHosts: ExecutionHosts;
-  runRow: any;
+  runRow: Run;
   runId: string;
   hitlRequestId: string;
   startedAt: number;
@@ -384,9 +388,9 @@ async function executeBudgetPark(params: {
 }
 
 export async function handleBudgetBreachResponse(args: {
-  db: any;
-  hitlRow: any;
-  runRow: any;
+  db: Db;
+  hitlRow: HitlRequest;
+  runRow: Run;
   body: {
     optionId?: string;
     raiseTo?: unknown;
@@ -397,7 +401,7 @@ export async function handleBudgetBreachResponse(args: {
   hitlRequestId: string;
   startedAt: number;
   actor: HitlActor;
-  recordSuccessAudit?: (db: any, statusCode: number) => Promise<void>;
+  recordSuccessAudit?: (db: Db, statusCode: number) => Promise<void>;
   executionHosts: ExecutionHosts;
   restartPrincipal?: InteractiveTaskLaunchPrincipal;
 }): Promise<NextResponse> {

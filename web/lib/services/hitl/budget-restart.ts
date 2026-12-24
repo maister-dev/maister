@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { Run } from "@/lib/db/schema";
 import type { ExecutionHosts } from "@/lib/execution-host";
 import type { Db as LaunchDb } from "@/lib/execution-host/db";
 import type { InteractiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
@@ -15,10 +16,16 @@ import {
   terminalizeBudgetRun,
 } from "./budget-shared";
 import { lockHitlRow, log } from "./shared";
+
 import { retryDigest } from "@/lib/agents/retry-guards";
 import { requireProjectAction } from "@/lib/authz";
-import * as schemaModule from "@/lib/db/schema";
-import { executionAssignments, taskLaunchIntents } from "@/lib/db/schema";
+import {
+  executionAssignments,
+  hitlRequests,
+  runs,
+  taskLaunchIntents,
+  tasks,
+} from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { isLaunchedLineageRun } from "@/lib/evaluations/membership";
 import {
@@ -49,12 +56,9 @@ import { lockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
 import { taskLaunchReceipt } from "@/lib/tasks/launch-receipt";
 import { wakeAcceptedTaskLaunch } from "@/lib/tasks/launch-wake";
 
-// FIXME(any): dual drizzle-orm peer-dep variants.
-const { runs, tasks } = schemaModule as unknown as Record<string, any>;
-
 export async function assertBudgetRestartRunAvailable(
   db: LaunchDb,
-  runRow: typeof schemaModule.runs.$inferSelect,
+  runRow: Run,
   runId: string,
 ): Promise<void> {
   if (!["NeedsInput", "NeedsInputIdle"].includes(runRow.status))
@@ -66,9 +70,9 @@ export async function assertBudgetRestartRunAvailable(
 }
 
 export async function preflightBudgetRestartLaunchability(args: {
-  db: any;
+  db: LaunchDb;
   runId: string;
-  runRow: any;
+  runRow: Run;
 }): Promise<void> {
   const taskId = args.runRow.taskId as string | null;
 
@@ -172,22 +176,22 @@ async function replayExistingBudgetRestart(args: {
   db: LaunchDb;
   runId: string;
   hitlRequestId: string;
-  runRow: typeof schemaModule.runs.$inferSelect;
+  runRow: Run;
   recordSuccessAudit?: (db: LaunchDb, statusCode: number) => Promise<void>;
 }): Promise<NextResponse | null> {
   if (!args.runRow.projectId || !args.runRow.taskId) return null;
 
   const [existing] = await args.db
-    .select({ id: schemaModule.runs.id, status: schemaModule.runs.status })
-    .from(schemaModule.runs)
+    .select({ id: runs.id, status: runs.status })
+    .from(runs)
     .where(
       and(
-        eq(schemaModule.runs.projectId, args.runRow.projectId),
-        eq(schemaModule.runs.taskId, args.runRow.taskId),
-        ne(schemaModule.runs.id, args.runId),
-        sql`${schemaModule.runs.triggerPayload}->>'kind'='budget_restart'`,
-        sql`${schemaModule.runs.triggerPayload}->>'oldRunId'=${args.runId}`,
-        sql`${schemaModule.runs.triggerPayload}->>'hitlRequestId'=${args.hitlRequestId}`,
+        eq(runs.projectId, args.runRow.projectId),
+        eq(runs.taskId, args.runRow.taskId),
+        ne(runs.id, args.runId),
+        sql`${runs.triggerPayload}->>'kind'='budget_restart'`,
+        sql`${runs.triggerPayload}->>'oldRunId'=${args.runId}`,
+        sql`${runs.triggerPayload}->>'hitlRequestId'=${args.hitlRequestId}`,
       ),
     )
     .limit(1);
@@ -202,12 +206,12 @@ async function replayExistingBudgetRestart(args: {
       throw budgetRestartDecisionRequired();
     if (!gate.respondedAt)
       await tx
-        .update(schemaModule.hitlRequests)
+        .update(hitlRequests)
         .set({
           response: { ...stored, stage: "terminalized", ref: existing.id },
           respondedAt: new Date(),
         })
-        .where(eq(schemaModule.hitlRequests.id, args.hitlRequestId));
+        .where(eq(hitlRequests.id, args.hitlRequestId));
     await args.recordSuccessAudit?.(tx, 202);
   });
 
@@ -245,8 +249,8 @@ async function applyBudgetRestartInTx(args: {
     await lockTaskLaunchReservation(tx, args.request.taskId);
     const [source] = await tx
       .select()
-      .from(schemaModule.runs)
-      .where(eq(schemaModule.runs.id, args.runId))
+      .from(runs)
+      .where(eq(runs.id, args.runId))
       .for("update");
 
     await tx
@@ -298,11 +302,7 @@ async function applyBudgetRestartInTx(args: {
         .where(eq(taskLaunchIntents.id, source.taskLaunchIntentId))
         .for("update");
 
-      if (
-        !origin ||
-        origin.runId !== source.id ||
-        origin.state !== "run_bound"
-      )
+      if (!origin || origin.runId !== source.id || origin.state !== "run_bound")
         throw budgetRestartDecisionRequired();
       const [settled] = await tx
         .update(taskLaunchIntents)
@@ -323,7 +323,7 @@ async function applyBudgetRestartInTx(args: {
     const accepted = await applyPreparedTaskLaunch(tx, args.prepared);
 
     await tx
-      .update(schemaModule.hitlRequests)
+      .update(hitlRequests)
       .set({
         response: {
           optionId: "restart",
@@ -333,7 +333,7 @@ async function applyBudgetRestartInTx(args: {
         },
         respondedAt: new Date(),
       })
-      .where(eq(schemaModule.hitlRequests.id, args.hitlRequestId));
+      .where(eq(hitlRequests.id, args.hitlRequestId));
     await args.recordSuccessAudit?.(tx, 202);
 
     return accepted;
@@ -344,7 +344,7 @@ export async function handleBudgetRestartIntent(args: {
   db: LaunchDb;
   runId: string;
   hitlRequestId: string;
-  runRow: typeof schemaModule.runs.$inferSelect;
+  runRow: Run;
   actor: HitlActor;
   executionHosts: ExecutionHosts;
   restartPrincipal?: InteractiveTaskLaunchPrincipal;
@@ -375,8 +375,8 @@ export async function handleBudgetRestartIntent(args: {
   const requestKey = `budget_restart:${args.runId}:${args.hitlRequestId}`;
   const [currentGate] = await args.db
     .select()
-    .from(schemaModule.hitlRequests)
-    .where(eq(schemaModule.hitlRequests.id, args.hitlRequestId));
+    .from(hitlRequests)
+    .where(eq(hitlRequests.id, args.hitlRequestId));
   const currentClaim = currentGate?.response as {
     stage?: string;
     launchIntentId?: string;
@@ -452,9 +452,9 @@ export async function handleBudgetRestartIntent(args: {
     );
     await lockTaskLaunchReservation(tx, request.taskId);
     await tx
-      .select({ id: schemaModule.runs.id })
-      .from(schemaModule.runs)
-      .where(eq(schemaModule.runs.id, args.runId))
+      .select({ id: runs.id })
+      .from(runs)
+      .where(eq(runs.id, args.runId))
       .for("update");
     const gate = await lockHitlRow(tx, args.hitlRequestId);
 
@@ -475,7 +475,7 @@ export async function handleBudgetRestartIntent(args: {
       throw budgetRestartDecisionRequired();
     if (claim.kind === "fresh" || claim.kind === "re-claimable")
       await tx
-        .update(schemaModule.hitlRequests)
+        .update(hitlRequests)
         .set({
           response: {
             optionId: "restart",
@@ -484,7 +484,7 @@ export async function handleBudgetRestartIntent(args: {
           },
           respondedAt: null,
         })
-        .where(eq(schemaModule.hitlRequests.id, args.hitlRequestId));
+        .where(eq(hitlRequests.id, args.hitlRequestId));
   });
   const source = await createBudgetRestartLaunchSource(
     args.db,
@@ -556,8 +556,8 @@ export async function handleBudgetRestartIntent(args: {
     await args.db.transaction(async (tx) => {
       const [source] = await tx
         .select()
-        .from(schemaModule.runs)
-        .where(eq(schemaModule.runs.id, args.runId))
+        .from(runs)
+        .where(eq(runs.id, args.runId))
         .for("update");
       const gate = await lockHitlRow(tx, args.hitlRequestId);
       const stored = gate?.response as { restartLaunch?: unknown } | null;
@@ -571,7 +571,7 @@ export async function handleBudgetRestartIntent(args: {
         retryDigest(stored.restartLaunch) === retryDigest(request)
       )
         await tx
-          .update(schemaModule.hitlRequests)
+          .update(hitlRequests)
           .set({
             response: {
               optionId: "restart",
@@ -579,7 +579,7 @@ export async function handleBudgetRestartIntent(args: {
               restartLaunch: request,
             },
           })
-          .where(eq(schemaModule.hitlRequests.id, gate.id));
+          .where(eq(hitlRequests.id, gate.id));
     });
     log.warn(
       {

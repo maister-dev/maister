@@ -5,15 +5,18 @@ import type { HandlerArgs, PermissionClaim } from "./types";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 
+import { markDeliveryFailure } from "../hitl-answer-receipt";
+
 import {
   deliveryUnavailableReason,
   log,
   recordSuccessAuditInTransaction,
+  retryableDeliveryResponse,
 } from "./shared";
-import { markDeliveryFailure } from "../hitl-answer-receipt";
+
 import { reconcileAgentPermissionResume } from "@/lib/agents/permission-resume";
 import { systemCloseActiveAssignmentsForRun } from "@/lib/assignments/service";
-import * as schemaModule from "@/lib/db/schema";
+import { hitlRequests, runs, scratchRuns } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { isFencedError } from "@/lib/execution-host";
 import { resolveRunPlacementHost } from "@/lib/execution-host/resolver";
@@ -24,12 +27,6 @@ import {
   takeSchedulerLock,
 } from "@/lib/scheduler";
 import { assertParkedAssistantAnswerable } from "@/lib/scratch-runs/authorization";
-
-// FIXME(any): dual drizzle-orm peer-dep variants.
-const { hitlRequests, runs, scratchRuns } = schemaModule as unknown as Record<
-  string,
-  any
->;
 
 // ADR-180 D14: ONE resume path, two callers. The race-window branch
 // answers the same question as the idle branch — "park and resume" —
@@ -44,7 +41,7 @@ export async function runIdleResume(args: HandlerArgs): Promise<NextResponse> {
     executionHosts: args.executionHosts,
     ...(args.recordSuccessAudit
       ? {
-          recordSuccessAudit: async (tx: any) => {
+          recordSuccessAudit: async (tx) => {
             await args.recordSuccessAudit?.(tx, 202);
           },
         }
@@ -150,16 +147,10 @@ export async function runIdleResume(args: HandlerArgs): Promise<NextResponse> {
       "resume spawn failed — caller may retry",
     );
 
-    return NextResponse.json(
-      {
-        code: r.code,
-        message:
-          "Your answer is saved; delivery is pending. Retry delivery to send it.",
-        details: { reason: "delivery_unavailable" },
-        terminal: false,
-      },
-      { status: 503 },
-    );
+    return retryableDeliveryResponse({
+      code: r.code,
+      includeTerminal: true,
+    });
   }
 
   log.warn(
@@ -210,8 +201,7 @@ export async function runAgentIdleResume(
       args.executionHosts.transport,
     );
   } catch (err) {
-    if (!isMaisterError(err) || err.code !== "EXECUTOR_UNAVAILABLE")
-      throw err;
+    if (!isMaisterError(err) || err.code !== "EXECUTOR_UNAVAILABLE") throw err;
     await markDeliveryFailure(
       db,
       hitlRequestId,
@@ -229,20 +219,14 @@ export async function runAgentIdleResume(
       "agent idle permission resume unavailable",
     );
 
-    return NextResponse.json(
-      {
-        code: "EXECUTOR_UNAVAILABLE",
-        message:
-          "Your answer is saved; delivery is pending. Retry delivery to send it.",
-        details: { reason: deliveryUnavailableReason(err) },
-        terminal: false,
-      },
-      { status: 503 },
-    );
+    return retryableDeliveryResponse({
+      reason: deliveryUnavailableReason(err),
+      includeTerminal: true,
+    });
   }
 
   // ADR-121 (T14, G4): cap-gate the agent idle-resume claim atomically.
-  const claimed = await db.transaction(async (tx: any) => {
+  const claimed = await db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
     const live = await countLiveRuns(tx, "agent");
 
@@ -262,7 +246,7 @@ export async function runAgentIdleResume(
     // this claim; startAgentSession binds to it.
     const claim = await claimAgentIdleResumeInTransaction(tx, runId, {
       placement: { host: placementHost },
-      recordSuccessAudit: async (t: any) => {
+      recordSuccessAudit: async (t) => {
         await args.recordSuccessAudit?.(t, 202);
       },
     });
@@ -385,16 +369,7 @@ export async function runScratchIdleResume(
       "scratch idle permission resume unavailable",
     );
 
-    return NextResponse.json(
-      {
-        code: "EXECUTOR_UNAVAILABLE",
-        message:
-          "Your answer is saved; delivery is pending. Retry delivery to send it.",
-        details: { reason: "delivery_unavailable" },
-        terminal: false,
-      },
-      { status: 503 },
-    );
+    return retryableDeliveryResponse({ includeTerminal: true });
   };
   let placementHost: Awaited<ReturnType<typeof resolveRunPlacementHost>>;
 
@@ -403,12 +378,11 @@ export async function runScratchIdleResume(
       transport: args.executionHosts.transport,
     });
   } catch (err) {
-    if (!isMaisterError(err) || err.code !== "EXECUTOR_UNAVAILABLE")
-      throw err;
+    if (!isMaisterError(err) || err.code !== "EXECUTOR_UNAVAILABLE") throw err;
 
     return retryable(err);
   }
-  const claimed = await db.transaction(async (tx: any) => {
+  const claimed = await db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
     // Every entry into an assistant resume passes the ADR-097 gate here.
     const [parked] =
@@ -491,8 +465,7 @@ export async function runScratchIdleResume(
     return NextResponse.json(
       {
         ok: true,
-        runStatus:
-          claimed.outcome === "queued" ? "NeedsInputIdle" : "Running",
+        runStatus: claimed.outcome === "queued" ? "NeedsInputIdle" : "Running",
         state: "resume-in-progress",
       },
       { status: 202 },
@@ -505,7 +478,7 @@ export async function runScratchIdleResume(
       runId,
       assignmentId: claimed.assignmentId,
       observed: claimed.observed,
-      recordSuccessAudit: async (tx: any) => {
+      recordSuccessAudit: async (tx) => {
         await args.recordSuccessAudit?.(tx, 202);
       },
     });

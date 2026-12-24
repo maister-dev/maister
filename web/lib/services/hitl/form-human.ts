@@ -1,6 +1,8 @@
 import "server-only";
 
 import type { SessionPolicy, WorkspacePolicy } from "@/lib/config.schema";
+import type { HitlRequest, Run } from "@/lib/db/schema";
+import type { Db } from "@/lib/execution-host/db";
 import type {
   FormClaim,
   HandlerArgs,
@@ -13,18 +15,6 @@ import path from "node:path";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 
-import { claimGraphResumeSlot, scheduleResume } from "./resume-slots";
-import {
-  assignmentResponsePayload,
-  authorizeCompanyHitlResponder,
-  claimAssignmentForResponse,
-  completeResponseAssignment,
-  lockHitlRow,
-  log,
-  payloadsEqual,
-  resolveAnswerAttribution,
-} from "./shared";
-import { PENDING_HITL_RUN_STATUS, TERMINAL_RUN_STATUS } from "./types";
 import {
   acceptedAnswer,
   beginDeliveryRetry,
@@ -44,11 +34,26 @@ import {
   parseHumanAnswerNote,
 } from "../human-hitl-authority";
 import { assertPersonalReviewWorkspaceReady } from "../personal-hitl-review";
+
+import { PENDING_HITL_RUN_STATUS, TERMINAL_RUN_STATUS } from "./types";
+import {
+  assignmentResponsePayload,
+  authorizeCompanyHitlResponder,
+  claimAssignmentForResponse,
+  completeResponseAssignment,
+  isRecord,
+  lockHitlRow,
+  log,
+  payloadsEqual,
+  resolveAnswerAttribution,
+  retryableDeliveryResponse,
+} from "./shared";
+import { claimGraphResumeSlot, scheduleResume } from "./resume-slots";
+
 import { isCompanyFlowResource } from "@/lib/agents/operational-context";
 import { atomicWriteJson } from "@/lib/atomic";
 import { authorizeRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
-import type { WorkspacePolicy as _unused } from "@/lib/config.schema";
-import * as schemaModule from "@/lib/db/schema";
+import { hitlRequests, projects, runs } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { COMPANY_RUNTIME_NAMESPACE } from "@/lib/flow-paths";
@@ -75,14 +80,6 @@ import {
   structuredAskDeclaration,
 } from "@/lib/structured-ask";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
-
-void (null as unknown as _unused);
-
-// FIXME(any): dual drizzle-orm peer-dep variants.
-const { hitlRequests, projects, runs } = schemaModule as unknown as Record<
-  string,
-  any
->;
 
 export const REVIEW_REWORK_TRANSPORT_KEYS = new Set([
   "response",
@@ -140,7 +137,7 @@ type ValidatedFormHumanPayload = {
 };
 
 function validateFormHumanPayload(
-  hitlRow: any,
+  hitlRow: HitlRequest,
   body: RespondInput["body"],
 ): ValidatedFormHumanPayload {
   const additionalNote = parseHumanAnswerNote(body.additionalNote);
@@ -198,10 +195,9 @@ function validateFormHumanPayload(
         !Array.isArray(response) &&
         "confirmationFingerprint" in (response as Record<string, unknown>)
       ) {
-        const { confirmationFingerprint: _omitted, ...rest } = response as Record<
-          string,
-          unknown
-        >;
+        const { confirmationFingerprint: _omitted, ...rest } =
+          response as Record<string, unknown>;
+
         void _omitted;
         canonicalResponse = rest;
       }
@@ -244,8 +240,8 @@ function validateFormHumanPayload(
 }
 
 async function resolveFormHumanProjectSlug(
-  db: any,
-  runRow: any,
+  db: Db,
+  runRow: Run,
 ): Promise<string> {
   if (typeof runRow.companyId === "string") {
     if (!isCompanyFlowResource(runRow))
@@ -255,6 +251,10 @@ async function resolveFormHumanProjectSlug(
       );
 
     return COMPANY_RUNTIME_NAMESPACE;
+  }
+
+  if (!runRow.projectId) {
+    throw new MaisterError("PRECONDITION", "project slug not found");
   }
 
   const projectRows = await db
@@ -269,10 +269,10 @@ async function resolveFormHumanProjectSlug(
 }
 
 async function verifyReviewReworkPreviewInTx(params: {
-  tx: any;
+  tx: Db;
   runId: string;
   hitlRequestId: string;
-  lockedHitl: any;
+  lockedHitl: HitlRequest;
   rawResponse: unknown;
   reviewPreviewFingerprints: ReviewPreviewFingerprints;
   reviewFields: ValidatedFormHumanPayload["reviewFields"];
@@ -407,7 +407,7 @@ async function claimFormHumanRowInTx(
     responseToStore,
   } = validated;
 
-  return db.transaction(async (tx: any) => {
+  return db.transaction(async (tx) => {
     const lockedRunRows = await tx
       .select()
       .from(runs)
@@ -686,7 +686,7 @@ async function handleFormHumanAlreadyDelivered(
   const { db, hitlRow, runId, hitlRequestId, startedAt } = args;
   const { isReviewRework, reviewFields } = validated;
 
-  await db.transaction(async (tx: any) => {
+  await db.transaction(async (tx) => {
     await completeResponseAssignment(
       tx,
       claim.assignmentClaim,
@@ -698,8 +698,7 @@ async function handleFormHumanAlreadyDelivered(
   const needsRequeue =
     claim.runStatus === "NeedsInput" ||
     (claim.runStatus === "NeedsInputIdle" &&
-      (await claimGraphResumeSlot(db, runId, args.executionHosts)) ===
-        "ready");
+      (await claimGraphResumeSlot(db, runId, args.executionHosts)) === "ready");
 
   if (needsRequeue) {
     scheduleResume(runId);
@@ -737,7 +736,7 @@ async function commitFormHumanDeliveryInTx(
 ): Promise<void> {
   const { db, hitlRow, runRow, runId, hitlRequestId } = args;
 
-  await db.transaction(async (tx: any) => {
+  await db.transaction(async (tx) => {
     await tx
       .select({ id: runs.id })
       .from(runs)
@@ -837,8 +836,7 @@ export async function handleFormHumanResponse(
     const artifact =
       validated.additionalNote &&
       structuredAskDeclaration(hitlRow.schema) !== undefined &&
-      stored &&
-      typeof stored === "object"
+      isRecord(stored)
         ? { ...stored, additionalNote: validated.additionalNote }
         : stored;
 
@@ -855,15 +853,7 @@ export async function handleFormHumanResponse(
       "input artifact write failed — retryable",
     );
 
-    return NextResponse.json(
-      {
-        code: "EXECUTOR_UNAVAILABLE",
-        message:
-          "Your answer is saved; delivery is pending. Retry delivery to send it.",
-        details: { reason: "delivery_unavailable" },
-      },
-      { status: 503 },
-    );
+    return retryableDeliveryResponse();
   }
 
   await commitFormHumanDeliveryInTx(args, claim);

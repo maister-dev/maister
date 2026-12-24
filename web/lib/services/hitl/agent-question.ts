@@ -1,5 +1,8 @@
 import "server-only";
 
+import type { HitlRequest, Run } from "@/lib/db/schema";
+import type { Db } from "@/lib/execution-host/db";
+import type { JsonValue } from "@/lib/hitl-response-contract";
 import type {
   AgentQuestionResponseOutcome,
   HandlerArgs,
@@ -9,16 +12,6 @@ import type {
 import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 
-import {
-  lockHitlRow,
-  log,
-  payloadsEqual,
-  resolveAnswerAttribution,
-} from "./shared";
-import {
-  AGENT_QUESTION_SOURCE_STATUSES,
-  AGENT_QUESTION_SOURCE_STATUS_SET,
-} from "./types";
 import {
   answerAssignmentQuestion,
   answerAssignmentQuestionToken,
@@ -31,13 +24,34 @@ import {
   authorizePersonalHumanAnswerSource,
   parseHumanAnswerNote,
 } from "../human-hitl-authority";
+
+import {
+  AGENT_QUESTION_SOURCE_STATUSES,
+  AGENT_QUESTION_SOURCE_STATUS_SET,
+} from "./types";
+import {
+  assertStructuredAskBodyKeys,
+  isRecord,
+  lockHitlRow,
+  log,
+  payloadsEqual,
+  resolveAnswerAttribution,
+} from "./shared";
+
 import { revokeAgentRunTokensForRun } from "@/lib/agents/tokens";
 import {
   completeAssignment,
   ensureUserActor,
   systemCloseActiveAssignmentsForHitlRequest,
 } from "@/lib/assignments/service";
-import * as schemaModule from "@/lib/db/schema";
+import {
+  assignments,
+  hitlRequests,
+  projects,
+  runs,
+  taskClarifications,
+  tasks,
+} from "@/lib/db/schema";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { releaseAssignmentForRun } from "@/lib/execution-host";
@@ -49,18 +63,8 @@ import { actorForUserId, recordTaskActivity } from "@/lib/social/activity";
 import { decodeAssignmentQuestionSubject } from "@/lib/specialist-assignments/question-authority";
 import { canonicalStructuredAskResponse } from "@/lib/structured-ask";
 
-// FIXME(any): dual drizzle-orm peer-dep variants.
-const {
-  assignments,
-  hitlRequests,
-  projects,
-  runs,
-  taskClarifications,
-  tasks,
-} = schemaModule as unknown as Record<string, any>;
-
 async function supersedeSiblingAgentQuestionsInTx(params: {
-  tx: any;
+  tx: Db;
   taskId: string;
   projectId: string;
   hitlRequestId: string;
@@ -117,12 +121,12 @@ async function supersedeSiblingAgentQuestionsInTx(params: {
 }
 
 async function finalizeAgentQuestionAnswerInTx(params: {
-  tx: any;
+  tx: Db;
   args: HandlerArgs;
   humanActor: Extract<HitlActor, { kind: "user" }>;
   task: { id: string; projectId: string; number: number; title: string };
   source: { status: string; runKind: string; agentKind: string | null };
-  lockedHitl: any;
+  lockedHitl: HitlRequest;
   clarification: { id: string; originAgentId: string };
   reTriggerMode: "agent" | "triage";
   answerAttribution: Awaited<ReturnType<typeof resolveAnswerAttribution>>;
@@ -210,7 +214,7 @@ async function finalizeAgentQuestionAnswerInTx(params: {
   await tx
     .update(taskClarifications)
     .set({
-      answer: response,
+      answer: response as JsonValue,
       answeredByUserId: humanActor.userId,
       answeredAt: now,
       status: "answered",
@@ -335,7 +339,10 @@ async function claimAgentQuestionInTx(params: {
   const { args, humanActor, taskId, response, additionalNote } = params;
   const { db, runRow, runId, hitlRequestId } = args;
 
-  return db.transaction(async (tx: any) => {
+  return db.transaction(async (tx) => {
+    if (!runRow.projectId) {
+      throw new MaisterError("PRECONDITION", "agent_question task not found");
+    }
     const sourceRows = await tx
       .select({
         status: runs.status,
@@ -421,8 +428,7 @@ async function claimAgentQuestionInTx(params: {
       !source ||
       source.runKind !== "agent" ||
       !(source.agentKind === "operational"
-        ? lockedHitl.respondedAt !== null ||
-          source.status === "NeedsInputIdle"
+        ? lockedHitl.respondedAt !== null || source.status === "NeedsInputIdle"
         : AGENT_QUESTION_SOURCE_STATUS_SET.has(source.status))
     ) {
       throw new MaisterError(
@@ -449,9 +455,9 @@ async function claimAgentQuestionInTx(params: {
         !payloadsEqual(
           source.agentKind === "operational"
             ? Object.fromEntries(
-                Object.entries(lockedHitl.response ?? {}).filter(
-                  ([key]) => key !== "_agentResume",
-                ),
+                Object.entries(
+                  isRecord(lockedHitl.response) ? lockedHitl.response : {},
+                ).filter(([key]) => key !== "_agentResume"),
               )
             : lockedHitl.response,
           response,
@@ -491,7 +497,10 @@ async function claimAgentQuestionInTx(params: {
       task,
       source,
       lockedHitl,
-      clarification,
+      clarification: {
+        id: clarification.id,
+        originAgentId: clarification.originAgentId,
+      },
       reTriggerMode,
       answerAttribution,
       response,
@@ -584,15 +593,15 @@ export async function handleAgentQuestionResponse(
 }
 
 export async function dispatchFlowOrSpecialistAgentQuestion(params: {
-  db: any;
-  hitlRow: any;
-  runRow: any;
+  db: Db;
+  hitlRow: HitlRequest;
+  runRow: Run;
   bodyKeys: readonly string[];
   body: HandlerArgs["body"];
   runId: string;
   hitlRequestId: string;
   actor: HitlActor;
-  recordSuccessAudit?: (db: any, statusCode: number) => Promise<void>;
+  recordSuccessAudit?: (db: Db, statusCode: number) => Promise<void>;
   wakeFlowQueue?: () => void;
 }): Promise<NextResponse | null> {
   const {
@@ -614,14 +623,10 @@ export async function dispatchFlowOrSpecialistAgentQuestion(params: {
         "UNAUTHORIZED",
         "A Flow node question requires a human responder",
       );
-    if (
-      !bodyKeys.includes("response") ||
-      bodyKeys.some((key) => key !== "response" && key !== "additionalNote")
-    )
-      throw new MaisterError(
-        "CONFIG",
-        "Submit response with an optional additional note",
-      );
+    assertStructuredAskBodyKeys(
+      bodyKeys,
+      "Submit response with an optional additional note",
+    );
     const { answerFlowNodeQuestion } = await import("../flow-node-answer");
 
     try {
@@ -664,14 +669,10 @@ export async function dispatchFlowOrSpecialistAgentQuestion(params: {
         "UNAUTHORIZED",
         "Assignment clarification requires its actual human responder",
       );
-    if (
-      !bodyKeys.includes("response") ||
-      bodyKeys.some((key) => !["response", "additionalNote"].includes(key))
-    )
-      throw new MaisterError(
-        "CONFIG",
-        "Assignment Inbox clarification accepts only its exact response field",
-      );
+    assertStructuredAskBodyKeys(
+      bodyKeys,
+      "Assignment Inbox clarification accepts only its exact response field",
+    );
     const subject = decodeAssignmentQuestionSubject(hitlRow.schema);
     const input = {
       expectedRevision: subject.expectedRevision + 1,

@@ -1,6 +1,8 @@
 import "server-only";
 
+import type { HitlRequest, Run } from "@/lib/db/schema";
 import type { BoundClient, PreparedInput } from "@/lib/execution-host";
+import type { Db } from "@/lib/execution-host/db";
 import type {
   HandlerArgs,
   PermissionClaim,
@@ -10,24 +12,6 @@ import type {
 import { and, desc, eq, inArray, isNull, notExists, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 
-import { runIdleResumeForKind } from "./permission-idle-resume";
-import {
-  authorizeCompanyHitlResponder,
-  claimAssignmentForResponse,
-  closedAnswerRefusal,
-  closedUnansweredRefusal,
-  completeResponseAssignment,
-  deliveryUnavailableReason,
-  lockHitlRow,
-  log,
-  recordSuccessAuditInTransaction,
-  resolveAnswerAttribution,
-  retainCompanyPermissionConsent,
-} from "./shared";
-import {
-  PENDING_HITL_RUN_STATUS,
-  TERMINAL_RUN_STATUS,
-} from "./types";
 import {
   acceptedAnswer,
   beginDeliveryRetry,
@@ -38,14 +22,39 @@ import {
   authorizePendingReplay,
   authorizeStoredRecovery,
 } from "../hitl-delivery-recovery";
+
+import { runIdleResumeForKind } from "./permission-idle-resume";
+import {
+  authorizeCompanyHitlResponder,
+  claimAssignmentForResponse,
+  closedAnswerRefusal,
+  closedUnansweredRefusal,
+  completeResponseAssignment,
+  deliveryUnavailableReason,
+  isRecord,
+  lockHitlRow,
+  log,
+  recordSuccessAuditInTransaction,
+  resolveAnswerAttribution,
+  retainCompanyPermissionConsent,
+  retryableDeliveryResponse,
+} from "./shared";
+import { PENDING_HITL_RUN_STATUS, TERMINAL_RUN_STATUS } from "./types";
+
+import { isCompanyFlowResource } from "@/lib/agents/operational-context";
 import {
   assertAgentPermissionDelivery,
   completeAgentPermissionDelivery,
   prepareAgentPermissionResponse,
 } from "@/lib/agents/permission";
-import { isCompanyFlowResource } from "@/lib/agents/operational-context";
 import { systemCloseActiveAssignmentsForHitlRequest } from "@/lib/assignments/service";
-import * as schemaModule from "@/lib/db/schema";
+import {
+  hitlRequests,
+  runs,
+  runSessionIncarnations,
+  runSyncAttempts,
+  scratchRuns,
+} from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { isFencedError } from "@/lib/execution-host";
 import { hasFlowPermissionResume } from "@/lib/flows/graph/permission-resume";
@@ -54,7 +63,10 @@ import {
   completeFlowPermissionDelivery,
   prepareFlowPermissionResponse,
 } from "@/lib/flows/graph/prompt-permission";
-import { closedAnswerReason, closedAnswerResponse } from "@/lib/hitl-closed-answer";
+import {
+  closedAnswerReason,
+  closedAnswerResponse,
+} from "@/lib/hitl-closed-answer";
 import { markCheckpointed } from "@/lib/runs/state-transitions";
 import { assertParkedAssistantAnswerable } from "@/lib/scratch-runs/authorization";
 import { lockScratchRunRows } from "@/lib/scratch-runs/turn-completion";
@@ -63,15 +75,6 @@ import {
   authorizeProjectScratchRun,
 } from "@/lib/scratch-runs/visibility";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
-
-// FIXME(any): dual drizzle-orm peer-dep variants.
-const {
-  hitlRequests,
-  runs,
-  runSessionIncarnations,
-  runSyncAttempts,
-  scratchRuns,
-} = schemaModule as unknown as Record<string, any>;
 
 type PermissionSchema = {
   requestId: string;
@@ -82,8 +85,8 @@ type PermissionSchema = {
 // The answer reached the agent, so the dialog that waited on it runs again —
 // only while it still waits on it: `NeedsInput` with no other request open.
 export async function markScratchPermissionDelivered(
-  db: any,
-  runRow: any,
+  db: Db,
+  runRow: Run,
   runId: string,
   hostSessionId: string,
 ): Promise<void> {
@@ -126,7 +129,7 @@ export async function markScratchPermissionDelivered(
 // permission_request; the respond path (NOT the driver) owns NeedsInput → Running
 // and re-stamps `agent_running_since`.
 export async function markSyncResolverPermissionDelivered(
-  db: any,
+  db: Db,
   runId: string,
 ): Promise<void> {
   const now = new Date();
@@ -160,7 +163,7 @@ export const DEAD_INCARNATION_STATES: ReadonlySet<string> = new Set([
 
 // The state of the incarnation a permission was raised on.
 export async function permissionIncarnationState(
-  tx: any,
+  tx: Db,
   runId: string,
   hitlSchema: unknown,
 ): Promise<string | null> {
@@ -210,9 +213,9 @@ export function withDeliveryReplayed(
 }
 
 async function preparePermissionDelivery(args: {
-  tx: any;
-  lockedRun: any;
-  lockedHitl: any;
+  tx: Db;
+  lockedRun: Run;
+  lockedHitl: HitlRequest;
   handlerArgs: HandlerArgs;
   optionId: string;
 }): Promise<{ client: BoundClient; prepared: PreparedInput } | null> {
@@ -232,7 +235,7 @@ async function preparePermissionDelivery(args: {
     await assertAgentPermissionDelivery(tx, deliverySchema);
     const prepared = await client.reattachPermissionInput(
       tx,
-      lockedHitl.deliveryCommandId,
+      lockedHitl.deliveryCommandId ?? "",
       deliverySchema.supervisorSessionId,
       {
         kind: "permission",
@@ -271,7 +274,7 @@ async function claimPermissionRowInTx(params: {
   projectScratch: boolean;
   claimUnderLock: boolean;
   assignmentInput: {
-    db: any;
+    db: Db;
     hitlRequestId: string;
     projectId: string | null;
     actor: HandlerArgs["actor"];
@@ -292,7 +295,7 @@ async function claimPermissionRowInTx(params: {
   const { db, hitlRow, runId, hitlRequestId } = args;
   let assignmentClaim = initialAssignmentClaim;
 
-  const claim: PermissionClaim = await db.transaction(async (tx: any) => {
+  const claim: PermissionClaim = await db.transaction(async (tx) => {
     if (projectScratch) {
       await lockScratchRunRows(tx, runId);
       const actor = args.actor;
@@ -374,7 +377,10 @@ async function claimPermissionRowInTx(params: {
     }
     if (args.recovery)
       await authorizeStoredRecovery(tx, lockedRun, lockedHitl, args.recovery);
-    else if (lockedHitl.response?.optionId === optionId)
+    else if (
+      isRecord(lockedHitl.response) &&
+      lockedHitl.response.optionId === optionId
+    )
       await authorizePendingReplay(
         tx,
         lockedRun,
@@ -512,7 +518,7 @@ async function handlePermissionTimeout410(params: {
   // ADR-177 amendment 2026-09-26 (D-G2)
   const hostReason =
     typeof err.details?.reason === "string" ? err.details.reason : null;
-  const outcome = await db.transaction(async (tx: any) => {
+  const outcome = await db.transaction(async (tx) => {
     await tx
       .select({ id: runs.id })
       .from(runs)
@@ -678,7 +684,7 @@ async function handlePermissionTimeout410(params: {
   }
 
   if (outcome.transition === "already-delivered") {
-    await db.transaction(async (tx: any) => {
+    await db.transaction(async (tx) => {
       await completeResponseAssignment(tx, assignmentClaim, { optionId });
       await args.recordSuccessAudit?.(tx, 200);
     });
@@ -753,7 +759,7 @@ async function deliverPermissionChoice(params: {
 
   try {
     await prepared.deliver({
-      onAck: async (tx: any, delivery) => {
+      onAck: async (tx, delivery) => {
         delivered = true;
         const currentHitl = await lockHitlRow(tx, hitlRequestId);
         const stamped = await tx
@@ -896,15 +902,9 @@ async function deliverPermissionChoice(params: {
         "answer stored — delivery unavailable",
       );
 
-      return NextResponse.json(
-        {
-          code: "EXECUTOR_UNAVAILABLE",
-          message:
-            "Your answer is saved; delivery is pending. Retry delivery to send it.",
-          details: { reason: deliveryUnavailableReason(err) },
-        },
-        { status: 503 },
-      );
+      return retryableDeliveryResponse({
+        reason: deliveryUnavailableReason(err),
+      });
     }
 
     if (!delivered) {
@@ -1050,7 +1050,7 @@ export async function handlePermissionResponse(
   }
 
   if (claim.kind === "already-delivered") {
-    await db.transaction(async (tx: any) => {
+    await db.transaction(async (tx) => {
       await markScratchPermissionDelivered(
         tx,
         runRow,

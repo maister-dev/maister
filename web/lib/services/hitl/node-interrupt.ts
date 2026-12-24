@@ -1,8 +1,10 @@
 import "server-only";
 
+import type { HitlRequest, NodeAttempt, Run } from "@/lib/db/schema";
 import type { Db as LaunchDb } from "@/lib/execution-host/db";
 import type {
   HitlActor,
+  HitlDb,
   HostPausedInterruptSummary,
   NodeInterruptResumeClaim,
 } from "./types";
@@ -12,8 +14,9 @@ import { NextResponse } from "next/server";
 
 import { claimGraphResumeSlot, scheduleResume } from "./resume-slots";
 import { lockHitlRow, log } from "./shared";
+
 import { systemCloseActiveAssignmentsForRun } from "@/lib/assignments/service";
-import * as schemaModule from "@/lib/db/schema";
+import { hitlRequests, nodeAttempts, runs, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import {
   createExecutionHosts,
@@ -46,18 +49,15 @@ import {
 import { isStoppableRunStatus } from "@/lib/workbench-lifecycle/policy";
 import { stopWorkbenchRun } from "@/lib/workbench-lifecycle/service";
 
-// FIXME(any): dual drizzle-orm peer-dep variants.
-const { hitlRequests, nodeAttempts, runs, workspaces } =
-  schemaModule as unknown as Record<string, any>;
-
 /** ADR-183 N11: resume a parked interrupt on its own attempt. `NeedsInput`
  * still holds its generation and slot; an idle run mints the next generation
  * through `markResumed`, whose hook rebinds the attempt and its ACP handle. */
 export async function claimNodeInterruptResume(
-  db: any,
+  dbInput: HitlDb,
   runId: string,
   executionHosts?: ExecutionHosts,
 ): Promise<NodeInterruptResumeClaim> {
+  const db = dbInput as LaunchDb;
   const [current] = await db
     .select({ status: runs.status })
     .from(runs)
@@ -74,7 +74,7 @@ export async function claimNodeInterruptResume(
     transport: hosts.transport,
   });
   const claim = await db.transaction(
-    async (tx: any): Promise<NodeInterruptResumeClaim> => {
+    async (tx): Promise<NodeInterruptResumeClaim> => {
       await takeSchedulerLock(tx);
       const { cap, fence } = await effectivePoolCap(tx, "flow");
 
@@ -116,12 +116,12 @@ export async function lockNodeInterruptRun(
 /** ADR-183 D-M2: the `resume` answer to a `node_interrupt`, extracted so the
  * operator's route and the sweep's auto-resume apply the SAME transition. */
 export async function applyNodeInterruptResume(
-  db: any,
+  dbInput: HitlDb,
   args: {
     runId: string;
     hitlRequestId: string;
     actor: NodeInterruptActor;
-    recordSuccessAudit?: (db: any, statusCode: number) => Promise<void>;
+    recordSuccessAudit?: (db: LaunchDb, statusCode: number) => Promise<void>;
     executionHosts?: ExecutionHosts;
   },
 ): Promise<{
@@ -129,8 +129,9 @@ export async function applyNodeInterruptResume(
   runStatus: string;
   claim: NodeInterruptResumeClaim;
 }> {
+  const db = dbInput as LaunchDb;
   const { runId, hitlRequestId, actor } = args;
-  const answered = await db.transaction(async (tx: any) => {
+  const answered = await db.transaction(async (tx) => {
     await lockNodeInterruptRun(tx, runId);
     const locked = await lockHitlRow(tx, hitlRequestId);
 
@@ -202,9 +203,10 @@ export function noteInterruptResumeFailure(
 
 /** ADR-183 D-M2 / W4, run by the `system_sweep` after its health sample. */
 export async function resumeHostPausedInterrupts(
-  db: any,
+  dbInput: HitlDb,
   opts: { autoResume: boolean; executionHosts?: ExecutionHosts },
 ): Promise<HostPausedInterruptSummary> {
+  const db = dbInput as LaunchDb;
   const summary: HostPausedInterruptSummary = {
     resumed: 0,
     redriven: 0,
@@ -299,18 +301,25 @@ export async function resumeHostPausedInterrupts(
 }
 
 async function handleNodeInterruptStop(params: {
-  db: any;
-  runRow: any;
+  db: LaunchDb;
+  runRow: Run;
   runId: string;
   hitlRequestId: string;
   optionId: string;
   startedAt: number;
-  recordSuccessAudit?: (db: any, statusCode: number) => Promise<void>;
+  recordSuccessAudit?: (db: LaunchDb, statusCode: number) => Promise<void>;
 }): Promise<NextResponse> {
-  const { db, runRow, runId, hitlRequestId, optionId, startedAt, recordSuccessAudit } =
-    params;
+  const {
+    db,
+    runRow,
+    runId,
+    hitlRequestId,
+    optionId,
+    startedAt,
+    recordSuccessAudit,
+  } = params;
 
-  const outcome = await db.transaction(async (tx: any) => {
+  const outcome = await db.transaction(async (tx) => {
     await lockNodeInterruptRun(tx, runId);
     const locked = await lockHitlRow(tx, hitlRequestId);
 
@@ -364,19 +373,16 @@ async function handleNodeInterruptStop(params: {
     "node_interrupt stopped — delegated to the existing terminal stop",
   );
 
-  return NextResponse.json(
-    { ok: true, runStatus: "Review" },
-    { status: 200 },
-  );
+  return NextResponse.json({ ok: true, runStatus: "Review" }, { status: 200 });
 }
 
 async function resolveNodeInterruptRestartContext(params: {
-  db: any;
+  db: LaunchDb;
   runId: string;
   interruptedNodeId: string;
   targetNodeId: string | undefined;
   workspacePolicy: string;
-  ledger: Array<any>;
+  ledger: NodeAttempt[];
 }): Promise<{
   effectiveWorkspacePolicy: string;
   resolvedCheckpointRef: string | null;
@@ -415,9 +421,7 @@ async function resolveNodeInterruptRestartContext(params: {
       .where(eq(workspaces.runId, runId));
 
     const worktreePath = workspaceRows[0]?.worktreePath as
-      | string
-      | null
-      | undefined;
+      string | null | undefined;
 
     if (workspaceRows[0]?.ownershipKind === "host_owned") {
       if (!targetCheckpointRef || !targetNodeId)
@@ -486,8 +490,8 @@ async function resolveNodeInterruptRestartContext(params: {
 }
 
 async function claimNodeInterruptRestartInTx(params: {
-  db: any;
-  runRow: any;
+  db: LaunchDb;
+  runRow: Run;
   runId: string;
   hitlRequestId: string;
   optionId: string;
@@ -499,7 +503,7 @@ async function claimNodeInterruptRestartInTx(params: {
   correction: string | undefined;
   actor: HitlActor;
   placementHost: Awaited<ReturnType<typeof resolveRunPlacementHost>>;
-  recordSuccessAudit?: (db: any, statusCode: number) => Promise<void>;
+  recordSuccessAudit?: (db: LaunchDb, statusCode: number) => Promise<void>;
 }) {
   const {
     db,
@@ -518,7 +522,7 @@ async function claimNodeInterruptRestartInTx(params: {
     recordSuccessAudit,
   } = params;
 
-  return db.transaction(async (tx: any) => {
+  return db.transaction(async (tx) => {
     await lockNodeInterruptRun(tx, runId);
     const locked = await lockHitlRow(tx, hitlRequestId);
 
@@ -570,8 +574,7 @@ async function claimNodeInterruptRestartInTx(params: {
     }
 
     let addressedRestore:
-      | { checkpointId: string; actorId: string; attemptId: string }
-      | undefined;
+      { checkpointId: string; actorId: string; attemptId: string } | undefined;
 
     if (addressedCheckpoint) {
       if (actor.kind !== "user" || !targetNodeId)
@@ -653,9 +656,9 @@ async function claimNodeInterruptRestartInTx(params: {
 }
 
 export async function handleNodeInterruptResponse(args: {
-  db: any;
-  hitlRow: any;
-  runRow: any;
+  db: LaunchDb;
+  hitlRow: HitlRequest;
+  runRow: Run;
   body: {
     optionId?: string;
     workspacePolicy?: string;
@@ -665,7 +668,7 @@ export async function handleNodeInterruptResponse(args: {
   runId: string;
   hitlRequestId: string;
   startedAt: number;
-  recordSuccessAudit?: (db: any, statusCode: number) => Promise<void>;
+  recordSuccessAudit?: (db: LaunchDb, statusCode: number) => Promise<void>;
   executionHosts: ExecutionHosts;
   actor: HitlActor;
 }): Promise<NextResponse> {
