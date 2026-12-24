@@ -3,10 +3,12 @@ import { describe, expect, it } from "vitest";
 import {
   classifyResumeModes,
   evaluateAutoRetryEligibility,
+  resolveForwardShipOutcome,
   restoreContinuationState,
   selectNextRepairFallbackMode,
   type ContinuationAttemptInput,
 } from "@/lib/flows/graph/runner/graph-utils";
+import type { CompiledNode } from "@/lib/flows/graph/compile";
 
 describe("classifyResumeModes", () => {
   const base = {
@@ -432,6 +434,16 @@ describe("selectNextRepairFallbackMode", () => {
 
     expect(
       selectNextRepairFallbackMode({
+        dispatchMode: "live_reuse",
+        adapterSupportsRepairResume: true,
+        resumeSessionId: "",
+        onSessionUnavailable: "new_session",
+        fallbackPromptSha256: "abc",
+      }),
+    ).toBe("fresh_fallback");
+
+    expect(
+      selectNextRepairFallbackMode({
         dispatchMode: "session_resume",
         adapterSupportsRepairResume: true,
         resumeSessionId: "sess-1",
@@ -470,5 +482,60 @@ describe("selectNextRepairFallbackMode", () => {
         fallbackPromptSha256: "abc",
       }),
     ).toBeNull();
+  });
+});
+
+describe("resolveForwardShipOutcome", () => {
+  function stubNode(
+    transitions: CompiledNode["transitions"],
+    allowedTargets?: string[],
+  ): CompiledNode {
+    return {
+      id: "review",
+      type: "review_human",
+      transitions,
+      ...(allowedTargets ? { rework: { allowedTargets } } : {}),
+    } as unknown as CompiledNode;
+  }
+
+  it("prefers the literal 'success' transition when present", () => {
+    expect(
+      resolveForwardShipOutcome(
+        stubNode({
+          rework: "implement",
+          approve: "deploy",
+          success: "done",
+        }),
+      ),
+    ).toBe("success");
+  });
+
+  it("skips failure targets and rework targets when selecting the first forward outcome", () => {
+    expect(
+      resolveForwardShipOutcome(
+        stubNode(
+          {
+            reject: { end: "failed", reason: "rework_exhausted" },
+            rework: "implement",
+            ship: "release",
+          },
+          ["implement"],
+        ),
+      ),
+    ).toBe("ship");
+  });
+
+  it("returns undefined when only failure and rework transitions exist", () => {
+    expect(
+      resolveForwardShipOutcome(
+        stubNode(
+          {
+            reject: { end: "failed", reason: "rework_exhausted" },
+            rework: "implement",
+          },
+          ["implement"],
+        ),
+      ),
+    ).toBeUndefined();
   });
 });

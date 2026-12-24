@@ -30,6 +30,7 @@ import {
   AGENT_QUESTION_SOURCE_STATUS_SET,
 } from "./types";
 import {
+  assertHumanHitlActor,
   assertStructuredAskBodyKeys,
   isRecord,
   lockHitlRow,
@@ -516,12 +517,10 @@ export async function handleAgentQuestionResponse(
 
   const humanActor = args.actor;
 
-  if (humanActor.kind !== "user") {
-    throw new MaisterError(
-      "UNAUTHORIZED",
-      "an agent_question HITL request requires a human actor",
-    );
-  }
+  assertHumanHitlActor(
+    humanActor,
+    "an agent_question HITL request requires a human actor",
+  );
   if (body.response === undefined) {
     throw new MaisterError(
       "CONFIG",
@@ -618,11 +617,10 @@ export async function dispatchFlowOrSpecialistAgentQuestion(params: {
   } = params;
 
   if (hitlRow.flowNodeAttemptId) {
-    if (actor.kind !== "user")
-      throw new MaisterError(
-        "UNAUTHORIZED",
-        "A Flow node question requires a human responder",
-      );
+    assertHumanHitlActor(
+      actor,
+      "A Flow node question requires a human responder",
+    );
     assertStructuredAskBodyKeys(
       bodyKeys,
       "Submit response with an optional additional note",
@@ -664,11 +662,10 @@ export async function dispatchFlowOrSpecialistAgentQuestion(params: {
   }
 
   if (typeof hitlRow.specialistAssignmentId === "string") {
-    if (actor.kind !== "user")
-      throw new MaisterError(
-        "UNAUTHORIZED",
-        "Assignment clarification requires its actual human responder",
-      );
+    assertHumanHitlActor(
+      actor,
+      "Assignment clarification requires its actual human responder",
+    );
     assertStructuredAskBodyKeys(
       bodyKeys,
       "Assignment Inbox clarification accepts only its exact response field",

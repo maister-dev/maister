@@ -327,7 +327,7 @@ export async function preflightParkExportBranch(args: {
   }
 }
 
-export async function addBudgetSystemComment(args: {
+async function addBudgetSystemComment(args: {
   taskId: string | null;
   body: string;
 }): Promise<void> {

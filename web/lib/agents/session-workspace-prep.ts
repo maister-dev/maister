@@ -34,12 +34,12 @@ import {
   operationalResourceKind,
 } from "@/lib/agents/operational-context";
 import { assertPreparationCommit } from "@/lib/agents/preparation-ownership";
+import { resolveWorkspaceRefCommittish } from "./admission-persist";
 import {
   agentReadOnlyWorkdirPath,
   agentWorkdirPath,
   sharedAgentWorktreePath,
 } from "@/lib/agents/workspace-paths";
-import { resolveWorkspaceRefCommittish as resolveWorkspaceRefCommittishBase } from "@/lib/agents/workspace-ref";
 import {
   prepareContextMounts,
   prepareOperationalContextMounts,
@@ -50,7 +50,6 @@ import { contentDigest } from "@/lib/evaluations/digest";
 import { executeRepositoryGit } from "@/lib/project-config-persistence/git-process";
 import { requireLocalProjectPath } from "@/lib/project-source";
 import { findSharedTreeWorkspace } from "@/lib/runs/shared-tree";
-import { resolveVisibleProjectBase } from "@/lib/scratch-runs/project-git-visibility";
 import { assertTaskAgentPreparationSource } from "@/lib/tasks/launch-agent-execution";
 import {
   addDetachedWorktree,
@@ -146,39 +145,6 @@ export async function prepareAttachedContextMounts(args: {
     consumingProjectSlug: args.project.slug,
     decls: contextRepoLinks[0]?.contextRepos as ContextRepoDecl[] | null,
     consent: { kind: "attach-time" },
-  });
-}
-
-async function resolveLocalWorkspaceRef(
-  db: ExecutionDb,
-  args: {
-    agentId: string;
-    projectId: string;
-    workspaceRef: string;
-    taskQualificationSnapshot: Run["taskQualificationSnapshot"];
-    repoPath: string;
-    trigger: {
-      source: AgentTriggerSource;
-      eventId?: number | bigint | null;
-      payload?: Record<string, unknown> | null;
-    };
-  },
-): Promise<string> {
-  return resolveWorkspaceRefCommittishBase(db, {
-    ...args,
-    resolveLocalBase: (ref: string) =>
-      resolveVisibleProjectBase(
-        {
-          db,
-          projectId: args.projectId,
-          repoPath: requireLocalProjectPath(
-            args.repoPath,
-            "agents/resolve-workspace-ref",
-          ),
-          viewerUserId: null,
-        },
-        ref,
-      ),
   });
 }
 
@@ -618,7 +584,7 @@ export async function prepareLocalWorkspaceCheckout(args: {
           const committish =
             replacementReadOnly?.commit ??
             preparation?.operation.resolvedCommit ??
-            (await resolveLocalWorkspaceRef(db, {
+            (await resolveWorkspaceRefCommittish(db, {
               agentId,
               projectId: project.id,
               workspaceRef: effective.parsed.workspaceRef,

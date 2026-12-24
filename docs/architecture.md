@@ -325,9 +325,12 @@ These components are implemented unless the status column says otherwise:
 
 Enforced by review today; a CI gate is Phase 2. The current rules:
 
-1. **`web/lib/` is server-only.** Every module in `web/lib/` imports
-   `"server-only"` at the top. No Client Component may import from
-   `lib/`.
+1. **`web/lib/` is server-only by default.** Server modules in `web/lib/` import
+   `"server-only"` at the top, except explicitly client-safe modules
+   (`web/lib/errors-core.ts`, pure shared schemas/types) and
+   `web/lib/db/schema.ts` + `web/lib/db/schema/*` (which intentionally omit
+   `"server-only"` for unshimmed Drizzle CLI compatibility). No Client Component
+   may import server-only modules or DB/filesystem/secret boundaries from `lib/`.
 2. **`supervisor/src/` may not import from `web/`.** They are separate
    workspaces; the only contract is the HTTP+SSE wire.
 3. **`MaisterError` is thrown at the boundary, not above.** Validate

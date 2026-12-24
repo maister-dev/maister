@@ -15,12 +15,10 @@ import { log, type ScratchResolvedRunner } from "./service-types";
 
 import {
   resolveRunner,
-  type PlatformRunnerProvider,
   type RunnerCatalogEntry,
 } from "@/lib/acp-runners/resolve";
 import {
   executionCommands,
-  platformAcpRunners,
   platformRuntimeSettings,
   projects,
   scratchRuns,
@@ -75,39 +73,6 @@ export async function loadProject(db: ExecutionDb, projectId: string) {
   }
 
   return project;
-}
-
-export function runnerProviderKind(provider: unknown): string {
-  if (
-    provider &&
-    typeof provider === "object" &&
-    "kind" in provider &&
-    typeof provider.kind === "string"
-  ) {
-    return provider.kind;
-  }
-
-  throw new MaisterError(
-    "CONFIG",
-    `platform ACP runner has invalid provider payload: ${JSON.stringify(provider)}`,
-  );
-}
-
-export function runnerCatalogEntry(
-  row: typeof platformAcpRunners.$inferSelect,
-): RunnerCatalogEntry {
-  return {
-    id: row.id,
-    adapter: row.adapter,
-    capabilityAgent: row.capabilityAgent,
-    model: row.model,
-    env: row.env,
-    provider: row.provider as PlatformRunnerProvider,
-    providerKind: runnerProviderKind(row.provider),
-    permissionPolicy: row.permissionPolicy,
-    enabled: row.enabled,
-    ready: row.readinessStatus === "Ready",
-  };
 }
 
 export async function resolveScratchRunner(

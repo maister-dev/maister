@@ -8,6 +8,7 @@ import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 
 import {
   asExecutionDb,
+  deleteScratchSupervisorSessionIfLive,
   log,
   SCRATCH_ACTIVE_STATUSES,
   type ScratchDb,
@@ -38,33 +39,6 @@ import {
 } from "@/lib/scratch-runs/prompt-owner";
 import { lockScratchRunRows } from "@/lib/scratch-runs/turn-completion";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
-import { createExecutionHosts, isFencedError } from "@/lib/execution-host";
-
-async function releaseAssistantSessionOnTurnFailure(
-  sessionId: string,
-  runId: string,
-  db: ExecutionDb,
-): Promise<void> {
-  const client = await createExecutionHosts({ db }).forRun(runId, {
-    teardown: true,
-  });
-
-  try {
-    const { outcome } = await client.deleteSession(sessionId);
-
-    if (outcome === "gone") {
-      log.info(
-        { runId, sessionId },
-        "scratch stop treated missing supervisor session as already stopped",
-      );
-    }
-  } catch (err) {
-    if (isFencedError(err)) {
-      log.warn({ runId, sessionId }, "driver-yielded");
-    }
-    throw err;
-  }
-}
 
 export async function markScratchCrashed(args: {
   db?: ScratchDb;
@@ -572,9 +546,10 @@ export async function failScratchMessageTurn(args: {
   // idempotent on an already-gone session. Project scratch runs keep their
   // prior behavior (supervisor purge on the natural session exit).
   if (args.isLocalPackageAssistant) {
-    await releaseAssistantSessionOnTurnFailure(
+    await deleteScratchSupervisorSessionIfLive(
       args.hostSessionId,
       runId,
+      undefined,
       db,
     ).catch((delErr) =>
       log.error(

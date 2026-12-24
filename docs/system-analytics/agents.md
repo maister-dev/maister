@@ -1005,7 +1005,8 @@ single-active-run guards.
   autoApply/onBudgetBreach, branch base).
 - **Source (Implemented):** `web/lib/agents/*` (`definition.ts`, `registry.ts`,
   `effective.ts`, retained facade `launch.ts` plus extracted launch/session/admission
-  modules `admission.ts`, `session-driver.ts`, `session-consumer.ts`,
+  modules `admission.ts`, `admission-persist.ts`, `session-driver.ts`,
+  `session-workspace-prep.ts`, `session-consumer.ts`,
   `launch-runtime.ts`, `launch-types.ts`, `execution-binding.ts`,
   `interactive-turns.ts`, `persistent-park.ts`, `prompt-builder.ts`,
   `profile-mcp.ts`, `facade-mcp.ts`, `flow-agent-launch.ts`,

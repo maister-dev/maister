@@ -42,9 +42,9 @@ import {
 } from "./outbox";
 import { HostRuntimeEventError, isUnconfirmedWorkspaceReceipt } from "./types";
 
-export const RETIRED_RECEIPT_BODY = JSON.stringify({ retired: true });
+const RETIRED_RECEIPT_BODY = JSON.stringify({ retired: true });
 
-export const RECEIPT_COLUMNS =
+const RECEIPT_COLUMNS =
   "command_id, run_id, kind, assignment_id, epoch, host_session_id, request_digest, request_schema, request_version, host_key, accepted_sequence, terminal_stream_id, terminal_sequence, event_id, phase, http_status, body_json, received_at, completed_at";
 
 type CommandReceiptDbRow = {
@@ -92,7 +92,7 @@ type LostWallet = {
   host_session_id: string | null;
 };
 
-export function toCommandReceiptRow(
+function toCommandReceiptRow(
   row: CommandReceiptDbRow,
 ): CommandReceiptRow {
   return {
@@ -118,7 +118,7 @@ export function toCommandReceiptRow(
   };
 }
 
-export function writeReceiptRow(
+function writeReceiptRow(
   db: DatabaseSync,
   row: CommandReceiptRow,
 ): void {
@@ -176,7 +176,7 @@ export function writeReceiptRow(
     ).run(row.commandId, row.runId);
 }
 
-export function admitRuntimeReceipt(
+function admitRuntimeReceipt(
   ctx: HostStateContext,
   row: CommandReceiptRow,
   admission: ReceiptAdmission | undefined,
@@ -210,7 +210,7 @@ export function admitRuntimeReceipt(
 }
 
 // ADR-183: one line per refused admission, whichever gate refused it.
-export function logAdmissionRefusal(
+function logAdmissionRefusal(
   ctx: HostStateContext,
   row: CommandReceiptRow,
   admission: ReceiptAdmission | undefined,
@@ -629,12 +629,7 @@ function putReceiptWithRuntimeEventInStore(
     try {
       if (receipt.phase === "accepted" && admission?.kind !== "teardown")
         ctx.assertPhysicalAdmission();
-    } catch (error) {
-      logAdmissionRefusal(ctx, receipt, admission, error);
-      throw error;
-    }
 
-    try {
       const event = withImmediateTransaction(db, () => {
         admitRuntimeReceipt(ctx, receipt, admission);
         const prior = (

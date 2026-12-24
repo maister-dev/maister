@@ -17,7 +17,7 @@ import { MaisterError } from "@/lib/errors";
 import { executeRepositoryGit } from "@/lib/project-config-persistence/git-process";
 import { withRepositoryMutationFence } from "@/lib/project-config-persistence/repository-lock";
 
-export const execFileAsync = promisify(execFile);
+const execFileAsync = promisify(execFile);
 
 // git's human-facing diagnostics are gettext-translated, and on macOS libintl
 // falls back to the system language when LANG/LC_ALL are unset — so on a
@@ -51,9 +51,9 @@ export const log = pino({
 });
 
 export const GIT_TIMEOUT_MS = 60_000;
-export const GIT_KILL_GRACE_MS = 2_000;
+const GIT_KILL_GRACE_MS = 2_000;
 export const EXEC_MAX_BUFFER = 4 * 1024 * 1024;
-export const repoPromotionLocks = new Map<string, Promise<unknown>>();
+const repoPromotionLocks = new Map<string, Promise<unknown>>();
 
 export function asError(err: unknown): Error {
   return err instanceof Error ? err : new Error(String(err));
@@ -106,7 +106,7 @@ export function isGitMissingRef(err: unknown): boolean {
 
 // Read a single git config value (any scope). null when unset (exit 1) so the
 // caller can default rather than let `git commit` fail.
-export async function gitConfigValue(
+async function gitConfigValue(
   repo: string,
   key: "user.name" | "user.email",
 ): Promise<string | null> {

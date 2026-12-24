@@ -530,7 +530,7 @@ COMMIT;
 `;
 
 /** Wallet closure and absent history cannot prove physical retirement; preserve unknown owners independently. */
-export function seedMissingSessionProcesses(
+function seedMissingSessionProcesses(
   db: DatabaseSyncType,
   context: HostProcessContext,
   observedAt: string,
@@ -669,7 +669,7 @@ function migrateToV29(db: DatabaseSyncType): void {
   }
 }
 
-export function assertSupportedHostStore(
+function assertSupportedHostStore(
   db: DatabaseSyncType,
   version: number,
 ): void {

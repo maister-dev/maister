@@ -130,7 +130,7 @@ export type SessionCommandEvent = Extract<
   { type: "session.command" }
 >;
 
-export const SESSION_COMMAND_KIND_SET: ReadonlySet<string> = new Set(
+const SESSION_COMMAND_KIND_SET: ReadonlySet<string> = new Set(
   SESSION_COMMAND_KINDS,
 );
 

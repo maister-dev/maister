@@ -363,6 +363,17 @@ export async function diffRunWorkspaceFileMetadata(
   }
 }
 
+function buildTwoDotDiffArgs(baseRef: string, targetRef: string): string[] {
+  return [
+    "diff",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--end-of-options",
+    `${baseRef}..${targetRef}`,
+  ];
+}
+
 export async function diffRunWorkspace(
   args: DiffRunWorkspaceArgs,
 ): Promise<DiffResult> {
@@ -373,14 +384,7 @@ export async function diffRunWorkspace(
   );
   const baseCommit = validate(gitCommitSchema, args.baseCommit, "baseCommit");
   const branch = validate(branchNameSchema, args.branch, "branch");
-  const diffArgs = [
-    "diff",
-    "--no-color",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--end-of-options",
-    `${baseCommit}..${branch}`,
-  ];
+  const diffArgs = buildTwoDotDiffArgs(baseCommit, branch);
   const label = "git diff";
 
   log.debug(
@@ -444,14 +448,7 @@ function prepareDiffRange(args: DiffRangeArgs) {
   const wt = validate(absolutePathSchema, args.worktreePath, "worktreePath");
   const base = validate(gitRefSchema, args.baseRef, "baseRef");
   const br = validate(branchNameSchema, args.branch, "branch");
-  const diffArgs = [
-    "diff",
-    "--no-color",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--end-of-options",
-    `${base}..${br}`,
-  ];
+  const diffArgs = buildTwoDotDiffArgs(base, br);
 
   return { wt, base, br, diffArgs };
 }
@@ -532,7 +529,6 @@ export async function diffWorkingTree(
   log.debug({ worktreePath: wt, baseRef: base }, "diffWorkingTree");
 
   return await withIntentToAddTempIndex(wt, async (env) => {
-    const gitEnv = { ...env, LC_ALL: "C" };
     const diffArgs = [
       "diff",
       "--no-color",
@@ -547,7 +543,7 @@ export async function diffWorkingTree(
       diffArgs,
       EXEC_MAX_BUFFER,
       label,
-      gitEnv,
+      env,
     );
 
     if (truncated) {
@@ -576,7 +572,7 @@ export async function diffWorkingTree(
         {
           signal: AbortSignal.timeout(GIT_TIMEOUT_MS),
           maxBuffer: EXEC_MAX_BUFFER,
-          env: gitEnv,
+          env,
         },
       ));
     } catch (err) {
@@ -684,8 +680,6 @@ export async function diffWorkingTreeChangeStats(
   log.debug({ worktreePath: wt, baseRef: base }, "diffWorkingTreeChangeStats");
 
   return await withIntentToAddTempIndex(wt, async (env) => {
-    const gitEnv = { ...env, LC_ALL: "C" };
-
     try {
       const [nameStatusResult, numstatResult] = await Promise.all([
         execFileAsync(
@@ -704,7 +698,7 @@ export async function diffWorkingTreeChangeStats(
           {
             signal: AbortSignal.timeout(GIT_TIMEOUT_MS),
             maxBuffer: EXEC_MAX_BUFFER,
-            env: gitEnv,
+            env,
           },
         ),
         execFileAsync(
@@ -723,7 +717,7 @@ export async function diffWorkingTreeChangeStats(
           {
             signal: AbortSignal.timeout(GIT_TIMEOUT_MS),
             maxBuffer: EXEC_MAX_BUFFER,
-            env: gitEnv,
+            env,
           },
         ),
       ]);

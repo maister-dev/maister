@@ -9,6 +9,7 @@ import {
   abortMerge,
   abortRebase,
   asError,
+  cLocaleGitEnv,
   currentBranch,
   errorText,
   EXEC_MAX_BUFFER,
@@ -414,7 +415,7 @@ export async function hasConflictMarkers(
     await execFileAsync("git", ["-C", wt, "diff", "--check", ...rangeArgs], {
       signal: AbortSignal.timeout(GIT_TIMEOUT_MS),
       maxBuffer: EXEC_MAX_BUFFER,
-      env: { ...process.env, LC_ALL: "C" },
+      env: cLocaleGitEnv(),
     });
 
     return false;

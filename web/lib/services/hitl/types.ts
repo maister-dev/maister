@@ -8,12 +8,7 @@ import type {
   PreparedInput,
 } from "@/lib/execution-host";
 import type { Db } from "@/lib/execution-host/db";
-import type { ResolvedReviewDecision } from "@/lib/flows/hitl-validate";
 import type { HitlClosedReason } from "@/lib/hitl-closed-answer";
-import type {
-  BudgetBreachDecision,
-  BudgetBreachDecisionId,
-} from "@/lib/runs/budget-breach-fork";
 import type { PublicCredential } from "@/lib/tokens/verify";
 import type { RecoveryIdentity } from "../hitl-delivery-recovery";
 
@@ -63,10 +58,6 @@ export const PENDING_HITL_RUN_STATUSES = [
 export const PENDING_HITL_RUN_STATUS = new Set<string>(
   PENDING_HITL_RUN_STATUSES,
 );
-
-export type BudgetBreachAction = BudgetBreachDecisionId;
-export type BudgetBreachResponse = BudgetBreachDecision;
-export type ReviewDecisionPayload = ResolvedReviewDecision;
 
 export type ReviewPreviewFingerprints = {
   reviewSourceFingerprint: string;

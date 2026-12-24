@@ -175,8 +175,8 @@ async function handlePublishWorkspace(
         });
         assertCurrentFence();
         if (
-          ctx.workspaceSources.get(handle.projectSlug) !== source ||
-          ctx.workspaceSources.revision?.(handle.projectSlug) !== revision
+          ctx.opts.workspaceSources?.get(handle.projectSlug) !== source ||
+          ctx.opts.workspaceSources?.revision?.(handle.projectSlug) !== revision
         )
           throw new SupervisorError(
             "FENCED",

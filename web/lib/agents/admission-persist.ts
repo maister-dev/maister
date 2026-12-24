@@ -12,6 +12,7 @@ import type { ExecutionHostTransport } from "@/lib/execution-host";
 import type { executionDataPlaneModeForHost } from "@/lib/execution-host/data-plane-capabilities";
 import type { prepareInteractiveProjectPlacement } from "@/lib/execution-host/project-placement";
 import type { readAddressedSharedRoot } from "@/lib/execution-host/workspace-preparation";
+import type { compileOperationalPlacementDemand } from "@/lib/agents/operational-remote-launch";
 import type { ConsensusDraftAdmission } from "@/lib/flows/graph/consensus/admission";
 import type { NativeDelegationInput } from "@/lib/orchestrator/native-input-types";
 import type { ExecutionPolicy } from "@/lib/runs/execution-policy";
@@ -209,9 +210,7 @@ export type AdmissionPreflightContext = Readonly<{
   runnerIds: string[];
   previewConfig: Record<string, unknown>;
   workspaceDemand:
-    | ReturnType<
-        typeof import("@/lib/agents/operational-remote-launch").compileOperationalPlacementDemand
-      >
+    | ReturnType<typeof compileOperationalPlacementDemand>
     | { agentId: string; readOnlyCheckout: boolean };
   inheritedPlacement: boolean;
   interactivePlacement: Awaited<

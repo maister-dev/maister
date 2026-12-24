@@ -1,3 +1,4 @@
+import type { ConsensusDraftPayload } from "@/lib/agents/launch-types";
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type {
   FlowRunnerConfig,
@@ -47,16 +48,7 @@ const log = pino({
 export type ConsensusNodeDef = Extract<NodeDef, { type: "consensus" }>;
 export type ConsensusParticipantDef = ConsensusNodeDef["participants"][number];
 
-export type ConsensusDraftPayload = {
-  kind: "consensus_draft";
-  nodeId: string;
-  nodeAttemptId: string;
-  round: number;
-  participantId: string;
-  participantKind: "agent" | "runner";
-  prompt: string;
-  workspaceMode: "repo_read";
-};
+export type { ConsensusDraftPayload } from "@/lib/agents/launch-types";
 
 export type ConsensusDraftLaunchInput = {
   db: Db;

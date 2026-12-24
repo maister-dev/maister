@@ -1025,18 +1025,6 @@ async function resolveExecutionHostAndPolicy(
 }
 
 /**
- * Stage (b1): resolve placement policy and selected execution host.
- */
-async function resolvePlacementAndHost(
-  db: ExecutionDb,
-  provenance: Extract<ValidatedProvenance, { earlyResult?: undefined }>,
-): Promise<PlacementResolution> {
-  const runnerAndTask = await resolveRunnerAndTaskAdmission(db, provenance);
-
-  return resolveExecutionHostAndPolicy(db, provenance, runnerAndTask);
-}
-
-/**
  * Stage (b2): verify chain-depth cap, host readiness & fresh diagnostics,
  * qualification source snapshot, and repo_read baseline cleanliness/ref.
  */
@@ -1262,18 +1250,6 @@ async function preflightHostReadinessAndSource(
 }
 
 /**
- * Stage (b): resolve placement policy, host, readiness, and source baseline.
- */
-async function preflightPlacementAndReadiness(
-  db: ExecutionDb,
-  provenance: Extract<ValidatedProvenance, { earlyResult?: undefined }>,
-): Promise<AdmissionPreflightContext> {
-  const placement = await resolvePlacementAndHost(db, provenance);
-
-  return preflightHostReadinessAndSource(db, provenance, placement);
-}
-
-/**
  * Coordinate stages (c) worktree allocation and (d) atomic persistence under
  * event/materialization locks when required.
  */
@@ -1477,7 +1453,17 @@ async function launchAgentRunWithAdmission(
 
   if (provenance.earlyResult) return provenance.earlyResult;
 
-  const preflight = await preflightPlacementAndReadiness(db, provenance);
+  const runnerAndTask = await resolveRunnerAndTaskAdmission(db, provenance);
+  const placement = await resolveExecutionHostAndPolicy(
+    db,
+    provenance,
+    runnerAndTask,
+  );
+  const preflight = await preflightHostReadinessAndSource(
+    db,
+    provenance,
+    placement,
+  );
   const allocation = await runAdmissionAllocation(db, preflight);
 
   return activateOrWakeAdmittedRun(db, preflight, allocation);

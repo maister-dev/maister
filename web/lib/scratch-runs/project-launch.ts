@@ -1386,13 +1386,13 @@ async function startLocalScratchSession(args: {
     });
 
   const gated = await gateAndOverlayMcpServers({
-    db: db as never,
+    db,
     projectId: project.id,
     runId,
     supported: profile.supported,
     mcpServers: materialized.mcpServers,
     execTrust: "trusted",
-    adapter: executor.agent as never,
+    adapter: executor.agent,
   });
 
   if (gated.withheld.length > 0) {

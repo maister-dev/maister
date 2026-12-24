@@ -45,7 +45,7 @@ import { emitWebhookEvent } from "@/lib/webhooks/outbox";
 // direct parent rework. Acquire one transaction-scoped key before row locks so
 // a child-assignment claim cannot invert the parent/child lock order under
 // concurrent responses.
-export async function lockPlanReviewParent(
+async function lockPlanReviewParent(
   tx: Db,
   parentHitlRequestId: string,
 ): Promise<HitlRequest | undefined> {
@@ -146,14 +146,14 @@ export function planReviewParentState(
   };
 }
 
-export function planReviewCommentsVar(schema: unknown): string | undefined {
+function planReviewCommentsVar(schema: unknown): string | undefined {
   if (!schema || typeof schema !== "object") return undefined;
   const value = (schema as { commentsVar?: unknown }).commentsVar;
 
   return typeof value === "string" ? value : undefined;
 }
 
-export function planReviewParentInput({
+function planReviewParentInput({
   decision,
   workspacePolicy,
   comments,
@@ -198,7 +198,7 @@ export function planReviewParentInput({
   };
 }
 
-export async function planReviewInputPath(
+async function planReviewInputPath(
   db: Db,
   projectId: string,
   runId: string,
@@ -224,7 +224,7 @@ export async function planReviewInputPath(
   );
 }
 
-export async function assertCurrentPlanReviewArtifact(
+async function assertCurrentPlanReviewArtifact(
   tx: Db,
   sourceArtifactId: string,
   runId: string,
@@ -250,7 +250,7 @@ export async function assertCurrentPlanReviewArtifact(
   }
 }
 
-export function decisionAnswerFromResponse(
+function decisionAnswerFromResponse(
   response: unknown,
 ): { optionId: string } | null {
   if (!response || typeof response !== "object") return null;
@@ -259,7 +259,7 @@ export function decisionAnswerFromResponse(
   return typeof optionId === "string" ? { optionId } : null;
 }
 
-export async function completePlanReviewResponse(args: {
+async function completePlanReviewResponse(args: {
   db: Db;
   runId: string;
   projectId: string;
@@ -330,7 +330,7 @@ export async function completePlanReviewResponse(args: {
   });
 }
 
-export async function loadPlanReviewHandoff(
+async function loadPlanReviewHandoff(
   db: Db,
   parentHitlRequestId: string,
 ): Promise<PlanReviewHandoff> {
@@ -417,7 +417,7 @@ export async function loadPlanReviewHandoff(
   });
 }
 
-export async function completeRecoveredPlanReviewHandoff(
+async function completeRecoveredPlanReviewHandoff(
   args: Extract<PlanReviewHandoff, { kind: "pending-delivery" }> & {
     db: Db;
   },

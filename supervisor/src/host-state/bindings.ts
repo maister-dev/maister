@@ -39,7 +39,7 @@ function toCompanyBindingRow(row: StoredCompanyBinding): HostCompanyBindingRow {
   };
 }
 
-export function applyHostCompanyBinding(
+function applyHostCompanyBinding(
   db: DatabaseSync,
   request: CompanyBindingRequest,
   nowIso: string,
@@ -94,7 +94,7 @@ export function applyHostCompanyBinding(
   });
 }
 
-export function applyHostProjectBinding(
+function applyHostProjectBinding(
   db: DatabaseSync,
   update: ProjectBindingUpdate,
 ): ProjectBindingOutcome {

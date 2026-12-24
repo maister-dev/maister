@@ -20,12 +20,11 @@ import {
   noteScratchAdmissionYield,
 } from "./crash-and-retry";
 import { issueScratchKnowledgeFacade } from "./knowledge-credential";
-import { deleteScratchSupervisorSessionIfLive } from "./lifecycle-control";
 import { appendScratchUserMessage } from "./message-append";
-import { runnerCatalogEntry } from "./project-launch-helpers";
 import {
   asExecutionDb,
   buildScratchLaunchResponse,
+  deleteScratchSupervisorSessionIfLive,
   downgradeNotes,
   log,
   messageResponse,
@@ -40,6 +39,7 @@ import {
   type ScratchRunResponse,
 } from "./service-types";
 
+import { runnerCatalogEntry } from "@/lib/acp-runners/catalog";
 import {
   defaultRunSessionValues,
   resolveRunner,

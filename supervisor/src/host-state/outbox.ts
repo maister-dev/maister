@@ -74,7 +74,7 @@ type RuntimeEventOutboxDbRow = {
   created_at: string;
 };
 
-export function parseHostEventSequence(value: string): bigint {
+function parseHostEventSequence(value: string): bigint {
   if (!/^(0|[1-9][0-9]*)$/.test(value)) {
     throw new Error(
       `runtime event sequence must be a canonical decimal integer: ${value}`,
@@ -92,7 +92,7 @@ export function parseHostEventSequence(value: string): bigint {
   return sequence;
 }
 
-export function hostEventSequenceSortKey(sequence: bigint): string {
+function hostEventSequenceSortKey(sequence: bigint): string {
   // The only internal negative value is the pre-first-event acknowledgement
   // sentinel. '-' sorts before the decimal digits under SQLite BINARY collation.
   if (sequence === -1n) return "-".padEnd(HOST_EVENT_SEQUENCE_SORT_WIDTH, "0");
@@ -105,7 +105,7 @@ export function hostEventSequenceSortKey(sequence: bigint): string {
   return sequence.toString().padStart(HOST_EVENT_SEQUENCE_SORT_WIDTH, "0");
 }
 
-export function validateRuntimeEventLimit(limit: number): number {
+function validateRuntimeEventLimit(limit: number): number {
   if (!Number.isInteger(limit) || limit < 1 || limit > 50_000) {
     throw new Error(
       "runtime event replay limit must be an integer between 1 and 50000",
@@ -115,7 +115,7 @@ export function validateRuntimeEventLimit(limit: number): number {
   return limit;
 }
 
-export function toHostRuntimeEventRow(
+function toHostRuntimeEventRow(
   row: RuntimeEventOutboxDbRow,
 ): HostRuntimeEventRow {
   return {
@@ -179,7 +179,7 @@ export function runtimeEventPage(
   return rows.map(toHostRuntimeEventRow);
 }
 
-export function getRuntimeEventStream(
+function getRuntimeEventStream(
   db: DatabaseSync,
   streamId: string,
 ): RuntimeEventStreamDbRow {
@@ -251,7 +251,7 @@ export function runtimeEventOutboxStats(
   };
 }
 
-export function runtimeEventPressureEpisode(
+function runtimeEventPressureEpisode(
   row: RuntimeEventHealthSnapshotDbRow,
   streamId: string,
 ): RuntimeEventPressureEpisode | null {

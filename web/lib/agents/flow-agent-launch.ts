@@ -3,6 +3,7 @@ import "server-only";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { AgentExecutionPolicyRecommendation } from "@/lib/db/schema";
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
+import type { LaunchRunInput } from "@/lib/services/runs";
 import type {
   AllocatedAgentRunResult,
   LaunchAgentRunInput,
@@ -167,7 +168,7 @@ export async function launchAgentDrivenFlowRun(
       { details: { reason: "launch_source_authority_required" } },
     );
   const { launchTasklessAgentCarrierRun } = await import("@/lib/services/runs");
-  const flowInput: import("@/lib/services/runs").LaunchRunInput = {
+  const flowInput: LaunchRunInput = {
     taskId,
     flowId: flow.id,
     agentId: input.agentId,

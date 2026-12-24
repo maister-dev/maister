@@ -13,7 +13,7 @@ import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 
 import { claimGraphResumeSlot, scheduleResume } from "./resume-slots";
-import { lockHitlRow, log } from "./shared";
+import { assertHumanHitlActor, lockHitlRow, log } from "./shared";
 
 import { systemCloseActiveAssignmentsForRun } from "@/lib/assignments/service";
 import { hitlRequests, nodeAttempts, runs, workspaces } from "@/lib/db/schema";
@@ -48,6 +48,12 @@ import {
 } from "@/lib/services/host-pressure-resume-backoff";
 import { isStoppableRunStatus } from "@/lib/workbench-lifecycle/policy";
 import { stopWorkbenchRun } from "@/lib/workbench-lifecycle/service";
+
+type WorkspacePolicy = (typeof WORKSPACE_POLICY_IDS)[number];
+
+function isWorkspacePolicy(value: string): value is WorkspacePolicy {
+  return (WORKSPACE_POLICY_IDS as readonly string[]).includes(value);
+}
 
 /** ADR-183 N11: resume a parked interrupt on its own attempt. `NeedsInput`
  * still holds its generation and slot; an idle run mints the next generation
@@ -102,7 +108,7 @@ export async function claimNodeInterruptResume(
 
 /** Conflict with ACK's FOR UPDATE while allowing assignment-event FK KEY SHARE.
  * Restart closes and holds human assignments before placement upgrades this lock. */
-export async function lockNodeInterruptRun(
+async function lockNodeInterruptRun(
   tx: LaunchDb,
   runId: string,
 ): Promise<void> {
@@ -182,7 +188,7 @@ export async function applyNodeInterruptResume(
 export const HOST_PRESSURE_RESUME_BATCH = 25;
 const interruptResumeBackoff = createResumeBackoff();
 
-export function noteInterruptResumeFailure(
+function noteInterruptResumeFailure(
   summary: HostPausedInterruptSummary,
   row: { runId: string; hitlRequestId: string },
   err: unknown,
@@ -381,10 +387,10 @@ async function resolveNodeInterruptRestartContext(params: {
   runId: string;
   interruptedNodeId: string;
   targetNodeId: string | undefined;
-  workspacePolicy: string;
+  workspacePolicy: WorkspacePolicy;
   ledger: NodeAttempt[];
 }): Promise<{
-  effectiveWorkspacePolicy: string;
+  effectiveWorkspacePolicy: WorkspacePolicy;
   resolvedCheckpointRef: string | null;
   resolvedWorktreePath: string | null;
   addressedCheckpoint: string | null;
@@ -497,7 +503,7 @@ async function claimNodeInterruptRestartInTx(params: {
   optionId: string;
   interruptedNodeId: string;
   targetNodeId: string | undefined;
-  effectiveWorkspacePolicy: string;
+  effectiveWorkspacePolicy: WorkspacePolicy;
   addressedCheckpoint: string | null;
   staleSet: string[] | null;
   correction: string | undefined;
@@ -625,7 +631,7 @@ async function claimNodeInterruptRestartInTx(params: {
       parked.id,
       {
         decision: OPERATOR_INTERRUPT_DECISION,
-        workspacePolicy: effectiveWorkspacePolicy as never,
+        workspacePolicy: effectiveWorkspacePolicy,
       },
       tx,
     );
@@ -738,7 +744,7 @@ export async function handleNodeInterruptResponse(args: {
 
   const workspacePolicy = body.workspacePolicy ?? "keep";
 
-  if (!WORKSPACE_POLICY_IDS.includes(workspacePolicy as never)) {
+  if (!isWorkspacePolicy(workspacePolicy)) {
     throw new MaisterError(
       "PRECONDITION",
       `unknown workspacePolicy "${workspacePolicy}"`,
@@ -746,11 +752,10 @@ export async function handleNodeInterruptResponse(args: {
   }
 
   if (optionId === "resume") {
-    if (actor.kind !== "user")
-      throw new MaisterError(
-        "UNAUTHORIZED",
-        "a node_interrupt-kind HITL request requires a human actor",
-      );
+    assertHumanHitlActor(
+      actor,
+      "a node_interrupt-kind HITL request requires a human actor",
+    );
     const outcome = await applyNodeInterruptResume(db, {
       runId,
       hitlRequestId,
@@ -834,7 +839,7 @@ export async function handleNodeInterruptResponse(args: {
       await import("@/lib/flows/graph/workspace-checkpoint");
 
     await applyWorkspacePolicy({
-      policy: effectiveWorkspacePolicy as never,
+      policy: effectiveWorkspacePolicy,
       worktreePath: resolvedWorktreePath,
       checkpointRef: resolvedCheckpointRef,
     });

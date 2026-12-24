@@ -178,7 +178,7 @@ export type GraphRunEnv = {
   catalog: CapabilityCatalogRecord[];
   declaredCommentsVars: Record<string, string>;
   runContextWriteSafe: boolean;
-  clarificationContext: ClarificationContext;
+  clarificationContext: ClarificationContext | null;
   driver: RunGraphOptions["driver"];
   executionHosts: RunGraphOptions["executionHosts"];
   execution: AgentExecution | null;
@@ -186,7 +186,7 @@ export type GraphRunEnv = {
   isInFlightPermissionContinuation: boolean;
   isInFlightNodePermissionContinuation: boolean;
   waitAssignmentId: string | null;
-  checkpointTargets: Set<string>;
+  checkpointTargets: ReadonlySet<string>;
 };
 
 export type GraphTraversalState = {
@@ -211,8 +211,8 @@ export type GraphTraversalState = {
   pendingFreshAttemptExcludeNodeId: string | null;
   pendingSessionPolicy: { nodeId: string; policy: SessionPolicy } | null;
   claimedTakeoverAttemptId: string | null;
-  recoveredConflict: AdmittedWait;
-  waitContinuation: AdmittedWait;
+  recoveredConflict: AdmittedWait | null;
+  waitContinuation: AdmittedWait | null;
   lastBrain: BrainAmbientEntry[] | undefined;
 };
 

@@ -34,6 +34,17 @@ import { MaisterError, type MaisterErrorCode } from "@/lib/errors";
 
 export type { AgentTriggerSource } from "./trigger-source";
 
+export type ConsensusDraftPayload = {
+  kind: "consensus_draft";
+  nodeId: string;
+  nodeAttemptId: string;
+  round: number;
+  participantId: string;
+  participantKind: "agent" | "runner";
+  prompt: string;
+  workspaceMode: "repo_read";
+};
+
 export type LaunchAgentRunInput = {
   agentId: string;
   nativeInput?: NativeDelegationInput;

@@ -63,14 +63,6 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-export function asError(err: unknown): Error {
-  return err instanceof Error ? err : new Error(String(err));
-}
-
-export function structuredAskFields(schema: unknown): unknown {
-  return structuredAskDeclaration(schema);
-}
-
 export function assertHumanHitlActor(
   actor: HitlActor,
   message: string,
@@ -109,7 +101,7 @@ export async function lockHitlRow(
 // Stable comparison so semantically identical retry payloads are idempotent
 // even when an HTTP client serializes object keys in a different order.
 // Arrays retain order because their order is part of the response contract.
-export function stableJson(value: unknown): string {
+function stableJson(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
   if (value !== null && typeof value === "object") {
     const entries = Object.entries(value as Record<string, unknown>)
@@ -625,11 +617,10 @@ export async function handleScratchQuestionResponse(params: {
     recordSuccessAudit,
   } = params;
 
-  if (actor.kind !== "user")
-    throw new MaisterError(
-      "UNAUTHORIZED",
-      "Scratch questions require a current Human responder",
-    );
+  assertHumanHitlActor(
+    actor,
+    "Scratch questions require a current Human responder",
+  );
   assertStructuredAskBodyKeys(
     bodyKeys,
     "Submit response with an optional additional note",

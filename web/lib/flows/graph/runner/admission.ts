@@ -34,7 +34,6 @@ import {
   graphDomainEventScope,
   graphLog,
   type AdmittedWait,
-  type ClarificationContext,
   type GatePermissionContinuation,
   type GraphRunEnv,
   type GraphTraversalState,
@@ -62,21 +61,8 @@ import { admittedConditionWait } from "@/lib/waits/lifecycle";
 
 export type ResumeClassification = ReturnType<typeof classifyResumeModes>;
 
-export type RunnerGraphEnv = Omit<
-  GraphRunEnv,
-  "clarificationContext" | "checkpointTargets"
-> & {
-  clarificationContext: ClarificationContext | null;
-  checkpointTargets: ReadonlySet<string>;
-};
-
-export type RunnerTraversalState = Omit<
-  GraphTraversalState,
-  "recoveredConflict" | "waitContinuation"
-> & {
-  recoveredConflict: AdmittedWait | null;
-  waitContinuation: AdmittedWait | null;
-};
+export type RunnerGraphEnv = GraphRunEnv;
+export type RunnerTraversalState = GraphTraversalState;
 
 export type AdmittedGraphTraversal =
   | {

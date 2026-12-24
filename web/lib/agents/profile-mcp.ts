@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import type { CapabilityAgent } from "@/lib/config.schema";
 import type { AgentCapabilityProfile } from "@/lib/agents/definition";
 import type { EffectiveAgentDefinition } from "@/lib/agents/effective";
 import type { AgentMcpServer } from "@/lib/capabilities/agent-map";
@@ -123,7 +124,7 @@ export async function resolveAgentProfileMcpServers(args: {
   ]);
   // ADR-130 (D5): an agent's declared capability_profile.mcps resolve through the
   // SAME binding-aware resolver as flows/scratch — one resolution path.
-  const mcpBindings = await loadProjectMcpBindings(args.projectId, db as never);
+  const mcpBindings = await loadProjectMcpBindings(args.projectId, db);
   const overlays = args.frozenTargets
     ? await loadProjectMcpOverlays(args.projectId, db)
     : undefined;
@@ -170,9 +171,10 @@ export async function resolveAgentProfileMcpServers(args: {
       );
   }
 
+  const capabilityAgent = args.capabilityAgent as CapabilityAgent;
   const profile = resolveCapabilityProfile({
     projectId: args.projectId,
-    executorAgent: args.capabilityAgent as never,
+    executorAgent: capabilityAgent,
     mcpBindings,
     selectedMcpIds,
     selectedSkillIds: [],
@@ -183,7 +185,7 @@ export async function resolveAgentProfileMcpServers(args: {
   });
   const mapped = mapProfileToAgentArtifacts({
     profile,
-    agent: args.capabilityAgent as never,
+    agent: capabilityAgent,
   });
 
   // ADR-130 (W-C/W-E) + ADR-179: the SAME shared gate+overlay pass as the flow
@@ -192,14 +194,14 @@ export async function resolveAgentProfileMcpServers(args: {
   // node_attempts materialization_plan), then per-binding VALUE overlays apply
   // to the executable set.
   const { mcpServers, withheld } = await gateAndOverlayMcpServers({
-    db: db as never,
+    db,
     projectId: args.projectId,
     runId: args.runId,
     overlays,
     supported: profile.supported,
     mcpServers: mapped.mcpServers,
     execTrust: args.execTrust,
-    adapter: args.capabilityAgent as never,
+    adapter: capabilityAgent,
   });
 
   if (withheld.length > 0) {

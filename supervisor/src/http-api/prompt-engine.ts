@@ -75,7 +75,7 @@ function workspaceFileRootsForTurn(
 // ADR-182 / ADR-245: the prompt and steer routes confine and resolve content
 // blocks through one helper, so a steer can carry exactly what a prompt can.
 // Any single bad block aborts the entire turn before ACP is ever invoked.
-export async function preparePromptContentBlocks(
+async function preparePromptContentBlocks(
   ctx: HttpApiContext,
   input: {
     entry: RegistryEntry;
@@ -304,7 +304,7 @@ function assertSteerable(
 // started one nobody owns. Its cancel is sent (best effort — the adapter
 // decides when the turn stops) before the refusal is written, and any
 // permission it raised is released rather than leaked.
-export async function cancelUnownedTurn(
+async function cancelUnownedTurn(
   ctx: HttpApiContext,
   args: {
     entry: RegistryEntry;

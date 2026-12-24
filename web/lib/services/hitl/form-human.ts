@@ -81,7 +81,7 @@ import {
 } from "@/lib/structured-ask";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
 
-export const REVIEW_REWORK_TRANSPORT_KEYS = new Set([
+const REVIEW_REWORK_TRANSPORT_KEYS = new Set([
   "response",
   "confidence",
   "additionalNote",
@@ -89,7 +89,7 @@ export const REVIEW_REWORK_TRANSPORT_KEYS = new Set([
   "reviewFeedbackFingerprint",
 ]);
 
-export function requireReviewPreviewFingerprints(
+function requireReviewPreviewFingerprints(
   body: RespondInput["body"],
 ): ReviewPreviewFingerprints {
   const unexpectedKeys = Object.keys(body).filter(

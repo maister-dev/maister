@@ -17,9 +17,12 @@ import type {
 } from "@/lib/db/schema";
 import type { ExecutionHosts } from "@/lib/execution-host";
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
-import type { ConsensusDraftPayload } from "@/lib/flows/graph/consensus/drafts";
 import type { OperationalIntegrityBaseline } from "@/lib/run-results/operational-types";
-import type { AgentExecution, AgentSessionStartOptions } from "./launch-types";
+import type {
+  AgentExecution,
+  AgentSessionStartOptions,
+  ConsensusDraftPayload,
+} from "./launch-types";
 import type {
   SessionCompanyWorkspace,
   SessionDriverRun,

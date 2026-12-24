@@ -17,13 +17,13 @@ import { SupervisorError } from "../types";
 
 import { HostRuntimeEventError } from "./types";
 
-export function unretiredPhysicalWorkloadPredicate(alias: string): string {
+function unretiredPhysicalWorkloadPredicate(alias: string): string {
   return `json_extract(${alias}.body_json, '$.workspaceProcess.physicalKey') = ?
     AND json_extract(${alias}.body_json, '$.workspaceProcessRetired') IS NOT 1
     AND json_extract(${alias}.body_json, '$.result.quiescence') IS NOT 'proved'`;
 }
 
-export function toWorkspaceRow(row: Record<string, unknown>): WorkspaceRow {
+function toWorkspaceRow(row: Record<string, unknown>): WorkspaceRow {
   return {
     ...(row.company_id === null || row.company_id === undefined
       ? {}

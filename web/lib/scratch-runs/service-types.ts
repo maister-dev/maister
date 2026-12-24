@@ -37,7 +37,7 @@ import pino from "pino";
 import { getDb } from "@/lib/db/client";
 import { localPackages, runs, scratchRuns, workspaces } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
-import { createExecutionHosts } from "@/lib/execution-host";
+import { createExecutionHosts, isFencedError } from "@/lib/execution-host";
 import {
   deterministicRuntimeObjectId,
   publishRuntimeObject,
@@ -579,5 +579,46 @@ export async function scratchExecution(
   return (hosts ?? createExecutionHosts({ db })).executionFor(runId);
 }
 
+export async function deleteScratchSupervisorSessionIfLive(
+  sessionId: string,
+  runId: string,
+  hosts?: ExecutionHosts,
+  dbInput?: ScratchDb,
+  assertCommit?: ScratchAdmission,
+  onIssued?: ScratchCommandIssued,
+): Promise<boolean> {
+  const db = asExecutionDb(dbInput);
+  // A `session.delete` is a teardown kind: it binds the run's newest
+  // assignment even when that incarnation is already released.
+  const client = await (hosts ?? createExecutionHosts({ db })).forRun(runId, {
+    teardown: true,
+  });
+
+  try {
+    const { outcome } = await client.deleteSession(
+      sessionId,
+      assertCommit ? { assertCommit, onIssued } : undefined,
+    );
+
+    if (outcome === "gone") {
+      log.info(
+        { runId, sessionId },
+        "scratch stop treated missing supervisor session as already stopped",
+      );
+
+      return false;
+    }
+
+    return true;
+  } catch (err) {
+    // ADR-166 E-EH-11: a newer driver generation owns the session — the run,
+    // its dialog and its assignment are that driver's; the stop is refused.
+    if (isFencedError(err)) {
+      log.warn({ runId, sessionId }, "driver-yielded");
+    }
+
+    throw err;
+  }
+}
+
 export type { ScratchExecution };
-export { getDb };

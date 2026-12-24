@@ -31,7 +31,7 @@ import { assertParkedAssistantAnswerable } from "@/lib/scratch-runs/authorizatio
 // ADR-180 D14: ONE resume path, two callers. The race-window branch
 // answers the same question as the idle branch — "park and resume" —
 // so it calls this rather than growing a second path that would drift.
-export async function runIdleResume(args: HandlerArgs): Promise<NextResponse> {
+async function runIdleResume(args: HandlerArgs): Promise<NextResponse> {
   const { db, hitlRow, runId, hitlRequestId, startedAt } = args;
   const { resumeRun } = await import("@/lib/runs/resume");
   const { scheduleResumedSessionDrive } =
@@ -346,7 +346,7 @@ export async function runAgentIdleResume(
 
 // A scratch run parked by the host's permission cap (dialog still
 // `NeedsInput`).
-export async function runScratchIdleResume(
+async function runScratchIdleResume(
   args: HandlerArgs,
   claimKind: PermissionClaim["kind"],
 ): Promise<NextResponse> {

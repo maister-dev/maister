@@ -348,14 +348,13 @@ export default defineConfig([
     },
   },
   {
+    // Strict zero-cycle enforcement (both static and dynamic imports) for
+    // acyclic R2 domains and leaf/core modules with zero outer-dispatcher paths.
     files: [
       "lib/worktree.ts",
       "lib/worktree/**",
       "lib/db/schema.ts",
       "lib/db/schema/**",
-      "lib/agents/launch.ts",
-      "lib/agents/admission-persist.ts",
-      "lib/agents/session-workspace-prep.ts",
       "lib/agents/trigger-source.ts",
       "lib/agents/workspace-paths.ts",
       "lib/agents/qualification-policy.ts",
@@ -363,20 +362,49 @@ export default defineConfig([
       "lib/agents/launch-runtime.ts",
       "lib/agents/facade-mcp.ts",
       "lib/agents/workspace-ref.ts",
+      "lib/agents/retry-types.ts",
+      "lib/runs/promote/types.ts",
+      "lib/runs/promote/shared-tree.ts",
+      "lib/workbench-lifecycle/types.ts",
+      "lib/workbench-lifecycle/policy.ts",
+      "lib/workbench-lifecycle/context.ts",
+      "lib/flows/graph/runner/types.ts",
+      "lib/flows/graph/runner/graph-utils.ts",
+      "lib/flows/graph/runner/capabilities.ts",
+      "lib/flows/graph/runner/output-repair-loop.ts",
+    ],
+
+    rules: {
+      "import-x/no-cycle": [
+        "error",
+        {
+          maxDepth: 8,
+          ignoreExternal: true,
+        },
+      ],
+    },
+  },
+  {
+    // Enforce zero static import cycles on facades and modules reached via
+    // intentional outer dynamic `await import(...)` dispatchers (e.g.
+    // scheduler/recovery/gc/sync-target/runs-stop/runner), tracked for R3.
+    files: [
+      "lib/agents/launch.ts",
+      "lib/agents/admission.ts",
+      "lib/agents/admission-persist.ts",
+      "lib/agents/session-driver.ts",
+      "lib/agents/session-workspace-prep.ts",
+      "lib/agents/session-consumer.ts",
+      "lib/agents/interactive-turns.ts",
       "lib/agents/execution-binding.ts",
       "lib/agents/persistent-park.ts",
       "lib/agents/external-dispatch-guard.ts",
       "lib/agents/prompt-builder.ts",
       "lib/agents/profile-mcp.ts",
-      "lib/agents/session-consumer.ts",
-      "lib/agents/interactive-turns.ts",
       "lib/agents/flow-agent-launch.ts",
-      "lib/agents/session-driver.ts",
-      "lib/agents/admission.ts",
       "lib/agents/external-launch.ts",
       "lib/agents/flow-launch-authority.ts",
       "lib/agents/retry-preparation.ts",
-      "lib/agents/retry-types.ts",
       "lib/services/hitl.ts",
       "lib/services/hitl/**",
       "lib/scratch-runs/service.ts",
@@ -395,19 +423,34 @@ export default defineConfig([
       "lib/scratch-runs/pending-recovery.ts",
       "lib/scratch-runs/question-facade.ts",
       "lib/runs/promote.ts",
-      "lib/runs/promote/**",
+      "lib/runs/promote/addressed.ts",
+      "lib/runs/promote/merge-delivery.ts",
+      "lib/runs/promote/pull-request.ts",
+      "lib/runs/promote/queries.ts",
+      "lib/runs/promote/scratch.ts",
+      "lib/runs/promote/workspace-flow.ts",
       "lib/runs/stop.ts",
       "lib/workbench-lifecycle/service.ts",
-      "lib/workbench-lifecycle/**",
+      "lib/workbench-lifecycle/addressed-disposal.ts",
+      "lib/workbench-lifecycle/claims.ts",
+      "lib/workbench-lifecycle/deps.ts",
+      "lib/workbench-lifecycle/git-ops.ts",
+      "lib/workbench-lifecycle/orchestrator-cascade.ts",
+      "lib/workbench-lifecycle/removal.ts",
+      "lib/workbench-lifecycle/stop.ts",
+      "lib/workbench-lifecycle/stop-dispose.ts",
       "lib/workbench-git/publication.ts",
       "lib/flows/graph/runner-graph.ts",
-      "lib/flows/graph/runner/**",
+      "lib/flows/graph/runner/admission.ts",
+      "lib/flows/graph/runner/attempt-lifecycle.ts",
+      "lib/flows/graph/runner/hitl.ts",
+      "lib/flows/graph/runner/node-action.ts",
+      "lib/flows/graph/runner/post-action.ts",
+      "lib/flows/graph/runner/terminal.ts",
+      "lib/flows/graph/runner/transitions.ts",
     ],
 
     rules: {
-      // Enforce zero static import cycles across all R2-refactored acyclic
-      // domains; outer dynamic `await import(...)` dispatchers (e.g.
-      // scheduler/gc/sync-target) are tracked separately for R3.
       "import-x/no-cycle": [
         "error",
         {

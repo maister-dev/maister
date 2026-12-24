@@ -84,7 +84,7 @@ type PermissionSchema = {
 
 // The answer reached the agent, so the dialog that waited on it runs again —
 // only while it still waits on it: `NeedsInput` with no other request open.
-export async function markScratchPermissionDelivered(
+async function markScratchPermissionDelivered(
   db: Db,
   runRow: Run,
   runId: string,
@@ -154,7 +154,7 @@ export async function markSyncResolverPermissionDelivered(
 
 // ADR-177 amendment 2026-09-26 (D-G2): the incarnation states whose session
 // can never answer a deferred again — the crash boundary owns their run.
-export const DEAD_INCARNATION_STATES: ReadonlySet<string> = new Set([
+const DEAD_INCARNATION_STATES: ReadonlySet<string> = new Set([
   "exited",
   "crashed",
   "lost",
@@ -162,7 +162,7 @@ export const DEAD_INCARNATION_STATES: ReadonlySet<string> = new Set([
 ]);
 
 // The state of the incarnation a permission was raised on.
-export async function permissionIncarnationState(
+async function permissionIncarnationState(
   tx: Db,
   runId: string,
   hitlSchema: unknown,
@@ -202,7 +202,7 @@ export async function permissionIncarnationState(
   return row?.state ?? null;
 }
 
-export function withDeliveryReplayed(
+function withDeliveryReplayed(
   stored: unknown,
   optionId: string,
 ): Record<string, unknown> {

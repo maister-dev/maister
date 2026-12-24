@@ -13,7 +13,7 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { assembleCompanySpecialistAmbientContext } from "./company-session-context";
-import { isRecord } from "./launch-types";
+import { isRecord, type ConsensusDraftPayload } from "./launch-types";
 import { readAgentMemory } from "./memory-store";
 import {
   parseScheduledRequestSnapshot,
@@ -106,16 +106,7 @@ export type AgentPromptSelectDb = {
 
 export type AgentPromptDb = ExecutionDb | NodePgDatabase | AgentPromptSelectDb;
 
-export type ConsensusDraftPayload = {
-  kind: "consensus_draft";
-  nodeId: string;
-  nodeAttemptId: string;
-  round: number;
-  participantId: string;
-  participantKind: "agent" | "runner";
-  prompt: string;
-  workspaceMode: "repo_read";
-};
+export type { ConsensusDraftPayload } from "./launch-types";
 
 type TaskCommentPromptRow = {
   id: string;

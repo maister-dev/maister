@@ -56,7 +56,7 @@ import { lockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
 import { taskLaunchReceipt } from "@/lib/tasks/launch-receipt";
 import { wakeAcceptedTaskLaunch } from "@/lib/tasks/launch-wake";
 
-export async function assertBudgetRestartRunAvailable(
+async function assertBudgetRestartRunAvailable(
   db: LaunchDb,
   runRow: Run,
   runId: string,
@@ -69,7 +69,7 @@ export async function assertBudgetRestartRunAvailable(
   );
 }
 
-export async function preflightBudgetRestartLaunchability(args: {
+async function preflightBudgetRestartLaunchability(args: {
   db: LaunchDb;
   runId: string;
   runRow: Run;

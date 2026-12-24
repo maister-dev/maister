@@ -44,7 +44,7 @@ import { isSessionCommandKind } from "./types";
 // nothing refuses a `teardown` — whatever the session record's liveness. A
 // session teardown names its producer wallet; the store credits it only while
 // that wallet is open.
-export function receiptAdmission(
+function receiptAdmission(
   kind: CommandKind,
   context: { payload?: unknown; entry?: RegistryEntry },
 ): ReceiptAdmission {
