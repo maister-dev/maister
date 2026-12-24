@@ -321,8 +321,12 @@ async function protectedCodexHome(
     original.owner.commandId === owner.commandId ||
     home.checkpointCommandId === owner.commandId ||
     original.owner.runId !== owner.runId ||
-    original.owner.assignmentId !== owner.assignmentId ||
-    original.owner.assignmentEpoch !== owner.assignmentEpoch ||
+    !(
+      (original.owner.assignmentId === owner.assignmentId &&
+        original.owner.assignmentEpoch === owner.assignmentEpoch) ||
+      (original.owner.assignmentId !== owner.assignmentId &&
+        original.owner.assignmentEpoch < owner.assignmentEpoch)
+    ) ||
     original.owner.slot !== owner.slot ||
     original.target.hostKey !== intent.target.hostKey ||
     original.target.storeId !== intent.target.storeId ||

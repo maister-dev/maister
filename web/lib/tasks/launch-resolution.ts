@@ -42,18 +42,14 @@ import {
   requireReadyDeclaredFlowRunner,
 } from "@/lib/acp-runners/declared-flow-runner";
 import { assertProjectFlowCapabilities } from "@/lib/flows/project-capability-refs";
-import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
 import { offlineAgentIsolationDecision } from "@/lib/execution-isolation/agent-authority";
-import {
-  hasWorkspaceCommands,
-  offlineCommandPrefix,
-} from "@/lib/execution-isolation/offline-commands";
+import { hasWorkspaceCommands } from "@/lib/execution-isolation/offline-commands";
 import {
   offlineWorkspaceDecision,
+  resolveFlowNodePlatformMcp,
   resolveOfflineFlowAuthority,
   resolveProjectApprovedHttpMcps,
-  type OfflineFlowPlatformMcp,
 } from "@/lib/execution-isolation/flow-authority";
 import {
   approvedEgressFromSettings,
@@ -62,8 +58,6 @@ import {
 import { projectNeedsDependencySetup } from "@/lib/execution-host/project-setup-demand";
 import { eligibleProjectImport } from "@/lib/project-dependencies/eligible-imports";
 import {
-  agentProjectLinks,
-  agents,
   capabilityImports,
   executionHosts,
   flows,
@@ -578,53 +572,11 @@ async function offlineFlowIsolationCapture(
   if (!httpMcpCheck.ok) return null;
   const egress = approvedEgressFromSettings(settings, runner.id);
 
-  let platformMcp: OfflineFlowPlatformMcp | undefined;
-  const commands = offlineCommandPrefix(input.manifest);
-  const authorNode = commands ? input.manifest.nodes[commands.length] : undefined;
-  const nodeAgentId =
-    authorNode?.type === "ai_coding" &&
-    typeof authorNode.settings?.agent === "string"
-      ? authorNode.settings.agent
-      : undefined;
-
-  if (
-    nodeAgentId &&
-    settings.platform.policy?.mcpIds?.includes("maister")
-  ) {
-    const [agentLink] = await db
-      .select({ id: agents.id })
-      .from(agents)
-      .innerJoin(agentProjectLinks, eq(agentProjectLinks.agentId, agents.id))
-      .where(
-        and(
-          eq(agents.id, nodeAgentId),
-          eq(agents.enabled, true),
-          isNull(agents.quarantinedAt),
-          eq(agentProjectLinks.projectId, project.id),
-          eq(agentProjectLinks.enabled, true),
-        ),
-      )
-      .limit(1);
-
-    if (agentLink) {
-      try {
-        const effective = await resolveEffectiveAgentDefinition(
-          { agentId: nodeAgentId, projectId: project.id },
-          db,
-        );
-
-        if (effective.parsed.platformMcp && effective.requestedPlatformMcp === true) {
-          platformMcp = {
-            enabled: true,
-            askVersion: "2",
-            agentId: nodeAgentId,
-          };
-        }
-      } catch (error) {
-        if (!isMaisterError(error)) throw error;
-      }
-    }
-  }
+  const platformMcp = await resolveFlowNodePlatformMcp(db, {
+    projectId: project.id,
+    manifest: input.manifest,
+    platformPolicy: settings.platform.policy,
+  });
 
   const authorization = resolveOfflineFlowAuthority({
     projectId: project.id,

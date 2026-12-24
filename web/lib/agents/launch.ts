@@ -4880,3 +4880,3342 @@ export async function finalizeAgentRun(
     db: opts.db as ExecutionDb | undefined,
   });
 }
+
+// ADR-166: the agent driver's execution seam — a client BOUND to the run's
+// active assignment (spawn/prompt/input/checkpoint carry its epoch, so a
+// superseded driver is fenced by the host, never silently re-bound) plus the
+// host's admin surface (the session event stream).
+export type AgentExecution = { client: BoundClient; admin: HostAdminClient };
+
+async function bindAgentExecution(
+  hosts: ExecutionHosts,
+  runId: string,
+  // The generation the caller's claim minted (or the run's active pointer read
+  // at entry); null = a never-placed legacy run.
+  assignmentId: string | null,
+): Promise<AgentExecution> {
+  return hosts.executionFor(runId, { assignmentId });
+}
+
+// RD7 (ADR-089 rework): resolve the agent's declared capability_profile.mcps
+// through the platform/project catalog — same precedence resolver and the
+// same exec-trust stdio gate as flow sessions. An empty/absent declaration
+// resolves to NO catalog MCPs (the facade is the only injected server) — an
+// agent never inherits the project default MCP set implicitly.
+export async function resolveAgentProfileMcpServers(args: {
+  db: Db;
+  projectId: string;
+  capabilityProfile?: AgentCapabilityProfile;
+  frozenTargets?: readonly AgentMcpTarget[];
+  requiredMcpRefs?: readonly string[];
+  capabilityAgent: string;
+  execTrust: "untrusted" | "trusted";
+  runId: string;
+}): Promise<AgentMcpServer[]> {
+  const declared = args.capabilityProfile?.mcps ?? [];
+
+  if (declared.length === 0) return [];
+
+  const [
+    { loadSelectableCapabilities, resolveCapabilityProfile },
+    { withBoundPlatformMcpRecords },
+    { mapProfileToAgentArtifacts },
+    { loadProjectMcpBindings, loadProjectMcpOverlays },
+    { assertRequiredMcpServers, gateAndOverlayMcpServers },
+  ] = await Promise.all([
+    import("@/lib/capabilities/resolver"),
+    import("@/lib/capabilities/bound-platform-mcps"),
+    import("@/lib/capabilities/agent-map"),
+    import("@/lib/mcp/binding-service"),
+    import("@/lib/mcp/materialization-gate"),
+  ]);
+  // ADR-130 (D5): an agent's declared capability_profile.mcps resolve through the
+  // SAME binding-aware resolver as flows/scratch — one resolution path.
+  const mcpBindings = await loadProjectMcpBindings(
+    args.projectId,
+    args.db as never,
+  );
+  const overlays = args.frozenTargets
+    ? await loadProjectMcpOverlays(args.projectId, args.db)
+    : undefined;
+  const { catalog, selectedMcpIds } =
+    args.frozenTargets && overlays
+      ? await resolveRetainedAgentMcpCatalog({
+          db: args.db,
+          projectId: args.projectId,
+          refs: declared,
+          targets: args.frozenTargets,
+          bindings: mcpBindings,
+          overlays,
+        })
+      : {
+          catalog: await withBoundPlatformMcpRecords(
+            args.db,
+            args.projectId,
+            await loadSelectableCapabilities(args.projectId, args.db),
+          ),
+          selectedMcpIds: declared,
+        };
+
+  if (args.frozenTargets) {
+    const withheld = declared.filter((ref) => !selectedMcpIds.includes(ref));
+    const missingRequired = withheld.find((ref) =>
+      args.requiredMcpRefs?.includes(ref),
+    );
+
+    if (missingRequired)
+      throw new MaisterError(
+        "PRECONDITION",
+        `Required agent MCP "${missingRequired}" changed or is unavailable`,
+        {
+          details: {
+            refId: missingRequired,
+            reason: "agent_mcp_target_unavailable",
+          },
+        },
+      );
+    if (withheld.length)
+      log.warn(
+        { runId: args.runId, refs: withheld },
+        "Captured agent MCP target changed or is unavailable",
+      );
+  }
+  const profile = resolveCapabilityProfile({
+    projectId: args.projectId,
+    executorAgent: args.capabilityAgent as never,
+    mcpBindings,
+    selectedMcpIds,
+    selectedSkillIds: [],
+    selectedRuleIds: [],
+    selectedRestrictionIds: [],
+    planMode: "off",
+    catalog,
+  });
+  const mapped = mapProfileToAgentArtifacts({
+    profile,
+    agent: args.capabilityAgent as never,
+  });
+
+  // ADR-130 (W-C/W-E) + ADR-179: the SAME shared gate+overlay pass as the flow
+  // and scratch seams (spec §13). platform-trust, exec-trust and adapter
+  // transport withholds are persisted to the run-level sink (agent runs carry no
+  // node_attempts materialization_plan), then per-binding VALUE overlays apply
+  // to the executable set.
+  const { mcpServers, withheld } = await gateAndOverlayMcpServers({
+    db: args.db as never,
+    projectId: args.projectId,
+    runId: args.runId,
+    overlays,
+    supported: profile.supported,
+    mcpServers: mapped.mcpServers,
+    execTrust: args.execTrust,
+    adapter: args.capabilityAgent as never,
+  });
+
+  if (withheld.length > 0) {
+    log.warn(
+      {
+        runId: args.runId,
+        execTrust: args.execTrust,
+        withheld: withheld.map((w) => `${w.refId}:${w.reason}`),
+      },
+      "agent MCP servers withheld (trust/exec-trust/transport) — persisted",
+    );
+  }
+
+  assertRequiredMcpServers(args.requiredMcpRefs ?? [], mcpServers, withheld);
+
+  return mcpServers;
+}
+
+// MCP facade injection (ADR-089 D9): the agent's sanctioned write channel —
+// triage/comments/relations over the ext API, authenticated by the per-launch
+// ephemeral token. The token rides the literal `env` channel (never logged,
+// never streamed, never in session/update). Returns null when the facade is
+// not runnable in this deployment — the caller decides whether that is fatal.
+export function agentFacadeMcpServer(
+  tokenSecret: string,
+  toolset:
+    | "project-run"
+    | "company"
+    | "vault"
+    | "flow-node"
+    | "product-artifact"
+    | "product-flow"
+    | "scratch-ask"
+    | "scratch-knowledge"
+    | "scratch-private-knowledge"
+    | undefined,
+): AgentMcpServer | null {
+  const launch = resolveFacadeLaunch();
+
+  if (!launch) return null;
+
+  return {
+    ...agentFacadeDescriptor(
+      tokenSecret,
+      toolset,
+      process.env.MAISTER_API_BASE_URL ?? "http://localhost:3000",
+    ),
+    ...launch,
+  };
+}
+
+function agentFacadeDescriptor(
+  tokenSecret: string,
+  toolset:
+    | "project-run"
+    | "company"
+    | "vault"
+    | "flow-node"
+    | "product-artifact"
+    | "product-flow"
+    | "scratch-ask"
+    | "scratch-knowledge"
+    | "scratch-private-knowledge"
+    | undefined,
+  webOrigin: string,
+): AgentMcpServer {
+  return {
+    name: "maister",
+    platformOrigin: "maister_facade",
+    transport: "stdio",
+    env: {
+      MAISTER_API_BASE_URL: webOrigin,
+      MAISTER_PROJECT_TOKEN: tokenSecret,
+      ...(toolset === undefined ? {} : { MAISTER_MCP_TOOLSET: toolset }),
+    },
+  };
+}
+
+export async function agentFacadeMcpServerForRun(
+  db: ExecutionDb,
+  runId: string,
+  tokenSecret: string,
+  toolset:
+    | "project-run"
+    | "company"
+    | "vault"
+    | "flow-node"
+    | "product-artifact"
+    | "product-flow"
+    | "scratch-ask"
+    | "scratch-knowledge"
+    | "scratch-private-knowledge"
+    | undefined,
+): Promise<AgentMcpServer | null> {
+  const [owned] = await db
+    .select({
+      enrolledHost: executionHostEnrollments.hostId,
+      origin: executionHostInstances.origin,
+      assignedHost: executionAssignments.executionHostId,
+      isolationCaptureVersion: runs.isolationCaptureVersion,
+      isolationDecisions: runs.isolationDecisions,
+    })
+    .from(workspaces)
+    .innerJoin(runs, eq(runs.id, workspaces.runId))
+    .leftJoin(
+      executionAssignments,
+      and(
+        eq(executionAssignments.id, runs.executionAssignmentId),
+        eq(executionAssignments.runId, runs.id),
+        eq(executionAssignments.state, "active"),
+      ),
+    )
+    .leftJoin(
+      executionHostEnrollments,
+      eq(executionHostEnrollments.hostId, workspaces.executionHostId),
+    )
+    .leftJoin(
+      executionHostInstances,
+      eq(
+        executionHostInstances.instanceId,
+        executionHostEnrollments.instanceId,
+      ),
+    )
+    .where(
+      and(
+        eq(workspaces.runId, runId),
+        eq(workspaces.ownershipKind, "host_owned"),
+        isNull(workspaces.removedAt),
+      ),
+    )
+    .limit(1);
+
+  if (owned?.enrolledHost) {
+    if (owned.enrolledHost !== owned.assignedHost)
+      throw new MaisterError(
+        "PRECONDITION",
+        "The façade requires the Run's current execution host owner",
+        {
+          details: { reason: "workspace_facade_owner_changed" },
+        },
+      );
+    if (!owned.origin)
+      throw new MaisterError(
+        "CONFIG",
+        "The workspace supervisor has no enrollment origin",
+        {
+          details: { reason: "workspace_facade_web_origin_missing" },
+        },
+      );
+
+    return agentFacadeDescriptor(tokenSecret, toolset, owned.origin);
+  }
+  const requiresProtectedFacade = Boolean(
+    owned &&
+      owned.isolationCaptureVersion === 1 &&
+      requiresIsolation(owned.isolationDecisions),
+  );
+
+  if (
+    !owned ||
+    (!configuredSelectedExecutionEndpoint() && !requiresProtectedFacade)
+  )
+    return agentFacadeMcpServer(tokenSecret, toolset);
+
+  const origin = process.env.MAISTER_API_BASE_URL;
+
+  if (!origin)
+    throw new MaisterError(
+      "CONFIG",
+      "MAISTER_API_BASE_URL is required for an addressed MCP facade",
+      {
+        details: { reason: "workspace_facade_web_origin_missing" },
+      },
+    );
+
+  return agentFacadeDescriptor(tokenSecret, toolset, origin);
+}
+
+export async function prepareAgentSpecialistInputMedia(
+  db: ExecutionDb,
+  input: {
+    turn: Pick<AgentTurn, "id" | "runId" | "variant" | "ordinal">;
+    client: AgentExecution["client"];
+    existingBlockCount: number;
+    signal?: AbortSignal;
+  },
+) {
+  if (input.turn.variant !== "initial" || input.turn.ordinal !== 0) {
+    return { contentBlocks: [], objectIds: [] };
+  }
+
+  return materializeSpecialistInputAttachments(db, {
+    client: input.client,
+    runId: input.turn.runId,
+    scopeKey: `agent-initial:${input.turn.runId}:${input.turn.id}`,
+    existingBlockCount: input.existingBlockCount,
+    signal: input.signal,
+  });
+}
+
+async function dispatchStoredAgentTurn(
+  db: ExecutionDb,
+  execution: AgentExecution,
+  turn: AgentTurn,
+  sessionId: string,
+  signal?: AbortSignal,
+  specialistPlacementId?: string,
+  transport?: ExecutionHosts["transport"],
+  yieldOnPendingIntegrity?: boolean,
+): Promise<void> {
+  signal?.throwIfAborted();
+  const draft = turn.variant === "consensus_draft";
+
+  observeOwnedAgentSession(
+    db,
+    execution,
+    turn,
+    sessionId,
+    signal,
+    specialistPlacementId,
+  );
+  await waitForPromptIncarnation(db, execution.client, sessionId, signal);
+  try {
+    await assertOperationalDispatchIntegrity(db, turn.runId, {
+      verifyPhase: "pre_prompt",
+      assignmentId: execution.client.assignment.id,
+      dispatchKey: `pre_prompt:${execution.client.assignment.id}:${turn.id}`,
+      yieldWhenPending: yieldOnPendingIntegrity,
+      ...(transport ? { transport } : {}),
+      signal,
+    });
+  } catch (error) {
+    if (error instanceof OperationalIntegrityVerifyPendingError) throw error;
+    if (
+      await recordAgentDispatchIntegrityFailure(
+        db,
+        {
+          runId: turn.runId,
+          assignmentId: execution.client.assignment.id,
+          turnId: turn.id,
+          hostSessionId: sessionId,
+        },
+        error,
+      )
+    )
+      return;
+    throw error;
+  }
+  const recipient = { turn, client: execution.client };
+  const resources = await prepareAgentQuestionMedia(db, recipient, signal);
+  const specialistMedia = await prepareAgentSpecialistInputMedia(db, {
+    turn,
+    client: execution.client,
+    existingBlockCount: 1 + (resources?.length ?? 0),
+    signal,
+  });
+  const allMediaBlocks = [
+    ...(resources ?? []).map(({ objectId, name, mimeType }) => ({
+      type: "runtime_object" as const,
+      objectId,
+      name,
+      mimeType,
+    })),
+    ...specialistMedia.contentBlocks,
+  ];
+  const handle = await execution.client.prompt(
+    sessionId,
+    {
+      stepId: "agent",
+      prompt: turn.prompt,
+      ...(allMediaBlocks.length > 0 && {
+        contentBlocks: [
+          { type: "text" as const, text: turn.prompt },
+          ...allMediaBlocks,
+        ],
+      }),
+    },
+    {
+      admitOwner: async (tx) => {
+        if (resources) await assertAgentQuestionMedia(tx, recipient, resources);
+        if (specialistMedia.objectIds.length > 0) {
+          await assertRuntimeObjectsReferenceable(
+            tx,
+            specialistMedia.objectIds,
+          );
+        }
+
+        return draft
+          ? admitConsensusDraftPrompt(tx, execution.client, sessionId, turn.id)
+          : admitAgentTurnPrompt(tx, execution.client, sessionId, turn.id);
+      },
+    },
+  );
+
+  if (turn.prompt.includes("## MAIster memory-authoring ("))
+    await recordRunMemoryAuthoringDelivery(
+      db,
+      turn.runId,
+      handle.commandId,
+      turn.prompt,
+    );
+  await (draft ? waitForConsensusDraftPrompt : waitForAgentPrompt)(
+    db,
+    execution.client,
+    handle.commandId,
+    signal,
+  );
+}
+
+function observeOwnedAgentSession(
+  db: ExecutionDb,
+  execution: AgentExecution,
+  turn: AgentTurn,
+  sessionId: string,
+  signal?: AbortSignal,
+  specialistPlacementId?: string,
+): void {
+  const started = observeAgentSession({
+    db,
+    execution,
+    runId: turn.runId,
+    sessionId,
+    turnId: turn.id,
+    ...(signal ? { signal } : {}),
+    ...(specialistPlacementId ? { specialistPlacementId } : {}),
+  });
+
+  log.info(
+    { runId: turn.runId, turnId: turn.id, sessionId, started },
+    "agent-owned-session-observing",
+  );
+}
+
+// M37 Phase 8 (ADR-099): overridePrompt re-messages a parked persistent
+// child with a fresh turn instead of rebuilding the definition prompt. The
+// session resumes via run.acpSessionId and re-parks on the next end_turn.
+type AgentSessionStartOptions = {
+  db?: Db;
+  executionHosts?: ExecutionHosts;
+  overridePrompt?: string;
+  agentTurnId?: string;
+  signal?: AbortSignal;
+  yieldOnPendingIntegrity?: boolean;
+  // ADR-166: the generation the caller's claim minted. Absent (the launch
+  // dispatch, a scheduler promotion), the run's active pointer is bound.
+  assignmentId?: string | null;
+};
+
+// Drives one standalone agent session end-to-end: spawn (resume-aware),
+// prompt, then consume supervisor events until a terminal transition.
+export async function startAgentSession(
+  runId: string,
+  opts: AgentSessionStartOptions = {},
+): Promise<void> {
+  const db = opts.db ?? getDb();
+  const executionHosts = opts.executionHosts ?? createExecutionHosts({ db });
+  const [source] = await db
+    .select({
+      assignmentId: runs.executionAssignmentId,
+      resultContract: runs.resultContract,
+      knowledgeAccess: runs.knowledgeAccess,
+      companyId: runs.companyId,
+      agentKind: runs.agentKind,
+      projectId: runs.projectId,
+      status: runs.status,
+    })
+    .from(runs)
+    .where(eq(runs.id, runId));
+  const expectedAssignmentId =
+    opts.assignmentId === undefined
+      ? (source?.assignmentId ?? null)
+      : opts.assignmentId;
+
+  if (
+    source?.agentKind === "operational" &&
+    source.projectId &&
+    expectedAssignmentId &&
+    source.status === "Running" &&
+    (await recoverAgentContinuationSettlement(
+      db,
+      executionHosts,
+      runId,
+      expectedAssignmentId,
+    ))
+  )
+    return;
+
+  try {
+    if (source?.projectId && source.status === "Running") {
+      const { assertExternalAgentDispatch } = await import("./external-launch");
+
+      await assertExternalAgentDispatch(db, runId);
+    }
+    const drive = (signal?: AbortSignal) =>
+      driveAgentSession(runId, {
+        ...opts,
+        signal,
+        assignmentId: expectedAssignmentId,
+        db,
+        executionHosts,
+      });
+
+    if (
+      source &&
+      (source.status === "Running" || source.status === "NeedsInput") &&
+      expectedAssignmentId &&
+      (source.companyId !== null || usesStructuredKnowledgeContext(source))
+    )
+      await withSpecialistExecutor(
+        db,
+        runId,
+        expectedAssignmentId,
+        drive,
+        opts.signal,
+      );
+    else await drive(opts.signal);
+  } catch (err) {
+    if (isPreparationIdentityRefusal(err)) {
+      log.error(
+        { runId, reason: "operational_preparation_identity_changed" },
+        "[FIX:preparation-identity] preserve the historical workspace and start a fresh attempt after diagnosis",
+      );
+      throw err;
+    }
+    if (err instanceof AgentPromptQuarantined) {
+      await endQuarantinedAgentRun(db, executionHosts, err.commandId);
+
+      return;
+    }
+    if (
+      isMaisterError(err) &&
+      err.details?.reason === "agent_continuation_settlement_pending"
+    )
+      return;
+    if (isTaskLaunchContention(err)) {
+      log.info(
+        {
+          runId,
+          reason: err.details?.reason,
+        },
+        "agent-preparation-deferred",
+      );
+
+      return;
+    }
+    if (
+      opts.signal?.aborted ||
+      isFencedError(err) ||
+      err instanceof SessionCreatePending ||
+      err instanceof AgentPromptContinuationPending ||
+      err instanceof PromptIncarnationPending ||
+      err instanceof OperationalIntegrityVerifyPendingError
+    )
+      throw err;
+    if (
+      await settleUndispatchedAgentFailure(db, runId, "agent_dispatch_failed", {
+        expectedAssignmentId,
+      })
+    )
+      return;
+    throw err;
+  }
+}
+
+/** ADR-184 amendment 2026-09-28: a prompt quarantined with no terminal
+ * evidence has no writer left — no feed will settle it and its owner never
+ * applies — so the driver that meets it ends the run. The session is stopped
+ * first: nothing reaps a live session under a `Crashed` agent run. A stop the
+ * host cannot confirm, or one a newer generation fences, leaves the run to
+ * the next driver; any other refusal means the session is already gone. */
+async function endQuarantinedAgentRun(
+  db: Db,
+  hosts: ExecutionHosts,
+  commandId: string,
+): Promise<void> {
+  const [command] = await db
+    .select()
+    .from(executionCommands)
+    .where(eq(executionCommands.id, commandId));
+
+  if (!command) return;
+  const logContext = {
+    runId: command.runId,
+    commandId,
+    causeCode: command.applicationError?.causeCode ?? null,
+  };
+
+  if (command.targetSessionId) {
+    try {
+      const client = await hosts.forAssignment({
+        id: command.executionAssignmentId,
+      });
+
+      await client.deleteSession(command.targetSessionId);
+    } catch (err) {
+      if (
+        isFencedError(err) ||
+        (isMaisterError(err) && err.code === "EXECUTOR_UNAVAILABLE")
+      ) {
+        log.warn(logContext, "agent-prompt-quarantine-stop-unconfirmed");
+
+        return;
+      }
+    }
+  }
+  const prepared = await prepareAgentRunFinalization(command.runId, "Crashed", {
+    db,
+    reason: "owner_poisoned",
+    closeOpenHitl: true,
+  });
+  const application = await db.transaction(async (tx: ExecutionDb) => {
+    const applied = await prepared.apply(tx);
+
+    if (applied.finalized)
+      await supersedeAgentMessage(
+        tx,
+        command.ownerRef as AdmittedAgentRef,
+        command.id,
+      );
+
+    return applied;
+  });
+
+  await prepared.afterCommit(application);
+  log.error(
+    { ...logContext, finalized: application.finalized },
+    "agent-prompt-quarantined",
+  );
+}
+
+async function driveAgentSession(
+  runId: string,
+  opts: AgentSessionStartOptions,
+): Promise<void> {
+  opts.signal?.throwIfAborted();
+  const _db = opts.db ?? getDb();
+  const hosts = opts.executionHosts ?? createExecutionHosts({ db: _db });
+
+  const runRows = await _db.select().from(runs).where(eq(runs.id, runId));
+  const baseRun = runRows[0];
+
+  if (!baseRun || baseRun.runKind !== "agent") {
+    throw new MaisterError("PRECONDITION", `run ${runId} is not an agent run`);
+  }
+  if (usesStructuredKnowledgeContext(baseRun))
+    assertNativeWorkspaceMode(baseRun.workspaceMode);
+
+  const assignmentId =
+    opts.assignmentId === undefined
+      ? (baseRun.executionAssignmentId ?? null)
+      : opts.assignmentId;
+  const specialistPlacementId =
+    assignmentId &&
+    (baseRun.companyId !== null || usesStructuredKnowledgeContext(baseRun))
+      ? assignmentId
+      : undefined;
+
+  if (assignmentId !== baseRun.executionAssignmentId)
+    throw new MaisterError(
+      "CONFLICT",
+      "The agent driver assignment was superseded",
+      {
+        details: { reason: "assignment_fenced", runId, assignmentId },
+      },
+    );
+
+  // M42 (ADR-114): runner snapshot + resume handle come from the run's ACTIVE
+  // session (run_sessions), not the dropped runs columns. Merge once so every
+  // downstream `run.*` read (incl. the consensus-draft child) sees live values.
+  const activeSession = await loadActiveRunSession(_db, runId);
+  let run = {
+    ...baseRun,
+    acpSessionId: activeSession?.acpSessionId ?? null,
+    runnerSnapshot: activeSession?.runnerSnapshot ?? null,
+    runnerId: activeSession?.runnerId ?? null,
+    capabilityAgent: activeSession?.capabilityAgent ?? null,
+    runnerResolutionTier: activeSession?.runnerResolutionTier ?? null,
+  };
+
+  if (!["Running", "NeedsInput"].includes(run.status)) {
+    log.warn(
+      { runId, status: run.status },
+      "startAgentSession skipped — run is not awaiting live agent work",
+    );
+
+    return;
+  }
+
+  let agentTurn: AgentTurn | undefined;
+
+  if (assignmentId) {
+    const historical = await findAgentPermissionResult(
+      _db,
+      runId,
+      assignmentId,
+    );
+
+    if (historical) {
+      await waitForHistoricalAgentPrompt(
+        _db,
+        hosts.transport,
+        historical,
+        opts.signal,
+      );
+
+      return;
+    }
+  }
+  if (opts.agentTurnId) {
+    [agentTurn] = await _db
+      .select()
+      .from(agentTurns)
+      .where(
+        and(eq(agentTurns.id, opts.agentTurnId), eq(agentTurns.runId, runId)),
+      );
+    if (!agentTurn || agentTurn.executionAssignmentId !== assignmentId)
+      throw new MaisterError(
+        "CONFLICT",
+        "agent message no longer owns the launch assignment",
+        { details: { runId, turnId: opts.agentTurnId } },
+      );
+  } else if (assignmentId) {
+    [agentTurn] = await _db
+      .select()
+      .from(agentTurns)
+      .where(
+        and(
+          eq(agentTurns.runId, runId),
+          eq(agentTurns.executionAssignmentId, assignmentId),
+          inArray(agentTurns.state, ["claimed", "dispatched"]),
+          inArray(agentTurns.variant, [...OWNED_TURN_VARIANTS]),
+        ),
+      )
+      .limit(1);
+    if (
+      !agentTurn &&
+      activeSession?.executionAssignmentId &&
+      activeSession.executionAssignmentId !== assignmentId
+    ) {
+      const [previous]: ExecutionAssignment[] = await _db
+        .select()
+        .from(executionAssignments)
+        .where(
+          eq(executionAssignments.id, activeSession.executionAssignmentId),
+        );
+
+      if (previous?.releasedReason === "parked") {
+        const [pending]: AgentTurn[] = await _db
+          .select()
+          .from(agentTurns)
+          .where(
+            and(eq(agentTurns.runId, runId), eq(agentTurns.state, "queued")),
+          )
+          .orderBy(asc(agentTurns.ordinal))
+          .limit(1);
+
+        if (pending) {
+          const placement = await resolveRunPlacementHost(_db, runId, {
+            transport: hosts.transport,
+          });
+          const claim = await claimAgentMessage(_db, pending.id, placement);
+
+          if (claim.kind !== "claimed") return;
+          agentTurn = claim.turn;
+        }
+      }
+    }
+  }
+  const overridePrompt = agentTurn?.prompt ?? opts.overridePrompt;
+
+  if (agentTurn) {
+    const execution = await bindAgentExecution(hosts, runId, assignmentId);
+
+    try {
+      await assertAgentResumeTurn(_db, agentTurn, execution.client.assignment);
+    } catch (error) {
+      if (
+        run.agentKind !== "operational" ||
+        !run.projectId ||
+        agentTurn.variant !== "resume" ||
+        agentTurn.commandId ||
+        !isMaisterError(error) ||
+        error.details?.reason !== "prompt_owner_invariant"
+      )
+        throw error;
+      const claim = await claimAgentContinuation(_db, {
+        runId,
+        assignmentId: execution.client.assignment.id,
+        logicalKey: agentTurn.logicalKey,
+      });
+
+      if (!claim) return;
+      if (claim.state === "settlement") {
+        await settleAgentContinuation(_db, hosts, claim);
+      } else {
+        await recordAgentContinuationFailure(_db, claim, error, null, {
+          runId,
+          stage: "resume_source",
+        });
+      }
+
+      return;
+    }
+    if (!agentTurn.commandId && !run.companyId)
+      await _db.transaction(async (tx: ExecutionDb) => {
+        if ((await lockVaultCutover(tx)) !== null)
+          await assertMemorySessionSources(tx, runId);
+      });
+    if (agentTurn.commandId) {
+      const [command] = await _db
+        .select()
+        .from(executionCommands)
+        .where(eq(executionCommands.id, agentTurn.commandId));
+
+      if (command?.targetSessionId)
+        observeOwnedAgentSession(
+          _db,
+          execution,
+          agentTurn,
+          command.targetSessionId,
+          opts.signal,
+          specialistPlacementId,
+        );
+      // A re-driven consensus draft must apply through the draft registry;
+      // the ordinary agent owner refuses the variant and poisons the turn.
+      await (
+        agentTurn.variant === "consensus_draft"
+          ? waitForConsensusDraftPrompt
+          : waitForAgentPrompt
+      )(_db, execution.client, agentTurn.commandId, opts.signal);
+
+      return;
+    }
+    if (run.status !== "Running") return;
+    const createOwner = {
+      variant: "agent" as const,
+      turnId: agentTurn.id,
+      promptOrdinal: agentTurn.ordinal,
+    };
+    const originalCreate = await latestOwnedCreate(_db, {
+      runId,
+      assignmentId: execution.client.assignment.id,
+      owner: createOwner,
+    });
+
+    if (originalCreate) {
+      try {
+        const session = await execution.client.createOwnedSession(
+          createOwner,
+          async () => {
+            throw new MaisterError(
+              "CONFLICT",
+              "retained agent creation lost its original request",
+              {
+                details: {
+                  runId,
+                  turnId: createOwner.turnId,
+                  commandId: originalCreate.id,
+                },
+              },
+            );
+          },
+          run.agentKind === "operational" && run.projectId
+            ? {
+                assertCommit: (tx) =>
+                  assertAgentCreateNotRefused(
+                    tx,
+                    runId,
+                    execution.client.assignment.id,
+                  ),
+              }
+            : undefined,
+        );
+
+        await dispatchStoredAgentTurn(
+          _db,
+          execution,
+          agentTurn,
+          session.sessionId,
+          opts.signal,
+          specialistPlacementId,
+          hosts.transport,
+          opts.yieldOnPendingIntegrity,
+        );
+      } catch (error) {
+        if (error instanceof AgentPromptQuarantined) throw error;
+        if (
+          isFencedError(error) ||
+          error instanceof SessionCreatePending ||
+          error instanceof AgentPromptContinuationPending ||
+          error instanceof PromptIncarnationPending ||
+          error instanceof OperationalIntegrityVerifyPendingError
+        ) {
+          log.warn(
+            { runId, turnId: agentTurn.id, commandId: originalCreate.id },
+            "agent create continuation retained for recovery",
+          );
+
+          return;
+        }
+        if (await settleAgentCreateFailure(_db, execution.client, agentTurn))
+          return;
+        throw error;
+      }
+
+      return;
+    }
+    const [live]: Array<{ hostSessionId: string }> = await _db
+      .select({ hostSessionId: runSessionIncarnations.hostSessionId })
+      .from(runSessionIncarnations)
+      .where(
+        and(
+          eq(runSessionIncarnations.runSessionId, agentTurn.runSessionId ?? ""),
+          eq(runSessionIncarnations.executionAssignmentId, assignmentId ?? ""),
+          inArray(runSessionIncarnations.state, [
+            ...ADMISSIBLE_PROMPT_INCARNATION_STATES,
+          ]),
+        ),
+      )
+      .limit(1);
+
+    if (live) {
+      await dispatchStoredAgentTurn(
+        _db,
+        execution,
+        agentTurn,
+        live.hostSessionId,
+        opts.signal,
+        specialistPlacementId,
+        hosts.transport,
+        opts.yieldOnPendingIntegrity,
+      );
+
+      return;
+    }
+  }
+
+  if (run.status !== "Running") return;
+  if (assignmentId && overridePrompt === undefined) {
+    const existingPrompt = await findInitialAgentPrompt(
+      _db,
+      runId,
+      assignmentId,
+    );
+
+    if (existingPrompt) {
+      const execution = await bindAgentExecution(hosts, runId, assignmentId);
+
+      await waitForAgentPrompt(
+        _db,
+        execution.client,
+        existingPrompt,
+        opts.signal,
+      );
+
+      return;
+    }
+  }
+  const projectEventSource =
+    !agentTurn &&
+    overridePrompt === undefined &&
+    !run.acpSessionId &&
+    run.companyId === null &&
+    run.projectId !== null &&
+    run.triggerSource === "domain_event" &&
+    run.triggerEventId !== null
+      ? {
+          projectId: run.projectId,
+          eventId: run.triggerEventId,
+          scratchRunId: scratchAutomationTriggerRunId(run.triggerPayload),
+        }
+      : null;
+
+  if (projectEventSource)
+    await assertProjectAutomationSourceAvailable(
+      _db,
+      projectEventSource.projectId,
+      projectEventSource.eventId,
+      projectEventSource.scratchRunId,
+    );
+
+  const companyContext =
+    run.companyId != null
+      ? await _db.transaction((tx: ExecutionDb) =>
+          loadCompanyAgentSessionContext(tx, runId),
+        )
+      : null;
+  const draftPayload = consensusDraftPayload(run);
+  const projectRows = companyContext
+    ? []
+    : await _db.select().from(projects).where(eq(projects.id, run.projectId));
+  const project = projectRows[0];
+
+  if (!project && !companyContext) {
+    await finalizeAgentRun(runId, "Failed", {
+      db: _db,
+      expectedAssignmentId: assignmentId,
+      reason: "project row vanished before spawn",
+    });
+
+    return;
+  }
+
+  if (!run.agentId) {
+    const delegation = runnerDelegationSnapshot(run.delegationSnapshot);
+    const snapshot = run.runnerSnapshot;
+
+    if (draftPayload?.participantKind === "runner" && delegation && snapshot) {
+      await startConsensusRunnerDraftSession({
+        db: _db,
+        hosts,
+        run,
+        project,
+        payload: draftPayload,
+        assignmentId,
+        snapshot,
+      });
+
+      return;
+    }
+
+    await finalizeAgentRun(runId, "Failed", {
+      db: _db,
+      expectedAssignmentId: assignmentId,
+      reason:
+        "agent run has no catalog agent and is not a valid consensus runner draft",
+    });
+
+    return;
+  }
+
+  const agentRows = await _db
+    .select()
+    .from(agents)
+    .where(eq(agents.id, run.agentId));
+  const agent = agentRows[0];
+
+  if (!agent) {
+    await finalizeAgentRun(runId, "Failed", {
+      db: _db,
+      expectedAssignmentId: assignmentId,
+      reason: "agent row vanished before spawn",
+    });
+
+    return;
+  }
+
+  try {
+    await assertTaskAdmissionForDispatch(_db, runId);
+  } catch (error) {
+    if (
+      !isMaisterError(error) ||
+      !String(error.details?.reason).startsWith("qualification_")
+    )
+      throw error;
+    await finalizeAgentRun(runId, "Failed", {
+      db: _db,
+      expectedAssignmentId: assignmentId,
+      reason: "qualification_stale",
+    });
+
+    return;
+  }
+
+  // RD4: the effective definition resolves AGAIN at spawn — the project's
+  // pin is the source of truth for the prompt body and the workspace axis.
+  let effective: EffectiveAgentDefinition;
+  let retryRecipe: Awaited<ReturnType<typeof frozenRetryRecipe>> = null;
+
+  try {
+    if (!companyContext && run.retryOfRunId)
+      retryRecipe = await frozenRetryRecipe(_db, run.id);
+    effective =
+      companyContext?.effective ??
+      retryRecipe?.definition ??
+      (await frozenTaskAgentDefinition(_db, run)) ??
+      frozenOperationalDefinition(run) ??
+      (run.projectAgentProfile
+        ? await resolveCapturedProjectAgentDefinition(_db, {
+            agentId: run.agentId,
+            projectId: run.projectId,
+            packageInstallId: run.projectAgentProfile.packageInstallId,
+          })
+        : await resolveEffectiveAgentDefinition(
+            {
+              agentId: run.agentId as string,
+              projectId: run.projectId as string,
+            },
+            _db,
+          ));
+  } catch (err) {
+    log.error(
+      { runId, err: err instanceof Error ? err.message : String(err) },
+      "agent effective definition unresolved",
+    );
+    await finalizeAgentRun(runId, "Failed", {
+      db: _db,
+      expectedAssignmentId: assignmentId,
+      reason: "effective_definition_unresolved",
+    });
+
+    return;
+  }
+
+  const replacementReadOnly =
+    retryRecipe?.version === 2 ? retryRecipe.replacement?.readOnly : undefined;
+
+  // M37 (ADR-100): use the workspace axis the run ACTUALLY launched with
+  // (persisted at insert — a delegation override OR the agent-def default), not a
+  // re-derivation from the agent def, which would diverge from an overriding
+  // delegation (wrong cwd / readOnlySession). Falls back to the def for rows that
+  // predate agent_workspace.
+  const workspace = (run.agentWorkspace ?? effective.parsed.workspace) as
+    "none" | "repo_read" | "worktree";
+
+  if (
+    (run.agentKind === "operational" || run.taskLaunchIntentId) &&
+    !assignmentId
+  )
+    throw new MaisterError(
+      "CONFLICT",
+      "Operational preparation requires a current assignment",
+      { details: { reason: "assignment_fenced", runId } },
+    );
+  const [addressedWorkspace] =
+    run.projectId || run.companyId
+      ? await _db
+          .select({ id: workspaces.id })
+          .from(workspaces)
+          .where(
+            and(
+              eq(workspaces.runId, runId),
+              eq(workspaces.ownershipKind, "host_owned"),
+              isNull(workspaces.removedAt),
+            ),
+          )
+      : [];
+  const companyWorkspace =
+    companyContext && !addressedWorkspace
+      ? await operationalWorkspace(_db, run)
+      : null;
+  if (addressedWorkspace && companyContext?.installation) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Installation-scoped company specialists cannot run on remote execution hosts",
+      {
+        details: {
+          reason: "installation_toolset_remote_unsupported",
+          runId,
+        },
+      },
+    );
+  }
+
+  if (run.projectId && !addressedWorkspace) {
+    requireLocalProjectPath(project.repoPath, "agents/launch:dispatch");
+  }
+  if (addressedWorkspace && run.agentKind === "operational") {
+    assertRemoteOperationalProfileSupported({
+      agentId: run.agentId,
+      workspace,
+      definition: effective.parsed,
+      persistent: run.persistent,
+      workspaceMode: run.workspaceMode,
+    });
+    if (
+      !isOperationalHostBaselineV3(run.operationalIntegrityBaseline) ||
+      run.operationalIntegrityBaseline.generation < 1
+    ) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Remote operational dispatch requires a committed clean V3 integrity baseline",
+        {
+          details: { reason: "operational_integrity_refused", runId },
+        },
+      );
+    }
+  }
+  let preparation: Awaited<ReturnType<typeof openAgentPreparation>> | null =
+    null;
+  let continuation: Awaited<ReturnType<typeof claimAgentContinuation>> = null;
+  let handedOff = false;
+  let preparationCommit: string | null = null;
+  const packageCapture: {
+    current: Awaited<ReturnType<typeof captureTaskAgentPackage>> | null;
+  } = { current: null };
+  let preparationWorkspace: Readonly<{
+    cwd: string;
+    repoPath: string | null;
+    resourceKind: OperationalResourceKind;
+  }> | null = null;
+  let operationalSpawnStage = "workspace_acquisition";
+  let preparationContext: OperationalProbeContext = {
+    runId,
+    ...(assignmentId ? { assignmentId } : {}),
+  };
+
+  try {
+    if (
+      !addressedWorkspace &&
+      (run.agentKind === "operational" || run.taskLaunchIntentId) &&
+      assignmentId
+    ) {
+      const [assignment] = await _db
+        .select({
+          epoch: executionAssignments.epoch,
+          placementReason: executionAssignments.placementReason,
+        })
+        .from(executionAssignments)
+        .where(eq(executionAssignments.id, assignmentId));
+
+      preparationContext = {
+        ...preparationContext,
+        ...(assignment ? { assignmentEpoch: assignment.epoch } : {}),
+      };
+      if (
+        run.agentKind === "operational" &&
+        run.projectId &&
+        (assignment?.placementReason !== "launch" ||
+          (agentTurn !== undefined && agentTurn !== null))
+      ) {
+        continuation = await claimAgentContinuation(_db, {
+          runId,
+          assignmentId,
+          logicalKey: agentTurn?.logicalKey ?? `prepare:${assignmentId}`,
+        });
+        if (!continuation) return;
+        if (continuation.state === "settlement") {
+          const settlement = continuation;
+
+          continuation = null;
+
+          return await settleAgentContinuation(_db, hosts, settlement);
+        }
+        requireOperationalContinuationWitness(run.operationalIntegrityBaseline);
+      }
+      const ownedWorkspace = run.taskLaunchIntentId
+        ? await taskAgentPreparationWorkspace(_db, run)
+        : await operationalWorkspace(_db, run);
+
+      preparationWorkspace = {
+        ...ownedWorkspace,
+        repoPath:
+          "ownerKind" in ownedWorkspace &&
+          ownedWorkspace.ownerKind === "company"
+            ? null
+            : ownedWorkspace.repoPath,
+      };
+      preparation = await openAgentPreparation(_db, {
+        runId,
+        assignmentId,
+        ...preparationWorkspace,
+        turnId: agentTurn?.id,
+      });
+      run = { ...run, ...preparation.run };
+      preparationCommit = preparation.operation.resolvedCommit;
+      preparationContext = {
+        ...preparationContext,
+        assignmentEpoch: preparation.operation.assignmentEpoch,
+        preparationId: preparation.operation.id,
+      };
+    }
+    operationalSpawnStage = "checkout";
+    await (preparation
+      ? preparation.runEffect(prepareAndDispatch)
+      : prepareAndDispatch());
+  } catch (originalError) {
+    const error = packageCapture.current
+      ? await releaseTaskAgentCaptureAfterFailure(
+          packageCapture.current,
+          originalError,
+          { ...preparationContext, stage: operationalSpawnStage },
+        )
+      : originalError;
+
+    packageCapture.current = null;
+    if (continuation && !handedOff) {
+      if (isFencedError(error)) throw error;
+      await recordAgentContinuationFailure(
+        _db,
+        continuation,
+        error,
+        preparation,
+        { ...preparationContext, stage: operationalSpawnStage },
+      );
+
+      return;
+    }
+    if (
+      (run.agentKind !== "operational" && !run.taskLaunchIntentId) ||
+      isFencedError(error) ||
+      isPreparationIdentityRefusal(error) ||
+      isTaskLaunchContention(error)
+    ) {
+      await releaseAgentPreparationAfterFailure(preparation, error, {
+        ...preparationContext,
+        stage: operationalSpawnStage,
+      });
+      throw error;
+    }
+    if (preparation && !preparation.isHeld()) throw error;
+    const infrastructureFailure = operationalFailureDiagnostic(error, {
+      ...preparationContext,
+      stage: operationalSpawnStage,
+    });
+
+    await recordAgentPreparationFailure(preparation, error, {
+      ...preparationContext,
+      stage: operationalSpawnStage,
+    });
+    const ownedPreparation = preparation;
+    const settled = await withoutGitOwnership(() =>
+      ownedPreparation
+        ? settleAgentPreparationFailure(_db, runId, ownedPreparation, error, {
+            ...preparationContext,
+            stage: operationalSpawnStage,
+          })
+        : settleUndispatchedAgentFailure(
+            _db,
+            runId,
+            "agent_workspace_prepare_failed",
+            {
+              ...(assignmentId ? { expectedAssignmentId: assignmentId } : {}),
+              causeReason:
+                isMaisterError(error) &&
+                typeof error.details?.reason === "string"
+                  ? error.details.reason
+                  : "operational_preparation_failed",
+              infrastructureFailure,
+            },
+          ),
+    );
+
+    if (!settled) throw error;
+  } finally {
+    await packageCapture.current?.release();
+    await preparation?.release();
+  }
+
+  async function prepareAndDispatch(): Promise<void> {
+    if (run.taskLaunchIntentId) {
+      packageCapture.current = await captureTaskAgentPackage(_db, run);
+      effective = packageCapture.current.definition;
+    }
+    let cwd: string | null;
+
+    if (
+      replacementReadOnly &&
+      [project.repoPath, preparationWorkspace?.repoPath].some(
+        (repoPath) =>
+          contentDigest(repoPath) !== replacementReadOnly.repositorySha256,
+      )
+    )
+      throw new MaisterError(
+        "PRECONDITION",
+        "The read-only replacement repository changed after admission",
+        {
+          details: { reason: "launch_workspace_changed" },
+        },
+      );
+
+    if (addressedWorkspace) {
+      cwd = null;
+    } else if (companyWorkspace) {
+      cwd = companyWorkspace.cwd;
+      await mkdir(cwd, { recursive: true });
+    } else if (workspace === "repo_read" && effective.parsed.workspaceRef) {
+      // ADR-090 rework: ephemeral detached checkout at the trigger-derived ref
+      // — the user's checkout is never switched; removed at the terminal choke.
+      cwd =
+        preparationWorkspace?.cwd ??
+        agentReadOnlyWorkdirPath(project.slug, runId);
+      if (replacementReadOnly) preparationCommit = replacementReadOnly.commit;
+
+      try {
+        if (!(
+          (run.agentKind === "operational" || run.taskLaunchIntentId) &&
+          run.operationalIntegrityBaseline
+        )) {
+          const committish =
+            replacementReadOnly?.commit ??
+            preparation?.operation.resolvedCommit ??
+            (await resolveWorkspaceRefCommittish(_db, {
+              agentId: run.agentId as string,
+              projectId: project.id,
+              workspaceRef: effective.parsed.workspaceRef,
+              taskQualificationSnapshot: run.taskQualificationSnapshot,
+              repoPath: requireLocalProjectPath(
+                project.repoPath,
+                "agents/launch",
+              ),
+              trigger: {
+                source: run.triggerSource as AgentTriggerSource,
+                eventId: run.triggerEventId as number | bigint | null,
+                payload: run.triggerPayload as Record<string, unknown> | null,
+              },
+            }));
+
+          if (preparation) {
+            preparationCommit = committish;
+            let existing = false;
+
+            try {
+              await lstat(cwd);
+              existing = true;
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+                throw error;
+            }
+            if (existing && !preparation.previous?.resolvedCommit)
+              throw new MaisterError(
+                "PRECONDITION",
+                "Preserve the unowned checkout and inspect its preparation history before retrying",
+                {
+                  details: {
+                    reason: "operational_preparation_inventory_required",
+                  },
+                },
+              );
+            if (existing) {
+              const options = {
+                timeout: 30_000,
+                maxBuffer: 1024 * 1024,
+                env: { ...process.env, LC_ALL: "C", GIT_OPTIONAL_LOCKS: "0" },
+              };
+              const head = await executeRepositoryGit(
+                cwd,
+                ["rev-parse", "--verify", "HEAD"],
+                options,
+              );
+              const status = await executeRepositoryGit(
+                cwd,
+                [
+                  "status",
+                  "--porcelain=v1",
+                  "--untracked-files=all",
+                  "--ignored",
+                ],
+                options,
+              );
+
+              if (head.stdout.trim() !== committish || status.stdout.length > 0)
+                throw new MaisterError(
+                  "PRECONDITION",
+                  "Preserve the checkout; its pristine preparation identity cannot be verified",
+                  {
+                    details: {
+                      reason: "operational_preparation_inventory_required",
+                    },
+                  },
+                );
+            }
+            await preparation.advance({
+              phase: "claimed",
+              resolvedCommit: committish,
+            });
+            if (!existing)
+              await addDetachedWorktree({
+                projectRepoPath: requireLocalProjectPath(
+                  project.repoPath,
+                  "agents/launch",
+                ),
+                worktreePath: cwd,
+                committish,
+              });
+            await preparation.advance({
+              phase: "checkout_ready",
+              resolvedCommit: committish,
+            });
+          } else {
+            await removeWorktree({
+              projectRepoPath: requireLocalProjectPath(
+                project.repoPath,
+                "agents/launch",
+              ),
+              worktreePath: cwd,
+              force: true,
+            });
+            await addDetachedWorktree({
+              projectRepoPath: requireLocalProjectPath(
+                project.repoPath,
+                "agents/launch",
+              ),
+              worktreePath: cwd,
+              committish,
+            });
+          }
+        }
+      } catch (err) {
+        if (preparation) throw err;
+        log.error(
+          { runId, err: err instanceof Error ? err.message : String(err) },
+          "agent read-only checkout failed",
+        );
+        await finalizeAgentRun(runId, "Failed", {
+          db: _db,
+          expectedAssignmentId: assignmentId,
+          reason: "repo_read_checkout_failed",
+        });
+
+        return;
+      }
+    } else if (workspace === "repo_read") {
+      cwd =
+        preparationWorkspace?.cwd ??
+        requireLocalProjectPath(project.repoPath, "agents/launch");
+      if (replacementReadOnly) {
+        if (!cwd)
+          throw new MaisterError(
+            "PRECONDITION",
+            "The replacement checkout has no local owner",
+            {
+              details: { reason: "launch_workspace_changed" },
+            },
+          );
+        preparationCommit = replacementReadOnly.commit;
+        assertPreparationCommit(
+          preparationCommit,
+          await resolveBaseCommit({ projectRepoPath: cwd, baseRef: "HEAD" }),
+        );
+        if ((await statusPorcelain({ worktreePath: cwd })).trim())
+          throw new MaisterError(
+            "PRECONDITION",
+            "The read-only replacement checkout must remain clean",
+            {
+              details: { reason: "launch_workspace_changed" },
+            },
+          );
+      }
+    } else if (workspace === "worktree") {
+      // M37 Phase 10 (ADR-099): a shared-mode child resolves the tree from its
+      // root_run_id (a reusing sibling has NO workspaces row of its own — the
+      // allocator owns it under the UNIQUE worktree_path), so the shared path is
+      // computed deterministically rather than read back.
+      if (run.workspaceMode === "shared" && run.rootRunId) {
+        cwd =
+          preparationWorkspace?.cwd ??
+          sharedAgentWorktreePath(project.slug, run.rootRunId as string);
+      } else {
+        const wsRows = await _db
+          .select({ worktreePath: workspaces.worktreePath })
+          .from(workspaces)
+          .where(eq(workspaces.runId, runId));
+
+        cwd =
+          preparationWorkspace?.cwd ??
+          wsRows[0]?.worktreePath ??
+          agentWorkdirPath(project.slug, runId);
+      }
+    } else {
+      cwd = preparationWorkspace?.cwd ?? agentWorkdirPath(project.slug, runId);
+      await mkdir(cwd, { recursive: true });
+    }
+
+    const replacementWorktree =
+      retryRecipe?.version === 2
+        ? retryRecipe.replacement?.worktree
+        : undefined;
+
+    if (
+      cwd !== null &&
+      (run.taskLaunchIntentId || replacementWorktree) &&
+      workspace === "worktree"
+    ) {
+      const sharedOwner =
+        run.workspaceMode === "shared" && run.rootRunId
+          ? await findSharedTreeWorkspace(_db, run.rootRunId)
+          : null;
+      const [ownedWorkspace] = await _db
+        .select()
+        .from(workspaces)
+        .where(
+          sharedOwner
+            ? eq(workspaces.id, sharedOwner.id)
+            : eq(workspaces.runId, runId),
+        );
+
+      if (
+        !ownedWorkspace ||
+        ownedWorkspace.removedAt ||
+        !ownedWorkspace.baseCommit ||
+        ownedWorkspace.worktreePath !== cwd
+      )
+        throw new MaisterError(
+          "PRECONDITION",
+          "Accepted agent workspace identity is incomplete",
+          { details: { reason: "launch_workspace_changed" } },
+        );
+      if (replacementWorktree) {
+        const [sameRepository] = (
+          await _db.execute(sql`
+          SELECT task_launch_admission_digest(to_jsonb(${project.repoPath}::text))=${replacementWorktree.repositorySha256} AS matches
+        `)
+        ).rows;
+
+        if (
+          sameRepository?.matches !== true ||
+          ownedWorkspace.parentRepoPath !== project.repoPath ||
+          ownedWorkspace.baseCommit !== replacementWorktree.baseCommit ||
+          ownedWorkspace.baseBranch !== replacementWorktree.baseBranch
+        )
+          throw new MaisterError(
+            "PRECONDITION",
+            "The replacement worktree no longer matches its admitted source",
+            {
+              details: { reason: "launch_workspace_changed" },
+            },
+          );
+      }
+      const existing = (
+        await listWorktrees(ownedWorkspace.parentRepoPath)
+      ).find((tree) => tree.path === cwd);
+
+      if (!existing && run.workspaceMode === "shared")
+        throw new MaisterError(
+          "PRECONDITION",
+          "Preserve the missing shared agent checkout for root-owner recovery",
+          { details: { reason: "launch_workspace_changed" } },
+        );
+      if (!existing) {
+        await preparation?.advance({
+          phase: "claimed",
+          resolvedCommit: ownedWorkspace.baseCommit,
+        });
+        await addWorktree({
+          projectRepoPath: ownedWorkspace.parentRepoPath,
+          worktreePath: cwd,
+          branch: ownedWorkspace.branch,
+          startPoint: ownedWorkspace.baseCommit,
+          provenance: {
+            version: 2,
+            runId,
+            parentRepoPath: ownedWorkspace.parentRepoPath,
+            projectId: project.id,
+            branch: ownedWorkspace.branch,
+            workspaceKind: "agent",
+            createdAt: new Date().toISOString(),
+          },
+        });
+      }
+      await ensureWorktreeProvenance({
+        worktreePath: cwd,
+        metadata: { runId: sharedOwner?.runId ?? runId },
+      });
+      if (
+        run.workspaceMode !== "shared" &&
+        !run.operationalIntegrityBaseline &&
+        ((await resolveBaseCommit({
+          projectRepoPath: cwd,
+          baseRef: "HEAD",
+        })) !== ownedWorkspace.baseCommit ||
+          (await statusPorcelain({ worktreePath: cwd })).trim())
+      )
+        throw new MaisterError(
+          "PRECONDITION",
+          "Preserve the accepted agent checkout; its pristine identity changed",
+          { details: { reason: "launch_workspace_changed" } },
+        );
+      const currentCommit = sharedOwner
+        ? await resolveBaseCommit({ projectRepoPath: cwd, baseRef: "HEAD" })
+        : ownedWorkspace.baseCommit;
+
+      await preparation?.advance({
+        phase: "checkout_ready",
+        resolvedCommit: currentCommit,
+      });
+      preparationCommit = currentCommit;
+    }
+
+    const snapshot = run.runnerSnapshot;
+
+    if (!snapshot) {
+      await finalizeAgentRun(runId, "Failed", {
+        db: _db,
+        expectedAssignmentId: assignmentId,
+        reason: "run has no runner snapshot",
+      });
+
+      return;
+    }
+
+    operationalSpawnStage = "baseline";
+
+    try {
+      let integrityBaseline: OperationalIntegrityBaseline | null =
+        asLocalOperationalBaseline(run.operationalIntegrityBaseline);
+
+      const prepareAttachedContextMounts = async (): Promise<
+        ContextMountSnapshot[]
+      > => {
+        if (companyContext) return [];
+        // ADR-157 (T30): read-only sibling-repo mounts for a platform-agent run. The
+        // declaration is the PROJECT ATTACHMENT's `context_repos` — the definition's
+        // `recommended` bindings are prefill for the attach dialog only and can never
+        // name a real project by themselves (package slugs are not portable).
+        // D11: no launching user exists here, so consent was the attach-time admin
+        // action (`authorizeContextRepos` on the attach route) — not re-checked.
+        // FLAT single-table read (V14): a multi-table select mis-maps same-named
+        // columns in the app runtime.
+        const contextRepoLinks = await _db
+          .select({ contextRepos: agentProjectLinks.contextRepos })
+          .from(agentProjectLinks)
+          .where(
+            and(
+              eq(agentProjectLinks.agentId, agent.id),
+              eq(agentProjectLinks.projectId, project.id),
+            ),
+          );
+
+        const prepare =
+          run.agentKind === "operational"
+            ? prepareOperationalContextMounts
+            : prepareContextMounts;
+
+        return prepare({
+          db: _db,
+          runId,
+          consumingProjectSlug: project.slug as string,
+          decls: contextRepoLinks[0]?.contextRepos as ContextRepoDecl[] | null,
+          consent: { kind: "attach-time" },
+        });
+      };
+      let contextMounts = run.contextMounts ?? [];
+
+      if (cwd && run.agentKind === "operational" && !integrityBaseline) {
+        if (contextMounts.length > 0)
+          throw new MaisterError(
+            "PRECONDITION",
+            "Operational context mounts have no frozen baseline; preserve them for diagnosis before retrying",
+            { details: { reason: "operational_context_baseline_missing" } },
+          );
+        contextMounts = await prepareAttachedContextMounts();
+      }
+
+      if (
+        cwd &&
+        (run.agentKind === "operational" ||
+          (run.taskLaunchIntentId && !integrityBaseline))
+      ) {
+        if (integrityBaseline) {
+          assertPreparationCommit(preparationCommit, integrityBaseline.head);
+          const verdict =
+            integrityBaseline.generation > 0
+              ? await inspectOperationalRun(
+                  _db,
+                  { ...run, contextMounts },
+                  "dispatch",
+                )
+              : await inspectOperationalContexts(
+                  _db,
+                  {
+                    ...run,
+                    contextMounts,
+                  },
+                  "dispatch",
+                );
+
+          if (verdict.verdict !== "clean")
+            throw new MaisterError(
+              "PRECONDITION",
+              "operational workspace changed before continuation",
+              {
+                details: {
+                  reason: "operational_integrity_refused",
+                  reasons: verdict.reasonCodes,
+                  integrityLimit: verdict.integrityLimit,
+                },
+              },
+            );
+        } else if (!integrityBaseline) {
+          if (run.taskLaunchIntentId)
+            await assertTaskAgentPreparationSource(_db, run);
+          integrityBaseline = await captureOperationalBaseline(
+            _db,
+            cwd,
+            preparationWorkspace?.resourceKind ?? operationalResourceKind(run),
+            {
+              legacyEphemeral: run.agentKind !== "operational",
+              context: {
+                ...preparationContext,
+                stage: "baseline",
+              },
+            },
+          );
+          assertPreparationCommit(preparationCommit, integrityBaseline.head);
+          integrityBaseline = {
+            ...integrityBaseline,
+            owner:
+              companyWorkspace?.ownerKind === "company"
+                ? {
+                    kind: "company",
+                    companyId: companyWorkspace.companyId,
+                    runId,
+                    cwd,
+                    runtimePath: companyWorkspace.runtimePath,
+                  }
+                : {
+                    cwd,
+                    repoPath:
+                      preparationWorkspace?.repoPath ?? project.repoPath,
+                    projectSlug: project.slug,
+                  },
+            contextMounts: await captureOperationalContextMounts(
+              _db,
+              contextMounts,
+            ),
+          };
+          await preparation?.publishBaseline(integrityBaseline);
+        }
+        if (run.operationalIntegrityBaseline)
+          await preparation?.advance({
+            phase: "baseline_ready",
+            generation: integrityBaseline!.generation,
+          });
+      }
+      // ADR-090 L2 (materialize-only): instructed deny rules in the session
+      // cwd; manifest-tracked and restored at the terminal choke point.
+      if (cwd && workspace !== "worktree") {
+        await materializeAgentReadOnlySettings(
+          cwd,
+          snapshot.adapter,
+          runId,
+          companyWorkspace ? snapshot.model : undefined,
+        ).catch((err: unknown) => {
+          if (run.agentKind === "operational") throw err;
+          log.warn(
+            { runId, err: err instanceof Error ? err.message : String(err) },
+            "L2 materialization failed — L1/L3 carry the contract",
+          );
+        });
+      }
+
+      operationalSpawnStage = "prompt";
+      if (usesStructuredKnowledgeContext(run))
+        await assertNativeRunKnowledgeInputs(_db, runId);
+      const installationMemory =
+        companyContext?.installation && assignmentId && !agentTurn
+          ? await _db.transaction((tx: ExecutionDb) =>
+              stageInstallationAgentMemory(
+                tx,
+                assignmentId,
+                runId,
+                Boolean(run.acpSessionId),
+              ),
+            )
+          : null;
+      const memory = companyContext
+        ? { legacy: null, vault: installationMemory }
+        : await _db.transaction(async (tx: ExecutionDb) => {
+            if ((await lockVaultCutover(tx)) === null)
+              return {
+                legacy: await applyAgentMemoryForLaunch(
+                  tx,
+                  run,
+                  project.slug as string,
+                  overridePrompt != null,
+                ),
+                vault: null,
+              };
+            if (agentTurn) return { legacy: null, vault: null };
+            if (!assignmentId)
+              throw new MaisterError(
+                "PRECONDITION",
+                "Agent memory requires an owned session",
+              );
+            const prepared = await stageProjectAgentMemory(
+              tx,
+              {
+                runId,
+                projectId: run.projectId as string,
+                agentId: run.agentId as string,
+                sessionKey: assignmentId,
+              },
+              Boolean(run.acpSessionId),
+            );
+
+            return {
+              legacy: null,
+              vault: prepared.mode === "vault" ? prepared.text : null,
+            };
+          });
+      const projectProfile =
+        !companyContext && run.projectAgentProfile
+          ? retainedProjectAgentProfile(run.projectAgentProfile, {
+              projectId: run.projectId,
+              agentId: run.agentId,
+              packageInstallId: effective.packageInstallId,
+            })
+          : null;
+
+      if (projectProfile)
+        log.info(
+          {
+            runId,
+            agentId: projectProfile.agentId,
+            packageInstallId: projectProfile.packageInstallId,
+            linkRevision: projectProfile.linkRevision,
+            promptOrigin: projectProfile.promptOrigin,
+            personaSha256: projectProfile.promptSha256,
+          },
+          "project agent persona resolved",
+        );
+      const ambient =
+        overridePrompt === undefined && !run.acpSessionId && !agentTurn
+          ? await resolveStandaloneAgentAmbientBlock({
+              db: _db,
+              runId,
+              run,
+              projectSlug: project?.slug ?? null,
+              companyContext,
+            })
+          : null;
+      const basePrompt = companyContext
+        ? [
+            buildCompanyAgentPrompt(companyContext),
+            installationMemory,
+            ambient?.promptBlock,
+          ]
+            .filter(Boolean)
+            .join("\n\n")
+        : await buildAgentPrompt(
+            _db,
+            effective.parsed,
+            run,
+            memory?.legacy,
+            memory?.vault,
+            ambient?.promptBlock,
+          );
+      const selectedPrompt =
+        overridePrompt === undefined
+          ? draftPayload
+            ? consensusAgentDraftPrompt(basePrompt, draftPayload)
+            : basePrompt
+          : memory?.vault && !agentTurn
+            ? [memory.vault, overridePrompt].join("\n\n")
+            : overridePrompt;
+      const completionPrompt = nativeFindingsCompletionPrompt(
+        run.resultContract,
+        operationalCompletionPrompt(run, selectedPrompt),
+      );
+
+      // RD7: the agent's capability_profile.mcps resolve through the existing
+      // platform/project catalog (precedence + exec-trust stdio gate) and ride
+      // createSession alongside the facade.
+      const contextPrompt = usesStructuredKnowledgeContext(run)
+        ? await appendSpecialistAssignmentContextPrompt(
+            _db,
+            runId,
+            null,
+            completionPrompt,
+          )
+        : completionPrompt;
+      const connected = projectProfile?.additionalMcpRefs.length
+        ? new Set(await connectedAgentMcpRefs(_db, project.id))
+        : new Set<string>();
+      const profileMcpServers = companyContext
+        ? []
+        : await resolveAgentProfileMcpServers({
+            db: _db,
+            projectId: project.id as string,
+            frozenTargets: projectProfile?.mcpTargets,
+            requiredMcpRefs:
+              projectProfile?.packageMcpRefs ??
+              effective.parsed.capabilityProfile?.mcps ??
+              [],
+            capabilityProfile: projectProfile
+              ? {
+                  ...effective.parsed.capabilityProfile,
+                  mcps: [
+                    ...new Set([
+                      ...projectProfile.packageMcpRefs,
+                      ...projectProfile.sharedMcps.map((item) => item.refId),
+                      ...projectProfile.additionalMcpRefs.filter((ref) =>
+                        connected.has(ref),
+                      ),
+                    ]),
+                  ],
+                }
+              : (effective.parsed.capabilityProfile ?? undefined),
+            capabilityAgent: snapshot.capabilityAgent as string,
+            execTrust: effective.execTrust,
+            runId,
+          });
+
+      // ADR-108 (M40): explicit agent guardrail hooks. Agent runs carry no
+      // execution-policy preset, so there is no `unattended` auto-arm — only what
+      // the agent definition declares (undefined when it declares none). Resolved
+      // once so it can be both logged and threaded; resolver stays pure. NOTE:
+      // resolved-and-sent ≠ enforced — the supervisor interceptor lands in Phase 2;
+      // until then the session body is accept-and-ignore.
+      const hooksConfig = resolveHooksConfig({
+        hooks: effective.parsed.hooks ?? undefined,
+        preset: undefined,
+        defaults: hookEnvDefaults(),
+      });
+
+      if (hooksConfig) {
+        log.debug(
+          { runId, rules: Object.keys(hooksConfig) },
+          "guardrail hooks resolved (enforcement: Phase 2)",
+        );
+      }
+
+      operationalSpawnStage = "capability_materialization";
+      await packageCapture.current?.assertCurrentPath();
+      const packageSkillRoots = cwd
+        ? await packageSkillMaterializationRoots(effective, _db, run.projectId)
+        : [];
+
+      log.debug(
+        {
+          runId,
+          agentId: agent.id,
+          projectId: project?.id ?? null,
+          companyId: run.companyId ?? null,
+          packageInstallId: effective.packageInstallId,
+          installedPath: effective.installedPath,
+          skillRoots: packageSkillRoots,
+          skillRootCount: packageSkillRoots.length,
+          adapterId: snapshot.adapter,
+          workspace,
+        },
+        "standalone agent package capability inventory resolved",
+      );
+      const redirectsHome =
+        run.agentKind === "operational" &&
+        getAdapterSupportById(snapshot.adapter as AdapterId)?.materialization
+          ?.mode === "home-redirect";
+      const capabilityRoot =
+        cwd && redirectsHome
+          ? (companyWorkspace?.runtimePath ??
+            (project ? operationalAgentRuntimePath(project.slug, runId) : null))
+          : cwd;
+
+      if (capabilityRoot && packageSkillRoots.length > 0 && redirectsHome)
+        await mkdir(capabilityRoot, { recursive: true });
+      const capabilityHomeInput = {
+        agent: snapshot.adapter as AdapterId,
+        worktreePath: cwd,
+        runId,
+        installedPaths: packageSkillRoots,
+        ...(!companyContext &&
+        effective.parsed.capabilityProfile?.skills !== undefined
+          ? { selectedSkills: effective.parsed.capabilityProfile.skills }
+          : {}),
+      };
+      const packageSkillHome =
+        !cwd || !capabilityRoot || packageSkillRoots.length === 0
+          ? null
+          : run.agentKind === "operational"
+            ? await materializeOperationalAdapterCapabilityHome({
+                ...capabilityHomeInput,
+                worktreePath: cwd,
+                runtimePath: capabilityRoot,
+              })
+            : await materializeAdapterCapabilityHome({
+                ...capabilityHomeInput,
+                worktreePath: cwd,
+              });
+      const skillPrompt =
+        packageSkillHome && cwd
+          ? await workspacePackageSkillsPrompt(cwd, runId)
+          : "";
+      const promptWithSkills =
+        skillPrompt && !contextPrompt.startsWith(`${skillPrompt}\n\n`)
+          ? `${skillPrompt}\n\n${contextPrompt}`
+          : contextPrompt;
+      const [knowledgeGrant] =
+        !companyContext && effective.parsed.platformMcp && project?.brainEnabled
+          ? await _db
+              .select({
+                read: agentProjectLinks.canReadBrain,
+                write: agentProjectLinks.canWriteBrain,
+              })
+              .from(agentProjectLinks)
+              .where(
+                and(
+                  eq(agentProjectLinks.projectId, project.id),
+                  eq(agentProjectLinks.agentId, run.agentId),
+                  eq(agentProjectLinks.enabled, true),
+                ),
+              )
+              .limit(1)
+          : [];
+      const entitled =
+        ambient?.promptBlock ||
+        knowledgeGrant?.read ||
+        knowledgeGrant?.write ||
+        (effective.parsed.platformMcp &&
+          companyContext?.installation?.scopes.includes("knowledge:read"));
+      const prompt = entitled
+        ? `${formatMemoryAuthoringContext(await retainRunMemoryAuthoring(_db, runId))}\n\n${promptWithSkills}`
+        : promptWithSkills;
+
+      if (packageCapture.current) {
+        await packageCapture.current.release();
+        packageCapture.current = null;
+      }
+
+      // ADR-166: the bound client selects the facade and adopts the workspace.
+      operationalSpawnStage = "execution_binding";
+      const execution = await bindAgentExecution(hosts, runId, assignmentId);
+
+      // ADR-089 D9 + platform_mcp gate: the MAIster facade is the agent's
+      // sanctioned domain-write channel. Inject it only when the agent declares
+      // `platform_mcp` (default true). If it is required but not runnable in this
+      // deployment, fail loud rather than silently launch a tool-less agent that
+      // burns tokens and a concurrency slot only to give up (the stand bug).
+      const appendFacade = async (
+        secret: string,
+        queryDb: ExecutionDb = _db as ExecutionDb,
+      ): Promise<AgentMcpServer[]> => {
+        if (!effective.parsed.platformMcp) return [];
+        const facadeServer = await agentFacadeMcpServerForRun(
+          queryDb,
+          runId,
+          secret,
+          companyContext
+            ? addressedWorkspace
+              ? "company"
+              : undefined
+            : "project-run",
+        );
+
+        if (!facadeServer)
+          throw new MaisterError(
+            "PRECONDITION",
+            `Agent Run ${runId} requires the MAIster MCP facade. Build it with pnpm --filter @maister/mcp build or set MAISTER_MCP_FACADE_COMMAND.`,
+          );
+
+        if (!companyContext?.installation) {
+          let mediaOwner: "task" | "specialist" | undefined;
+
+          if (
+            run.projectId &&
+            run.taskId &&
+            process.env.MAISTER_R3_TASK_FILE_QUESTIONS === "1"
+          )
+            mediaOwner = "task";
+          if (
+            (run.projectId || run.companyId) &&
+            !run.taskId &&
+            run.agentKind === "operational" &&
+            process.env.MAISTER_R3_SPECIALIST_FILE_QUESTIONS === "1"
+          ) {
+            const [appointment] = await queryDb
+              .select({ runId: specialistRunLinks.runId })
+              .from(specialistRunLinks)
+              .where(
+                and(
+                  eq(specialistRunLinks.runId, runId),
+                  isNull(specialistRunLinks.workId),
+                ),
+              )
+              .limit(1);
+
+            if (appointment) mediaOwner = "specialist";
+          }
+          if (
+            mediaOwner &&
+            (await readMediaQuestionVersion(
+              queryDb,
+              execution.client.assignment.id,
+              snapshot,
+              { domain: mediaOwner },
+            ))
+          )
+            return [
+              {
+                ...facadeServer,
+                env: {
+                  ...facadeServer.env,
+                  MAISTER_NATIVE_MEDIA_ASK_OWNER: mediaOwner,
+                },
+              },
+            ];
+          return [facadeServer];
+        }
+
+        return [
+          {
+            ...facadeServer,
+            env: {
+              ...facadeServer.env,
+              MAISTER_MCP_TOOLSET: "installation",
+              MAISTER_INSTALLATION_SCOPES:
+                companyContext.installation.scopes.join(","),
+            },
+          },
+        ];
+      };
+      const projectFacade =
+        companyContext || !effective.parsed.platformMcp
+          ? []
+          : await appendFacade(
+              (
+                await issueAgentRunToken({
+                  agentId: agent.id,
+                  projectId: project.id,
+                  runId,
+                  db: _db,
+                })
+              ).secret,
+            );
+
+      if (cwd && run.agentKind !== "operational")
+        await prepareAttachedContextMounts();
+      if (usesStructuredKnowledgeContext(run))
+        await assertNativeRunKnowledgeInputs(_db, runId);
+
+      operationalSpawnStage = "materialization_witness";
+      if (
+        cwd &&
+        (run.agentKind === "operational" || run.taskLaunchIntentId) &&
+        integrityBaseline
+      ) {
+        const next = await captureOperationalGeneration(
+          _db,
+          cwd,
+          integrityBaseline,
+          await agentMaterializationWitnessPathsForRun(cwd, runId),
+        );
+
+        await preparation?.publishGeneration(
+          next,
+          integrityBaseline.generation,
+        );
+      }
+
+      if (addressedWorkspace && run.taskLaunchIntentId && assignmentId) {
+        operationalSpawnStage = "addressed_dispatch_commit";
+        await commitAddressedTaskAgentLaunchFirstDispatch(_db as ExecutionDb, {
+          runId,
+          assignmentId,
+          intentId: run.taskLaunchIntentId,
+        });
+      } else if (run.taskLaunchIntentId) {
+        if (!assignmentId || !preparation)
+          throw new MaisterError(
+            "CONFLICT",
+            "Accepted agent preparation has no current assignment owner",
+            { details: { reason: "assignment_fenced" } },
+          );
+        await commitTaskAgentLaunchFirstDispatch(_db, {
+          runId,
+          assignmentId,
+          preparationId: preparation.operation.id,
+        });
+      }
+
+      // S2.12: a resume that reaches here resolved NO turn above, so its
+      // generation is named by the placement its claim minted. A turn resolved
+      // earlier keeps its identity — minting a second one here would strand the
+      // original queued and consume another pool slot.
+      operationalSpawnStage = "turn_admission";
+      if (!agentTurn) {
+        const ownedVariant =
+          overridePrompt === undefined && !run.acpSessionId
+            ? draftPayload
+              ? ("consensus_draft" as const)
+              : ("initial" as const)
+            : resumeVariantFor(execution.client.assignment.placementReason);
+
+        if (!ownedVariant)
+          throw new MaisterError(
+            "CONFLICT",
+            "agent prompt requires an owned generation",
+            {
+              details: {
+                runId,
+                reason: "unowned_agent_generation",
+                placementReason: execution.client.assignment.placementReason,
+              },
+            },
+          );
+        agentTurn = await _db.transaction(async (tx: ExecutionDb) => {
+          if (projectEventSource)
+            await lockProjectAutomationSource(
+              tx,
+              projectEventSource.projectId,
+              projectEventSource.eventId,
+              projectEventSource.scratchRunId,
+            );
+
+          const admitted = await admitAgentGenerationTurn(tx, {
+            runId,
+            assignmentId: execution.client.assignment.id,
+            variant: ownedVariant,
+            prompt,
+          });
+
+          if (ambient?.snapshotId)
+            await bindAmbientSnapshotToDispatch(
+              tx,
+              runId,
+              ambient.snapshotId,
+              agentPromptDispatchKey(admitted),
+            );
+
+          return admitted;
+        });
+      }
+      const ownedTurn = agentTurn;
+
+      if (!ownedTurn)
+        throw new MaisterError(
+          "CONFLICT",
+          "Agent generation admission did not retain its owner",
+          { details: { runId, reason: "unowned_agent_generation" } },
+        );
+      if (preparation) {
+        await preparation.advance({
+          phase: "handed_off",
+          turnId: ownedTurn.id,
+        });
+        handedOff = true;
+      }
+
+      return await withoutGitOwnership(async () => {
+        operationalSpawnStage = "dispatch_admission";
+        if (run.taskAdmissionSnapshot?.version === 3)
+          await assertTaskAdmissionForDispatch(_db, runId);
+        const createPayload = {
+          stepId: "agent",
+          executor: runnerExecutorInput(snapshot),
+          runner: runnerSupervisorInput({ snapshot }),
+          addressedPackageSkills: addressedWorkspace
+            ? projectProfile?.addressedPackageSkills
+            : undefined,
+          adapterLaunch: mergeRunnerAdapterLaunch(
+            snapshot,
+            packageSkillHome ?? undefined,
+          ),
+          // ADR-089 D9: the facade (gated by platform_mcp above) carries the
+          // ephemeral token to the agent.
+          mcpServers: [...profileMcpServers, ...projectFacade],
+          // ADR-090 L1: none/repo_read agents run the whole session read-only.
+          readOnlySession:
+            workspace !== "worktree" && !companyContext?.installation,
+          ...(companyContext?.installation && {
+            enforcementProfile: installationEnforcementProfile(
+              effective.parsed.platformMcp
+                ? companyContext.installation.scopes
+                : [],
+            ),
+          }),
+          agentKind: baseRun.agentKind ?? "code_delivery",
+          // M34 lifecycle: a one-shot (non-persistent) agent has no driver that acts
+          // on a bare end_turn — let the supervisor reap the session so the run
+          // finalizes instead of leaking a slot. Persistent agents park + re-message.
+          reapOnEndTurn: baseRun.persistent !== true,
+          hooksConfig,
+          // M39 Phase 5 (ADR-106): autoApply='permissions'/'full' maps to B1
+          // permissions=auto_approve — the supervisor's requestPermission handler
+          // auto-selects the allow option inline (L3, below the read-only layers),
+          // so a standalone agent never pauses to a permission HITL. Read from the
+          // run's immutable execution_policy snapshot (fail-closed to `ask`).
+          autoApprovePermissions:
+            permissionsFromSnapshot(run.executionPolicy ?? null) ===
+            "auto_approve",
+          ...(run.acpSessionId ? { resumeSessionId: run.acpSessionId } : {}),
+        };
+
+        if (addressedWorkspace) {
+          assertAddressedPackageSkillsSupported(
+            snapshot.adapter,
+            Boolean(createPayload.addressedPackageSkills?.length),
+          );
+        }
+        if (addressedWorkspace && run.agentKind === "operational") {
+          const isOperationalResume =
+            execution.client.assignment.placementReason !== "launch" ||
+            Boolean(run.acpSessionId);
+          if (isOperationalResume) {
+            operationalSpawnStage = "pre_resume_authority";
+            assertOperationalAdapterResumeSupported(snapshot.adapter);
+            const capDecision = await evaluateAssignmentCapability(
+              _db as ExecutionDb,
+              execution.client.assignment.id,
+              { kind: "session_checkpoint" },
+            );
+            if (!capDecision.allowed) {
+              throw new MaisterError(
+                "EXECUTOR_UNAVAILABLE",
+                "The execution host no longer supports operational checkpoint and resume",
+                {
+                  details: {
+                    reason: capDecision.reason ?? "checkpoint_unsupported",
+                    hostId: execution.client.host.id,
+                  },
+                },
+              );
+            }
+            await assertAddressedWorkspaceSessionAuthority(
+              _db as ExecutionDb,
+              runId,
+            );
+          }
+          const verifyPhase = isOperationalResume
+            ? ("pre_resume" as const)
+            : ("pre_create" as const);
+          operationalSpawnStage = isOperationalResume
+            ? "pre_resume_integrity_verify"
+            : "pre_create_integrity_verify";
+          await assertOperationalDispatchIntegrity(_db as ExecutionDb, runId, {
+            verifyPhase,
+            assignmentId: execution.client.assignment.id,
+            dispatchKey: `${verifyPhase}:${execution.client.assignment.id}:${ownedTurn.id}`,
+            yieldWhenPending: opts.yieldOnPendingIntegrity,
+            transport: hosts.transport,
+            signal: opts.signal,
+          });
+          log.info(
+            {
+              runId,
+              turnId: ownedTurn.id,
+              hostId: execution.client.host.id,
+              epoch: execution.client.assignment.epoch,
+              baselineGeneration: readOperationalBaselineGeneration(
+                run.operationalIntegrityBaseline,
+              ),
+              verifyPhase,
+            },
+            isOperationalResume
+              ? "remote operational pre_resume integrity verified before session resume"
+              : "remote operational pre_create integrity verified before session create",
+          );
+        }
+
+        operationalSpawnStage = "session_create";
+
+        const session = await execution.client.createOwnedSession(
+          {
+            variant: "agent",
+            turnId: ownedTurn.id,
+            promptOrdinal: ownedTurn.ordinal,
+          },
+          async () => createPayload,
+          {
+            onAdmitted: preparation?.release,
+            ...(run.agentKind === "operational" && run.projectId
+              ? {
+                  assertCommit: (tx) =>
+                    assertAgentCreateNotRefused(
+                      tx,
+                      runId,
+                      execution.client.assignment.id,
+                    ),
+                }
+              : companyContext && effective.parsed.platformMcp
+                ? {
+                    bindCredentials: async (tx) =>
+                      appendFacade(
+                        (await retainCompanyAgentSessionCredential(tx, runId))
+                          .secret,
+                        tx,
+                      ),
+                  }
+                : {}),
+          },
+        );
+
+        operationalSpawnStage = "prompt_dispatch";
+        await dispatchStoredAgentTurn(
+          _db,
+          execution,
+          ownedTurn,
+          session.sessionId,
+          opts.signal,
+          specialistPlacementId,
+          hosts.transport,
+          opts.yieldOnPendingIntegrity,
+        );
+      });
+    } catch (originalError) {
+      if (handedOff)
+        await releaseAgentPreparationAfterFailure(preparation, originalError, {
+          ...preparationContext,
+          stage: operationalSpawnStage,
+        });
+      if (continuation && !handedOff) throw originalError;
+      const err = packageCapture.current
+        ? await releaseTaskAgentCaptureAfterFailure(
+            packageCapture.current,
+            originalError,
+            { ...preparationContext, stage: operationalSpawnStage },
+          )
+        : originalError;
+
+      packageCapture.current = null;
+      if (isTaskLaunchContention(err)) {
+        await releaseAgentPreparationAfterFailure(preparation, err, {
+          ...preparationContext,
+          stage: operationalSpawnStage,
+        });
+        log.info(
+          {
+            runId,
+            reason: err.details?.reason,
+          },
+          "[FIX:delegation-contention] agent preparation yielded before model dispatch",
+        );
+        throw err;
+      }
+      if (
+        !opts.signal?.aborted &&
+        !isFencedError(err) &&
+        !(err instanceof OperationalIntegrityVerifyPendingError)
+      )
+        await recordAgentPreparationFailure(preparation, err, {
+          ...preparationContext,
+          stage: operationalSpawnStage,
+        });
+      else
+        await releaseAgentPreparationAfterFailure(preparation, err, {
+          ...preparationContext,
+          stage: operationalSpawnStage,
+        });
+
+      return await withoutGitOwnership(async () => {
+        if (opts.signal?.aborted) {
+          log.info({ runId }, "agent session spawn/prompt aborted by caller signal — yielding");
+
+          return;
+        }
+        if (isFencedError(err)) {
+          // ADR-166: a newer driver generation owns the run — yield without
+          // touching run state.
+          log.warn({ runId }, "agent session spawn/prompt fenced — yielding");
+
+          return;
+        }
+        if (err instanceof AgentPromptQuarantined) throw err;
+        if (err instanceof OperationalIntegrityVerifyPendingError) {
+          log.info(
+            {
+              runId,
+              commandId: err.commandId,
+              verifyPhase: err.verifyPhase,
+            },
+            "agent session yielded awaiting asynchronous remote operational integrity verification",
+          );
+
+          return;
+        }
+        if (
+          err instanceof AgentPromptContinuationPending ||
+          err instanceof SessionCreatePending ||
+          err instanceof PromptIncarnationPending
+        ) {
+          log.warn(
+            {
+              runId,
+              commandId: err.details?.commandId,
+              hostSessionId: err.details?.hostSessionId,
+            },
+            err instanceof PromptIncarnationPending
+              ? "agent-prompt-admission-yielded"
+              : "agent prompt retained for owner recovery",
+          );
+
+          return;
+        }
+        log.error(
+          {
+            runId,
+            ...(addressedWorkspace
+              ? {
+                  stage: operationalSpawnStage,
+                  sqlState: pgErrorOf(err)?.code,
+                  constraint: pgErrorOf(err)?.constraint,
+                }
+              : {}),
+            ...(run.agentKind === "operational"
+              ? {
+                  operationalSpawnStage,
+                  sqlState: pgErrorOf(err)?.code,
+                  constraint: pgErrorOf(err)?.constraint,
+                  systemCode:
+                    err &&
+                    typeof err === "object" &&
+                    "code" in err &&
+                    typeof err.code === "string"
+                      ? err.code
+                      : undefined,
+                  ...operationalFailureDiagnostic(err, {
+                    runId,
+                    ...(assignmentId ? { assignmentId } : {}),
+                    stage: operationalSpawnStage,
+                  }),
+                }
+              : {}),
+            errorType: err instanceof Error ? err.name : "unknown",
+            code: err instanceof MaisterError ? err.code : undefined,
+            reason:
+              err instanceof MaisterError ? err.details?.reason : undefined,
+            causeCode:
+              err instanceof MaisterError ? err.details?.causeCode : undefined,
+          },
+          "agent session spawn/prompt failed",
+        );
+        if (agentTurn) {
+          const execution = await bindAgentExecution(
+            hosts,
+            runId,
+            assignmentId,
+          );
+
+          if (
+            isHostPressuredError(err) &&
+            (await parkClaimedAgentTurnForHostPressure(
+              _db,
+              execution.client,
+              agentTurn,
+            ))
+          )
+            return;
+          const preCreateFailureReason =
+            addressedWorkspace &&
+            run.agentKind === "operational" &&
+            [
+              "pre_create_integrity_verify",
+              "pre_resume_authority",
+              "pre_resume_integrity_verify",
+            ].includes(operationalSpawnStage)
+              ? isMaisterError(err) && typeof err.details?.reason === "string"
+                ? err.details.reason
+                : "operational_integrity_refused"
+              : undefined;
+          if (
+            await settleAgentCreateFailure(_db, execution.client, agentTurn, {
+              hostPressureRefusal: isHostPressuredError(err),
+              executionHosts: hosts,
+              ...(preCreateFailureReason ? { preCreateFailureReason } : {}),
+            })
+          )
+            return;
+          throw err;
+        }
+        const diagnostic =
+          run.agentKind === "operational"
+            ? {
+                ...(assignmentId ? { expectedAssignmentId: assignmentId } : {}),
+                causeReason:
+                  isMaisterError(err) && typeof err.details?.reason === "string"
+                    ? err.details.reason
+                    : "operational_preparation_failed",
+                infrastructureFailure: operationalFailureDiagnostic(err, {
+                  ...preparationContext,
+                  stage: operationalSpawnStage,
+                }),
+              }
+            : {};
+
+        if (preparation) {
+          if (
+            await settleAgentPreparationFailure(_db, runId, preparation, err, {
+              ...preparationContext,
+              stage: operationalSpawnStage,
+            })
+          )
+            return;
+          throw err;
+        }
+        if (
+          await settleUndispatchedAgentFailure(
+            _db,
+            runId,
+            "agent_dispatch_failed",
+            diagnostic,
+          )
+        )
+          return;
+        await finalizeAgentRun(runId, "Failed", {
+          db: _db,
+          executionHosts: hosts,
+          expectedAssignmentId: assignmentId,
+          reason: "agent_session_spawn_failed",
+          ...diagnostic,
+        });
+      });
+    }
+  }
+}
+
+// The consumer's per-session state. It outlives ONE stream: a retry is a
+// RECONNECT, not a restart — it resumes after the last handled event so no
+// side effect (a permission HITL row, an input delivery) is replayed, and it
+// carries the turn text forward.
+export type AgentSessionConsumerState = {
+  // The run sequence of the last event this consumer finished handling.
+  lastEventId?: number;
+  sawPermissionRequest: boolean;
+  // ADR-165 (T5.3): the agent's own text, accumulated per PROMPT TURN. It is
+  // reset when a new turn begins (a resume after a permission answer) so a
+  // sentinel block from an EARLIER turn can never be read as this turn's final
+  // answer — the contract is "the block that ends the completing turn".
+  finalText: string;
+};
+
+export function newAgentSessionConsumerState(): AgentSessionConsumerState {
+  return { sawPermissionRequest: false, finalText: "" };
+}
+
+type AgentSessionObservation = {
+  db: Db;
+  execution: AgentExecution;
+  runId: string;
+  sessionId: string;
+  signal?: AbortSignal;
+  turnId?: string;
+  sleep?: (ms: number) => Promise<void>;
+  specialistPlacementId?: string;
+};
+
+// ADR-167: the canonical session stream is a DURABLE, replayable log, and every
+// failure on its path — host content, a projection transaction deadline, pool
+// acquisition — surfaces as a transient MaisterError. Dying on the first one
+// leaves the run with a live session nobody reads: reconcile refuses to reattach
+// a non-flow run, so the turn can only end later under a borrowed name
+// (`agent-session-gone`, then the coordinator's `orchestrator-stuck`). Re-enter
+// the stream like every other consumer of the same events, and never reduce the
+// reason to a name. The projector framework's own budget is re-armed by a
+// worker clock; this loop is in-process and has no re-arm, so its window is
+// sized to outlast the reconcile grace (90 s) — while the session is live,
+// nothing else will look at this run.
+export const AGENT_CONSUMER_MAX_ATTEMPTS = 10;
+const AGENT_CONSUMER_BACKOFF_BASE_MS = 1_000;
+const AGENT_CONSUMER_BACKOFF_CAP_MS = 15_000;
+
+function agentConsumerBackoffMs(attempt: number): number {
+  return Math.min(
+    AGENT_CONSUMER_BACKOFF_BASE_MS * 2 ** (attempt - 1),
+    AGENT_CONSUMER_BACKOFF_CAP_MS,
+  );
+}
+
+/** Keeps ONE observer on the run's session for as long as the stream can be
+ * re-entered. It never terminalizes the run: an owned prompt's outcome belongs
+ * to its prompt owner, which carries its own retry and poison ledger.
+ */
+export async function superviseAgentSession(
+  args: AgentSessionObservation,
+): Promise<void> {
+  const sleep =
+    args.sleep ??
+    ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const state = newAgentSessionConsumerState();
+
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await consumeAgentSession({
+        db: args.db,
+        execution: args.execution,
+        runId: args.runId,
+        sessionId: args.sessionId,
+        ...(args.signal ? { signal: args.signal } : {}),
+        state,
+      });
+
+      return;
+    } catch (error) {
+      if (args.signal?.aborted) return;
+      if (isFencedError(error)) {
+        log.warn(
+          { runId: args.runId, sessionId: args.sessionId, turnId: args.turnId },
+          "agent session consumer yielded to a newer generation",
+        );
+
+        return;
+      }
+      const failure = {
+        runId: args.runId,
+        sessionId: args.sessionId,
+        turnId: args.turnId ?? null,
+        attempt,
+        lastEventId: state.lastEventId ?? null,
+        ...errorRecord(error),
+      };
+
+      if (attempt >= AGENT_CONSUMER_MAX_ATTEMPTS) {
+        // Record it where the sweep that eventually terminalizes this run can
+        // read it: `agent-session-gone` names what the sweep noticed, not what
+        // happened, and that gap is what made the stand failure unknowable.
+        recordAgentObserverFailure(args.runId, {
+          sessionId: args.sessionId,
+          attempts: attempt,
+          lastEventId: state.lastEventId ?? null,
+          at: new Date().toISOString(),
+          ...(errorRecord(error) as { code: string; message: string }),
+        });
+        log.error(
+          failure,
+          "agent session consumer gave up — this run has no observer",
+        );
+
+        return;
+      }
+      log.warn(
+        failure,
+        "agent session consumer failed — re-entering the durable stream",
+      );
+      await sleep(agentConsumerBackoffMs(attempt));
+    }
+  }
+}
+
+/**
+ * Starts THE observer for a session. Returns false when this process already
+ * observes it: two readers of one canonical stream double every side effect on
+ * that path, and nothing used to prevent it — every entry into
+ * `startAgentSession`/`dispatchStoredAgentTurn` started its own. The claim is
+ * taken synchronously so two callers in the same tick cannot both queue one.
+ */
+export function observeAgentSession(args: AgentSessionObservation): boolean {
+  if (!claimAgentSessionObserver(args.runId, args.sessionId)) {
+    log.debug(
+      { runId: args.runId, sessionId: args.sessionId, turnId: args.turnId },
+      "agent session already observed in this process — not starting a second",
+    );
+
+    return false;
+  }
+  queueMicrotask(() => {
+    void superviseRetainedAgentSession(args)
+      .catch((error: unknown) => {
+        if (args.signal?.aborted || isFencedError(error)) {
+          log.debug(
+            { runId: args.runId, sessionId: args.sessionId },
+            "agent session observer yielded",
+          );
+
+          return;
+        }
+        log.error(
+          {
+            runId: args.runId,
+            sessionId: args.sessionId,
+            ...errorRecord(error),
+          },
+          "agent session supervisor threw",
+        );
+      })
+      .finally(() => releaseAgentSessionObserver(args.sessionId));
+  });
+
+  return true;
+}
+
+async function superviseRetainedAgentSession(
+  args: AgentSessionObservation,
+): Promise<void> {
+  if (!args.specialistPlacementId) return superviseAgentSession(args);
+
+  await withSpecialistExecutor(
+    args.db,
+    args.runId,
+    args.specialistPlacementId,
+    (signal) => superviseAgentSession({ ...args, signal }),
+    args.signal,
+  );
+}
+
+/**
+ * Puts an observer back on a live agent session that has none in this process —
+ * the reconcile recovery for a web restart or an exhausted observer supervisor.
+ * Binds the run's ACTIVE assignment so the reader belongs to the generation that
+ * owns the run; a never-placed run is left alone rather than minting one from a
+ * sweep. Returns false when nothing was started.
+ */
+export async function reobserveAgentSession(args: {
+  db: Db;
+  runId: string;
+  sessionId: string;
+  executionHosts?: ExecutionHosts;
+  signal?: AbortSignal;
+}): Promise<boolean> {
+  const [run] = await args.db
+    .select({
+      runKind: runs.runKind,
+      assignmentId: runs.executionAssignmentId,
+      companyId: runs.companyId,
+      knowledgeAccess: runs.knowledgeAccess,
+      resultContract: runs.resultContract,
+      status: runs.status,
+    })
+    .from(runs)
+    .where(eq(runs.id, args.runId));
+
+  if (run?.runKind !== "agent" || !run.assignmentId) return false;
+  const native = run.companyId !== null || usesStructuredKnowledgeContext(run);
+
+  if (native) {
+    if (run.status !== "Running" && run.status !== "NeedsInput") return false;
+    const [current] = await args.db
+      .select({ id: runSessionIncarnations.id })
+      .from(runSessionIncarnations)
+      .innerJoin(
+        runSessions,
+        eq(runSessions.id, runSessionIncarnations.runSessionId),
+      )
+      .where(
+        and(
+          eq(runSessionIncarnations.runId, args.runId),
+          eq(runSessionIncarnations.executionAssignmentId, run.assignmentId),
+          eq(runSessionIncarnations.hostSessionId, args.sessionId),
+          inArray(runSessionIncarnations.state, [
+            ...ADMISSIBLE_PROMPT_INCARNATION_STATES,
+          ]),
+          eq(runSessions.runId, args.runId),
+          eq(runSessions.sessionName, "default"),
+          eq(runSessions.executionAssignmentId, run.assignmentId),
+          eq(runSessions.hostSessionId, args.sessionId),
+        ),
+      )
+      .limit(1);
+
+    if (!current) return false;
+  }
+  const hosts = args.executionHosts ?? createExecutionHosts({ db: args.db });
+  const execution = await bindAgentExecution(
+    hosts,
+    args.runId,
+    run.assignmentId as string,
+  );
+
+  return observeAgentSession({
+    db: args.db,
+    execution,
+    runId: args.runId,
+    sessionId: args.sessionId,
+    signal: args.signal,
+    ...(native ? { specialistPlacementId: run.assignmentId } : {}),
+  });
+}
+
+export async function consumeAgentSession(args: {
+  db: Db;
+  execution: AgentExecution;
+  runId: string;
+  sessionId: string;
+  signal?: AbortSignal;
+  state?: AgentSessionConsumerState;
+}): Promise<void> {
+  const state = args.state ?? newAgentSessionConsumerState();
+
+  for await (const event of args.execution.admin.streamSession(args.sessionId, {
+    signal: args.signal,
+    ...(state.lastEventId === undefined
+      ? {}
+      : { lastEventId: state.lastEventId }),
+  })) {
+    switch (event.type) {
+      case "session.update": {
+        // ADR-165: the reset comes BEFORE the append. This update both ENDS the
+        // permission wait and carries the first text of the NEW turn, so
+        // appending first and clearing after would discard the very chunk that
+        // starts the turn we care about.
+        if (state.sawPermissionRequest) state.finalText = "";
+        {
+          const chunk = agentMessageText(event.update);
+
+          if (chunk) state.finalText = appendCapped(state.finalText, chunk);
+        }
+        if (state.sawPermissionRequest) {
+          // The permission was answered (the session is active again);
+          // the runner owns NeedsInput → Running for agent runs too.
+          state.sawPermissionRequest = false;
+          if (
+            !(await agentSessionHasOwnedPrompt(
+              args.db,
+              args.runId,
+              args.sessionId,
+            ))
+          )
+            await args.db
+              .update(runs)
+              .set({ status: "Running", keepaliveUntil: null })
+              .where(
+                and(eq(runs.id, args.runId), eq(runs.status, "NeedsInput")),
+              );
+        }
+        break;
+      }
+      case "session.permission_request": {
+        if (
+          await replayAgentPermissionDelivery(
+            args.db,
+            args.execution.client,
+            event,
+          )
+        ) {
+          state.sawPermissionRequest = false;
+          break;
+        }
+        if (
+          await deliverResumedAgentPermission(
+            args.db,
+            args.execution.client,
+            event,
+          )
+        ) {
+          state.sawPermissionRequest = false;
+          break;
+        }
+        const autoDelivered = await tryAutoDeliverAgentPermission({
+          db: args.db,
+          execution: args.execution,
+          runId: args.runId,
+          sessionId: args.sessionId,
+          event,
+        });
+
+        if (autoDelivered) {
+          state.sawPermissionRequest = false;
+          break;
+        }
+        state.sawPermissionRequest = true;
+        if (
+          await recordOwnedAgentPermission(
+            args.db,
+            args.execution.client,
+            event,
+          )
+        )
+          break;
+        await recordAgentPermissionRequest({
+          db: args.db,
+          runId: args.runId,
+          event,
+        });
+        break;
+      }
+      case "session.exited": {
+        if (
+          (await agentSessionHasOwnedPrompt(
+            args.db,
+            args.runId,
+            args.sessionId,
+          )) ||
+          (await hasAgentContinuationSettlement(args.db, args.runId))
+        )
+          return;
+        // ADR-166 E-EH-11: the host evicted this session for a newer driver
+        // generation — that generation owns the run; finalize nothing.
+        if (event.reason === "fenced") {
+          log.warn(
+            {
+              runId: args.runId,
+              sessionId: args.sessionId,
+              assignmentId: args.execution.client.assignment.id,
+              assignmentEpoch: args.execution.client.assignment.epoch,
+            },
+            "driver-yielded",
+          );
+
+          return;
+        }
+        if (event.reason === "checkpoint") {
+          // The keep-alive sweeper owns the NeedsInputIdle transition.
+          log.info(
+            { runId: args.runId },
+            "agent session checkpointed — consumer detaching",
+          );
+
+          return;
+        }
+
+        // M37 Phase 8 (ADR-099): a persistent swarm member PARKS on a NATURAL
+        // clean end_turn (exitCode 0, no reason) instead of finalizing — it
+        // stays addressable for the next re-message. An `intentional` DELETE
+        // (explicit cancel/stop) or any non-zero exit is a genuine teardown and
+        // finalizes terminally below. Look up persistent only on the clean exit.
+        if (event.exitCode === 0 && event.reason === undefined) {
+          const persistentRows = await args.db
+            .select({ persistent: runs.persistent })
+            .from(runs)
+            .where(eq(runs.id, args.runId));
+
+          if (persistentRows[0]?.persistent === true) {
+            await parkPersistentAgent(args.runId, { db: args.db });
+
+            return;
+          }
+        }
+
+        await finalizeAgentRun(
+          args.runId,
+          event.exitCode === 0 || event.reason === "intentional"
+            ? "Done"
+            : "Failed",
+          {
+            db: args.db,
+            expectedAssignmentId: args.execution.client.assignment.id,
+            reason:
+              event.exitCode === 0
+                ? undefined
+                : `session exited with code ${event.exitCode}`,
+            // ADR-165: the completing turn's text, from which the finalizer
+            // extracts the public-result sentinel block.
+            finalText: state.finalText,
+          },
+        );
+
+        return;
+      }
+      case "session.crashed": {
+        if (
+          (await agentSessionHasOwnedPrompt(
+            args.db,
+            args.runId,
+            args.sessionId,
+          )) ||
+          (await hasAgentContinuationSettlement(args.db, args.runId))
+        )
+          return;
+        await finalizeAgentRun(args.runId, "Crashed", {
+          db: args.db,
+          reason: "supervisor reported session crash",
+          expectedAssignmentId: args.execution.client.assignment.id,
+        });
+
+        return;
+      }
+      // ADR-108 (M40): a halting guardrail trip (repetition / no_progress)
+      // checkpoints + escalates to NeedsInput (resumable via startAgentSession);
+      // the checkpoint produces a session.exited{reason:"checkpoint"} that
+      // detaches this loop above. If the escalate cannot be durably recorded
+      // (checkpoint EXECUTOR_UNAVAILABLE / tx failure) the run is stranded → it is
+      // finalized Crashed (recoverable) so it never finalizes as success. A
+      // path_guard deny is record-only (the supervisor already denied inline,
+      // deny-and-continue).
+      case "session.hook_trip": {
+        if (event.disposition === "halt") {
+          // ADR-130: capability_guard also halts (Nth deny) — carry the real rule
+          // (not mislabeled repetition) via the single exhaustive mapper.
+          const haltRule = haltRuleFromEvent(event.rule);
+
+          try {
+            await escalateHookTrip({
+              db: args.db,
+              runId: args.runId,
+              stepId: "agent",
+              supervisorSessionId: args.sessionId,
+              assignmentId: args.execution.client.assignment.id,
+              rule: haltRule,
+              toolCall: event.toolCall,
+              diagnostics: event.diagnostics,
+              runKind: "agent",
+              checkpointSession: (sessionId: string) =>
+                args.execution.client.checkpoint(sessionId),
+            });
+          } catch (err) {
+            if (isFencedError(err)) {
+              // ADR-166: a newer driver generation owns the run — detach.
+              log.warn({ runId: args.runId }, "hook_trip checkpoint fenced");
+
+              return;
+            }
+            // The halt is live (the supervisor cancelled the agent and will not
+            // re-emit) but the escalate could not be durably recorded. Do NOT let
+            // the run finalize as success on a later session.exited: surface a
+            // recoverable Crashed (recover → session/resume on the retained
+            // acp_session_id) and detach.
+            log.error(
+              {
+                runId: args.runId,
+                err: err instanceof Error ? err.message : String(err),
+              },
+              "hook_trip escalation failed — agent run Crashed (stranded)",
+            );
+            await finalizeAgentRun(args.runId, "Crashed", {
+              db: args.db,
+              reason: "hook_trip escalation failed (executor unavailable)",
+              expectedAssignmentId: args.execution.client.assignment.id,
+            });
+
+            return;
+          }
+
+          break;
+        }
+        log.debug(
+          { runId: args.runId, rule: event.rule },
+          "path_guard deny — agent run continues (record-only)",
+        );
+        break;
+      }
+      default:
+        break;
+    }
+    state.lastEventId = event.monotonicId;
+  }
+
+  log.warn(
+    { runId: args.runId, sessionId: args.sessionId },
+    "agent session stream ended without a terminal event",
+  );
+}
+
+type StoredAgentPermissionIntent = {
+  id: string;
+  optionId: string;
+  originalRequestId: string | null;
+};
+
+async function findStoredAgentPermissionIntent(
+  db: Db,
+  runId: string,
+): Promise<StoredAgentPermissionIntent | null> {
+  const rows = await db
+    .select()
+    .from(hitlRequests)
+    .where(
+      and(
+        eq(hitlRequests.runId, runId),
+        eq(hitlRequests.stepId, "agent"),
+        eq(hitlRequests.kind, "permission"),
+        isNull(hitlRequests.respondedAt),
+      ),
+    );
+
+  for (const row of rows) {
+    if (
+      row.schema &&
+      typeof row.schema === "object" &&
+      "agentPrompt" in row.schema
+    )
+      continue;
+    const optionId = (row.response as { optionId?: unknown } | null)?.optionId;
+
+    if (typeof optionId !== "string" || optionId.length === 0) continue;
+
+    return {
+      id: row.id as string,
+      optionId,
+      originalRequestId:
+        (row.schema as { requestId?: string } | null)?.requestId ?? null,
+    };
+  }
+
+  return null;
+}
+
+async function tryAutoDeliverAgentPermission(args: {
+  db: Db;
+  execution: AgentExecution;
+  runId: string;
+  sessionId: string;
+  event: Extract<SupervisorEvent, { type: "session.permission_request" }>;
+}): Promise<boolean> {
+  const intent = await findStoredAgentPermissionIntent(args.db, args.runId);
+
+  if (!intent) return false;
+
+  await args.execution.client.deliverInput(args.sessionId, {
+    kind: "permission",
+    action: "select",
+    requestId: args.event.requestId,
+    optionId: intent.optionId,
+  });
+
+  await args.db.transaction(async (tx: Db) => {
+    const stamped = await tx
+      .update(hitlRequests)
+      .set({
+        respondedAt: new Date(),
+        response: {
+          optionId: intent.optionId,
+          _audit: {
+            originalRequestId: intent.originalRequestId,
+            reissuedRequestId: args.event.requestId,
+            deliveredViaAgentResume: true,
+          },
+        },
+      })
+      .where(
+        and(eq(hitlRequests.id, intent.id), isNull(hitlRequests.respondedAt)),
+      )
+      .returning({ id: hitlRequests.id });
+
+    if (stamped.length === 0) return;
+
+    const projectRows = await tx
+      .select({ projectId: runs.projectId })
+      .from(runs)
+      .where(eq(runs.id, args.runId));
+
+    await emitWebhookEvent({
+      db: tx,
+      type: "hitl.responded",
+      projectId: projectRows[0].projectId,
+      runId: args.runId,
+      data: { hitlRequestId: intent.id, kind: "permission", via: "auto" },
+    });
+  });
+
+  log.info(
+    {
+      runId: args.runId,
+      originalRequestId: intent.originalRequestId,
+      reissuedRequestId: args.event.requestId,
+      optionId: intent.optionId,
+    },
+    "agent permission stored intent auto-delivered on resumed session",
+  );
+
+  return true;
+}

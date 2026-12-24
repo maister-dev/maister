@@ -66,10 +66,7 @@ CREATE TABLE ${table} (
 ) STRICT;
 `;
 
-export const PROTECTED_SESSION_HOME_TRIGGERS_SCHEMA = `
-CREATE TRIGGER protected_session_home_slot_guard BEFORE UPDATE OF acp_slot ON isolation_process_scopes
-  WHEN NEW.acp_slot IS NOT OLD.acp_slot
-  BEGIN SELECT RAISE(ABORT,'Protected ACP slot is immutable'); END;
+export const PROTECTED_SESSION_HOME_INSERT_GUARD_TRIGGER = `
 CREATE TRIGGER protected_session_home_insert_guard BEFORE INSERT ON ${table}
 BEGIN
   SELECT CASE WHEN NEW.host_session_id IS NOT NULL OR NEW.checkpoint_event_id IS NOT NULL
@@ -93,14 +90,22 @@ BEGIN
       AND predecessor.retirement_digest=prior_scope.retirement_digest
       AND prior_scope.phase='retired' AND prior_scope.retirement_kind='scope_empty'
       AND process.phase='released' AND process.host_session_id=predecessor.host_session_id
-      AND next_scope.run_id=prior_scope.run_id AND next_scope.assignment_id=prior_scope.assignment_id
-      AND next_scope.epoch=prior_scope.epoch AND next_scope.host_key=prior_scope.host_key
+      AND next_scope.run_id=prior_scope.run_id
+      AND ((next_scope.assignment_id=prior_scope.assignment_id AND next_scope.epoch=prior_scope.epoch)
+        OR (next_scope.assignment_id<>prior_scope.assignment_id AND next_scope.epoch>prior_scope.epoch))
+      AND next_scope.host_key=prior_scope.host_key
       AND next_scope.store_id=prior_scope.store_id AND next_scope.workspace_handle=prior_scope.workspace_handle
       AND next_scope.workspace_generation=prior_scope.workspace_generation
       AND next_scope.physical_key=prior_scope.physical_key
       AND next_scope.policy_digest=prior_scope.policy_digest AND next_scope.authority_digest=prior_scope.authority_digest
   ) THEN RAISE(ABORT,'Protected HOME continuation needs its verified checkpoint') END;
-END;
+END;`;
+
+export const PROTECTED_SESSION_HOME_TRIGGERS_SCHEMA = `
+CREATE TRIGGER protected_session_home_slot_guard BEFORE UPDATE OF acp_slot ON isolation_process_scopes
+  WHEN NEW.acp_slot IS NOT OLD.acp_slot
+  BEGIN SELECT RAISE(ABORT,'Protected ACP slot is immutable'); END;
+${PROTECTED_SESSION_HOME_INSERT_GUARD_TRIGGER}
 CREATE TRIGGER protected_session_home_update_guard BEFORE UPDATE ON ${table}
 BEGIN
   SELECT CASE WHEN NEW.sequence IS NOT OLD.sequence OR NEW.command_id IS NOT OLD.command_id
@@ -269,12 +274,16 @@ export function createProtectedSessionHomeStore(context: StoreContext) {
         `
       SELECT h.* FROM ${table} h
       JOIN isolation_process_scopes s ON s.command_id=h.command_id
-      WHERE s.run_id=? AND s.assignment_id=? AND s.epoch=? AND s.store_id=?
+      WHERE s.run_id=?
+        AND ((s.assignment_id=? AND s.epoch=?) OR (s.assignment_id<>? AND s.epoch<?))
+        AND s.store_id=?
         AND h.slot=? AND h.host_session_id IS NOT NULL
       ORDER BY h.sequence DESC LIMIT 1`,
       )
       .get(
         owner.runId,
+        owner.assignmentId,
+        owner.assignmentEpoch,
         owner.assignmentId,
         owner.assignmentEpoch,
         storeId,
@@ -318,8 +327,14 @@ export function createProtectedSessionHomeStore(context: StoreContext) {
       !origin?.command_id ||
       origin.owner_kind !== "acp_session" ||
       origin.run_id !== owner.runId ||
-      origin.assignment_id !== owner.assignmentId ||
-      origin.epoch !== owner.assignmentEpoch ||
+      origin.assignment_id === null ||
+      origin.epoch === null ||
+      !(
+        (origin.assignment_id === owner.assignmentId &&
+          origin.epoch === owner.assignmentEpoch) ||
+        (origin.assignment_id !== owner.assignmentId &&
+          origin.epoch < owner.assignmentEpoch)
+      ) ||
       origin.host_key !== target.hostKey ||
       origin.workspace_handle !== target.workspace.id ||
       origin.workspace_generation !== target.workspace.generation ||

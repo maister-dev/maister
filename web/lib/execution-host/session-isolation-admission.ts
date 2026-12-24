@@ -6,7 +6,6 @@ import type { Db } from "./db";
 import type { OfflineAdmission } from "./session-isolation-intent";
 
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 
 import { and, eq, isNull } from "drizzle-orm";
 
@@ -26,21 +25,19 @@ import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-setting
 import { snapshotRunner } from "@/lib/acp-runners/resolve";
 import { agentDefinitionSha256 } from "@/lib/agents/activity-snapshot";
 import { companyExecutionSnapshotSchema } from "@/lib/agents/company-execution-types";
-import { parseAgentDefinitionSource } from "@/lib/agents/definition";
 import { resolveInstalledAgentDefinition } from "@/lib/agents/effective";
 import { isOperationalHostBaselineV3 } from "@/lib/agents/operational-baseline";
 import { rereadOperationalIsolationAuthority } from "@/lib/agents/operational-isolation";
 import {
-  agentProjectLinks,
   agents,
   companySpecialistBindingRevisions,
   companySpecialistBindings,
+  executionAssignments,
   executionHosts,
   executionIsolationBindings,
   flowRevisions,
   operationalWorkspaceResources,
   platformAcpRunners,
-  platformRuntimeSettings,
   runs,
   workspaces,
 } from "@/lib/db/schema";
@@ -50,11 +47,7 @@ import {
   rereadTaskAgentIsolationAuthority,
 } from "@/lib/execution-isolation/agent-authority";
 import { supportsCompanyAgentIsolationCapture } from "@/lib/execution-isolation/company-agent-admission";
-import {
-  rereadTaskFlowIsolationAuthority,
-  type OfflineFlowPlatformMcp,
-} from "@/lib/execution-isolation/flow-authority";
-import { offlineCommandPrefix } from "@/lib/execution-isolation/offline-commands";
+import { rereadTaskFlowIsolationAuthority } from "@/lib/execution-isolation/flow-authority";
 import {
   approvedEgressFromSettings,
   requiresIsolation,
@@ -74,7 +67,10 @@ import { classifyStoredFlowManifest } from "@/lib/flows/manifest-parser";
 export async function readOfflineAdmission(
   db: Db,
   assignment: ExecutionAssignment,
-  options?: Readonly<{ currentCommandId?: string }>,
+  options?: Readonly<{
+    currentCommandId?: string;
+    mode?: "create" | "follow_up";
+  }>,
 ): Promise<OfflineAdmission | null> {
   const demand = await readRetainedIsolationDemand(db, assignment.runId);
 
@@ -138,85 +134,18 @@ export async function readOfflineAdmission(
         ? ({ kind: "flow", stepId: run.stepId } as const)
         : isolationCreateUnavailable();
   const owner = { kind: "run", id: assignment.runId } as const;
-  let flowPlatformMcp: OfflineFlowPlatformMcp | undefined;
   let parsedFlowManifest:
     ReturnType<typeof classifyStoredFlowManifest> | undefined;
 
   if (source.kind === "flow" && run.flowRevisionId && run.projectId) {
-    const [[platformSettings], [revision]] = await Promise.all([
-      db
-        .select({ isolationPolicy: platformRuntimeSettings.isolationPolicy })
-        .from(platformRuntimeSettings)
-        .where(eq(platformRuntimeSettings.id, "singleton")),
-      db
-        .select({ manifest: flowRevisions.manifest })
-        .from(flowRevisions)
-        .where(eq(flowRevisions.id, run.flowRevisionId)),
-    ]);
-    const parsedManifest = revision
+    const [revision] = await db
+      .select({ manifest: flowRevisions.manifest })
+      .from(flowRevisions)
+      .where(eq(flowRevisions.id, run.flowRevisionId));
+
+    parsedFlowManifest = revision
       ? classifyStoredFlowManifest(revision.manifest)
       : undefined;
-
-    parsedFlowManifest = parsedManifest;
-    const commands = parsedManifest?.compatible
-      ? offlineCommandPrefix(parsedManifest.manifest)
-      : undefined;
-    const authorNode =
-      parsedManifest?.compatible && commands
-        ? parsedManifest.manifest.nodes[commands.length]
-        : undefined;
-    const nodeAgentId =
-      authorNode?.id === source.stepId &&
-      authorNode.type === "ai_coding" &&
-      typeof authorNode.settings?.agent === "string"
-        ? authorNode.settings.agent
-        : undefined;
-
-    if (
-      platformSettings?.isolationPolicy?.mcpIds?.includes("maister") &&
-      nodeAgentId
-    ) {
-      const [agentRow] = await db
-        .select({ id: agents.id, sourcePath: agents.sourcePath })
-        .from(agents)
-        .innerJoin(agentProjectLinks, eq(agentProjectLinks.agentId, agents.id))
-        .where(
-          and(
-            eq(agents.id, nodeAgentId),
-            eq(agents.enabled, true),
-            eq(agentProjectLinks.projectId, run.projectId),
-            eq(agentProjectLinks.enabled, true),
-          ),
-        )
-        .limit(1);
-
-      if (agentRow) {
-        const agentContent = await readFile(agentRow.sourcePath, "utf8").catch(
-          () => null,
-        );
-
-        if (agentContent !== null) {
-          let parsedAgent: ReturnType<typeof parseAgentDefinitionSource>;
-
-          try {
-            parsedAgent = parseAgentDefinitionSource(agentRow.id, agentContent);
-          } catch {
-            isolationCreateUnavailable();
-          }
-
-          if (
-            parsedAgent.parsed.platformMcp &&
-            parsedAgent.requestedPlatformMcp === true
-          ) {
-            flowPlatformMcp = {
-              enabled: true,
-              askVersion: "2",
-              agentId: agentRow.id,
-            };
-          }
-        }
-      }
-    }
   }
 
   let authority:
@@ -359,6 +288,7 @@ export async function readOfflineAdmission(
           ...(useCompanyMcp && { approvedMcpIds: ["maister"] }),
           demand: {
             workspace: "none",
+            ...(egress ? {} : { network: "none" }),
             ...(useCompanyMcp && { requiredGrants: { mcpIds: ["maister"] } }),
           },
         },
@@ -387,11 +317,7 @@ export async function readOfflineAdmission(
         ? operational
           ? await rereadOperationalIsolationAuthority(db, assignment.runId)
           : await rereadTaskAgentIsolationAuthority(db, owner)
-        : await rereadTaskFlowIsolationAuthority(
-            db,
-            owner,
-            flowPlatformMcp ? { platformMcp: flowPlatformMcp } : undefined,
-          );
+        : await rereadTaskFlowIsolationAuthority(db, owner);
   }
 
   if (
@@ -427,6 +353,7 @@ export async function readOfflineAdmission(
       id: workspaces.executionWorkspaceId,
       generation: workspaces.workspaceGeneration,
       materializationGeneration: workspaces.workspaceMaterializationGeneration,
+      preparationAssignmentId: workspaces.preparationAssignmentId,
       rowId: workspaces.id,
       branch: workspaces.branch,
       baseCommit: workspaces.baseCommit,
@@ -436,7 +363,6 @@ export async function readOfflineAdmission(
       and(
         eq(workspaces.runId, assignment.runId),
         eq(workspaces.executionHostId, host.id),
-        eq(workspaces.preparationAssignmentId, assignment.id),
         eq(workspaces.ownershipKind, "host_owned"),
         isNull(workspaces.removedAt),
       ),
@@ -448,6 +374,36 @@ export async function readOfflineAdmission(
     workspace.id !== assignment.executionWorkspaceId
   )
     isolationCreateUnavailable();
+  if (workspace.preparationAssignmentId !== assignment.id) {
+    if (!operational || assignment.placementReason !== "resume")
+      isolationCreateUnavailable();
+    const [prepAssignment] = workspace.preparationAssignmentId
+      ? await db
+          .select({
+            runId: executionAssignments.runId,
+            executionHostId: executionAssignments.executionHostId,
+            executionWorkspaceId: executionAssignments.executionWorkspaceId,
+            epoch: executionAssignments.epoch,
+            state: executionAssignments.state,
+            releasedReason: executionAssignments.releasedReason,
+          })
+          .from(executionAssignments)
+          .where(eq(executionAssignments.id, workspace.preparationAssignmentId))
+          .limit(1)
+      : [];
+
+    if (
+      !prepAssignment ||
+      prepAssignment.runId !== assignment.runId ||
+      prepAssignment.executionHostId !== host.id ||
+      prepAssignment.executionWorkspaceId !== workspace.id ||
+      prepAssignment.epoch >= assignment.epoch ||
+      prepAssignment.state !== "released" ||
+      (prepAssignment.releasedReason !== "checkpointed" &&
+        prepAssignment.releasedReason !== "parked")
+    )
+      isolationCreateUnavailable();
+  }
   let operationalResume: OfflineAdmission["operationalResume"] | undefined;
 
   if (operational) {
@@ -462,7 +418,8 @@ export async function readOfflineAdmission(
     const expectedScopeId = isCompanyRun ? run.companyId : run.projectId;
 
     if (
-      assignment.placementReason !== "launch" ||
+      (assignment.placementReason !== "launch" &&
+        assignment.placementReason !== "resume") ||
       slot.policy.workspace !== operational ||
       workspace.materializationGeneration !== workspace.generation ||
       !isOperationalHostBaselineV3(baseline) ||
@@ -525,20 +482,24 @@ export async function readOfflineAdmission(
       )
         isolationCreateUnavailable();
     }
-    operationalResume = await readOperationalResume(db, {
-      runId: assignment.runId,
-      assignment,
-      operational,
-      baseline,
-      host: { id: host.id, hostKey: host.hostKey },
-      storeId: evidence.capability.storeId,
-      workspace: {
-        rowId: workspace.rowId,
-        id: workspace.id,
-        generation: workspace.generation,
-      },
-      currentCommandId: options?.currentCommandId,
-    });
+    if (options?.mode !== "follow_up") {
+      operationalResume = await readOperationalResume(db, {
+        runId: assignment.runId,
+        assignment,
+        operational,
+        baseline,
+        host: { id: host.id, hostKey: host.hostKey },
+        storeId: evidence.capability.storeId,
+        workspace: {
+          rowId: workspace.rowId,
+          id: workspace.id,
+          generation: workspace.generation,
+        },
+        currentCommandId: options?.currentCommandId,
+      });
+      if (assignment.placementReason === "resume" && !operationalResume)
+        isolationCreateUnavailable();
+    }
   }
 
   let allowedEgress: OfflineAdmission["allowedEgress"];
@@ -587,6 +548,9 @@ export async function readOfflineAdmission(
     runner: authority.runner,
     authorityDigest: authority.authority.authorityDigest,
     ...(operationalResume && { operationalResume }),
+    ...(assignment.placementReason === "resume"
+      ? { requireResumeSessionId: true }
+      : {}),
     ...(allowedEgress && { allowedEgress }),
     ...(isCompanyRun && run.companyId ? { companyId: run.companyId } : {}),
     ...(slot.policy.mcpIds.length && {

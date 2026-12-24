@@ -715,6 +715,39 @@ describe("project-facade HTTP MCP & company admission & Flow protected modes", (
       required: false,
       policy: { network: "none", mcpIds: [], serviceIds: [], destinationIds: [] },
     });
+
+    // Spec-Egress: platform-only allowlist (without explicit runner approval)
+    // must NOT grant platform serviceIds to the company workload; it narrows to network: "none".
+    const platformOnlyCaptured = await captureCompanyAgentIsolation(
+      makeCompanyDb(
+        "active",
+        {
+          required: true,
+          workspace: "none",
+          network: "allowlist",
+          serviceIds: ["svc-platform-ceiling"],
+          mcpIds: ["maister"],
+        },
+        null,
+      ),
+      {
+        runner: { id: "codex-ready", capabilityAgent: "codex" },
+        snapshot,
+        definition: companyDef,
+        installationGrant: false,
+      },
+    );
+
+    expect(platformOnlyCaptured?.slots[0]).toMatchObject({
+      required: true,
+      policy: {
+        workspace: "none",
+        network: "none",
+        serviceIds: [],
+        destinationIds: [],
+        mcpIds: ["maister"],
+      },
+    });
   });
 
   it("converts malformed Flow author agent frontmatter in readOfflineAdmission into isolation_unavailable", async () => {

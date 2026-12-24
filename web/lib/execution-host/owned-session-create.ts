@@ -59,6 +59,10 @@ import {
 import { ensureSessionOutputIntents } from "./session-output-intents";
 import { isReadoptableWorkspaceError } from "./adoption";
 import {
+  matchesCompanyFacade,
+  ownsCompanyFacadeToken,
+} from "@/lib/execution-isolation/project-facade";
+import {
   createContinuationObjectIds,
   type OwnedCreateContinuation,
 } from "./create-continuation";
@@ -568,9 +572,19 @@ async function createOwnedSessionFromIntent(
     if (!original || replacement) {
       await assertAddressedWorkspaceSessionAuthority(db, authority.runId);
       const offline = await readOfflineAdmission(db, client.assignment);
+      const bindsProtectedCompanyFacade = Boolean(
+        offline &&
+          input.options?.bindCredentials &&
+          offline.companyId &&
+          offline.slot.policy.mcpIds.includes("maister"),
+      );
       if (offline) {
         assertOfflineCreateOwner(offline.source, owner);
-        if (input.options?.bindCredentials || replacement) isolationCreateUnavailable();
+        if (
+          replacement ||
+          (input.options?.bindCredentials && !bindsProtectedCompanyFacade)
+        )
+          isolationCreateUnavailable();
         const elected = await latestOwnedCreate(db, authority);
 
         await recoverSlotPredecessor({
@@ -590,13 +604,27 @@ async function createOwnedSessionFromIntent(
         ...payload,
         sessionName: payload.sessionName ?? "default",
       };
+      if (
+        bindsProtectedCompanyFacade &&
+        (normalized.mcpServers ?? []).some(
+          (server) => server.platformOrigin === "maister_facade",
+        )
+      )
+        isolationCreateUnavailable();
 
       const commandId = randomUUID();
       const issuedAt = new Date();
-      const protection = offline
-        ? buildOfflineSessionIntent({ ...offline, owner, commandId, issuedAt, request: normalized })
-        : null;
-      if (!protection) await ensureSessionOutputIntents(db, client, normalized);
+      const protection =
+        offline && !bindsProtectedCompanyFacade
+          ? buildOfflineSessionIntent({
+              ...offline,
+              owner,
+              commandId,
+              issuedAt,
+              request: normalized,
+            })
+          : null;
+      if (!offline) await ensureSessionOutputIntents(db, client, normalized);
       const predecessor = original;
       const continuation = predecessor
         ? readCreateIntent(predecessor, client.host.hostKey).intent.continuation
@@ -615,11 +643,62 @@ async function createOwnedSessionFromIntent(
           const existing = await latestOwnedCreate(tx, authority);
 
           if (existing && existing.id !== predecessor?.id) {
-            if (protection || existing.createIntent?.isolationIntent) {
+            if (offline || existing.createIntent?.isolationIntent) {
               const { envelope } = readCreateIntent(existing, client.host.hostKey);
-              assertSameProtectedCreate(envelope, {
-                ...normalized, isolationIntent: protection ?? undefined,
-              }, issuedAt);
+              if (offline && bindsProtectedCompanyFacade) {
+                const winnerFacades = (envelope.payload.mcpServers ?? []).filter(
+                  (server) => server.platformOrigin === "maister_facade",
+                );
+                const winnerToken =
+                  winnerFacades[0]?.env?.MAISTER_PROJECT_TOKEN;
+
+                if (
+                  !matchesCompanyFacade(winnerFacades, offline.webOrigin) ||
+                  !winnerToken ||
+                  !(await ownsCompanyFacadeToken(
+                    tx,
+                    {
+                      runId: authority.runId,
+                      companyId: offline.companyId!,
+                      agentId: offline.agentId,
+                    },
+                    winnerToken,
+                  ))
+                )
+                  throw createIntentError("create_isolation_conflict");
+                const candidateWithWinnerFacade = {
+                  ...normalized,
+                  mcpServers: [
+                    ...(normalized.mcpServers ?? []),
+                    ...winnerFacades,
+                  ],
+                };
+                const candidateProtection = buildOfflineSessionIntent({
+                  ...offline,
+                  owner,
+                  commandId,
+                  issuedAt,
+                  request: candidateWithWinnerFacade,
+                });
+
+                assertSameProtectedCreate(
+                  envelope,
+                  {
+                    ...candidateWithWinnerFacade,
+                    isolationIntent: candidateProtection,
+                  },
+                  issuedAt,
+                );
+              } else {
+                assertSameProtectedCreate(
+                  envelope,
+                  {
+                    ...normalized,
+                    isolationIntent: protection ?? undefined,
+                  },
+                  issuedAt,
+                );
+              }
             }
             admission.returnedCandidate = existing;
 
@@ -627,7 +706,7 @@ async function createOwnedSessionFromIntent(
           }
           if (predecessor && (!existing || existing.state !== "failed"))
             throw createIntentError("create_replacement_source");
-          if (protection)
+          if (offline)
             await assertSlotVacant(tx, {
               runId: authority.runId,
               sessionName: normalized.sessionName,
@@ -662,17 +741,56 @@ async function createOwnedSessionFromIntent(
               tx,
               createContinuationObjectIds(continuation),
             );
-          const admittedPayload = protection
-            ? { ...normalized, isolationIntent: protection }
-            : !predecessor && input.options?.bindCredentials
-              ? {
-                  ...normalized,
-                  mcpServers: [
-                    ...(normalized.mcpServers ?? []),
-                    ...(await input.options.bindCredentials(tx)),
-                  ],
-                }
-              : normalized;
+          let admittedPayload: CreateSessionPayload;
+
+          if (offline && bindsProtectedCompanyFacade) {
+            const boundServers = await input.options!.bindCredentials!(tx);
+            const payloadWithFacade = {
+              ...normalized,
+              mcpServers: [...(normalized.mcpServers ?? []), ...boundServers],
+            };
+            const winnerProtection = buildOfflineSessionIntent({
+              ...offline,
+              owner,
+              commandId,
+              issuedAt,
+              request: payloadWithFacade,
+            });
+            const facadeServer = boundServers.find(
+              (server) => server.platformOrigin === "maister_facade",
+            );
+            const token = facadeServer?.env?.MAISTER_PROJECT_TOKEN;
+
+            if (
+              !token ||
+              !(await ownsCompanyFacadeToken(
+                tx,
+                {
+                  runId: authority.runId,
+                  companyId: offline.companyId!,
+                  agentId: offline.agentId,
+                },
+                token,
+              ))
+            )
+              isolationCreateUnavailable();
+            admittedPayload = {
+              ...payloadWithFacade,
+              isolationIntent: winnerProtection,
+            };
+          } else if (protection) {
+            admittedPayload = { ...normalized, isolationIntent: protection };
+          } else if (!predecessor && input.options?.bindCredentials) {
+            admittedPayload = {
+              ...normalized,
+              mcpServers: [
+                ...(normalized.mcpServers ?? []),
+                ...(await input.options.bindCredentials(tx)),
+              ],
+            };
+          } else {
+            admittedPayload = normalized;
+          }
           const envelope = buildEnvelope({
             commandId,
             kind: "session.create",

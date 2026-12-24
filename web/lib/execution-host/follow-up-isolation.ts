@@ -434,7 +434,9 @@ async function readLiveTarget(
     );
 
   if (!assignment) return refused();
-  const admission = await readOfflineAdmission(db, assignment).catch(refused);
+  const admission = await readOfflineAdmission(db, assignment, {
+    mode: "follow_up",
+  }).catch(refused);
 
   return admission?.target ?? refused();
 }

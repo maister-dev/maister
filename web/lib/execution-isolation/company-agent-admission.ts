@@ -154,7 +154,7 @@ export async function captureCompanyAgentIsolation(
         ...(useCompanyMcp && { approvedMcpIds: ["maister"] }),
         demand: {
           workspace: "none",
-          ...(required ? {} : { network: "none" }),
+          ...(required && egress ? {} : { network: "none" }),
           ...(useCompanyMcp && { requiredGrants: { mcpIds: ["maister"] } }),
         },
       },

@@ -5,15 +5,21 @@ import type { OperationalHostBaselineV3 } from "@/lib/run-results/operational-ty
 import type { Db } from "./db";
 import type { OfflineAdmission } from "./session-isolation-intent";
 
-import { and, desc, eq, gt, gte, inArray, isNull, ne, or } from "drizzle-orm";
+import { and, desc, eq, gt, gte, inArray, isNull, ne, or, sql } from "drizzle-orm";
 
 import {
+  agentTurns,
+  executionAssignments,
   executionIsolationBindings,
+  hitlRequests,
   operationalIntegrityObservations,
   operationalWorkspaceResources,
   runSessionIncarnations,
   runSessions,
 } from "@/lib/db/schema";
+import { OWNED_TURN_VARIANTS } from "@/lib/agents/turn-variants";
+import { assertAgentResumeTurn } from "./agent-permission-handoff";
+import { PromptOwnerInvariantError } from "./prompt-owner-errors";
 
 export async function readOperationalResume(
   db: Db,
@@ -152,13 +158,128 @@ export async function readOperationalResume(
   if (
     !checkpointed ||
     checkpointed.runId !== runId ||
-    checkpointed.executionAssignmentId !== assignment.id ||
-    checkpointed.assignmentEpoch !== assignment.epoch ||
     checkpointed.executionHostId !== host.id ||
     !checkpointed.acpSessionId ||
     checkpointed.acpSessionId !== runSession.acpSessionId
   )
     return undefined;
+
+  let expectedPriorAssignmentId = assignment.id;
+  let expectedPriorEpoch = assignment.epoch;
+
+  if (assignment.placementReason === "resume") {
+    if (
+      checkpointed.executionAssignmentId === null ||
+      checkpointed.assignmentEpoch === null ||
+      checkpointed.executionAssignmentId === assignment.id ||
+      checkpointed.assignmentEpoch >= assignment.epoch
+    )
+      return undefined;
+
+    const [priorAssignment] = await db
+      .select({
+        id: executionAssignments.id,
+        runId: executionAssignments.runId,
+        executionHostId: executionAssignments.executionHostId,
+        executionWorkspaceId: executionAssignments.executionWorkspaceId,
+        epoch: executionAssignments.epoch,
+        state: executionAssignments.state,
+        releasedReason: executionAssignments.releasedReason,
+      })
+      .from(executionAssignments)
+      .where(eq(executionAssignments.id, checkpointed.executionAssignmentId))
+      .limit(1);
+
+    if (
+      !priorAssignment ||
+      priorAssignment.runId !== runId ||
+      priorAssignment.executionHostId !== host.id ||
+      priorAssignment.executionWorkspaceId !== workspace.id ||
+      priorAssignment.epoch !== checkpointed.assignmentEpoch ||
+      priorAssignment.state !== "released" ||
+      (priorAssignment.releasedReason !== "checkpointed" &&
+        priorAssignment.releasedReason !== "parked")
+    )
+      return undefined;
+
+    // Successor resume assignment MUST be backed by an authorized resume turn
+    // (HITL permission/question continue grant or parked completed-turn repeat)
+    // or a queued user follow-up on a parked assignment.
+    const [successorTurn] = await db
+      .select()
+      .from(agentTurns)
+      .where(
+        and(
+          eq(agentTurns.runId, runId),
+          eq(agentTurns.executionAssignmentId, assignment.id),
+          eq(agentTurns.assignmentEpoch, assignment.epoch),
+          inArray(agentTurns.variant, ["resume", "live_message"]),
+          inArray(agentTurns.state, ["queued", "claimed", "dispatched"]),
+        ),
+      )
+      .orderBy(desc(agentTurns.ordinal))
+      .limit(1);
+
+    if (!successorTurn) return undefined;
+
+    if (successorTurn.variant === "resume") {
+      try {
+        await assertAgentResumeTurn(db, successorTurn, assignment);
+      } catch (error) {
+        if (error instanceof PromptOwnerInvariantError) return undefined;
+        throw error;
+      }
+      const [hitl] = await db
+        .select({ response: hitlRequests.response })
+        .from(hitlRequests)
+        .where(
+          and(
+            eq(hitlRequests.runId, runId),
+            sql`${hitlRequests.response}->'_agentResume'->>'turnId' = ${successorTurn.id}`,
+          ),
+        )
+        .limit(1);
+
+      if (hitl) {
+        const resumeMeta = (hitl.response as Record<string, unknown> | null)
+          ?._agentResume as Record<string, unknown> | undefined;
+
+        if (
+          resumeMeta?.resumeSessionId !== checkpointed.acpSessionId ||
+          resumeMeta?.sourceAssignmentId !== priorAssignment.id
+        )
+          return undefined;
+      } else if (priorAssignment.releasedReason !== "parked") {
+        return undefined;
+      }
+    } else {
+      // live_message successor turn requires a parked prior assignment with an
+      // applied owned turn on that assignment.
+      if (priorAssignment.releasedReason !== "parked") return undefined;
+      const [appliedPriorTurn] = await db
+        .select({ id: agentTurns.id })
+        .from(agentTurns)
+        .where(
+          and(
+            eq(agentTurns.runId, runId),
+            eq(agentTurns.executionAssignmentId, priorAssignment.id),
+            eq(agentTurns.state, "applied"),
+            inArray(agentTurns.variant, [...OWNED_TURN_VARIANTS]),
+          ),
+        )
+        .limit(1);
+
+      if (!appliedPriorTurn) return undefined;
+    }
+
+    expectedPriorAssignmentId = priorAssignment.id;
+    expectedPriorEpoch = priorAssignment.epoch;
+  } else if (
+    checkpointed.executionAssignmentId !== assignment.id ||
+    checkpointed.assignmentEpoch !== assignment.epoch
+  ) {
+    return undefined;
+  }
 
   const [priorBinding] = await db
     .select({
@@ -188,8 +309,8 @@ export async function readOperationalResume(
     !priorBinding ||
     priorBinding.state !== "retired" ||
     priorBinding.retirementKind !== "scope_empty" ||
-    priorBinding.assignmentId !== assignment.id ||
-    priorBinding.assignmentEpoch !== assignment.epoch ||
+    priorBinding.assignmentId !== expectedPriorAssignmentId ||
+    priorBinding.assignmentEpoch !== expectedPriorEpoch ||
     priorBinding.executionHostId !== host.id ||
     priorBinding.hostKey !== host.hostKey ||
     priorBinding.hostStoreId !== storeId ||

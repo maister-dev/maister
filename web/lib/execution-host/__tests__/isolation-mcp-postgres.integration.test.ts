@@ -17,36 +17,49 @@ import {
   runnerExecutorInput,
   runnerSupervisorInput,
 } from "@/lib/acp-runners/spawn-intent";
+import { admitAgentGenerationTurn } from "@/lib/agents/generation-turn";
+import { agentFacadeMcpServerForRun } from "@/lib/agents/launch";
 import { retryDigest } from "@/lib/agents/retry-guards";
 import {
   issueAgentRunToken,
   issueCompanyAgentRunToken,
   issueFlowQuestionNodeToken,
+  retainCompanyAgentSessionCredential,
 } from "@/lib/agents/tokens";
 import { flowYamlV1Schema } from "@/lib/config.schema";
 import { closeDb } from "@/lib/db/client";
 import {
+  agentProjectLinks,
+  agents,
   companies,
   executionAssignments,
   executionCommands,
   executionHosts,
+  executionIsolationBindings,
   executionRuntimeObjects,
   flowRevisions,
   flows,
   mediaPublications,
   nodeAttempts,
+  operationalIntegrityObservations,
+  operationalWorkspaceResources,
+  packageInstalls,
   platformAcpRunners,
   platformRuntimeSettings,
+  projectPackageAttachments,
+  projectTokens,
   projects,
   runs,
   taskLaunchIntents,
   taskLaunchRequests,
   tasks,
   users,
+  workspaceInputCaptures,
   workspaces,
 } from "@/lib/db/schema";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { isMaisterError } from "@/lib/errors";
+import { createExecutionHosts } from "@/lib/execution-host/client";
 import { readQualifiedIsolationCapability } from "@/lib/execution-host/capability-evidence";
 import { storeCreateIntent } from "@/lib/execution-host/create-intent";
 import { redactPayload } from "@/lib/execution-host/redact";
@@ -54,15 +67,19 @@ import {
   assertCurrentSessionIsolation,
   buildOfflineSessionIntent,
   persistSessionIsolation,
+  readOfflineAdmission,
 } from "@/lib/execution-host/session-isolation";
 import {
   asAssignmentId,
   asCommandId,
   asExecutionWorkspaceId,
 } from "@/lib/execution-host/types";
+import { readWorkspaceAdmission } from "@/lib/execution-host/workspace-isolation";
 import { offlineAgentIsolationDecision } from "@/lib/execution-isolation/agent-authority";
 import {
+  offlineWorkspaceDecision,
   rereadTaskFlowIsolationAuthority,
+  resolveFlowNodePlatformMcp,
   resolveOfflineFlowAuthority,
 } from "@/lib/execution-isolation/flow-authority";
 import {
@@ -73,6 +90,11 @@ import {
 } from "@/lib/execution-isolation/project-facade";
 import { manifestDigest } from "@/lib/flows/digest";
 import { pinStructuredAskAuthorMedia } from "@/lib/services/structured-ask-media";
+import {
+  primeResolverForTests,
+  resetResolverForTests,
+} from "@/lib/execution-host/resolver";
+import { createFakeExecutionHost } from "@/test-support/fake-execution-host";
 import {
   captureTaskLaunchFlowAssetsFromRevision,
   prepareTaskLaunchFlowAssets,
@@ -741,12 +763,18 @@ it("IT-ISO-08 enforces flow-node Ask v2 scoped MCP across checkpoint and refuses
     ).toThrow(/isolation owner/);
 
     // Checkpoint/reread requires explicit verified platformMcp (no circular trust on cached policy.mcpIds).
-    expect(
-      await rereadTaskFlowIsolationAuthority(db, {
-        kind: "task_intent",
-        id: requestId,
-      }),
-    ).toBeNull();
+    // P1-09: canonical authority resolution resolves the pinned author agent's
+    // platform_mcp automatically without requiring callers (such as workspace-isolation)
+    // to re-supply platformMcp; a mismatched explicit agentId still returns null.
+    const autoResolved = await rereadTaskFlowIsolationAuthority(db, {
+      kind: "task_intent",
+      id: requestId,
+    });
+
+    expect(autoResolved?.authority.authorityDigest).toBe(
+      authority.authority.authorityDigest,
+    );
+    expect(autoResolved?.authority.grants.mcpIds).toEqual(["maister"]);
     expect(
       await rereadTaskFlowIsolationAuthority(
         db,
@@ -902,6 +930,7 @@ it("IT-ISO-08 enforces flow-node Ask v2 scoped MCP across checkpoint and refuses
       MAISTER_SCOPED_ASK_VERSION: "2",
     });
   } finally {
+    resetResolverForTests();
     vi.unstubAllEnvs();
     await closeDb().catch(() => {});
     await database.stop();
@@ -1280,6 +1309,1068 @@ it("IT-ISO-08 enforces company specialist scoped MCP, refuses foreign-owner medi
     );
     expect(allowlistIntent.policy.serviceIds).toEqual(["http-mcp"]);
   } finally {
+    resetResolverForTests();
+    vi.unstubAllEnvs();
+    await closeDb().catch(() => {});
+    await database.stop();
+    await rm(root, { recursive: true, force: true });
+    if (companyPkgDir) await rm(companyPkgDir, { recursive: true, force: true });
+  }
+}, 120_000);
+
+it("P1-09 uses one project-pinned agent authority across admission, workspace commands, and session dispatch even after global catalog sync", async () => {
+  const database = await startMainPostgresTestDb({
+    databaseName: "p109_flow_authority_pinned",
+  });
+  const root = await realpath(await mkdtemp("/tmp/ms-p109-flow."));
+
+  try {
+    await declareCurrentTestDatabaseWriter(database);
+    const db = database.db as unknown as Db;
+
+    vi.stubEnv("MAISTER_RUNTIME_ROOT", join(root, "runtime"));
+    vi.stubEnv("MAISTER_API_BASE_URL", "https://maister.invalid");
+    const fixture = await seedProjectFacadeAgentProject(database, root);
+
+    // Seed a second project with a DIFFERENT pinned install of the SAME agentId where platform_mcp is false.
+    const projectBId = randomUUID();
+    const pkgBId = randomUUID();
+    const pkgBPath = join(root, "pkg-b");
+    const [attachmentA] = await db
+      .select()
+      .from(projectPackageAttachments)
+      .where(eq(projectPackageAttachments.projectId, fixture.projectId))
+      .limit(1);
+    const [pkgA] = await db
+      .select()
+      .from(packageInstalls)
+      .where(eq(packageInstalls.id, attachmentA.packageInstallId));
+    const agentSlug = fixture.agentId.split(":")[1]!;
+    const agentBPath = join(pkgBPath, "maister-agents", `${agentSlug}.md`);
+    const agentBSource = `---
+name: ${agentSlug}
+description: Project B variant without platform MCP
+kind: code_delivery
+mode: session
+risk_tier: standard
+workspace: worktree
+memory: none
+platform_mcp: false
+triggers:
+  - manual
+---
+Work without platform MCP.
+`;
+
+    await mkdir(join(pkgBPath, "maister-agents"), { recursive: true });
+    await writeFile(agentBPath, agentBSource, "utf8");
+    await db.insert(projects).values({
+      id: projectBId,
+      slug: `proj-b-${randomUUID().slice(0, 6)}`,
+      name: "Project B",
+      taskKey: "PB",
+      repoPath: join(root, "repo-b"),
+    });
+    await db.insert(packageInstalls).values({
+      id: pkgBId,
+      sourceUrl: pkgA.sourceUrl,
+      name: pkgA.name,
+      versionLabel: "v2.0.0",
+      resolvedRevision: "rev-b",
+      manifest: pkgA.manifest,
+      manifestDigest: createHash("sha256").update(agentBSource).digest("hex"),
+      installedPath: pkgBPath,
+      packageStatus: "Installed",
+      trustStatus: "trusted",
+    });
+    await db.insert(projectPackageAttachments).values({
+      id: randomUUID(),
+      projectId: projectBId,
+      packageInstallId: pkgBId,
+      packageName: pkgA.name,
+    });
+    await db.insert(agentProjectLinks).values({
+      id: randomUUID(),
+      agentId: fixture.agentId,
+      projectId: projectBId,
+      enabled: true,
+      memoryEnabled: false,
+    });
+
+    const storeId = randomUUID();
+    const bootId = randomUUID();
+    const hostKey = "eh_" + "9".repeat(32);
+    const seededHost = await seedLocalHost(database.db, { hostKey, bootId });
+    const [taskRow] = await db
+      .select()
+      .from(tasks)
+      .where(eq(tasks.id, fixture.taskId));
+    const [projectFlow] = await db
+      .select()
+      .from(flows)
+      .where(eq(flows.projectId, fixture.projectId))
+      .limit(1);
+
+    // Ask-enabled Flow that ALSO has a leading protected workspace command (`cli`).
+    const manifest = flowYamlV1Schema.parse({
+      schemaVersion: 1,
+      name: "Ask v2 + CLI isolated flow",
+      compat: { engine_min: "3.18.0" },
+      ambient_memory_enabled: false,
+      sessions: { default: { runner: { capability_agent: "codex" } } },
+      nodes: [
+        {
+          id: "prep",
+          type: "cli",
+          action: { command: "echo prep-ok" },
+          transitions: { success: "ask_human" },
+        },
+        {
+          id: "ask_human",
+          type: "ai_coding",
+          session: "default",
+          action: { prompt: "Request human clarification via Ask v2." },
+          settings: {
+            workspaceAccess: "write",
+            agent: fixture.agentId,
+            mcps: [],
+          },
+          output: {
+            produces: [{ id: "edit", kind: "generic_file", path: "edit.txt" }],
+            repair: { enabled: true, max_turns: 2 },
+          },
+        },
+      ],
+    });
+
+    await writeFile(
+      join(projectFlow.installedPath, "flow.yaml"),
+      JSON.stringify(manifest),
+    );
+    const [revision] = await db
+      .update(flowRevisions)
+      .set({ manifest, manifestDigest: manifestDigest(manifest) })
+      .where(eq(flowRevisions.id, projectFlow.enabledRevisionId!))
+      .returning();
+
+    await db.update(platformRuntimeSettings).set({
+      isolationAdmissionState: "active",
+      isolationRevision: 1n,
+      isolationPolicy: { mcpIds: ["maister"] },
+    });
+    await db
+      .update(projects)
+      .set({
+        isolationRevision: 1n,
+        isolationPolicy: { required: true, network: "none" },
+      })
+      .where(eq(projects.id, fixture.projectId));
+    const [runnerRow] = await db
+      .update(platformAcpRunners)
+      .set({
+        provider: { kind: "openai" },
+        env: {},
+        permissionPolicy: "default",
+        readinessStatus: "Ready",
+      })
+      .where(eq(platformAcpRunners.id, fixture.runnerId))
+      .returning();
+    const runner = snapshotRunner(runnerCatalogEntry(runnerRow));
+
+    await db
+      .update(platformRuntimeSettings)
+      .set({ defaultRunnerId: runner.id })
+      .where(eq(platformRuntimeSettings.id, "singleton"));
+    const observedAt = new Date().toISOString();
+
+    await db
+      .update(executionHosts)
+      .set({
+        capabilities: {
+          directProjectRunners: {
+            checkedAt: observedAt,
+            revisions: { [runner.id]: projectRunnerRevision(runnerRow) },
+          },
+          capabilityEvidence: {
+            evidenceVersion: 1,
+            sourceMode: "direct",
+            storeId,
+            bootId,
+            observedAt,
+          },
+          isolation: {
+            version: 1,
+            hostKey,
+            storeId,
+            bootId,
+            build: "fixture",
+            os: "darwin",
+            osVersion: "26.6.2",
+            arch: "arm64",
+            driver: "darwin_seatbelt",
+            driverVersion: "1",
+            profiles: [
+              {
+                workloadClass: "acp_session",
+                workspace: "worktree",
+                network: "none",
+                hardLimits: [],
+                projectRunMcp: true,
+              },
+              {
+                workloadClass: "workspace_command",
+                workspace: "worktree",
+                network: "none",
+                hardLimits: [],
+              },
+            ],
+          },
+        },
+      })
+      .where(eq(executionHosts.id, seededHost.id));
+
+    const settings = await readRunnerIsolationSettings(
+      { projectId: fixture.projectId, runnerIds: [runner.id] },
+      db,
+    );
+    const resolvedA = await resolveFlowNodePlatformMcp(db, {
+      projectId: fixture.projectId,
+      manifest,
+      platformPolicy: settings.platform.policy,
+    });
+    const resolvedB = await resolveFlowNodePlatformMcp(db, {
+      projectId: projectBId,
+      manifest,
+      platformPolicy: settings.platform.policy,
+    });
+
+    expect(resolvedA).toEqual({
+      enabled: true,
+      askVersion: "2",
+      agentId: fixture.agentId,
+    });
+    expect(resolvedB).toBeUndefined();
+
+    const flowAssets = await captureTaskLaunchFlowAssetsFromRevision(revision);
+    const executionPolicy = { preset: "supervised" } as const;
+    const resolvedCapabilitySet = {
+      flowRevisionId: revision.id,
+      flowOrigin: "authored",
+      capabilities: [],
+      mcps: [],
+    } as const satisfies NonNullable<
+      TaskLaunchSettingsV2Snapshot["resolvedCapabilitySet"]
+    >;
+    const authority = resolveOfflineFlowAuthority({
+      projectId: fixture.projectId,
+      flowId: projectFlow.id,
+      revision,
+      manifest,
+      flowAssets,
+      runner,
+      sessionName: "default",
+      resolvedCapabilitySet,
+      executionPolicy,
+      platformMcp: resolvedA,
+    });
+    const slotDecision = offlineAgentIsolationDecision(settings, {
+      slotKey: "default",
+      runner,
+      workspace: "worktree",
+      authorization: authority,
+      executionPolicy,
+    });
+
+    if (!slotDecision) throw new Error("Expected slot decision");
+    const workspaceDecision = offlineWorkspaceDecision(
+      settings,
+      slotDecision,
+      manifest,
+    );
+
+    if (!workspaceDecision) throw new Error("Expected workspace decision");
+    expect(workspaceDecision.runnerId).toBeNull();
+    expect(workspaceDecision.policy.mcpIds).toEqual([]);
+    expect(workspaceDecision.policy.network).toBe("none");
+
+    const requestId = randomUUID();
+    const runId = randomUUID();
+    const assignmentId = asAssignmentId(randomUUID());
+    const incarnationId = randomUUID();
+    const workspaceHandle = asExecutionWorkspaceId(
+      `ws_${randomUUID().replaceAll("-", "")}`,
+    );
+    const issuedAt = new Date();
+    const capture = {
+      slots: [slotDecision],
+      workspace: workspaceDecision,
+    };
+
+    const { provider: _provider, env: _env, ...runnerSnapshot } = runner;
+
+    await db.transaction(async (tx) => {
+      await declareStageDPlacementWriter(tx);
+      const launchOwner = {
+        id: requestId,
+        projectId: fixture.projectId,
+        taskId: fixture.taskId,
+        principalKind: "session_user" as const,
+        principalId: fixture.userId,
+        operation: "launch" as const,
+        requestKey: requestId,
+        reservationLane: "ordinary" as const,
+        payloadDigest: "c".repeat(64),
+      };
+
+      await tx.insert(taskLaunchRequests).values({
+        ...launchOwner,
+        state: "pending_source",
+        stateVersion: 1n,
+        policyVersion: 2,
+        policyKind: "pinned",
+        policyHostId: seededHost.id,
+        requestedAt: issuedAt,
+        sourceDeadline: new Date(issuedAt.getTime() + 60_000),
+        isolationCaptureVersion: 1,
+        requestWitness: {
+          metadataToken: "m".repeat(64),
+          sourceRevision: "1",
+          isolation: taskIsolationWitness(capture),
+        },
+      });
+      await tx
+        .update(taskLaunchRequests)
+        .set({
+          state: "accepted",
+          stateVersion: 2n,
+          sourceWitness: {
+            commit: "a".repeat(40),
+            hostId: seededHost.id,
+            sourceRevision: "1",
+            binding: null,
+          },
+        })
+        .where(eq(taskLaunchRequests.id, requestId));
+      await tx.insert(taskLaunchIntents).values({
+        ...launchOwner,
+        isolationCaptureVersion: 1,
+        actorUserId: fixture.userId,
+        launchSource: "api",
+        basis: { kind: "manual", userId: fixture.userId },
+        taskRevision: taskRow.revision,
+        inputRevision: taskRow.qualificationInputRevision,
+        inputDigest: "d".repeat(64),
+        settingsDigest: "e".repeat(64),
+        requestedExecutionHostId: seededHost.id,
+        effectiveExecutionHostId: seededHost.id,
+        executionHostProvenance: "explicit",
+        executionHostEligibilityRevision: "f".repeat(64),
+        inputSnapshot: {
+          version: 2,
+          projectId: fixture.projectId,
+          taskId: fixture.taskId,
+          number: taskRow.number,
+          title: taskRow.title,
+          prompt: taskRow.prompt,
+          statementRevision: null,
+          sourceVersion: null,
+          target: "main",
+          deliveryTarget: "main",
+          clarifications: [],
+        },
+        settingsSnapshot: {
+          version: 2,
+          kind: "flow",
+          workspace: "worktree",
+          flowId: projectFlow.id,
+          flowRefId: projectFlow.flowRefId,
+          flowRevisionId: revision.id,
+          flowAssets,
+          isolationWorkspaceDecision: workspaceDecision,
+          packageInstallId: null,
+          agentId: null,
+          definitionSha256: null,
+          sessions: [
+            {
+              sessionName: "default",
+              runnerId: runner.id,
+              runnerSnapshot,
+              runnerConfigDigest: retryDigest(runner),
+              isolationDecision: slotDecision,
+            },
+          ],
+          baseBranch: "main",
+          baseCommit: "a".repeat(40),
+          targetBranch: "main",
+          autoPromote: true,
+          promotionMode: "local_merge",
+          deliveryPolicy: {
+            strategy: "merge",
+            push: "never",
+            trigger: "manual",
+            targetBranch: "main",
+          },
+          executionPolicy,
+          taskSettingsDigest: "a".repeat(64),
+          resolutionToken: "a".repeat(64),
+          capabilityResolutionDigest: "a".repeat(64),
+          resolvedCapabilitySet,
+        },
+        dueAt: issuedAt,
+      });
+      await tx
+        .update(taskLaunchIntents)
+        .set({
+          state: "preparing",
+          stateVersion: 2,
+          effectiveExecutionHostId: seededHost.id,
+          leaseToken: randomUUID(),
+          leaseExpiresAt: new Date(Date.now() + 30_000),
+          preparationPhase: "reserved",
+          preparationIdentity: {
+            version: 3,
+            runId,
+            taskAttemptNumber: 1,
+            executionHostId: seededHost.id,
+            branch: "main",
+            parentRepoPath: null,
+            worktreePath: null,
+            resourceId: "a".repeat(64),
+            incarnationId,
+            baseCommit: "a".repeat(40),
+            inputDigest: "d".repeat(64),
+            settingsDigest: "e".repeat(64),
+          },
+        })
+        .where(eq(taskLaunchIntents.id, requestId));
+    });
+    const [preparingIntent] = await db
+      .select()
+      .from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.id, requestId));
+
+    await prepareTaskLaunchFlowAssets(
+      db,
+      preparingIntent as Parameters<typeof prepareTaskLaunchFlowAssets>[1],
+      { runId, incarnationId },
+    );
+    await db.transaction(async (tx) => {
+      await declareStageDPlacementWriter(tx);
+      for (const nextPhase of [
+        "checkout_ready",
+        "materializing",
+        "materialized",
+      ] as const) {
+        await tx
+          .update(taskLaunchIntents)
+          .set({ preparationPhase: nextPhase })
+          .where(eq(taskLaunchIntents.id, requestId));
+      }
+      await tx.insert(runs).values({
+        id: runId,
+        createdByUserId: fixture.userId,
+        projectId: fixture.projectId,
+        taskId: fixture.taskId,
+        taskLaunchIntentId: requestId,
+        runKind: "flow",
+        flowId: projectFlow.id,
+        flowRevisionId: revision.id,
+        currentStepId: "ask_human",
+        status: "Pending",
+        flowVersion: revision.resolvedRevision,
+        isolationCaptureVersion: 1,
+        executionPolicy,
+        resolvedCapabilitySet,
+        taskAdmissionCheckedAt: issuedAt,
+        taskAdmissionSnapshot: {
+          version: 2,
+          policyVersion: 2,
+          mode: "manual",
+          basis: "manual",
+          intentId: requestId,
+          inputRevision: taskRow.qualificationInputRevision,
+          evidenceTarget: "main",
+          evidenceSha: "a".repeat(40),
+          qualificationId: null,
+          qualificationRevision: null,
+          parent: null,
+        },
+      });
+      await tx.insert(executionAssignments).values({
+        id: assignmentId,
+        runId,
+        epoch: 1,
+        executionHostId: seededHost.id,
+        state: "active",
+        placementReason: "launch",
+        executionWorkspaceId: workspaceHandle,
+      });
+      await tx
+        .update(runs)
+        .set({ executionAssignmentId: assignmentId })
+        .where(eq(runs.id, runId));
+      await tx.insert(workspaces).values({
+        id: randomUUID(),
+        projectId: fixture.projectId,
+        runId,
+        branch: "main",
+        baseCommit: "a".repeat(40),
+        executionHostId: seededHost.id,
+        preparationAssignmentId: assignmentId,
+        executionWorkspaceId: workspaceHandle,
+        workspaceGeneration: 1,
+        workspaceMaterializationGeneration: 1,
+        workspaceInputDigest: "a".repeat(64),
+        ownershipKind: "host_owned",
+      });
+      await tx
+        .update(taskLaunchIntents)
+        .set({
+          state: "run_bound",
+          stateVersion: 3,
+          runId,
+          originalRunId: runId,
+          leaseToken: null,
+          leaseExpiresAt: null,
+        })
+        .where(eq(taskLaunchIntents.id, requestId));
+    });
+
+    // Simulate Project B catalog sync overwriting global agents.sourcePath between admission and dispatch!
+    await db
+      .update(agents)
+      .set({ sourcePath: agentBPath, packageInstallId: pkgBId })
+      .where(eq(agents.id, fixture.agentId));
+
+    // 1. Canonical resolver still reads Project A's pinned install (platform_mcp: true) and Project B's (false).
+    expect(
+      await resolveFlowNodePlatformMcp(db, {
+        projectId: fixture.projectId,
+        manifest,
+        platformPolicy: settings.platform.policy,
+      }),
+    ).toEqual({
+      enabled: true,
+      askVersion: "2",
+      agentId: fixture.agentId,
+    });
+    expect(
+      await resolveFlowNodePlatformMcp(db, {
+        projectId: projectBId,
+        manifest,
+        platformPolicy: settings.platform.policy,
+      }),
+    ).toBeUndefined();
+
+    // 2. Workspace command admission succeeds on the Ask-enabled Flow AND preserves narrower workspace policy.
+    const workspaceAdm = await readWorkspaceAdmission(db, runId);
+
+    expect(workspaceAdm).not.toBeNull();
+    expect(workspaceAdm?.decision.policy.mcpIds).toEqual([]);
+    expect(workspaceAdm?.decision.policy.network).toBe("none");
+    expect(workspaceAdm?.commands.map((c) => c.nodeId)).toEqual(["prep"]);
+
+    // 3. Session dispatch admission succeeds despite global agents.sourcePath pointing to Project B's v2.
+    const [assignmentRow] = await db
+      .select()
+      .from(executionAssignments)
+      .where(eq(executionAssignments.id, assignmentId));
+    const sessionAdm = await readOfflineAdmission(db, assignmentRow);
+
+    expect(sessionAdm?.slot.policy.mcpIds).toEqual(["maister"]);
+    expect(sessionAdm?.authorityDigest).toBe(authority?.authority.authorityDigest);
+  } finally {
+    resetResolverForTests();
+    vi.unstubAllEnvs();
+    await closeDb().catch(() => {});
+    await database.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 120_000);
+
+it("P1-07 launches protected company specialist with platform_mcp via transactional bindCredentials, safe concurrent replay, and credential verification", async () => {
+  const database = await startMainPostgresTestDb({
+    databaseName: "p107_protected_company_mcp",
+  });
+  const root = await realpath(await mkdtemp("/tmp/ms-p107-company."));
+  let companyPkgDir: string | undefined;
+
+  try {
+    await declareCurrentTestDatabaseWriter(database);
+    const db = database.db as unknown as Db;
+
+    vi.stubEnv("MAISTER_RUNTIME_ROOT", join(root, "runtime"));
+    vi.stubEnv("MAISTER_API_BASE_URL", "https://maister.invalid");
+    const homeDir = join(root, "home");
+
+    await mkdir(homeDir, { mode: 0o700 });
+    vi.stubEnv("HOME", homeDir);
+
+    const [user] = await db
+      .insert(users)
+      .values({
+        email: `p107-co-${randomUUID()}@example.test`,
+        accountStatus: "active",
+      })
+      .returning();
+    const existingCompanies = await db.select().from(companies).limit(1);
+    const company =
+      existingCompanies[0] ??
+      (await db.insert(companies).values({}).returning())[0]!;
+    const storeId = randomUUID();
+    const bootId = randomUUID();
+    const hostKey = "eh_" + "7".repeat(32);
+    const seededHost = await seedLocalHost(database.db, { hostKey, bootId });
+    const [initialRunnerRow] = await db
+      .insert(platformAcpRunners)
+      .values({
+        id: `codex-p107-${randomUUID().slice(0, 6)}`,
+        adapter: "codex",
+        capabilityAgent: "codex",
+        model: "gpt-5.4",
+        provider: { kind: "openai" },
+        env: {},
+        permissionPolicy: "default",
+        enabled: true,
+        readinessStatus: "Ready",
+      })
+      .returning();
+
+    await db
+      .insert(platformRuntimeSettings)
+      .values({ id: "singleton", defaultRunnerId: initialRunnerRow.id })
+      .onConflictDoNothing();
+    await db
+      .update(platformRuntimeSettings)
+      .set({
+        defaultRunnerId: initialRunnerRow.id,
+        isolationAdmissionState: "active",
+        isolationRevision: 1n,
+        isolationPolicy: {
+          required: true,
+          workspace: "none",
+          network: "none",
+          mcpIds: ["maister"],
+        },
+      })
+      .where(eq(platformRuntimeSettings.id, "singleton"));
+    const [runnerRow] = await db
+      .update(platformAcpRunners)
+      .set({
+        isolationRevision: 1n,
+        isolationPolicy: {
+          required: true,
+          workspace: "none",
+          network: "none",
+          mcpIds: ["maister"],
+        },
+      })
+      .where(eq(platformAcpRunners.id, initialRunnerRow.id))
+      .returning();
+    const runner = snapshotRunner(runnerCatalogEntry(runnerRow));
+
+    const observedAt = new Date().toISOString();
+    const [updatedHost] = await db
+      .update(executionHosts)
+      .set({
+        capabilities: {
+          directProjectRunners: {
+            checkedAt: observedAt,
+            revisions: { [runner.id]: projectRunnerRevision(runnerRow) },
+          },
+          capabilityEvidence: {
+            evidenceVersion: 1,
+            sourceMode: "direct",
+            storeId,
+            bootId,
+            observedAt,
+          },
+          dataPlane: {
+            version: "execution-host-data-plane.v1",
+            eventStream: true,
+            asyncPrompt: true,
+            runtimeObjects: true,
+          },
+          isolation: {
+            version: 1,
+            hostKey,
+            storeId,
+            bootId,
+            build: "fixture",
+            os: "darwin",
+            osVersion: "26.6.2",
+            arch: "arm64",
+            driver: "darwin_seatbelt",
+            driverVersion: "1",
+            profiles: [
+              {
+                workloadClass: "acp_session",
+                workspace: "none",
+                network: "none",
+                hardLimits: [],
+                projectRunMcp: true,
+              },
+            ],
+          },
+        },
+      })
+      .where(eq(executionHosts.id, seededHost.id))
+      .returning();
+
+    const pkg = await seedCompanySpecialistPackage({
+      db,
+      companyId: company.id,
+      actorId: user.id,
+      runnerId: runner.id,
+    });
+
+    companyPkgDir = pkg.tmpDir;
+    const specAssignment = await pkg.createAssignment();
+    const { runId } = await specAssignment.reserveOnHost(updatedHost);
+    const [execAssignment] = await db
+      .select()
+      .from(executionAssignments)
+      .where(eq(executionAssignments.runId, runId));
+
+    if (!execAssignment) throw new Error("Expected company execution assignment");
+    const assignmentId = execAssignment.id;
+    const workspaceHandle = asExecutionWorkspaceId(
+      `ws_${randomUUID().replaceAll("-", "")}`,
+    );
+    const workspaceRowId = randomUUID();
+    const resourceId = randomUUID();
+    const baseline = {
+      version: 3 as const,
+      generation: 1,
+      resourceKind: "plain_directory" as const,
+      observationId: randomUUID(),
+      baselineDigest: "b".repeat(64),
+      sourceDigest: "c".repeat(64),
+      sourceEntryCount: 0,
+      materializationDigest: null,
+      contextVectorDigest: null,
+      owner: {
+        kind: "execution_host" as const,
+        scopeKind: "company" as const,
+        scopeId: company.id,
+        executionHostId: updatedHost.id,
+        hostStoreId: storeId,
+        workspaceId: workspaceRowId,
+        workspaceHandle,
+        workspaceGeneration: 1,
+        resourceId,
+      },
+      head: null,
+      branch: null,
+      gitIdentity: null,
+      indexDigest: null,
+      indexContentDigest: null,
+      historyDigest: null,
+      gitConfigDigest: null,
+      worktreeConfigDigest: null,
+      refs: {},
+      capturedAt: observedAt,
+    };
+
+    await db.transaction(async (tx) => {
+      await tx
+        .update(executionAssignments)
+        .set({ executionWorkspaceId: workspaceHandle })
+        .where(eq(executionAssignments.id, assignmentId));
+      await tx.insert(workspaces).values({
+        id: workspaceRowId,
+        runId,
+        companyId: company.id,
+        branch: null,
+        executionHostId: updatedHost.id,
+        preparationAssignmentId: assignmentId,
+        executionWorkspaceId: null,
+        workspaceGeneration: 1,
+        workspaceMaterializationGeneration: null,
+        workspaceInputDigest: "a".repeat(64),
+        ownershipKind: "host_owned",
+      });
+      await tx.insert(workspaceInputCaptures).values({
+        workspaceId: workspaceRowId,
+        originUserId: user.id,
+        files: [],
+        contentDigest: "a".repeat(64),
+      });
+      await tx
+        .update(workspaces)
+        .set({
+          executionWorkspaceId: workspaceHandle,
+          workspaceMaterializationGeneration: 1,
+        })
+        .where(eq(workspaces.id, workspaceRowId));
+      await tx.insert(operationalWorkspaceResources).values({
+        id: resourceId,
+        runId,
+        ownerKind: "company",
+        companyId: company.id,
+        role: "primary",
+        ordinal: 0,
+        workspaceId: workspaceRowId,
+        executionHostId: updatedHost.id,
+        hostStoreId: storeId,
+        executionWorkspaceId: workspaceHandle,
+        workspaceGeneration: 1,
+        resourceKind: "plain_directory",
+      });
+      const obsCommandId = randomUUID();
+
+      await tx.insert(executionCommands).values({
+        id: obsCommandId,
+        executionAssignmentId: assignmentId,
+        runId,
+        assignmentEpoch: 1,
+        executionHostId: updatedHost.id,
+        kind: "workspace.integrity.advance",
+        targetSessionId: workspaceHandle,
+        payload: {
+          stage: "advance",
+          workspaceGeneration: 1,
+          attempt: 1,
+          limits: { digest: "e".repeat(64) },
+          expectedBaselineGeneration: 0,
+          expectedBaselineDigest: "a".repeat(64),
+          materializationDigest: "b".repeat(64),
+        },
+        state: "succeeded",
+        attempts: 1,
+        maxAttempts: 1,
+        completedAt: new Date(observedAt),
+      });
+      await tx.insert(operationalIntegrityObservations).values({
+        id: baseline.observationId,
+        runId,
+        resourceId,
+        commandId: obsCommandId,
+        assignmentId,
+        assignmentEpoch: 1,
+        executionHostId: updatedHost.id,
+        hostStoreId: storeId,
+        bootId,
+        stage: "advance",
+        verifyPhase: null,
+        attempt: 1,
+        priorGeneration: 0,
+        generation: 1,
+        baselineDigest: baseline.baselineDigest,
+        materializationDigest: null,
+        contextVectorDigest: null,
+        limitsSnapshot: {},
+        limitsDigest: "e".repeat(64),
+        verdict: "clean",
+        integrityLimit: null,
+        counters: {},
+        receiptDigest: "f".repeat(64),
+        outboxSequence: 1n,
+        observedAt: new Date(observedAt),
+      });
+      await tx
+        .update(runs)
+        .set({
+          status: "Running",
+          operationalIntegrityBaseline: baseline as never,
+        })
+        .where(eq(runs.id, runId));
+    });
+
+    const [assignmentRow] = await db
+      .select()
+      .from(executionAssignments)
+      .where(eq(executionAssignments.id, assignmentId));
+    const turn = await db.transaction((tx) =>
+      admitAgentGenerationTurn(tx, {
+        runId,
+        assignmentId: assignmentRow.id,
+        variant: "initial",
+        prompt: "Inspect authorized stand state",
+      }),
+    );
+
+    const capturedPayloads: CreateSessionPayload[] = [];
+    const executionId = randomUUID();
+    const hostSessionId = randomUUID();
+    const fake = createFakeExecutionHost({
+      hostKey,
+      bootId,
+      storeId,
+    });
+    const fakeTransport = {
+      ...fake.transport,
+      async createSession(envelope: { payload: CreateSessionPayload }) {
+        capturedPayloads.push(envelope.payload);
+        const appliedIntent = envelope.payload.isolationIntent;
+
+        if (!appliedIntent) throw new Error("Expected isolationIntent on wire");
+
+        return {
+          sessionId: hostSessionId,
+          acpSessionId: "acp-co-p107",
+          steeringSupported: false,
+          isolationApplied: {
+            version: 1 as const,
+            owner: appliedIntent.owner,
+            target: appliedIntent.target,
+            policyDigest: appliedIntent.policyDigest,
+            authorityDigest: appliedIntent.authorityDigest,
+            executionId,
+            hostSessionId,
+            driver: "darwin_seatbelt" as const,
+            class: "isolated" as const,
+            appliedAt: new Date().toISOString(),
+          },
+        };
+      },
+    };
+
+    const hosts = createExecutionHosts({
+      db,
+      transport: fakeTransport as never,
+    });
+    primeResolverForTests(updatedHost);
+    const client = await hosts.forAssignment(assignmentRow);
+    const owner = {
+      variant: "agent" as const,
+      turnId: turn.id,
+      promptOrdinal: turn.ordinal,
+    };
+    const basePayload = {
+      stepId: "agent",
+      sessionName: "default",
+      agentKind: "operational" as const,
+      readOnlySession: true,
+      executor: runnerExecutorInput(runner),
+      runner: runnerSupervisorInput({ snapshot: runner }),
+      mcpServers: [],
+    };
+    let bindCalls = 0;
+    const bindCredentials = async (tx: Db) => {
+      bindCalls += 1;
+      const cred = await retainCompanyAgentSessionCredential(tx, runId);
+      const srv = await agentFacadeMcpServerForRun(
+        tx,
+        runId,
+        cred.secret,
+        "company",
+      );
+
+      return srv ? [srv] : [];
+    };
+
+    // Race two concurrent callers through production createOwnedSession + bindCredentials.
+    // Exactly one caller wins election and invokes bindCredentials; the concurrent
+    // loser either awaits `SessionCreatePending` while the winner is delivering or
+    // reads the identical settled result without minting a second credential.
+    const settled = await Promise.allSettled([
+      client.createOwnedSession(owner, async () => basePayload, {
+        bindCredentials,
+      }),
+      client.createOwnedSession(owner, async () => basePayload, {
+        bindCredentials,
+      }),
+    ]);
+    const fulfilled = settled.filter(
+      (
+        entry,
+      ): entry is PromiseFulfilledResult<
+        Awaited<ReturnType<typeof client.createOwnedSession>>
+      > => entry.status === "fulfilled",
+    );
+    const rejected = settled.filter(
+      (entry): entry is PromiseRejectedResult => entry.status === "rejected",
+    );
+
+    expect(fulfilled.length).toBeGreaterThanOrEqual(1);
+    for (const pending of rejected) {
+      expect(pending.reason).toMatchObject({
+        details: { reason: "session_create_pending" },
+      });
+    }
+    const r1 = fulfilled[0]!.value;
+
+    // Subsequent replay with the same owner returns the exact settled result
+    // without calling bindCredentials or sending another POST /sessions.
+    const r2 = await client.createOwnedSession(owner, async () => basePayload, {
+      bindCredentials,
+    });
+
+    expect(r1.sessionId).toBe(hostSessionId);
+    expect(r2).toEqual(r1);
+    expect(bindCalls).toBe(1);
+    expect(capturedPayloads).toHaveLength(1);
+
+    const sent = capturedPayloads[0]!;
+    const facade = sent.mcpServers?.[0];
+
+    expect(sent.isolationIntent?.policy.mcpIds).toEqual(["maister"]);
+    expect(facade).toMatchObject({
+      name: "maister",
+      platformOrigin: "maister_facade",
+      transport: "stdio",
+      env: {
+        MAISTER_API_BASE_URL: "https://maister.invalid",
+        MAISTER_MCP_TOOLSET: "company",
+      },
+    });
+    expect("command" in (facade ?? {})).toBe(false);
+    expect("args" in (facade ?? {})).toBe(false);
+
+    const tokenSecret = facade?.env?.MAISTER_PROJECT_TOKEN;
+
+    expect(typeof tokenSecret).toBe("string");
+    expect(
+      await ownsCompanyFacadeToken(
+        db,
+        { runId, companyId: company.id, agentId: pkg.agentId },
+        tokenSecret!,
+      ),
+    ).toBe(true);
+    expect(
+      await ownsCompanyFacadeToken(
+        db,
+        { runId, companyId: randomUUID(), agentId: pkg.agentId },
+        tokenSecret!,
+      ),
+    ).toBe(false);
+
+    const tokens = await db
+      .select()
+      .from(projectTokens)
+      .where(eq(projectTokens.company_run_id, runId));
+
+    expect(tokens).toHaveLength(1);
+    expect(tokens[0]?.revoked_at).toBeNull();
+
+    // Replay after settlement must never re-invoke preparePayload or
+    // bindCredentials; it returns the original settled session verbatim.
+    const replayPrepare = vi.fn(async () => ({
+      ...basePayload,
+      stepId: "other-step",
+    }));
+    const r3 = await client.createOwnedSession(owner, replayPrepare, {
+      bindCredentials,
+    });
+
+    expect(r3).toEqual(r1);
+    expect(replayPrepare).not.toHaveBeenCalled();
+    expect(bindCalls).toBe(1);
+    expect(capturedPayloads).toHaveLength(1);
+
+    const [binding] = await db
+      .select()
+      .from(executionIsolationBindings)
+      .where(eq(executionIsolationBindings.runId, runId));
+
+    expect(binding).toMatchObject({
+      ownerKind: "acp_session",
+      state: "applied",
+      executionId,
+    });
+  } finally {
+    resetResolverForTests();
     vi.unstubAllEnvs();
     await closeDb().catch(() => {});
     await database.stop();

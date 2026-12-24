@@ -45,6 +45,7 @@ import {
 } from "./isolation-store";
 import {
   PROTECTED_SESSION_HOME_ALTER_AND_TABLE_SCHEMA,
+  PROTECTED_SESSION_HOME_INSERT_GUARD_TRIGGER,
   PROTECTED_SESSION_HOME_SCHEMA,
   PROTECTED_SESSION_HOME_TRIGGERS_SCHEMA,
   createProtectedSessionHomeStore,
@@ -1619,7 +1620,8 @@ function assertSupportedHostStore(
     db.prepare("SELECT 1 FROM pragma_index_list('isolation_process_scopes') WHERE name='isolation_scope_active_run_idx' AND partial=1").get() !== undefined &&
     db.prepare("SELECT 1 FROM pragma_index_list('isolation_process_scopes') WHERE name='isolation_scope_active_workspace_idx' AND partial=1").get() !== undefined &&
     hasCurrentSlotChecks(db) &&
-    hasCoalesceHoldParentTrigger(db)
+    hasCoalesceHoldParentTrigger(db) &&
+    hasSuccessorResumeHomeTrigger(db)
   );
 
   if (divergences.length || missing.length || !workspaceFence || !sessionRunIndex || !scopeColumns ||
@@ -1662,6 +1664,18 @@ function hasCoalesceHoldParentTrigger(db: DatabaseSync): boolean {
   )?.sql;
 
   return Boolean(triggerSql?.includes("COALESCE(hold_reason,'scope_unverified')"));
+}
+
+function hasSuccessorResumeHomeTrigger(db: DatabaseSync): boolean {
+  const triggerSql = (
+    db
+      .prepare(
+        "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name='protected_session_home_insert_guard'",
+      )
+      .get() as { sql?: string } | undefined
+  )?.sql;
+
+  return Boolean(triggerSql?.includes("next_scope.epoch>prior_scope.epoch"));
 }
 
 function applySchema(
@@ -1818,8 +1832,16 @@ function reconcileIsolationSchema(db: DatabaseSync, version: number): void {
       .get() === undefined;
   const needsFacadeTrigger =
     version >= 34 && !hasCoalesceHoldParentTrigger(db);
+  const needsHomeResumeTrigger =
+    version >= 33 && !hasSuccessorResumeHomeTrigger(db);
 
-  if (!needsRebuild && !needsIndexes && !needsFacadeTrigger) return;
+  if (
+    !needsRebuild &&
+    !needsIndexes &&
+    !needsFacadeTrigger &&
+    !needsHomeResumeTrigger
+  )
+    return;
 
   if (!needsRebuild) {
     db.exec("BEGIN IMMEDIATE");
@@ -1839,6 +1861,12 @@ function reconcileIsolationSchema(db: DatabaseSync, version: number): void {
             WHEN NEW.phase='held'
             BEGIN UPDATE isolation_process_scopes SET phase='held',hold_reason=COALESCE(hold_reason,'scope_unverified')
               WHERE execution_id=NEW.parent_execution_id AND phase<>'retired'; END;
+        `);
+      }
+      if (needsHomeResumeTrigger) {
+        db.exec(`
+          DROP TRIGGER protected_session_home_insert_guard;
+          ${PROTECTED_SESSION_HOME_INSERT_GUARD_TRIGGER}
         `);
       }
       db.exec("COMMIT");

@@ -14,7 +14,10 @@ import type { OfflineAgentAuthority } from "./agent-authority";
 import { and, eq, isNull } from "drizzle-orm";
 
 import { isOfflineWorktreeCommandPolicy } from "../../../runtime/execution-isolation";
-import { resolveIsolationPolicy } from "../../../runtime/isolation-access-policy";
+import {
+  resolveIsolationPolicy,
+  type IsolationPolicyRestriction,
+} from "../../../runtime/isolation-access-policy";
 
 import { hasWorkspaceCommands, offlineCommandPrefix } from "./offline-commands";
 import {
@@ -34,6 +37,7 @@ import {
 import { runnerCatalogEntry } from "@/lib/acp-runners/catalog";
 import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
 import { snapshotRunner } from "@/lib/acp-runners/resolve";
+import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { retryDigest } from "@/lib/agents/retry-guards";
 import { normalizeNodeMcps } from "@/lib/config.schema";
 import {
@@ -70,6 +74,78 @@ export type OfflineFlowPlatformMcp = Readonly<{
   askVersion: "2";
   agentId?: string;
 }>;
+
+/**
+ * Resolve project-pinned author-agent `platform_mcp` authority using a single
+ * canonical owner (`resolveEffectiveAgentDefinition`) shared by preview,
+ * capture, session dispatch, and workspace command revalidation.
+ */
+export async function resolveFlowNodePlatformMcp(
+  db: Db,
+  input: Readonly<{
+    projectId: string;
+    manifest: FlowYamlV1;
+    platformPolicy: IsolationPolicyRestriction | null | undefined;
+    expectedStepId?: string;
+  }>,
+): Promise<OfflineFlowPlatformMcp | undefined> {
+  if (!input.platformPolicy?.mcpIds?.includes("maister")) return undefined;
+  const commands = offlineCommandPrefix(input.manifest);
+  const authorNode = commands ? input.manifest.nodes[commands.length] : undefined;
+
+  if (!authorNode) return undefined;
+  if (
+    input.expectedStepId !== undefined &&
+    authorNode.id !== input.expectedStepId
+  )
+    return undefined;
+  const nodeAgentId =
+    authorNode.type === "ai_coding" &&
+    typeof authorNode.settings?.agent === "string"
+      ? authorNode.settings.agent
+      : undefined;
+
+  if (!nodeAgentId) return undefined;
+
+  const [agentLink] = await db
+    .select({ id: agents.id })
+    .from(agents)
+    .innerJoin(agentProjectLinks, eq(agentProjectLinks.agentId, agents.id))
+    .where(
+      and(
+        eq(agents.id, nodeAgentId),
+        eq(agents.enabled, true),
+        isNull(agents.quarantinedAt),
+        eq(agentProjectLinks.projectId, input.projectId),
+        eq(agentProjectLinks.enabled, true),
+      ),
+    )
+    .limit(1);
+
+  if (!agentLink) return undefined;
+
+  try {
+    const effective = await resolveEffectiveAgentDefinition(
+      { agentId: nodeAgentId, projectId: input.projectId },
+      db,
+    );
+
+    if (
+      effective.parsed.platformMcp &&
+      effective.requestedPlatformMcp === true
+    ) {
+      return {
+        enabled: true,
+        askVersion: "2",
+        agentId: nodeAgentId,
+      };
+    }
+  } catch (error) {
+    if (!isMaisterError(error)) throw error;
+  }
+
+  return undefined;
+}
 
 export { resolveProjectApprovedHttpMcps, type OfflineFlowHttpMcp };
 
@@ -640,36 +716,27 @@ export async function rereadTaskFlowIsolationAuthority(
   if (!manifest.compatible || retryDigest(runner) !== slot.runnerConfigDigest)
     return null;
 
-  const requestedPlatformMcp = options?.platformMcp;
-  let verifiedPlatformMcp: OfflineFlowPlatformMcp | undefined;
-
-  if (requestedPlatformMcp?.enabled) {
-    if (requestedPlatformMcp.askVersion !== "2") return null;
-    if (requestedPlatformMcp.agentId !== undefined) {
-      const [agentLink] = await db
-        .select({ id: agents.id })
-        .from(agents)
-        .innerJoin(agentProjectLinks, eq(agentProjectLinks.agentId, agents.id))
-        .where(
-          and(
-            eq(agents.id, requestedPlatformMcp.agentId),
-            eq(agents.enabled, true),
-            isNull(agents.quarantinedAt),
-            eq(agentProjectLinks.projectId, intent.projectId),
-            eq(agentProjectLinks.enabled, true),
-          ),
-        )
-        .limit(1);
-
-      if (!agentLink) return null;
-    }
-    verifiedPlatformMcp = requestedPlatformMcp;
-  }
-
   const current = await readRunnerIsolationSettings(
     { projectId: intent.projectId, runnerIds: [runner.id] },
     db,
   );
+  const resolvedPlatformMcp = await resolveFlowNodePlatformMcp(db, {
+    projectId: intent.projectId,
+    manifest: manifest.manifest,
+    platformPolicy: current.platform.policy,
+  });
+  const requestedPlatformMcp = options?.platformMcp;
+
+  if (requestedPlatformMcp?.enabled) {
+    if (
+      requestedPlatformMcp.askVersion !== "2" ||
+      !resolvedPlatformMcp ||
+      (requestedPlatformMcp.agentId !== undefined &&
+        requestedPlatformMcp.agentId !== resolvedPlatformMcp.agentId)
+    )
+      return null;
+  }
+  const verifiedPlatformMcp = resolvedPlatformMcp;
   const httpMcpCheck = await resolveProjectApprovedHttpMcps(
     db,
     intent.projectId,

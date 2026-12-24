@@ -47,6 +47,7 @@ export type OfflineAdmission = Readonly<{
   operationalResume?: Readonly<{
     acpSessionId: string;
   }>;
+  requireResumeSessionId?: boolean;
 }>;
 
 export function assertOfflineCreateOwner(
@@ -77,6 +78,9 @@ export function buildOfflineSessionIntent(
     operational &&
     (request.agentKind !== "operational" ||
       request.stepId !== "agent" ||
+      (input.requireResumeSessionId &&
+        (!input.operationalResume ||
+          request.resumeSessionId !== input.operationalResume.acpSessionId)) ||
       (request.resumeSessionId !== undefined &&
         (!input.operationalResume ||
           !request.resumeSessionId ||

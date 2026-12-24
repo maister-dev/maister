@@ -78,9 +78,13 @@ export type ApprovedSettingsEgress = Readonly<{
 }>;
 
 /**
- * Derive candidate approved egress grants from server-owned isolation settings.
- * `resolveIsolationPolicy` still intersects every layer (`platform`, `runner`,
- * `project`, and `assignedGrants`) so a lower layer can never widen a ceiling.
+ * Derive approved egress grants from explicit owner isolation settings.
+ * Platform settings define an upper ceiling only and never synthesize workload
+ * grants on their own: project workloads require explicit approval on the
+ * project policy, and projectless company workloads require explicit approval
+ * on the assigned runner policy. `resolveIsolationPolicy` then intersects every
+ * applicable layer (`platform`, `runner`, `project`) so no lower layer can
+ * widen an upper ceiling.
  */
 export function approvedEgressFromSettings(
   settings: Pick<
@@ -90,19 +94,12 @@ export function approvedEgressFromSettings(
   runnerId: string,
 ): ApprovedSettingsEgress | undefined {
   const runner = settings.runners.get(runnerId);
-  const serviceIds = [
-    ...new Set([
-      ...(settings.platform.policy?.serviceIds ?? []),
-      ...(settings.project?.policy?.serviceIds ?? []),
-      ...(runner?.policy?.serviceIds ?? []),
-    ]),
-  ].sort();
+  const ownerApproval = settings.project
+    ? settings.project.policy
+    : runner?.policy;
+  const serviceIds = [...new Set(ownerApproval?.serviceIds ?? [])].sort();
   const destinationIds = [
-    ...new Set([
-      ...(settings.platform.policy?.destinationIds ?? []),
-      ...(settings.project?.policy?.destinationIds ?? []),
-      ...(runner?.policy?.destinationIds ?? []),
-    ]),
+    ...new Set(ownerApproval?.destinationIds ?? []),
   ].sort();
 
   if (serviceIds.length === 0 && destinationIds.length === 0) return undefined;

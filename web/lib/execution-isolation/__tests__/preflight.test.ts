@@ -208,6 +208,72 @@ describe("policy-helpers & evaluateIsolationDemand protected modes", () => {
       serviceIds: ["svc-b"],
       destinationIds: [],
     });
+
+    // Spec-Egress: platform-only allowlist must NEVER synthesize workload grants
+    // when the project layer omits explicit approval (project workload) or when
+    // the runner layer omits explicit approval (projectless company workload).
+    expect(
+      approvedEgressFromSettings(
+        {
+          platform: {
+            revision: 1,
+            policy: {
+              required: true,
+              network: "allowlist",
+              serviceIds: ["svc-platform-only"],
+              destinationIds: ["dest-platform-only"],
+            },
+          },
+          project: {
+            id: "proj-1",
+            revision: 1,
+            policy: { required: true },
+          },
+          runners: new Map([
+            [
+              "codex-ready",
+              {
+                id: "codex-ready",
+                revision: 1,
+                policy: {
+                  network: "allowlist",
+                  serviceIds: ["svc-platform-only"],
+                },
+              },
+            ],
+          ]),
+        },
+        "codex-ready",
+      ),
+    ).toBeUndefined();
+
+    expect(
+      approvedEgressFromSettings(
+        {
+          platform: {
+            revision: 1,
+            policy: {
+              required: true,
+              network: "allowlist",
+              serviceIds: ["svc-platform-only"],
+              destinationIds: ["dest-platform-only"],
+            },
+          },
+          project: null,
+          runners: new Map([
+            [
+              "codex-ready",
+              {
+                id: "codex-ready",
+                revision: 1,
+                policy: null,
+              },
+            ],
+          ]),
+        },
+        "codex-ready",
+      ),
+    ).toBeUndefined();
   });
 
   it("matches evaluateIsolationDemand for projectless company specialists with facade and allowlist egress", () => {

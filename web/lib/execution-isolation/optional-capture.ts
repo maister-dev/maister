@@ -5,7 +5,9 @@ import type {
   StoredIsolationDecision,
 } from "@/lib/db/isolation-storage-types";
 import type { Db } from "@/lib/execution-host/db";
-import type { ProjectHostOperationRow } from "@/lib/db/schema";
+import type { projectHostOperations } from "@/lib/db/schema";
+
+type ProjectHostOperationRow = typeof projectHostOperations.$inferSelect;
 
 import {
   isolationPolicyDigest,
