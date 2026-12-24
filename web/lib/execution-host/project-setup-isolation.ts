@@ -6,7 +6,7 @@ import type { StoredIsolationDecision, StoredIsolationIntent } from "@/lib/db/is
 import type { Db } from "./db";
 import type { ActiveDeliveryLease } from "./enrollment/session-lease";
 
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 
 import { resolveIsolationPolicy } from "../../../runtime/isolation-access-policy";
 import {
@@ -242,6 +242,22 @@ export async function retireUnsentProtectedSetup(tx: Db, row: Operation, now: Da
     eq(bindings.state, "pending"),
   )).returning({ id: bindings.id });
   if (!retired) protectedSetupUnavailable();
+
+  // R3-09: atomically compact the cancelled operation and binding so private
+  // isolationIntent bodies are cleared and post-deadline GC is never deadlocked.
+  await tx
+    .update(projectHostOperations)
+    .set({
+      retiredAt: now,
+      updatedAt: now,
+      requestPayload: sql`${projectHostOperations.requestPayload} - 'isolationIntent'`,
+      receiptRef: null,
+    })
+    .where(eq(projectHostOperations.id, row.id));
+  await tx
+    .update(bindings)
+    .set({ compactedAt: now, isolationIntent: null })
+    .where(eq(bindings.id, retired.id));
 }
 
 export async function mayReplaceUnstartedSetup(db: Db, row: Operation): Promise<boolean> {

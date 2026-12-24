@@ -655,6 +655,140 @@ describe("P1-06 activation/drain optional capture & Spec-Retention protected ope
         },
       }),
     ).toThrow();
+
+    // R3-09: cancelled queued protected setup compacts atomically in
+    // retireUnsentProtectedSetup and can be deleted after its deadline passes.
+    const { retireUnsentProtectedSetup } = await import(
+      "@/lib/execution-host/project-setup-isolation"
+    );
+    const { parseIsolationIntent } = await import(
+      "../../../../runtime/execution-isolation"
+    );
+    const cancelOpId = randomUUID();
+    const cancelBindingId = randomUUID();
+    const cancelDeadline = new Date(Date.now() + 80);
+    const cancelMemberRef = `ref-cancel-${cancelOpId.slice(0, 8)}`;
+    const cancelBase = {
+      ...setupBase,
+      operationId: cancelOpId,
+      memberId: randomUUID(),
+      memberRef: cancelMemberRef,
+      physicalKey: setupResourceKey(projectId, cancelMemberRef),
+      deadline: cancelDeadline.toISOString(),
+      projection: {
+        ...setupBase.projection,
+        objectId: cancelOpId,
+      },
+    };
+    const cancelIntent = parseIsolationIntent({
+      ...intent,
+      owner: {
+        kind: "project_setup",
+        operationId: cancelOpId,
+        scope: { kind: "project", projectId },
+      },
+      expiresAt: cancelDeadline.toISOString(),
+    });
+    const cancelUnsigned = {
+      ...cancelBase,
+      materialKey: setupMaterialKey(cancelBase),
+      isolationIntent: cancelIntent,
+    };
+    const cancelPayload = {
+      ...cancelUnsigned,
+      requestDigest: setupOperationDigest(cancelUnsigned),
+    };
+
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL maister.remote_project_ops_writer = 'v1'`);
+      await tx.insert(projectHostOperations).values({
+        id: cancelOpId,
+        projectId,
+        executionHostId: hostId,
+        hostStoreId: storeId,
+        scopedKey: cancelOpId,
+        purpose: "dependency_setup",
+        serviceOwnerRef: randomUUID(),
+        sourceRevision: 1n,
+        grantRevision: 1n,
+        requestDigest: cancelPayload.requestDigest,
+        requestPayload: cancelPayload,
+        state: "queued",
+        maxAttempts: 3,
+        nextAttemptAt: now,
+        deadlineAt: cancelDeadline,
+        isolationCaptureVersion: 1,
+        isolationDecision: decision,
+      });
+      await tx.insert(executionIsolationBindings).values({
+        id: cancelBindingId,
+        ownerKind: "project_setup",
+        operationId: cancelOpId,
+        executionHostId: hostId,
+        hostKey,
+        hostStoreId: storeId,
+        hostBootId: bootId,
+        capabilityDigest,
+        policyDigest,
+        authorityDigest,
+        requestDigest: cancelPayload.requestDigest,
+        isolationIntent: cancelIntent,
+        state: "pending",
+        retryDeadlineAt: cancelDeadline,
+      });
+    });
+
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL maister.remote_project_ops_writer = 'v1'`);
+      const [cancelled] = await tx
+        .update(projectHostOperations)
+        .set({
+          state: "cancelled",
+          nextAttemptAt: null,
+          errorReason: "project_operation_expired",
+          updatedAt: now,
+        })
+        .where(eq(projectHostOperations.id, cancelOpId))
+        .returning();
+
+      await retireUnsentProtectedSetup(tx as unknown as Db, cancelled!, now);
+    });
+
+    const [cancelledOp] = await db
+      .select()
+      .from(projectHostOperations)
+      .where(eq(projectHostOperations.id, cancelOpId));
+    const [cancelledBinding] = await db
+      .select()
+      .from(executionIsolationBindings)
+      .where(eq(executionIsolationBindings.id, cancelBindingId));
+
+    expect(cancelledOp.retiredAt).not.toBeNull();
+    expect("isolationIntent" in cancelledOp.requestPayload).toBe(false);
+    expect(cancelledBinding).toMatchObject({
+      state: "retired",
+      retirementKind: "no_start",
+      isolationIntent: null,
+    });
+    expect(cancelledBinding.compactedAt).not.toBeNull();
+
+    // Wait past the 80 ms deadline and verify GC DELETE succeeds without deadlock.
+    await new Promise((resolve) => setTimeout(resolve, 110));
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL maister.remote_project_ops_writer = 'v1'`);
+      await tx
+        .delete(projectHostOperations)
+        .where(eq(projectHostOperations.id, cancelOpId));
+      await tx
+        .delete(executionIsolationBindings)
+        .where(eq(executionIsolationBindings.id, cancelBindingId));
+    });
+    const remaining = await db
+      .select()
+      .from(executionIsolationBindings)
+      .where(eq(executionIsolationBindings.id, cancelBindingId));
+
+    expect(remaining).toHaveLength(0);
   });
 
   it("R2-08 admits optional (required:false) external V2 token tasks, board tasks in drain, and company intake/coordinator/specialist across active and drain", async () => {

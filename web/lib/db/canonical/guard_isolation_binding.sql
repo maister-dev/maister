@@ -57,7 +57,8 @@ BEGIN
     IF OLD.compacted_at IS NOT NULL OR OLD.state <> 'retired' OR NEW.isolation_intent IS NOT NULL
        OR NEW.compacted_at IS NULL OR NEW.compacted_at IS DISTINCT FROM receipt_retired_at
        OR (NEW.command_id IS NOT NULL AND (command.create_intent IS NOT NULL OR command.request_canonical_json IS NOT NULL
-           OR command.receipt_evidence IS NOT NULL))
+           OR command.receipt_evidence IS NOT NULL
+           OR (command.kind = 'workspace.run' AND command.payload ? 'isolationIntent')))
        OR (NEW.operation_id IS NOT NULL AND (operation.request_payload ? 'isolationIntent'
            OR operation.receipt_ref IS NOT NULL)) THEN
       RAISE check_violation USING MESSAGE='Compaction requires the matching retired receipt', CONSTRAINT='isolation_binding_immutable';
@@ -117,6 +118,7 @@ BEGIN
     IF operation.project_id IS NULL OR operation.purpose IS DISTINCT FROM
          (CASE WHEN NEW.owner_kind='project_setup' THEN 'dependency_setup' ELSE 'mcp_probe' END)
        OR operation.request_digest IS DISTINCT FROM NEW.request_digest
+       OR operation.request_payload->'isolationIntent' IS DISTINCT FROM NEW.isolation_intent
        OR NEW.workspace_handle IS NOT NULL THEN
       RAISE check_violation USING MESSAGE='Project operation differs from its isolation binding', CONSTRAINT='isolation_binding_address';
     END IF;

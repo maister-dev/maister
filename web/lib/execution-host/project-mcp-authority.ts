@@ -220,6 +220,7 @@ async function material(
 
 export async function activeMcpProbe(db: Db, row: Operation) {
   if (
+    row.retiredAt !== null ||
     row.isolationDecision?.required === true ||
     (row.isolationCaptureVersion !== null) !== (row.isolationDecision !== null)
   )

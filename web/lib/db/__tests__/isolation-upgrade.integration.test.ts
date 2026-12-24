@@ -3547,11 +3547,12 @@ describe("T38 mixed-deployment upgrade orders, data retention, and drain rollbac
       await database.pool.query("RESET maister.isolation_writer");
       const seeded = await seedT38PredecessorDatabase(database);
 
-      // Step through 0545, 0546, then 0547 in prepare while Supervisor remains v31.
+      // Step through 0545, 0546, 0547, then 0548 in prepare while Supervisor remains v31.
       for (const tag of [
         "0545_execution_isolation",
         "0546_isolation_command_expiry",
         "0547_isolation_revisions_and_compaction",
+        "0548_isolation_cancelled_setup_compaction",
       ]) {
         const stepRoot = await createMigrationRootThrough(
           migrationsFolder,

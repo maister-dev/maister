@@ -14916,7 +14916,7 @@ export const projectHostOperations = pgTable(
       AND (${t.state}<>'cancelled' OR ${t.acceptedAt} IS NULL)
       AND (${t.state}<>'succeeded' OR (${t.acceptedAt} IS NOT NULL AND ${t.appliedAt} IS NOT NULL AND ${t.receiptDigest} IS NOT NULL))
       AND (${t.appliedAt} IS NULL OR ${t.completedAt} IS NOT NULL)
-      AND (${t.retiredAt} IS NULL OR ${t.appliedAt} IS NOT NULL)`),
+      AND (${t.retiredAt} IS NULL OR ${t.appliedAt} IS NOT NULL OR ${t.state}='cancelled')`),
   ],
 );
 

@@ -3809,6 +3809,13 @@
       "when": 1798099982154,
       "tag": "0547_isolation_revisions_and_compaction",
       "breakpoints": true
+    },
+    {
+      "idx": 548,
+      "version": "7",
+      "when": 1798119614375,
+      "tag": "0548_isolation_cancelled_setup_compaction",
+      "breakpoints": true
     }
   ]
 }
