@@ -8,8 +8,8 @@ import { useTranslations } from "next-intl";
 
 import { Button } from "@/components/ui/button";
 import { RunStreamLiveness } from "@/components/feedback/run-stream-liveness";
+import { useRunPageStream } from "@/components/runs/run-stream-provider";
 import { useCoalescedRefresh } from "@/lib/runs/use-coalesced-refresh";
-import { useRunStream } from "@/lib/use-run-stream";
 
 const ASSIGNMENT_REFRESH_COALESCE_MS = 750;
 
@@ -25,9 +25,11 @@ export function AssignmentLiveRefresh({
   const t = useTranslations("specialistAssignments");
   const tRun = useTranslations("run");
   const router = useRouter();
-  const { eventCount, liveness, reconnect } = useRunStream(runId, {
-    retain: false,
-  });
+  const { eventCount, liveness, reconnect } = useRunPageStream(
+    runId ?? "",
+    Boolean(runId),
+    { inspector: true },
+  );
   const [unavailable, setUnavailable] = useState(false);
   const scope = `${assignmentId}:${runId ?? ""}`;
   const [trackedScope, setTrackedScope] = useState(scope);

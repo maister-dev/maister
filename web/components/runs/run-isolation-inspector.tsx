@@ -43,7 +43,7 @@ type Props = {
 
 type ProjectionState = {
   runId: string;
-  initial: RunIsolationProjection;
+  initialKey: string;
   /** `undefined` = authorized refresh in flight (e.g. post-reconnect reauth); `null` = unavailable/refused. */
   value: RunIsolationProjection | null | undefined;
   needsReauth: boolean;
@@ -101,15 +101,20 @@ export function RunIsolationInspector({
     liveness,
     error: streamError,
   } = useRunPageStream(runId, false);
+  const initialKey = JSON.stringify(initial);
+  const initialKeyRef = useRef(initialKey);
+
+  initialKeyRef.current = initialKey;
   const [projection, setProjection] = useState<ProjectionState | null>(null);
   const [retrying, setRetrying] = useState(false);
   const retryInFlight = useRef(false);
   const requestGenRef = useRef(0);
-  const activeControllerRef = useRef<AbortController | null>(null);
+  const lastAppliedGenRef = useRef(0);
+  const readControllerRef = useRef<AbortController | null>(null);
+  const retryControllerRef = useRef<AbortController | null>(null);
   const wasDisconnectedRef = useRef(false);
   const lastFetchedTickRef = useRef<{
     runId: string;
-    initial: RunIsolationProjection;
     tick: number;
   } | null>(null);
   const [retryFeedback, setRetryFeedback] = useState<RetryFeedback | null>(
@@ -135,59 +140,57 @@ export function RunIsolationInspector({
     }
   }, [retrying]);
 
-  // Abort any in-flight request when switching runs or unmounting.
+  // Abort any in-flight requests strictly when switching runs or unmounting.
+  // Never abort manual POSTs or reset state on router.refresh() fresh `initial` refs.
   useEffect(() => {
     wasDisconnectedRef.current = false;
     lastFetchedTickRef.current = null;
 
     return () => {
-      activeControllerRef.current?.abort();
-      activeControllerRef.current = null;
-      requestGenRef.current += 1;
+      readControllerRef.current?.abort();
+      readControllerRef.current = null;
+      retryControllerRef.current?.abort();
+      retryControllerRef.current = null;
+      lastAppliedGenRef.current = ++requestGenRef.current;
       retryInFlight.current = false;
     };
-  }, [runId, initial]);
+  }, [runId]);
 
   // On stream disconnect, immediately invalidate any in-flight request and
   // require fresh authorization before showing proof again after reconnect.
   useEffect(() => {
     if (!streamDisconnected) return;
     wasDisconnectedRef.current = true;
-    activeControllerRef.current?.abort();
-    activeControllerRef.current = null;
-    requestGenRef.current += 1;
+    readControllerRef.current?.abort();
+    readControllerRef.current = null;
+    retryControllerRef.current?.abort();
+    retryControllerRef.current = null;
+    retryInFlight.current = false;
+    lastAppliedGenRef.current = ++requestGenRef.current;
     setProjection({
       runId,
-      initial,
+      initialKey: initialKeyRef.current,
       value: null,
       needsReauth: true,
     });
-  }, [initial, runId, streamDisconnected]);
+  }, [runId, streamDisconnected]);
 
-  useEffect(() => {
-    if (!visible || status !== "open") return;
-    const reconnected = wasDisconnectedRef.current;
-    const prevTick =
-      lastFetchedTickRef.current?.runId === runId &&
-      lastFetchedTickRef.current.initial === initial
-        ? lastFetchedTickRef.current.tick
-        : 0;
-    const tickAdvanced = isolationTick > 0 && isolationTick !== prevTick;
-
-    if (!reconnected && !tickAdvanced) return;
-
-    activeControllerRef.current?.abort();
+  function startSnapshotRead(options: {
+    tick?: number;
+    reconnected?: boolean;
+  }): () => void {
+    readControllerRef.current?.abort();
     const controller = new AbortController();
 
-    activeControllerRef.current = controller;
+    readControllerRef.current = controller;
     const generation = ++requestGenRef.current;
     const { signal } = controller;
 
-    if (reconnected) {
+    if (options.reconnected) {
       // Never flash cached proof on reconnect before fresh authorization completes.
       setProjection({
         runId,
-        initial,
+        initialKey: initialKeyRef.current,
         value: undefined,
         needsReauth: true,
       });
@@ -214,12 +217,15 @@ export function RunIsolationInspector({
         // Hide the earlier proof when the authorized snapshot cannot be read.
       }
 
-      if (!signal.aborted && generation === requestGenRef.current) {
+      if (!signal.aborted && generation >= lastAppliedGenRef.current) {
+        lastAppliedGenRef.current = generation;
         wasDisconnectedRef.current = false;
-        lastFetchedTickRef.current = { runId, initial, tick: isolationTick };
+        if (options.tick !== undefined) {
+          lastFetchedTickRef.current = { runId, tick: options.tick };
+        }
         setProjection({
           runId,
-          initial,
+          initialKey: initialKeyRef.current,
           value,
           needsReauth: false,
         });
@@ -230,10 +236,25 @@ export function RunIsolationInspector({
 
     return () => {
       controller.abort();
-      if (activeControllerRef.current === controller)
-        activeControllerRef.current = null;
+      if (readControllerRef.current === controller)
+        readControllerRef.current = null;
     };
-  }, [initial, isolationTick, runId, status, visible]);
+  }
+
+  useEffect(() => {
+    if (!visible || status !== "open") return;
+    const reconnected = wasDisconnectedRef.current;
+    const prevTick =
+      lastFetchedTickRef.current?.runId === runId
+        ? lastFetchedTickRef.current.tick
+        : 0;
+    const tickAdvanced = isolationTick > 0 && isolationTick !== prevTick;
+
+    if (!reconnected && !tickAdvanced) return;
+
+    return startSnapshotRead({ tick: isolationTick, reconnected });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- startSnapshotRead closes over stable refs and current runId
+  }, [isolationTick, runId, status, visible]);
 
   async function handleRetryVerification(
     trigger: HTMLElement | null,
@@ -244,10 +265,14 @@ export function RunIsolationInspector({
     setRetrying(true);
     setRetryFeedback(null);
 
-    activeControllerRef.current?.abort();
+    // Cancel any older background GET so it cannot race ahead of our POST,
+    // while keeping retryControllerRef independent from future tick refreshes.
+    readControllerRef.current?.abort();
+    readControllerRef.current = null;
+    retryControllerRef.current?.abort();
     const controller = new AbortController();
 
-    activeControllerRef.current = controller;
+    retryControllerRef.current = controller;
     const generation = ++requestGenRef.current;
     const { signal } = controller;
 
@@ -257,9 +282,10 @@ export function RunIsolationInspector({
         { method: "POST", cache: "no-store", signal },
       );
 
-      if (signal.aborted || generation !== requestGenRef.current) return;
+      if (signal.aborted || generation < lastAppliedGenRef.current) return;
 
       if (!response.ok) {
+        lastAppliedGenRef.current = generation;
         if (
           response.status === 401 ||
           response.status === 403 ||
@@ -267,10 +293,13 @@ export function RunIsolationInspector({
         ) {
           setProjection({
             runId,
-            initial,
+            initialKey: initialKeyRef.current,
             value: null,
             needsReauth: false,
           });
+        } else if (response.status === 409) {
+          // Scope may no longer be held; refresh authoritative projection.
+          startSnapshotRead({});
         }
         setRetryFeedback({
           runId,
@@ -285,12 +314,13 @@ export function RunIsolationInspector({
         isolation?: RunIsolationProjection;
       };
 
-      if (signal.aborted || generation !== requestGenRef.current) return;
+      if (signal.aborted || generation < lastAppliedGenRef.current) return;
 
+      lastAppliedGenRef.current = generation;
       if (isolation?.version === 1 && Array.isArray(isolation.slots)) {
         setProjection({
           runId,
-          initial,
+          initialKey: initialKeyRef.current,
           value: isolation,
           needsReauth: false,
         });
@@ -305,15 +335,15 @@ export function RunIsolationInspector({
             : labels.retryVerificationPending,
       });
     } catch {
-      if (signal.aborted || generation !== requestGenRef.current) return;
+      if (signal.aborted || generation < lastAppliedGenRef.current) return;
       setRetryFeedback({
         runId,
         tone: "alert",
         message: labels.retryVerificationError,
       });
     } finally {
-      if (activeControllerRef.current === controller)
-        activeControllerRef.current = null;
+      if (retryControllerRef.current === controller)
+        retryControllerRef.current = null;
       retryInFlight.current = false;
       pendingFocusRestore.current = true;
       setRetrying(false);
@@ -321,7 +351,8 @@ export function RunIsolationInspector({
   }
 
   const hasProjectionForContext =
-    projection?.runId === runId && projection.initial === initial;
+    projection?.runId === runId &&
+    (projection.initialKey === initialKey || projection.needsReauth);
   const evidence: RunIsolationProjection | null | undefined = streamDisconnected
     ? null
     : hasProjectionForContext

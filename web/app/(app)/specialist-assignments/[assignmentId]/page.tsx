@@ -131,7 +131,8 @@ export default async function SpecialistAssignmentPage({
     actor.id ??
     t(`actorKind.${actor.kind}`);
 
-  return (
+  const primaryLiveRun = live ? (runs.at(0) ?? null) : null;
+  const content = (
     <section className="mx-auto flex w-full max-w-5xl flex-col gap-5">
       <PageHeader
         actions={
@@ -143,7 +144,7 @@ export default async function SpecialistAssignmentPage({
             <AssignmentLiveRefresh
               assignmentId={assignment.id}
               revision={assignment.revision}
-              runId={live ? (runs.at(0)?.id ?? null) : null}
+              runId={primaryLiveRun?.id ?? null}
             />
           </>
         }
@@ -490,33 +491,40 @@ export default async function SpecialistAssignmentPage({
         <div className="rounded-xl border border-line bg-paper p-5">
           <h2 className="font-semibold">{t("runs")}</h2>
           <ul className="mt-2 divide-y divide-line text-sm">
-            {runs.map((run) => (
-              <li
-                key={run.id}
-                className="flex flex-wrap items-baseline justify-between gap-2 py-2"
-              >
-                <Link
-                  className="underline"
-                  href={`/runs/${encodeURIComponent(run.id)}`}
+            {runs.map((run) => {
+              const runLabel = `${t(`runKind.${run.runKind === "agent" ? "agent" : "flow"}`)} · ${
+                run.launchedAt
+                  ? format.dateTime(run.launchedAt, receiptTime)
+                  : t("runLaunchTimeUnavailable")
+              }`;
+
+              return (
+                <li
+                  key={run.id}
+                  className="flex flex-wrap items-baseline justify-between gap-2 py-2"
                 >
-                  {t(`runKind.${run.runKind === "agent" ? "agent" : "flow"}`)} ·{" "}
-                  {run.launchedAt
-                    ? format.dateTime(run.launchedAt, receiptTime)
-                    : t("runLaunchTimeUnavailable")}
-                </Link>
-                <span className="text-mute">{run.status}</span>
-                {run.companyFlowIntegrityLimits?.map((limit) => (
-                  <div key={limit.stage} className="basis-full">
-                    <WorkspaceIntegrityNotice
-                      isGlobalAdmin={hasActiveGlobalRole(user, "admin")}
-                      limit={limit}
-                      runId={run.id}
-                    />
-                  </div>
-                ))}
-                {runIsolationById[run.id]?.projection.slots.length ? (
-                  <div className="basis-full pt-2">
-                    <RunStreamProvider runId={run.id} runStatus={run.status}>
+                  {run.projectId !== null ? (
+                    <Link
+                      className="underline"
+                      href={`/runs/${encodeURIComponent(run.id)}`}
+                    >
+                      {runLabel}
+                    </Link>
+                  ) : (
+                    <span className="font-medium text-ink">{runLabel}</span>
+                  )}
+                  <span className="text-mute">{run.status}</span>
+                  {run.companyFlowIntegrityLimits?.map((limit) => (
+                    <div key={limit.stage} className="basis-full">
+                      <WorkspaceIntegrityNotice
+                        isGlobalAdmin={hasActiveGlobalRole(user, "admin")}
+                        limit={limit}
+                        runId={run.id}
+                      />
+                    </div>
+                  ))}
+                  {runIsolationById[run.id]?.projection.slots.length ? (
+                    <div className="basis-full pt-2">
                       <RunIsolationInspector
                         canRetryVerification={
                           runIsolationById[run.id]!.canRetryVerification
@@ -525,15 +533,26 @@ export default async function SpecialistAssignmentPage({
                         labels={isolationLabels}
                         runId={run.id}
                       />
-                    </RunStreamProvider>
-                  </div>
-                ) : null}
-              </li>
-            ))}
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
           </ul>
         </div>
       ) : null}
     </section>
+  );
+
+  return primaryLiveRun ? (
+    <RunStreamProvider
+      runId={primaryLiveRun.id}
+      runStatus={primaryLiveRun.status}
+    >
+      {content}
+    </RunStreamProvider>
+  ) : (
+    content
   );
 }
 

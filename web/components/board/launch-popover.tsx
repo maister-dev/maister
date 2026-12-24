@@ -959,7 +959,7 @@ function LaunchPopoverContent({
   ]);
 
   useEffect(() => {
-    if (!open || options) return;
+    if (!open || options || optionsError) return;
 
     const controller = new AbortController();
 
@@ -1079,7 +1079,16 @@ function LaunchPopoverContent({
         if (!response.ok) {
           const key = await launchOptionsErrorKey(response);
 
-          if (!controller.signal.aborted) setOptionsError(key);
+          if (!controller.signal.aborted) {
+            if ([401, 403, 404].includes(response.status)) {
+              hostPageRequest.current?.abort();
+              hostPageRequest.current = null;
+              setLoadingHosts(false);
+              setExtraHosts(null);
+              setOptions(null);
+            }
+            setOptionsError(key);
+          }
 
           return undefined;
         }
@@ -1696,6 +1705,7 @@ function LaunchPopoverContent({
   const moreHostCursor = extraHosts ? extraHosts.nextCursor : options?.enrolledChoicesCursor;
   async function loadMoreHosts(): Promise<void> {
     if (!moreHostCursor || loadingHosts) return;
+    hostPageRequest.current?.abort();
     const controller = new AbortController();
     hostPageRequest.current = controller;
     setLoadingHosts(true);
@@ -1704,9 +1714,11 @@ function LaunchPopoverContent({
       const query = new URLSearchParams({ taskId, cursor: moreHostCursor });
       const response = await fetch(`/api/task-launch-intents/hosts?${query}`, { signal: controller.signal, cache: "no-store" });
       if (!response.ok) {
-        if ([401, 403, 404].includes(response.status)) {
+        if ([401, 403, 404].includes(response.status) && !controller.signal.aborted) {
           setExtraHosts(null);
           setOptions(null);
+          setOptionsError("executionHostPageUnavailable");
+          return;
         }
         throw new Error("Supervisor choices could not be refreshed");
       }
@@ -1716,7 +1728,10 @@ function LaunchPopoverContent({
     } catch {
       if (!controller.signal.aborted) setError(t("executionHostPageUnavailable"));
     } finally {
-      if (!controller.signal.aborted) setLoadingHosts(false);
+      if (hostPageRequest.current === controller) {
+        hostPageRequest.current = null;
+        setLoadingHosts(false);
+      }
     }
   }
   const defaultHostId = projectDefault?.kind === "pinned"
@@ -2130,6 +2145,16 @@ function LaunchPopoverContent({
                 label,
               }))}
             />
+            {!previewPending &&
+            !optionsError &&
+            options.isolation?.slots.some(
+              (slot) => !slot.eligible && slot.action === "choose_host",
+            ) &&
+            hostOptions.length <= 1 ? (
+              <p className="text-xs text-mute" role="note">
+                {t("executionHostUnavailableHint")}
+              </p>
+            ) : null}
             {previewPending && !optionsError ? (
               <p role="status">{t("loading")}</p>
             ) : null}

@@ -23,13 +23,17 @@ import {
 import { listCompanySpecialists } from "@/lib/agents/company-binding-list";
 import { currentCleanupIntegrityLimit } from "@/lib/agents/operational-diagnostics";
 import {
-  authorizeCompanyRunUserAction,
   authorizeCompanyRunUserActionInTransaction,
+  companyRunOwnershipReadPolicy,
 } from "@/lib/agents/company-run-read-access";
 import {
   authorizeRunKnowledgeDisclosure,
   isRunKnowledgeUnavailable,
 } from "@/lib/brain/knowledge-run-disclosure";
+import {
+  requireActiveUserById,
+  requireProjectRoleForUser,
+} from "@/lib/authz";
 import { authorizeCompanyUserAction } from "@/lib/company/authority";
 import { installationCompany } from "@/lib/company/grants";
 import { domainEvents, runs } from "@/lib/db/schema";
@@ -38,7 +42,7 @@ import {
   TERMINAL_CAUSE_KIND_FOR_STATUS,
 } from "@/lib/domain-events/taxonomy";
 import { isMaisterError } from "@/lib/errors";
-import { readRunIsolationProjectionForViewer } from "@/lib/execution-isolation/run-projection-access";
+import { readRunIsolationProjections } from "@/lib/execution-isolation/run-projection";
 import { authorizePeekRun } from "@/lib/runs/peek-read-model";
 import { isTerminalRunStatus } from "@/lib/runs/run-status-sets";
 
@@ -468,6 +472,7 @@ export async function listStandSuccessorChoices(
 
 export type AssignmentRunSummary = Readonly<{
   id: string;
+  projectId: string | null;
   status: string;
   runKind: string;
   launchedAt: Date | null;
@@ -510,6 +515,7 @@ export async function readAssignmentRunSummaries(
   const rows = await db
     .select({
       id: runs.id,
+      projectId: runs.projectId,
       status: runs.status,
       runKind: runs.runKind,
       launchedAt: runs.launchedAt,
@@ -538,7 +544,11 @@ export type AssignmentRunIsolationView = Readonly<{
   canRetryVerification: boolean;
 }>;
 
-/** Load viewer-authorized isolation projections and recovery capability for visible assignment Runs. */
+/**
+ * Load viewer-authorized isolation projections and recovery capability for
+ * visible assignment Runs in a single batched transaction (eliminating N+1
+ * per-Run lookups while keeping live owner & knowledge disclosure checks).
+ */
 export async function readAssignmentRunsIsolation(
   db: Db,
   userId: string,
@@ -546,55 +556,126 @@ export async function readAssignmentRunsIsolation(
   runIds: readonly string[],
   canRecoverProjectRun: boolean,
 ): Promise<Record<string, AssignmentRunIsolationView>> {
-  if (!runIds.length) return {};
+  const uniqueIds = [...new Set(runIds)];
 
-  const entries = await Promise.all(
-    runIds.map(
-      async (
-        runId,
-      ): Promise<readonly [string, AssignmentRunIsolationView] | null> => {
-        let projection: RunIsolationProjection;
+  if (!uniqueIds.length) return {};
 
+  return db.transaction(async (tx) => {
+    await beginAssignmentTransaction(tx);
+    try {
+      await requireActiveUserById(userId, tx);
+    } catch (error) {
+      if (accessRefused(error)) return {};
+      throw error;
+    }
+
+    let candidateRows: Array<{
+      id: string;
+      knowledgeAccess: typeof runs.$inferSelect.knowledgeAccess;
+    }> = [];
+    let canRetryVerification = false;
+
+    if (assignment.owner.kind === "company") {
+      const companyId = assignment.owner.companyId;
+
+      try {
+        await authorizeCompanyUserAction(
+          tx,
+          userId,
+          companyId,
+          "assignments:read",
+        );
+      } catch (error) {
+        if (accessRefused(error)) return {};
+        throw error;
+      }
+
+      canRetryVerification = await authorizeCompanyUserAction(
+        tx,
+        userId,
+        companyId,
+        "assignments:recover",
+      ).then(
+        () => true,
+        (error: unknown) => {
+          if (accessRefused(error)) return false;
+          throw error;
+        },
+      );
+
+      candidateRows = await tx
+        .select({ id: runs.id, knowledgeAccess: runs.knowledgeAccess })
+        .from(runs)
+        .where(
+          and(
+            inArray(runs.id, uniqueIds),
+            eq(runs.companyId, companyId),
+            companyRunOwnershipReadPolicy(),
+          ),
+        );
+    } else {
+      const projectId = assignment.owner.projectId;
+
+      try {
+        await requireProjectRoleForUser(userId, projectId, "viewer", tx);
+      } catch (error) {
+        if (accessRefused(error)) return {};
+        throw error;
+      }
+
+      canRetryVerification = canRecoverProjectRun;
+      candidateRows = await tx
+        .select({ id: runs.id, knowledgeAccess: runs.knowledgeAccess })
+        .from(runs)
+        .where(
+          and(inArray(runs.id, uniqueIds), eq(runs.projectId, projectId)),
+        );
+    }
+
+    const authorizedRunIds: string[] = [];
+
+    for (const row of candidateRows) {
+      const needsDisclosureCheck =
+        assignment.owner.kind === "company"
+          ? Boolean(
+              row.knowledgeAccess?.restrictions.some(
+                (r) => r.kind !== "assignment_input",
+              ),
+            )
+          : row.knowledgeAccess !== null;
+
+      if (needsDisclosureCheck) {
         try {
-          projection = await readRunIsolationProjectionForViewer(
-            db,
-            userId,
-            runId,
+          await authorizeRunKnowledgeDisclosure(
+            tx,
+            { kind: "user", userId },
+            row.id,
           );
         } catch (error) {
           if (accessRefused(error) || isRunKnowledgeUnavailable(error))
-            return null;
+            continue;
           throw error;
         }
+      }
+      authorizedRunIds.push(row.id);
+    }
 
-        const canRetryVerification =
-          assignment.owner.kind === "company"
-            ? await authorizeCompanyRunUserAction(
-                db,
-                userId,
-                runId,
-                "assignments:recover",
-              ).then(
-                () => true,
-                (error: unknown) => {
-                  if (accessRefused(error) || isRunKnowledgeUnavailable(error))
-                    return false;
-                  throw error;
-                },
-              )
-            : canRecoverProjectRun;
+    if (!authorizedRunIds.length) return {};
+    const projections = await readRunIsolationProjections(
+      tx,
+      authorizedRunIds,
+    );
 
-        return [runId, { projection, canRetryVerification }] as const;
-      },
-    ),
-  );
+    return Object.fromEntries(
+      authorizedRunIds.flatMap((runId) => {
+        const projection = projections[runId];
 
-  return Object.fromEntries(
-    entries.filter(
-      (entry): entry is readonly [string, AssignmentRunIsolationView] =>
-        entry !== null,
-    ),
-  );
+        return projection
+          ? ([[runId, { projection, canRetryVerification }] as const])
+          : [];
+      }),
+    );
+  });
 }
 
 /** Display names for context authors; unknown or removed principals keep their ID. */

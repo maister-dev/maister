@@ -185,7 +185,10 @@ export function AcpRunnerModal({
     trackedIsolationRevision !== propIsolation.revision
   ) {
     setTrackedIsolationRevision(propIsolation.revision);
-    if (propIsolation.revision !== savedIsolation?.revision) {
+    if (
+      propIsolation.revision !== savedIsolation?.revision &&
+      !isolationConflict.stale
+    ) {
       setSavedIsolation(propIsolation);
       setIsolationDraft(isolationPolicyText(propIsolation.value));
       isolationConflict.clearStale();

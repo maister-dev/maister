@@ -554,6 +554,37 @@ describe("AcpRunnerModal isolation save, clear, and 409 recovery", () => {
       expect(alert?.className).toContain("text-danger");
       expect(alert?.className).not.toContain("text-amber-2");
 
+      // R3-14: Parent re-render caused by onRefresh() delivering a newer server
+      // revision MUST NOT wipe the user's unsaved draft or clear the conflict alert
+      // until the user explicitly clicks Reload.
+      await act(async () =>
+        root.render(
+          createElement(AcpRunnerModal, {
+            mode: "edit",
+            runner: {
+              ...runnerV4,
+              isolation: {
+                version: 1,
+                revision: 5,
+                value: { network: "allowlist" },
+              },
+            },
+            presets: [],
+            onSaved: vi.fn(),
+            onRefresh,
+            onRunnerIsolationReloaded,
+            onClose: vi.fn(),
+          }),
+        ),
+      );
+      expect(document.querySelector("textarea")?.value).toBe(
+        '{"workspace":"worktree"}',
+      );
+      expect(findButton("save")?.disabled).toBe(true);
+      expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+        "isolation_settings_revision_changed",
+      );
+
       const reloadButton = findButton("isolationReload");
 
       expect(reloadButton).toBeDefined();

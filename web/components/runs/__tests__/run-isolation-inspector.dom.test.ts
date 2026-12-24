@@ -1107,3 +1107,137 @@ it("R2-15 re-fetches on return from hidden visibility when an in-flight tick or 
   expect(div.textContent).toContain("Applied and verified");
   expect(div.textContent).not.toContain("Checking isolation evidence");
 });
+
+it("R3-14 keeps manual retry-verification POST alive across fresh initial refs and isolationTick bumps, and refreshes on 409", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const requests: Array<{
+    url: string;
+    method: string;
+    signal?: AbortSignal;
+    deferred: ReturnType<typeof Promise.withResolvers<Response>>;
+  }> = [];
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: string | URL, init?: RequestInit) => {
+      const deferred = Promise.withResolvers<Response>();
+
+      requests.push({
+        url: String(input),
+        method: init?.method ?? "GET",
+        signal: init?.signal ?? undefined,
+        deferred,
+      });
+
+      return deferred.promise;
+    }),
+  );
+
+  const held: RunIsolationProjection = {
+    version: 1,
+    slots: [
+      {
+        slotKey: "slot-held",
+        class: "isolated",
+        status: "unavailable",
+        os: null,
+        workspace: "worktree",
+        retirement: "held",
+        limitingLayer: "host",
+        action: "retry_verification",
+      },
+    ],
+  };
+  const retired: RunIsolationProjection = {
+    version: 1,
+    slots: [
+      {
+        slotKey: "slot-held",
+        class: "isolated",
+        status: "verified",
+        os: "darwin",
+        workspace: "worktree",
+        retirement: "verified",
+        limitingLayer: null,
+        action: null,
+      },
+    ],
+  };
+
+  div = document.createElement("div");
+  document.body.append(div);
+  root = createRoot(div);
+
+  const renderInspector = (tick: number, initialValue: RunIsolationProjection) =>
+    act(async () =>
+      root?.render(
+        withChildren(
+          InspectorVisibilityContext.Provider,
+          { value: true },
+          withChildren(
+            RunStreamValueProvider,
+            {
+              runId: "run-r314",
+              stream: {
+                events: [],
+                eventCount: tick,
+                workspaceTick: 0,
+                usageTick: 0,
+                isolationTick: tick,
+                status: "open",
+                liveness: "live",
+                lastEventId: null,
+                error: null,
+                reconnect: vi.fn(),
+              },
+            },
+            createElement(RunIsolationInspector, {
+              runId: "run-r314",
+              initial: initialValue,
+              labels: messages.run.isolation,
+              canRetryVerification: true,
+            }),
+          ),
+        ),
+      ),
+    );
+
+  await renderInspector(0, held);
+  const retryButton = div.querySelector("button");
+  expect(retryButton?.textContent).toContain("Retry verification");
+
+  // Trigger manual POST #0
+  await act(async () => {
+    retryButton?.click();
+  });
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.method).toBe("POST");
+  expect(requests[0]?.signal?.aborted).toBe(false);
+
+  // Simulate router.refresh() fresh initial object reference AND server-emitted
+  // execution.isolation_changed tick bump while POST #0 is still in flight.
+  // Tick bump may start a background GET #1, but MUST NOT abort manual POST #0.
+  await renderInspector(1, { version: 1, slots: held.slots.map((s) => ({ ...s })) });
+  expect(requests[0]?.signal?.aborted).toBe(false);
+
+  // Resolve POST #0 with 409 isolation_verification_not_held -> inspector triggers fresh GET
+  await act(async () => {
+    requests[0]!.deferred.resolve(
+      Response.json(
+        {
+          code: "CONFLICT",
+          reason: "isolation_verification_not_held",
+          message: "Run content is unavailable",
+        },
+        { status: 409 },
+      ),
+    );
+  });
+  const latestGet = requests.at(-1);
+  expect(latestGet?.method).toBe("GET");
+  await act(async () => {
+    latestGet!.deferred.resolve(Response.json({ isolation: retired }));
+  });
+  expect(div.textContent).toContain("Applied and verified");
+  expect(div.querySelector("button")).toBeNull();
+});

@@ -185,7 +185,7 @@ export function TaskAgentLaunchControl({
     hostChoices.length > 0 ||
     Boolean(moreHostCursor) ||
     Boolean(allowEnrolledHosts && latestSnapshot?.placementV2) ||
-    Boolean(replacementCurrent?.placement);
+    Boolean(allowEnrolledHosts && replacementCurrent?.placement);
   const effectiveHostSelectValue = hostChoiceTouched
     ? executionHostChoice
     : replacementCurrent?.placement?.kind === "pinned"
@@ -295,7 +295,7 @@ export function TaskAgentLaunchControl({
           query.set("placement", "pinned");
         query.set("executionHostId", executionHostChoice);
       }
-    } else if (replacementCurrent?.placement) {
+    } else if (allowEnrolledHosts && replacementCurrent?.placement) {
       const placement = replacementCurrent.placement;
 
       query.set("placement", placement.kind);
@@ -324,6 +324,7 @@ export function TaskAgentLaunchControl({
             hostPageRequestRef.current = null;
             setPreview(null);
             setExtraHosts(null);
+            setLoadingHosts(false);
             setHostPageError(false);
           }
           const payload: unknown = await response.json().catch(() => null);
@@ -412,6 +413,7 @@ export function TaskAgentLaunchControl({
           setPreviewFailed(false);
           setPreviewEnforcement(null);
           setPreviewRefusal(null);
+          setHostPageError(false);
           if (active) intent.observeLifecycle(active);
           else if (snapshot.activeLaunch && !intent.attempt && !intent.busy)
             intent.observe(snapshot.activeLaunch);
@@ -547,9 +549,10 @@ export function TaskAgentLaunchControl({
     } catch {
       if (!controller.signal.aborted) setHostPageError(true);
     } finally {
-      if (hostPageRequestRef.current === controller)
+      if (hostPageRequestRef.current === controller) {
         hostPageRequestRef.current = null;
-      if (!controller.signal.aborted) setLoadingHosts(false);
+        setLoadingHosts(false);
+      }
     }
   }
 
