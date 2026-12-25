@@ -131,6 +131,15 @@ export default defineConfig([
       "src/host-state/**/*.ts",
       "src/http-api.ts",
       "src/http-api/**/*.ts",
+      "src/prompt-confinement.ts",
+      "src/runtime-objects.ts",
+      "src/runtime-object-limits.ts",
+      "src/managed-project-effect.ts",
+      "src/managed-remote.ts",
+      "src/prepare-owned-workspace.ts",
+      "src/workspace-source.ts",
+      "src/git-policy.ts",
+      "src/workspace-paths.ts",
     ],
 
     rules: {

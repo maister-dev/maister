@@ -18,7 +18,7 @@ import {
 } from "../../runtime/execution-host-project-operation";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
-import { privateDirectory } from "./prepare-owned-workspace";
+import { privateDirectory } from "./workspace-paths";
 import { SupervisorError } from "./types";
 
 export type CheckoutState = Awaited<ReturnType<typeof checkoutSnapshot>>;

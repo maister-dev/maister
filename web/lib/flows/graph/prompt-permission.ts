@@ -8,7 +8,7 @@ import type { PreparedInput } from "@/lib/execution-host/client";
 import type { FlowActionResume } from "./action-resume";
 import type { GatePermissionResume } from "./gate-permission-resume";
 import type { NodePromptOwner } from "./node-prompt-owner";
-import type { GatePromptOwner } from "./prompt-owner";
+import type { GatePromptOwner } from "./gate-prompt-key";
 import type { Run } from "@/lib/db/schema";
 
 import { randomUUID } from "node:crypto";
@@ -21,7 +21,7 @@ import { canonicalCommandJson } from "../../../../runtime/command-json";
 
 import { pendingGatePermissionResumeExists } from "./gate-permission-resume";
 import { nodePromptOperationKey } from "./node-prompt-owner";
-import { gatePromptOperationKey } from "./prompt-owner";
+import { gatePromptOperationKey } from "./gate-prompt-key";
 import { lockFlowPromptOwner } from "./prompt-owner-authority";
 import { pendingNodePermissionResumeExists } from "./permission-resume";
 

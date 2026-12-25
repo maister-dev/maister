@@ -39,7 +39,7 @@ import { getVisibleProjectIds } from "@/lib/queries/visible-projects";
 import { personalMemoryDependenciesReadable } from "@/lib/personal-memory/dependencies";
 import { unavailablePeekRun } from "@/lib/runs/peek-read-model";
 import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility";
-import { authorizeDiscussionAccessInTx } from "@/lib/spaces/conversations";
+import { authorizeDiscussionAccessInTx } from "@/lib/spaces/discussion-access";
 import { postgresTextSchema } from "@/lib/text-schema";
 import { truncateUtf16 } from "@/lib/utf8";
 

@@ -1,4 +1,4 @@
-import { approvedGitLocator } from "./execution-host-project-binding.ts";
+import { approvedGitLocator } from "./git-locator.ts";
 import {
   isWorkspaceSourceRef,
   workspaceEvidenceDigest,

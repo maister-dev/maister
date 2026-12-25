@@ -5,11 +5,11 @@ import {
 } from "./workspace-prepare.ts";
 import { MAX_OBJECT_RESPONSE_BYTES } from "./object-integrity.ts";
 import { GIT_OBJECT_ID } from "./wait-head.ts";
-import { exactRecord, isRuntimeEventWatermark } from "./execution-host-reads.ts";
+import { exactRecord, isRuntimeEventWatermark } from "./wire-primitives.ts";
 import {
   readProjectObject,
   type ProjectObject,
-} from "./execution-host-project-operation.ts";
+} from "./project-object-primitives.ts";
 
 import { repositoryReadOperations } from "./repository-methods.ts";
 export { repositoryReadOperations };

@@ -1,10 +1,10 @@
 import type {
   ProjectLookup,
-  ProjectObject,
   ProjectReceipt,
 } from "./execution-host-project-operation.ts";
-import { approvedGitLocator } from "./execution-host-project-binding.ts";
-import { exactRecord } from "./execution-host-reads.ts";
+import type { ProjectObject } from "./project-object-primitives.ts";
+import { approvedGitLocator } from "./git-locator.ts";
+import { exactRecord } from "./wire-primitives.ts";
 import {
   isWorkspaceSourceRef,
   workspaceEvidenceDigest,

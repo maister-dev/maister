@@ -31,7 +31,10 @@ import {
   nativeGitPath,
   repositoryGitPolicy,
 } from "./workspace-source";
+import { privateDirectory } from "./workspace-paths";
 import { supportsProtectedWorkspaceInputs } from "./workspace-platform";
+
+export { privateDirectory };
 
 const defaultFenceLogger = pino({
   name: "supervisor.workspace-fence",
@@ -198,21 +201,6 @@ export async function realDirectory(path: string): Promise<string | null> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   }
-}
-
-export async function privateDirectory(
-  parent: string,
-  name: string,
-): Promise<string> {
-  const path = join(parent, name);
-  if (!isUnderRoot(parent, path))
-    throw operationalPathUnsafeError(
-      "workspace directory escaped its private root",
-    );
-  await mkdir(path, { recursive: true, mode: 0o700 });
-  const verified = await assertCanonicalDirectoryNoFollow(path, parent);
-
-  return verified.realPath;
 }
 
 async function assertUnrewrittenSourceAddress(

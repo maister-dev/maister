@@ -24,7 +24,7 @@ import {
 import {
   emitSpaceDiscussionEventInTx,
   authorizeDiscussionAccessInTx,
-} from "./conversations";
+} from "./discussion-access";
 import { proposalEdgeKey } from "./proposal-contract";
 import { evaluateVisibilityRefForViewer } from "./visibility-refs";
 
