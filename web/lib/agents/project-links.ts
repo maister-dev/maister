@@ -376,8 +376,17 @@ export async function getProjectAgentsView(
   return { attached, available };
 }
 
-export async function reviewedProjectAgents(projectId: string) {
-  return getDb().transaction(
+export async function reviewedProjectAgents(
+  projectId: string,
+  db?: Db,
+): Promise<{
+  attached: AttachedAgentView[];
+  available: Array<Record<string, unknown>>;
+  reviews: Awaited<ReturnType<typeof readBindingImpacts>>;
+}> {
+  const handle = (db ?? getDb()) as ReturnType<typeof getDb>;
+
+  return handle.transaction(
     async (tx) => {
       const view = await getProjectAgentsView(projectId, tx);
       const ids = [

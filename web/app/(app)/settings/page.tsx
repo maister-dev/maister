@@ -3,37 +3,27 @@ import type { ReactElement } from "react";
 
 import { getTranslations } from "next-intl/server";
 
-import { PageHeader } from "@/components/ui/page-header";
-import { PersonalExecutionHosts } from "@/components/settings/personal-execution-hosts";
-import { readPersonalRegistrationPolicy } from "@/lib/execution-host/enrollment/personal-registration-policy";
-import { readPersonalHostInventory } from "@/lib/execution-host/personal-inventory";
-import { parseConfiguredAuthOrigin } from "@/lib/auth/safe-redirect";
-import { getSessionUser, hasActiveGlobalRole } from "@/lib/authz";
 import { AcpRunnersPanel } from "@/components/settings/acp-runners-panel";
 import { AdapterSupportPanel } from "@/components/settings/adapter-support-panel";
-import { readMemoryAuthoringSettings } from "@/lib/memory-authoring/settings";
 import { BrainSettingsPanel } from "@/components/settings/brain-settings-panel";
 import { LibrarianSettingsCard } from "@/components/settings/librarian-settings-card";
-import { WorkspaceIntegritySettingsCard } from "@/components/settings/workspace-integrity-settings-card";
-import { integritySettingsPageView } from "@/lib/workspace-integrity/settings";
+import { PersonalExecutionHosts } from "@/components/settings/personal-execution-hosts";
 import { PlatformCompletionSettings } from "@/components/settings/platform-completion-settings";
 import { WebhooksPanel } from "@/components/settings/webhooks-panel";
-import { getBrainSettings } from "@/lib/brain/settings";
-import { reconcilePlatformRunners } from "@/lib/acp-runners/native-defaults";
-import { platformRunnerPresetRows } from "@/lib/acp-runners/presets";
-import { getAdapterSupport } from "@/lib/acp-runners/schema";
-import { librarianSettingsView } from "@/lib/librarian/settings-view";
-import { getDb } from "@/lib/db/client";
-import { platformAcpRunners, platformRuntimeSettings } from "@/lib/db/schema";
+import { WorkspaceIntegritySettingsCard } from "@/components/settings/workspace-integrity-settings-card";
+import { PageHeader } from "@/components/ui/page-header";
+import { parseConfiguredAuthOrigin } from "@/lib/auth/safe-redirect";
+import { getSessionUser, hasActiveGlobalRole } from "@/lib/authz";
+import { getFreshPlatformDiagnostics } from "@/lib/execution-host";
 import {
   hostToolStatus,
   reposRoot,
   worktreesRoot,
 } from "@/lib/instance-config";
 import {
-  getFreshPlatformDiagnostics,
-  type SupervisorDiagnosticsStatus,
-} from "@/lib/execution-host";
+  loadPlatformRuntimeSettingsView,
+  loadSettingsPersonalHostContext,
+} from "@/lib/queries/platform-settings";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("settings");
@@ -49,19 +39,9 @@ export default async function SettingsPage({
   const t = await getTranslations("settings");
   const user = await getSessionUser();
   const isAdmin = user !== null && hasActiveGlobalRole(user, "admin");
-  const personalHosts =
-    user?.accountStatus === "active"
-      ? await readPersonalHostInventory(getDb(), user)
-      : null;
   const origin = parseConfiguredAuthOrigin();
-  const policy =
-    user &&
-    hasActiveGlobalRole(user, "member") &&
-    personalHosts?.hosts.length === 0 &&
-    origin?.startsWith("https://") &&
-    !new URL(origin).port
-      ? await readPersonalRegistrationPolicy(getDb())
-      : null;
+  const { personalHosts, canSelfRegister } =
+    await loadSettingsPersonalHostContext(user, origin);
   const requestedHost = (await searchParams)?.host;
   const initialHostId =
     typeof requestedHost === "string"
@@ -71,9 +51,12 @@ export default async function SettingsPage({
   const requestedHostMissing =
     requestedHost !== undefined && initialHostId === null;
 
-  const tools = isAdmin ? await hostToolStatus() : [];
-  const diagnostics = isAdmin ? await getFreshPlatformDiagnostics() : null;
-  const runtime = isAdmin ? await loadPlatformRuntimeView(diagnostics) : null;
+  const [tools, diagnostics] = isAdmin
+    ? await Promise.all([hostToolStatus(), getFreshPlatformDiagnostics()])
+    : [[], null];
+  const runtime = isAdmin
+    ? await loadPlatformRuntimeSettingsView(diagnostics)
+    : null;
   const unavailableAdapters =
     diagnostics?.kind === "ready"
       ? diagnostics.diagnostics.adapters
@@ -93,9 +76,7 @@ export default async function SettingsPage({
           key={
             initialHostId ?? (requestedHostMissing ? "missing" : "inventory")
           }
-          canSelfRegister={
-            policy?.enabled === true && policy.instanceOrigin === origin
-          }
+          canSelfRegister={canSelfRegister}
           initialHostId={initialHostId}
           inventory={personalHosts}
           origin={origin}
@@ -235,54 +216,4 @@ export default async function SettingsPage({
       ) : null}
     </div>
   );
-}
-
-async function loadPlatformRuntimeView(
-  diagnostics: SupervisorDiagnosticsStatus | null,
-) {
-  const db = getDb() as any;
-
-  // ADR-094: reconcile materializes native defaults + honest readiness from
-  // live supervisor diagnostics before the catalog is read. Single writer of
-  // readiness_status; an unavailable/null diagnostics is a no-op.
-  await reconcilePlatformRunners({
-    db,
-    diagnostics: diagnostics?.kind === "ready" ? diagnostics.diagnostics : null,
-  });
-
-  const [runners, settingsRows, brainSettings, memoryAuthoring] =
-    await Promise.all([
-      db.select().from(platformAcpRunners),
-      db.select().from(platformRuntimeSettings),
-      getBrainSettings(db),
-      readMemoryAuthoringSettings(db),
-    ]);
-
-  const settingsRow = (
-    settingsRows as (typeof platformRuntimeSettings.$inferSelect)[]
-  ).find(({ id }) => id === "singleton");
-  const integrity = integritySettingsPageView(
-    settingsRow && {
-      maxSizeMiB: settingsRow.workspaceIntegrityMaxSizeMiB,
-      maxDurationSeconds: settingsRow.workspaceIntegrityMaxDurationSeconds,
-      maxEntries: settingsRow.workspaceIntegrityMaxEntries,
-    },
-  );
-
-  return {
-    integrity,
-    adapters: getAdapterSupport(),
-    defaultRunnerId: settingsRows[0]?.defaultRunnerId ?? null,
-    presets: platformRunnerPresetRows(),
-    runners,
-    brainSettings,
-    memoryAuthoring,
-    librarian: librarianSettingsView(settingsRows[0] ?? null, runners),
-    completion: settingsRows[0]
-      ? {
-          enabled: Boolean(settingsRows[0].autonomousCompletionEnabled),
-          revision: Number(settingsRows[0].autonomousCompletionRevision),
-        }
-      : null,
-  };
 }

@@ -344,6 +344,12 @@ Enforced by review today; a CI gate is Phase 2. The current rules:
    schema and `DB_URL` must use `postgres://` or `postgresql://`.
 6. **No re-exports of `pino` / `zod` / `yaml`.** Components import from
    the dep directly.
+7. **Presentation modules stay free of direct database queries.** Next.js
+   pages, layouts, Server Components, and route actions delegate queries and
+   mutations to typed `server-only` modules in `web/lib/queries/` or the
+   owning domain under `web/lib/`. Type-only imports from `@/lib/db/schema`
+   remain permitted; enforced via `@typescript-eslint/no-restricted-imports`
+   in `web/eslint.config.mjs`.
 
 ## Data flow — Launch to Review (Implemented)
 

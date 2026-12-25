@@ -348,9 +348,58 @@ export default defineConfig([
     },
   },
   {
+    // R4 presentation-to-persistence boundary guard (expanded per phase):
+    // Presentation pages, layouts, components and route actions call typed
+    // query/domain modules rather than constructing Drizzle/SQL queries or
+    // importing the database client directly. Type-only schema imports stay allowed.
+    files: [
+      "app/(app)/agents/page.tsx",
+      "app/(app)/mcps/page.tsx",
+      "app/(app)/settings/page.tsx",
+      "app/(app)/account/actions.ts",
+      "components/agents/project-agents-panel.tsx",
+    ],
+    rules: {
+      "@typescript-eslint/no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "drizzle-orm",
+              message:
+                "R4 boundary: move Drizzle queries into a server-only module under lib/queries/ or the owning domain under lib/.",
+            },
+            {
+              name: "@/lib/db/client",
+              message:
+                "R4 boundary: presentation modules must call typed server queries/services instead of importing getDb() directly.",
+            },
+            {
+              name: "@/lib/db/schema",
+              allowTypeImports: true,
+              message:
+                "R4 boundary: only `import type` from @/lib/db/schema is permitted in presentation modules; move table queries into lib/queries/ or lib/<domain>/.",
+            },
+          ],
+          patterns: [
+            {
+              group: ["drizzle-orm/*"],
+              message:
+                "R4 boundary: move Drizzle queries into a server-only module under lib/queries/ or the owning domain under lib/.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     // Check both static and dynamic imports up to eight edges. Some modules
     // still reach outer dispatchers on longer paths across domains.
     files: [
+      "lib/queries/platform-agents.ts",
+      "lib/queries/platform-mcp-servers.ts",
+      "lib/queries/platform-settings.ts",
+      "lib/agents/project-agents-view.ts",
       "lib/worktree.ts",
       "lib/worktree/**",
       "lib/db/schema.ts",

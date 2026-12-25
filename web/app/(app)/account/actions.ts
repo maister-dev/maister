@@ -1,8 +1,5 @@
 "use server";
 
-import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-
-import { eq } from "drizzle-orm";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import pino from "pino";
@@ -11,23 +8,19 @@ import { z } from "zod";
 
 import { auth, signOut } from "@/auth";
 import { resolveFederatedLogoutUrl } from "@/lib/auth/federated-logout";
-import { HOST_AUTH_CONTINUATION_OPTIONS, isHostAuthorizationCookie, resolveRequestOriginFromHeaders } from "@/lib/auth/safe-redirect";
+import {
+  HOST_AUTH_CONTINUATION_OPTIONS,
+  isHostAuthorizationCookie,
+  resolveRequestOriginFromHeaders,
+} from "@/lib/auth/safe-redirect";
 import { requireActiveSession } from "@/lib/authz";
-import { getDb } from "@/lib/db/client";
-import * as schema from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
-import { changeOwnLocalPassword } from "@/lib/users";
+import { changeOwnLocalPassword, updateOwnProfileName } from "@/lib/users";
 
 const log = pino({
   name: "action-account",
   level: process.env.LOG_LEVEL ?? "info",
 });
-
-const { users } = schema;
-
-function db(): NodePgDatabase<typeof schema> {
-  return getDb();
-}
 
 const profileSchema = z.object({
   name: z.string().trim().min(1).max(120),
@@ -65,10 +58,7 @@ export async function updateProfile(
     return { status: "error", error: "invalid" };
   }
 
-  await db()
-    .update(users)
-    .set({ name: parsed.data.name })
-    .where(eq(users.id, user.id));
+  await updateOwnProfileName(user.id, parsed.data.name);
 
   log.info({ userId: user.id }, "profile updated");
   revalidatePath("/account");

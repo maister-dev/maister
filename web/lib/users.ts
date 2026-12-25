@@ -910,6 +910,17 @@ export async function getUserAuthSummary(
   };
 }
 
+export async function updateOwnProfileName(
+  userId: string,
+  name: string,
+  client?: NodePgDatabase<typeof schema>,
+): Promise<void> {
+  await (client ?? db())
+    .update(users)
+    .set({ name })
+    .where(eq(users.id, userId));
+}
+
 export async function changeOwnLocalPassword(
   userId: string,
   newPassword: string,
