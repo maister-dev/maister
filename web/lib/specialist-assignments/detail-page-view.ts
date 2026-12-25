@@ -31,6 +31,7 @@ import {
   listVisibleAssignmentRunIds,
   readAssignmentReview,
   readAssignmentRunSummaries,
+  readAssignmentRunsIsolation,
   readAssignmentStandChoices,
   readRecoverableCompanyCoordinator,
   resolveAssignmentActorNames,
@@ -260,6 +261,13 @@ export async function loadSpecialistAssignmentDetailView(
       : null,
   ]);
 
+  const runIsolationById = await readAssignmentRunsIsolation(
+    db,
+    userId,
+    assignment,
+    runs.map((run) => run.id),
+    canReplay,
+  );
   let delivery = null;
 
   for (const run of runs) {
@@ -285,6 +293,7 @@ export async function loadSpecialistAssignmentDetailView(
     input,
     inputAttachments,
     runs,
+    runIsolationById,
     stand,
     review,
     live,

@@ -21,6 +21,8 @@ import {
 } from "@/components/runs/detail/run-detail-labels";
 import { InspectorFlowChecks } from "@/components/runs/flow-checks-link";
 import { LiveRunInspector } from "@/components/runs/live-run-inspector";
+import { RunIsolationInspector } from "@/components/runs/run-isolation-inspector";
+import { buildRunIsolationInspectorLabels } from "@/components/runs/run-isolation-labels";
 import { NativeInputInspectionPanel } from "@/components/runs/native-input-inspection";
 import { ResolvedCapabilitySetPanel } from "@/components/runs/resolved-capability-set-panel";
 import { RunAutonomousDecisions } from "@/components/runs/run-autonomous-decisions";
@@ -383,6 +385,8 @@ export function RunDetailInspector({
     isOperational,
     runTiming,
     inspectorChangeScope,
+    canRetryIsolationVerification,
+    isolationEvidence,
     initialMemoryContext,
   } = loaded;
   const {
@@ -509,6 +513,14 @@ export function RunDetailInspector({
         flowExtras={flowInspectorExtras}
         flowSummary={flowSummary}
         initialMemoryContext={initialMemoryContext}
+        isolation={
+          <RunIsolationInspector
+            canRetryVerification={canRetryIsolationVerification}
+            initial={isolationEvidence}
+            labels={buildRunIsolationInspectorLabels(t)}
+            runId={detail.runId}
+          />
+        }
         labels={inspectorLabels}
         liveCost={{ initial: costSummary, labels: costLabels, locale }}
         liveWallClock={{

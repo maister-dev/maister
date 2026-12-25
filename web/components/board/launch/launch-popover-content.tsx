@@ -251,9 +251,9 @@ export function LaunchPopoverContent({
     execCompletion: policy.execCompletion,
     packageVersions: opts.packageVersions,
     allowFlowPublication,
-    previewPending: opts.previewPending,
+    previewBlocked: opts.previewBlocked,
     savingBinding: bindings.savingBinding,
-    optionsError: opts.optionsError,
+    setSubmittedSettingsToken: opts.setSubmittedSettingsToken,
     replacement,
     intent,
     translateApiError: (code) => tApiErrors(code),
@@ -311,12 +311,11 @@ export function LaunchPopoverContent({
     busy,
     pending,
     loadingOptions: opts.loadingOptions,
-    optionsError: opts.optionsError,
+    previewBlocked: opts.previewBlocked,
     hasAttempt: Boolean(intent.attempt),
     storageUnavailable: intent.errorReason === "launch_storage_unavailable",
     allowFlowPublication,
     execCompletion: policy.execCompletion,
-    previewPending: opts.previewPending,
     savingBinding: bindings.savingBinding !== null,
     flowId: opts.flowId,
     runnerId: opts.runnerId,
@@ -393,13 +392,23 @@ export function LaunchPopoverContent({
         ) : opts.loadingOptions ? (
           <p className="font-mono text-[12px] text-mute">{t("loading")}</p>
         ) : opts.optionsError && !options ? (
-          <p
+          <div
             aria-live="polite"
-            className="rounded-[8px] border border-danger bg-danger-soft px-3 py-2 font-mono text-[12px] text-danger"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-danger bg-danger-soft px-3 py-2 font-mono text-[12px] text-danger"
             role="alert"
           >
-            {t("optionsError")}
-          </p>
+            <p className="m-0">{t(opts.optionsErrorKey || "optionsError")}</p>
+            <Button
+              isDisabled={busy || pending}
+              size="sm"
+              type="button"
+              variant="secondary"
+              onClick={opts.retryPreview}
+            >
+              <ArrowPathIcon aria-hidden="true" className="size-4" />
+              {t("retryOptions")}
+            </Button>
+          </div>
         ) : options ? (
           <LaunchDialogOptionsForm
             allowFlowPublication={allowFlowPublication}
@@ -488,14 +497,16 @@ function LaunchDialogOptionsForm({
     >
       <LaunchQualificationAndAlerts
         busy={busy}
+        hasHostAlternatives={hostOptions.length > 1}
         intent={intent}
         launchVerdict={derived.launchVerdict}
         options={options}
-        optionsError={opts.optionsError}
+        optionsErrorKey={opts.optionsErrorKey}
         pending={pending}
         previewPending={opts.previewPending}
         replacement={replacement}
         savingBinding={bindings.savingBinding}
+        settingsStale={opts.settingsStale}
         unconfigured={
           options.task.flowId === null ||
           options.launchability.reason === "unconfigured"

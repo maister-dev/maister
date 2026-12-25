@@ -6,11 +6,9 @@ import { getTranslations } from "next-intl/server";
 import { AcpRunnersPanel } from "@/components/settings/acp-runners-panel";
 import { AdapterSupportPanel } from "@/components/settings/adapter-support-panel";
 import { BrainSettingsPanel } from "@/components/settings/brain-settings-panel";
-import { LibrarianSettingsCard } from "@/components/settings/librarian-settings-card";
-import { WorkspaceIntegritySettingsCard } from "@/components/settings/workspace-integrity-settings-card";
-import { integritySettingsPageView } from "@/lib/workspace-integrity/settings";
 import { PlatformIsolationSettings } from "@/components/settings/execution-isolation-settings";
-import { isolationState } from "@/lib/execution-isolation/settings";
+import { LibrarianSettingsCard } from "@/components/settings/librarian-settings-card";
+import { PersonalExecutionHosts } from "@/components/settings/personal-execution-hosts";
 import { PlatformCompletionSettings } from "@/components/settings/platform-completion-settings";
 import { WebhooksPanel } from "@/components/settings/webhooks-panel";
 import { WorkspaceIntegritySettingsCard } from "@/components/settings/workspace-integrity-settings-card";
@@ -220,91 +218,4 @@ export default async function SettingsPage({
       ) : null}
     </div>
   );
-}
-
-async function loadPlatformRuntimeView(
-  diagnostics: SupervisorDiagnosticsStatus | null,
-) {
-  const db = getDb() as any;
-
-  // ADR-094: reconcile materializes native defaults + honest readiness from
-  // live supervisor diagnostics before the catalog is read. Single writer of
-  // readiness_status; an unavailable/null diagnostics is a no-op.
-  await reconcilePlatformRunners({
-    db,
-    diagnostics: diagnostics?.kind === "ready" ? diagnostics.diagnostics : null,
-  });
-
-  const [runners, settingsRows, brainSettings, memoryAuthoring] =
-    await Promise.all([
-      db
-        .select({
-          id: platformAcpRunners.id,
-          adapter: platformAcpRunners.adapter,
-          capabilityAgent: platformAcpRunners.capabilityAgent,
-          model: platformAcpRunners.model,
-          env: platformAcpRunners.env,
-          provider: platformAcpRunners.provider,
-          permissionPolicy: platformAcpRunners.permissionPolicy,
-          readinessStatus: platformAcpRunners.readinessStatus,
-          readinessReasons: platformAcpRunners.readinessReasons,
-          enabled: platformAcpRunners.enabled,
-          isolationRevision: platformAcpRunners.isolationRevision,
-          isolationPolicy: platformAcpRunners.isolationPolicy,
-        })
-        .from(platformAcpRunners),
-      db.select().from(platformRuntimeSettings),
-      getBrainSettings(db),
-      readMemoryAuthoringSettings(db),
-    ]);
-
-  const settingsRow = (
-    settingsRows as (typeof platformRuntimeSettings.$inferSelect)[]
-  ).find(({ id }) => id === "singleton");
-  const integrity = integritySettingsPageView(
-    settingsRow && {
-      maxSizeMiB: settingsRow.workspaceIntegrityMaxSizeMiB,
-      maxDurationSeconds: settingsRow.workspaceIntegrityMaxDurationSeconds,
-      maxEntries: settingsRow.workspaceIntegrityMaxEntries,
-    },
-  );
-
-  return {
-    integrity,
-    adapters: getAdapterSupport(),
-    defaultRunnerId: settingsRows[0]?.defaultRunnerId ?? null,
-    presets: platformRunnerPresetRows(),
-    runners: (
-      runners as Pick<
-        typeof platformAcpRunners.$inferSelect,
-        | "id"
-        | "adapter"
-        | "capabilityAgent"
-        | "model"
-        | "env"
-        | "provider"
-        | "permissionPolicy"
-        | "readinessStatus"
-        | "readinessReasons"
-        | "enabled"
-        | "isolationRevision"
-        | "isolationPolicy"
-      >[]
-    ).map(({ isolationRevision, isolationPolicy, ...runner }) => ({
-      ...runner,
-      isolation: isolationState({ isolationRevision, isolationPolicy }),
-    })),
-    isolation: isolationState(
-      settingsRow ?? { isolationRevision: 0n, isolationPolicy: null },
-    ),
-    brainSettings,
-    memoryAuthoring,
-    librarian: librarianSettingsView(settingsRows[0] ?? null, runners),
-    completion: settingsRows[0]
-      ? {
-          enabled: Boolean(settingsRows[0].autonomousCompletionEnabled),
-          revision: Number(settingsRows[0].autonomousCompletionRevision),
-        }
-      : null,
-  };
 }

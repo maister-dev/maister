@@ -220,7 +220,7 @@ describe("launch destination", () => {
     },
   );
 
-  it("keeps the launch form open for a definitive admission refusal", async () => {
+  it("requires a fresh preview after a settings conflict before resubmission", async () => {
     serveLaunchResponse(
       { code: "PRECONDITION", details: { reason: "launch_settings_changed" } },
       409,
@@ -233,6 +233,17 @@ describe("launch destination", () => {
     expect(document.querySelector('[role="alert"]')?.textContent).toContain(
       "launch.admission.reason.settingsChanged",
     );
+    const create = () =>
+      Array.from(document.querySelectorAll("button")).find(
+        (button) => button.textContent === "launch.createRun",
+      );
+
+    expect(create()?.disabled).toBe(true);
+    await clickButton("launch.refreshPreview");
+    expect(document.body.textContent).not.toContain(
+      "launch.admission.reason.settingsChanged",
+    );
+    expect(create()?.disabled).toBe(false);
   });
 
   it("localizes an actionable typed refusal without exposing backend messages", async () => {
