@@ -15,7 +15,6 @@ import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
 import { PageHeader } from "@/components/ui/page-header";
 import { StatusChip, type StatusChipTone } from "@/components/ui/status-chip";
 import { resolveKnowledgeOwnerName } from "@/lib/brain/knowledge-ui";
-import { getDb } from "@/lib/db/client";
 
 export const knowledgePanelClass = "rounded-xl border border-line bg-paper p-5";
 
@@ -153,7 +152,7 @@ export async function KnowledgeOwner({
   }
 
   const resolvedName =
-    projectName ?? (await resolveKnowledgeOwnerName(getDb(), owner));
+    projectName ?? (await resolveKnowledgeOwnerName(undefined, owner));
 
   return (
     <span data-testid="knowledge-owner">{resolvedName ?? t("project")}</span>

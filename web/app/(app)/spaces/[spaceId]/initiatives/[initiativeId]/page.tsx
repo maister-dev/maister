@@ -4,33 +4,16 @@ import type { ReactElement } from "react";
 import { getTranslations } from "next-intl/server";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { inArray } from "drizzle-orm";
 
-import { EngineeringReleaseSetup } from "@/components/spaces/engineering-release-setup";
-import { projects } from "@/lib/db/schema";
 import { EngineeringReleaseMatrix } from "@/components/spaces/engineering-release-matrix";
+import { EngineeringReleaseSetup } from "@/components/spaces/engineering-release-setup";
 import { requireActiveSession } from "@/lib/authz";
-import { getDb } from "@/lib/db/client";
-import { isMaisterError } from "@/lib/errors";
-import { hasProjectActionInTx } from "@/lib/spaces/access";
-import { readAuthorizedInitiativeAgreement } from "@/lib/spaces/evidence";
-import {
-  getSpaceReleaseSet,
-  listSpaceReleaseSets,
-  listSpaceReleaseTargets,
-} from "@/lib/spaces/release-set";
-import { spaceUuidSchema } from "@/lib/spaces/schemas";
-import { listViewerRestoreTargets } from "@/lib/spaces/release-step-store";
+import { loadEngineeringInitiativePageData } from "@/lib/spaces/initiative-page-view";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("spaces.initiative");
 
   return { title: t("sectionTitle") };
-}
-
-function notFoundWhenInvisible(error: unknown): never {
-  if (isMaisterError(error) && error.code === "PRECONDITION") notFound();
-  throw error;
 }
 
 export default async function EngineeringInitiativePage({
@@ -40,64 +23,35 @@ export default async function EngineeringInitiativePage({
   params: Promise<{ spaceId: string; initiativeId: string }>;
   searchParams: Promise<{ release?: string }>;
 }): Promise<ReactElement> {
-  const viewer = await requireActiveSession();
-  const { spaceId, initiativeId } = await params;
-  const { release } = await searchParams;
-
-  if (
-    [spaceId, initiativeId, ...(release ? [release] : [])].some(
-      (id) => !spaceUuidSchema.safeParse(id).success,
-    )
-  )
-    notFound();
-  const t = await getTranslations("spaces");
-  const db = getDb();
-  const { initiative, memberRole, space, agreement } =
-    await readAuthorizedInitiativeAgreement(
-      db,
-      viewer,
-      spaceId,
-      initiativeId,
-    ).catch(notFoundWhenInvisible);
-  const releases = (
-    await listSpaceReleaseSets(db, viewer, spaceId, initiativeId)
-  ).items;
-  const selected = release
-    ? await getSpaceReleaseSet(db, viewer, release).catch(notFoundWhenInvisible)
-    : releases.at(0);
-
-  if (
-    selected &&
-    (selected.spaceId !== spaceId || selected.initiativeId !== initiativeId)
-  )
-    notFound();
-  const projectAuthority = await Promise.all(
-    agreement.participatingProjectIds.map((projectId) =>
-      hasProjectActionInTx(db, projectId, viewer, ["managePackages"]),
-    ),
+  const [viewer, { spaceId, initiativeId }, { release }, t] = await Promise.all(
+    [
+      requireActiveSession(),
+      params,
+      searchParams,
+      getTranslations("spaces"),
+    ],
   );
-  const canOperate =
-    space.status === "active" &&
-    !space.ownerFrozenAt &&
-    memberRole !== "reader" &&
-    projectAuthority.every(Boolean);
-  const canConfigure =
-    canOperate &&
-    agreement.coverageKind === "release_coupled" &&
-    (memberRole === "owner" || initiative.ownerUserId === viewer.id);
-  const [targets, participating] = canConfigure
-    ? await Promise.all([
-        listSpaceReleaseTargets(db, viewer, spaceId),
-        db
-          .select({ id: projects.id, name: projects.name })
-          .from(projects)
-          .where(inArray(projects.id, agreement.participatingProjectIds)),
-      ])
-    : [{ items: [] }, []];
-  const restoreTargets =
-    canOperate && selected && selected.status !== "stale"
-      ? await listViewerRestoreTargets(db, selected.releaseSetId, viewer.id)
-      : new Map<string, string>();
+  const data = await loadEngineeringInitiativePageData(
+    viewer,
+    spaceId,
+    initiativeId,
+    release,
+  );
+
+  if (!data) notFound();
+
+  const {
+    initiative,
+    memberRole,
+    agreement,
+    releases,
+    selected,
+    canOperate,
+    canConfigure,
+    targets,
+    participating,
+    restoreTargets,
+  } = data;
 
   return (
     <div className="mx-auto grid max-w-5xl gap-5 px-4 py-5">

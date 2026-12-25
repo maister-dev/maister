@@ -18,6 +18,7 @@ import {
   knowledgeNavigationReference,
 } from "./knowledge-navigation-receipts";
 
+import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
 
 const row = z.object({
@@ -31,14 +32,15 @@ const row = z.object({
 });
 
 export async function readRunKnowledgeNavigation(
-  db: KnowledgeDatabase,
+  db: KnowledgeDatabase | undefined,
   userId: string,
   runId: string,
   projectId: string,
 ) {
   const principal = { kind: "user" as const, userId };
+  const handle = db ?? getDb();
 
-  return db.transaction(async (tx) => {
+  return handle.transaction(async (tx) => {
     await configureKnowledgeReadExecution(tx, "user");
     await authorizeRunKnowledgeDisclosure(tx, principal, runId);
     const { rows } = await tx.execute(sql`

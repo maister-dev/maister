@@ -5,66 +5,8 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getTranslations } from "next-intl/server";
 
-import { requireProjectAction } from "@/lib/authz";
-import { isBrainSchemaApplied } from "@/lib/brain/guard";
-import { getBrainProposal } from "@/lib/brain/proposals";
-import { getAuthoredCapability } from "@/lib/catalog/authored-service";
-import { getDb } from "@/lib/db/client";
-import { isMaisterError } from "@/lib/errors";
-import { getProjectBySlug } from "@/lib/queries/project";
-
-async function readProposalDraft(slug: string, proposalId: string) {
-  const project = await getProjectBySlug(slug);
-
-  if (!project || project.archivedAt) notFound();
-
-  try {
-    const { user } = await requireProjectAction(project.id, "readBrain");
-    const db = getDb();
-
-    if (!(await isBrainSchemaApplied(db))) notFound();
-
-    return await db.transaction(async (tx) => {
-      const proposal = await getBrainProposal(tx, project.id, proposalId, {
-        type: "user",
-        id: user.id,
-      });
-
-      if (!proposal.authoredDraftId || proposal.status !== "applied")
-        notFound();
-
-      const { capability, revisions } = await getAuthoredCapability({
-        projectSlug: slug,
-        capId: proposal.authoredDraftId,
-        db: tx,
-      });
-      const { kind } = capability;
-
-      if (
-        (kind !== "rule" && kind !== "skill") ||
-        kind !== proposal.kind ||
-        capability.archivedAt
-      )
-        notFound();
-      const revision = revisions.find(
-        ({ revisionNumber }) => revisionNumber === 1,
-      );
-
-      if (!revision) notFound();
-
-      return { kind, revision };
-    });
-  } catch (error) {
-    if (
-      isMaisterError(error) &&
-      (error.code === "UNAUTHORIZED" ||
-        error.code === "PRECONDITION" ||
-        error.code === "CONFIG")
-    )
-      notFound();
-    throw error;
-  }
-}
+import { requireActiveSession } from "@/lib/authz";
+import { loadAppliedProposalDraft } from "@/lib/brain/proposal-draft-view";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("brain");
@@ -77,8 +19,15 @@ export default async function ProposalDraftPage({
 }: {
   params: Promise<{ slug: string; proposalId: string }>;
 }): Promise<ReactElement> {
-  const { slug, proposalId } = await params;
-  const { kind, revision } = await readProposalDraft(slug, proposalId);
+  const [{ slug, proposalId }, user] = await Promise.all([
+    params,
+    requireActiveSession(),
+  ]);
+  const draft = await loadAppliedProposalDraft(slug, proposalId, user.id);
+
+  if (!draft) notFound();
+
+  const { kind, revision } = draft;
   const [flow, review, knowledge] = await Promise.all([
     getTranslations("flows"),
     getTranslations("inbox.reviews"),

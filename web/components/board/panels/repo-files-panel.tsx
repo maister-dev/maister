@@ -1,8 +1,6 @@
 import type { FileTreeLabels } from "@/components/workbench/file-tree";
 import type { ReactElement } from "react";
 
-import pino from "pino";
-
 import { RepoFetchButton } from "@/components/board/panels/repo-fetch-button";
 import { BranchSelect } from "@/components/workbench/branch-select";
 import {
@@ -10,22 +8,9 @@ import {
   type CodeViewLabels,
 } from "@/components/workbench/code-view";
 import FileTree from "@/components/workbench/file-tree";
-import { requireProjectAction } from "@/lib/authz";
-import { workbenchMaxFileBytes } from "@/lib/instance-config";
-import { getDb } from "@/lib/db/client";
-import { RepositoryRetry } from "./repository-retry";
-import {
-  remoteFilePreview,
-  remoteRepositorySelection,
-  repositoryUnavailable,
-} from "@/lib/execution-host/project-repository-view";
-import { resolveVisibleProjectBase } from "@/lib/scratch-runs/project-git-visibility";
-import { readBlob, repoRelPathSchema } from "@/lib/worktree";
+import { readAuthorizedProjectRepoFile } from "@/lib/runs/file-pane-read";
 
-const log = pino({
-  name: "repo-files-panel",
-  level: process.env.LOG_LEVEL ?? "info",
-});
+import { RepositoryRetry } from "./repository-retry";
 
 export interface RepoFilesLabels extends FileTreeLabels, CodeViewLabels {
   title: string;
@@ -55,10 +40,11 @@ const STATE_CLASS =
 
 // The project-board repo tab mirrors the run-detail workbench `?file=` read
 // (ADR-066): the client file tree navigates `?file=<path>` and this server pane
-// re-reads the selected branch's blob. Read order is fixed — auth
-// (readRepoFiles, server-derived projectId) BEFORE the read, repoRelPathSchema
-// BEFORE readBlob — and a rejected path surfaces the not-found state, never the
-// path. Pin both panes to one commit so refreshed content and tree agree.
+// re-reads the selected branch's blob. Read order is fixed inside
+// readAuthorizedProjectRepoFile — auth (readRepoFiles, server-derived projectId)
+// BEFORE the read, repoRelPathSchema BEFORE readBlob — and a rejected path
+// surfaces the not-found state, never the path. Pin both panes to one commit so
+// refreshed content and tree agree.
 export async function RepoFilesPanel({
   slug,
   projectId,
@@ -82,31 +68,14 @@ export async function RepoFilesPanel({
     );
   }
 
-  const { user } = await requireProjectAction(projectId, "readRepoFiles");
-  const db = getDb();
-  const unavailable = (error: unknown): null => {
-    if (!repositoryUnavailable(error)) throw error;
-    log.warn(
-      { projectId, view: "repo", available: false },
-      "repository view unavailable",
-    );
-    return null;
-  };
-  const remote =
-    repoPath === null && currentRef
-      ? await remoteRepositorySelection(db, {
-          actorId: user.id,
-          projectId,
-          branch: currentRef,
-        }).catch(unavailable)
-      : null;
-  const revision =
-    repoPath !== null && currentRef
-      ? await resolveVisibleProjectBase(
-          { db, projectId, repoPath, viewerUserId: user.id },
-          currentRef,
-        ).catch(unavailable)
-      : remote?.commit;
+  const { remote, revision, fileState } = await readAuthorizedProjectRepoFile({
+    slug,
+    projectId,
+    repoPath,
+    currentRef,
+    file,
+  });
+
   const loadError = (
     <div className={STATE_CLASS} role="alert">
       {labels.loadError}
@@ -116,37 +85,31 @@ export async function RepoFilesPanel({
 
   let pane: ReactElement;
 
-  if (file === null) {
-    pane = (
-      <div className={STATE_CLASS} data-testid="file-select-prompt">
-        {labels.selectPrompt}
-      </div>
-    );
-  } else if (!revision) {
-    pane = loadError;
-  } else if (!repoRelPathSchema.safeParse(file).success) {
-    log.warn({ slug, projectId, revision }, "repository file unavailable");
-    pane = (
-      <div className={STATE_CLASS} data-testid="file-not-found" role="alert">
-        {labels.notFound}
-      </div>
-    );
-  } else {
-    const maxBytes = workbenchMaxFileBytes();
-    const blob =
-      repoPath !== null
-        ? await readBlob({
-            repo: repoPath,
-            ref: revision,
-            path: file,
-            maxBytes,
-          })
-        : remote
-          ? await remoteFilePreview(db, remote, file, maxBytes).catch(
-              unavailable,
-            )
-          : null;
-    pane = blob ? await CodeView({ blob, labels, path: file }) : loadError;
+  switch (fileState.kind) {
+    case "none":
+      pane = (
+        <div className={STATE_CLASS} data-testid="file-select-prompt">
+          {labels.selectPrompt}
+        </div>
+      );
+      break;
+    case "load_error":
+      pane = loadError;
+      break;
+    case "invalid_path":
+      pane = (
+        <div className={STATE_CLASS} data-testid="file-not-found" role="alert">
+          {labels.notFound}
+        </div>
+      );
+      break;
+    case "blob":
+      pane = await CodeView({
+        blob: fileState.blob,
+        labels,
+        path: file ?? "",
+      });
+      break;
   }
 
   return (
