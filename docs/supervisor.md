@@ -1322,6 +1322,11 @@ transaction; since ADR-183 the grace is cut short while retained rows are at
 the soft budget (never for an unacknowledged row).
 Runtime writes also pass the physical guard described in
 [configuration](configuration.md#ab-stabilization-resource-budget-implemented).
+Every runtime SQLite mutator under `supervisor/src/host-state/*` (including
+`insertWorkspaceWait` and `failRuntimeObject`) executes inside a single
+non-nested `storage.write(...)` envelope so physical headroom checks, write
+amortization counters, and unavailable-storage latching apply uniformly without
+re-entering `storage.write(...)` inside an open SQLite transaction.
 `openHostState` configures `PRAGMA cache_size = -65536` and
 `PRAGMA temp_store = MEMORY` alongside `WAL` and `synchronous = FULL`, and
 amortizes healthy `physicalSnapshot()` checks (`<= 16` ops / `512 KiB` while
