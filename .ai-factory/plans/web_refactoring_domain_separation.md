@@ -1169,8 +1169,8 @@ Split into **Phase 11a** (`services/runs.ts` + `scheduler.ts`) and **Phase 11b**
 - **Public APIs & behavioral invariants:**
   - Byte-for-byte identical tool names, descriptions, JSON input schemas, `annotations.readOnlyHint`, toolset visibility (`personal-assistant`, `project-integration`, `installation`, `librarian`, legacy), HTTP methods, URL path segment encoding (`path-segment.ts`), headers (`Idempotency-Key`, `If-Match`, `X-Maister-*`), and error translation across stdio and Streamable HTTP.
 - **Explicit implementation tasks:**
-  - [ ] **Task 12.1:** Extract inline `TOOL_SPECS` groups from `mcp/src/tools.ts:1-1893` into `mcp/src/specs/*` with a load-time duplicate-tool-name guard, keeping `TOOL_SPECS` key-identical and order/schema-compatible. *Logging:* Pure declarations — no logs.
-  - [ ] **Task 12.2:** Extract `resolveRouting` (`L2313-3513`) and `coerceNumericArgs` into `mcp/src/routing/*` domain resolvers, eliminate the 4 `!` assertions, keep `dispatchTool` & `toolSpecForToolset` clean in `mcp/src/tools.ts`, and enable `import-x/no-cycle` in `mcp/eslint.config.mjs`. Verify `isDelegationAdmissionTool` usage across the monorepo (remove only if confirmed dead). *Logging:* Preserve existing `pino` dispatch/transport logs without logging bearer tokens or headers.
+  - [x] **Task 12.1:** Extract inline `TOOL_SPECS` groups from `mcp/src/tools.ts:1-1893` into `mcp/src/specs/*` with a load-time duplicate-tool-name guard, keeping `TOOL_SPECS` key-identical and order/schema-compatible. *Logging:* Pure declarations — no logs.
+  - [x] **Task 12.2:** Extract `resolveRouting` (`L2313-3513`) and `coerceNumericArgs` into `mcp/src/routing/*` domain resolvers, eliminate the 4 `!` assertions, keep `dispatchTool` & `toolSpecForToolset` clean in `mcp/src/tools.ts`, and enable `import-x/no-cycle` in `mcp/eslint.config.mjs`. Verify `isDelegationAdmissionTool` usage across the monorepo (remove only if confirmed dead). *Logging:* Preserve existing `pino` dispatch/transport logs without logging bearer tokens or headers.
 - **Exact validation commands:**
   - `pnpm --filter @maister/mcp exec eslint --quiet .`
   - `pnpm --filter @maister/mcp typecheck`

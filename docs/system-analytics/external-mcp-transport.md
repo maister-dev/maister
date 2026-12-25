@@ -68,4 +68,6 @@ A disconnect cancels downstream I/O. After a possible write, reconcile its origi
 - [Primary tests and delivery tasks](external-api-mcp-traceability.md)
 - [HTTP contract](../api/external/operations.openapi.yaml)
 - [Native owner](../../mcp/src/main.ts)
+- [Tool catalog & specs](../../mcp/src/specs/index.ts)
+- [Domain routing & dispatch policy](../../mcp/src/routing/index.ts)
 - [Related contract](../decisions/adr-247.md)
