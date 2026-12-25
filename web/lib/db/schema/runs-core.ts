@@ -1,3 +1,4 @@
+import type { StoredIsolationCapture } from "../isolation-storage-types";
 import type { AgentMemoryHashFormat } from "@/lib/agent-memory-vault/types";
 import type {
   AgentActivityTimestampProvenance,
@@ -47,6 +48,7 @@ import {
   integer,
   jsonb,
   bigint,
+  smallint,
   unique,
   check,
   uniqueIndex,
@@ -618,6 +620,8 @@ export type TaskDelegationSpec =
 export const runs = pgTable(
   "runs",
   {
+    isolationCaptureVersion: smallint("isolation_capture_version"),
+    isolationDecisions: jsonb("isolation_decisions").$type<StoredIsolationCapture>(),
     memoryAuthoringRevisionId: text("memory_authoring_revision_id").references(
       () => memoryAuthoringRevisions.id,
     ),
@@ -994,6 +998,7 @@ export const runs = pgTable(
     ),
   },
   (t) => ({
+    isolationCaptureCheck: check("runs_isolation_capture_ck", sql`public.valid_isolation_run_capture(${t.isolationCaptureVersion}, ${t.taskLaunchIntentId}, ${t.isolationDecisions})`),
     companyAgentShape: check(
       "runs_company_agent_shape_check",
       sql`((${t.companyId} IS NULL AND ${t.companyExecutionSnapshot} IS NULL) OR (${t.companyId} IS NOT NULL AND ${t.companyExecutionSnapshot} IS NOT NULL AND ${t.projectId} IS NULL AND ${t.taskId} IS NULL AND ${t.flowId} IS NULL AND ${t.flowRevisionId} IS NULL AND ${t.localPackageId} IS NULL AND ${t.runKind}='agent' AND ${t.agentKind}='operational' AND ${t.agentWorkspace}='none' AND ${t.persistent}=false AND ${t.sourceAgentId} IS NOT NULL AND (${t.agentId} IS NULL OR ${t.agentId}=${t.sourceAgentId}) AND ${t.resultContract}->'definition'->>'id'=${t.sourceAgentId} AND ${companyAgentSnapshotShape(t.companyExecutionSnapshot, t.companyId)}) OR (${t.companyId} IS NOT NULL AND ${t.companyExecutionSnapshot} IS NOT NULL AND ${t.projectId} IS NULL AND ${t.taskId} IS NULL AND ${t.flowId} IS NULL AND ${t.localPackageId} IS NULL AND ${t.runKind}='flow' AND ${t.agentKind} IS NULL AND ${t.agentWorkspace}='none' AND ${t.persistent}=false AND ${t.sourceAgentId} IS NOT NULL AND (${t.agentId} IS NULL OR ${t.agentId}=${t.sourceAgentId}) AND ${t.flowRevisionId} IS NOT NULL AND ${t.resultContract}->>'kind'='flow_export' AND ${t.resultContract}->'required'='true'::jsonb AND ${t.resultContract}->>'flowRevisionId'=${t.flowRevisionId} AND ${t.resultContract}->>'sha256' ~ '^[a-f0-9]{64}$' AND jsonb_typeof(${t.resultContract}->'schema')='object' AND ${companyFlowSnapshotShape(t.companyExecutionSnapshot, t.companyId)})) IS TRUE`,
@@ -1306,6 +1311,7 @@ export const executionAssignments = pgTable(
     endedAt: timestamp("ended_at", { withTimezone: true, mode: "date" }),
   },
   (t) => ({
+    isolationOwner: unique("isolation_assignment_owner_uq").on(t.id, t.runId, t.executionHostId, t.epoch),
     workspaceOwner: unique("execution_assignments_workspace_owner_uq").on(
       t.id,
       t.runId,
@@ -1386,6 +1392,7 @@ export const taskLaunchRequestBackfill = pgTable(
 export const taskLaunchRequests = pgTable(
   "task_launch_requests",
   {
+    isolationCaptureVersion: smallint("isolation_capture_version"),
     id: text("id").primaryKey(),
     projectId: text("project_id")
       .notNull()
@@ -1428,6 +1435,7 @@ export const taskLaunchRequests = pgTable(
     sourceWitness: jsonb("source_witness").$type<Record<string, unknown>>(),
   },
   (t) => ({
+    isolationCaptureCheck: check("task_launch_requests_isolation_capture_ck", sql`public.valid_isolation_launch_witness(${t.isolationCaptureVersion}, ${t.requestWitness}->'isolation')`),
     requestIdentity: unique("task_launch_requests_key_uq").on(
       t.principalKind,
       t.principalId,
@@ -1511,6 +1519,7 @@ export const taskLaunchSourceWaits = pgTable(
 export const taskLaunchIntents = pgTable(
   "task_launch_intents",
   {
+    isolationCaptureVersion: smallint("isolation_capture_version"),
     id: text("id")
       .primaryKey()
       .references(() => taskLaunchRequests.id, { onDelete: "restrict" }),
@@ -1624,6 +1633,7 @@ export const taskLaunchIntents = pgTable(
       .defaultNow(),
   },
   (t) => ({
+    isolationCaptureCheck: check("task_launch_intents_isolation_capture_ck", sql`public.valid_isolation_task_settings(${t.isolationCaptureVersion}, ${t.settingsSnapshot})`),
     hostSelectionShape: check(
       "task_launch_intents_host_selection_shape_check",
       sql`(

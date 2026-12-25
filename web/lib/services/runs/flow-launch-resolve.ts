@@ -1,3 +1,15 @@
+import { requiresIsolation, taskIsolationCapture } from "@/lib/execution-host/operation-demand";
+import {
+  assertLaunchIsolationBeforePreparation,
+  flowCompanionRefusal,
+  refuseUnqualifiedCompanion,
+  requireProtectedRunnerReadiness,
+} from "@/lib/execution-isolation/preflight";
+import {
+  BOUND_PACKAGE_SLOT_PATTERN,
+  effectiveOfflineFlowSessionName,
+} from "@/lib/execution-isolation/flow-authority";
+
 import "server-only";
 
 import type { TasklessAgentFlowCarrierAdmission } from "@/lib/agents/carrier-launch-authority";
@@ -284,17 +296,6 @@ export async function resolvePreAdoptFlowLaunch(args: {
   }
   const agentId = inheritedRequest?.agentId ?? input.agentId;
 
-  const taskAdmission =
-    accepted?.admission ??
-    carrier?.admission ??
-    (await prepareTaskDeliveryAdmission(db, {
-      projectId: project.id,
-      taskId: task.id,
-      baseBranch: input.baseBranch,
-      baseCommit: input.baseCommit,
-      targetBranch:
-        input.targetBranch ?? input.deliveryPolicy?.targetBranch ?? undefined,
-    }));
   const agentActivity = agentId
     ? (input.agentActivity ??
       buildAgentActivitySnapshot(
@@ -396,6 +397,35 @@ export async function resolvePreAdoptFlowLaunch(args: {
       "CONFIG",
       "Scheduled request requires an authorized invocation source",
     );
+
+  const acceptedIsolation = accepted
+    ? taskIsolationCapture(
+        accepted.intent.isolationCaptureVersion,
+        accepted.intent.settingsSnapshot,
+      )
+    : undefined;
+  const protectedLaunch = requiresIsolation(acceptedIsolation);
+  const hostObservation = protectedLaunch ? { refreshDirectRunners: false } : {};
+
+  // guard_isolation_settings forbids required runner policies in prepare and
+  // forbids returning to prepare. Check the writer floor before any effects,
+  // then check the resolved slots after selecting the effective package version.
+  await assertLaunchIsolationBeforePreparation(db, {
+    projectId: project.id,
+    capture: acceptedIsolation,
+    allowOptionalCapture: !accepted,
+  });
+  const taskAdmission =
+    accepted?.admission ??
+    carrier?.admission ??
+    (await prepareTaskDeliveryAdmission(db, {
+      projectId: project.id,
+      taskId: task.id,
+      baseBranch: input.baseBranch,
+      baseCommit: input.baseCommit,
+      targetBranch:
+        input.targetBranch ?? input.deliveryPolicy?.targetBranch ?? undefined,
+    }));
 
   // ADR-146 D15: a relaunch/budget-restart of a LAUNCHED evaluation participant
   // mints a SUCCESSOR participant row in the run-insert tx below.
@@ -537,10 +567,11 @@ export async function resolvePreAdoptFlowLaunch(args: {
   const initialPlacementHost = placementPolicy
     ? null
     : placementHostId
-      ? await hostForSelection(db, placementHostId)
+      ? await hostForSelection(db, placementHostId, hostObservation)
       : await localHost({
           db,
           force: configuredSelectedExecutionEndpoint() !== null,
+          ...hostObservation,
         });
 
   if (initialPlacementHost) {
@@ -552,6 +583,7 @@ export async function resolvePreAdoptFlowLaunch(args: {
   }
   const hostPreparesWorkspace =
     !initialPlacementHost || usesHostWorkspacePreparation(initialPlacementHost);
+  if (protectedLaunch && !hostPreparesWorkspace) refuseUnqualifiedCompanion("git_preparation");
 
   let pinnedRevision: FlowRevision | null = null;
 
@@ -644,6 +676,9 @@ export async function resolvePreAdoptFlowLaunch(args: {
     placementPolicy,
     initialPlacementHost,
     hostPreparesWorkspace,
+    hostObservation,
+    protectedLaunch,
+    acceptedIsolation,
     pinnedRevision,
   };
 }
@@ -672,6 +707,9 @@ export async function resolvePostAdoptFlowPlan(args: {
     placementPolicy,
     initialPlacementHost,
     hostPreparesWorkspace,
+    hostObservation,
+    protectedLaunch,
+    acceptedIsolation,
   } = pre;
   const localRepoPath = () =>
     requireLocalProjectPath(project.repoPath, "services/runs");
@@ -835,6 +873,20 @@ export async function resolvePostAdoptFlowPlan(args: {
         : (await db.select().from(platformAcpRunners)).map(runnerCatalogEntry);
 
   const bindings = await loadFlowRunnerBindings(db, project.id, revision.id);
+  const acceptedBoundDefaultSlot =
+    accepted &&
+    accepted.settings.sessions.length === 1 &&
+    BOUND_PACKAGE_SLOT_PATTERN.test(accepted.settings.sessions[0].sessionName) &&
+    effectiveOfflineFlowSessionName(
+      manifest,
+      accepted.settings.resolvedCapabilitySet,
+    ) === accepted.settings.sessions[0].sessionName
+      ? accepted.settings.sessions[0].sessionName
+      : null;
+  const acceptedSlotName = (declared: string): string =>
+    declared === "default" && acceptedBoundDefaultSlot
+      ? acceptedBoundDefaultSlot
+      : declared;
   const runnerInspection = inspectFlowRunners({
     manifest,
     bindings: accepted
@@ -857,12 +909,15 @@ export async function resolvePostAdoptFlowPlan(args: {
     taskRunnerId: task.runnerId,
     launchOverrideRunnerId: accepted ? undefined : input.runnerId,
     sessionRunnerOverrides: accepted
-      ? Object.fromEntries(
-          accepted.settings.sessions.map((slot) => [
+      ? Object.fromEntries([
+          ...accepted.settings.sessions.map((slot) => [
             slot.sessionName,
             slot.runnerId,
           ]),
-        )
+          ...(acceptedBoundDefaultSlot
+            ? [["default", accepted.settings.sessions[0].runnerId]]
+            : []),
+        ])
       : input.sessionRunnerOverrides,
     projectFlow: { defaultRunnerId: projectFlowDefaultRunnerId },
     platformFlow: { defaultRunnerId: revision.defaultRunnerId },
@@ -895,7 +950,7 @@ export async function resolvePostAdoptFlowPlan(args: {
   if (accepted) {
     const actualSlots = [
       ...runnerInspection.sessions.map((slot) => ({
-        name: slot.sessionName,
+        name: acceptedSlotName(slot.sessionName),
         slot,
       })),
       ...consensusRoles.map((slot) => ({
@@ -941,7 +996,7 @@ export async function resolvePostAdoptFlowPlan(args: {
 
     if (!accepted) return session.resolution;
     const frozen = accepted.settings.sessions.find(
-      (slot) => slot.sessionName === session.sessionName,
+      (slot) => slot.sessionName === acceptedSlotName(session.sessionName),
     );
 
     if (!frozen?.runnerResolutionTier)
@@ -1026,8 +1081,56 @@ export async function resolvePostAdoptFlowPlan(args: {
     ),
   ];
   const runnerIds = roles.map(({ runnerId }) => runnerId);
+  if (!acceptedIsolation) {
+    await assertLaunchIsolationBeforePreparation(db, {
+      projectId: project.id,
+      runnerIds,
+      allowOptionalCapture: !accepted,
+    });
+  }
+  if (protectedLaunch) {
+    let approvedHttpMcpRefs: ReadonlySet<string> | undefined;
+
+    const hasManifestMcps =
+      Boolean(manifest.mcps?.length) ||
+      manifest.nodes.some((node) => {
+        const settings = node.settings;
+        return (
+          settings !== null &&
+          settings !== undefined &&
+          typeof settings === "object" &&
+          "mcps" in settings &&
+          (settings as { mcps?: unknown }).mcps !== undefined
+        );
+      });
+    if (hasManifestMcps) {
+      const { resolveProjectApprovedHttpMcps } = await import(
+        "@/lib/execution-isolation/project-facade"
+      );
+      const httpMcpCheck = await resolveProjectApprovedHttpMcps(
+        db,
+        project.id,
+        manifest,
+        null,
+      );
+
+      if (httpMcpCheck.ok) {
+        approvedHttpMcpRefs = new Set(
+          httpMcpCheck.httpMcps.map((entry) => entry.refId),
+        );
+      }
+    }
+    const companion = flowCompanionRefusal(
+      manifest,
+      false,
+      acceptedIsolation?.workspace,
+      approvedHttpMcpRefs ? { approvedHttpMcpRefs } : undefined,
+    );
+    if (companion) refuseUnqualifiedCompanion(companion);
+  }
   const workspaceDemand = {
     flowRevisionId: revision.id,
+    ...(acceptedIsolation !== undefined ? { isolation: acceptedIsolation } : {}),
     sessionRunners: Object.fromEntries(
       roles.map(({ sessionName, runnerId }) => [sessionName, runnerId]),
     ),
@@ -1049,7 +1152,7 @@ export async function resolvePostAdoptFlowPlan(args: {
     : null;
   const selectedHostId = interactivePlacement?.hostId ?? placementHostId;
   const placementHost: ExecutionHost | null = selectedHostId
-    ? await hostForSelection(db, selectedHostId)
+    ? await hostForSelection(db, selectedHostId, hostObservation)
     : initialPlacementHost;
 
   if (!placementHost)
@@ -1061,7 +1164,9 @@ export async function resolvePostAdoptFlowPlan(args: {
   const executionDataPlaneMode = executionDataPlaneModeForHost(placementHost);
 
   try {
-    if (!selectedHostId) await localHost({ db });
+    if (protectedLaunch) {
+      await requireProtectedRunnerReadiness(db, placementHost, { runnerIds, isolation: acceptedIsolation });
+    } else if (!selectedHostId) await localHost({ db });
   } catch (err) {
     log.warn(
       {
@@ -1087,6 +1192,7 @@ export async function resolvePostAdoptFlowPlan(args: {
     capabilityAgent,
     runnerResolution,
     placementHost,
+    protectedLaunch,
     platformRunnerCount: runnerCatalog.length,
   });
 
@@ -1127,6 +1233,7 @@ async function enforceFlowCapabilityAndMcpGates(args: {
     runnerSnapshot: { permissionPolicy: string };
   };
   placementHost: ExecutionHost;
+  protectedLaunch: boolean;
   platformRunnerCount: number;
 }): Promise<void> {
   const {
@@ -1218,10 +1325,11 @@ async function enforceFlowCapabilityAndMcpGates(args: {
       settings,
       agent: capabilityAgent,
       permissionPolicy: runnerResolution.runnerSnapshot.permissionPolicy,
-      checkDiagnostics: () =>
-        transportForExecutionHost(placementHost).diagnostics({
-          refresh: true,
-        }),
+      checkDiagnostics: () => {
+        if (args.protectedLaunch) refuseUnqualifiedCompanion("runner_smoke");
+
+        return transportForExecutionHost(placementHost).diagnostics({ refresh: true });
+      },
     });
   }
 

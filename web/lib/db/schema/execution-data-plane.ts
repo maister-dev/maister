@@ -1,3 +1,4 @@
+import type { StoredIsolationIntent } from "../isolation-storage-types";
 import type { RunnerResolutionWarning } from "@/lib/acp-runners/resolve";
 import type { CommandReceipt } from "@/lib/execution-host/contracts";
 import type { SessionCreateIntent } from "@/lib/execution-host/create-intent";
@@ -18,12 +19,15 @@ import {
   unique,
   bigint,
   primaryKey,
+  foreignKey,
+  uuid,
 } from "drizzle-orm/pg-core";
 
 import { inLiteralList } from "./shared";
 import { users } from "./auth";
 import { executionHosts } from "./execution-hosts";
 import { platformAcpRunners, type RunnerSnapshot } from "./platform";
+import { projectHostOperations } from "./projects";
 import { runs, executionAssignments } from "./runs-core";
 import { nodeAttempts } from "./run-attempts-outcomes";
 
@@ -162,6 +166,7 @@ export const executionCommands = pgTable(
       .defaultNow(),
   },
   (t) => ({
+    isolationOwner: unique("isolation_command_owner_uq").on(t.id, t.runId, t.executionAssignmentId, t.executionHostId, t.assignmentEpoch),
     // The recovery pass + deliverer due scan; `loadOpenCommands` mirrors it.
     idxOpen: index("execution_commands_open_idx")
       .on(t.state, t.nextAttemptAt)
@@ -195,7 +200,7 @@ export const executionCommands = pgTable(
         AND jsonb_typeof(${t.createIntent}) = 'object' AND ${t.createIntent}->'version' = '1'::jsonb
         AND jsonb_typeof(${t.createIntent}->'owner') = 'object'
         AND ${t.createIntent}->'owner'->>'variant' IN ('node', 'gate_ai', 'gate_skill', 'agent', 'librarian', 'consensus_verifier', 'consensus_synthesis', 'scratch', 'package_scratch', 'gate_chat', 'sync_resolver', 'flow_resume', 'scratch_resume', 'space_discussion')
-        AND (${t.createIntent} - ARRAY['version','owner','operationKey','generation','supersedesCommandId','sessionFallback','requestCanonicalJson','requestSha256','continuation']) = '{}'::jsonb
+        AND (${t.createIntent} - ARRAY['version','owner','operationKey','generation','supersedesCommandId','sessionFallback','requestCanonicalJson','requestSha256','continuation','isolationIntent']) = '{}'::jsonb
         AND jsonb_typeof(${t.createIntent}->'sessionFallback') = 'boolean'
         AND CASE WHEN ${t.createIntent}->'owner'->>'variant' IN ('consensus_verifier', 'consensus_synthesis', 'scratch', 'package_scratch', 'gate_chat', 'sync_resolver', 'flow_resume', 'scratch_resume', 'space_discussion') THEN
           (${sql.join(
@@ -839,6 +844,7 @@ export const runSessionIncarnations = pgTable(
     terminalReason: jsonb("terminal_reason").$type<Record<string, unknown>>(),
   },
   (t) => ({
+    isolationOwner: unique("isolation_incarnation_owner_uq").on(t.id, t.runId, t.executionAssignmentId, t.executionHostId, t.assignmentEpoch),
     uniqRunIncarnation: unique(
       "run_session_incarnations_run_incarnation_uq",
     ).on(t.runId, t.id),
@@ -1242,3 +1248,117 @@ export type RunSessionIncarnation = typeof runSessionIncarnations.$inferSelect;
 
 export type ExecutionRuntimeObject =
   typeof executionRuntimeObjects.$inferSelect;
+
+export const executionIsolationBindings = pgTable(
+  "execution_isolation_bindings",
+  {
+    id: uuid("id").primaryKey(),
+    ownerKind: text("owner_kind", { enum: ["acp_session", "workspace_command", "project_setup", "mcp_probe"] }).notNull(),
+    commandId: text("command_id"),
+    runId: text("run_id"),
+    assignmentId: text("assignment_id"),
+    assignmentEpoch: integer("assignment_epoch"),
+    operationId: uuid("operation_id"),
+    executionHostId: text("execution_host_id").notNull(),
+    hostKey: text("host_key").notNull(),
+    hostStoreId: text("host_store_id").notNull(),
+    hostBootId: text("host_boot_id").notNull(),
+    capabilityDigest: text("capability_digest").notNull(),
+    workspaceHandle: text("workspace_handle"),
+    workspaceGeneration: integer("workspace_generation"),
+    slotKey: text("slot_key"),
+    sessionName: text("session_name"),
+    createGeneration: integer("create_generation"),
+    policyDigest: text("policy_digest").notNull(),
+    authorityDigest: text("authority_digest").notNull(),
+    requestDigest: text("request_digest").notNull(),
+    isolationIntent: jsonb("isolation_intent").$type<StoredIsolationIntent>(),
+    executionId: uuid("execution_id"),
+    incarnationId: text("incarnation_id"),
+    driver: text("driver", { enum: ["darwin_seatbelt", "linux_bwrap"] }),
+    appliedDigest: text("applied_digest"),
+    appliedAt: timestamp("applied_at", { withTimezone: true }),
+    state: text("state", { enum: ["pending", "applied", "retiring", "held", "retired"] }).notNull(),
+    holdReason: text("hold_reason", { enum: ["receipt_unavailable", "proof_mismatch", "scope_unverified", "owner_conflict"] }),
+    stopRequestedAt: timestamp("stop_requested_at", { withTimezone: true }),
+    retirementKind: text("retirement_kind", { enum: ["scope_empty", "boot_changed", "no_start"] }),
+    retirementDigest: text("retirement_digest"),
+    physicalRetiredAt: timestamp("physical_retired_at", { withTimezone: true }),
+    nextRetryAt: timestamp("next_retry_at", { withTimezone: true }),
+    retryDeadlineAt: timestamp("retry_deadline_at", { withTimezone: true }).notNull(),
+    claimToken: uuid("claim_token"),
+    claimExpiresAt: timestamp("claim_expires_at", { withTimezone: true }),
+    compactedAt: timestamp("compacted_at", { withTimezone: true }),
+  },
+  (t) => [
+    foreignKey({
+      name: "isolation_binding_command_fk",
+      columns: [t.commandId, t.runId, t.assignmentId, t.executionHostId, t.assignmentEpoch],
+      foreignColumns: [executionCommands.id, executionCommands.runId, executionCommands.executionAssignmentId, executionCommands.executionHostId, executionCommands.assignmentEpoch],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "isolation_binding_assignment_fk",
+      columns: [t.assignmentId, t.runId, t.executionHostId, t.assignmentEpoch],
+      foreignColumns: [executionAssignments.id, executionAssignments.runId, executionAssignments.executionHostId, executionAssignments.epoch],
+    }),
+    foreignKey({
+      name: "isolation_binding_incarnation_fk",
+      columns: [t.incarnationId, t.runId, t.assignmentId, t.executionHostId, t.assignmentEpoch],
+      foreignColumns: [runSessionIncarnations.id, runSessionIncarnations.runId, runSessionIncarnations.executionAssignmentId, runSessionIncarnations.executionHostId, runSessionIncarnations.assignmentEpoch],
+    }),
+    foreignKey({
+      name: "isolation_binding_operation_fk",
+      columns: [t.operationId, t.executionHostId, t.hostStoreId],
+      foreignColumns: [projectHostOperations.id, projectHostOperations.executionHostId, projectHostOperations.hostStoreId],
+    }).onDelete("cascade"),
+    uniqueIndex("isolation_binding_command_uq").on(t.commandId).where(sql`${t.commandId} IS NOT NULL`),
+    uniqueIndex("isolation_binding_operation_uq").on(t.operationId).where(sql`${t.operationId} IS NOT NULL`),
+    uniqueIndex("isolation_binding_incarnation_uq").on(t.incarnationId).where(sql`${t.incarnationId} IS NOT NULL`),
+    uniqueIndex("isolation_binding_execution_uq").on(t.executionHostId, t.hostStoreId, t.executionId).where(sql`${t.executionId} IS NOT NULL`),
+    index("isolation_binding_due_idx").on(t.executionHostId, t.hostStoreId, t.nextRetryAt, t.id).where(sql`${t.state} <> 'retired' AND ${t.nextRetryAt} IS NOT NULL`),
+    index("isolation_binding_workspace_idx").on(t.executionHostId, t.workspaceHandle, t.hostStoreId, t.workspaceGeneration).where(sql`${t.state} <> 'retired' AND ${t.workspaceHandle} IS NOT NULL`),
+    index("isolation_binding_run_idx").on(t.runId, t.assignmentId, t.id).where(sql`${t.runId} IS NOT NULL AND ${t.state} <> 'retired'`),
+    index("isolation_binding_run_projection_idx").on(t.runId, t.assignmentId, t.slotKey),
+    check("isolation_binding_owner_ck", sql`(
+      num_nonnulls(${t.commandId}, ${t.operationId}) = 1
+      AND ((${t.commandId} IS NOT NULL AND num_nonnulls(${t.runId}, ${t.assignmentId}, ${t.assignmentEpoch}) = 3 AND ${t.assignmentEpoch} > 0
+            AND ${t.ownerKind} IN ('acp_session', 'workspace_command'))
+        OR (${t.operationId} IS NOT NULL AND num_nonnulls(${t.runId}, ${t.assignmentId}, ${t.assignmentEpoch}) = 0
+            AND ${t.ownerKind} IN ('project_setup', 'mcp_probe')))
+      AND ((${t.ownerKind} = 'acp_session' AND ${t.slotKey} ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$'
+            AND length(${t.sessionName}) BETWEEN 1 AND 256 AND ${t.createGeneration} >= 0)
+        OR (${t.ownerKind} <> 'acp_session' AND num_nonnulls(${t.slotKey}, ${t.sessionName}, ${t.createGeneration}) = 0))
+    ) IS TRUE`),
+    check("isolation_binding_target_ck", sql`(
+      ${t.hostKey} ~ '^[A-Za-z0-9_-]{8,64}$' AND ${t.hostStoreId} ~ '^[A-Za-z0-9_-]{1,128}$'
+      AND public.isolation_uuid_text(${t.hostBootId})
+      AND ${t.policyDigest} ~ '^[a-f0-9]{64}$' AND ${t.authorityDigest} ~ '^[a-f0-9]{64}$'
+      AND ${t.requestDigest} ~ '^[a-f0-9]{64}$' AND ${t.capabilityDigest} ~ '^[a-f0-9]{64}$'
+      AND (num_nonnulls(${t.workspaceHandle}, ${t.workspaceGeneration}) = 0
+        OR (${t.workspaceHandle} ~ '^ws_[a-f0-9]{32}$' AND ${t.workspaceGeneration} > 0))
+      AND (${t.isolationIntent} IS NULL OR public.valid_isolation_dispatch_intent(${t.isolationIntent}))
+      AND ((${t.isolationIntent} IS NULL) = (${t.compactedAt} IS NOT NULL))
+    ) IS TRUE`),
+    check("isolation_binding_application_ck", sql`(
+      (num_nonnulls(${t.driver}, ${t.appliedDigest}, ${t.appliedAt}) = 0 AND ${t.incarnationId} IS NULL
+        AND ${t.state} <> 'applied'
+        OR (${t.driver} IN ('darwin_seatbelt', 'linux_bwrap') AND ${t.appliedDigest} ~ '^[a-f0-9]{64}$'
+          AND ${t.appliedAt} IS NOT NULL AND ${t.executionId} IS NOT NULL AND ${t.state} <> 'pending'
+          AND ((${t.ownerKind} = 'acp_session') = (${t.incarnationId} IS NOT NULL))))
+    ) IS TRUE`),
+    check("isolation_binding_lifecycle_ck", sql`(
+      ${t.state} IN ('pending','applied','retiring','held','retired')
+      AND ((${t.state} = 'held') = (${t.holdReason} IS NOT NULL))
+      AND (${t.holdReason} IS NULL OR ${t.holdReason} IN ('receipt_unavailable','proof_mismatch','scope_unverified','owner_conflict'))
+      AND (${t.state} <> 'retiring' OR ${t.stopRequestedAt} IS NOT NULL)
+      AND (${t.state} <> 'applied' OR ${t.stopRequestedAt} IS NULL)
+      AND ((${t.claimToken} IS NULL) = (${t.claimExpiresAt} IS NULL))
+      AND (${t.compactedAt} IS NULL OR ${t.state} = 'retired')
+      AND ((${t.state} <> 'retired' AND num_nonnulls(${t.retirementKind}, ${t.retirementDigest}, ${t.physicalRetiredAt}) = 0)
+        OR (${t.state} = 'retired' AND ${t.nextRetryAt} IS NULL AND ${t.claimToken} IS NULL
+            AND ${t.retirementDigest} ~ '^[a-f0-9]{64}$' AND ${t.physicalRetiredAt} IS NOT NULL
+            AND ((${t.retirementKind} = 'no_start' AND ${t.executionId} IS NULL AND ${t.appliedAt} IS NULL)
+              OR (${t.retirementKind} IN ('scope_empty','boot_changed') AND ${t.executionId} IS NOT NULL))))
+    ) IS TRUE`),
+  ],
+);

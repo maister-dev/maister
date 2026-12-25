@@ -33,10 +33,10 @@ import {
   assertTaskLaunchTokenAuthentication, assertTaskLaunchTokenAuthority, assertTaskLaunchTokenReadAuthority,
 } from "./launch-token";
 import { assertNoPendingSourceReservation, lockTaskLaunchBoundRun, lockTaskLaunchReservation } from "./launch-locks";
+import { launchRefusal } from "./launch-refusal";
 import { lockTaskLaunchIsolationSettings, previewTaskIsolation } from "./launch-isolation";
 import { lockedTaskIsolationWitness } from "./launch-isolation-capture";
 import {
-  launchRefusal,
   taskLaunchPolicyNeutralPreview,
   taskLaunchPolicyRawMetadataToken,
 } from "./launch-resolution";

@@ -1,3 +1,4 @@
+import { captureOptionalRunIsolation } from "@/lib/execution-isolation/optional-capture";
 import "server-only";
 
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
@@ -412,7 +413,15 @@ async function persistLocalPackageAssistantTx(args: {
         projectId: null,
       });
 
+      const defaultSession = defaultRunSessionValues(runId, runnerResolution);
+      const isolationCapture = await captureOptionalRunIsolation(tx, {
+        projectId: null,
+        slots: [{ slotKey: "default", runnerId: defaultSession.runnerId }],
+        authoritySource: ["scratch-local-package", pkg.id, userId],
+      });
+
       await tx.insert(runs).values({
+        ...isolationCapture,
         id: runId,
         runKind: "scratch",
         executionDataPlaneMode,
@@ -430,7 +439,6 @@ async function persistLocalPackageAssistantTx(args: {
         startedAt: now,
         resumeStartedAt: now,
       });
-      const defaultSession = defaultRunSessionValues(runId, runnerResolution);
 
       await tx.insert(runSessions).values({
         id: randomUUID(),

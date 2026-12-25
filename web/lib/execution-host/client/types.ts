@@ -128,13 +128,13 @@ export interface BoundClient {
     request: WorkspacePublicationRequest,
   ): Promise<WorkspacePublicationSnapshot>;
   createSession(
-    payload: Omit<CreateSessionPayload, "executionWorkspaceId">,
+    payload: Omit<CreateSessionPayload, "executionWorkspaceId" | "isolationIntent">,
     opts?: CreateSessionOptions,
   ): Promise<CreateSessionResult & { hostSessionId: HostSessionId }>;
   createOwnedSession(
     owner: SessionCreateOwner,
     preparePayload: () => Promise<
-      Omit<CreateSessionPayload, "executionWorkspaceId">
+      Omit<CreateSessionPayload, "executionWorkspaceId" | "isolationIntent">
     >,
     options?: OwnedSessionOptions,
   ): Promise<

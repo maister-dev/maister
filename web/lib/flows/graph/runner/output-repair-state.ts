@@ -71,7 +71,7 @@ import {
 
 import { nodeAttempts } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
-import { isFencedError } from "@/lib/execution-host/deliverer";
+import { isFencedError, isUnknownOutcome } from "@/lib/execution-host";
 import { isProjectionTransactionUnavailable } from "@/lib/execution-host/events/projection-transaction";
 
 export type OutputRepairPlanReviewState = {
@@ -99,6 +99,7 @@ export type ExecuteNodeWithOutputRepairArgs = {
   nodeAttemptNumber: number;
   attemptCheckpointRef: string | null;
   attemptResumeSessionId: string | undefined;
+  checkpointOnComplete: boolean;
   nodeSessionName: string;
   nodeSession: LoadedRunSession | undefined;
   nodeExecutor: RunnerExecutor;
@@ -199,12 +200,8 @@ export async function dropKeptSession(ctx: RepairLoopContext): Promise<void> {
   if (!toClose) return;
   await releaseKeptSession(
     toClose,
-    {
-      runId: ctx.runId,
-      nodeId: ctx.args.node.id,
-      nodeAttemptId: ctx.args.nodeAttemptId,
-    },
-    ctx.args.opts.driver,
+    { runId: ctx.runId, nodeId: ctx.args.node.id, nodeAttemptId: ctx.args.nodeAttemptId },
+    { deleteOnly: true },
   );
 }
 
@@ -685,8 +682,8 @@ export async function handleRepairExhausted(
  * workspaces for AI produces[].path (zero Web fs reads), and capture the
  * host-authoritative baseline strictly BEFORE turn 0 starts.
  */
-export function isWorkspaceVerificationFenced(error: unknown): boolean {
-  if (isFlowDriverClaimLost(error) || isFencedError(error)) return true;
+export function mustYieldWorkspaceVerification(error: unknown): boolean {
+  if (isUnknownOutcome(error) || isFlowDriverClaimLost(error) || isFencedError(error)) return true;
   if (!isMaisterError(error)) return false;
   const reason = refusalReason(error);
 
@@ -791,7 +788,7 @@ export async function captureAiWorkspaceBaselineIfNeeded(
     return null;
   } catch (error) {
     if (isProjectionTransactionUnavailable(error)) throw error;
-    if (isWorkspaceVerificationFenced(error)) {
+    if (mustYieldWorkspaceVerification(error)) {
       log2.warn(
         {
           runId: ctx.runId,

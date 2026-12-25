@@ -1,6 +1,8 @@
 import "server-only";
 
-import type { Db } from "@/lib/execution-host/db";
+import { readRetainedIsolationDemand, requiresIsolation } from "@/lib/execution-host/operation-demand";
+import { refuseUnqualifiedCompanion } from "@/lib/execution-isolation/preflight";
+
 import type { ClaudeNativePermissions } from "../../../../../runtime/claude-native-permissions";
 import type {
   AddressedPackageSkill,
@@ -318,6 +320,7 @@ export async function executeNodeAction(
     planReviewOutputBindings?: PlanReviewOutputBindings;
     sealMode?: "fail_fast" | "report_all";
     keepOpenForRepair?: boolean;
+    checkpointOnComplete?: boolean;
     reuseKeptSession?: KeptAgentSession;
     repairPromptOverride?: RepairPromptOverride;
     db: Db;
@@ -344,6 +347,11 @@ export async function executeNodeAction(
     case "check": {
       const project = requireRepositoryFlowRun(loaded);
       const bindings = def.input?.form_answers;
+      if (ctx.worktreePath && project.run.isolationCaptureVersion != null) {
+        const { isolation } = await readRetainedIsolationDemand(ctx.db, project.run.id);
+        if (isolation === undefined || requiresIsolation(isolation))
+          refuseUnqualifiedCompanion("flow_command");
+      }
 
       if (bindings && ctx.worktreePath)
         throw new MaisterError(
@@ -673,6 +681,7 @@ export async function executeNodeAction(
             // supervisor interceptor.
             hooksConfig,
             keepOpenForRepair: ctx.keepOpenForRepair,
+            checkpointOnComplete: ctx.checkpointOnComplete,
             reuseKeptSession: ctx.reuseKeptSession,
             repairPromptOverride: ctx.repairPromptOverride,
             actionResumeKind: actionAttempt.actionResume?.kind,

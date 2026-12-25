@@ -18,9 +18,15 @@ import type { BoundClient, BoundClientContext } from "./types";
 
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 
-import { canonicalCommandJson } from "../../../../runtime/command-json";
 import { hasSessionCreateQuiescence } from "../../../../runtime/session-create-quiescence";
 import { assertAddressedWorkspaceSessionAuthority } from "../workspace-input-authority";
+import { assertUnownedCreateAllowed } from "../session-isolation";
+import {
+  assertFollowUpIsolation,
+  assertFollowUpRequestDigest,
+  bindFollowUpPayload,
+  matchesStoredFollowUpPayload,
+} from "../follow-up-isolation";
 import { isReadoptableWorkspaceError } from "../adoption";
 import { applyCreateAck } from "../create-ack";
 import { ensureSessionOutputIntents } from "../session-output-intents";
@@ -120,6 +126,7 @@ export function createBoundSessionMethods(
 
   return {
     async createSession(payload, opts) {
+      await assertUnownedCreateAllowed(db, ctx.getCurrent().runId, payload);
       await assertReadOnlySessionCreateEvidence(payload, () =>
         transport.diagnostics({ refresh: true }),
       );
@@ -318,6 +325,9 @@ export function createBoundSessionMethods(
                 opts?.authorize,
               );
 
+              if (issued.row.payload.isolationRequestDigest !== undefined)
+                await assertFollowUpIsolation(db, issued.row, env);
+
               return transport.steer(
                 sessionId,
                 env,
@@ -353,7 +363,7 @@ export function createBoundSessionMethods(
         original.assignmentEpoch !== current.epoch ||
         original.executionHostId !== host.id ||
         original.targetSessionId !== sessionId ||
-        canonicalCommandJson(original.payload) !== canonicalCommandJson(payload)
+        !matchesStoredFollowUpPayload(original.payload, payload)
       )
         throw new MaisterError(
           "CONFLICT",
@@ -395,6 +405,30 @@ export function createBoundSessionMethods(
         );
       // A permission selection carries its complete persisted request. The
       // host deduplicates the same ID even if the lost delivery did arrive.
+      const boundPayload = await bindFollowUpPayload(
+        tx,
+        {
+          runId: current.runId,
+          assignmentId: current.id,
+          assignmentEpoch: current.epoch,
+          hostId: host.id,
+          hostKey: host.hostKey,
+          sessionId,
+        },
+        payload,
+      );
+      const envelope = buildEnvelope({
+        commandId,
+        kind: "session.input",
+        hostKey: host.hostKey,
+        assignmentId: current.id,
+        assignmentEpoch: current.epoch,
+        runId: current.runId,
+        payload: boundPayload,
+        issuedAt: original.createdAt,
+      });
+
+      assertFollowUpRequestDigest(original, envelope);
       const row =
         original.state === "delivering"
           ? (await requeueDelivering(tx, commandId, { logger })).row
@@ -407,16 +441,7 @@ export function createBoundSessionMethods(
         );
       const issued: IssuedCommand<InputPayload> = {
         row,
-        envelope: buildEnvelope({
-          commandId,
-          kind: "session.input",
-          hostKey: host.hostKey,
-          assignmentId: current.id,
-          assignmentEpoch: current.epoch,
-          runId: current.runId,
-          payload,
-          issuedAt: original.createdAt,
-        }),
+        envelope,
       };
 
       return {
@@ -462,12 +487,15 @@ export function createBoundSessionMethods(
         deliver: async () => {
           await ctx.deliver(
             issued,
-            (env) =>
-              transport.checkpointSession(
+            async (env) => {
+              await assertFollowUpIsolation(db, issued.row, env);
+
+              return transport.checkpointSession(
                 sessionId,
-                env,
+                env as CommandEnvelope<Record<string, never>>,
                 ctx.timeoutFor("session.checkpoint"),
-              ),
+              );
+            },
             {
               targetSessionId: sessionId,
               deferBeforeSend: (error) =>
@@ -522,30 +550,60 @@ export function createBoundSessionMethods(
           "Checkpoint command changed during recovery",
         );
 
+      const {
+        isolationRequestDigest: _isolationRequestDigest,
+        ...storedPayload
+      } = row.payload;
+      const retryPayload =
+        "isolationBinding" in storedPayload
+          ? storedPayload
+          : row.payload.isolationRequestDigest !== undefined
+            ? await bindFollowUpPayload(
+                tx,
+                {
+                  runId: current.runId,
+                  assignmentId: current.id,
+                  assignmentEpoch: current.epoch,
+                  hostId: host.id,
+                  hostKey: host.hostKey,
+                  sessionId,
+                },
+                storedPayload,
+                { checkpoint: true },
+              )
+            : storedPayload;
+      const envelope = buildEnvelope({
+        commandId,
+        kind: "session.checkpoint",
+        hostKey: host.hostKey,
+        assignmentId: current.id,
+        assignmentEpoch: current.epoch,
+        runId: current.runId,
+        issuedAt: prior.createdAt,
+        payload: retryPayload as Record<string, never>,
+      });
+
+      assertFollowUpRequestDigest(row, envelope);
+
       return send({
         row,
-        envelope: buildEnvelope({
-          commandId,
-          kind: "session.checkpoint",
-          hostKey: host.hostKey,
-          assignmentId: current.id,
-          assignmentEpoch: current.epoch,
-          runId: current.runId,
-          issuedAt: prior.createdAt,
-          payload: {},
-        }),
+        envelope,
       });
     },
-    checkpoint(sessionId) {
-      return ctx.immediate<Record<string, never>, CheckpointResult>(
-        "session.checkpoint",
-        {},
-        (env) =>
-          transport.checkpointSession(
+    async checkpoint(sessionId) {
+      const issued = await ctx.issue(db, "session.checkpoint", {}, sessionId);
+
+      return ctx.deliver<Record<string, never>, CheckpointResult>(
+        issued,
+        async (env) => {
+          await assertFollowUpIsolation(db, issued.row, env);
+
+          return transport.checkpointSession(
             sessionId,
-            env,
+            env as CommandEnvelope<Record<string, never>>,
             ctx.timeoutFor("session.checkpoint"),
-          ),
+          );
+        },
         { targetSessionId: sessionId },
       );
     },

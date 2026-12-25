@@ -17,6 +17,7 @@ const legacyReceipt = z.object({
   completedAt: z.iso.datetime({ offset: true }).nullish(),
   eventId: z.string().nullable(),
   inflight: z.boolean().optional(),
+  isolationRetirement: z.never().optional(),
 });
 
 /** Older peers can omit liveness. Only explicit inactivity releases an upload writer. */

@@ -4,7 +4,7 @@ import type { RunnerSnapshot } from "@/lib/acp-runners/resolve";
 import type { StoredIsolationCapture } from "@/lib/db/isolation-storage-types";
 import type { Db } from "@/lib/execution-host/db";
 import type { ExecutionPolicy } from "@/lib/runs/execution-policy";
-import type { LoadedAgentContext } from "./launch";
+import type { LoadedAgentContext } from "./launch-types";
 import type { IsolationWorkspace } from "../../../runtime/isolation-access-policy";
 
 import { isDeepStrictEqual } from "node:util";
@@ -147,7 +147,7 @@ export async function rereadOperationalIsolationAuthority(db: Db, runId: string)
   }).from(runSessions).where(and(eq(runSessions.runId, run.id), eq(runSessions.sessionName, "default")));
   if (!session || session.runnerId !== slot.runnerId) return null;
   await assertTaskLaunchUserAuthority(db, run.projectId, run.createdByUserId, ["launchRun"]);
-  const { loadAgentContext, resolveAgentContextExecutionPolicy } = await import("./launch");
+  const { loadAgentContext, resolveAgentContextExecutionPolicy } = await import("./launch-runtime");
   const context = await loadAgentContext(db, {
     agentId: run.agentId, projectId: run.projectId, trigger: { source: "manual" },
   });

@@ -7,7 +7,7 @@ import type { Db } from "./db";
 
 import { and, eq, isNull } from "drizzle-orm";
 
-import { normalizeCommandReceiptV2 } from "./command-receipt";
+import { normalizeCommandReceiptV2 } from "./receipt-primitives";
 import { isTerminalCommandState, markFailed, markFenced } from "./commands";
 import { settleOwnedCreateReceipt } from "./create-ack";
 import { matchesCreateRejectionReceipt } from "./events/create-rejection";

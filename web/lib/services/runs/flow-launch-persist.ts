@@ -1,3 +1,4 @@
+import { captureOptionalRunIsolation } from "@/lib/execution-isolation/optional-capture";
 import "server-only";
 
 import type { TasklessAgentFlowCarrierAdmission } from "@/lib/agents/carrier-launch-authority";
@@ -280,6 +281,51 @@ export async function persistFlowLaunchInTx(args: {
       flowOrAgentDefault: manifest.ambient_memory_enabled,
       runOverride: input.brainContext ?? null,
     });
+    const persistedSessions = [
+      ...(hostPreparesWorkspace ? roles : sessionResolutions),
+      ...Array.from(compiled.nodes.values()).flatMap((node) => {
+        const declared = node.session ?? "default";
+        const name = sessionNameForPackageNode(
+          resolvedCapabilitySet.delivery,
+          node.id,
+          declared,
+        );
+
+        if (name === declared) return [];
+        const runner = sessionResolutions.find(
+          (session) => session.sessionName === declared,
+        );
+
+        if (!runner)
+          throw new MaisterError(
+            "CONFIG",
+            `Agent node ${node.id} has no runner for session ${declared}`,
+          );
+
+        return [{ ...runner, sessionName: name }];
+      }),
+    ];
+    const optionalFlowCapture = !accepted
+      ? await captureOptionalRunIsolation(tx, {
+          projectId: project.id,
+          slots: Array.from(
+            new Map(
+              persistedSessions.map((session) => [
+                session.sessionName,
+                session.runnerId,
+              ]),
+            ).entries(),
+          ).map(([slotKey, runnerId]) => ({ slotKey, runnerId })),
+          authoritySource: [
+            "flow-run",
+            project.id,
+            flow.id,
+            revision.id,
+            task.id,
+            runId,
+          ],
+        })
+      : {};
     const insertedRun = await tx
       .insert(runs)
       .values({
@@ -288,6 +334,13 @@ export async function persistFlowLaunchInTx(args: {
         taskId: task.id,
         taskAdmissionSnapshot: taskAdmission.snapshot,
         taskLaunchIntentId: accepted?.intent.id ?? null,
+        isolationCaptureVersion:
+          accepted?.intent.isolationCaptureVersion ??
+          optionalFlowCapture.isolationCaptureVersion ??
+          null,
+        ...(optionalFlowCapture.isolationDecisions
+          ? { isolationDecisions: optionalFlowCapture.isolationDecisions }
+          : {}),
         projectId: project.id,
         flowId: flow.id,
         resolvedCapabilitySet,
@@ -409,30 +462,7 @@ export async function persistFlowLaunchInTx(args: {
     }
 
     await tx.insert(runSessions).values(
-      [
-        ...(hostPreparesWorkspace ? roles : sessionResolutions),
-        ...Array.from(compiled.nodes.values()).flatMap((node) => {
-          const declared = node.session ?? "default";
-          const name = sessionNameForPackageNode(
-            resolvedCapabilitySet.delivery,
-            node.id,
-            declared,
-          );
-
-          if (name === declared) return [];
-          const runner = sessionResolutions.find(
-            (session) => session.sessionName === declared,
-          );
-
-          if (!runner)
-            throw new MaisterError(
-              "CONFIG",
-              `Agent node ${node.id} has no runner for session ${declared}`,
-            );
-
-          return [{ ...runner, sessionName: name }];
-        }),
-      ].map((session) => ({
+      persistedSessions.map((session) => ({
         id: randomUUID(),
         runId,
         sessionName: session.sessionName,

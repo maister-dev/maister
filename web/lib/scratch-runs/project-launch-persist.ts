@@ -1,3 +1,4 @@
+import { captureOptionalRunIsolation } from "@/lib/execution-isolation/optional-capture";
 import "server-only";
 
 import type { CapabilityAgent } from "@/lib/config.schema";
@@ -762,7 +763,14 @@ async function insertScratchRunRecordsInTx(args: {
       ? "pending_inputs"
       : null;
 
+  const isolationCapture = await captureOptionalRunIsolation(tx, {
+    projectId: project.id,
+    slots: [{ slotKey: "default", runnerId: defaultSession.runnerId }],
+    authoritySource: ["scratch-project", project.id, launchArgs.userId, launchDigest],
+  });
+
   await tx.insert(runs).values({
+    ...isolationCapture,
     id: runId,
     runKind: "scratch",
     executionDataPlaneMode: executionDataPlaneModeForHost(state.placementHost),

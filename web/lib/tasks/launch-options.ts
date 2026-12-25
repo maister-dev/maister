@@ -15,6 +15,9 @@ import type { TaskLaunchLifecycle } from "./launch-v2-receipt";
 
 import { and, eq } from "drizzle-orm";
 
+import { loadAgentContext } from "@/lib/agents/launch-runtime";
+import { launchRefusal } from "./launch-refusal";
+
 import {
   previewTaskIsolation,
   type TaskIsolationPreview,
@@ -24,7 +27,6 @@ import { taskLaunchPreview, taskLaunchPreviewState } from "./launch-preview";
 import {
   resolveTaskLaunchSettings,
   resolveServerFlowLaunchSettings,
-  launchRefusal,
   taskLaunchPolicyRawMetadataToken,
 } from "./launch-resolution";
 import { requiresVersionedTaskLaunchPlacement } from "./launch-intent";

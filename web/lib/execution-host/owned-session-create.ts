@@ -33,11 +33,11 @@ import {
 } from "./create-intent";
 import {
   COMMAND_POLICY,
-  deliverCommand,
   errorRecord,
   isFencedError,
   isUnknownOutcome,
-} from "./deliverer";
+} from "./deliverer-policy";
+import { deliverCommand } from "./deliverer";
 import { admitsCommandEffect, readCommandAssignment } from "./command-authority";
 import { applyCreateAck, settleOwnedCreateReceipt } from "./create-ack";
 import { OwnedCreateResultSchema } from "./create-session-result";
