@@ -10,6 +10,9 @@ import { and, eq, inArray, isNull } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
+
+import { safeErrorCauseChain } from "../../../../../runtime/safe-error-cause";
+
 import { bindTaskLaunchPlacementToken, resolveTaskLaunchPlacement } from "@/lib/execution-host/project-preference";
 
 import {
@@ -55,6 +58,7 @@ import { getDb } from "@/lib/db/client";
 import { countOpenBlockingClarifications } from "@/lib/tasks/clarification-gate";
 import { preparePackageDeliveryCapture } from "@/lib/capabilities/capture-package-delivery";
 import * as schemaModule from "@/lib/db/schema";
+import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
   isEngineCompatible,
@@ -193,7 +197,7 @@ function errorResponse(err: unknown): NextResponse {
   }
 
   log.error(
-    { err: err instanceof Error ? err.message : String(err) },
+    { ...queryErrorDiagnostics(err), causeChain: safeErrorCauseChain(err) },
     "GET /api/runs/launch-options unhandled error",
   );
 

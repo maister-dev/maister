@@ -2,7 +2,7 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
 import { and, eq } from "drizzle-orm";
 
-import * as fullSchema from "@/lib/db/schema";
+import { executionCommands } from "@/lib/db/schema";
 
 // Watching the command ledger, shared by both durable-worker production-boot
 // suites.
@@ -13,8 +13,6 @@ import * as fullSchema from "@/lib/db/schema";
 // then assert "exactly one application" against a race it never ran. Watching
 // the ledger by owner kind instead makes every domain race the same way, and
 // the run id comes back off the command row.
-
-const schema = fullSchema as unknown as Record<string, any>;
 
 export type OwnerKind =
   | "flow_node_attempt"
@@ -36,15 +34,15 @@ export type PromptCommandRow = {
 };
 
 const promptColumns = () => ({
-  id: schema.executionCommands.id,
-  runId: schema.executionCommands.runId,
-  targetSessionId: schema.executionCommands.targetSessionId,
-  state: schema.executionCommands.state,
-  applicationState: schema.executionCommands.applicationState,
-  completionAppliedAt: schema.executionCommands.completionAppliedAt,
-  terminalEvidenceSha256: schema.executionCommands.terminalEvidenceSha256,
-  applicationClaimOwner: schema.executionCommands.applicationClaimOwner,
-  ownerKind: schema.executionCommands.ownerKind,
+  id: executionCommands.id,
+  runId: executionCommands.runId,
+  targetSessionId: executionCommands.targetSessionId,
+  state: executionCommands.state,
+  applicationState: executionCommands.applicationState,
+  completionAppliedAt: executionCommands.completionAppliedAt,
+  terminalEvidenceSha256: executionCommands.terminalEvidenceSha256,
+  applicationClaimOwner: executionCommands.applicationClaimOwner,
+  ownerKind: executionCommands.ownerKind,
 });
 
 export async function poll<T>(
@@ -74,13 +72,13 @@ export async function promptCommandsForRun(
 ): Promise<PromptCommandRow[]> {
   return db
     .select(promptColumns())
-    .from(schema.executionCommands)
+    .from(executionCommands)
     .where(
       and(
-        eq(schema.executionCommands.runId, runId),
-        eq(schema.executionCommands.kind, "session.prompt"),
+        eq(executionCommands.runId, runId),
+        eq(executionCommands.kind, "session.prompt"),
       ),
-    ) as Promise<PromptCommandRow[]>;
+    );
 }
 
 export async function promptCommandsForKind(
@@ -89,13 +87,13 @@ export async function promptCommandsForKind(
 ): Promise<PromptCommandRow[]> {
   return db
     .select(promptColumns())
-    .from(schema.executionCommands)
+    .from(executionCommands)
     .where(
       and(
-        eq(schema.executionCommands.kind, "session.prompt"),
-        eq(schema.executionCommands.ownerKind, ownerKind),
+        eq(executionCommands.kind, "session.prompt"),
+        eq(executionCommands.ownerKind, ownerKind),
       ),
-    ) as Promise<PromptCommandRow[]>;
+    );
 }
 
 export async function promptIdsForKind(

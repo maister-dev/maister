@@ -4,6 +4,8 @@ import { randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { insertActivePrincipal } from "@/test-support/active-principal";
+import { addProjectMember } from "@/test-support/librarian-seed";
 import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { seedProject, seedRun } from "@/test-support/execution-host-seed";
@@ -50,35 +52,7 @@ async function createUser(
   role: "admin" | "member" | "viewer" = "member",
   name = "User",
 ): Promise<SessionUser> {
-  const id = randomUUID();
-  const email = `${id}@example.test`;
-
-  await database.pool.query(
-    `INSERT INTO users (id, email, name, role, account_status, must_change_password)
-     VALUES ($1, $2, $3, $4, 'active', false)`,
-    [id, email, name, role],
-  );
-
-  return {
-    id,
-    role,
-    accountStatus: "active",
-    mustChangePassword: false,
-    email,
-    name,
-  };
-}
-
-async function addProjectMember(
-  projectId: string,
-  userId: string,
-  role: "owner" | "admin" | "member" | "viewer",
-): Promise<void> {
-  await database.pool.query(
-    `INSERT INTO project_members (id, project_id, user_id, role)
-     VALUES ($1, $2, $3, $4)`,
-    [randomUUID(), projectId, userId, role],
-  );
+  return insertActivePrincipal(database.db, { role, name });
 }
 
 beforeAll(async () => {
@@ -120,11 +94,31 @@ describe("Space scope-safe overviews & navigation data (T05 / E01-E02)", () => {
       slug: "ov-excluded",
     });
 
-    await addProjectMember(maisterProj, poOwner.id, "admin");
-    await addProjectMember(pluginsProj, poOwner.id, "admin");
-    await addProjectMember(maisterProj, repoAOnly.id, "member");
-    await addProjectMember(maisterProj, readerOnly.id, "viewer");
-    await addProjectMember(excludedProj, excludedUser.id, "owner");
+    await addProjectMember(database.db, {
+      projectId: maisterProj,
+      userId: poOwner.id,
+      role: "admin",
+    });
+    await addProjectMember(database.db, {
+      projectId: pluginsProj,
+      userId: poOwner.id,
+      role: "admin",
+    });
+    await addProjectMember(database.db, {
+      projectId: maisterProj,
+      userId: repoAOnly.id,
+      role: "member",
+    });
+    await addProjectMember(database.db, {
+      projectId: maisterProj,
+      userId: readerOnly.id,
+      role: "viewer",
+    });
+    await addProjectMember(database.db, {
+      projectId: excludedProj,
+      userId: excludedUser.id,
+      role: "owner",
+    });
 
     // Seed active runs + board-only Backlog task (secret board description must never leak).
     const taskM = randomUUID();
@@ -456,7 +450,11 @@ describe("Space scope-safe overviews & navigation data (T05 / E01-E02)", () => {
 
     const proj1 = await seedProject(database.db, { slug: "scale-p1" });
 
-    await addProjectMember(proj1, owner.id, "owner");
+    await addProjectMember(database.db, {
+      projectId: proj1,
+      userId: owner.id,
+      role: "owner",
+    });
     await seedRun(database.db, {
       projectId: proj1,
       runKind: "scratch",
@@ -476,7 +474,11 @@ describe("Space scope-safe overviews & navigation data (T05 / E01-E02)", () => {
         slug: `scale-ten-${i}-${randomUUID().slice(0, 6)}`,
       });
 
-      await addProjectMember(pid, owner.id, "owner");
+      await addProjectMember(database.db, {
+        projectId: pid,
+        userId: owner.id,
+        role: "owner",
+      });
       await seedRun(database.db, {
         projectId: pid,
         runKind: "scratch",

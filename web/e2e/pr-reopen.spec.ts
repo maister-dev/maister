@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 
-import { loadFixtures } from "./_seed/fixtures";
+import { loadReview } from "./_seed/review-fixtures";
 
 // ADR-141 — PR reopen composition proof against the seeded harness.
 // The fixture is a Done run whose PR is open + unmergeable (exactly what
@@ -17,7 +17,7 @@ test.describe("PR reopen (ADR-141)", () => {
   test("a conflicted-PR Done run reopens from the board and lands back on review with sync reachable", async ({
     page,
   }) => {
-    const fx = loadFixtures().byKey.prReopen;
+    const fx = loadReview("prReopen");
 
     await page.goto(`/projects/${fx.projectSlug}`);
 

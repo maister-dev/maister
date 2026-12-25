@@ -85,6 +85,10 @@ import {
   fakeExecutionHosts,
   type FakeExecutionHost,
 } from "@/test-support/fake-execution-host";
+import {
+  pendingScratchRun,
+  pendingScratchSession,
+} from "@/test-support/scratch-lifecycle";
 import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
 import {
   testPlatformRunnerRow,
@@ -558,13 +562,7 @@ describe("Scratch input delivery — placement, pre-create dispatch, epoch rebin
       { capabilityRefId: "mcp-ref-1", source: "platform" },
     ]);
 
-    const runnerSnapshot = {
-      id: "runner-claude",
-      adapter: "claude",
-      model: "claude-sonnet-4-6",
-      capabilityAgent: "claude",
-      provider: runnerRow.provider,
-    };
+    const runnerSnapshot = testRunnerSnapshot("runner-claude", "claude");
     const intent = buildScratchPreCreateIntent({
       runId,
       projectId,
@@ -639,15 +637,14 @@ describe("Scratch input delivery — placement, pre-create dispatch, epoch rebin
           },
         ],
       ] as const) {
-        await tx.insert(schema.runs).values({
-          id: rId,
-          projectId,
-          runKind: "scratch",
-          flowVersion: "scratch",
-          flowRevision: "manual",
-          status: "Pending",
-          createdByUserId: userId,
-        });
+        await tx.insert(schema.runs).values(
+          pendingScratchRun({
+            id: rId,
+            projectId,
+            createdByUserId: userId,
+            startedAt: now,
+          }),
+        );
         await tx.insert(schema.scratchRuns).values({
           runId: rId,
           projectId,
@@ -872,13 +869,7 @@ describe("Scratch input delivery — placement, pre-create dispatch, epoch rebin
       planMode: "off",
       profile: minimalResolvedProfile("9".repeat(64)) as never,
     });
-    const runnerSnapshot = {
-      id: runner.id,
-      adapter: "claude",
-      model: "claude-sonnet-4-6",
-      capabilityAgent: "claude",
-      provider: runner.provider,
-    };
+    const runnerSnapshot = testRunnerSnapshot(runner.id, "claude");
     const intent = buildScratchPreCreateIntent({
       runId,
       projectId,
@@ -901,22 +892,17 @@ describe("Scratch input delivery — placement, pre-create dispatch, epoch rebin
 
     try {
       await testDb.db.transaction(async (tx) => {
-        await tx.insert(schema.runs).values({
-          id: runId,
-          projectId,
-          runKind: "scratch",
-          flowVersion: "scratch",
-          flowRevision: "manual",
-          status: "Pending",
-          createdByUserId: userId,
-        });
-        await tx.insert(schema.runSessions).values({
-          id: randomUUID(),
-          runId,
-          sessionName: "default",
-          runnerId: runner.id,
-          runnerSnapshot: runnerSnapshot as never,
-        });
+        await tx.insert(schema.runs).values(
+          pendingScratchRun({
+            id: runId,
+            projectId,
+            createdByUserId: userId,
+            startedAt: now,
+          }),
+        );
+        await tx
+          .insert(schema.runSessions)
+          .values(pendingScratchSession(randomUUID(), runId, runnerSnapshot));
         await tx.insert(schema.scratchRuns).values({
           runId,
           projectId,
@@ -1131,13 +1117,7 @@ describe("Scratch input delivery — placement, pre-create dispatch, epoch rebin
     let handle!: string;
     const now = new Date();
     const runner = runnerRow;
-    const runnerSnapshot = {
-      id: runner.id,
-      adapter: "claude",
-      model: "claude-sonnet-4-6",
-      capabilityAgent: "claude",
-      provider: runner.provider,
-    };
+    const runnerSnapshot = testRunnerSnapshot(runner.id, "claude");
     const setup = await prepareHostOwnedScratchSetup(testDb.db as never, {
       projectId,
       runId,
@@ -1173,22 +1153,17 @@ describe("Scratch input delivery — placement, pre-create dispatch, epoch rebin
 
     try {
       await testDb.db.transaction(async (tx) => {
-        await tx.insert(schema.runs).values({
-          id: runId,
-          projectId,
-          runKind: "scratch",
-          flowVersion: "scratch",
-          flowRevision: "manual",
-          status: "Pending",
-          createdByUserId: userId,
-        });
-        await tx.insert(schema.runSessions).values({
-          id: randomUUID(),
-          runId,
-          sessionName: "default",
-          runnerId: runner.id,
-          runnerSnapshot: runnerSnapshot as never,
-        });
+        await tx.insert(schema.runs).values(
+          pendingScratchRun({
+            id: runId,
+            projectId,
+            createdByUserId: userId,
+            startedAt: now,
+          }),
+        );
+        await tx
+          .insert(schema.runSessions)
+          .values(pendingScratchSession(randomUUID(), runId, runnerSnapshot));
         await tx.insert(schema.scratchRuns).values({
           runId,
           projectId,
@@ -1468,13 +1443,7 @@ describe("Scratch input delivery — placement, pre-create dispatch, epoch rebin
       planMode: "off",
       profile: minimalResolvedProfile("6".repeat(64)) as never,
     });
-    const runnerSnapshot = {
-      id: runnerRow.id,
-      adapter: "claude",
-      model: "claude-sonnet-4-6",
-      capabilityAgent: "claude",
-      provider: runnerRow.provider,
-    };
+    const runnerSnapshot = testRunnerSnapshot(runnerRow.id, "claude");
     const intent = buildScratchPreCreateIntent({
       runId,
       projectId,
@@ -1499,24 +1468,17 @@ describe("Scratch input delivery — placement, pre-create dispatch, epoch rebin
 
     try {
       await testDb.db.transaction(async (tx) => {
-        await tx.insert(schema.runs).values({
-          id: runId,
-          projectId,
-          companyId: null,
-          taskLaunchIntentId: null,
-          runKind: "scratch",
-          flowVersion: "scratch",
-          flowRevision: "manual",
-          status: "Pending",
-          createdByUserId: userId,
-        });
-        await tx.insert(schema.runSessions).values({
-          id: randomUUID(),
-          runId,
-          sessionName: "default",
-          runnerId: runnerRow.id,
-          runnerSnapshot: runnerSnapshot as never,
-        });
+        await tx.insert(schema.runs).values(
+          pendingScratchRun({
+            id: runId,
+            projectId,
+            createdByUserId: userId,
+            startedAt: now,
+          }),
+        );
+        await tx
+          .insert(schema.runSessions)
+          .values(pendingScratchSession(randomUUID(), runId, runnerSnapshot));
         await tx.insert(schema.scratchRuns).values({
           runId,
           projectId,
@@ -1678,13 +1640,7 @@ describe("Scratch input delivery — placement, pre-create dispatch, epoch rebin
           args.supported ?? [],
         ) as never,
       });
-      const runnerSnapshot = {
-        id: runnerRow.id,
-        adapter: "claude",
-        model: "claude-sonnet-4-6",
-        capabilityAgent: "claude",
-        provider: runnerRow.provider,
-      };
+      const runnerSnapshot = testRunnerSnapshot(runnerRow.id, "claude");
       const intent = buildScratchPreCreateIntent({
         runId: args.runId,
         projectId,
@@ -1702,22 +1658,19 @@ describe("Scratch input delivery — placement, pre-create dispatch, epoch rebin
       });
 
       await testDb.db.transaction(async (tx) => {
-        await tx.insert(schema.runs).values({
-          id: args.runId,
-          projectId,
-          runKind: "scratch",
-          flowVersion: "scratch",
-          flowRevision: "manual",
-          status: "Pending",
-          createdByUserId: userId,
-        });
-        await tx.insert(schema.runSessions).values({
-          id: randomUUID(),
-          runId: args.runId,
-          sessionName: "default",
-          runnerId: runnerRow.id,
-          runnerSnapshot: runnerSnapshot as never,
-        });
+        await tx.insert(schema.runs).values(
+          pendingScratchRun({
+            id: args.runId,
+            projectId,
+            createdByUserId: userId,
+            startedAt: now,
+          }),
+        );
+        await tx
+          .insert(schema.runSessions)
+          .values(
+            pendingScratchSession(randomUUID(), args.runId, runnerSnapshot),
+          );
         await tx.insert(schema.scratchRuns).values({
           runId: args.runId,
           projectId,
@@ -2041,13 +1994,7 @@ describe("Scratch input delivery — placement, pre-create dispatch, epoch rebin
         planMode: "off",
         profile: minimalResolvedProfile("4".repeat(64)) as never,
       });
-      const runnerSnapshot = {
-        id: runnerRow.id,
-        adapter: "claude",
-        model: "claude-sonnet-4-6",
-        capabilityAgent: "claude",
-        provider: runnerRow.provider,
-      };
+      const runnerSnapshot = testRunnerSnapshot(runnerRow.id, "claude");
       const intent = buildScratchPreCreateIntent({
         runId,
         projectId,
@@ -2067,22 +2014,17 @@ describe("Scratch input delivery — placement, pre-create dispatch, epoch rebin
       let assignmentId = "";
 
       await testDb.db.transaction(async (tx) => {
-        await tx.insert(schema.runs).values({
-          id: runId,
-          projectId,
-          runKind: "scratch",
-          flowVersion: "scratch",
-          flowRevision: "manual",
-          status: "Pending",
-          createdByUserId: userId,
-        });
-        await tx.insert(schema.runSessions).values({
-          id: randomUUID(),
-          runId,
-          sessionName: "default",
-          runnerId: runnerRow.id,
-          runnerSnapshot: runnerSnapshot as never,
-        });
+        await tx.insert(schema.runs).values(
+          pendingScratchRun({
+            id: runId,
+            projectId,
+            createdByUserId: userId,
+            startedAt: now,
+          }),
+        );
+        await tx
+          .insert(schema.runSessions)
+          .values(pendingScratchSession(randomUUID(), runId, runnerSnapshot));
         await tx.insert(schema.scratchRuns).values({
           runId,
           projectId,
@@ -2517,13 +2459,7 @@ describe("Scratch input delivery — placement, pre-create dispatch, epoch rebin
     const wsId = randomUUID();
     const worker1Token = randomUUID();
     const now = new Date();
-    const runnerSnapshot = {
-      id: runnerRow.id,
-      adapter: "claude",
-      model: "claude-sonnet-4-6",
-      capabilityAgent: "claude",
-      provider: runnerRow.provider,
-    };
+    const runnerSnapshot = testRunnerSnapshot(runnerRow.id, "claude");
 
     const capSpy = vi.spyOn(fake.transport, "capabilities").mockResolvedValue({
       ...readyExecutionHostCapabilities(),
@@ -2567,22 +2503,17 @@ describe("Scratch input delivery — placement, pre-create dispatch, epoch rebin
 
     try {
       await testDb.db.transaction(async (tx) => {
-        await tx.insert(schema.runs).values({
-          id: runId,
-          projectId,
-          runKind: "scratch",
-          flowVersion: "scratch",
-          flowRevision: "manual",
-          status: "Pending",
-          createdByUserId: userId,
-        });
-        await tx.insert(schema.runSessions).values({
-          id: randomUUID(),
-          runId,
-          sessionName: "default",
-          runnerId: runnerRow.id,
-          runnerSnapshot: runnerSnapshot as never,
-        });
+        await tx.insert(schema.runs).values(
+          pendingScratchRun({
+            id: runId,
+            projectId,
+            createdByUserId: userId,
+            startedAt: now,
+          }),
+        );
+        await tx
+          .insert(schema.runSessions)
+          .values(pendingScratchSession(randomUUID(), runId, runnerSnapshot));
         await tx.insert(schema.scratchRuns).values({
           runId,
           projectId,
@@ -2833,13 +2764,7 @@ describe("Scratch input delivery — placement, pre-create dispatch, epoch rebin
     const wsId = randomUUID();
     const leaseToken = randomUUID();
     const now = new Date();
-    const runnerSnapshot = {
-      id: runnerRow.id,
-      adapter: "claude",
-      model: "claude-sonnet-4-6",
-      capabilityAgent: "claude",
-      provider: runnerRow.provider,
-    };
+    const runnerSnapshot = testRunnerSnapshot(runnerRow.id, "claude");
 
     const setup = await prepareHostOwnedScratchSetup(testDb.db as never, {
       projectId,
@@ -2874,22 +2799,17 @@ describe("Scratch input delivery — placement, pre-create dispatch, epoch rebin
 
     try {
       await testDb.db.transaction(async (tx) => {
-        await tx.insert(schema.runs).values({
-          id: runId,
-          projectId,
-          runKind: "scratch",
-          flowVersion: "scratch",
-          flowRevision: "manual",
-          status: "Pending",
-          createdByUserId: userId,
-        });
-        await tx.insert(schema.runSessions).values({
-          id: randomUUID(),
-          runId,
-          sessionName: "default",
-          runnerId: runnerRow.id,
-          runnerSnapshot: runnerSnapshot as never,
-        });
+        await tx.insert(schema.runs).values(
+          pendingScratchRun({
+            id: runId,
+            projectId,
+            createdByUserId: userId,
+            startedAt: now,
+          }),
+        );
+        await tx
+          .insert(schema.runSessions)
+          .values(pendingScratchSession(randomUUID(), runId, runnerSnapshot));
         await tx.insert(schema.scratchRuns).values({
           runId,
           projectId,
@@ -3028,13 +2948,7 @@ describe("Scratch input delivery — placement, pre-create dispatch, epoch rebin
     const runIdPromptTamper = randomUUID();
     const runIdSetupTamper = randomUUID();
     const now = new Date();
-    const runnerSnapshot = {
-      id: runnerRow.id,
-      adapter: "claude",
-      model: "claude-sonnet-4-6",
-      capabilityAgent: "claude",
-      provider: runnerRow.provider,
-    };
+    const runnerSnapshot = testRunnerSnapshot(runnerRow.id, "claude");
 
     const seedTampered = async (
       runId: string,
@@ -3076,22 +2990,17 @@ describe("Scratch input delivery — placement, pre-create dispatch, epoch rebin
       );
 
       await testDb.db.transaction(async (tx) => {
-        await tx.insert(schema.runs).values({
-          id: runId,
-          projectId,
-          runKind: "scratch",
-          flowVersion: "scratch",
-          flowRevision: "manual",
-          status: "Pending",
-          createdByUserId: userId,
-        });
-        await tx.insert(schema.runSessions).values({
-          id: randomUUID(),
-          runId,
-          sessionName: "default",
-          runnerId: runnerRow.id,
-          runnerSnapshot: runnerSnapshot as never,
-        });
+        await tx.insert(schema.runs).values(
+          pendingScratchRun({
+            id: runId,
+            projectId,
+            createdByUserId: userId,
+            startedAt: now,
+          }),
+        );
+        await tx
+          .insert(schema.runSessions)
+          .values(pendingScratchSession(randomUUID(), runId, runnerSnapshot));
         await tx.insert(schema.scratchRuns).values({
           runId,
           projectId,
@@ -3275,16 +3184,14 @@ describe("Scratch input delivery — placement, pre-create dispatch, epoch rebin
       const startedAt = new Date(baseTime.getTime() + startedOffsetMs);
 
       await testDb.db.transaction(async (tx) => {
-        await tx.insert(schema.runs).values({
-          id: runId,
-          projectId,
-          runKind: "scratch",
-          flowVersion: "scratch",
-          flowRevision: "manual",
-          status: "Pending",
-          createdByUserId: userId,
-          startedAt,
-        });
+        await tx.insert(schema.runs).values(
+          pendingScratchRun({
+            id: runId,
+            projectId,
+            createdByUserId: userId,
+            startedAt,
+          }),
+        );
         await tx.insert(schema.scratchRuns).values({
           runId,
           projectId,

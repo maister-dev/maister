@@ -1425,7 +1425,9 @@ export function createExecutionHosts(
               state: "pending",
               expiresAt,
             })
-            .onConflictDoNothing({ target: executionRuntimeObjects.id });
+            // As in content projection, both id and (run_id, id, generation)
+            // arbitrate concurrent inserts before we validate the locked row.
+            .onConflictDoNothing();
           const rows = await tx
             .select()
             .from(executionRuntimeObjects)

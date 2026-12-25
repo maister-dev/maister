@@ -1,5 +1,4 @@
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import type { FlowYamlV1 } from "@/lib/config.schema";
 
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -9,7 +8,7 @@ import bcrypt from "bcryptjs";
 import { sql } from "drizzle-orm";
 
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
-import * as fullSchema from "@/lib/db/schema";
+import * as schema from "@/lib/db/schema";
 import { initRepo } from "@/test-support/git-fixture";
 
 // The relational spine the durable-worker production-boot suites launch over.
@@ -21,8 +20,6 @@ import { initRepo } from "@/test-support/git-fixture";
 // The agent domain is the exception: its run row carries a result contract the
 // launch route resolves from the package, so the seed writes the package and
 // the catalog row and the route still creates the run.
-
-const schema = fullSchema as unknown as Record<string, any>;
 
 export const WORKER_ADMIN = {
   email: "durable-workers-admin@maister.local",
@@ -128,92 +125,6 @@ export async function seedProjectRepo(
   });
 
   return { projectId, slug, repoPath };
-}
-
-/**
- * A one-node `ai_coding` flow plus a Backlog task, ready for an explicit launch.
- * The node's prompt is the fixture spec verbatim, so the adapter's terminal
- * response is the thing the kill window straddles.
- */
-export async function seedFlowTask(
-  db: NodePgDatabase,
-  input: FixtureTerminal & {
-    projectId: string;
-    installedPath: string;
-    manifest?: FlowYamlV1;
-  },
-): Promise<{ flowId: string; taskId: string; flowRevisionId: string }> {
-  const flowId = randomUUID();
-  const flowRevisionId = randomUUID();
-  const taskId = randomUUID();
-  const flowRefId = `dw-${flowId.slice(0, 8)}`;
-  const manifest = input.manifest ?? {
-    schemaVersion: 1,
-    name: "durable-workers",
-    compat: { engine_min: "1.1.0" },
-    nodes: [
-      {
-        id: "work",
-        type: "ai_coding",
-        action: {
-          prompt: fixturePrompt({
-            ...input,
-            text: "\nwork node answered\n",
-          }),
-        },
-        transitions: { success: "done" },
-      },
-    ],
-  };
-  const installedPath = path.join(
-    input.installedPath,
-    "flow-assets",
-    flowRefId,
-  );
-
-  await mkdir(installedPath, { recursive: true });
-  await writeFile(
-    path.join(installedPath, "flow.yaml"),
-    JSON.stringify(manifest),
-  );
-
-  await db.insert(schema.flowRevisions).values({
-    id: flowRevisionId,
-    flowRefId,
-    source: `github.com/fixture/${flowRefId}`,
-    versionLabel: "v1.0.0",
-    resolvedRevision: randomUUID().replace(/-/g, ""),
-    manifestDigest: `digest-${flowRefId}`,
-    manifest,
-    schemaVersion: 1,
-    installedPath,
-    setupStatus: "not_required",
-    packageStatus: "Installed",
-    execTrust: "trusted",
-  });
-  await db.insert(schema.flows).values({
-    id: flowId,
-    projectId: input.projectId,
-    flowRefId,
-    source: `github.com/fixture/${flowRefId}`,
-    version: "v1.0.0",
-    installedPath,
-    manifest,
-    schemaVersion: 1,
-    enablementState: "Enabled",
-    trustStatus: "trusted",
-    enabledRevisionId: flowRevisionId,
-  });
-  await db.insert(schema.tasks).values({
-    id: taskId,
-    number: Math.trunc(Math.random() * 1e9) + 1,
-    projectId: input.projectId,
-    flowId,
-    title: "Durable worker flow task",
-    prompt: "drive the work node",
-  });
-
-  return { flowId, taskId, flowRevisionId };
 }
 
 /**

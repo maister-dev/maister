@@ -4,14 +4,23 @@
 // rotation guarantee).
 
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, writeFile, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
 import { eq } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  onTestFinished,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import {
   seedActiveUser,
@@ -34,16 +43,14 @@ import {
 } from "@/lib/agents/project-instance-profile";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { resolveAgentProfileMcpServers } from "@/lib/agents/launch";
-import * as schemaModule from "@/lib/db/schema";
+import * as schema from "@/lib/db/schema";
 import { connectPlatform } from "@/lib/mcp/binding-service";
 import {
-  startMainPostgresTestDb,
-  type StartedPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
 } from "@/test-support/pg-container";
 
-const schema = schemaModule as unknown as Record<string, any>;
-
-let testDatabase: StartedPostgresTestDb;
+let template: PostgresTestDbTemplate;
 let pool: Pool;
 let db: NodePgDatabase;
 
@@ -161,9 +168,15 @@ async function readReachColumn(): Promise<boolean> {
 }
 
 beforeAll(async () => {
-  testDatabase = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "agent_links_test",
   });
+}, 180_000);
+
+beforeEach(async () => {
+  const testDatabase = await template.createDatabase();
+
+  onTestFinished(() => testDatabase.stop());
 
   pool = testDatabase.pool;
   db = testDatabase.db;
@@ -245,6 +258,7 @@ beforeAll(async () => {
   // carries the pinned-only `intake_mode` and OMITS the catalog-only key.
   const pkgRoot = await mkdtemp(path.join(os.tmpdir(), "maister-agentcfg-"));
 
+  onTestFinished(() => rm(pkgRoot, { recursive: true, force: true }));
   await mkdir(path.join(pkgRoot, "maister-agents"), { recursive: true });
   await writeFile(
     path.join(pkgRoot, "maister-agents", "platform-helper.md"),
@@ -293,7 +307,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
-  await testDatabase?.stop();
+  await template?.stop();
 });
 
 it("IT-CAP-05 fences link capability edits to the adopted package revision and restores package defaults", async () => {
@@ -872,6 +886,7 @@ describe("project agent links (attach panel service)", () => {
   });
 
   it("PATCH replaces the trigger bindings wholesale and validates cron + event kinds", async () => {
+    await attachAgent(fx, db);
     await updateAgentLink(
       {
         projectId: fx.projectId,
@@ -948,10 +963,8 @@ describe("project agent links (attach panel service)", () => {
   // ADR-151: the mention binding is a bare grant. It round-trips with all-null
   // cron/event columns (no agent_schedules migration was needed), refuses
   // stray schedule fields, and allows at most one ENABLED row per agent.
-  // ADR-151: the mention binding is a bare grant. It round-trips with all-null
-  // cron/event columns (no agent_schedules migration was needed), refuses
-  // stray schedule fields, and allows at most one ENABLED row per agent.
   it("PATCH round-trips a mention binding and enforces at-most-one-enabled", async () => {
+    await attachAgent(fx, db);
     const revision = async (): Promise<number> =>
       (await getProjectAgentsView(fx.projectId, db)).attached[0]
         .schedulesRevision;
@@ -1046,6 +1059,23 @@ describe("project agent links (attach panel service)", () => {
   });
 
   it("detach removes link + bindings and revokes every live (agent, project) token", async () => {
+    await attachAgent(fx, db);
+    await updateAgentLink(
+      {
+        ...fx,
+        patch: {
+          schedulesRevision: 1,
+          schedules: [
+            { triggerType: "mention" },
+            { triggerType: "mention", enabled: false },
+          ],
+        },
+      },
+      db,
+    );
+    expect(
+      (await getProjectAgentsView(fx.projectId, db)).attached[0].schedules,
+    ).toHaveLength(2);
     await issueAgentRunToken({
       agentId: fx.agentId,
       projectId: fx.projectId,
@@ -1092,11 +1122,7 @@ describe("project agent links (attach panel service)", () => {
 
   it("disabling the agent flips its schedules off + revokes tokens; re-enabling restores schedules, not tokens (T6.2)", async () => {
     // Self-contained: start from a clean attached link with two schedules.
-    await detachAgent(
-      { projectId: fx.projectId, agentId: fx.agentId },
-      db,
-    ).catch(() => undefined);
-    await attachAgent({ projectId: fx.projectId, agentId: fx.agentId }, db);
+    await attachAgent(fx, db);
     await updateAgentLink(
       {
         projectId: fx.projectId,
@@ -1181,11 +1207,7 @@ describe("project agent links (attach panel service)", () => {
   });
 
   it("PATCH persists per-instance branchBase + executionPolicyOverride and clears each with null (T6.1)", async () => {
-    await detachAgent(
-      { projectId: fx.projectId, agentId: fx.agentId },
-      db,
-    ).catch(() => undefined);
-    await attachAgent({ projectId: fx.projectId, agentId: fx.agentId }, db);
+    await attachAgent(fx, db);
 
     // SET both instance overrides.
     await updateAgentLink(
@@ -1245,11 +1267,7 @@ describe("project agent links (attach panel service)", () => {
   });
 
   it("PATCH persists per-instance config and clears it with null (ADR-111 SET/CLEAR)", async () => {
-    await detachAgent(
-      { projectId: fx.projectId, agentId: fx.agentId },
-      db,
-    ).catch(() => undefined);
-    await attachAgent({ projectId: fx.projectId, agentId: fx.agentId }, db);
+    await attachAgent(fx, db);
 
     // Fresh attach → no instance config yet.
     let view = await getProjectAgentsView(fx.projectId, db);
@@ -1308,11 +1326,7 @@ describe("project agent links (attach panel service)", () => {
   });
 
   it("rejects a per-instance config value that violates the declared schema (ADR-111)", async () => {
-    await detachAgent(
-      { projectId: fx.projectId, agentId: fx.agentId },
-      db,
-    ).catch(() => undefined);
-    await attachAgent({ projectId: fx.projectId, agentId: fx.agentId }, db);
+    await attachAgent(fx, db);
 
     // Out-of-range enum value → CONFIG.
     await expect(
@@ -1357,11 +1371,7 @@ describe("project agent links (attach panel service)", () => {
   });
 
   it("validates config against the PINNED definition, not the global catalog (F1 version skew)", async () => {
-    await detachAgent(
-      { projectId: fx.projectId, agentId: fx.agentId },
-      db,
-    ).catch(() => undefined);
-    await attachAgent({ projectId: fx.projectId, agentId: fx.agentId }, db);
+    await attachAgent(fx, db);
 
     // `catalog_only_key` is declared in the GLOBAL catalog row but NOT in the
     // pinned definition the project runs → REJECTED. If validation used the
@@ -1399,11 +1409,7 @@ describe("project agent links (attach panel service)", () => {
   // ends up holding, including the "absent means untouched" half that a
   // `!== undefined` idiom gets wrong the moment someone rewrites it as `if (x)`.
   it("PATCH grants, revokes, and never silently drops cross_project_reach (ADR-156)", async () => {
-    await detachAgent(
-      { projectId: fx.projectId, agentId: fx.agentId },
-      db,
-    ).catch(() => undefined);
-    await attachAgent({ projectId: fx.projectId, agentId: fx.agentId }, db);
+    await attachAgent(fx, db);
 
     // A fresh attach never carries reach — the column is NOT NULL DEFAULT false
     // and `attachAgent` has no grant path at all.
@@ -1468,11 +1474,7 @@ describe("project agent links (attach panel service)", () => {
   // case covers the STALE-EDITOR guard: the client sent a revision that no
   // longer matches, which the pre-transaction check refuses outright.
   it("refuses a stale-revision schedules replacement without landing the grant (ADR-156)", async () => {
-    await detachAgent(
-      { projectId: fx.projectId, agentId: fx.agentId },
-      db,
-    ).catch(() => undefined);
-    await attachAgent({ projectId: fx.projectId, agentId: fx.agentId }, db);
+    await attachAgent(fx, db);
 
     const { schedulesRevision } = (await getProjectAgentsView(fx.projectId, db))
       .attached[0];
@@ -1502,11 +1504,7 @@ describe("project agent links (attach panel service)", () => {
   // equality on the UPDATE can fence the grant. Without it, the last writer
   // would win and silently land cross-project reach.
   it("fences the grant on the CAS predicate when a concurrent writer bumps the revision (ADR-156)", async () => {
-    await detachAgent(
-      { projectId: fx.projectId, agentId: fx.agentId },
-      db,
-    ).catch(() => undefined);
-    await attachAgent({ projectId: fx.projectId, agentId: fx.agentId }, db);
+    await attachAgent(fx, db);
 
     const { schedulesRevision } = (await getProjectAgentsView(fx.projectId, db))
       .attached[0];
@@ -1563,8 +1561,7 @@ describe("project agent links (attach panel service)", () => {
     expect(schedules.rows[0].n).toBe(0);
   });
   it("normalizes independent cron requests and preserves omission/cadence before explicit clearing", async () => {
-    if (!(await getProjectAgentsView(fx.projectId, db)).attached.length)
-      await attachAgent({ projectId: fx.projectId, agentId: fx.agentId }, db);
+    await attachAgent(fx, db);
     const revision = (await getProjectAgentsView(fx.projectId, db)).attached[0]
       .schedulesRevision;
 
@@ -1658,6 +1655,7 @@ describe("project agent links (attach panel service)", () => {
   it.each(["😀".repeat(8001), "bad\0text", "\ud800"])(
     "rejects invalid request input before persistence",
     async (requestAtLaunch) => {
+      await attachAgent(fx, db);
       const revision = (await getProjectAgentsView(fx.projectId, db))
         .attached[0].schedulesRevision;
 
@@ -1685,6 +1683,7 @@ describe("project agent links (attach panel service)", () => {
   );
 
   it("accepts the Unicode limit and requires explicit clear when converting a cron binding", async () => {
+    await attachAgent(fx, db);
     const attached = (await getProjectAgentsView(fx.projectId, db)).attached[0];
 
     await updateAgentLink(
@@ -1744,6 +1743,7 @@ describe("project agent links (attach panel service)", () => {
     ).toBeNull();
   });
   it("refuses nonempty requests on subagents while explicit clearing remains available", async () => {
+    await attachAgent(fx, db);
     const [install] = await db
       .select()
       .from(schema.packageInstalls)

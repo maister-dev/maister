@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 
-import { loadFixtures } from "./_seed/fixtures";
+import { loadReview } from "./_seed/review-fixtures";
 
 // ADR-141 — branch-sync composition proof against the seeded harness.
 // The fixture's run branch is ahead 1 / behind 1 of `main`, so the behind chip
@@ -16,7 +16,7 @@ test.describe("branch sync (ADR-141)", () => {
   test("a Review run behind its target syncs mechanically, the chip clears, and promote succeeds", async ({
     page,
   }) => {
-    const fx = loadFixtures().byKey.runSync;
+    const fx = loadReview("runSync");
 
     await page.goto(`/runs/${fx.runId}`);
 

@@ -109,7 +109,7 @@ test("C17 pages the filtered engine jobs and clears to the first page", async ({
     const filters = page.getByRole("region", {
       name: "Schedules & engine jobs",
     });
-    const next = page.getByTestId("pagination-page-2");
+    const next = page.getByRole("link", { name: "Page 2", exact: true });
 
     await next.click();
     await expect(
@@ -266,7 +266,10 @@ test("ADR-241 creates a cron+tz engine job and manages a project task schedule d
     const renamedSchedule = `${scheduleName} Updated`;
 
     await main.getByRole("button", { name: `Edit · ${scheduleName}` }).click();
-    const editDialog = page.getByRole("dialog");
+    const editDialog = page.getByRole("dialog", {
+      name: "Edit recurring schedule",
+      exact: true,
+    });
 
     await expect(editDialog).toBeVisible();
     await editDialog

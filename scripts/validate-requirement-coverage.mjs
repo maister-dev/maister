@@ -348,18 +348,57 @@ export function testIdPattern(prefixes) {
   );
 }
 
-// A test id mentioned in a header COMMENT is not a test — scan only the TITLES
-// of `describe` / `it` / `test`, which is what "resolves to a real test" means.
-const TEST_TITLE_RE =
-  /\b(?:describe|it|test)(?:\.(?!(?:each|for)\b)\w+)*(?:\.(?:each|for)\s*\(\s*\[[\s\S]*?\]\s*(?:as\s+const\s*)?\))?\s*\(\s*(["'`])((?:\\.|(?!\1)[\s\S])*?)\1/g;
+const webRequire = createRequire(new URL("../web/package.json", import.meta.url));
 
-export function testIdsInSource(src, prefixes) {
+// A quoted example is not a declaration. Follow table and conditional
+// modifiers only from the outer call that actually supplies the title.
+function isTitleCall(ts, expression) {
+  let callee = expression;
+  while (ts.isPropertyAccessExpression(callee) || ts.isCallExpression(callee)) {
+    if (ts.isCallExpression(callee)) {
+      if (!ts.isPropertyAccessExpression(callee.expression) ||
+          !["each", "for", "skipIf", "runIf"].includes(callee.expression.name.text)) return false;
+      callee = callee.expression.expression;
+    } else {
+      if (!["describe", "only", "skip", "todo", "concurrent", "sequential", "parallel", "serial",
+        "fails", "fail", "fixme"].includes(callee.name.text)) return false;
+      callee = callee.expression;
+    }
+  }
+  return ts.isIdentifier(callee) && ["it", "describe", "test"].includes(callee.text);
+}
+
+// Static alternatives are candidates. The report join proves which titles ran.
+function* titleParts(ts, title) {
+  if (ts.isStringLiteralLike(title)) yield title.text;
+  if (ts.isConditionalExpression(title)) {
+    yield* titleParts(ts, title.whenTrue);
+    yield* titleParts(ts, title.whenFalse);
+  }
+  if (ts.isTemplateExpression(title)) {
+    yield title.head.text;
+    for (const span of title.templateSpans) {
+      yield* titleParts(ts, span.expression);
+      yield span.literal.text;
+    }
+  }
+}
+
+export function testIdsInSource(src, prefixes, file = "suite.ts") {
   const found = new Set();
   const idRe = testIdPattern(prefixes);
-
-  for (const title of src.matchAll(TEST_TITLE_RE)) {
-    for (const id of title[2].matchAll(idRe)) found.add(id[0]);
+  if (src.search(idRe) < 0) return found;
+  const ts = webRequire("typescript");
+  const tree = ts.createSourceFile(file, src, ts.ScriptTarget.Latest);
+  function visit(node) {
+    if (ts.isCallExpression(node) && node.arguments.length && isTitleCall(ts, node.expression)) {
+      for (const text of titleParts(ts, node.arguments[0])) {
+        for (const id of text.match(idRe) ?? []) found.add(id);
+      }
+    }
+    ts.forEachChild(node, visit);
   }
+  visit(tree);
   return found;
 }
 
@@ -380,7 +419,7 @@ function suiteTestIds(roots, prefixes) {
 
       if (entry.isDirectory()) walk(full);
       else if (/\.(test|spec)\.(m?[jt]sx?)$/.test(entry.name)) {
-        for (const id of testIdsInSource(readFileSync(full, "utf8"), prefixes)) {
+        for (const id of testIdsInSource(readFileSync(full, "utf8"), prefixes, full)) {
           found.add(id);
         }
       }
@@ -601,7 +640,7 @@ function runnableUiTestIds(ts, file, source) {
 }
 
 export function evaluateUiComplianceCoverage(matrix, plan, readEvidence) {
-  const ts = createRequire(new URL("../web/package.json", import.meta.url))("typescript");
+  const ts = webRequire("typescript");
   const ids = Array.from({ length: 22 }, (_, i) => `UIB-${String(i + 1).padStart(2, "0")}`);
   const tasks = new Map(
     [...plan.matchAll(/^- \[x\] \*\*Task (\d+[a-z]?) \((.*?)\):/gm)]
@@ -723,6 +762,10 @@ export function checkGroupCoverage(group) {
 }
 
 function main(argv) {
+  if (argv.length === 1 && argv[0] === "--all") {
+    const outcomes = Object.keys(COVERAGE_GROUPS).map(name => main(["--group", name]));
+    return Math.max(...outcomes);
+  }
   const index = argv.indexOf("--group");
   const name = index === -1 ? undefined : argv[index + 1];
   const group = name ? COVERAGE_GROUPS[name] : undefined;

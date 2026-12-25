@@ -403,17 +403,23 @@ it("advances task harvest to the next project after a Run loses a source grant",
         "Include the relevant check result in the handoff.",
       ],
     );
-    await emitDomainEvent({
-      db: instance.db,
-      kind: "run.failed",
-      projectId,
-      runId,
-      taskId,
-      actor: { type: "system", id: null },
-      parentRunId: null,
-      cause: { code: null, reason: "fixture_failed", source: "operator" },
-      payload: { runId, taskId, runKind: "flow", flowId: null },
-    });
+    // The application clock may trail the database that committed the opt-in.
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - 60_000 });
+    try {
+      await emitDomainEvent({
+        db: instance.db,
+        kind: "run.failed",
+        projectId,
+        runId,
+        taskId,
+        actor: { type: "system", id: null },
+        parentRunId: null,
+        cause: { code: null, reason: "fixture_failed", source: "operator" },
+        payload: { runId, taskId, runKind: "flow", flowId: null },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   }
   await instance.pool.query(
     "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",

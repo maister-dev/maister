@@ -68,9 +68,9 @@ async function runDirOf(seeded: SeededGraphRun): Promise<string> {
 async function seedArtifactRow(
   runId: string,
   artifactDefId: string,
-  kind: string,
-  producer: string,
-  locator: unknown,
+  kind: (typeof schema.artifactInstances.$inferInsert)["kind"],
+  producer: (typeof schema.artifactInstances.$inferInsert)["producer"],
+  locator: (typeof schema.artifactInstances.$inferInsert)["locator"],
 ): Promise<void> {
   await db.insert(schema.artifactInstances).values({
     id: randomUUID(),
@@ -282,7 +282,7 @@ describe("runGraph — artifact body injection (ADR-120, P2)", () => {
       id: hitlRequestId,
       runId: seeded.runId,
       stepId: "seed",
-      kind: "human_review",
+      kind: "human",
       prompt: "approve?",
       response: { decision: "approve", note: "lgtm" },
     });

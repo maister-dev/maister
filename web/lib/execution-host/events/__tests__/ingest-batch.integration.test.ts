@@ -1,26 +1,38 @@
 // ADR-167 amendment (2026-09-25), I1 + I3: a runtime-event batch is ONE
 // PostgreSQL transaction whose per-row outcome equals the per-event path's on
 // the same input, and a failure inside it is isolated to the envelope that
-// caused it. Every case owns its host and stream: the per-event suite
-// (`ingest.integration.test.ts`) shares one stream across its cases, so it
-// cannot host a control that needs a known starting watermark.
+// caused it. Every case owns a fresh stream, database and fault sequence.
+// The single-event and batch paths share only the selected case's inputs.
 import type { Db } from "@/lib/execution-host/db";
 
 import { randomUUID } from "node:crypto";
 
 import { drizzle } from "drizzle-orm/node-postgres";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import * as fullSchema from "@/lib/db/schema";
 import {
   ingestRuntimeEvent,
   ingestRuntimeEventBatch,
 } from "@/lib/execution-host/events/ingest";
+import { scratchEventRun } from "@/test-support/event-ingest-seed";
+import { holdDatabaseWrite } from "@/test-support/fault-barriers";
 import {
-  startMainPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 
+let template: PostgresTestDbTemplate;
 let testDatabase: StartedPostgresTestDb;
 let projectId: string;
 
@@ -34,9 +46,16 @@ type Fixture = {
 };
 
 beforeAll(async () => {
-  testDatabase = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "execution_event_ingest_batch_test",
   });
+}, 240_000);
+
+beforeEach(async () => {
+  const current = await template.createDatabase();
+
+  onTestFinished(() => current.stop());
+  testDatabase = current;
   projectId = randomUUID();
   await testDatabase.pool.query(
     `insert into projects (id, slug, name, repo_path, maister_yaml_path, task_key)
@@ -68,7 +87,7 @@ beforeAll(async () => {
 }, 240_000);
 
 afterAll(async () => {
-  await testDatabase?.stop();
+  await template?.stop();
 });
 
 async function fixture(runCount: number): Promise<Fixture> {
@@ -86,10 +105,13 @@ async function fixture(runCount: number): Promise<Fixture> {
     [hostId, hostKey],
   );
   for (const [index, runId] of runIds.entries()) {
-    await testDatabase.pool.query(
-      `insert into runs (id, project_id, run_kind, status, flow_version, flow_revision)
-       values ($1, $2, 'scratch', 'Pending', 'scratch', 'manual')`,
-      [runId, projectId],
+    await testDatabase.db.insert(fullSchema.runs).values(
+      scratchEventRun({
+        id: runId,
+        projectId,
+        status: "Pending",
+        flowRevision: "manual",
+      }),
     );
     await testDatabase.pool.query(
       `insert into execution_assignments
@@ -255,6 +277,88 @@ async function storedRows(f: Fixture) {
 }
 
 describe("runtime event batch ingest (ADR-167 amendment 2026-09-25)", () => {
+  it.each(["same", "different"] as const)(
+    "rechecks a concurrent first registration for the %s stream",
+    async (identity) => {
+      const f = await fixture(1);
+      const input = { db: testDatabase.db, executionHostId: f.hostId };
+      const first = envelope(f, 0, 0);
+      const now = new Date("2026-09-25T00:00:02Z");
+      // Distinguish the two attempts without changing the replayed envelope.
+      const {
+        rows: [clock],
+      } = await testDatabase.pool.query<{ stamp: string }>(
+        "select $1::timestamptz::text as stamp",
+        [now],
+      );
+      const barrier = await holdDatabaseWrite({
+        pool: testDatabase.pool,
+        caseId: "first-stream-" + identity,
+        table: "execution_event_streams",
+        matches: { last_seen_at: clock.stamp },
+      });
+      const pending = Promise.allSettled([
+        ingestRuntimeEvent({
+          ...input,
+          now,
+          envelope:
+            identity === "same" ? first : { ...first, streamId: randomUUID() },
+        }),
+      ]);
+
+      try {
+        await barrier.awaitReached();
+        await expect(
+          ingestRuntimeEvent({
+            ...input,
+            now: new Date("2026-09-25T00:00:01Z"),
+            envelope: first,
+          }),
+        ).resolves.toMatchObject({ disposition: "accepted" });
+        await barrier.release();
+        const [result] = await pending;
+
+        if (identity === "same") {
+          expect(result).toMatchObject({
+            status: "fulfilled",
+            value: { disposition: "duplicate", contiguousThrough: "0" },
+          });
+        } else {
+          expect(result).toMatchObject({
+            status: "rejected",
+            reason: {
+              code: "CONFLICT",
+              details: {
+                reason: "event_stream_mismatch",
+                previousStreamId: f.streamId,
+              },
+            },
+          });
+        }
+        const { rows } = await testDatabase.pool.query(
+          `select s.stream_id, s.last_contiguous_sequence::text as watermark,
+                  h.readiness_reason
+             from execution_event_streams s
+             join execution_hosts h on h.id = s.execution_host_id
+            where h.id = $1 and s.state = 'active'`,
+          [f.hostId],
+        );
+
+        expect(rows).toEqual([
+          {
+            stream_id: f.streamId,
+            watermark: "0",
+            readiness_reason:
+              identity === "same" ? null : "event_stream_identity_conflict",
+          },
+        ]);
+      } finally {
+        await barrier.close();
+        await pending;
+      }
+    },
+  );
+
   it("preserves full-batch bigint positions and JSON payloads through one SQL parameter", async () => {
     const f = await fixture(1);
     const firstSequence = 9_007_199_254_740_993n;

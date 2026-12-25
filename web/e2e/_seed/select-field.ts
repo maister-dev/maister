@@ -10,7 +10,7 @@ type Option = string | { value: string };
 async function openListbox(
   scope: Page | Locator,
   triggerNameOrLocator: Trigger,
-): Promise<{ trigger: Locator; listbox: Locator }> {
+): Promise<{ trigger: Locator; listbox: Locator; controlled: Locator }> {
   const trigger =
     typeof triggerNameOrLocator === "string" ||
     triggerNameOrLocator instanceof RegExp
@@ -25,11 +25,10 @@ async function openListbox(
 
   if (!id) throw new Error("Expanded select does not identify its listbox");
   const page = trigger.page();
-  const listbox = page
-    .getByRole("listbox")
-    .and(page.locator(`[id=${JSON.stringify(id)}]`));
+  const controlled = page.locator(`[id=${JSON.stringify(id)}]`);
+  const listbox = page.getByRole("listbox").and(controlled);
 
-  return { trigger, listbox };
+  return { trigger, listbox, controlled };
 }
 
 function optionForValue(listbox: Locator, value: string): Locator {
@@ -45,13 +44,19 @@ export async function chooseSelectOption(
   triggerNameOrLocator: Trigger,
   optionNameOrValue: Option,
 ): Promise<void> {
-  const { listbox } = await openListbox(scope, triggerNameOrLocator);
+  const { listbox, controlled } = await openListbox(
+    scope,
+    triggerNameOrLocator,
+  );
   const option =
     typeof optionNameOrValue === "string"
       ? listbox.getByRole("option", { exact: true, name: optionNameOrValue })
       : optionForValue(listbox, optionNameOrValue.value);
 
   await option.click();
+  // The exiting popover can remain a second dialog after selection. The
+  // trigger may be replaced by navigation, so follow its original list ID.
+  await controlled.waitFor({ state: "detached" });
 }
 
 export async function expectSelectedOption(
@@ -59,7 +64,10 @@ export async function expectSelectedOption(
   triggerNameOrLocator: Trigger,
   value: string,
 ): Promise<void> {
-  const { trigger, listbox } = await openListbox(scope, triggerNameOrLocator);
+  const { trigger, listbox, controlled } = await openListbox(
+    scope,
+    triggerNameOrLocator,
+  );
 
   await expect(optionForValue(listbox, value)).toHaveAttribute(
     "aria-selected",
@@ -67,4 +75,5 @@ export async function expectSelectedOption(
   );
   await optionForValue(listbox, value).press("Escape");
   await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  await controlled.waitFor({ state: "detached" });
 }

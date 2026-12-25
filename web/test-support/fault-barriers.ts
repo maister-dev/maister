@@ -1,6 +1,9 @@
+import type { Db } from "@/lib/execution-host/db";
 import type { Pool } from "pg";
 
 import { randomInt, randomUUID } from "node:crypto";
+
+import { sql, type SQL } from "drizzle-orm";
 
 import { poll } from "./durable-workers-ledger";
 import { retryIdempotentPostgresOperation } from "./pg-container";
@@ -200,4 +203,86 @@ export async function holdDatabaseWrite(input: {
       return closing;
     },
   };
+}
+
+/**
+ * Open independent transactions in reverse order. Each writer commits only
+ * after PostgreSQL confirms the reader is blocked on its FOR SHARE lock.
+ * Use single-row writes that change the tuple version without changing access.
+ */
+export async function readAcrossWriters<T>(
+  db: Db,
+  caseId: string,
+  writes: readonly SQL[],
+  read: () => Promise<T>,
+): Promise<T> {
+  let pending: Promise<T> | undefined;
+  let finished = false;
+
+  async function hold(index: number): Promise<void> {
+    if (index < 0) {
+      pending = read();
+      const finish = (): void => {
+        finished = true;
+      };
+
+      void pending.then(finish, finish);
+
+      return;
+    }
+    await db.transaction(async (tx) => {
+      const result = await tx.execute(writes[index]);
+
+      if (result.rowCount !== 1)
+        throw new FaultBarrierError(
+          `${caseId}: expected one contested row at ${index}`,
+        );
+      await hold(index - 1);
+      const backendPid = await poll(
+        async () => {
+          if (finished)
+            throw new FaultBarrierError(
+              `${caseId}: read ended before barrier ${index}`,
+            );
+          await tx.execute(sql`SELECT pg_stat_clear_snapshot()`);
+          const waiting = await tx.execute<{ pid: number }>(sql`
+            SELECT pid FROM pg_stat_activity
+            WHERE datname = current_database()
+              AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+              AND query ILIKE '%for share%'`);
+
+          if (waiting.rows.length > 1)
+            throw new FaultBarrierError(
+              `${caseId}: ambiguous blocked reader at ${index}`,
+            );
+
+          return waiting.rows[0]?.pid;
+        },
+        5_000,
+        `${caseId}: blocked snapshot at ${index}`,
+        25,
+      );
+
+      recordFaultEvent(caseId, "snapshot-writer-releasing", {
+        backendPid,
+        index,
+      });
+    });
+  }
+
+  try {
+    await hold(writes.length - 1);
+  } catch (error) {
+    const [result] = await Promise.allSettled([pending]);
+
+    if (result.status === "rejected")
+      throw new AggregateError(
+        [error, result.reason],
+        `${caseId}: writer and reader failed`,
+      );
+    throw error;
+  }
+  if (!pending) throw new FaultBarrierError(`${caseId}: read never started`);
+
+  return pending;
 }

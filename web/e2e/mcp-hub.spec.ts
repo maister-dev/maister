@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 
 import { chooseSelectOption } from "./_seed/select-field";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadReviewBoard } from "./_seed/fixtures";
 
 // ADR-129 (W-D, T6.5): the project MCP hub end-to-end. Drives the board
 // `?tab=mcps` write surfaces through the app as the seeded admin: catalog a
@@ -18,7 +18,7 @@ const MCP_ID = "e2e-hub-github";
 test("E2E-UIB-13 admin catalogs, trusts, connects and disconnects a platform MCP via the hub", async ({
   page,
 }) => {
-  const board = loadFixtures().byKey.board;
+  const board = loadReviewBoard();
 
   // --- Catalog a stdio platform MCP server (admin /mcps, mirrors m27).
   await page.goto("/mcps");

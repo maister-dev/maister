@@ -24,6 +24,11 @@ import {
   vi,
 } from "vitest";
 
+import {
+  delegationAgent,
+  delegationCoordinator,
+  insertDelegationMember,
+} from "@/test-support/delegation-tree";
 import { bindQueuedDelegationResponse } from "@/test-support/queued-delegation";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import * as schemaModule from "@/lib/db/schema";
@@ -218,22 +223,30 @@ async function seedChildWithAgentToken(
   const rootRunId = randomUUID();
   const runId = randomUUID();
 
-  await pool.query(
-    `INSERT INTO "runs" ("id", "run_kind", "agent_id", "project_id",
-       "status", "flow_version", "flow_revision", "root_run_id")
-     VALUES ($1, 'agent', $2, $3, 'Running', 'agent', 'manual', $1)`,
-    [rootRunId, agentId, projectId],
+  await insertDelegationMember(
+    db,
+    delegationAgent({
+      id: rootRunId,
+      projectId,
+      agentId,
+      parentRunId: null,
+      rootRunId,
+    }),
   );
   await pool.query(
     `INSERT INTO "run_sessions" ("id", "run_id", "session_name", "runner_snapshot", "runner_id")
      VALUES ($1, $2, 'default', '{"capabilityAgent":"claude"}'::jsonb, $3)`,
     [randomUUID(), rootRunId, executorId],
   );
-  await pool.query(
-    `INSERT INTO "runs" ("id", "run_kind", "agent_id", "project_id",
-       "status", "flow_version", "flow_revision", "parent_run_id", "root_run_id")
-     VALUES ($1, 'agent', $2, $3, 'Running', 'agent', 'manual', $4, $4)`,
-    [runId, agentId, projectId, rootRunId],
+  await insertDelegationMember(
+    db,
+    delegationAgent({
+      id: runId,
+      projectId,
+      agentId,
+      parentRunId: rootRunId,
+      rootRunId,
+    }),
   );
   await pool.query(
     `INSERT INTO "run_sessions" ("id", "run_id", "session_name", "runner_snapshot", "runner_id")
@@ -256,11 +269,15 @@ async function seedOrchestratorRun(
 ): Promise<{ runId: string; secret: string }> {
   const runId = randomUUID();
 
-  await pool.query(
-    `INSERT INTO "runs" ("id", "run_kind", "project_id",
-       "status", "flow_version", "flow_revision", "root_run_id")
-     VALUES ($1, 'flow', $2, 'Running', 'v1', 'manual', $1)`,
-    [runId, projectId],
+  await insertDelegationMember(
+    db,
+    delegationCoordinator({
+      id: runId,
+      projectId,
+      taskId: null,
+      parentRunId: null,
+      rootRunId: runId,
+    }),
   );
 
   await pool.query(

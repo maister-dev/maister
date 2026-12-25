@@ -1,8 +1,7 @@
 import type { DomainEventRow } from "@/lib/db/schema";
 
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
@@ -13,6 +12,7 @@ import {
   afterEach,
   beforeAll,
   beforeEach,
+  onTestFinished,
   describe,
   expect,
   it,
@@ -20,7 +20,6 @@ import {
 } from "vitest";
 import { eq } from "drizzle-orm";
 
-import { awaitTokenAuditWrites } from "@/test-support/token-audit-quiescence";
 import {
   bindQueuedDelegationResponse,
   commitDelegatedDispatchForRunChecks,
@@ -30,7 +29,7 @@ import {
   delegateRequest,
   enrollNativeDelegationParent,
   type DelegationSeedCtx,
-  resetDelegationFixture,
+  startGitDelegationCase,
   seedAgent,
   seedChildRun,
   seedFlow,
@@ -43,17 +42,16 @@ import {
   memoryExecutionHosts,
 } from "@/test-support/fake-execution-host";
 import {
-  startMainPostgresTestDb,
-  type StartedPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
 } from "@/test-support/pg-container";
 import { runs } from "@/lib/db/schema";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { buildAgentPrompt, launchAgentRun } from "@/lib/agents/launch";
 
-let testDatabase: StartedPostgresTestDb;
+let template: PostgresTestDbTemplate;
 let pool: Pool;
 let db: NodePgDatabase;
-let agentsRoot: string;
 let ctx: DelegationSeedCtx;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
@@ -87,27 +85,9 @@ let messagePost: typeof import("@/app/api/v1/ext/runs/message/route").POST;
 let promotePost: typeof import("@/app/api/v1/ext/runs/promote/route").POST;
 
 beforeAll(async () => {
-  agentsRoot = await mkdtemp(path.join(os.tmpdir(), "maister-deleg-flow-"));
-  testDatabase = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "ext_delegate_flow_arm_test",
   });
-  pool = testDatabase.pool;
-  db = testDatabase.db;
-  // ADR-166: every launch places the run on the local execution host; the
-  // fake host's session listing + teardown ride this suite's supervisor spies
-  // so the wire-level assertions keep their shape.
-  const supervisor = await import("@/lib/supervisor-client");
-  const fake = createFakeExecutionHost();
-
-  Object.assign(fake.transport, {
-    listSessions: () => supervisor.listSessions(),
-    deleteSession: async (sessionId: string) => {
-      await deleteSessionSpy(sessionId);
-
-      return { outcome: "terminated" as const };
-    },
-  });
-  await fakeExecutionHosts(db, { fake });
 
   ({ issueOrchestratorRunToken } = await import("@/lib/agents/tokens"));
   const delegatePostEndpoint = (
@@ -127,11 +107,7 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
-  try {
-    await awaitTokenAuditWrites();
-  } finally {
-    await testDatabase?.stop();
-  }
+  await template?.stop();
 });
 
 let orchestratorTaskId: string;
@@ -150,12 +126,25 @@ beforeEach(async () => {
   vi.spyOn(scheduler, "promoteNextPending").mockResolvedValue({
     promotedRunId: null,
   });
-  ctx = await resetDelegationFixture({
-    pool,
-    db,
-    agentsRoot,
-    withGitRepo: true,
+  ctx = await startGitDelegationCase(template);
+  db = ctx.db;
+  pool = ctx.pool;
+  // ADR-166: every launch places the run on the local execution host; the
+  // fake host's session listing + teardown ride this suite's supervisor spies
+  // so the wire-level assertions keep their shape.
+  const supervisor = await import("@/lib/supervisor-client");
+  const fake = createFakeExecutionHost();
+
+  Object.assign(fake.transport, {
+    listSessions: () => supervisor.listSessions(),
+    deleteSession: async (sessionId: string) => {
+      await deleteSessionSpy(sessionId);
+
+      return { outcome: "terminated" as const };
+    },
   });
+  await fakeExecutionHosts(db, { fake });
+  onTestFinished(() => fake.waitForCanonicalEvents());
 
   ({ flowId } = await seedFlow(ctx, { flowRefId: "delegated-flow" }));
 
@@ -171,7 +160,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  delete process.env.MAISTER_MAX_ORCHESTRATOR_FANOUT;
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
@@ -470,10 +459,10 @@ it.each(["task", "run"] as const)(
 
     await seedFlow(ctx, {
       flowRefId: "native-driver-flow",
-      installedPath: agentsRoot,
+      installedPath: ctx.agentsRoot,
       resolvedRevision: "rev-pkg-1",
     });
-    const sourcePath = path.join(agentsRoot, "maister-agents", "driver.md");
+    const sourcePath = path.join(ctx.agentsRoot, "maister-agents", "driver.md");
 
     await writeFile(
       sourcePath,
@@ -722,7 +711,7 @@ describe("run_delegate flow arm (ADR-163 REQ-07..REQ-13)", () => {
     const facadeAgentId = await seedAgent(ctx, { id: "facade" });
 
     await writeFile(
-      path.join(agentsRoot, "maister-agents", "facade.md"),
+      path.join(ctx.agentsRoot, "maister-agents", "facade.md"),
       "---\nname: Facade\ndescription: governed Flow facade\nkind: code_delivery\nworkspace: worktree\nmode: session\ntriggers: [manual]\nrisk_tier: read_only\nflow: facade-flow\n---\nFollow the exact delegated task.\n",
       "utf8",
     );
@@ -740,7 +729,7 @@ describe("run_delegate flow arm (ADR-163 REQ-07..REQ-13)", () => {
     ).rows[0].id as string;
     const facadeFlow = await seedFlow(ctx, {
       flowRefId: "facade-flow",
-      installedPath: agentsRoot,
+      installedPath: ctx.agentsRoot,
       resolvedRevision: "rev-pkg-1",
     });
     const rawEndpoint = (await import("@/app/api/v1/ext/runs/delegate/route"))
@@ -1255,7 +1244,7 @@ describe("run_delegate flow arm — failure and crash windows (ADR-163 REQ-21)",
   // both visible, bounded by the shared cap. Pinned so a future change that
   // silently dedups (or silently stops bounding) fails loudly.
   it("W7: a duplicate delegation produces a SECOND governed child, and the cap still bites", async () => {
-    process.env.MAISTER_MAX_ORCHESTRATOR_FANOUT = "2";
+    vi.stubEnv("MAISTER_MAX_ORCHESTRATOR_FANOUT", "2");
 
     const first = await delegatePost(
       delegateRequest(secret, flowDelegation()),
@@ -1493,7 +1482,7 @@ describe("run_delegate flow arm — failure and crash windows (ADR-163 REQ-21)",
 
 describe("run_delegate — the admission cap is shared across kinds at the route (ADR-163 D3)", () => {
   it("an AGENT delegation is refused once the orchestrator's live FLOW children fill the cap", async () => {
-    process.env.MAISTER_MAX_ORCHESTRATOR_FANOUT = "1";
+    vi.stubEnv("MAISTER_MAX_ORCHESTRATOR_FANOUT", "1");
 
     await seedChildRun(ctx, {
       parentRunId,
@@ -1632,7 +1621,7 @@ describe("tool support by child kind (ADR-163 D2 / REQ-14)", () => {
   // The human stop path (UI / node-interrupt) keeps Review and emits run.review
   // (step 1); only the token path abandons.
   it("run_cancel ABANDONS a flow child: run.abandoned carries parentRunId and the fan-out slot is freed", async () => {
-    process.env.MAISTER_MAX_ORCHESTRATOR_FANOUT = "1";
+    vi.stubEnv("MAISTER_MAX_ORCHESTRATOR_FANOUT", "1");
 
     const res = await delegatePost(
       delegateRequest(secret, flowDelegation()),

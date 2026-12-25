@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 import { expectSelectedOption } from "./_seed/select-field";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadScratchProject } from "./_seed/fixtures";
 
 // FR-D (T5.2): the unified token-aware composer's interactive behaviour is
 // e2e-only (the unit lane has no DOM). Exercises the `/` trigger → suggestion
@@ -9,7 +9,7 @@ import { loadFixtures } from "./_seed/fixtures";
 test("E2E-UIB-04 capability composer: typing / opens the suggestion popup and inserts a chip", async ({
   page,
 }) => {
-  const fx = loadFixtures().byKey.scratch;
+  const fx = loadScratchProject();
 
   // The composer's autocomplete is gated on the catalog fetch — await it so the
   // `/` keystroke deterministically has items (no race).

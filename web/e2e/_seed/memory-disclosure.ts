@@ -6,7 +6,7 @@ import { expect } from "@playwright/test";
 import { z } from "zod";
 
 import { withE2EDb } from "./db";
-import { loadFixtures } from "./fixtures";
+import { loadBrowserBase, loadWorkbench } from "./fixtures";
 
 type Fact = Readonly<{
   id: string;
@@ -68,7 +68,8 @@ function snapshotItem(fact: Fact) {
 }
 
 export async function seedDisclosureHistory(page: Page, testInfo: TestInfo) {
-  const { adminPassword, users, byKey } = loadFixtures();
+  const { adminPassword, users } = loadBrowserBase();
+  const workbench = loadWorkbench();
   const viewerId = randomUUID();
   const email = `disclosure-${viewerId}@example.test`;
   const visibleProjectId = randomUUID();
@@ -96,7 +97,7 @@ export async function seedDisclosureHistory(page: Page, testInfo: TestInfo) {
       rows: [run],
     } = await pool.query<{ project_id: string }>(
       "SELECT project_id FROM runs WHERE id=$1",
-      [byKey.m22.runId],
+      [workbench.runId],
     );
 
     if (!run) throw new Error("Missing E2E m22 source run");
@@ -182,6 +183,7 @@ export async function seedDisclosureHistory(page: Page, testInfo: TestInfo) {
       );
       const space = randomUUID();
       const question = randomUUID();
+      const answer = randomUUID();
 
       await client.query(
         "INSERT INTO spaces(id,slug,name,created_by_user_id) VALUES($1,$2,'Memory space',$3)",
@@ -192,8 +194,8 @@ export async function seedDisclosureHistory(page: Page, testInfo: TestInfo) {
         [space, viewerId],
       );
       await client.query(
-        `INSERT INTO space_discussions(id,scope_kind,space_id,title,created_by_user_id,last_event_seq)
-        VALUES($1,'space',$2,'Workspace discussion',$3,2)`,
+        `INSERT INTO space_discussions(id,scope_kind,space_id,title,created_by_user_id)
+        VALUES($1,'space',$2,'Workspace discussion',$3)`,
         [ids.discussion, space, viewerId],
       );
       await client.query(
@@ -209,13 +211,29 @@ export async function seedDisclosureHistory(page: Page, testInfo: TestInfo) {
       await client.query(
         `INSERT INTO space_discussion_messages(id,discussion_id,seq,role,turn_id,scope_generation,context_epoch,body)
         VALUES($1,$2,2,'assistant',$3,1,1,'Workspace reply')`,
-        [randomUUID(), ids.discussion, ids.spaceTurn],
+        [answer, ids.discussion, ids.spaceTurn],
+      );
+      // SSR resumes SSE at last_event_seq. A cursor without its event forces
+      // a cursor_expired reset and unmounts the message during interaction.
+      await client.query(
+        `WITH emitted AS (
+           INSERT INTO space_discussion_events
+             (discussion_id,seq,event_type,change_kind,entity_id,scope_generation,context_epoch)
+           VALUES ($1,1,'discussion.changed','message_created',$2,1,1),
+                  ($1,2,'discussion.changed','turn_started',$3,1,1),
+                  ($1,3,'discussion.changed','message_created',$4,1,1),
+                  ($1,4,'discussion.changed','turn_settled',$3,1,1)
+           RETURNING seq
+         )
+         UPDATE space_discussions SET last_event_seq=(SELECT max(seq) FROM emitted)
+         WHERE id=$1`,
+        [ids.discussion, question, ids.spaceTurn, answer],
       );
 
       await client.query(
         `INSERT INTO runs(id,project_id,task_id,flow_id,run_kind,status,flow_version,flow_revision,current_step_id)
         SELECT $1,project_id,task_id,flow_id,'flow','Done',flow_version,flow_revision,'implement' FROM runs WHERE id=$2`,
-        [ids.flow, byKey.m22.runId],
+        [ids.flow, workbench.runId],
       );
       await client.query(
         `INSERT INTO node_attempts(id,run_id,node_id,node_type,attempt,status,started_at)

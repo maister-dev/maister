@@ -191,9 +191,14 @@ export async function measureInstalledControl(options: Readonly<{
       const permission = async () => (await database.pool.query<{ id: string }>(
         "SELECT id FROM hitl_requests WHERE run_id=$1 AND kind='permission' AND responded_at IS NULL", [runId],
       )).rows[0];
+      const permissionStarted = performance.now();
+      let polls = 0;
+      let recoveryRequests = 0;
+      let recoveryReplies = 0;
       try {
         // A materialization reply can go missing before the timed HITL request even exists.
         await expect.poll(async () => {
+          polls++;
           const input = await permission();
           if (input) return input;
           const { rowCount } = await database.pool.query(
@@ -204,24 +209,48 @@ export async function measureInstalledControl(options: Readonly<{
                AND (next_attempt_at IS NULL OR next_attempt_at <= statement_timestamp())`,
             [runId, new Date(Date.now() - DELIVERING_IN_FLIGHT_GRACE_MS)],
           );
-          if (rowCount) await options.requestRecovery();
+          if (rowCount) {
+            recoveryRequests++;
+            await options.requestRecovery();
+            recoveryReplies++;
+          }
           return undefined;
         }, { timeout: DELIVERING_IN_FLIGHT_GRACE_MS + 45_000, intervals: [250, 500, 1_000, 2_500, 5_000] }).toBeDefined();
       } catch (error) {
-        const { rows: commands } = await database.pool.query(
-          `SELECT c.kind,c.state,c.attempts,c.transport_state,c.application_state,
-            coalesce(c.last_error->'details'->>'reason',c.last_error->>'reason') AS reason,
-            lease.generation,lease.mode,lease.closed_at IS NOT NULL AS closed
-           FROM execution_commands c LEFT JOIN execution_host_delivery lease ON lease.host_id=c.execution_host_id
-           WHERE c.run_id=$1 ORDER BY c.created_at`, [runId],
-        );
-        const { rows: relays } = await database.pool.query(
-          `SELECT request->>'operation' AS operation,state,transfer_claimed,
-             expires_at > statement_timestamp() AS still_current
-           FROM execution_host_read_relays
-           WHERE host_id=$1 ORDER BY created_at DESC LIMIT 16`, [hostId],
-        );
-        console.log(JSON.stringify({ event: "stage-d-control-permission-timeout", runId, commands, relays }));
+        const elapsedMs = Math.round(performance.now() - permissionStarted);
+        try {
+          const { rows: commands } = await database.pool.query<{ id: string }>(
+            `SELECT c.id, c.delivering_since, c.updated_at, c.next_attempt_at,
+              statement_timestamp() AS observed_at, c.kind,c.state,c.attempts,c.transport_state,c.application_state,
+              coalesce(c.last_error->'details'->>'reason',c.last_error->>'reason') AS reason,
+              lease.generation,lease.mode,lease.closed_at IS NOT NULL AS closed
+             FROM execution_commands c LEFT JOIN execution_host_delivery lease ON lease.host_id=c.execution_host_id
+             WHERE c.run_id=$1 ORDER BY c.created_at DESC, c.id DESC LIMIT 33`, [runId],
+          );
+          const { rows: relays } = await database.pool.query(
+            `SELECT request->>'operation' AS operation,state,transfer_claimed,
+               expires_at > statement_timestamp() AS still_current
+             FROM execution_host_read_relays
+             WHERE host_id=$1 ORDER BY created_at DESC LIMIT 16`, [hostId],
+          );
+          const observations = commands.slice(0, 32).reverse().map((command) => {
+            const native = receipt.get(command.id);
+            return {
+              ...command,
+              native: native ? {
+                sameRun: native.run_id === runId, phase: native.phase, status: native.http_status,
+                receivedAt: native.received_at, completedAt: native.completed_at,
+              } : null,
+            };
+          });
+          console.log(JSON.stringify({
+            event: "stage-d-control-permission-timeout", runId, mode, hostId,
+            elapsedMs, polls, recoveryRequests, recoveryReplies, graceMs: DELIVERING_IN_FLIGHT_GRACE_MS,
+            commands: observations, commandsTruncated: commands.length > 32, relays,
+          }));
+        } catch (diagnosticError) {
+          throw new AggregateError([error, diagnosticError], "Stage D permission wait and diagnostics failed");
+        }
         throw error;
       }
       const input = await permission();

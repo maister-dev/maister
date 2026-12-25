@@ -38,6 +38,7 @@ import {
   clearWorkbenchGitTables,
   runRow,
   seedWorkbenchRun,
+  type WorkbenchRunSeed,
   workspaceRow,
 } from "@/test-support/workbench-git-seed";
 
@@ -154,7 +155,7 @@ function post(runId: string, body: unknown = {}) {
 // A run whose branch is published under its public name with an open PR.
 async function prRun(
   opts: {
-    status?: string;
+    status?: WorkbenchRunSeed["status"];
     runKind?: "flow" | "agent";
     prUrl?: string | null;
     prState?: "open" | "merged" | "closed" | null;
@@ -301,7 +302,7 @@ describe("POST /api/runs/{runId}/pr/finalize", () => {
     );
   });
 
-  it.each(["Crashed", "Abandoned"])(
+  it.each(["Crashed", "Abandoned"] as const)(
     "finalizes a %s run as it does a Failed one",
     async (status) => {
       const run = await prRun({ status });

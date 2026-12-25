@@ -31,8 +31,6 @@ import type { ExecutionCommand } from "@/lib/db/schema";
 import type { ExecutionHosts } from "@/lib/execution-host/client";
 import type { RealSupervisor } from "@/test-support/real-supervisor";
 
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { and, asc, eq } from "drizzle-orm";
@@ -43,19 +41,9 @@ import { startAgentContinuationWorker } from "@/lib/agents/continuation-worker";
 import { startAgentSession } from "@/lib/agents/launch";
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import { setDefaultTransportForTests } from "@/lib/execution-host/default-transport";
-import { canonicalProjectors } from "@/lib/execution-host/events/projection-runtime";
-import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
-import {
-  startProjectionWorker,
-  type ProjectionWorker,
-} from "@/lib/execution-host/events/projection-worker";
 import { permissionCheckpointOrder } from "@/lib/execution-host/permission-handoff-evidence";
 import { mintPlacement } from "@/lib/execution-host/placement";
-import { resetRegistrarStateForTests } from "@/lib/execution-host/registrar";
-import {
-  localHost,
-  resetResolverForTests,
-} from "@/lib/execution-host/resolver";
+import { localHost } from "@/lib/execution-host/resolver";
 import { runFlow } from "@/lib/flows/runner";
 import { runSweepTick } from "@/lib/runs/keepalive-sweeper";
 import { bumpKeepalive } from "@/lib/runs/state-transitions";
@@ -63,28 +51,24 @@ import { getHitlInbox } from "@/lib/queries/hitl";
 import { respondToHitl, type HitlActor } from "@/lib/services/hitl";
 import { resolveHitlErrorMessage } from "@/lib/ui-error-message";
 import { seedAgentRun } from "@/test-support/agent-run-seed";
+import { ownedTempDirectory } from "@/test-support/worktree-test-root";
+import { startPromptOwnerProjection } from "@/test-support/prompt-owner-projection";
 import { addWorktree, initRepo } from "@/test-support/git-fixture";
 import { seedGraphRun } from "@/test-support/graph-run-seed";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
-import {
-  startRealSupervisor,
-  useRealSupervisorUrl,
-} from "@/test-support/real-supervisor";
+import { startRealSupervisor } from "@/test-support/real-supervisor";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const schema = fullSchema as unknown as Record<string, any>;
 
 let testDatabase: StartedPostgresTestDb;
-let projectionWorker: ProjectionWorker;
+const resources = new AsyncDisposableStack();
 let db: Db;
 let sup: RealSupervisor;
-let restoreUrl: () => void = () => {};
 let hosts: ExecutionHosts;
-const previousWorktreesRoot = process.env.MAISTER_WORKTREES_ROOT;
-const previousRuntimeRoot = process.env.MAISTER_RUNTIME_ROOT;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 vi.mock("@/lib/authz", () => ({
@@ -365,8 +349,9 @@ beforeAll(async () => {
   testDatabase = await startMainPostgresTestDb({
     databaseName: "adr180_deadline_test",
   });
+  resources.defer(() => testDatabase.stop());
   db = testDatabase.db as unknown as Db;
-  const journalDir = await mkdtemp(join(tmpdir(), "adr180-journal-"));
+  const journalDir = await ownedTempDirectory(resources, "adr180-journal-");
 
   sup = await startRealSupervisor({
     fixture: "mock-acp-adapter-resumable.mjs",
@@ -379,35 +364,21 @@ beforeAll(async () => {
       MAISTER_PERMISSION_MAX_HOURS: "0.00222",
     },
   });
-  restoreUrl = useRealSupervisorUrl(sup.url);
+  resources.defer(() => sup.kill());
   // The agent launcher resolves its roots from the environment, and the host
   // adopts only workspaces under its own roots.
-  process.env.MAISTER_WORKTREES_ROOT = join(sup.runtimeRoot, "worktrees");
-  process.env.MAISTER_RUNTIME_ROOT = join(sup.runtimeRoot, "manager");
+  resources.defer(() => {
+    vi.unstubAllEnvs();
+  });
+  vi.stubEnv("MAISTER_WORKTREES_ROOT", join(sup.runtimeRoot, "worktrees"));
+  vi.stubEnv("MAISTER_RUNTIME_ROOT", join(sup.runtimeRoot, "manager"));
   setDefaultTransportForTests(null);
-  resetRegistrarStateForTests();
-  resetResolverForTests();
+  startPromptOwnerProjection(resources, db, sup.url);
   await db.insert(schema.users).values({ id: "u-1", email: "u-1@test.local" });
   hosts = createExecutionHosts({ db });
-  projectionWorker = startProjectionWorker({
-    db,
-    projectors: canonicalProjectors,
-  });
 }, 180_000);
 
-afterAll(async () => {
-  restoreUrl();
-  if (previousWorktreesRoot === undefined)
-    delete process.env.MAISTER_WORKTREES_ROOT;
-  else process.env.MAISTER_WORKTREES_ROOT = previousWorktreesRoot;
-  if (previousRuntimeRoot === undefined)
-    delete process.env.MAISTER_RUNTIME_ROOT;
-  else process.env.MAISTER_RUNTIME_ROOT = previousRuntimeRoot;
-  await stopRuntimeEventConsumers();
-  await projectionWorker?.stop();
-  await sup?.kill();
-  await testDatabase?.stop();
-});
+afterAll(() => resources.disposeAsync());
 
 describe("permission deadline — one owner (ADR-180)", () => {
   // BLOCKING PREFLIGHT. If a terminal `session.exited` row carries a null

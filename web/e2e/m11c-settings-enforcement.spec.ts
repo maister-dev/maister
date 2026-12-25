@@ -17,47 +17,22 @@
 //     browser case checks actionable node/class copy and the zero-effect path.
 import type { NodeEnforcementRefusal } from "@/lib/flows/enforcement-refusal";
 
-import { readFileSync } from "node:fs";
-import path from "node:path";
-
 import { test, expect } from "@playwright/test";
 
+import { loadReview } from "./_seed/review-fixtures";
 import { singleValue } from "./_seed/db";
-
-type VisibleFixture = {
-  runId: string;
-  hitlRequestId: string;
-  projectSlug: string;
-  branch: string;
-  worktreePath: string;
-};
-
-type RefuseFixture = {
-  projectSlug: string;
-  taskId: string;
-  nodeId: string;
-  refusedClass: string;
-};
-
-function loadFixtures(): {
-  m11cVisible: VisibleFixture;
-  m11cRefuse: RefuseFixture;
-} {
-  const all = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
-  ) as { byKey: { m11cVisible: VisibleFixture; m11cRefuse: RefuseFixture } };
-
-  return all.byKey;
-}
 
 test("scenario A — node settings are visible on the run-detail panel", async ({
   page,
 }) => {
-  const { m11cVisible: fx } = loadFixtures();
+  const fx = loadReview("m11cVisible");
 
   await page.goto(`/runs/${fx.runId}?inspector=open`);
 
-  const inspector = page.getByTestId("run-inspector");
+  const inspector = page.getByRole("region", {
+    name: "Run inspector",
+    exact: true,
+  });
   const flow = inspector.getByRole("tab", { name: "Flow", exact: true });
 
   await flow.click();
@@ -67,7 +42,7 @@ test("scenario A — node settings are visible on the run-detail panel", async (
     .locator("summary", { hasText: "Node settings" })
     .click();
 
-  const panel = page.getByRole("heading", {
+  const panel = inspector.getByRole("heading", {
     name: "Node settings",
     exact: true,
   });
@@ -92,7 +67,7 @@ test("scenario A — node settings are visible on the run-detail panel", async (
 test("scenario B — strict enforcement refuses the launch with CONFIG (no run created)", async ({
   page,
 }) => {
-  const { m11cRefuse: fx } = loadFixtures();
+  const fx = loadReview("m11cRefuse");
 
   await page.goto(`/projects/${fx.projectSlug}`);
 

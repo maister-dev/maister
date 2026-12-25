@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 
-import { loadFixtures } from "./_seed/fixtures";
+import { loadReviewBoard } from "./_seed/fixtures";
 
 // ADR-126 / T20 — the auto-promotion settings surface renders in a real browser.
 // The block ships defaults (master OFF + the four built-in lanes) for any project
@@ -12,7 +12,7 @@ test.describe("auto-promotion lanes settings (ADR-126)", () => {
   test("project settings shows the lane block with the master toggle, four built-in lanes, and a read-only deny-list", async ({
     page,
   }) => {
-    const fx = loadFixtures().byKey.board;
+    const fx = loadReviewBoard();
 
     await page.goto(`/projects/${fx.projectSlug}?tab=settings`);
 

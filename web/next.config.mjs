@@ -85,6 +85,13 @@ export default function configForPhase(phase) {
       ...productionConfig.experimental,
       turbopackFileSystemCacheForBuild: false,
       ...(profile === "cold-no-maps" && {
+        // Share dynamically imported server code across the isolation routes.
+        // Keep the full production route set and the release build unchanged.
+        ...(process.env.MAISTER_TEST_WEB_BUILD === "1" &&
+          process.env.MAISTER_TEST_WEB_ON_DEMAND_ROUTES === "1" && {
+            turbopackServerSideNestedAsyncChunking: true,
+            turbopackMinify: { server: false },
+          }),
         turbopackSourceMaps: false,
         turbopackInputSourceMaps: false,
       }),

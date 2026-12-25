@@ -28,7 +28,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       request.nextUrl.searchParams.get("lastEventId"),
   );
   const abort = new AbortController();
-  const signal = streamAbortSignal(request.signal, abort.signal);
+  const signal = streamAbortSignal(request, abort.signal);
   const encoder = new TextEncoder();
   const frames = librarianStreamFrames({
     db: getDb() as unknown as Db,

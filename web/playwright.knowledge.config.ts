@@ -20,7 +20,15 @@ export default defineConfig({
       name: "knowledge-firefox",
       testMatch:
         /(?:memory-knowledge-foundation|inbox|scratch-detail|company-brain|platform-agents-memory)\.spec\.ts$/,
-      use: { ...authed.use, ...devices["Desktop Firefox"] },
+      use: {
+        ...authed.use,
+        ...devices["Desktop Firefox"],
+        // Firefox has no Playwright clipboard permission names. Enable
+        // native async clipboard reads in this disposable profile only.
+        launchOptions: {
+          firefoxUserPrefs: { "dom.events.testing.asyncClipboard": true },
+        },
+      },
     },
   ],
 });

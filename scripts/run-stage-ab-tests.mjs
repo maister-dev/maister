@@ -1,17 +1,30 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { access, mkdtemp, readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { access, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { availableParallelism, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createInvocation, fixtureProcessEnvironment, FIXTURE_WATCHDOG, logInvocation, invocationFromEnvironment, invocationRecords, fixtureLogTail, registerProcess, registerSpawnedProcess, releaseInvocation, signalInvocationGroup } from "../web/test-support/process-invocation.ts";
 import { retainLaneReaper } from "../web/test-support/lane-reaper.ts";
 
 import { assertSupportedNode } from "../runtime/node-version.ts";
+import { assertExternalCollection, externalIntegrationFiles } from "./validate-external-collection.mjs";
+import { assertCaseInventory, caseInventory } from "./vitest-case-inventory.mjs";
 import { testMaxWorkers } from "./validation-resources.mjs";
 
 // Explicit owning seams make a renamed or undiscovered suite fail the lane.
+// Remote operational agent controls (ADR-251) — balanced 2 per shard across 3 shards.
+export const remoteOperationalControls = [
+  "lib/agents/__tests__/remote-operational.integration.test.ts",
+  "lib/agents/__tests__/remote-triager.integration.test.ts",
+  "lib/agents/__tests__/remote-intake.integration.test.ts",
+  "lib/specialist-assignments/__tests__/remote-company.integration.test.ts",
+  "lib/execution-host/__tests__/operational-profiles.integration.test.ts",
+  "lib/db/__tests__/remote-operational-upgrade.integration.test.ts",
+];
+
 export const laneSuites = {
   supervisor: [
     "host-identity", "runtime-event-outbox", "runtime-event-ack",
@@ -28,11 +41,12 @@ export const laneSuites = {
     // mandatory owning controls alongside the existing prompt-owner seams.
     "lib/__tests__/permission-crash-boundary.integration.test.ts",
     "lib/__tests__/reconcile-sweep.integration.test.ts",
-    "lib/db/__tests__/migration-0192-scratch-prompt-intent.integration.test.ts",
+    // Separate the two long prompt-owner suites under the three-way modulo split.
+    "lib/flows/graph/__tests__/prompt-owners.integration.test.ts",
     "lib/agents/__tests__/prompt-owners.integration.test.ts",
     "lib/agents/__tests__/finalization-transaction.integration.test.ts",
     "lib/agents/__tests__/turn-admission.integration.test.ts",
-    "lib/flows/graph/__tests__/prompt-owners.integration.test.ts",
+    "lib/db/__tests__/migration-0192-scratch-prompt-intent.integration.test.ts",
     "lib/flows/graph/__tests__/consensus-prompt-owners.integration.test.ts",
     "lib/flows/graph/__tests__/permission-resume.integration.test.ts",
     "lib/flows/graph/__tests__/gate-permission-resume.integration.test.ts",
@@ -94,13 +108,7 @@ export const laneSuites = {
     "lib/execution-host/__tests__/registration-intent.integration.test.ts",
     "lib/execution-host/__tests__/remote-registration.integration.test.ts",
     "lib/execution-host/__tests__/repository-read.integration.test.ts",
-    // Remote operational agent controls (ADR-251) — balanced 2 per shard across 3 shards.
-    "lib/agents/__tests__/remote-operational.integration.test.ts",
-    "lib/agents/__tests__/remote-triager.integration.test.ts",
-    "lib/agents/__tests__/remote-intake.integration.test.ts",
-    "lib/specialist-assignments/__tests__/remote-company.integration.test.ts",
-    "lib/execution-host/__tests__/operational-profiles.integration.test.ts",
-    "lib/db/__tests__/remote-operational-upgrade.integration.test.ts",
+    ...remoteOperationalControls,
   ],
   // AT-16: one real production web (fresh `next build`, `server.ts`) under a
   // kernel isolation driver against a real supervisor — runs alone because
@@ -159,6 +167,7 @@ export function isolationFiles(platform = process.platform) {
 /** Select routine integration suites without a dedicated CI owner. */
 export function webRemainderFiles(files) {
   const separatelyOwned = new Set([
+    ...externalIntegrationFiles(),
     ...laneSuites.web,
     ...isolationFiles("linux"),
     "test-support/__tests__/execution-ab-preflight.integration.test.ts",
@@ -328,6 +337,22 @@ export function isolationCaseTitles(file, platform = process.platform) {
     : titles;
 }
 
+export function assertCurrentReport(report, startedAt) {
+  assert(Number.isSafeInteger(report.startTime) && report.startTime >= startedAt, "Missing or stale Vitest receipt");
+  const count = report.testResults.reduce((total, suite) => total + suite.assertionResults.length, 0);
+
+  assert(count > 0 && count === report.numTotalTests && count === report.numPassedTests,
+    "Empty or partial Vitest receipt");
+}
+
+export function laneFailure(failure, cleanupErrors, signal) {
+  const primary = failure ?? (signal ? new Error(`A/B runner interrupted by ${signal}`) : undefined);
+  const errors = primary ? [primary, ...cleanupErrors] : cleanupErrors;
+
+  if (errors.length <= 1) return errors[0];
+  return new AggregateError(errors, "A/B execution and terminal cleanup failed");
+}
+
 export function validateLaneReport(report, files, platform = process.platform) {
   assert.equal(new Set(files).size, files.length, "A/B selected owning suite is duplicated");
   assert.equal(report.testResults.length, files.length, "A/B report suite count differs from selected owning suites");
@@ -367,6 +392,68 @@ export function validateLaneReport(report, files, platform = process.platform) {
 }
 
 export async function runStageAbLane({ slice, files = slice === "isolation" ? isolationFiles() : laneSuites[slice], workspace, evidenceDirectory = process.env.MAISTER_TEST_EVIDENCE_DIR, owningInvocation }) {
+  return runOwnedVitest({
+    slice, files, evidenceDirectory, owningInvocation,
+    buildWeb: slice === "isolation" && files.some(file => laneSuites.isolation.includes(file)),
+    command(reportPath, concurrency) {
+      const args = vitestArgs({ files, reportPath, concurrency });
+      if (workspace) args.push("--config", workspace);
+      return args;
+    },
+    validate: validateLaneReport,
+  });
+}
+
+export async function runExternalIntegration() {
+  const files = externalIntegrationFiles();
+  const reviewed = JSON.parse(await readFile(new URL("./external-integration-titles.json", import.meta.url), "utf8"));
+  assert.deepEqual(files, Object.keys(reviewed).sort(), "External owner inventory drift");
+  return runOwnedVitest({
+    slice: "web", files, buildWeb: true,
+    evidenceDirectory: process.env.MAISTER_TEST_EVIDENCE_DIR,
+    command: (reportPath, concurrency) => vitestArgs({ files, reportPath, concurrency }),
+    validate(report) {
+      validateLaneReport(report, files);
+      assertCaseInventory(reviewed, report, fileURLToPath(new URL("../web/", import.meta.url)), "integration");
+      const ids = assertExternalCollection("integration", report);
+      console.log(JSON.stringify({ event: "external-collection", ids, suites: files.length, passed: report.numPassedTests }));
+    },
+  });
+}
+
+export function validateStandaloneReceipt(receipt, invocationId, project, expectedFiles) {
+  assert.equal(receipt.invocationId, invocationId, "Foreign standalone receipt");
+  assert(receipt.selected > 0, "Empty standalone Web selection");
+  assert.deepEqual(receipt.projects, [project], "Unexpected standalone project");
+  assert.deepEqual(receipt.files, receipt.requested, "Incomplete Web collection");
+  assert.equal(receipt.passed, receipt.selected, "Incomplete standalone execution");
+  assert.equal(receipt.retries, 0, "Retried standalone Web case");
+  assert.match(receipt.digest, /^[a-f0-9]{64}$/);
+  assert.equal(receipt.executed, receipt.digest, "Changed standalone Web titles");
+  for (const file of expectedFiles)
+    assert.equal(receipt.files.filter(name => name === file).length, 1, "Missing or ambiguous Web selection: " + file);
+}
+
+export async function runStandaloneWeb(project, filters) {
+  assert(["integration", "qualification"].includes(project), "Unknown Web project");
+  const files = filters.filter(value => value.endsWith("." + project + ".test.ts") && !value.startsWith("-"));
+  const reporter = fileURLToPath(new URL("./standalone-case-reporter.mjs", import.meta.url));
+  const customReporter = filters.some(value => /^--reporter(?:=|$)/.test(value));
+  const customReport = customReporter || filters.some(value => /^--outputFile(?:[.=]|$)/.test(value));
+  return runOwnedVitest({
+    slice: "web", files, project, evidenceDirectory: process.env.MAISTER_TEST_EVIDENCE_DIR,
+    command(reportPath) {
+      return ["node_modules/vitest/vitest.mjs", "run", "--project", project, "--reporter=" + reporter,
+        ...(customReporter ? [] : ["--reporter=default"]),
+        ...(customReport ? [] : ["--reporter=json", "--outputFile=" + reportPath]), ...filters];
+    },
+    validate: customReport ? undefined : (report) => {
+      assert(report.success && report.numPassedTests > 0, "Empty or failed standalone Web selection");
+    },
+  });
+}
+
+async function runOwnedVitest({ slice, files, evidenceDirectory, owningInvocation, buildWeb, command, validate, project }) {
   const startedAt = Date.now();
   const defaultConcurrency = laneConcurrency(availableParallelism(), slice);
   const concurrency = Math.min(defaultConcurrency, testMaxWorkers(process.env) ?? defaultConcurrency);
@@ -378,7 +465,7 @@ export async function runStageAbLane({ slice, files = slice === "isolation" ? is
   // parent can reclaim exact resources even if this runner dies before IPC.
   if (owningInvocation) assert.deepEqual(invocationFromEnvironment(), owningInvocation,
     "A/B supplied invocation must match the inherited private lane capability");
-  await Promise.all(files.map((file) => access(join(cwd, file))));
+  await Promise.all(files.map((file) => access(resolve(cwd, file))));
   const directory = await mkdtemp(join(evidenceDirectory ?? tmpdir(), `maister-ab-${slice}-`));
   const invocation = owningInvocation ?? await createInvocation(directory);
   const reportPath = join(directory, "vitest.json");
@@ -387,15 +474,24 @@ export async function runStageAbLane({ slice, files = slice === "isolation" ? is
   // The outer lane owns the cold build budget. Real-Web suites must not
   // spend an individual case or hook timeout compiling the shared artifact.
   delete env.MAISTER_ISOLATION_WEB_BUILD_LOG;
-  if (slice === "isolation" && files.some((file) => laneSuites.isolation.includes(file))) {
+  if (buildWeb) {
     env.MAISTER_ISOLATION_WEB_BUILD_LOG = join(directory, "next-build.log");
   }
-  const args = ["--import", FIXTURE_WATCHDOG, ...vitestArgs({ files, reportPath, concurrency })];
-
-  if (workspace) args.push("--config", workspace);
+  const args = ["--import", FIXTURE_WATCHDOG, ...command(reportPath, concurrency)];
   let child;
   let escalation;
   let caughtSignal;
+  const observation = process.env.MAISTER_TEST_OBSERVATION_ID;
+  const recordLane = process.env.MAISTER_TEST_CI_RECEIPT === "1" && observation && !project && slice !== "isolation";
+  const timeModules = recordLane && slice === "web" && files.every(file => laneSuites.web.includes(file));
+  if (recordLane) args.push("--reporter=" + fileURLToPath(new URL("./case-failure-reporter.mjs", import.meta.url)));
+  if (timeModules) args.push("--reporter=" + fileURLToPath(new URL("./web-module-timing-reporter.mjs", import.meta.url)));
+  // Nested Vitest helpers cannot publish evidence for their outer lane.
+  delete env.MAISTER_TEST_CI_RECEIPT;
+  let phase = "setup";
+  let passed = null;
+  let digest = null;
+  let moduleMs = null;
   let failure;
   let status;
   const signalDeliveries = [];
@@ -439,25 +535,53 @@ export async function runStageAbLane({ slice, files = slice === "isolation" ? is
       platform: process.platform, slice, files, concurrency,
       requiredCases: files.flatMap((file) => isolationCaseTitles(file)),
     });
-    if (slice === "web") {
+    if (slice === "web" && project !== "qualification") {
+      phase = "build";
       const build = await runChild("pnpm", ["--filter", "@maister/mcp", "--fail-if-no-match", "build"], "build");
 
       assert.equal(build.code, 0, `Web integration MCP build failed (exit ${build.code ?? build.signal})`);
     }
     if (slice !== "supervisor") {
+      phase = "reaper";
       const reaper = await retainLaneReaper(acquisition.signal);
 
       logInvocation(invocation, "lane-reaper-retained", { role: "runner", caseName: slice, pid: process.pid, rootRole: "shared-reaper", containerId: reaper.containerId, sessionId: reaper.sessionId, outcome: "retained-until-runner-exit" });
     }
+    phase = "vitest";
+    const vitestStartedAt = Date.now();
     status = await runChild(process.execPath, args, "vitest");
     logInvocation(invocation, "lane-suite-complete", { pid: process.pid, caseName: slice, durationMs: Date.now() - startedAt });
     console.log(JSON.stringify({ slice, files, invocationId: invocation.id, ledger: invocation.directory, node: process.versions.node, bundledUndici: process.versions.undici, concurrency, reportPath, ...status }));
     assert.equal(caughtSignal, undefined, `A/B runner interrupted by ${caughtSignal}`);
     assert.equal(status.code, 0, "A/B integration runner failed");
-    const report = JSON.parse(await readFile(reportPath, "utf8"));
+    if (project) {
+      const receipt = JSON.parse(await readFile(join(invocation.directory, "standalone.json"), "utf8"));
+      validateStandaloneReceipt(receipt, invocation.id, project, files.map(file => resolve(cwd, file)));
+      console.log(JSON.stringify({ event: "standalone-selection", project, selected: receipt.selected,
+        filteredOrPending: receipt.filtered, digest: receipt.digest, fullLane: false }));
+    }
+    if (validate) {
+      phase = "collection";
+      const report = JSON.parse(await readFile(reportPath, "utf8"));
 
-    validateLaneReport(report, files);
-    console.log(JSON.stringify({ slice, passed: report.numPassedTests, suites: files.length, concurrency, reportPath }));
+      if (!project) assertCurrentReport(report, vitestStartedAt);
+      validate(report, files);
+      if (recordLane) {
+        const inventory = caseInventory(report, cwd, "integration");
+
+        digest = createHash("sha256").update(JSON.stringify(inventory)).digest("hex");
+        passed = report.numPassedTests;
+        if (timeModules) {
+          const rows = JSON.parse(await readFile(join(invocation.directory, "module-times.json"), "utf8"));
+          const durations = new Map(rows);
+          assert.equal(rows.length, files.length, "Wrong Web A/B timing count");
+          assert.equal(durations.size, files.length, "Duplicate Web A/B timings");
+          moduleMs = files.map(file => durations.get(resolve(cwd, file)));
+          assert(moduleMs.every(ms => Number.isSafeInteger(ms) && ms > 0), "Invalid Web A/B timing");
+        }
+      }
+      console.log(JSON.stringify({ slice, passed: report.numPassedTests, suites: report.testResults.length, concurrency, reportPath }));
+    }
   } catch (error) {
     failure = failure ? new AggregateError([failure, error], "A/B execution and signal failed") : error;
   } finally {
@@ -467,10 +591,16 @@ export async function runStageAbLane({ slice, files = slice === "isolation" ? is
     await Promise.all(signalDeliveries);
     const cleanupErrors = await releaseInvocation(invocation, "A/B invocation");
 
-    if (cleanupErrors.length) {
-      const cleanupFailure = cleanupErrors.length === 1 ? cleanupErrors[0] : new AggregateError(cleanupErrors, "A/B terminal cleanup failed");
+    if (!failure && !caughtSignal) phase = cleanupErrors.length ? "cleanup" : "complete";
+    failure = laneFailure(failure, cleanupErrors, caughtSignal);
+    if (recordLane) {
+      try {
+        const receipt = { observation, phase, files, passed, digest, moduleMs, concurrency, cleanupErrors: cleanupErrors.length };
 
-      failure = failure ? new AggregateError([failure, cleanupFailure], "A/B execution and cleanup failed") : cleanupFailure;
+        await writeFile(join(directory, "lane.json"), JSON.stringify(receipt), { flag: "wx", mode: 0o600 });
+      } catch (error) {
+        failure = laneFailure(failure, [error]);
+      }
     }
     process.off("SIGINT", onInterrupt);
     process.off("SIGTERM", onTerminate);
@@ -478,8 +608,15 @@ export async function runStageAbLane({ slice, files = slice === "isolation" ? is
   }
   if (failure) {
     try {
+      const emitted = new Set();
+      const maxLogs = 16;
       for (const record of await invocationRecords(invocation)) {
-        if (record.kind === "process" && record.logFile) {
+        if (record.kind === "process" && record.logFile && !emitted.has(record.logFile)) {
+          if (emitted.size >= maxLogs) {
+            logInvocation(invocation, "fixture-failure-truncated", { maxLogs, maxBytesPerLog: 16 * 1024 });
+            break;
+          }
+          emitted.add(record.logFile);
           logInvocation(invocation, "fixture-failure", { role: record.role, caseName: record.caseName, pid: record.identity.pid, pgid: record.identity.pgid, rootRole: record.rootRole, bootId: record.bootId, outcome: "failed", logTail: await fixtureLogTail(invocation, record.logFile) });
         }
       }

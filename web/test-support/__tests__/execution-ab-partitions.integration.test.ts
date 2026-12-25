@@ -208,6 +208,76 @@ async function assertOneApplication(id: string): Promise<void> {
   expect(messages).toEqual([{ content: "partition result" }]);
 }
 
+// Record committed token changes in the disposable P1 database. An aborted
+// application rolls back its audit row along with the domain effect.
+async function trackPromptClaims(): Promise<void> {
+  await database!.pool.query(`
+    CREATE TABLE s52_p1_claims (
+      seq bigint GENERATED ALWAYS AS IDENTITY, command_id text,
+      previous text, owner text, state text, reason text,
+      expired boolean, retry_due boolean
+    );
+    CREATE FUNCTION s52_p1_claim_change() RETURNS trigger LANGUAGE plpgsql AS $audit$
+    BEGIN
+      INSERT INTO s52_p1_claims(command_id, previous, owner, state, reason, expired, retry_due)
+      VALUES (NEW.id, OLD.application_claim_owner, NEW.application_claim_owner,
+        NEW.application_state, NEW.application_error->>'reason',
+        OLD.application_claim_expires_at <= clock_timestamp(),
+        OLD.application_next_retry_at <= clock_timestamp());
+      RETURN NEW;
+    END $audit$;
+    CREATE TRIGGER s52_p1_claim_change AFTER UPDATE ON execution_commands
+      FOR EACH ROW WHEN (OLD.kind = 'session.prompt' AND
+        OLD.application_claim_owner IS DISTINCT FROM NEW.application_claim_owner)
+      EXECUTE FUNCTION s52_p1_claim_change()`);
+}
+
+async function assertApplicationWriter(
+  id: string,
+  blockedOwner: string,
+): Promise<void> {
+  const { rows } = await database!.pool.query<{
+    previous: string | null;
+    owner: string | null;
+    state: string;
+    reason: string | null;
+    expired: boolean | null;
+    retry_due: boolean | null;
+  }>("SELECT * FROM s52_p1_claims WHERE command_id = $1 ORDER BY seq", [id]);
+  const start = rows.findIndex((row) => row.owner === blockedOwner);
+
+  expect(start, JSON.stringify(rows)).toBeGreaterThanOrEqual(0);
+  let owner: string | null = blockedOwner;
+
+  // The claim token identifies one attempt. Require an unbroken chain from
+  // the blocked writer to the sole commit, including proof of any handoff.
+  for (const change of rows.slice(start + 1, -1)) {
+    expect(change.previous).toBe(owner);
+    if (change.owner === null) {
+      expect(change).toMatchObject({
+        state: "pending",
+        reason: "prompt_owner_service_retry",
+      });
+    } else {
+      expect(change.state).toBe("applying");
+      expect(owner === null ? change.retry_due : change.expired).toBe(true);
+    }
+    owner = change.owner;
+  }
+  expect(owner).toBeTruthy();
+  expect(rows.at(-1)).toMatchObject({
+    previous: owner,
+    owner: null,
+    state: "applied",
+  });
+  const writer = await database!.pool.query<{ owner: string }>(
+    "SELECT owner FROM s52_application_audit WHERE command_id = $1",
+    [id],
+  );
+
+  expect(writer.rows).toEqual([{ owner }]);
+}
+
 beforeAll(async () => {
   const logs =
     process.env.MAISTER_TEST_EVIDENCE_DIR ??
@@ -385,6 +455,7 @@ describe("S5.2 production-boot fault partitions", () => {
   }, 180_000);
 
   it("P1: ACK dropped after host commit → web SIGKILL + restart → exactly one result, no duplicate session.prompt", async () => {
+    await trackPromptClaims();
     const admission = proxy!.arm(
       {
         caseId: "P1-command",
@@ -491,14 +562,10 @@ describe("S5.2 production-boot fault partitions", () => {
     const after = await command(reached.commandId!);
 
     expect(after.request_sha256).toBe(before.request_sha256);
-    const writer = await database!.pool.query<{ owner: string }>(
-      "SELECT owner FROM s52_application_audit WHERE command_id = $1",
-      [reached.commandId],
+    await assertApplicationWriter(
+      reached.commandId!,
+      claimed.rows[0]!.application_claim_owner!,
     );
-
-    expect(writer.rows).toEqual([
-      { owner: claimed.rows[0]!.application_claim_owner },
-    ]);
     const next = await api(`/api/scratch-runs/${after.run_id}/messages`, {
       method: "POST",
       headers: { "content-type": "application/json" },

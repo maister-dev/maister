@@ -2,6 +2,8 @@ import type { ChildProcess } from "node:child_process";
 import type { LinuxApplicationOutcome } from "./linux-isolation-protocol";
 import type { ProcessIdentity } from "./process-invocation";
 
+import { closeSync, fstatSync, openSync } from "node:fs";
+
 import pino from "pino";
 
 import {
@@ -22,6 +24,35 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
+// Node duplicates the descriptor into the child during spawn. The parent
+// also owns it if argument validation rejects the launch synchronously.
+export function spawnWithFixtureLog(
+  logFile: string,
+  launch: (logFd: number) => ChildProcess,
+): { child: ChildProcess; logStart: number } {
+  const fd = openSync(logFile, "a");
+  let result: { child: ChildProcess; logStart: number };
+
+  try {
+    const logStart = fstatSync(fd).size;
+
+    result = { child: launch(fd), logStart };
+  } catch (error) {
+    try {
+      closeSync(fd);
+    } catch (cleanup) {
+      throw new AggregateError(
+        [error, cleanup],
+        "Fixture launch and log release failed",
+      );
+    }
+    throw error;
+  }
+  closeSync(fd);
+
+  return result;
+}
+
 // Register the web or supervisor under its invocation before readiness.
 // Bound graceful shutdown with verified group escalation, then prove the group is empty.
 
@@ -34,7 +65,26 @@ export type OwnedFixture = {
   logTail(maxBytes: number): Promise<string>;
 };
 
+/** Only the current launch's log segment can attest a bind. */
+export async function fixtureHasBound(
+  listener: Readonly<{ logFile: string; offset: number }>,
+  identity: Readonly<{ bootId: string } | { pid: number }>,
+  port: number,
+): Promise<boolean> {
+  const marker = JSON.stringify({
+    event: "fixture-loopback-listening",
+    ...identity,
+    port,
+  });
+  const tail = await readLogTail(listener.logFile, 16 * 1024, listener.offset);
+
+  return tail.split("\n").includes(marker);
+}
+
+class RetiredBindFailure extends Error {}
+
 export type OwnedFixtureInput = {
+  logStart?: number;
   invocation: Invocation;
   child: ChildProcess;
   role: "supervisor" | "web";
@@ -111,7 +161,19 @@ export async function startOwnedFixture(
     } catch (archiveError) {
       failures.push(archiveError);
     }
-    throw new Error(`${role} startup failed\n${await readLogTail(logFile)}`, {
+    let tail = "";
+
+    try {
+      tail = await readLogTail(logFile, 16 * 1024, input.logStart);
+    } catch (diagnosticError) {
+      failures.push(diagnosticError);
+    }
+    const Failure =
+      failures.length === 1 && pid > 0 && /\bEADDRINUSE\b/.test(tail)
+        ? RetiredBindFailure
+        : Error;
+
+    throw new Failure(`${role} startup failed\n${tail}`, {
       cause: new AggregateError(failures, `${role} startup/cleanup`),
     });
   }
@@ -139,12 +201,18 @@ export async function startOwnedFixture(
           await signalInvocationProcess(invocation, capturedIdentity, signal);
         // Closure and namespace status are separate: a rejected status frame
         // must still contain the captured child and preserve its log.
-        await Promise.race([
-          nativeOutcome,
-          new Promise<void>((resolve) => {
-            setTimeout(resolve, input.killGraceMs).unref();
-          }),
-        ]);
+        let grace: NodeJS.Timeout | undefined;
+
+        try {
+          await Promise.race([
+            nativeOutcome,
+            new Promise<void>((resolve) => {
+              grace = setTimeout(resolve, input.killGraceMs).unref();
+            }),
+          ]);
+        } finally {
+          clearTimeout(grace);
+        }
         if (!leaderGone()) {
           await signalInvocationGroup(invocation, pid, "SIGKILL");
           await nativeOutcome;
@@ -161,8 +229,11 @@ export async function startOwnedFixture(
         await assertInvocationGroupEmpty(invocation, pid);
       } catch (error) {
         failures.push(error);
-      } finally {
+      }
+      try {
         await preserveFixtureLog(invocation, logFile);
+      } catch (error) {
+        failures.push(error);
       }
       if (failures.length)
         throw new AggregateError(failures, `${role} status/cleanup failed`);
@@ -196,17 +267,7 @@ export async function startOwnedFixture(
 export async function retryFixtureStart<T>(
   start: () => Promise<T>,
 ): Promise<T> {
-  let last: unknown;
-
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    try {
-      return await start();
-    } catch (err) {
-      last = err;
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    }
-  }
-  throw last;
+  return retryFixturePortAllocation(start);
 }
 
 /** Retry an allocated fixture port only after the failed owned start retires. */
@@ -217,16 +278,12 @@ export async function retryFixturePortAllocation<T>(
     try {
       return await start();
     } catch (error) {
-      if (
-        !(error instanceof Error) ||
-        !error.message.includes("EADDRINUSE") ||
-        attempt === 3
-      )
-        throw error;
+      if (!(error instanceof RetiredBindFailure) || attempt === 3) throw error;
       log.warn(
         { err: error, attempt, maxAttempts: 3 },
         "fixture port allocation raced; retrying after owned cleanup",
       );
+      await new Promise((resolve) => setTimeout(resolve, 250));
     }
   }
   throw new Error("Fixture port allocation exhausted");

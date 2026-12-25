@@ -34,7 +34,6 @@ import type {
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
@@ -57,21 +56,16 @@ import {
 import { isTaskLaunchContention } from "@/lib/tasks/launch-contention";
 import * as fullSchema from "@/lib/db/schema";
 import { canonicalProjectors } from "@/lib/execution-host/events/projection-runtime";
-import {
-  startProjectionWorker,
-  type ProjectionWorker,
-} from "@/lib/execution-host/events/projection-worker";
+import { startProjectionWorker } from "@/lib/execution-host/events/projection-worker";
 import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
 import {
   testPlatformRunnerRow,
   testRunnerSnapshot,
 } from "@/lib/__tests__/runner-fixtures";
-import {
-  startMainPostgresTestDb,
-  type StartedPostgresTestDb,
-} from "@/test-support/pg-container";
+import { startMainPostgresTestDb } from "@/test-support/pg-container";
 import {
   cleanupTestWorktrees,
+  mkdtempReal,
   createTestWorktreesRoot,
 } from "@/test-support/worktree-test-root";
 
@@ -79,8 +73,7 @@ const schema = fullSchema as unknown as Record<string, any>;
 const execFileAsync = promisify(execFile);
 const fixtureLog = pino({ name: "orchestrator-loop-fixture" });
 
-let testDatabase: StartedPostgresTestDb;
-let projectionWorker: ProjectionWorker;
+const resources = new AsyncDisposableStack();
 let pool: Pool;
 let db: NodePgDatabase;
 
@@ -102,10 +95,7 @@ let dispatchDomainEvents: typeof import("@/lib/domain-events/dispatch").dispatch
 
 let supervisor: TestSupervisorHandle;
 let agentsRoot: string;
-let worktreesRoot: string;
-let originalWorktreesRoot: string | undefined;
-let originalFacadeCommand: string | undefined;
-const createdPaths: string[] = [];
+let fixtureRoot: string;
 
 async function git(cwd: string, ...args: string[]): Promise<string> {
   const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], {
@@ -134,7 +124,7 @@ const directLaunchHook: DelegateHook = async (req) => {
     throw new Error(`orchestrator parent ${req.orchestratorRunId} not found`);
 
   const input: Parameters<typeof launchAgentRun>[0] = {
-    agentId: process.env.MAISTER_TEST_CHILD_AGENT_ID as string,
+    agentId: childAgentId,
     projectId: parent.projectId,
     taskId: null,
     launchOverrideRunnerId: null,
@@ -172,19 +162,27 @@ const directLaunchHook: DelegateHook = async (req) => {
 };
 
 beforeAll(async () => {
-  agentsRoot = await mkdtemp(join(tmpdir(), "maister-orc-loop-agents-"));
-  createdPaths.push(agentsRoot);
-  worktreesRoot = createTestWorktreesRoot("vitest", randomUUID());
-  originalWorktreesRoot = process.env.MAISTER_WORKTREES_ROOT;
-  process.env.MAISTER_WORKTREES_ROOT = worktreesRoot;
+  fixtureRoot = await mkdtempReal("maister-orc-loop-");
+  resources.defer(() => rm(fixtureRoot, { recursive: true, force: true }));
+  agentsRoot = await mkdtemp(join(fixtureRoot, "agents-"));
+  const worktreesRoot = createTestWorktreesRoot("vitest", randomUUID());
+
+  resources.defer(() => cleanupTestWorktrees(worktreesRoot));
+  resources.defer(() => {
+    vi.unstubAllEnvs();
+  });
+  vi.stubEnv("MAISTER_WORKTREES_ROOT", worktreesRoot);
+  // This Vitest suite owns the shared HTTP supervisor without a browser wrapper.
+  vi.stubEnv("MAISTER_E2E_STATE_ROOT", join(fixtureRoot, "supervisor"));
   // The facade injection asserted below must not depend on whether `mcp/` was
   // built in this checkout; the test supervisor never spawns the command.
-  originalFacadeCommand = process.env.MAISTER_MCP_FACADE_COMMAND;
-  process.env.MAISTER_MCP_FACADE_COMMAND = process.execPath;
+  vi.stubEnv("MAISTER_MCP_FACADE_COMMAND", process.execPath);
 
-  testDatabase = await startMainPostgresTestDb({
+  const testDatabase = await startMainPostgresTestDb({
     databaseName: "maister_test_orc_loop",
   });
+
+  resources.defer(() => testDatabase.stop());
   pool = testDatabase.pool;
   db = testDatabase.db;
 
@@ -201,58 +199,20 @@ beforeAll(async () => {
     childCount: 2,
     delegate: directLaunchHook,
   });
+  resources.defer(() => supervisor.stop());
   // The REAL supervisor-client reads MAISTER_SUPERVISOR_URL on every call
   // (lib/supervisor-client.ts baseUrl()) — point it at the test server.
-  process.env.MAISTER_SUPERVISOR_URL = supervisor.url;
-  projectionWorker = startProjectionWorker({
+  vi.stubEnv("MAISTER_SUPERVISOR_URL", supervisor.url);
+  const projectionWorker = startProjectionWorker({
     db: testDatabase.db,
     projectors: canonicalProjectors,
   });
+
+  resources.defer(() => projectionWorker.stop());
+  resources.defer(stopRuntimeEventConsumers);
 }, 180_000);
 
-afterAll(async () => {
-  await stopRuntimeEventConsumers();
-  await projectionWorker?.stop();
-  const cleanupResults = await Promise.allSettled([
-    supervisor?.stop(),
-    testDatabase?.stop(),
-    cleanupTestWorktrees(worktreesRoot),
-    ...createdPaths
-      .splice(0)
-      .map((createdPath) => rm(createdPath, { recursive: true, force: true })),
-  ]);
-
-  try {
-    const cleanupErrors = cleanupResults.flatMap((result) =>
-      result.status === "rejected" ? [result.reason] : [],
-    );
-
-    if (cleanupErrors.length === 1) {
-      throw cleanupErrors[0];
-    }
-
-    if (cleanupErrors.length > 1) {
-      throw new AggregateError(
-        cleanupErrors,
-        "orchestrator test cleanup failed",
-      );
-    }
-  } finally {
-    delete process.env.MAISTER_SUPERVISOR_URL;
-    delete process.env.MAISTER_TEST_CHILD_AGENT_ID;
-
-    if (originalWorktreesRoot === undefined) {
-      delete process.env.MAISTER_WORKTREES_ROOT;
-    } else {
-      process.env.MAISTER_WORKTREES_ROOT = originalWorktreesRoot;
-    }
-    if (originalFacadeCommand === undefined) {
-      delete process.env.MAISTER_MCP_FACADE_COMMAND;
-    } else {
-      process.env.MAISTER_MCP_FACADE_COMMAND = originalFacadeCommand;
-    }
-  }
-}, 60_000);
+afterAll(() => resources.disposeAsync(), 60_000);
 
 let projectId: string;
 let executorId: string;
@@ -387,10 +347,8 @@ async function seedOrchestratorRun(): Promise<{ runId: string }> {
   const runId = randomUUID();
   const projectSlug = `proj-${projectId.slice(0, 8)}`;
 
-  const repo = await mkdtemp(join(tmpdir(), "maister-orc-loop-repo-"));
-  const wtRoot = await mkdtemp(join(tmpdir(), "maister-orc-loop-wt-"));
-
-  createdPaths.push(repo, wtRoot);
+  const repo = await mkdtemp(join(fixtureRoot, "repo-"));
+  const wtRoot = await mkdtemp(join(fixtureRoot, "wt-"));
 
   const worktree = join(wtRoot, runId);
   const branch = `maister/${runId.slice(0, 8)}`;
@@ -508,7 +466,6 @@ describe("M37 orchestrator full loop through the real supervisor-client wire", (
     const { runId } = await seedOrchestratorRun();
 
     childAgentId = await seedChildAgent();
-    process.env.MAISTER_TEST_CHILD_AGENT_ID = childAgentId;
 
     // ---- Stage 1: run the orchestrator node through the REAL wire. ----------
     // runFlow → runGraph → real runner-agent → createSession + sendPrompt over

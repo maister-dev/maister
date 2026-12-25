@@ -71,7 +71,7 @@ async function seedClaimOverExecutedAttempt(opts: {
 }): Promise<Seeded> {
   const { runId } = await seedGraphRun(db, MANIFEST, {
     flowRefId: "stale-fixture",
-    runnerOnRun: true,
+    session: "absent",
     workspace: false,
     run: { status: "Review" },
   });
@@ -107,7 +107,7 @@ async function seedClaimOverExecutedAttempt(opts: {
     nodeAttemptId: executedAttemptId,
     gateId: "checks",
     kind: "command_check",
-    blocking: true,
+    mode: "blocking",
     status: "passed",
   });
 
@@ -182,7 +182,7 @@ describe("ADR-160 D10 — markDownstreamStale ignores claim rows", () => {
   it("leaves the no-claim case byte-identical", async () => {
     const { runId } = await seedGraphRun(db, MANIFEST, {
       flowRefId: "stale-fixture",
-      runnerOnRun: true,
+      session: "absent",
       workspace: false,
       run: { status: "Review" },
     });
@@ -207,7 +207,7 @@ describe("ADR-160 D10 — markDownstreamStale ignores claim rows", () => {
       nodeAttemptId: attemptId,
       gateId: "checks",
       kind: "command_check",
-      blocking: true,
+      mode: "blocking",
       status: "passed",
     });
 

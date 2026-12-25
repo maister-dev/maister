@@ -1,14 +1,22 @@
+import type { RunRecords } from "./run-fixtures";
+import type { ReviewRecords } from "./review-fixtures";
+
 import { readFileSync } from "node:fs";
-import path from "node:path";
+
+import { z } from "zod";
+
+import { browserStatePath } from "./state";
 
 export const E2E_PREWORK_FAILURE_RUNNER = "e2e-prework-unavailable";
 
-export type E2EUserFixture = {
-  id: string;
-  email: string;
-  password: string;
-  name: string;
-};
+const user = z.object({
+  id: z.string().uuid(),
+  email: z.string().email(),
+  password: z.string().min(1),
+  name: z.string().min(1),
+});
+
+export type E2EUserFixture = z.infer<typeof user>;
 
 export type E2EProjectFixture = {
   projectId: string;
@@ -25,28 +33,48 @@ export type E2EProjectFixture = {
 
 // M34 platform-agents fixture (ADR-089): manual launch, flow binding,
 // repo_read quarantine.
-export type E2EPlatformAgentsFixture = E2EProjectFixture & {
-  scheduled: { projectId: string; projectSlug: string };
-  helperAgentId: string;
-  auditorAgentId: string;
-  manualTaskId: string;
-  manualTaskNumber: number;
-  boundTaskId: string;
-  boundTaskNumber: number;
-  agentBodyMarker: string;
-  agentsRoot: string;
-  quarantine: {
-    projectId: string;
-    projectSlug: string;
-    repoPath: string;
-    taskId: string;
-    taskNumber: number;
-  };
-};
+const platformAgents = z.object({
+  projectId: z.string().uuid(),
+  projectSlug: z.string().min(1),
+  scheduled: z.object({
+    projectId: z.string().uuid(),
+    projectSlug: z.string().min(1),
+  }),
+  helperAgentId: z.string().min(1),
+  auditorAgentId: z.string().min(1),
+  manualTaskId: z.string().uuid(),
+  manualTaskNumber: z.number().int().positive(),
+  boundTaskId: z.string().uuid(),
+  boundTaskNumber: z.number().int().positive(),
+  agentBodyMarker: z.string().min(1),
+  agentsRoot: z.string().min(1),
+  // Quarantine dirties its own repo while a bound Flow needs a clean parent.
+  quarantine: z.object({
+    projectId: z.string().uuid(),
+    projectSlug: z.string().min(1),
+    repoPath: z.string().min(1),
+    taskId: z.string().uuid(),
+    taskNumber: z.number().int().positive(),
+  }),
+});
+
+export type E2EPlatformAgentsFixture = z.infer<typeof platformAgents>;
+
+const flowViewer = z.object({
+  projectSlug: z.string().min(1),
+  flowRefId: z.string().min(1),
+  revisionId: z.string().uuid(),
+  implementNode: z.string().min(1),
+  reviewNode: z.string().min(1),
+  sampleFilePath: z.string().min(1),
+});
+
+export type FlowViewerFixtureRecord = z.infer<typeof flowViewer>;
 
 // M37 (ADR-098) orchestrator-loop fixture: a launchable orchestrator flow + its
 // delegate-target worker agent.
 export const E2E_ORCHESTRATOR_SLUG = "e2e-orchestrator";
+export const E2E_WORKER_AGENT = "e2e-orc-pkg:e2e-worker";
 
 export type E2EOrchestratorFixture = E2EProjectFixture & {
   workerAgentId: string;
@@ -74,23 +102,14 @@ export type E2EExecutionHostFixture = E2EProjectFixture & {
   taskNumber: number;
 };
 
-// ADR-181 T4.1: a Failed run on a project with a bare-remote origin and the
-// fake `gh` provider — commit, publish, open a PR, finalize.
-export type E2EWorkbenchGitFixture = {
-  projectSlug: string;
-  runId: string;
-  taskKey: string;
-  publicBranch: string;
-  worktreePath: string;
-  remotePath: string;
-};
+const registration = z.object({
+  repoPath: z.string().min(1),
+  duplicateRepoPath: z.string().min(1),
+  expectedSlug: z.string().min(1),
+  duplicateSlug: z.string().min(1),
+});
 
-export type E2ERegistrationFixture = {
-  repoPath: string;
-  duplicateRepoPath: string;
-  expectedSlug: string;
-  duplicateSlug: string;
-};
+export type E2ERegistrationFixture = z.infer<typeof registration>;
 
 // M16 Phase 8: external-operations API fixture. ONE project carrying both:
 //   • a LAUNCHABLE Backlog task (full on-disk git repo + enabled flow revision)
@@ -99,249 +118,120 @@ export type E2ERegistrationFixture = {
 //     BLOCKING external_check gate seeded `pending` (gate_results) — the vehicle
 //     for the readiness / gate-report / re-stale / evidence steps with no agent.
 export type E2EM16Fixture = E2EProjectFixture & {
-  // The launchable Backlog task (token-auth task-create + run-launch targets).
-  launchTaskId: string;
+  launchFlowId: string;
   // The seeded parked-review run + its external_check gate.
   runId: string;
   hitlRequestId: string;
   gateId: string;
 };
 
-// M17 Phase 7: HITL hybrid-surface e2e fixture. Two projects carrying:
-//   • Project 1: a NeedsInput run with a human_review HITL (criticality: high)
-//   • Project 2: a NeedsInput run with a human_review HITL (criticality: medium, on_reject schema)
-// Exercises cross-project inbox, code-review handoff, and criticality badges.
-export type E2EM17Fixture = {
-  project1Slug: string;
-  project1Id: string;
-  project1RunId: string;
-  project1HitlId: string;
-  project1Branch: string;
-  project2Slug: string;
-  project2Id: string;
-  project2RunId: string;
-  project2HitlId: string;
-  project2Branch: string;
-};
-
-export type E2EPlanReviewFixture = {
-  projectSlug: string;
-  runId: string;
-  taskTitle: string;
-};
-
-export type E2EM23Fixture = {
-  projectId: string;
-  projectSlug: string;
-  flowId: string;
-  nodeId: string;
-  scratchRunId: string;
-  noCacheProjectSlug: string;
-  // ADR-178 overview coverage.
-  deliveredRunId: string;
-  prOpenRunId: string;
-  resultOnlyRunId: string;
-  failedRunId: string;
-  abandonedRunId: string;
-  crashedRunId: string;
-  platformScratchRunId: string;
-  thirdTaskId: string;
-};
-
-// M38 (ADR-103) decide/on_mismatch routing fixture: two launchable all-cli
-// projects — `route` (from:output routing → fixit, not designit; reaches
-// Review) and `mismatch` (malformed output, no on_mismatch → Failed). Each
-// carries the Backlog task title the board Launch targets + the repo path the
-// spec reads `<worktree>/.maister/run.json` under.
-type E2EM38Case = {
-  projectSlug: string;
-  taskTitle: string;
-  taskId: string;
-  repoPath: string;
-};
-
-export type E2EM38Fixture = {
-  route: E2EM38Case;
-  mismatch: E2EM38Case;
-  // A DRAFT authored flow whose `classify` node declares output.result +
-  // decide, opened in the Studio graph editor to assert the Routing panel.
-  studio: { projectSlug: string; capId: string; nodeLabel: string };
-};
-
-// M40 (ADR-108) guardrail-hooks fixture: one project with two NeedsInput flow
-// runs each parked on a seeded `hook_trip` HITL — a `repetition` trip (render +
-// abort) and a `no_progress` trip (resume route).
-export type E2EM40Fixture = {
-  projectSlug: string;
-  projectId: string;
-  repetitionRunId: string;
-  repetitionHitlId: string;
-  repetitionTaskTitle: string;
-  noProgressRunId: string;
-  noProgressHitlId: string;
-  noProgressTaskTitle: string;
-};
-
-export type E2EBudgetForkFixture = {
-  projectSlug: string;
-  projectId: string;
-  runId: string;
-  hitlRequestId: string;
-  taskTitle: string;
-};
-
 // ADR-136: a terminal agent run whose active question remains actionable in
 // Inbox. The source run must stay terminal to cover the rule that makes this
 // HITL different from ordinary NeedsInput flow gates.
-export type E2EHumanAskFixture = {
-  projectSlug: string;
-  taskId: string;
-  hitlRequestId: string;
-  question: string;
-};
+const humanAsk = z.object({
+  projectSlug: z.string().min(1),
+  taskId: z.string().uuid(),
+  hitlRequestId: z.string().uuid(),
+  question: z.string().min(1),
+});
 
-// ADR-130 capability-enforcement fixture: one NeedsInput flow run whose
-// `implement` node declares `enforcement.tools: "strict"` (→ "Enforced" verdict
-// on the settings panel), parked on a seeded `capability_guard` hook_trip.
-export type E2ECapabilityEnforcementFixture = {
-  projectSlug: string;
-  projectId: string;
-  runId: string;
-  hitlId: string;
-  taskTitle: string;
-  nodeId: string;
-};
-
-// M19 Phase 5: reconcile + GC UI fixture. One project carrying:
-//   • a Crashed flow run with an acpSessionId checkpoint + an ai_coding current
-//     node → recoverable: true (run-detail crashed section + board Crashed col);
-//   • two terminal Abandoned runs whose workspaces have a staggered
-//     scheduled_removal_at — one inside the warning window, one already due —
-//     for the left-rail TTL badge (ttlState warning / due).
-export type E2EM19Fixture = {
-  projectId: string;
-  projectSlug: string;
-  repoPath: string;
-  // The recoverable Crashed flow run (run-detail + board Crashed column).
-  crashedRunId: string;
-  crashedBranch: string;
-  // Abandoned run whose workspace removal is inside the warning window.
-  warningRunId: string;
-  warningBranch: string;
-  // Abandoned run whose workspace removal deadline is already past (due).
-  dueRunId: string;
-  dueBranch: string;
-};
+export type E2EHumanAskFixture = z.infer<typeof humanAsk>;
 
 // M22 Phase 6: workbench fixture. ONE project with a REAL repo (tracked files +
 // an oversized blob + a committed run-branch diff) and a flow run parked at
 // Running with current_step_id = the `implement` node. Carries the seeded VIEWER
 // credentials to prove the readRepoFiles member-gate (viewer → 403).
-export type E2EM22Fixture = {
-  projectSlug: string;
-  repoPath: string;
-  runId: string;
-  branch: string;
-  currentNode: string;
-  succeededNode: string;
-  oversizedFile: string;
-  reader: { email: string; password: string };
-  viewerEmail: string;
-  viewerPassword: string;
-};
+const workbench = z.object({
+  projectId: z.string().uuid(),
+  projectSlug: z.string().min(1),
+  repoPath: z.string().min(1),
+  runId: z.string().uuid(),
+  branch: z.string().min(1),
+  currentNode: z.string().min(1),
+  succeededNode: z.string().min(1),
+  oversizedFile: z.string().min(1),
+  reader: user,
+  viewerEmail: z.string().email(),
+  viewerPassword: z.string().min(1),
+});
+const cutover = z.object({ runId: z.string().uuid() });
+
+export type E2EM22Fixture = z.infer<typeof workbench>;
 
 // T3.4 (`E2E-STG-09`): two projects sharing the cross-project /work table, and
 // a member who belongs to exactly one of them — so the spec can assert both a
 // grant and a denial in the same run.
-export type E2EWorkTableFixture = {
-  alphaSlug: string;
-  alphaName: string;
-  betaSlug: string;
-  betaName: string;
-  // A `Ready` task (never launched) in the project the member belongs to.
-  alphaKeyRef: string;
-  // An `Executing` task in the same project — the stage filter needs two.
-  alphaExecutingKeyRef: string;
-  // A task in the project the member must NOT see.
-  betaKeyRef: string;
-  member: E2EUserFixture;
-};
+const label = z.string().min(1);
+const workTable = z.object({
+  alphaSlug: label,
+  alphaName: label,
+  betaSlug: label,
+  betaName: label,
+  alphaKeyRef: label,
+  alphaExecutingKeyRef: label,
+  betaKeyRef: label,
+  member: user,
+});
+const activityFeed = z.object({
+  projectSlug: label,
+  projectName: label,
+  member: user,
+  unreadKeyRefs: z.array(label).min(1),
+  seenKeyRefs: z.array(label).min(1),
+  flaggedKeyRef: label,
+  decisions: z.number().int().nonnegative(),
+  unread: z.number().int().nonnegative(),
+});
+const desk = z.object({ nobody: user });
 
-export type E2EActivityFeedFixture = {
-  projectSlug: string;
-  projectName: string;
-  member: E2EUserFixture;
-  // The task the seeded activity rows hang off — the same one on both sides of
-  // the divider, so a spec asserts on POSITION, not on which task moved.
-  unreadKeyRefs: string[];
-  seenKeyRefs: string[];
-  // The reader's ONE decision: a flagged Backlog task, no run required.
-  flaggedKeyRef: string;
-  decisions: number;
-  unread: number;
-};
+export type E2EWorkTableFixture = z.infer<typeof workTable>;
+export type E2EActivityFeedFixture = z.infer<typeof activityFeed>;
+export type E2EDeskFixture = z.infer<typeof desk>;
 
-// T6.4 (`E2E-EDGE-NAV-01`): a member of no project at all, so the Desk's empty
-// state is reachable on a database that always has projects.
-export type E2EDeskFixture = {
-  nobody: E2EUserFixture;
-};
+export function loadWorkTable(): E2EWorkTableFixture {
+  return workTable.parse(readBrowserFixtureRecord("workTable"));
+}
+export function loadActivityFeed(): E2EActivityFeedFixture {
+  return activityFeed.parse(readBrowserFixtureRecord("activityFeed"));
+}
+export function loadDesk(): E2EDeskFixture {
+  return desk.parse(readBrowserFixtureRecord("desk"));
+}
 
-export type E2ESpacesFixture = {
-  projAlpha: { id: string; slug: string; name: string };
-  projBeta: { id: string; slug: string; name: string };
-  projExcluded: { id: string; slug: string; name: string };
-  spaceA: { id: string; slug: string; name: string };
-  spaceB: { id: string; slug: string; name: string };
-  spaceEmpty: { id: string; slug: string; name: string };
-  spaceRetired: { id: string; slug: string; name: string };
-  restrictedMember: E2EUserFixture;
-  globalAdminNoSpace: E2EUserFixture;
-};
+const namedRecord = z.object({
+  id: z.string().uuid(),
+  slug: z.string().min(1),
+  name: z.string().min(1),
+});
+const spaces = z.object({
+  projAlpha: namedRecord,
+  projBeta: namedRecord,
+  projExcluded: namedRecord,
+  spaceA: namedRecord,
+  spaceB: namedRecord,
+  spaceEmpty: namedRecord,
+  spaceRetired: namedRecord,
+  restrictedMember: user,
+  globalAdminNoSpace: user,
+});
 
-export type E2EFixtures = {
-  adminEmail: string;
-  adminPassword: string;
-  runId: string;
-  hitlRequestId: string;
-  projectSlug: string;
-  branch: string;
-  users: {
-    admin: E2EUserFixture;
-    mustChange: E2EUserFixture;
-    mustChangeI18n: E2EUserFixture;
-    pending: E2EUserFixture;
-    disabled: E2EUserFixture;
-    member: E2EUserFixture;
-    editTarget: E2EUserFixture;
-    deletable: E2EUserFixture;
-    memberCandidate: E2EUserFixture;
-  };
-  byKey: {
-    m11a: E2EProjectFixture;
-    outputRepairRework: E2EProjectFixture;
-    m11b: E2EProjectFixture;
-    // ADR-141: Review run behind its target / Done run with a conflicted PR.
-    runSync: E2EProjectFixture;
-    prReopen: E2EProjectFixture;
-    workbenchGit: E2EWorkbenchGitFixture;
+export type E2ESpacesFixture = z.infer<typeof spaces>;
+
+export type BrowserRecords = ReviewRecords &
+  RunRecords & {
+    socialBoard: E2EProjectFixture;
+    mentions: E2EProjectFixture;
     board: E2EProjectFixture;
+    productLaunch: E2EProjectFixture;
     productBoardDeferral: E2EProjectFixture;
     productArtifactReview: E2EProjectFixture;
     scratch: E2EProjectFixture;
     scratchDetail: { scratchRunId: string };
     registration: E2ERegistrationFixture;
-    m17: E2EM17Fixture;
-    planReview: E2EPlanReviewFixture;
-    reviewDiffScopes: {
-      runId: string;
-      hitlRequestId: string;
-      worktreePath: string;
-    };
-    m19: E2EM19Fixture;
+    flowViewer: FlowViewerFixtureRecord;
     m16: E2EM16Fixture;
     m22: E2EM22Fixture;
-    m23: E2EM23Fixture;
+    m43Cutover: z.infer<typeof cutover>;
     platformAgents: E2EPlatformAgentsFixture;
     orchestrator: E2EOrchestratorFixture;
     // ADR-163: the flow-target delegation project.
@@ -349,20 +239,207 @@ export type E2EFixtures = {
     // ADR-165: the depth-2 recursive-harness project.
     rah: E2ERahFixture;
     executionHost: E2EExecutionHostFixture;
-    m38: E2EM38Fixture;
-    m40: E2EM40Fixture;
-    budgetFork: E2EBudgetForkFixture;
     humanAsk: E2EHumanAskFixture;
-    capabilityEnforcement: E2ECapabilityEnforcementFixture;
     workTable: E2EWorkTableFixture;
     activityFeed: E2EActivityFeedFixture;
     desk: E2EDeskFixture;
     spaces: E2ESpacesFixture;
   };
-};
 
-export function loadFixtures(): E2EFixtures {
+export const browserBase = z.object({
+  adminEmail: z.string().email(),
+  adminPassword: z.string().min(1),
+  users: z.object({ admin: user }),
+});
+const project = z.object({
+  projectId: z.string().uuid(),
+  projectSlug: z.string().min(1),
+});
+const coordinator = project.extend({
+  workerAgentId: z.string().min(1),
+  delegatedFlowRef: z.string().min(1),
+});
+const recursive = project.extend({
+  researchFlowRef: z.string().min(1),
+  resultProfile: z.string().min(1),
+});
+const scratchDetail = z.object({
+  projectSlug: z.string().min(1),
+  scratchRunId: z.string().uuid(),
+});
+const memberBase = browserBase.extend({
+  users: browserBase.shape.users.extend({ member: user }),
+});
+const scratchFixtures = memberBase.extend({
+  byKey: z.object({ scratch: project.extend({ runnerId: z.string().min(1) }) }),
+});
+const askFixtures = memberBase.extend({
+  byKey: z.object({
+    m22: workbench.pick({
+      runId: true,
+      viewerEmail: true,
+      viewerPassword: true,
+    }),
+    scratchDetail,
+  }),
+});
+const scheduleBoard = project.extend({
+  flowId: z.string().uuid(),
+  taskId: z.string().uuid(),
+});
+const reviewBoard = scheduleBoard.extend({
+  runnerId: z.string().min(1),
+  runId: z.string().uuid(),
+});
+const scratchProject = scratchFixtures.shape.byKey.shape.scratch.extend({
+  repoPath: z.string().min(1),
+});
+const externalProject = project.extend({
+  flowId: z.string().uuid(),
+  launchFlowId: z.string().uuid(),
+  runId: z.string().uuid(),
+  hitlRequestId: z.string().uuid(),
+  gateId: z.string().min(1),
+});
+const spacesFixtures = browserBase.extend({ byKey: z.object({ spaces }) });
+
+export type BrowserBase = z.infer<typeof browserBase>;
+export type SpacesFixtures = z.infer<typeof spacesFixtures>;
+
+export function readBrowserFixtureData(): unknown {
   return JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
-  ) as E2EFixtures;
+    readFileSync(browserStatePath("auth/fixtures.json"), "utf8"),
+  );
+}
+
+const envelope = z.object({ byKey: z.record(z.string(), z.unknown()) });
+
+export function readBrowserFixtureRecord(key: string): unknown {
+  const record = envelope.parse(readBrowserFixtureData()).byKey[key];
+
+  if (!record) throw new Error(`Missing browser fixture: ${key}`);
+
+  return record;
+}
+
+export function loadBrowserBase(): BrowserBase {
+  return browserBase.parse(readBrowserFixtureData());
+}
+
+export function loadSpacesFixtures(): SpacesFixtures {
+  return spacesFixtures.parse(readBrowserFixtureData());
+}
+
+export function loadWorkbench(): E2EM22Fixture {
+  return z
+    .object({ byKey: z.object({ m22: workbench }) })
+    .parse(readBrowserFixtureData()).byKey.m22;
+}
+
+export function loadCutoverHistory(): z.infer<typeof cutover> {
+  return z
+    .object({ byKey: z.object({ m43Cutover: cutover }) })
+    .parse(readBrowserFixtureData()).byKey.m43Cutover;
+}
+
+export function loadExecutionProject(): z.infer<typeof project> {
+  return z
+    .object({ byKey: z.object({ executionHost: project }) })
+    .parse(readBrowserFixtureData()).byKey.executionHost;
+}
+
+export function loadAgentCoordinator(): z.infer<typeof coordinator> {
+  return z
+    .object({ byKey: z.object({ orchestrator: coordinator }) })
+    .parse(readBrowserFixtureData()).byKey.orchestrator;
+}
+
+export function loadFlowCoordinator(): z.infer<typeof coordinator> {
+  return z
+    .object({ byKey: z.object({ orchestratorFlow: coordinator }) })
+    .parse(readBrowserFixtureData()).byKey.orchestratorFlow;
+}
+
+export function loadRecursiveProject(): z.infer<typeof recursive> {
+  return z
+    .object({ byKey: z.object({ rah: recursive }) })
+    .parse(readBrowserFixtureData()).byKey.rah;
+}
+
+export function loadScheduleBoard(): z.infer<typeof scheduleBoard> {
+  return z
+    .object({ byKey: z.object({ board: scheduleBoard }) })
+    .parse(readBrowserFixtureData()).byKey.board;
+}
+
+export function loadReviewBoard(): z.infer<typeof reviewBoard> {
+  return reviewBoard.parse(readBrowserFixtureRecord("board"));
+}
+
+export function loadScratchProject(): z.infer<typeof scratchProject> {
+  return scratchProject.parse(readBrowserFixtureRecord("scratch"));
+}
+
+export function loadPlatformAgents(): E2EPlatformAgentsFixture {
+  return platformAgents.parse(readBrowserFixtureRecord("platformAgents"));
+}
+
+export function loadFlowViewer(): FlowViewerFixtureRecord {
+  return flowViewer.parse(readBrowserFixtureRecord("flowViewer"));
+}
+
+export function loadRegistration(): E2ERegistrationFixture {
+  return registration.parse(readBrowserFixtureRecord("registration"));
+}
+
+export function loadMember(): E2EUserFixture {
+  return memberBase.parse(readBrowserFixtureData()).users.member;
+}
+
+export function loadHumanAsk(): E2EHumanAskFixture {
+  return humanAsk.parse(readBrowserFixtureRecord("humanAsk"));
+}
+
+export function loadExternalProject(): z.infer<typeof externalProject> {
+  return z
+    .object({ byKey: z.object({ m16: externalProject }) })
+    .parse(readBrowserFixtureData()).byKey.m16;
+}
+
+export function loadScratchDetailFixture(): z.infer<typeof scratchDetail> {
+  return z
+    .object({ byKey: z.object({ scratchDetail }) })
+    .parse(readBrowserFixtureData()).byKey.scratchDetail;
+}
+
+export function loadScratchFixtures(): z.infer<typeof scratchFixtures> {
+  return scratchFixtures.parse(readBrowserFixtureData());
+}
+
+export function loadAskFixtures(): z.infer<typeof askFixtures> {
+  return askFixtures.parse(readBrowserFixtureData());
+}
+
+export function loadSocialBoard(): z.infer<typeof project> {
+  return project.parse(readBrowserFixtureRecord("socialBoard"));
+}
+
+export function loadMentions(): z.infer<typeof project> {
+  return project.parse(readBrowserFixtureRecord("mentions"));
+}
+
+export function loadProductLaunch(): z.infer<typeof scratchProject> {
+  return scratchProject.parse(readBrowserFixtureRecord("productLaunch"));
+}
+
+export function loadProductBoardDeferral(): z.infer<typeof project> {
+  return project.parse(readBrowserFixtureRecord("productBoardDeferral"));
+}
+
+const artifactReview = project.extend({ runId: z.string().uuid() });
+
+export function loadProductArtifactReview(): z.infer<typeof artifactReview> {
+  return artifactReview.parse(
+    readBrowserFixtureRecord("productArtifactReview"),
+  );
 }

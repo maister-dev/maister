@@ -1,10 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
-import { Pool } from "pg";
 import {
   afterAll,
   beforeAll,
@@ -20,21 +16,20 @@ import {
   countRows,
   delegateRequest,
   type DelegationSeedCtx,
-  resetDelegationFixture,
+  startDelegationCase,
   seedAgent,
   seedFlow,
+  seedFlowWithoutEnabledRevision,
   seedOrchestratorRun,
   seedTask,
 } from "@/test-support/delegation-seed";
 import {
-  startMainPostgresTestDb,
-  type StartedPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
 } from "@/test-support/pg-container";
 
-let testDatabase: StartedPostgresTestDb;
-let pool: Pool;
+let template: PostgresTestDbTemplate;
 let db: NodePgDatabase;
-let agentsRoot: string;
 let ctx: DelegationSeedCtx;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
@@ -62,12 +57,9 @@ let issueOrchestratorRunToken: typeof import("@/lib/agents/tokens").issueOrchest
 let delegatePost: typeof import("@/app/api/v1/ext/runs/delegate/route").POST;
 
 beforeAll(async () => {
-  agentsRoot = await mkdtemp(path.join(os.tmpdir(), "maister-deleg-refuse-"));
-  testDatabase = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "ext_delegate_refusals_test",
   });
-  pool = testDatabase.pool;
-  db = testDatabase.db;
 
   ({ issueOrchestratorRunToken } = await import("@/lib/agents/tokens"));
   const delegatePostEndpoint = (
@@ -82,11 +74,12 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
-  await testDatabase?.stop();
+  await template?.stop();
 });
 
 beforeEach(async () => {
-  ctx = await resetDelegationFixture({ pool, db, agentsRoot });
+  ctx = await startDelegationCase(template);
+  db = ctx.db;
 });
 
 // ADR-163 REQ-04/05/12/16: the refusal table from
@@ -221,7 +214,7 @@ const CASES: RefusalCase[] = [
     arrange: async () => {
       const otherProjectId = randomUUID();
 
-      await pool.query(
+      await ctx.pool.query(
         `INSERT INTO "projects" ("id", "slug", "name", "repo_path", "main_branch", "branch_prefix", "maister_yaml_path", "task_key", "next_task_number")
          VALUES ($1, $2, 'Other', $3, 'main', 'maister/', '/tmp/other.yaml', 'OTHER', 1)`,
         [
@@ -272,10 +265,7 @@ const CASES: RefusalCase[] = [
     status: 409,
     messageContains: "has no enabled package revision",
     arrange: async () => {
-      await seedFlow(ctx, {
-        flowRefId: "delegated-flow",
-        withoutEnabledRevision: true,
-      });
+      await seedFlowWithoutEnabledRevision(ctx, "delegated-flow");
 
       return flowBody();
     },

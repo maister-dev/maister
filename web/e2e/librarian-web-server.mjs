@@ -2,9 +2,11 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { productionWebBuild } from "../test-support/real-web.ts";
+import {
+  LIBRARIAN_WEB_PORT as webPort,
+  LIBRARIAN_WEB_CONTROL_PORT as controlPort,
+} from "./_seed/librarian-lane.ts";
 
-const webPort = Number(process.env.E2E_LIBRARIAN_WEB_PORT ?? 3103);
-const controlPort = Number(process.env.E2E_LIBRARIAN_WEB_CONTROL_PORT ?? 3104);
 let child;
 let stopping = false;
 let restarting = false;

@@ -32,6 +32,7 @@ import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { insertScratchEventRun } from "@/test-support/event-ingest-seed";
 
 const RUNS = 6;
 const ITERATIONS = 100;
@@ -63,11 +64,12 @@ beforeAll(async () => {
     [hostId, hostKey],
   );
   for (const [index, runId] of runIds.entries()) {
-    await testDatabase.pool.query(
-      `insert into runs (id, project_id, run_kind, status, flow_version, flow_revision)
-       values ($1, $2, 'scratch', 'Running', 'scratch', 'locks')`,
-      [runId, projectId],
-    );
+    await insertScratchEventRun(testDatabase.db, {
+      id: runId,
+      projectId,
+      status: "Running",
+      flowRevision: "locks",
+    });
     await testDatabase.pool.query(
       `insert into execution_assignments (id, run_id, execution_host_id, epoch, state, placement_reason)
        values ($1, $2, $3, 1, 'active', 'launch')`,

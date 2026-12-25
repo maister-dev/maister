@@ -53,7 +53,10 @@ test("isolation CI uses six independent serial VM parts and a failure-closed com
 
   assert.equal(production["timeout-minutes"], 40);
   assert.equal(production.env.MAISTER_BUILD_PROFILE, "cold-no-maps");
+  assert.equal(production.env.TURBO_TASKS_AVAILABLE_PARALLELISM, "2");
   assert.equal(production.env.MAISTER_TEST_WEB_ON_DEMAND_ROUTES, "1");
+  assert.equal(production.env.MAISTER_TEST_ISOLATION_SERVER_ROUTES, "${{ (matrix.part == 2 || matrix.part == 3) && '1' || '0' }}");
+  assert.equal(production.env.MAISTER_TEST_PRODUCTION_DB_STORAGE, "${{ (matrix.part == 2 || matrix.part == 4) && 'tmpfs' || 'volume' }}");
   const coreCapture = job.steps.find((step) => step.run?.includes("kernel.core_pattern=postgres.core.%p"));
   const symbolize = job.steps.find((step) => step.run?.includes("capture-postgres-backtrace.sh"));
 
@@ -446,6 +449,7 @@ appendFileSync(process.env.EVENTS_PATH, JSON.stringify({ command: "docker", args
       const packed = spawnSync("tar", ["-czf", join(archives, asset), "-C", tools, member]);
       assert.equal(packed.status, 0, packed.stderr.toString());
     }
+    const started = performance.now();
     const result = spawnSync("bash", [setupPath], {
       encoding: "utf8",
       timeout: 15_000,
@@ -468,7 +472,24 @@ appendFileSync(process.env.EVENTS_PATH, JSON.stringify({ command: "docker", args
       },
     });
 
-    assert.ifError(result.error);
+    if (result.error) {
+      // Capture only recognized fixture phases before the private root is removed.
+      // A killed writer may have left an incomplete last line.
+      const events = existsSync(eventsPath) ? readFileSync(eventsPath, "utf8") : "";
+      const commands = [...events.matchAll(/"command":"(curl|gtimeout|colima|docker)"/gu)];
+      const diagnostic = {
+        event: "isolation-setup-child-error",
+        reportedSocket,
+        startup,
+        code: result.error.code,
+        signal: result.signal,
+        durationMs: Math.round(performance.now() - started),
+        commandCount: commands.length,
+        recentCommands: commands.slice(-8).map(match => match[1]),
+        publishedSocket: /^DOCKER_HOST=/mu.test(readFileSync(githubEnv, "utf8")),
+      };
+      throw new Error(JSON.stringify(diagnostic), { cause: result.error });
+    }
 
     return {
       status: result.status,
@@ -580,7 +601,7 @@ test("an Intel guest stuck waiting for DHCP gets one bounded recovery before soc
   assert.deepEqual(commands[start + 2], commands[start]);
   assert.deepEqual(commands[start + 3], ["--profile", "maister-s52", "status", "--json"]);
   assert.deepEqual(result.events.filter((event) => event.command === "gtimeout").map((event) => event.deadline),
-    ["480s", "45s", "300s"]);
+    ["540s", "45s", "240s"]);
   assert(result.githubEnv.includes(`DOCKER_HOST=unix://${result.ownedSocket}\n`));
 });
 
@@ -594,7 +615,7 @@ test("an Intel guest stalled after a mid-start Docker restart gets one clean rec
   assert.deepEqual(commands[start + 2], commands[start]);
   assert.deepEqual(commands[start + 3], ["--profile", "maister-s52", "status", "--json"]);
   assert.deepEqual(result.events.filter((event) => event.command === "gtimeout").map((event) => event.deadline),
-    ["480s", "45s", "300s"]);
+    ["540s", "45s", "240s"]);
   assert(result.githubEnv.includes(`DOCKER_HOST=unix://${result.ownedSocket}\n`));
 });
 
@@ -618,7 +639,7 @@ test("retries an interrupted Colima image transfer once and preserves a checksum
     const recovered = await runSetup("owned", 103, { startup });
     assert.equal(recovered.status, 0, `${startup}: ${recovered.stderr}`);
     assert.deepEqual(recovered.events.filter((event) => event.command === "gtimeout").map((event) => event.deadline),
-      ["480s", "300s"], startup);
+      ["540s", "240s"], startup);
     assert.match(recovered.githubEnv, /DOCKER_HOST=/u, startup);
   }
 

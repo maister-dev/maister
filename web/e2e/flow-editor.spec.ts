@@ -1,29 +1,14 @@
 // Phase B (T1.7) e2e for the redesigned Flow editor: the 3-pane shell (top bar
 // chips + dominant canvas + properties panel), the node-type visual scheme on the
-// shared node body, the YAML drawer, and the hideable rail. Runs as the seeded
-// admin (storageState) against the compiling m27 flow draft. The save/persist
-// round-trip through the seam is covered by m27-flow-editor.spec.ts; this spec
-// stays read-only to avoid fixture contention.
-import { readFileSync } from "node:fs";
-import path from "node:path";
+// shared node body, the YAML drawer, and the hideable rail. Each writer owns its draft.
+import { expect } from "@playwright/test";
 
-import { test, expect } from "@playwright/test";
-
-type M27Fixture = { projectId: string; projectSlug: string; capId: string };
-
-function loadM27(): M27Fixture {
-  const all = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
-  ) as { byKey: { m27Editor: M27Fixture } };
-
-  return all.byKey.m27Editor;
-}
+import { test } from "./_seed/editor-draft";
 
 test("flow editor Phase B: top-bar chips, node-type icons, properties, YAML drawer, rail collapse", async ({
   page,
+  graphDraft: fx,
 }) => {
-  const fx = loadM27();
-
   await page.goto(`/flows/${fx.projectSlug}/${fx.capId}`);
   const editor = page.getByRole("main");
 

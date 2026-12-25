@@ -293,6 +293,7 @@ import {
 } from "@/lib/scratch-runs/open-permissions";
 import {
   isYieldedScratchTurn,
+  ScratchPromptContinuationPending,
   ScratchPromptQuarantined,
 } from "@/lib/scratch-runs/prompt-owner";
 import {
@@ -3132,23 +3133,31 @@ export async function* launchScratchRunStaged(
     if (
       (isMaisterError(err) && err.details?.reason === "pending_recovery") ||
       err instanceof SessionCreatePending ||
-      err instanceof ScratchCreateHandoffPending
+      err instanceof ScratchCreateHandoffPending ||
+      err instanceof ScratchPromptContinuationPending
     ) {
+      const dialogStatus =
+        err instanceof ScratchPromptContinuationPending
+          ? await readScratchDialogStatus(db, runId)
+          : "Starting";
+
       log.warn(
         {
           runId,
           commandId: err.details?.commandId,
           reason: err.details?.reason,
         },
-        "scratch-create-continuation-retained",
+        err instanceof ScratchPromptContinuationPending
+          ? "scratch-prompt-continuation-retained"
+          : "scratch-create-continuation-retained",
       );
 
       return launchResponse({
         runId,
         projectId: project.id,
         name,
-        runStatus: "Running",
-        dialogStatus: "Starting",
+        runStatus: runStatusForDialogStatus(dialogStatus),
+        dialogStatus,
         branchName: branch,
         baseBranch: args.body.baseBranch,
         baseCommit,
@@ -4200,22 +4209,30 @@ export async function* launchLocalPackageAssistantStaged(
   } catch (err) {
     if (
       err instanceof SessionCreatePending ||
-      err instanceof ScratchCreateHandoffPending
+      err instanceof ScratchCreateHandoffPending ||
+      err instanceof ScratchPromptContinuationPending
     ) {
+      const dialogStatus =
+        err instanceof ScratchPromptContinuationPending
+          ? await readScratchDialogStatus(db, runId)
+          : "Starting";
+
       log.warn(
         {
           runId,
           commandId: err.details?.commandId,
           reason: err.details?.reason,
         },
-        "package-scratch-create-continuation-retained",
+        err instanceof ScratchPromptContinuationPending
+          ? "package-scratch-prompt-continuation-retained"
+          : "package-scratch-create-continuation-retained",
       );
 
       return localPackageAssistantResponse({
         runId,
         name,
-        runStatus: "Running",
-        dialogStatus: "Starting",
+        runStatus: runStatusForDialogStatus(dialogStatus),
+        dialogStatus,
         baseBranch,
         baseCommit,
         policy,

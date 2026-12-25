@@ -9,6 +9,7 @@ import {
   RunStreamLiveness,
   type RunStreamLivenessLabels,
 } from "@/components/feedback/run-stream-liveness";
+import { useTranscriptRefresh } from "@/components/run-transcript/transcript-url";
 import { useWorkbenchStream } from "@/components/runs/run-workbench-stream-provider";
 import { useRunPageStream } from "@/components/runs/run-stream-provider";
 import { isLiveRunStatus } from "@/lib/runs/live-inspector";
@@ -36,6 +37,7 @@ export function RunLiveRefresh({
   livenessLabels: RunStreamLivenessLabels;
 }): ReactElement | null {
   const router = useRouter();
+  const refresh = useTranscriptRefresh(() => router.refresh());
   const workbench = useWorkbenchStream();
   const hasWorkbench = Boolean(workbench);
   const live = isLiveRunStatus(runStatus);
@@ -62,7 +64,7 @@ export function RunLiveRefresh({
   const triggerRefresh = useCoalescedRefresh(
     async (signal) => {
       if (hasWorkbench) {
-        router.refresh();
+        refresh();
 
         return;
       }
@@ -85,7 +87,7 @@ export function RunLiveRefresh({
           shouldRefreshRunView(seenRef.current, snap)
         ) {
           seenRef.current = runViewKey(snap);
-          router.refresh();
+          refresh();
         }
       } catch {
         /* a transient status refetch failure retries on the next tick */

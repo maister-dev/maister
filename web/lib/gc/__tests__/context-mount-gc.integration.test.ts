@@ -130,7 +130,7 @@ async function seedProject(slug: string, repoPath: string): Promise<string> {
  */
 async function createMountFixture(
   opts: {
-    runStatus?: string;
+    runStatus?: (typeof schema.runs.$inferInsert)["status"];
   } = { runStatus: "Done" },
 ): Promise<Fixture> {
   const root = await mkdtemp(join(tmpdir(), "maister-ctxgc-root-"));

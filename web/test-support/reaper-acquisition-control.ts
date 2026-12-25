@@ -349,7 +349,10 @@ export async function assertBoundedReaperAcquisition(
         "reaper acquisition deadline rejection",
       );
 
-      assert.match(result.message, /deadline|timed out/u);
+      assert.match(
+        result.message,
+        /deadline expired after 500ms during Docker runtime discovery/u,
+      );
       assert(
         result.durationMs < 1_500,
         "configured acquisition deadline must bound the helper",

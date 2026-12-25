@@ -29,6 +29,7 @@ import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { insertScratchEventRun } from "@/test-support/event-ingest-seed";
 
 let database: StartedPostgresTestDb;
 const projectId = randomUUID();
@@ -54,11 +55,12 @@ afterAll(async () => {
 async function seedRun(count: number): Promise<string> {
   const runId = randomUUID();
 
-  await database.pool.query(
-    `INSERT INTO runs (id, project_id, run_kind, status, flow_version, flow_revision)
-     VALUES ($1, $2, 'scratch', 'Pending', 'scratch', 'projection-worker')`,
-    [runId, projectId],
-  );
+  await insertScratchEventRun(database.db, {
+    id: runId,
+    projectId,
+    status: "Pending",
+    flowRevision: "projection-worker",
+  });
   await database.pool.query(
     `INSERT INTO execution_events
      (id, source, source_key, run_id, event_type, payload_schema, payload, payload_bytes, occurred_at, run_sequence, ingest_disposition)

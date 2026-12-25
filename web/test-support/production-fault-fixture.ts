@@ -1,3 +1,4 @@
+import type { TestContext } from "vitest";
 import type { FlowYamlV1 } from "@/lib/config.schema";
 import type { DatabaseFaultBarrier } from "./fault-barriers";
 import type { RealSupervisor, RealSupervisorOptions } from "./real-supervisor";
@@ -18,9 +19,9 @@ import {
   seedAdmin,
   seedPlatformRunner,
   seedProjectRepo,
-  seedFlowTask,
   WORKER_ADMIN,
 } from "./durable-workers-seed";
+import { seedFlowTask } from "./durable-flow-task";
 import { startMainAndBrainPostgresTestDbTemplate } from "./pg-container";
 import { startRealSupervisor } from "./real-supervisor";
 import { signInWithCredentials, startRealWeb } from "./real-web";
@@ -153,7 +154,7 @@ async function preservePostgresCrashCore(
 
 export async function postgresDiagnostics(
   database: StartedPostgresTestDb,
-): Promise<PostgresFaultDiagnostics> {
+): Promise<ReturnType<typeof boundedPostgresDiagnostics>> {
   const containerId = database.container.getId();
   const runtime = await getContainerRuntimeClient();
   const container = runtime.container.getById(containerId);
@@ -177,7 +178,7 @@ export async function postgresDiagnostics(
 
   await preservePostgresCrashCore(containerId, inspection.Image, snapshot.logTail);
 
-  return {
+  return boundedPostgresDiagnostics({
     containerId,
     databaseName: decodeURIComponent(
       new URL(database.databaseUrl).pathname.slice(1),
@@ -196,8 +197,107 @@ export async function postgresDiagnostics(
     },
     restartCount: inspection.RestartCount,
     ...snapshot,
+  });
+}
+
+/** Capture the live container before another worker case or suite teardown. */
+export function retainWorkerPostgresDiagnostics(
+  { onTestFailed, task }: TestContext,
+  database: StartedPostgresTestDb,
+  logs: string,
+): void {
+  onTestFailed(async () => {
+    const diagnostics = await postgresDiagnostics(database);
+
+    await writeFile(
+      path.join(logs, `durable-workers-postgres-${task.id}.json`),
+      JSON.stringify({ test: task.name, ...diagnostics }, null, 2),
+      { mode: 0o600 },
+    );
+  }, 30_000);
+}
+
+const FIXTURE_LOG_BYTES = 16 * 1024;
+
+type FaultLog = Readonly<{ tail: string; truncated: boolean }>;
+
+function boundedLog(value: string, limit: number): FaultLog {
+  // Limit serialized bytes including escapes and avoid splitting surrogate pairs.
+  if (
+    value.length <= limit &&
+    Buffer.byteLength(JSON.stringify(value)) <= limit
+  )
+    return { tail: value, truncated: false };
+
+  const points = Array.from(value.slice(-limit));
+  let start = points.length;
+  let remaining = limit - 2;
+
+  while (start > 0) {
+    const bytes = Buffer.byteLength(JSON.stringify(points[start - 1])) - 2;
+
+    if (bytes > remaining) break;
+    remaining -= bytes;
+    start -= 1;
+  }
+
+  return { tail: points.slice(start).join(""), truncated: true };
+}
+
+export function boundedPostgresDiagnostics(
+  input: PostgresFaultDiagnostics,
+): PostgresFaultDiagnostics & { metadataTruncated: boolean } {
+  const containerId = boundedLog(input.containerId, 256);
+  const databaseName = boundedLog(input.databaseName, 256);
+  const status = boundedLog(input.state.status, 256);
+  const startedAt = boundedLog(input.state.startedAt, 256);
+  const finishedAt = boundedLog(input.state.finishedAt, 256);
+  const error = boundedLog(input.state.error, 1536);
+  const log = boundedLog(input.logTail, POSTGRES_LOG_LIMIT_BYTES);
+
+  return {
+    ...input,
+    containerId: containerId.tail,
+    databaseName: databaseName.tail,
+    state: {
+      ...input.state,
+      status: status.tail,
+      startedAt: startedAt.tail,
+      finishedAt: finishedAt.tail,
+      error: error.tail,
+    },
+    metadataTruncated: [
+      containerId,
+      databaseName,
+      status,
+      startedAt,
+      finishedAt,
+      error,
+    ].some((field) => field.truncated),
+    logTail: log.tail,
+    logTruncated: input.logTruncated || log.truncated,
   };
 }
+
+export function boundedFaultLogs(
+  web: string,
+  supervisor: string,
+  postgres: string,
+): Readonly<{ web: FaultLog; supervisor: FaultLog; postgres: FaultLog }> {
+  return {
+    web: boundedLog(web, FIXTURE_LOG_BYTES),
+    supervisor: boundedLog(supervisor, FIXTURE_LOG_BYTES),
+    postgres: boundedLog(postgres, POSTGRES_LOG_LIMIT_BYTES),
+  };
+}
+
+type FaultDiagnostics = Readonly<{
+  web: string;
+  webTruncated: boolean;
+  supervisor: string;
+  supervisorTruncated: boolean;
+  postgres: ReturnType<typeof boundedPostgresDiagnostics>;
+}>;
 
 export type ProductionFaultFixture = {
   database: StartedPostgresTestDb;
@@ -220,11 +320,7 @@ export type ProductionFaultFixture = {
   ): Promise<DatabaseFaultBarrier>;
   launchScratch(prompt?: string): Promise<string>;
   launchFlow(manifest?: FlowYamlV1): Promise<string>;
-  tails(): Promise<{
-    web: string;
-    supervisor: string;
-    postgres: PostgresFaultDiagnostics;
-  }>;
+  tails(): Promise<FaultDiagnostics>;
   close(): Promise<void>;
 };
 
@@ -270,8 +366,48 @@ async function startProductionFaultFixture(
   let web: RealWeb | undefined;
   const barriers: DatabaseFaultBarrier[] = [];
 
-  async function close(): Promise<void> {
+  const restarting = new Map<
+    "Web" | "Supervisor",
+    Promise<RealWeb | RealSupervisor>
+  >();
+  let closing: Promise<void> | undefined;
+
+  async function restart<T extends RealWeb | RealSupervisor>(
+    role: "Web" | "Supervisor",
+    replace: () => Promise<T>,
+  ): Promise<T> {
+    if (closing) throw new Error(role + " restart after fixture cleanup began");
+    if (restarting.has(role))
+      throw new Error(role + " restart already in progress");
+    const pending = replace();
+
+    restarting.set(role, pending);
+    try {
+      const handle = await pending;
+
+      if (closing)
+        throw new Error(role + " restart interrupted by fixture cleanup");
+
+      return handle;
+    } finally {
+      restarting.delete(role);
+    }
+  }
+
+  function close(): Promise<void> {
+    closing ??= release();
+
+    return closing;
+  }
+
+  async function release(): Promise<void> {
     const errors: unknown[] = [];
+
+    // Vitest can start teardown while a replacement is still proving readiness.
+    // Join its publication before stopping clients and dropping the clone.
+    for (const result of await Promise.allSettled(restarting.values())) {
+      if (result.status === "rejected") errors.push(result.reason);
+    }
 
     const actions: { stage: string; close: () => Promise<void> | undefined }[] =
       [
@@ -388,18 +524,18 @@ async function startProductionFaultFixture(
           headers: { "X-Maister-Cron-Token": cronToken },
         });
       },
-      async restartWeb(): Promise<RealWeb> {
-        web = await web!.restart();
+      restartWeb: () =>
+        restart("Web", async () => {
+          web = await web!.restart();
 
-        return web;
-      },
-      async restartSupervisor(
-        overrides?: Partial<RealSupervisorOptions>,
-      ): Promise<RealSupervisor> {
-        supervisor = await supervisor!.restart(overrides);
+          return web;
+        }),
+      restartSupervisor: (overrides) =>
+        restart("Supervisor", async () => {
+          supervisor = await supervisor!.restart(overrides);
 
-        return supervisor;
-      },
+          return supervisor;
+        }),
       async holdWrite(
         input: Omit<Parameters<typeof holdDatabaseWrite>[0], "pool">,
       ): Promise<DatabaseFaultBarrier> {
@@ -449,26 +585,24 @@ async function startProductionFaultFixture(
           taskId: seeded.taskId,
         });
       },
-      async tails(): Promise<{
-        web: string;
-        supervisor: string;
-        postgres: PostgresFaultDiagnostics;
-      }> {
+      async tails(): Promise<FaultDiagnostics> {
         const [webLog, supervisorLog, postgres] = await Promise.all([
-          web!.logTail(4 * 1024 * 1024),
-          supervisor!.logTail(4 * 1024 * 1024),
+          web!.logTail(FIXTURE_LOG_BYTES + 1),
+          supervisor!.logTail(FIXTURE_LOG_BYTES + 1),
           postgresDiagnostics(database),
         ]);
-
-        log.error(
-          { postgres },
-          "production fault fixture PostgreSQL diagnostics",
-        );
+        const logs = boundedFaultLogs(webLog, supervisorLog, postgres.logTail);
 
         return {
-          web: webLog,
-          supervisor: supervisorLog,
-          postgres,
+          web: logs.web.tail,
+          webTruncated: logs.web.truncated,
+          supervisor: logs.supervisor.tail,
+          supervisorTruncated: logs.supervisor.truncated,
+          postgres: {
+            ...postgres,
+            logTail: logs.postgres.tail,
+            logTruncated: postgres.logTruncated || logs.postgres.truncated,
+          },
         };
       },
       close,

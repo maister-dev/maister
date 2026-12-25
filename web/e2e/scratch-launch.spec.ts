@@ -9,7 +9,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 
 import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
 import { countRows, withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadBrowserBase, loadScratchProject } from "./_seed/fixtures";
 import { stopScratchFixture } from "./_seed/scratch";
 
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
@@ -25,8 +25,7 @@ const execFileAsync = promisify(execFile);
 test("E2E-UIB-17 scratch launch controls render, while a launch precondition (existing branch) refuses without durable side effects", async ({
   page,
 }, testInfo) => {
-  const fixtures = loadFixtures().byKey;
-  const fx = fixtures.scratch;
+  const fx = loadScratchProject();
   const branchName = `${fx.projectSlug}/scratch/existing-branch-${Date.now()}`;
   const workspaceName = `Existing branch ${randomUUID()}`;
   const uploadPath = testInfo.outputPath("scratch-upload.txt");
@@ -41,18 +40,18 @@ test("E2E-UIB-17 scratch launch controls render, while a launch precondition (ex
     await page.goto("/");
     await page
       .getByRole("button", {
-        name: "Start scratch workspace in E2E Acceptance Board",
+        name: "Start scratch workspace in E2E Acceptance Scratch",
       })
       .click();
     await expect(page.getByRole("dialog")).toBeVisible();
     await expect(
       page.getByRole("heading", {
-        name: "Start scratch workspace in E2E Acceptance Board",
+        name: "Start scratch workspace in E2E Acceptance Scratch",
       }),
     ).toBeVisible();
 
     const launcher = page.getByRole("dialog", {
-      name: "Start scratch workspace in E2E Acceptance Board",
+      name: "Start scratch workspace in E2E Acceptance Scratch",
     });
 
     await launcher
@@ -193,8 +192,8 @@ test("Cmd/Ctrl+K opens the primary launch dialog", async ({ page }) => {
 test("E2E-SID-12 Scratch keeps the draft but blocks submission for an offline or revoked machine", async ({
   page,
 }) => {
-  const fixtures = loadFixtures();
-  const projectId = fixtures.byKey.scratch.projectId;
+  const fixtures = loadBrowserBase();
+  const projectId = loadScratchProject().projectId;
   const hostId = randomUUID();
   const adminId = fixtures.users.admin.id;
   const machine = `Offline scratch ${hostId}`;
@@ -286,7 +285,7 @@ test("E2E-SID-17 verifies real-server requestId dedup, ready-host pinned and Aut
   page,
   request,
 }) => {
-  const fx = loadFixtures().byKey.scratch;
+  const fx = loadScratchProject();
   const origin = new URL(baseURL!).origin;
   const requestId = randomUUID();
   const launchData = {

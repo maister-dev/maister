@@ -12,11 +12,13 @@ import {
   type Response,
 } from "@playwright/test";
 
+import { holdRunnerCatalog } from "./_seed/runner-catalog";
+import { PLATFORM_DEFAULT_RUNNER_ID } from "./_seed/run-session";
 import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
 import { STUB_SESSIONS_DIR } from "./_seed/stub-supervisor";
 import { readStubSessionRecords } from "./_seed/session-records";
 import { withE2EDb } from "./_seed/db";
-import { E2E_PREWORK_FAILURE_RUNNER, loadFixtures } from "./_seed/fixtures";
+import { E2E_PREWORK_FAILURE_RUNNER, loadBrowserBase } from "./_seed/fixtures";
 
 import { git, initRepo } from "@/test-support/git-fixture";
 
@@ -80,7 +82,7 @@ test.describe("Agent execution visibility and retained history", () => {
       await pool.query(
         `INSERT INTO users(id,email,password_hash,role,account_status,must_change_password)
          SELECT $1,$2,password_hash,'member','active',false FROM users WHERE email=$3`,
-        [viewerId, viewerEmail, loadFixtures().adminEmail],
+        [viewerId, viewerEmail, loadBrowserBase().adminEmail],
       );
       await pool.query(
         "INSERT INTO project_members(id,project_id,user_id,role) VALUES ($1,$2,$3,'viewer')",
@@ -176,7 +178,7 @@ test.describe("Agent execution visibility and retained history", () => {
       await page.locator('input[name="email"]').fill(viewerEmail);
       await page
         .locator('input[name="password"]')
-        .fill(loadFixtures().adminPassword);
+        .fill(loadBrowserBase().adminPassword);
       await page.locator('form button[type="submit"]').click();
       await page.waitForURL((url) => !url.pathname.startsWith("/login"));
       await context.addCookies([
@@ -422,7 +424,11 @@ test.describe("Agent execution visibility and retained history", () => {
     const packageId = randomUUID();
     const operationId = `fixture-retry-${projectId.slice(0, 8)}:operation`;
     const bad = E2E_PREWORK_FAILURE_RUNNER;
-    const good = "claude-code";
+    const good = PLATFORM_DEFAULT_RUNNER_ID;
+
+    await using scope = new AsyncDisposableStack();
+
+    await holdRunnerCatalog(scope);
     const pkg = `fixture-retry-${projectId.slice(0, 8)}`;
     const root = `/tmp/${slug}/package`;
 
@@ -672,11 +678,12 @@ test.describe("Agent execution visibility and retained history", () => {
             ).rows[0].amount,
         ),
       ).toBe(0);
+      const acceptedIntents = new Map<string, string>();
       let pendingIds = [...pendingSources];
       let lastAcceptedCount = 0;
 
-      // Other workers can change the platform runner catalogue after a preview.
-      // Reconfirm only a stale preview. Every other outcome must be accepted.
+      // A preview can expire at a time bucket boundary. Only that explicit
+      // stale-preview refusal allows a new confirmation, never a failed intent.
       for (let attempt = 0; attempt < 3; attempt++) {
         const response = await confirmRetry(
           batch.getByRole("button", {
@@ -699,7 +706,12 @@ test.describe("Agent execution visibility and retained history", () => {
 
         for (const item of items) {
           if (stale.includes(item)) expect(item.state).toBe("refused");
-          else expect(item.state, JSON.stringify(item)).toBe("accepted");
+          else {
+            expect(item.state, JSON.stringify(item)).toBe("accepted");
+            if (!item.receipt || item.receipt.sourceRunId !== item.runId)
+              throw new Error(`Missing batch retry receipt for ${item.runId}`);
+            acceptedIntents.set(item.runId, item.receipt.retryIntentId);
+          }
         }
         lastAcceptedCount = items.length - stale.length;
         pendingIds = stale.map((item) => item.runId);
@@ -709,21 +721,57 @@ test.describe("Agent execution visibility and retained history", () => {
           .click();
       }
       expect(pendingIds).toEqual([]);
+      expect([...acceptedIntents.keys()].sort()).toEqual(
+        [...pendingSources].sort(),
+      );
       await expect
         .poll(
-          () =>
-            withE2EDb(
-              async (pool) =>
-                (
-                  await pool.query(
-                    "SELECT count(*)::integer AS amount FROM runs WHERE retry_of_run_id=ANY($1::text[]) AND status='Done'",
-                    [pendingSources],
-                  )
-                ).rows[0].amount,
-            ),
+          async () => {
+            const results = await withE2EDb(async (pool) => {
+              const result = await pool.query<{
+                id: string;
+                source: string;
+                state: string;
+                reason: string | null;
+                status: string | null;
+                successors: number;
+              }>(
+                `SELECT i.id, i.source_run_id AS source, i.state, i.refusal_reason AS reason, r.status,
+                    (SELECT count(*)::integer FROM runs child WHERE child.retry_of_run_id=i.source_run_id) AS successors
+             FROM agent_retry_intents i
+             LEFT JOIN runs r ON r.id=i.created_run_id AND r.retry_of_run_id=i.source_run_id
+             WHERE i.id=ANY($1::text[]) ORDER BY i.source_run_id`,
+                [[...acceptedIntents.values()]],
+              );
+
+              return result.rows;
+            });
+
+            for (const row of results) {
+              if (
+                row.state === "refused" ||
+                row.status === "Failed" ||
+                row.status === "Crashed"
+              )
+                throw new Error(
+                  `Batch retry terminated: ${JSON.stringify(results)}`,
+                );
+            }
+
+            return results;
+          },
           { timeout: 30000 },
         )
-        .toBe(2);
+        .toEqual(
+          [...pendingSources].sort().map((source) => ({
+            id: acceptedIntents.get(source),
+            source,
+            state: "launched",
+            reason: null,
+            status: "Done",
+            successors: 1,
+          })),
+        );
       await batch
         .getByRole("button", { name: "Refresh current data", exact: true })
         .click();
@@ -999,14 +1047,7 @@ test.describe("Agent execution visibility and retained history", () => {
     await cp("test-support/fixtures/operational-core", root, {
       recursive: true,
     });
-    const runner = await withE2EDb(
-      async (pool) =>
-        (
-          await pool.query(
-            "SELECT id FROM platform_acp_runners WHERE enabled=true AND readiness_status='Ready' AND adapter='claude' ORDER BY id LIMIT 1",
-          )
-        ).rows[0].id as string,
-    );
+    const runner = PLATFORM_DEFAULT_RUNNER_ID;
 
     await withE2EDb(async (pool) => {
       // Seed only new fixture catalog entries; task settings and automation are
@@ -1300,7 +1341,10 @@ test.describe("Agent execution visibility and retained history", () => {
     await expect(
       page.getByTestId("incoming-request").filter({ visible: true }),
     ).toHaveCount(25);
-    const nextPage = page.getByTestId("pagination-page-2");
+    const nextPage = page.getByRole("link", {
+      name: "Страница 2",
+      exact: true,
+    });
 
     await expect(nextPage).toHaveAttribute("href", /incoming_state=unassessed/);
     await nextPage.click();
@@ -1312,9 +1356,7 @@ test.describe("Agent execution visibility and retained history", () => {
     await expect(
       page.getByTestId("incoming-request").filter({ visible: true }),
     ).toHaveCount(1);
-    await expect(
-      page.getByRole("link", { name: "Страница 2" }),
-    ).toHaveAttribute("aria-current", "page");
+    await expect(nextPage).toHaveAttribute("aria-current", "page");
     await page
       .getByTestId("incoming-requests")
       .getByRole("button", { name: "Сбросить фильтры" })

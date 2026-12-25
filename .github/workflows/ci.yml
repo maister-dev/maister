@@ -45,7 +45,7 @@ jobs:
           cache_dependency_path: pnpm-lock.yaml
 
       - name: Install dependencies (monorepo root)
-        run: pnpm install --frozen-lockfile
+        run: node scripts/observe-tests.mjs cold --qualification dependencies pnpm install --frozen-lockfile
 
       # These were local-only gates: `validate:docs` is not reachable from any
       # hook this repo actually ships, so a schema change could land with a stale
@@ -54,55 +54,82 @@ jobs:
       # check reads the Drizzle schema, not a database.
       - name: Validate docs, Company Brain traceability and API contracts
         run: |
-          pnpm validate:docs:all
+          pnpm validate:docs:structure
           pnpm site-docs:validate
           pnpm --filter @maister/site-docs links
           node --test scripts/validate-external-collection.test.mjs
-          pnpm validate:contracts
-          pnpm test:supervisor-onboarding
+          pnpm validate:contracts:schemas
+          pnpm validate:requirements
+          node scripts/test-inventory.mjs > "$RUNNER_TEMP/test-inventory.json"
+          node scripts/observe-tests.mjs cold --qualification onboarding pnpm test:supervisor-onboarding
 
       - name: Lint (web)
-        run: pnpm --filter maister-web lint
+        run: node scripts/observe-tests.mjs cold --qualification web-lint pnpm --filter maister-web lint
 
       - name: Typecheck (web)
         env:
           NODE_OPTIONS: --max-old-space-size=8192
-        run: pnpm --filter maister-web typecheck
+        run: node scripts/observe-tests.mjs cold --qualification web-check pnpm --filter maister-web typecheck
 
       - name: Unit tests (web)
+        id: measured_web_units
+        env:
+          MAISTER_TEST_GROUP: webUnit
+          MAISTER_TEST_EVIDENCE_DIR: ${{ runner.temp }}/maister-observation-webUnit
         run: |
-          pnpm --filter maister-web test:unit --reporter=json --reporter=default --outputFile="$RUNNER_TEMP/external-unit.json"
-          node scripts/validate-external-collection.mjs unit "$RUNNER_TEMP/external-unit.json"
+          mkdir -m 700 "$MAISTER_TEST_EVIDENCE_DIR"
+          node scripts/observe-tests.mjs cold pnpm --filter maister-web test:unit --reporter=json --reporter=default --outputFile="$MAISTER_TEST_EVIDENCE_DIR/vitest.json"
+          node scripts/validate-external-collection.mjs unit "$MAISTER_TEST_EVIDENCE_DIR/vitest.json"
+      - name: Summarize Web unit attempt
+        if: always() && steps.measured_web_units.outcome != 'skipped'
+        env:
+          MAISTER_TEST_GROUP: webUnit
+        run: node scripts/ci-test-receipt.mjs
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-diagnostic-webUnit.json
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Lint (supervisor)
-        run: pnpm --filter @maister/supervisor exec eslint .
+        run: node scripts/observe-tests.mjs cold --qualification host-lint pnpm --filter @maister/supervisor exec eslint .
 
       - name: Typecheck (supervisor)
-        run: pnpm --filter @maister/supervisor typecheck
+        run: node scripts/observe-tests.mjs cold --qualification host-check pnpm --filter @maister/supervisor typecheck
 
       - name: Unit tests (supervisor)
-        run: pnpm --filter @maister/supervisor test:unit
+        run: node scripts/observe-tests.mjs cold --qualification host-unit pnpm --filter @maister/supervisor test:unit
 
       - name: Integration tests (supervisor)
-        run: pnpm --filter @maister/supervisor test:integration
+        run: node scripts/observe-tests.mjs cold --qualification host-integration pnpm --filter @maister/supervisor test:integration
 
       - name: Typecheck, build and verify internal MCP
         run: |
-          pnpm --filter @maister/mcp typecheck
-          pnpm --filter @maister/mcp build
-          pnpm --filter @maister/mcp verify:stdio-contract
+          node scripts/observe-tests.mjs cold --qualification mcp-check pnpm --filter @maister/mcp typecheck
+          node scripts/observe-tests.mjs cold --qualification mcp-build pnpm --filter @maister/mcp build
+          node scripts/observe-tests.mjs cold --qualification mcp-stdio pnpm --filter @maister/mcp verify:stdio-contract
 
       - name: Unit, API and stdio tests (internal MCP)
         run: |
-          pnpm --filter @maister/mcp test:unit --reporter=json --reporter=default --outputFile="$RUNNER_TEMP/external-mcp.json"
+          node scripts/observe-tests.mjs cold --qualification mcp-unit pnpm --filter @maister/mcp test:unit --reporter=json --reporter=default --outputFile="$RUNNER_TEMP/external-mcp.json"
           node scripts/validate-external-collection.mjs mcp "$RUNNER_TEMP/external-mcp.json"
-          pnpm --filter @maister/mcp test:integration --reporter=json --reporter=default --outputFile="$RUNNER_TEMP/external-wire.json"
+          node scripts/observe-tests.mjs cold --qualification mcp-wire pnpm --filter @maister/mcp test:integration --reporter=json --reporter=default --outputFile="$RUNNER_TEMP/external-wire.json"
           node scripts/validate-external-collection.mjs wire "$RUNNER_TEMP/external-wire.json"
 
       - name: Typecheck and integration tests (Stand Connector)
         run: |
-          pnpm --filter @maister/stand-connector typecheck
-          pnpm --filter @maister/stand-connector test:integration
+          node scripts/observe-tests.mjs cold --qualification stand-check pnpm --filter @maister/stand-connector typecheck
+          node scripts/observe-tests.mjs cold --qualification stand-integration pnpm --filter @maister/stand-connector test:integration
+      - name: Preserve Docker-free resource observations
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: resources-lint-typecheck-unit-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-qualification/*.json
+          retention-days: 7
+          if-no-files-found: warn
 
   external-api-integration:
     name: External API, MCP packaged & migration integration (web testcontainers)
@@ -128,58 +155,26 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Run external API, packaged MCP and migration integration suites
+        id: measured_integration
         env:
           MAISTER_BUILD_PROFILE: cold-no-maps
           TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
+          MAISTER_TEST_CI_RECEIPT: "1"
+          MAISTER_TEST_EVIDENCE_DIR: ${{ runner.temp }}/maister-observation
         run: |
-          MAISTER_TEST_WORKTREE_INVOCATION_ID="$(node -p 'require("node:crypto").randomUUID()')"
-          MAISTER_TEST_PROCESS_LEDGER="$(mktemp -d "$RUNNER_TEMP/external-processes.XXXXXXXX")"
-          export MAISTER_TEST_WORKTREE_INVOCATION_ID MAISTER_TEST_PROCESS_LEDGER
-          pnpm --filter maister-web exec node --import tsx --import ./scripts/_register-shim.mjs --input-type=module \
-            --eval 'import { buildProductionWeb } from "./test-support/real-web.ts"; await buildProductionWeb(process.argv[1]);' \
-            "$RUNNER_TEMP/external-next-build.log"
-          pnpm --filter maister-web test:integration \
-            app/api/__tests__/task-launch-external.integration.test.ts \
-            app/api/account/tokens/__tests__/route.integration.test.ts \
-            app/api/agents/\[agentId\]/event/__tests__/route.integration.test.ts \
-            app/api/projects/\[slug\]/tokens/__tests__/route.integration.test.ts \
-            app/api/v1/ext/__tests__/agents.integration.test.ts \
-            app/api/v1/ext/__tests__/initiatives.integration.test.ts \
-            app/api/v1/ext/__tests__/mcp-packaged.integration.test.ts \
-            app/api/v1/ext/__tests__/operations.integration.test.ts \
-            app/api/v1/ext/__tests__/public-credentials.integration.test.ts \
-            app/api/v1/ext/__tests__/schedules.integration.test.ts \
-            app/api/v1/ext/__tests__/scratch.integration.test.ts \
-            app/api/v1/ext/__tests__/signals.integration.test.ts \
-            app/api/v1/ext/__tests__/spaces.integration.test.ts \
-            app/api/v1/ext/projects/\[slug\]/tasks/\[taskId\]/comments/__tests__/route.integration.test.ts \
-            app/api/v1/ext/projects/\[slug\]/tasks/\[taskId\]/relations/__tests__/route.integration.test.ts \
-            app/api/v1/ext/projects/\[slug\]/tasks/__tests__/route.integration.test.ts \
-            app/api/v1/ext/runs/\[runId\]/gates/\[gateId\]/report/__tests__/route.integration.test.ts \
-            app/api/v1/ext/runs/\[runId\]/hitl/__tests__/route.integration.test.ts \
-            app/api/v1/ext/runs/\[runId\]/operator-message/__tests__/route.integration.test.ts \
-            app/api/v1/ext/runs/\[runId\]/waits/\[waitId\]/signal/__tests__/route.integration.test.ts \
-            app/api/v1/ext/runs/__tests__/recover-discard.integration.test.ts \
-            lib/agents/__tests__/agent-flow-launch.integration.test.ts \
-            lib/agents/__tests__/retry-batch.integration.test.ts \
-            lib/agents/__tests__/triggers.integration.test.ts \
-            lib/db/__tests__/migration-agent-event-claims.integration.test.ts \
-            lib/db/__tests__/migration-hitl-answer-receipts.integration.test.ts \
-            lib/db/__tests__/migration-personal-destinations.integration.test.ts \
-            lib/librarian/__tests__/message-attachments.integration.test.ts \
-            lib/notifications/__tests__/subscriptions.integration.test.ts \
-            lib/run-schedules/__tests__/dispatch.integration.test.ts \
-            lib/scheduler/handlers/__tests__/flow-run-admission.integration.test.ts \
-            lib/scratch-runs/__tests__/scratch-steering.integration.test.ts \
-            lib/services/__tests__/agent-question.integration.test.ts \
-            lib/services/__tests__/flow-node-question.integration.test.ts \
-            lib/services/__tests__/hitl.integration.test.ts \
-            lib/social/__tests__/social-domain.integration.test.ts \
-            lib/spaces/__tests__/release-steps.integration.test.ts \
-            lib/tasks/__tests__/clarification-requests.integration.test.ts \
-            lib/webhooks/__tests__/user-scoped-events.integration.test.ts \
-            --reporter=json --reporter=default --outputFile="$RUNNER_TEMP/external-integration.json"
-          node scripts/validate-external-collection.mjs integration "$RUNNER_TEMP/external-integration.json"
+          mkdir -m 700 "$MAISTER_TEST_EVIDENCE_DIR"
+          node scripts/observe-tests.mjs cold pnpm --filter maister-web test:integration:external
+      - name: Summarize the integration attempt
+        if: always() && steps.measured_integration.outcome != 'skipped'
+        run: node scripts/ci-test-receipt.mjs
+      - name: Retain bounded integration metrics
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-diagnostic.json
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Preserve failed external integration build and test reports
         if: failure()
@@ -187,8 +182,8 @@ jobs:
         with:
           name: external-integration-diagnostics
           path: |
-            ${{ runner.temp }}/external-next-build.log
-            ${{ runner.temp }}/external-integration.json
+            ${{ runner.temp }}/maister-observation/test-resources-*/maister-ab-web-*/next-build.log
+            ${{ runner.temp }}/maister-observation/test-resources-*/maister-ab-web-*/vitest.json
 
   external-browser-acceptance:
     name: External API and schedules browser acceptance
@@ -217,18 +212,33 @@ jobs:
         run: pnpm --filter maister-web exec playwright install --with-deps chromium
 
       - name: Verify external browser acceptance workflows and collection
+        id: measured_browser
         env:
+          MAISTER_TEST_CI_RECEIPT: "1"
+          MAISTER_TEST_EVIDENCE_DIR: ${{ runner.temp }}/maister-observation
           MAISTER_BUILD_PROFILE: cold-no-maps
           TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
           PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/external-browser.json
         run: |
-          pnpm --filter maister-web test:e2e --project=authed \
+          mkdir -m 700 "$MAISTER_TEST_EVIDENCE_DIR"
+          node scripts/observe-tests.mjs cold pnpm --filter maister-web test:e2e --project=authed \
             e2e/m16-external-operations.spec.ts \
             e2e/r1-structured-ask.spec.ts \
             e2e/run-schedules.spec.ts \
             e2e/scratch-detail.spec.ts \
             --reporter=list,json
           node scripts/validate-external-collection.mjs browser "$PLAYWRIGHT_JSON_OUTPUT_FILE"
+      - name: Summarize the browser attempt
+        if: always() && steps.measured_browser.outcome != 'skipped'
+        run: node scripts/ci-test-receipt.mjs
+      - name: Retain bounded browser metrics
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-diagnostic.json
+          if-no-files-found: warn
+          retention-days: 7
 
   integration:
     name: integration remainder (web testcontainers)
@@ -257,7 +267,26 @@ jobs:
         run: pnpm --filter maister-web exec playwright install --with-deps chromium
 
       - name: Integration tests outside the mandatory A/B and isolation jobs
-        run: pnpm --filter maister-web test:integration:remainder
+        id: measured_integration
+        env:
+          MAISTER_BUILD_PROFILE: cold-no-maps
+          TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
+          MAISTER_TEST_CI_RECEIPT: "1"
+          MAISTER_TEST_EVIDENCE_DIR: ${{ runner.temp }}/maister-observation
+        run: |
+          mkdir -m 700 "$MAISTER_TEST_EVIDENCE_DIR"
+          node scripts/observe-tests.mjs cold pnpm --filter maister-web test:integration:remainder
+      - name: Summarize the integration attempt
+        if: always() && steps.measured_integration.outcome != 'skipped'
+        run: node scripts/ci-test-receipt.mjs
+      - name: Retain bounded integration metrics
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-diagnostic.json
+          if-no-files-found: warn
+          retention-days: 7
 
   browser-acceptance:
     name: Full web browser acceptance
@@ -287,12 +316,20 @@ jobs:
 
       - name: Verify browser workflows and collected external cases
         env:
-          MAISTER_BUILD_PROFILE: cold
+          MAISTER_BUILD_PROFILE: cold-no-maps
           TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
           PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/external-browser.json
         run: |
-          pnpm --filter maister-web test:e2e --reporter=list,json
+          bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e
           node scripts/validate-external-collection.mjs browser "$PLAYWRIGHT_JSON_OUTPUT_FILE"
+      - name: Retain bounded browser metrics
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-diagnostic.json
+          if-no-files-found: warn
+          retention-days: 7
 
   librarian-acceptance:
     name: Librarian browser acceptance
@@ -310,13 +347,21 @@ jobs:
           cache_dependency_path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium
-      - run: pnpm --filter maister-web test:e2e:librarian
+      - run: bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e:librarian
         env:
           MAISTER_BUILD_PROFILE: cold-no-maps
           TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
           # Runtime client initialization includes Docker, Compose discovery and DNS.
           # Keep container/exec output namespaces disabled; diagnose the unchanged probe deadline.
           DEBUG: testcontainers
+      - name: Retain bounded browser metrics
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-diagnostic.json
+          if-no-files-found: warn
+          retention-days: 7
 
   remote-project-browser-acceptance:
     name: Remote project and review browser acceptance
@@ -329,6 +374,7 @@ jobs:
     env:
       MAISTER_BUILD_PROFILE: cold-no-maps
       TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
+      MAISTER_TEST_GROUP: ${{ matrix.suite }}
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.1.0
@@ -342,9 +388,17 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium
       - if: matrix.suite == 'ProjectUI'
-        run: pnpm --filter maister-web test:e2e --project=authed e2e/project-registration.spec.ts e2e/project-onboarding.spec.ts e2e/product-workspace.spec.ts e2e/admin-execution-host.spec.ts e2e/task-launch-gating.spec.ts e2e/project-automations.spec.ts e2e/package-management.spec.ts e2e/mcps.spec.ts e2e/scratch-launch.spec.ts e2e/scratch-detail.spec.ts
+        run: bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e --project=authed e2e/project-registration.spec.ts e2e/project-onboarding.spec.ts e2e/product-workspace.spec.ts e2e/admin-execution-host.spec.ts e2e/task-launch-gating.spec.ts e2e/project-automations.spec.ts e2e/package-management.spec.ts e2e/mcps.spec.ts e2e/scratch-launch.spec.ts e2e/scratch-detail.spec.ts
       - if: matrix.suite == 'ReviewUI'
-        run: pnpm --filter maister-web test:e2e --project=authed e2e/execution-host-contract.spec.ts e2e/gate-chat.spec.ts e2e/review-diff-scopes.spec.ts e2e/m11b-takeover.spec.ts e2e/flow-waits.spec.ts e2e/workbench-git.spec.ts e2e/consensus-resolution.spec.ts e2e/platform-agents-launch.spec.ts e2e/platform-agents-remote-operational.spec.ts
+        run: bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e --project=authed e2e/execution-host-contract.spec.ts e2e/gate-chat.spec.ts e2e/review-diff-scopes.spec.ts e2e/m11b-takeover.spec.ts e2e/flow-waits.spec.ts e2e/workbench-git.spec.ts e2e/consensus-resolution.spec.ts e2e/platform-agents-launch.spec.ts e2e/platform-agents-remote-operational.spec.ts
+      - name: Retain bounded browser metrics
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-diagnostic-${{ matrix.suite }}.json
+          if-no-files-found: warn
+          retention-days: 7
 
   company-brain-specialist-acceptance:
     name: Company Brain and specialist browser acceptance
@@ -362,10 +416,18 @@ jobs:
           cache_dependency_path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium
-      - run: pnpm --filter maister-web test:e2e --project=authed e2e/company-brain.spec.ts e2e/specialist-assignments.spec.ts
+      - run: bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e --project=authed e2e/company-brain.spec.ts e2e/specialist-assignments.spec.ts
         env:
           MAISTER_BUILD_PROFILE: cold-no-maps
           TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
+      - name: Retain bounded browser metrics
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-diagnostic.json
+          if-no-files-found: warn
+          retention-days: 7
 
   studio-catalog-acceptance:
     name: Studio catalog and Flow question browser acceptance
@@ -388,14 +450,28 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium firefox
       - name: Catalog adoption, project persona and Librarian keyboard acceptance
+        env:
+          MAISTER_TEST_GROUP: catalog
         run: >-
-          pnpm --filter maister-web test:e2e --project=authed
+          bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e --project=authed
           e2e/studio-local-edit.spec.ts
           e2e/platform-agents-operational.spec.ts
           e2e/librarian-panel.spec.ts
           --grep 'E2E-CAT-02|E2E-CAP-05|E2E-ASK-02-KEYBOARD'
       - name: Scoped package delivery and Inbox continuation
-        run: pnpm --filter maister-web test:e2e:studio-catalog
+        env:
+          MAISTER_TEST_GROUP: delivery
+        run: bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e:studio-catalog
+      - name: Retain bounded browser metrics
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/maister-diagnostic-catalog.json
+            ${{ runner.temp }}/maister-diagnostic-delivery.json
+          if-no-files-found: warn
+          retention-days: 7
 
   structured-ask-artifact-acceptance:
     name: Structured Ask and static artifact browser acceptance
@@ -418,7 +494,9 @@ jobs:
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium firefox
       - name: Structured Ask Run and Inbox compatibility
         id: structured_ask
-        run: pnpm --filter maister-web test:e2e --project=authed e2e/r1-structured-ask.spec.ts
+        env:
+          MAISTER_TEST_GROUP: ask
+        run: bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e --project=authed e2e/r1-structured-ask.spec.ts
       - name: Preserve failed Structured Ask browser diagnostics
         if: failure() && steps.structured_ask.outcome == 'failure'
         uses: actions/upload-artifact@v7.0.2
@@ -428,9 +506,21 @@ jobs:
             web/test-results/**/error-context.md
             web/test-results/**/trace.zip
       - name: Static artifact review in Chromium and Firefox
+        env:
+          MAISTER_TEST_GROUP: artifact
         run: >-
-          pnpm --filter maister-web test:e2e --config playwright.product.config.ts
+          bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e --config playwright.product.config.ts
           e2e/product-artifact-review.spec.ts --workers=1
+      - name: Retain bounded browser metrics
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/maister-diagnostic-ask.json
+            ${{ runner.temp }}/maister-diagnostic-artifact.json
+          if-no-files-found: warn
+          retention-days: 7
 
   execution-data-plane:
     name: A/B web (Node ${{ matrix.node }}, shard ${{ matrix.shard }}/3)
@@ -455,12 +545,30 @@ jobs:
           cache_dependency_path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm runtime:check
-      - run: pnpm --filter maister-web test:integration:ab --shard ${{ matrix.shard }}/3
+      - name: Run Web A/B integration
+        id: measured_integration
+        env:
+          MAISTER_TEST_CI_RECEIPT: "1"
+          MAISTER_TEST_EVIDENCE_DIR: ${{ runner.temp }}/maister-observation
+        run: |
+          mkdir -m 700 "$MAISTER_TEST_EVIDENCE_DIR"
+          node scripts/observe-tests.mjs cold pnpm --filter maister-web test:integration:ab --shard ${{ matrix.shard }}/3
+      - name: Summarize the integration attempt
+        if: always() && steps.measured_integration.outcome != 'skipped'
+        run: node scripts/ci-test-receipt.mjs ${{ matrix.shard }}
+      - name: Retain bounded integration metrics
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ matrix.node }}-part-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-diagnostic.json
+          if-no-files-found: warn
+          retention-days: 7
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: execution-data-plane-node-${{ matrix.node }}-shard-${{ matrix.shard }}-of-3
-          path: /tmp/maister-ab-*/vitest.json
+          path: ${{ runner.temp }}/maister-observation/test-resources-*/maister-ab-web-*/vitest.json
           if-no-files-found: error
 
   execution-runtime-supervisor:
@@ -481,17 +589,43 @@ jobs:
           version: 11.3.0
           cache: true
           cache_dependency_path: pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
+      - run: node scripts/observe-tests.mjs cold --qualification dependencies pnpm install --frozen-lockfile
       - run: pnpm runtime:check
-      - run: pnpm test:runtime
-      - run: pnpm test:stage-ab-lane
-      - run: pnpm --filter @maister/supervisor test:integration:ab
-      - uses: actions/upload-artifact@v7.0.2
+      - run: node scripts/observe-tests.mjs cold --qualification runtime pnpm test:runtime
+      - run: node scripts/observe-tests.mjs cold --qualification lane-contracts pnpm test:stage-ab-lane
+      - name: Run Supervisor A/B integration
+        id: measured_integration
+        env:
+          MAISTER_TEST_CI_RECEIPT: "1"
+          MAISTER_TEST_EVIDENCE_DIR: ${{ runner.temp }}/maister-observation
+        run: |
+          mkdir -m 700 "$MAISTER_TEST_EVIDENCE_DIR"
+          node scripts/observe-tests.mjs cold pnpm --filter @maister/supervisor test:integration:ab
+      - name: Summarize the integration attempt
+        if: always() && steps.measured_integration.outcome != 'skipped'
+        run: node scripts/ci-test-receipt.mjs
+      - name: Retain bounded integration metrics
         if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ matrix.node }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-diagnostic.json
+          if-no-files-found: warn
+          retention-days: 7
+      - uses: actions/upload-artifact@v7.0.2
+        if: always() && steps.measured_integration.outcome != 'skipped'
         with:
           name: execution-runtime-supervisor-node-${{ matrix.node }}
-          path: /tmp/maister-ab-*/vitest.json
+          path: ${{ runner.temp }}/maister-observation/test-resources-*/maister-ab-supervisor-*/vitest.json
           if-no-files-found: error
+      - name: Preserve runtime and lane resource observations
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: resources-execution-runtime-supervisor-${{ matrix.node }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-qualification/*.json
+          retention-days: 7
+          if-no-files-found: warn
 
   node26-web-unit:
     name: Node 26 Web unit tests
@@ -512,7 +646,26 @@ jobs:
           cache: true
           cache_dependency_path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter maister-web test:unit
+      - name: Unit tests (web)
+        id: measured_web_units
+        env:
+          MAISTER_TEST_GROUP: webUnit
+          MAISTER_TEST_EVIDENCE_DIR: ${{ runner.temp }}/maister-observation-webUnit
+        run: |
+          mkdir -m 700 "$MAISTER_TEST_EVIDENCE_DIR"
+          node scripts/observe-tests.mjs cold pnpm --filter maister-web test:unit --reporter=json --reporter=default --outputFile="$MAISTER_TEST_EVIDENCE_DIR/vitest.json"
+      - name: Summarize Web unit attempt
+        if: always() && steps.measured_web_units.outcome != 'skipped'
+        env:
+          MAISTER_TEST_GROUP: webUnit
+        run: node scripts/ci-test-receipt.mjs
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-diagnostic-webUnit.json
+          if-no-files-found: warn
+          retention-days: 7
 
   node26-compatibility:
     name: Node 26 web compatibility
@@ -536,15 +689,37 @@ jobs:
           cache_dependency_path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - id: runtime_compatibility
-        run: pnpm test:runtime:compatibility
+        env:
+          MAISTER_TEST_GROUP: runtime
+          MAISTER_TEST_CI_RECEIPT: "1"
+          MAISTER_TEST_EVIDENCE_DIR: ${{ runner.temp }}/maister-observation-runtime
+        run: |
+          mkdir -m 700 "$MAISTER_TEST_EVIDENCE_DIR"
+          node scripts/observe-tests.mjs cold pnpm test:runtime:compatibility
+      - name: Summarize native runtime checks
+        if: always() && steps.runtime_compatibility.outcome != 'skipped'
+        env:
+          MAISTER_TEST_GROUP: runtime
+        run: node scripts/ci-test-receipt.mjs
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium
-      - run: pnpm --filter maister-web test:e2e:execution-ab
+      - run: bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e:execution-ab
+        env:
+          MAISTER_TEST_GROUP: transport
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: test-diagnostics-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/maister-diagnostic-runtime.json
+            ${{ runner.temp }}/maister-diagnostic-transport.json
+          if-no-files-found: warn
+          retention-days: 7
       - uses: actions/upload-artifact@v7.0.2
         if: ${{ always() && (steps.runtime_compatibility.outcome == 'success' || steps.runtime_compatibility.outcome == 'failure') }}
         with:
           name: node-26-web-compatibility
           path: |
-            /tmp/maister-ab-*/vitest.json
+            ${{ runner.temp }}/maister-observation-runtime/test-resources-*/maister-ab-web-*/vitest.json
             web/test-results
           if-no-files-found: error
 
@@ -600,7 +775,7 @@ jobs:
         run: |
           set -o pipefail
           trap 'status=$?; printf "preflight_exit_code=%s\npreflight_end_seconds=%s\n" "$status" "$(( $(date +%s) - S52_JOB_STARTED_AT ))" >> "$MAISTER_TEST_EVIDENCE_DIR/timing.txt"' EXIT
-          node scripts/run-isolation-ci-stage.mjs preflight ${{ matrix.part }} 2>&1 | tee "$MAISTER_TEST_EVIDENCE_DIR/preflight.log"
+          node scripts/observe-tests.mjs cold --qualification preflight-${{ matrix.part }} node scripts/run-isolation-ci-stage.mjs preflight ${{ matrix.part }} 2>&1 | tee "$MAISTER_TEST_EVIDENCE_DIR/preflight.log"
           echo "preflight_complete_seconds=$(( $(date +%s) - S52_JOB_STARTED_AT ))" >> "$MAISTER_TEST_EVIDENCE_DIR/timing.txt"
       - name: Enable PostgreSQL crash capture for production worker and fault suites
         id: postgres_crash_capture
@@ -616,7 +791,12 @@ jobs:
         env:
           # Each part compiles Web and loads only the built routes it exercises.
           MAISTER_BUILD_PROFILE: cold-no-maps
+          TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
           MAISTER_TEST_WEB_ON_DEMAND_ROUTES: "1"
+          # Server-only lanes exercise production handlers and the login probe.
+          MAISTER_TEST_ISOLATION_SERVER_ROUTES: ${{ (matrix.part == 2 || matrix.part == 3) && '1' || '0' }}
+          # Parts 2 and 4 keep PostgreSQL live across Web and Supervisor restarts.
+          MAISTER_TEST_PRODUCTION_DB_STORAGE: ${{ (matrix.part == 2 || matrix.part == 4) && 'tmpfs' || 'volume' }}
         run: |
           set -o pipefail
           trap 'status=$?; printf "isolation_exit_code=%s\nisolation_end_seconds=%s\n" "$status" "$(( $(date +%s) - S52_JOB_STARTED_AT ))" >> "$MAISTER_TEST_EVIDENCE_DIR/timing.txt"' EXIT
@@ -628,7 +808,7 @@ jobs:
             echo "No isolation budget remains before the cleanup and upload reserve" >&2
             exit 1
           fi
-          S52_SUITE_BUDGET_SECONDS="$remaining" gtimeout --signal=TERM --kill-after=30s "${remaining}s" node scripts/run-isolation-ci-stage.mjs part ${{ matrix.part }} 2>&1 | tee "$MAISTER_TEST_EVIDENCE_DIR/isolation.log"
+          S52_SUITE_BUDGET_SECONDS="$remaining" node scripts/observe-tests.mjs cold --qualification part-${{ matrix.part }} gtimeout --signal=TERM --kill-after=30s "${remaining}s" node scripts/run-isolation-ci-stage.mjs part ${{ matrix.part }} 2>&1 | tee "$MAISTER_TEST_EVIDENCE_DIR/isolation.log"
           echo "isolation_complete_seconds=$(( $(date +%s) - S52_JOB_STARTED_AT ))" >> "$MAISTER_TEST_EVIDENCE_DIR/timing.txt"
       - name: Upload actual isolation reports
         id: isolation_reports
@@ -724,6 +904,14 @@ jobs:
           path: *isolation_diagnostics_path
           if-no-files-found: error
           overwrite: true
+      - name: Preserve qualification resource observations
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: resources-execution-isolation-${{ matrix.part }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-qualification/*.json
+          retention-days: 7
+          if-no-files-found: warn
 
   execution-isolation-complete:
     name: A/B isolation complete (macOS Intel)
@@ -771,13 +959,21 @@ jobs:
           path: ${{ runner.temp }}/maister-isolation-combined/part-6
       - name: Validate all preflights and the complete original isolation inventory
         if: always()
-        run: node scripts/isolation-ci-evidence.mjs "$RUNNER_TEMP/maister-isolation-combined"
+        run: node scripts/observe-tests.mjs cold --qualification combined node scripts/isolation-ci-evidence.mjs "$RUNNER_TEMP/maister-isolation-combined"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: execution-isolation-combined
           path: ${{ runner.temp }}/maister-isolation-combined/combined.json
           if-no-files-found: error
+      - name: Preserve qualification resource observations
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: resources-execution-isolation-complete-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-qualification/*.json
+          retention-days: 7
+          if-no-files-found: warn
 
   execution-image:
     name: Production image transport and shutdown
@@ -796,13 +992,13 @@ jobs:
           cache_dependency_path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: >-
-          docker build --target production --build-arg MAISTER_BUILD_MAX_WORKERS="$MAISTER_BUILD_MAX_WORKERS"
+          node scripts/observe-tests.mjs cold --qualification image-build docker build --target production --build-arg MAISTER_BUILD_MAX_WORKERS="$MAISTER_BUILD_MAX_WORKERS"
           --build-arg MAISTER_BUILD_PROFILE=cold-no-maps --build-arg TURBO_TASKS_AVAILABLE_PARALLELISM=2
           --tag maister-ab:ci .
       - name: Verify the packaged internal MCP tool schemas
-        run: docker run --rm --workdir /app/mcp --entrypoint node maister-ab:ci --import tsx scripts/verify-stdio-contract.ts
+        run: node scripts/observe-tests.mjs cold --qualification image-mcp docker run --rm --workdir /app/mcp --entrypoint node maister-ab:ci --import tsx scripts/verify-stdio-contract.ts
       - name: Binary HTTP against the real supervisor in the image
-        run: docker run --rm --workdir /app/web --entrypoint node maister-ab:ci node_modules/vitest/vitest.mjs run lib/__tests__/supervisor-client-binary.integration.test.ts --project=integration
+        run: node scripts/observe-tests.mjs cold --qualification image-binary docker run --rm --workdir /app/web --entrypoint node maister-ab:ci node_modules/vitest/vitest.mjs run lib/__tests__/supervisor-client-binary.integration.test.ts --project=integration
       - name: Production HTTP and SIGTERM against real PostgreSQL
         working-directory: web
         # The two steps above just built and ran a container, so Docker's
@@ -812,24 +1008,32 @@ jobs:
         # tripping it aborts the smoke before it starts.
         env:
           MAISTER_TEST_DOCKER_PROBE_TIMEOUT_MS: "30000"
-        run: pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-production-image.ts maister-ab:ci
+        run: node ../scripts/observe-tests.mjs cold --qualification image-http pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-production-image.ts maister-ab:ci
       - name: Install the production browser fixture
         run: pnpm --filter maister-web exec playwright install --with-deps chromium
       - name: Qualify the browser lifecycle with separate Linux service users
         working-directory: web
         env:
           MAISTER_TEST_DOCKER_PROBE_TIMEOUT_MS: "30000"
-        run: pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-production-split-users.ts maister-ab:ci
+        run: node ../scripts/observe-tests.mjs cold --qualification image-users pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-production-split-users.ts maister-ab:ci
       - name: Qualify addressed execution with two supervisors
         working-directory: web
         env:
           MAISTER_TEST_DOCKER_PROBE_TIMEOUT_MS: "30000"
-        run: pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-production-split-users.ts maister-ab:ci --addressed-two-host
+        run: node ../scripts/observe-tests.mjs cold --qualification image-addressed pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-production-split-users.ts maister-ab:ci --addressed-two-host
       - name: Qualify assigned-supervisor MCP on B and C
         env:
           MAISTER_MCP_QUALIFICATION_IMAGE: maister-ab:ci
           MAISTER_MCP_QUALIFICATION_PUBLIC_FILTER_IMAGE: ""
-        run: pnpm --filter maister-web test:qualification lib/execution-host/__tests__/assigned-host-mcp.qualification.test.ts
+        run: node scripts/observe-tests.mjs cold --qualification image-assigned pnpm --filter maister-web test:qualification lib/execution-host/__tests__/assigned-host-mcp.qualification.test.ts
+      - name: Preserve qualification resource observations
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: resources-execution-image-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-qualification/*.json
+          retention-days: 7
+          if-no-files-found: warn
 
   execution-stage-d-replicas:
     name: Stage D production Web replicas
@@ -850,9 +1054,9 @@ jobs:
         env:
           MAISTER_TEST_MAX_WORKERS: "1"
         run: |
-          pnpm --filter @maister/supervisor exec vitest run --project integration \
+          node scripts/observe-tests.mjs cold --qualification replica-host pnpm --filter @maister/supervisor exec vitest run --project integration \
             src/__tests__/host-state-stage-d.integration.test.ts src/__tests__/local-slot-admission.integration.test.ts
-          pnpm --filter maister-web test:integration \
+          node scripts/observe-tests.mjs cold --qualification replica-web pnpm --filter maister-web test:integration \
             lib/db/__tests__/stage-d-host-upgrade.integration.test.ts \
             lib/db/__tests__/stage-d-onboarding-migrations.integration.test.ts \
             app/api/admin/execution-hosts/personal-registration/__tests__/route.integration.test.ts \
@@ -866,7 +1070,7 @@ jobs:
             lib/execution-host/__tests__/command-retirement.integration.test.ts \
             lib/services/__tests__/flow-node-question.integration.test.ts
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium
-      - run: pnpm --filter maister-web build
+      - run: node scripts/observe-tests.mjs cold --qualification replica-build pnpm --filter maister-web build
         env:
           # The runtime smoke consumes the build once, so there is no cache to reuse.
           MAISTER_BUILD_PROFILE: cold-no-maps
@@ -877,12 +1081,20 @@ jobs:
           MAISTER_TEST_DOCKER_PROBE_TIMEOUT_MS: "30000"
         run: |
           set -o pipefail
-          pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts --multi-window-transfers | tee stage-d-replicas.log
+          node ../scripts/observe-tests.mjs cold --qualification replicas pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts --multi-window-transfers | tee stage-d-replicas.log
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: stage-d-replica-evidence
           path: web/stage-d-replicas.log
+      - name: Preserve qualification resource observations
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: resources-execution-stage-d-replicas-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-qualification/*.json
+          retention-days: 7
+          if-no-files-found: warn
 
   execution-supervisor-native-install:
     name: Native supervisor install (${{ matrix.target }})
@@ -914,15 +1126,17 @@ jobs:
           version: 11.3.0
           cache: true
           cache_dependency_path: pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
+      - shell: bash
+        run: node scripts/observe-tests.mjs cold --qualification native-dependencies bash -c 'exec pnpm install --frozen-lockfile'
       - name: Test Windows service startup and peer refusal
         if: runner.os == 'Windows'
-        run: go test -mod=readonly ./...
+        run: node ../../scripts/observe-tests.mjs cold --qualification native-service go test -mod=readonly ./...
         working-directory: deploy/windows
-      - run: pnpm --filter @maister/supervisor test:unit src/__tests__/workspace-platform.test.ts
+      - shell: bash
+        run: node scripts/observe-tests.mjs cold --qualification native-platform bash -c 'exec pnpm --filter @maister/supervisor test:unit src/__tests__/workspace-platform.test.ts'
       - name: Validate launchd definitions and terminal input
         if: runner.os == 'macOS'
-        run: pnpm test:supervisor-onboarding
+        run: node scripts/observe-tests.mjs cold --qualification native-onboarding pnpm test:supervisor-onboarding
       - name: Install Chromium for the POSIX socket and browser handoff fixture
         if: runner.os != 'Windows'
         shell: bash
@@ -934,17 +1148,25 @@ jobs:
           fi
       - name: Exercise the POSIX browser handoff on accepted sockets
         if: runner.os != 'Windows'
-        run: node --test scripts/supervisor-browser-handoff-probe.mjs
+        run: node scripts/observe-tests.mjs cold --qualification native-handoff node --test scripts/supervisor-browser-handoff-probe.mjs
       - name: Verify signed native artifact and installed service boundary
         shell: bash
         run: |
           set -o pipefail
-          pnpm qualify:supervisor:native-install "$GITHUB_SHA" "${{ matrix.target }}" | tee native-install.jsonl
+          node scripts/observe-tests.mjs cold --qualification native-${{ matrix.target }} bash -c 'exec pnpm qualify:supervisor:native-install "$@"' -- "$GITHUB_SHA" "${{ matrix.target }}" | tee native-install.jsonl
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
           name: supervisor-native-install-${{ matrix.target }}
           path: native-install.jsonl
+      - name: Preserve qualification resource observations
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: resources-execution-supervisor-native-install-${{ matrix.target }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-qualification/*.json
+          retention-days: 7
+          if-no-files-found: warn
 
   execution-stage-d-artifacts:
     name: Stage D signed supervisor artifacts
@@ -975,8 +1197,8 @@ jobs:
           predecessor="$RUNNER_TEMP/browser-auth-predecessor"
           git fetch --no-tags --depth=1 origin "$MAISTER_BROWSER_AUTH_PREDECESSOR_REVISION"
           git worktree add --detach "$predecessor" "$MAISTER_BROWSER_AUTH_PREDECESSOR_REVISION"
-          pnpm --dir "$predecessor" install --frozen-lockfile
-          pnpm --dir "$predecessor" --filter maister-web build
+          node scripts/observe-tests.mjs cold --qualification predecessor-install pnpm --dir "$predecessor" install --frozen-lockfile
+          node scripts/observe-tests.mjs cold --qualification predecessor-build pnpm --dir "$predecessor" --filter maister-web build
           printf 'MAISTER_BROWSER_AUTH_PREVIOUS_WEB=%s/web\n' "$predecessor" >> "$GITHUB_ENV"
       - name: Verify signed builds, systemd startup and the Linux OCI entry point
         shell: bash
@@ -1134,17 +1356,17 @@ jobs:
         env:
           MAISTER_STAGE_D_PACKAGED_SUPERVISOR: /opt/maister-supervisor/current/supervisor/dist/main.js
         run: >-
-          pnpm --filter maister-web exec vitest run --project integration
+          node scripts/observe-tests.mjs cold --qualification enrollment pnpm --filter maister-web exec vitest run --project integration
           app/api/admin/execution-hosts/invitations/__tests__/route.integration.test.ts
           -t 'recovers headless enrollment and rotation'
       - run: pnpm --filter maister-web exec playwright install --with-deps chromium
-      - run: pnpm --filter maister-web build
+      - run: node scripts/observe-tests.mjs cold --qualification candidate-build pnpm --filter maister-web build
         env:
           MAISTER_BUILD_PROFILE: cold-no-maps
           TURBO_TASKS_AVAILABLE_PARALLELISM: "2"
           MAISTER_STAGE_D_BUILD: "1"
       - name: Verify installed release evidence and remote project refusal cases
-        run: pnpm test:stage-d-evidence
+        run: node scripts/observe-tests.mjs cold --qualification evidence pnpm test:stage-d-evidence
       - name: Verify installed Scratch input delivery over WSS and HTTPS polling
         working-directory: web
         env:
@@ -1152,7 +1374,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p stage-d-production-proxy
-          pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts --release-dir /opt/maister-supervisor/current --scratch-inputs \
+          node ../scripts/observe-tests.mjs cold --qualification scratch pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/smoke-stage-d-web-replicas.ts --release-dir /opt/maister-supervisor/current --scratch-inputs \
             2>&1 | tee stage-d-production-proxy/scratch-inputs.log
           node --input-type=module -e '
             import assert from "node:assert/strict";
@@ -1177,7 +1399,7 @@ jobs:
           MAISTER_STAGE_D_CURRENT_RELEASE: /opt/maister-supervisor/current
           MAISTER_REMOTE_OPERATIONAL_PREVIOUS_RELEASE: ${{ env.MAISTER_BROWSER_AUTH_PREVIOUS_RELEASE }}
         run: >-
-          pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/qualify-stage-d.ts
+          node ../scripts/observe-tests.mjs cold --qualification proxy pnpm exec tsx --import ./scripts/_register-shim.mjs scripts/qualify-stage-d.ts
           --fixture production-proxy --evidence-dir stage-d-production-proxy
           --remote-project-probe --remote-operational
       - uses: actions/upload-artifact@v7.0.2
@@ -1185,3 +1407,11 @@ jobs:
         with:
           name: stage-d-installed-run-evidence
           path: web/stage-d-production-proxy
+      - name: Preserve qualification resource observations
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: resources-execution-stage-d-artifacts-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-qualification/*.json
+          retention-days: 7
+          if-no-files-found: warn

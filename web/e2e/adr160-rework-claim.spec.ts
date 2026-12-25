@@ -20,11 +20,11 @@
 import type { Page } from "@playwright/test";
 
 import { execFile } from "node:child_process";
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { promisify } from "node:util";
 
 import { test, expect } from "@playwright/test";
+
+import { loadReview } from "./_seed/review-fixtures";
 
 const execFileAsync = promisify(execFile);
 
@@ -32,21 +32,6 @@ const execFileAsync = promisify(execFile);
 // it off first: the loop takes ~7 s on a quiet host and ran out of budget in a
 // loaded lane (29.8 s, 2026-09-23). The run-detail specs' 120 s budget.
 test.setTimeout(120_000);
-
-type FixtureRecord = {
-  runId: string;
-  projectSlug: string;
-  branch: string;
-  worktreePath: string;
-};
-
-function loadFixture(): FixtureRecord {
-  const all = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
-  ) as { byKey: { adr160: FixtureRecord } };
-
-  return all.byKey.adr160;
-}
 
 // Web-first: poll the server-rendered run-detail page until the returned run
 // has travelled back through the graph and produced a FRESH review.
@@ -71,7 +56,7 @@ async function reloadUntilFreshReview(
 test("rework claim loop: Review → claim → commit → return → staled gate reruns → fresh review", async ({
   page,
 }) => {
-  const fx = loadFixture();
+  const fx = loadReview("adr160");
 
   // (a) A FINISHED run in Review offers the claim. Availability is server-owned
   // — the button is rendered from the `continuation` block, not re-derived.

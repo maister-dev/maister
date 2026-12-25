@@ -10,12 +10,14 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
   and,
   asc,
+  desc,
   eq,
   getTableColumns,
   gt,
   gte,
   inArray,
   lt,
+  or,
   sql,
 } from "drizzle-orm";
 import { ZodError } from "zod";
@@ -274,100 +276,64 @@ async function lockOrCreateStream(
       details: { reason: EXECUTION_HOST_PERMANENTLY_LOST },
     });
 
-  const matching = await tx
-    .select({
-      id: executionEventStreams.id,
-      streamId: executionEventStreams.streamId,
-      state: executionEventStreams.state,
-      lastContiguousSequence: executionEventStreams.lastContiguousSequence,
-      lastReceivedSequence: executionEventStreams.lastReceivedSequence,
-      claimOwner: executionEventStreams.claimOwner,
-    })
+  const columns = {
+    id: executionEventStreams.id,
+    streamId: executionEventStreams.streamId,
+    state: executionEventStreams.state,
+    lastContiguousSequence: executionEventStreams.lastContiguousSequence,
+    lastReceivedSequence: executionEventStreams.lastReceivedSequence,
+    claimOwner: executionEventStreams.claimOwner,
+  };
+  const forHost = eq(executionEventStreams.executionHostId, host.id);
+  const requested = eq(executionEventStreams.streamId, input.envelope.streamId);
+  const [matching] = await tx
+    .select(columns)
     .from(executionEventStreams)
-    .where(
-      and(
-        eq(executionEventStreams.executionHostId, input.executionHostId),
-        eq(executionEventStreams.streamId, input.envelope.streamId),
-      ),
-    )
+    .where(and(forHost, requested))
     .for("update")
     .limit(1);
 
-  if (matching[0]) return matching[0] as LockedStream;
+  if (matching) return matching;
 
-  const active = await tx
-    .select({
-      id: executionEventStreams.id,
-      streamId: executionEventStreams.streamId,
-    })
-    .from(executionEventStreams)
-    .where(
-      and(
-        eq(executionEventStreams.executionHostId, input.executionHostId),
-        eq(executionEventStreams.state, "active"),
-      ),
-    )
-    .for("update")
-    .limit(1);
-
-  if (active[0]) {
-    throw new StreamIdentityConflictError(active[0].streamId);
-  }
-
-  const inserted = await tx
+  // Two first deliveries can both miss the row. Let both the host/stream
+  // constraint and the partial active-host index arbitrate the insert.
+  const [inserted] = await tx
     .insert(executionEventStreams)
     .values({
       id: randomUUID(),
-      executionHostId: input.executionHostId,
+      executionHostId: host.id,
       streamId: input.envelope.streamId,
       state: "active",
       lastBootId: input.envelope.hostBootId,
       lastSeenAt: input.now,
     })
-    .onConflictDoNothing({
-      target: [
-        executionEventStreams.executionHostId,
-        executionEventStreams.streamId,
-      ],
-    })
-    .returning({
-      id: executionEventStreams.id,
-      streamId: executionEventStreams.streamId,
-      state: executionEventStreams.state,
-      lastContiguousSequence: executionEventStreams.lastContiguousSequence,
-      lastReceivedSequence: executionEventStreams.lastReceivedSequence,
-      claimOwner: executionEventStreams.claimOwner,
-    });
+    .onConflictDoNothing()
+    .returning(columns);
 
-  if (inserted[0]) return inserted[0] as LockedStream;
+  if (inserted) return inserted;
 
-  const raced = await tx
-    .select({
-      id: executionEventStreams.id,
-      streamId: executionEventStreams.streamId,
-      state: executionEventStreams.state,
-      lastContiguousSequence: executionEventStreams.lastContiguousSequence,
-      lastReceivedSequence: executionEventStreams.lastReceivedSequence,
-      claimOwner: executionEventStreams.claimOwner,
-    })
+  // A new READ COMMITTED statement sees the winner. Keep the original
+  // precedence for a known historical stream over a different active one.
+  const [winner] = await tx
+    .select(columns)
     .from(executionEventStreams)
     .where(
-      and(
-        eq(executionEventStreams.executionHostId, input.executionHostId),
-        eq(executionEventStreams.streamId, input.envelope.streamId),
-      ),
+      and(forHost, or(requested, eq(executionEventStreams.state, "active"))),
     )
+    .orderBy(desc(requested))
     .for("update")
     .limit(1);
 
-  if (!raced[0]) {
+  if (!winner) {
     throw new MaisterError(
       "CONFLICT",
       "runtime event stream registration raced without a durable row",
     );
   }
+  if (winner.streamId !== input.envelope.streamId)
+    throw new StreamIdentityConflictError(winner.streamId);
 
-  return raced[0] as LockedStream;
+  return winner;
 }
 
 async function resolveAssignment(

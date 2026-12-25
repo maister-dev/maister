@@ -1,5 +1,3 @@
-import path from "node:path";
-
 import { expect, test } from "@playwright/test";
 import { decodeJwt } from "jose";
 import { Pool } from "pg";
@@ -9,6 +7,7 @@ import { freePort } from "../test-support/real-supervisor";
 import { startRealWeb, type RealWeb } from "../test-support/real-web";
 import { resolveTestWorktreesRoot } from "../test-support/worktree-test-root";
 
+import { browserStatePath } from "./_seed/state";
 import {
   startMockOidcIdp,
   type MockOidcPersona,
@@ -65,7 +64,7 @@ test.describe.serial("OIDC / Keycloak SSO end-to-end (E2E-OIDC-12)", () => {
     oidcWeb = await startRealWeb({
       port: webPort,
       databaseUrl: resolvePostgresDbUrl(),
-      runtimeRoot: path.resolve("e2e/.runtime"),
+      runtimeRoot: browserStatePath("runtime"),
       worktreesRoot: resolveTestWorktreesRoot("e2e", process.env),
       supervisorUrl: STUB_SUPERVISOR_URL,
       authSecret:

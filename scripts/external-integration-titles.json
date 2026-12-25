@@ -1,0 +1,158 @@
+{
+  "app/api/__tests__/task-launch-external.integration.test.ts": {
+    "count": 10,
+    "sha256": "6aa1cbc4b27f446627d5d5e7e2d5c6f10e6be7d5acc389ec503b83fea8f01a97"
+  },
+  "app/api/account/tokens/__tests__/route.integration.test.ts": {
+    "count": 9,
+    "sha256": "bd6749560db98b4fd119f7fecc0b01cf651bfa2f4c321660e0b275673974e052"
+  },
+  "app/api/agents/[agentId]/event/__tests__/route.integration.test.ts": {
+    "count": 16,
+    "sha256": "d98d27c362b01d385edf816fb27c2177ca90c486f02a6528b7d17620ea83daa6"
+  },
+  "app/api/projects/[slug]/tokens/__tests__/route.integration.test.ts": {
+    "count": 13,
+    "sha256": "3b5d5755fdd0ab397dc58368ea99c4469f5fc4e705536c7f7d5cf53fdd826d35"
+  },
+  "app/api/v1/ext/__tests__/agents.integration.test.ts": {
+    "count": 7,
+    "sha256": "48ed47b8a1ca8b5d1e7b72533299275f1bf29f02769b38075e0f5af537e0a5dc"
+  },
+  "app/api/v1/ext/__tests__/initiatives.integration.test.ts": {
+    "count": 7,
+    "sha256": "cbcbced9f2cf926bd0a8c1e3a9f5395f61a1129847a7d22193c3d9e1e888edab"
+  },
+  "app/api/v1/ext/__tests__/mcp-packaged.integration.test.ts": {
+    "count": 26,
+    "sha256": "d2df240b25f45e2bcd145bb5d554d6ea6b5b5d3ac08fe15cdcfecb11267d143a"
+  },
+  "app/api/v1/ext/__tests__/operations.integration.test.ts": {
+    "count": 4,
+    "sha256": "bafb4c1712ff0e8e9b52af10eb7b6bea44e8949398d90ab9fe193f968a696a53"
+  },
+  "app/api/v1/ext/__tests__/public-credentials.integration.test.ts": {
+    "count": 4,
+    "sha256": "7a93290c995cc18a407c3f25ae5998fec4eb01df324bda3bef06997456e4b382"
+  },
+  "app/api/v1/ext/__tests__/schedules.integration.test.ts": {
+    "count": 3,
+    "sha256": "1178daff75326ca2b6ed3dbe298e91a616f6dab79693b8270258d57e77a642c1"
+  },
+  "app/api/v1/ext/__tests__/scratch.integration.test.ts": {
+    "count": 11,
+    "sha256": "90a9e5e11155e815956caf2398b1753a25907c9db90b505a8f36658abab6fb96"
+  },
+  "app/api/v1/ext/__tests__/signals.integration.test.ts": {
+    "count": 5,
+    "sha256": "2e600e89f404867bf11da0ceaa6879130cc13e11267a223bc9259463ad38530a"
+  },
+  "app/api/v1/ext/__tests__/spaces.integration.test.ts": {
+    "count": 9,
+    "sha256": "dc2142cfa26521549098e7b77b0d9d2a03fcb8ab3abbd0df3799168e1f8d8826"
+  },
+  "app/api/v1/ext/projects/[slug]/tasks/[taskId]/comments/__tests__/route.integration.test.ts": {
+    "count": 9,
+    "sha256": "226f6e047bfa58a5cfd681ef11553955e4bf45c43a5305844e8c2fb1e65823e2"
+  },
+  "app/api/v1/ext/projects/[slug]/tasks/[taskId]/relations/__tests__/route.integration.test.ts": {
+    "count": 17,
+    "sha256": "05b0a0eabad9d92b5be691aa06603fd34c6007a9fcda062ad3c9e4252a1dd3b5"
+  },
+  "app/api/v1/ext/projects/[slug]/tasks/__tests__/route.integration.test.ts": {
+    "count": 14,
+    "sha256": "35f3573dbff06c62de1766a62d3f44b250d3dd013f1eb1fde9ce194d1e67e8f9"
+  },
+  "app/api/v1/ext/runs/[runId]/gates/[gateId]/report/__tests__/route.integration.test.ts": {
+    "count": 18,
+    "sha256": "e960aa494f8f5e30cb4c2987ebb2c713eba6f4dc249e0fb0321709ad195a6a0d"
+  },
+  "app/api/v1/ext/runs/[runId]/hitl/__tests__/route.integration.test.ts": {
+    "count": 39,
+    "sha256": "f15e66808fa7213b549d6c526a0f84e1de30fb5ffe4950187baf7982e7bd400e"
+  },
+  "app/api/v1/ext/runs/[runId]/operator-message/__tests__/route.integration.test.ts": {
+    "count": 7,
+    "sha256": "df28c1cbae10c92b4adf3a2d9a7eb60336bc8b90dfd88f6dd3b3562357117e58"
+  },
+  "app/api/v1/ext/runs/[runId]/waits/[waitId]/signal/__tests__/route.integration.test.ts": {
+    "count": 1,
+    "sha256": "b8a3fdb6070b226567c8511c1bf87b9b012034e4c3c3c0dd0654c5516f74783b"
+  },
+  "app/api/v1/ext/runs/__tests__/recover-discard.integration.test.ts": {
+    "count": 13,
+    "sha256": "b838326c687f061d572c4aa5d511bf33b75b7c8b5eb383ba2742ff7acccb49ad"
+  },
+  "lib/agents/__tests__/agent-flow-launch.integration.test.ts": {
+    "count": 22,
+    "sha256": "2cb0f9dc799dfb7bb8580d24248055b804490cb23c0b6a96dedf3b7ffc011114"
+  },
+  "lib/agents/__tests__/retry-batch.integration.test.ts": {
+    "count": 5,
+    "sha256": "59748d0186647e142197858888a56989317b056140479f3b56034ca26e180bf3"
+  },
+  "lib/agents/__tests__/triggers.integration.test.ts": {
+    "count": 47,
+    "sha256": "276fa212896679ba02636b98d29c30465c39286a871b1394d24604862ff9a70c"
+  },
+  "lib/db/__tests__/migration-agent-event-claims.integration.test.ts": {
+    "count": 7,
+    "sha256": "25d3d999d4add82294faeea27782329633c485dfced76fa514d1723fbacec5bc"
+  },
+  "lib/db/__tests__/migration-hitl-answer-receipts.integration.test.ts": {
+    "count": 2,
+    "sha256": "34fc7dd9896f225e10bbd1dd23c7ce7c2f17050ceecd7950ab2f688e790e3c46"
+  },
+  "lib/db/__tests__/migration-personal-destinations.integration.test.ts": {
+    "count": 4,
+    "sha256": "9c8769053f69e9a7d6b3dc5398563a1b2262b40a5cb8434aa6f1c3272504604c"
+  },
+  "lib/librarian/__tests__/message-attachments.integration.test.ts": {
+    "count": 5,
+    "sha256": "bc33064b53cb3e4b1950edc4e57876bcb9fd8789946cc8b56522008c4f1a0085"
+  },
+  "lib/notifications/__tests__/subscriptions.integration.test.ts": {
+    "count": 25,
+    "sha256": "c80c660aae8bc2da006da73c5679d0ee5f0c4ed7cba43931a016ea144790421a"
+  },
+  "lib/run-schedules/__tests__/dispatch.integration.test.ts": {
+    "count": 31,
+    "sha256": "43661c2af1091e36e16432137ff0d6ecb335cfe5692f57ac2a56d96cd1b25061"
+  },
+  "lib/scheduler/handlers/__tests__/flow-run-admission.integration.test.ts": {
+    "count": 8,
+    "sha256": "3b9c5212faf034450ac176c9fe69875a767639a71d9c5ced7a9a06f50e35eec8"
+  },
+  "lib/scratch-runs/__tests__/scratch-steering.integration.test.ts": {
+    "count": 17,
+    "sha256": "95523fabc6cd4e65e23ce28fe6f70400d74cc0a2591aaa30d155ebede00b7a1e"
+  },
+  "lib/services/__tests__/agent-question.integration.test.ts": {
+    "count": 26,
+    "sha256": "1aea500b3e42402aa1433821bb5a4fc942132ce70702d2accd5f80ffb26de71a"
+  },
+  "lib/services/__tests__/flow-node-question.integration.test.ts": {
+    "count": 5,
+    "sha256": "1d0b0f9d7d6527d8ea9bbc5f1abf541063c5333fed9d10cadba527642b9e3779"
+  },
+  "lib/services/__tests__/hitl.integration.test.ts": {
+    "count": 27,
+    "sha256": "2f9c6bf559ff7590cb9191bd605e7c24cb582a5bd59899cc56ae4e447a9e0a9a"
+  },
+  "lib/social/__tests__/social-domain.integration.test.ts": {
+    "count": 42,
+    "sha256": "b48d5bafadd77694485953be515374f0adbd31c1692e98e3a4757e38c80aff7e"
+  },
+  "lib/spaces/__tests__/release-steps.integration.test.ts": {
+    "count": 2,
+    "sha256": "f3d25086f2777e8a57d6b95437396a3e31b1ef90a56842233cb85ef7f2e0e334"
+  },
+  "lib/tasks/__tests__/clarification-requests.integration.test.ts": {
+    "count": 14,
+    "sha256": "c75d295a5ae672c832ead49034ad65b4d80982db667a73c80544d2224d88ecf5"
+  },
+  "lib/webhooks/__tests__/user-scoped-events.integration.test.ts": {
+    "count": 19,
+    "sha256": "71f125ae71d721912353316716c70e37ff9e9facb44f5d515162a97c11677a76"
+  }
+}

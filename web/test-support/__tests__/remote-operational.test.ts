@@ -4,13 +4,39 @@ import {
   assertNoCanaryLeak,
   createCanaryTokenSet,
   createDeterministicBarrier,
+  isStreamIdle,
   operationalPackageFixture,
   REMOTE_OPERATIONAL_TRANSPORT_MODES,
 } from "../remote-operational";
 
+import { MaisterError } from "@/lib/errors";
 import { requireLocalProjectPath } from "@/lib/project-source";
 
 describe("remote-operational test-support harness", () => {
+  it("ends an idle page only for its own stream cancellation before or after headers", () => {
+    const reason = new DOMException("Idle", "TimeoutError");
+    const idle = AbortSignal.abort(reason);
+    const network = (cause: Error) =>
+      new MaisterError("EXECUTOR_UNAVAILABLE", "streamRuntimeEvents", {
+        cause,
+      });
+
+    expect(isStreamIdle(reason, idle)).toBe(true);
+    expect(isStreamIdle(network(reason), idle)).toBe(true);
+    expect(
+      isStreamIdle(network(new DOMException("Idle", "TimeoutError")), idle),
+    ).toBe(false);
+    expect(isStreamIdle(network(reason), new AbortController().signal)).toBe(
+      false,
+    );
+    expect(
+      isStreamIdle(
+        new MaisterError("ACP_PROTOCOL", "Invalid event", { cause: reason }),
+        idle,
+      ),
+    ).toBe(false);
+  });
+
   it("supports all three remote operational transport modes and builds valid operational_v1 fixtures", () => {
     expect(REMOTE_OPERATIONAL_TRANSPORT_MODES).toEqual([
       "direct",

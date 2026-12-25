@@ -32,6 +32,7 @@ import {
   isolateEngineFixtureRuntime,
 } from "@/test-support/repository-qualification";
 import { launchEngineResponse } from "@/test-support/launch-engine-response";
+import { insertExistingTask } from "@/test-support/existing-task";
 import {
   readyExecutionHostCapabilities,
   TEST_HOST_IDENTITY,
@@ -243,8 +244,9 @@ async function seedProject(
     userId: "u-member",
     role: "member",
   });
-  await db.insert(schema.tasks).values({
-    number: Math.trunc(Math.random() * 1e9) + 1,
+  await insertExistingTask(db, {
+    number: 1,
+    attemptNumber: 1,
     id: `task-${id}`,
     projectId: id,
     title: `${id} task`,

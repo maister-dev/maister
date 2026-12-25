@@ -9,12 +9,12 @@ import {
 } from "@testcontainers/postgresql";
 import { sql } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pino from "pino";
 import { type ClientBase, type Pool, type PoolConfig } from "pg";
 import { getContainerRuntimeClient } from "testcontainers";
 
 import { probeContainerRuntimeDaemon } from "./docker-runtime-probe";
+import { PGVECTOR_IMAGE } from "./pg-image";
 import {
   INVOCATION_CONTAINER_LABEL,
   InvocationOwnershipError,
@@ -22,7 +22,10 @@ import {
   registerContainerAllocation,
   registerContainer,
 } from "./process-invocation";
-import { migrateTestDatabase } from "./migrate-test-database";
+import {
+  migrateTestDatabase,
+  migrateTestDatabaseByFile,
+} from "./migrate-test-database";
 
 import {
   declareWriterCapability,
@@ -37,12 +40,45 @@ import {
 } from "@/lib/db/writer-capability";
 import { pgErrorOf } from "@/lib/db/pg-error";
 import * as mainSchema from "@/lib/db/schema";
-import {
-  closePostgresPool as closeTestPool,
-  createPostgresPool,
-} from "@/lib/db/pool-lifecycle";
+import { closePostgresPool, createPostgresPool } from "@/lib/db/pool-lifecycle";
 
-export { closeTestPool };
+type PoolObservation = {
+  poolId: string;
+  connects: number;
+  peakClients: number;
+  peakCheckedOut: number;
+  peakWaiting: number;
+};
+
+const observations = new WeakMap<Pool, PoolObservation>();
+
+export async function closeTestPool(pool: Pool): Promise<void> {
+  const observation = observations.get(pool);
+  let retired = false;
+
+  try {
+    await closePostgresPool(pool);
+    retired = true;
+  } finally {
+    if (observation) {
+      logger.info(
+        {
+          phase: "pool-retirement",
+          outcome: retired ? "closed" : "failed",
+          observationId: process.env.MAISTER_TEST_OBSERVATION_ID,
+          invocationId: process.env.MAISTER_TEST_WORKTREE_INVOCATION_ID,
+          ...observation,
+          remaining: pool.totalCount,
+          idle: pool.idleCount,
+          waiting: pool.waitingCount,
+          heapUsed: process.memoryUsage().heapUsed,
+        },
+        "PostgreSQL fixture pool retirement observed",
+      );
+      observations.delete(pool);
+    }
+  }
+}
 
 const MAIN_MIGRATIONS_FOLDER = "./lib/db/migrations";
 // Drizzle delimits statements within a migration file with this exact marker
@@ -52,7 +88,7 @@ const STATEMENT_BREAKPOINT = "--> statement-breakpoint";
 
 type MigrationJournalEntry = { idx: number; tag: string };
 
-export const PGVECTOR_IMAGE = "pgvector/pgvector:pg16";
+export { PGVECTOR_IMAGE };
 export const TEST_DATABASE_DOCKER_MESSAGE =
   "integration/e2e require Docker; build/unit do not";
 const postgresStorage = {
@@ -148,9 +184,50 @@ function asSafeCause(cause: unknown): string {
   return "container runtime is unavailable";
 }
 
-export function createTestPool(options: PoolConfig): ReturnType<typeof createPostgresPool> {
+export function createTestPool(
+  options: PoolConfig,
+): ReturnType<typeof createPostgresPool> {
   const pool = createPostgresPool(options);
 
+  if (process.env.MAISTER_TEST_RESOURCE_METRICS === "1") {
+    const observation: PoolObservation = {
+      poolId: randomUUID(),
+      connects: 0,
+      peakClients: 0,
+      peakCheckedOut: 0,
+      peakWaiting: 0,
+    };
+
+    observations.set(pool, observation);
+    logger.info(
+      {
+        phase: "pool-created",
+        poolId: observation.poolId,
+        requestedMax: options.max ?? "default",
+        effectiveMax: pool.options.max,
+        observationId: process.env.MAISTER_TEST_OBSERVATION_ID,
+        invocationId: process.env.MAISTER_TEST_WORKTREE_INVOCATION_ID,
+      },
+      "PostgreSQL fixture pool created",
+    );
+    pool.on("connect", () => {
+      observation.connects++;
+    });
+    pool.on("acquire", () => {
+      observation.peakClients = Math.max(
+        observation.peakClients,
+        pool.totalCount,
+      );
+      observation.peakCheckedOut = Math.max(
+        observation.peakCheckedOut,
+        pool.totalCount - pool.idleCount,
+      );
+      observation.peakWaiting = Math.max(
+        observation.peakWaiting,
+        pool.waitingCount,
+      );
+    });
+  }
   // pg-pool has already removed the idle client when it reports this event.
   pool.on("error", (error: Error) => {
     logger.warn(
@@ -271,6 +348,21 @@ async function removeFailedPostgresAllocation(
 
       if (inspected.Config.Labels[DATABASE_ALLOCATION_LABEL] !== allocationId)
         throw new InvocationOwnershipError("database allocation label changed");
+      const port = "5432/tcp";
+
+      logger.warn(
+        {
+          phase: "container-start-inspection",
+          allocationId,
+          containerId: id,
+          state: inspected.State?.Status,
+          health: inspected.State?.Health?.Status,
+          oomKilled: inspected.State?.OOMKilled,
+          requestedBindings: inspected.HostConfig?.PortBindings?.[port]?.length,
+          publishedBindings: inspected.NetworkSettings?.Ports?.[port]?.length,
+        },
+        "inspected failed PostgreSQL allocation before owned removal",
+      );
       const removal = {
         force: true,
         v: true,
@@ -325,6 +417,7 @@ async function allocatePostgresContainer(
 
   try {
     const postgres = new PostgreSqlContainer(PGVECTOR_IMAGE);
+
     if (process.env.MAISTER_TEST_POSTGRES_CORES_DIR) {
       const coreLimit = 512 * 1024 * 1024;
 
@@ -366,6 +459,12 @@ async function allocatePostgresContainer(
       ])
       .withLabels({
         [DATABASE_ALLOCATION_LABEL]: allocationId,
+        ...(process.env.MAISTER_TEST_OBSERVATION_ID
+          ? {
+              "maister.test.observation":
+                process.env.MAISTER_TEST_OBSERVATION_ID,
+            }
+          : {}),
         ...(invocation ? { [INVOCATION_CONTAINER_LABEL]: invocation.id } : {}),
       })
       .start();
@@ -598,6 +697,7 @@ export async function startBarePostgresTestDb(
         lane,
         lineage: "bare",
         phase: "ready",
+        poolId: observations.get(startedPool)?.poolId,
         durationMs: Date.now() - startedAt,
         containerId: startedContainer.getId(),
         endpoint: maskedEndpoint(databaseUrl),
@@ -655,13 +755,20 @@ export async function startMainPostgresTestDb(
   const database = await startBarePostgresTestDb(options);
 
   database.pool.options.onConnect = declareFixtureWriter;
+  const startedAt = performance.now();
+
   try {
-    await migrate(database.db, { migrationsFolder: "./lib/db/migrations" });
+    const main = await migrateTestDatabaseByFile(database.pool, {
+      migrationsFolder: MAIN_MIGRATIONS_FOLDER,
+    });
+
     logger.info(
       {
         lane: options.lane ?? "integration",
         lineage: "main",
         phase: "migrate",
+        main,
+        durationMs: performance.now() - startedAt,
         endpoint: maskedEndpoint(database.databaseUrl),
       },
       "applied main test database migrations",
@@ -741,6 +848,7 @@ export async function startMainPostgresTestDbUpTo(
   targetTag: string,
 ): Promise<StartedPostgresTestDb> {
   const database = await startBarePostgresTestDb(options);
+  const startedAt = performance.now();
 
   try {
     const journal = JSON.parse(
@@ -788,6 +896,7 @@ export async function startMainPostgresTestDbUpTo(
         lane: options.lane ?? "integration",
         lineage: "main-partial",
         phase: "migrate",
+        durationMs: performance.now() - startedAt,
         targetTag,
         applied: targetIndex + 1,
         endpoint: maskedEndpoint(database.databaseUrl),
@@ -806,22 +915,27 @@ export async function startMainAndBrainPostgresTestDb(
   schemaDirectory = "./lib/db",
 ): Promise<StartedPostgresTestDb> {
   const database = await startBarePostgresTestDb(options);
+  const startedAt = performance.now();
 
   try {
     await declareCurrentTestDatabaseWriter(database);
-    await migrateTestDatabase(database.pool, {
+    const main = await migrateTestDatabase(database.pool, {
       migrationsFolder: join(schemaDirectory, "migrations"),
     });
-    await migrateTestDatabase(database.pool, {
+    const brain = await migrateTestDatabase(database.pool, {
       migrationsFolder: join(schemaDirectory, "brain-migrations"),
       migrationsTable: "__drizzle_brain_migrations",
     });
+
     await declareCurrentTestDatabaseWriter(database);
     logger.info(
       {
         lane: options.lane ?? "integration",
         lineage: "main+brain",
         phase: "migrate",
+        durationMs: performance.now() - startedAt,
+        main,
+        brain,
         endpoint: maskedEndpoint(database.databaseUrl),
       },
       "applied Brain test database migrations",
@@ -843,6 +957,24 @@ export async function startMainAndBrainPostgresTestDbTemplate(
   options: TestDatabaseOptions,
 ): Promise<PostgresTestDbTemplate> {
   return startPostgresTestDbTemplate(options, startMainAndBrainPostgresTestDb);
+}
+
+/** Freeze a fully installed catalog before any case can mutate its grants or runs. */
+export async function startSeededMainAndBrainTemplate(
+  options: TestDatabaseOptions,
+  seed: (database: StartedPostgresTestDb) => Promise<void>,
+): Promise<PostgresTestDbTemplate> {
+  return startPostgresTestDbTemplate(options, async (settings) => {
+    const database = await startMainAndBrainPostgresTestDb(settings);
+
+    try {
+      await seed(database);
+
+      return database;
+    } catch (error) {
+      return throwAfterCleanup(settings.lane ?? "integration", error, database);
+    }
+  });
 }
 
 export async function startMainPostgresTestDbTemplate(
@@ -931,6 +1063,7 @@ async function startPostgresTestDbTemplate(
     const stop = (): Promise<void> => {
       closing ??= (async () => {
         const errors: unknown[] = [];
+        const stopStartedAt = performance.now();
 
         try {
           await closeTestPool(pool);
@@ -944,13 +1077,24 @@ async function startPostgresTestDbTemplate(
         } catch (error) {
           errors.push(error);
         }
-        if (errors.length)
-          throw new AggregateError(
-            errors,
-            "test database clone cleanup failed",
-          );
+        const receipt = {
+          lane,
+          phase: "clone-stop",
+          databaseName,
+          containerId: template.container.getId(),
+          durationMs: performance.now() - stopStartedAt,
+          errorCount: errors.length,
+          dropped: !activeCases.has(databaseName),
+        };
+
+        if (errors.length) {
+          const message = "test database clone cleanup failed";
+
+          logger.error({ ...receipt, outcome: "failed" }, message);
+          throw new AggregateError(errors, message);
+        }
         logger.info(
-          { lane, phase: "clone-stop", databaseName },
+          { ...receipt, outcome: "passed" },
           "dropped test database clone",
         );
       })();
@@ -963,6 +1107,8 @@ async function startPostgresTestDbTemplate(
       {
         lane,
         phase: "clone-ready",
+        poolId: observations.get(pool)?.poolId,
+        controlPoolId: observations.get(controlPool)?.poolId,
         databaseName,
         containerId: template.container.getId(),
         durationMs: Date.now() - startedAt,
@@ -997,6 +1143,7 @@ async function startPostgresTestDbTemplate(
     stop(): Promise<void> {
       stopping ??= (async () => {
         const errors: unknown[] = [];
+        const stopStartedAt = performance.now();
         const pending = await Promise.allSettled([...allocations]);
 
         for (const result of pending) {
@@ -1024,17 +1171,22 @@ async function startPostgresTestDbTemplate(
         } catch (error) {
           errors.push(error);
         }
-        if (errors.length)
-          throw new AggregateError(
-            errors,
-            "test database template cleanup failed",
-          );
+        const receipt = {
+          lane,
+          phase: "template-stop",
+          durationMs: performance.now() - stopStartedAt,
+          containerId: template.container.getId(),
+          errorCount: errors.length,
+        };
+
+        if (errors.length) {
+          const message = "test database template cleanup failed";
+
+          logger.error({ ...receipt, outcome: "failed" }, message);
+          throw new AggregateError(errors, message);
+        }
         logger.info(
-          {
-            lane,
-            phase: "template-stop",
-            containerId: template.container.getId(),
-          },
+          { ...receipt, outcome: "passed" },
           "stopped test database template",
         );
       })();

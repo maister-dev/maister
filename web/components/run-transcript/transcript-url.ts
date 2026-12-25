@@ -1,6 +1,12 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useSyncExternalStore,
+  useTransition,
+} from "react";
 
 const event = "maister:transcript-presentation";
 
@@ -27,12 +33,69 @@ export function useTranscriptSearch(): string {
 }
 
 export function replaceTranscriptUrl(url: URL): void {
-  const customState: Record<string, unknown> = { ...window.history.state };
-
-  // Next reinjects its own state and updates its canonical URL for external writes.
-  delete customState.__NA;
-  delete customState._N;
-  delete customState.__PRIVATE_NEXTJS_INTERNALS_TREE;
-  window.history.replaceState(customState, "", url);
+  // This is a presentation change within the current document. Preserve
+  // the router's history entry so rapid toggles do not initiate competing
+  // route restores and discard the reader's loaded transcript pages.
+  window.history.replaceState(window.history.state, "", url);
   window.dispatchEvent(new Event(event));
+}
+
+function routeKey(href: string): string {
+  const url = new URL(href);
+
+  url.searchParams.delete("transcript-open");
+  url.searchParams.delete("transcriptView");
+  url.searchParams.delete("peekTranscriptView");
+
+  return url.href;
+}
+
+// A server refresh writes the router's canonical URL during commit. Remember
+// local presentation edits, including those made while the response is in flight.
+// A traversal owns its destination and must never inherit the departing entry.
+export function useTranscriptRefresh(refresh: () => void): () => void {
+  const [pending, startTransition] = useTransition();
+  const entry = useRef<{
+    href: string;
+    state: Record<string, unknown> | null;
+  } | null>(null);
+
+  function remember(): void {
+    entry.current = { href: window.location.href, state: window.history.state };
+  }
+
+  useEffect(() => {
+    function clear(): void {
+      entry.current = null;
+    }
+    window.addEventListener(event, remember);
+    window.addEventListener("popstate", clear);
+
+    return () => {
+      window.removeEventListener(event, remember);
+      window.removeEventListener("popstate", clear);
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (pending || !entry.current) return;
+    const { href, state } = entry.current;
+
+    entry.current = null;
+    if (
+      href === window.location.href ||
+      routeKey(href) !== routeKey(window.location.href)
+    )
+      return;
+    window.history.replaceState(
+      { ...state, ...window.history.state },
+      "",
+      href,
+    );
+  }, [pending]);
+
+  return () => {
+    remember();
+    startTransition(refresh);
+  };
 }

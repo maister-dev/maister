@@ -799,7 +799,7 @@ async function readReservedUpload(
   if (parseObjectDigest(request.headers.get("content-digest")) !== sha256)
     uploadIntegrityConflict();
   const deadline = AbortSignal.timeout(bodyDeadlineMs);
-  const signal = streamAbortSignal(request.signal, deadline);
+  const signal = streamAbortSignal(request, deadline);
   signal.throwIfAborted();
   const reader = request.body.getReader();
   const abort = () => {

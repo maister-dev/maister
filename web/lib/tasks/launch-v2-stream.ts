@@ -20,7 +20,7 @@ export function versionedTaskLaunchStream(
   initial: NonNullable<Awaited<ReturnType<typeof versionedTaskLaunchForUser>>>,
 ): Response {
   const stream = new AbortController();
-  const signal = streamAbortSignal(request.signal, stream.signal);
+  const signal = streamAbortSignal(request, stream.signal);
   const body = new ReadableStream<Uint8Array>({
     async start(controller) {
       const opened = Date.now();

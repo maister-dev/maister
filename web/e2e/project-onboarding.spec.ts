@@ -5,6 +5,8 @@ import path from "node:path";
 
 import { test, expect, type Page } from "@playwright/test";
 
+import { expectActionAfterHydration } from "./helpers/action-hydration";
+import { browserStatePath } from "./_seed/state";
 import { countRows, withE2EDb } from "./_seed/db";
 
 // Register a new-empty (greenfield) project and land on its board. Returns the
@@ -52,7 +54,7 @@ test("registers a new empty project without writing maister.yaml", async ({
   page,
 }) => {
   // Absolute path under the e2e runtime root → mkdir stays out of ~/.maister.
-  const location = path.resolve(`e2e/.runtime/greenfield-${Date.now()}`);
+  const location = browserStatePath(`runtime/greenfield-${Date.now()}`);
   const expectedSlug = path.basename(location);
 
   await page.goto("/projects/new");
@@ -121,7 +123,7 @@ test("adds a Git remote, cancels removal, and removes it after confirmation", as
 }) => {
   const slug = await registerNewEmpty(
     page,
-    path.resolve(`e2e/.runtime/remotes-${Date.now()}`),
+    browserStatePath(`runtime/remotes-${Date.now()}`),
   );
 
   await page.goto(`/projects/${slug}?tab=settings`);
@@ -201,7 +203,7 @@ test("E2E-CPC-02: review precedes first commit, cancellation is inert and the Se
   page,
 }) => {
   test.slow();
-  const location = path.resolve(`e2e/.runtime/config-save-${Date.now()}`);
+  const location = browserStatePath(`runtime/config-save-${Date.now()}`);
   const created = await page.request.post("/api/projects", {
     data: {
       mode: "new",
@@ -291,12 +293,12 @@ test("E2E-CPC-02: review precedes first commit, cancellation is inert and the Se
   await expect(dialog.getByTestId("config-persist-confirm")).toHaveCount(0);
 });
 
-test("E2E-CPC-03: RU stale review, lost receipt reload, explicit push failure and dismissed banner preserve the local commit", async ({
-  page,
-  context,
-}) => {
-  test.slow();
-  const location = path.resolve(`e2e/.runtime/config-recovery-${Date.now()}`);
+async function createRecoveryProject(page: Page): Promise<{
+  location: string;
+  slug: string;
+  projectId: string;
+}> {
+  const location = browserStatePath(`runtime/config-recovery-${Date.now()}`);
   const created = await page.request.post("/api/projects", {
     data: {
       mode: "new",
@@ -311,10 +313,43 @@ test("E2E-CPC-03: RU stale review, lost receipt reload, explicit push failure an
     projectId: string;
   };
 
-  await context.addCookies([
-    { name: "NEXT_LOCALE", value: "ru", url: new URL(created.url()).origin },
-  ]);
-  await page.goto(`/projects/${slug}?tab=settings`);
+  await page
+    .context()
+    .addCookies([
+      { name: "NEXT_LOCALE", value: "ru", url: new URL(created.url()).origin },
+    ]);
+
+  return { location, slug, projectId };
+}
+
+async function attachRejectingOrigin(location: string): Promise<void> {
+  const remote = `${location}-origin.git`;
+
+  execFileSync("git", ["init", "--bare", remote], { stdio: "pipe" });
+  execFileSync(
+    "git",
+    ["-C", location, "remote", "add", "origin", `file://${remote}`],
+    {
+      stdio: "pipe",
+    },
+  );
+  await writeFile(
+    path.join(remote, "hooks/pre-receive"),
+    "#!/bin/sh\nexit 1\n",
+    { mode: 0o755 },
+  );
+}
+
+test("E2E-CPC-03: RU stale review, lost receipt reload and explicit push failure preserve the local commit", async ({
+  page,
+}) => {
+  test.slow();
+  const { location, slug, projectId } = await createRecoveryProject(page);
+
+  await expectActionAfterHydration(
+    page.getByTestId("config-persist-open").filter({ visible: true }),
+    () => page.goto(`/projects/${slug}?tab=settings`, { waitUntil: "commit" }),
+  );
   await expect(
     page.getByRole("main").getByTestId("config-persist-cached-status"),
   ).toHaveCount(0);
@@ -413,21 +448,7 @@ test("E2E-CPC-03: RU stale review, lost receipt reload, explicit push failure an
     }).trim(),
   ).toBe("1");
 
-  const remote = `${location}-origin.git`;
-
-  execFileSync("git", ["init", "--bare", remote], { stdio: "pipe" });
-  execFileSync(
-    "git",
-    ["-C", location, "remote", "add", "origin", `file://${remote}`],
-    {
-      stdio: "pipe",
-    },
-  );
-  await writeFile(
-    path.join(remote, "hooks/pre-receive"),
-    "#!/bin/sh\nexit 1\n",
-    { mode: 0o755 },
-  );
+  await attachRejectingOrigin(location);
   const pushedPreview = page.waitForResponse((value) =>
     value.url().endsWith("/push/preview"),
   );
@@ -474,20 +495,58 @@ test("E2E-CPC-03: RU stale review, lost receipt reload, explicit push failure an
       encoding: "utf8",
     }).trim(),
   ).toBe(committedSha);
+  await page.unroute(`**/api/projects/${slug}/persist-config/${operationId}`);
   await dialog.getByTestId("config-persist-close").click();
+});
+
+test("E2E-CPC-03: RU dismissed review stays hidden until an unknown push needs recovery", async ({
+  page,
+}) => {
+  test.slow();
+  const { location, slug, projectId } = await createRecoveryProject(page);
+  const dialog = page.getByTestId("config-persist-dialog");
+  const base = `/api/projects/${slug}/persist-config`;
+  const preview = await page.request.post(`${base}/preview`, { data: {} });
+
+  expect(preview.status()).toBe(200);
+  const { previewId } = (await preview.json()) as { previewId: string };
+  const commit = await page.request.post(base, { data: { previewId } });
+
+  expect(commit.status()).toBe(200);
+  const { operationId, commitSha } = (await commit.json()) as {
+    operationId: string;
+    commitSha: string;
+  };
+
+  await attachRejectingOrigin(location);
+  const push = `${base}/${operationId}/push`;
+  const review = await page.request.post(`${push}/preview`, { data: {} });
+
+  expect(review.status()).toBe(200);
+  const { pushPreviewId } = (await review.json()) as { pushPreviewId: string };
+  const rejected = await page.request.post(push, { data: { pushPreviewId } });
+
+  expect(rejected.status()).toBe(200);
+  expect(await rejected.json()).toMatchObject({
+    state: "failed",
+    localCommitPreserved: true,
+  });
   await withE2EDb(async (pool) => {
     await pool.query("UPDATE projects SET name=$1 WHERE id=$2", [
       "Applied only",
       projectId,
     ]);
   });
+  const settings = page.getByRole("tab", { name: "Настройки", exact: true });
+
   await page.goto(`/projects/${slug}`);
   await page.getByRole("button", { name: "Скрыть", exact: true }).click();
   await page.reload();
   await expect(
     page.getByTestId("config-persist-open").filter({ visible: true }),
   ).toHaveCount(0);
-  await page.goto(`/projects/${slug}?tab=settings`);
+  await settings.click();
+  await expect(page).toHaveURL(`/projects/${slug}?tab=settings`);
   await expect(
     page.getByTestId("config-persist-open").filter({ visible: true }),
   ).toHaveCount(1);
@@ -497,7 +556,6 @@ test("E2E-CPC-03: RU stale review, lost receipt reload, explicit push failure an
   await expect(
     page.getByRole("main").getByTestId("config-persist-status"),
   ).toContainText("Изменения конфигурации для проверки");
-  await page.unroute(`**/api/projects/${slug}/persist-config/${operationId}`);
   const pendingReview = await page.request.post(
     `/api/projects/${slug}/persist-config/${operationId}/push/preview`,
     { data: {} },
@@ -522,11 +580,15 @@ test("E2E-CPC-03: RU stale review, lost receipt reload, explicit push failure an
   await expect(
     page.getByTestId("config-persist-open").filter({ visible: true }),
   ).toHaveCount(1);
-  await page.goto(`/projects/${slug}?tab=settings`);
-  await page
+  await settings.click();
+  await expect(page).toHaveURL(`/projects/${slug}?tab=settings`);
+  // Settings exposes the preview action before the workflow GET settles.
+  const resolve = page
     .getByTestId("config-persist-open")
-    .filter({ visible: true })
-    .click();
+    .filter({ visible: true });
+
+  await expect(resolve).toHaveText("Разрешить");
+  await resolve.click();
   await expect(dialog.getByTestId("config-push-state")).toContainText(
     "Результат push неизвестен",
   );
@@ -535,6 +597,11 @@ test("E2E-CPC-03: RU stale review, lost receipt reload, explicit push failure an
   ).toBeVisible();
   await expect(dialog.getByTestId("config-persist-confirm")).toHaveCount(0);
   await expect(dialog.getByTestId("config-push-confirm")).toHaveCount(0);
+  expect(
+    execFileSync("git", ["-C", location, "rev-parse", "HEAD"], {
+      encoding: "utf8",
+    }).trim(),
+  ).toBe(commitSha);
   expect(
     execFileSync("git", ["-C", location, "rev-list", "--count", "HEAD"], {
       encoding: "utf8",
@@ -546,7 +613,7 @@ test("E2E-CPC-04: board save retains its receipt and push review across status r
   page,
 }) => {
   test.slow();
-  const location = path.resolve(`e2e/.runtime/config-banner-${Date.now()}`);
+  const location = browserStatePath(`runtime/config-banner-${Date.now()}`);
   const created = await page.request.post("/api/projects", {
     data: {
       mode: "new",

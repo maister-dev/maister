@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 
-import { loadFixtures } from "./_seed/fixtures";
+import { loadReviewBoard } from "./_seed/fixtures";
 
 // Regression: the edit-task modal's right "Properties" panel must scroll
 // independently inside the height-capped grid. The bug was an `auto` grid-row
@@ -13,7 +13,7 @@ import { loadFixtures } from "./_seed/fixtures";
 test("edit-task Properties panel scrolls and the Save button is reachable on a short viewport", async ({
   page,
 }) => {
-  const fx = loadFixtures().byKey.board;
+  const fx = loadReviewBoard();
 
   // A viewport shorter than the panel's content forces the scroll path; on a
   // tall viewport everything fits and the regression would not reproduce.
@@ -67,7 +67,7 @@ test("edit-task Properties panel scrolls and the Save button is reachable on a s
 test("UX-02A/B New task traps focus and retains the draft after failure", async ({
   page,
 }) => {
-  const { projectSlug } = loadFixtures().byKey.board;
+  const { projectSlug } = loadReviewBoard();
   const url = `/api/projects/${projectSlug}/tasks`;
   const title = `Modal task ${Date.now()}`;
 

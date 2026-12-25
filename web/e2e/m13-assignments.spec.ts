@@ -1,18 +1,17 @@
 import { randomUUID } from "node:crypto";
 
-import { Pool } from "pg";
-import { test, expect } from "@playwright/test";
+import { test as base, expect } from "@playwright/test";
 
 import {
-  createE2EDbPool,
+  withE2ETransaction,
   e2eClaudeRunnerSnapshot,
   seedDefaultRunSession,
 } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { activeMemberForCase } from "./_seed/account";
+import { loadBrowserBase, type E2EUserFixture } from "./_seed/fixtures";
+import { PLATFORM_DEFAULT_RUNNER_ID } from "./_seed/run-session";
+import { scenarioNamespace } from "./_seed/scenario-namespace";
 
-import { resolvePostgresDbUrl } from "@/lib/db/postgres-url";
-
-const PROJECT_SLUG = "e2e-m13-assignments";
 const BRANCH = "maister/e2e-assignments";
 
 const REVIEW_SCHEMA = {
@@ -43,27 +42,20 @@ const FLOW_MANIFEST = {
 };
 
 type SeededAssignmentFixture = {
+  slug: string;
   assignmentId: string;
   runId: string;
 };
 
-async function withDb<T>(fn: (pool: Pool) => Promise<T>): Promise<T> {
-  const pool = createE2EDbPool(resolvePostgresDbUrl());
-
-  try {
-    return await fn(pool);
-  } finally {
-    await pool.end();
-  }
-}
-
-async function seedAssignmentFixture(): Promise<SeededAssignmentFixture> {
-  const fixtures = loadFixtures();
-  const admin = fixtures.users.admin;
-  const editTarget = fixtures.users.editTarget;
+async function seedAssignmentFixture(
+  namespace: string,
+  editTarget: E2EUserFixture,
+): Promise<SeededAssignmentFixture> {
+  const slug = `e2e-m13-assignments-${namespace}`;
+  const admin = loadBrowserBase().users.admin;
   const ids = {
     project: randomUUID(),
-    runner: randomUUID(),
+    runner: PLATFORM_DEFAULT_RUNNER_ID,
     flow: randomUUID(),
     task: randomUUID(),
     run: randomUUID(),
@@ -80,32 +72,23 @@ async function seedAssignmentFixture(): Promise<SeededAssignmentFixture> {
   const repoPath = `/tmp/maister-e2e/${ids.project}`;
   const worktreePath = `${repoPath}/.worktrees/e2e-assignments`;
 
-  await withDb(async (pool) => {
-    await pool.query(`DELETE FROM projects WHERE slug = $1`, [PROJECT_SLUG]);
+  await withE2ETransaction(async (pool) => {
     await pool.query(
       `INSERT INTO projects (id, slug, name, repo_path, maister_yaml_path, task_key)
-       VALUES ($1, $2, $3, $4, $5, 'E' || upper(substr(md5(random()::text), 1, 8)))`,
+       VALUES ($1, $2, $3, $4, $5, $6)`,
       [
         ids.project,
-        PROJECT_SLUG,
+        slug,
         "MAIster E2E Assignments",
         repoPath,
         `${repoPath}/maister.yaml`,
+        `E${namespace.slice(0, 8).toUpperCase()}`,
       ],
     );
     await pool.query(
       `INSERT INTO project_flow_roles (id, project_id, role_ref, label)
        VALUES ($1, $2, 'maintainer', 'Maintainer')`,
       [ids.role, ids.project],
-    );
-    await pool.query(
-      `INSERT INTO platform_acp_runners
-         (id, adapter, capability_agent, model, provider, permission_policy,
-          readiness_status, readiness_reasons, enabled)
-       VALUES ($1, 'claude', 'claude', 'claude-sonnet-4-6',
-          '{"kind":"anthropic"}'::jsonb, 'default', 'Ready', '[]'::jsonb, true)
-       ON CONFLICT (id) DO NOTHING`,
-      [ids.runner],
     );
     await pool.query(
       `INSERT INTO flows (id, project_id, flow_ref_id, source, version, installed_path, manifest, schema_version)
@@ -213,17 +196,39 @@ async function seedAssignmentFixture(): Promise<SeededAssignmentFixture> {
     );
   });
 
-  return { assignmentId: ids.assignment, runId: ids.run };
+  return { slug, assignmentId: ids.assignment, runId: ids.run };
 }
+
+// The invocation database owns the assignment history and its actor references.
+const test = base.extend<{ assignment: SeededAssignmentFixture }>({
+  assignment: async ({}, provide, info) => {
+    const actor = await activeMemberForCase(info);
+
+    await provide(await seedAssignmentFixture(scenarioNamespace(info), actor));
+  },
+});
 
 test("assignment queue actions: take over → release → claim stay consistent across inbox and run detail", async ({
   page,
+  assignment: fx,
 }) => {
-  const fx = await seedAssignmentFixture();
+  async function postAssignment(
+    action: "take-over" | "release" | "claim",
+    activate: () => Promise<void>,
+  ): Promise<void> {
+    const [request] = await Promise.all([
+      page.waitForRequest(
+        (r) =>
+          r.url().endsWith(`/api/assignments/${fx.assignmentId}/${action}`) &&
+          r.method() === "POST",
+      ),
+      activate(),
+    ]);
+    const response = await request.response();
 
-  await page.goto(`/projects/${PROJECT_SLUG}`);
-
-  await expect(page.getByRole("heading", { name: "HITL inbox" })).toBeVisible();
+    expect(response, request.failure()?.errorText ?? action).not.toBeNull();
+    expect(response?.status(), action).toBe(200);
+  }
 
   // The inbox does NOT name the claim owner — no surface on the board does for
   // an ASSIGNMENT claim. (`flight-card` renders "claimed by" only for an
@@ -238,42 +243,52 @@ test("assignment queue actions: take over → release → claim stay consistent 
     name: "Human-in-the-loop inbox",
   });
 
-  const takeOverResponse = page.waitForResponse(
-    (r) =>
-      r.url().endsWith(`/api/assignments/${fx.assignmentId}/take-over`) &&
-      r.request().method() === "POST",
+  const takeOver = inbox.getByRole("button", {
+    name: "Take over",
+    exact: true,
+  });
+  const release = inbox.getByRole("button", { name: "Release", exact: true });
+  const claim = inbox.getByRole("button", { name: "Claim", exact: true });
+
+  // The page observes checkout state asynchronously. Hold just that read
+  // until the assignment control can receive a real pointer press.
+  const checkout = Promise.withResolvers<void>();
+
+  await page.route(
+    `**/api/projects/${fx.slug}/persist-config?view=workflow`,
+    async (route) => {
+      await checkout.promise;
+      await route.continue();
+    },
+    { times: 1 },
   );
+  try {
+    await page.goto(`/projects/${fx.slug}`);
+    await expect(
+      page.getByRole("heading", { name: "HITL inbox" }),
+    ).toBeVisible();
+    await expect(takeOver).toBeEnabled();
+    await takeOver.hover();
+    await postAssignment("take-over", async () => {
+      await page.mouse.down();
+      try {
+        checkout.resolve();
+        await expect(
+          page.getByRole("main").getByTestId("config-persist-status"),
+        ).toBeVisible();
+      } finally {
+        await page.mouse.up();
+      }
+    });
+  } finally {
+    checkout.resolve();
+  }
 
-  // Seeded as claimed by another actor → the only offered action is Take over.
-  await inbox.getByRole("button", { name: "Take over", exact: true }).click();
-  expect((await takeOverResponse).status()).toBe(200);
-  await expect(
-    inbox.getByRole("button", { name: "Release", exact: true }),
-  ).toBeVisible();
-
-  const releaseResponse = page.waitForResponse(
-    (r) =>
-      r.url().endsWith(`/api/assignments/${fx.assignmentId}/release`) &&
-      r.request().method() === "POST",
-  );
-
-  await inbox.getByRole("button", { name: "Release", exact: true }).click();
-  expect((await releaseResponse).status()).toBe(200);
-  await expect(
-    inbox.getByRole("button", { name: "Claim", exact: true }),
-  ).toBeVisible();
-
-  const claimResponse = page.waitForResponse(
-    (r) =>
-      r.url().endsWith(`/api/assignments/${fx.assignmentId}/claim`) &&
-      r.request().method() === "POST",
-  );
-
-  await inbox.getByRole("button", { name: "Claim", exact: true }).click();
-  expect((await claimResponse).status()).toBe(200);
-  await expect(
-    inbox.getByRole("button", { name: "Release", exact: true }),
-  ).toBeVisible();
+  await expect(release).toBeVisible();
+  await postAssignment("release", () => release.click());
+  await expect(claim).toBeVisible();
+  await postAssignment("claim", () => claim.click());
+  await expect(release).toBeVisible();
 
   await page.goto(`/runs/${fx.runId}`);
   await expect(

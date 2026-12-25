@@ -17,8 +17,12 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { seedScratchRun } from "../test-support/execution-host-seed";
 
 import { chooseSelectOption } from "./_seed/select-field";
-import { withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { withE2EDb, withE2ETransaction } from "./_seed/db";
+import {
+  deliveryProjects,
+  insertDeliverySpace,
+} from "./_seed/delivery-projects";
+import { loadSpacesFixtures } from "./_seed/fixtures";
 
 const execFileAsync = promisify(execFile);
 
@@ -46,7 +50,6 @@ async function seedSpaceDraft(
   siblingProjectId?: string,
   coverageKind: "deliverable_only" | "release_coupled" = "deliverable_only",
 ) {
-  const { adminEmail } = loadFixtures();
   const spaceId = randomUUID();
   const discussionId = randomUUID();
   const proposalId = randomUUID();
@@ -85,42 +88,26 @@ async function seedSpaceDraft(
       },
     );
   }
-  await withE2EDb(async (pool) => {
-    const {
-      rows: [actor],
-    } = await pool.query<{ id: string }>(
-      "SELECT id FROM users WHERE email=$1",
-      [adminEmail],
-    );
+  await withE2ETransaction(async (pool) => {
+    const actorId = await insertDeliverySpace(pool, {
+      id: spaceId,
+      name: spaceName,
+      projectIds: siblingProjectId
+        ? [projectId, siblingProjectId]
+        : [projectId],
+    });
 
     await pool.query(
-      "INSERT INTO spaces (id, slug, name, created_by_user_id) VALUES ($1, $2, $3, $4)",
-      [spaceId, `run-${spaceId}`, spaceName, actor.id],
-    );
-    await pool.query(
-      "INSERT INTO space_members (space_id, user_id, role) VALUES ($1, $2, 'owner')",
-      [spaceId, actor.id],
-    );
-    for (const repo of [
-      projectId,
-      ...(siblingProjectId ? [siblingProjectId] : []),
-    ]) {
-      await pool.query(
-        "INSERT INTO space_projects (id, space_id, project_id, added_in_generation) VALUES ($1, $2, $3, 1)",
-        [randomUUID(), spaceId, repo],
-      );
-    }
-    await pool.query(
       "INSERT INTO space_discussions (id, scope_kind, space_id, title, created_by_user_id) VALUES ($1, 'space', $2, $3, $4)",
-      [discussionId, spaceId, title, actor.id],
+      [discussionId, spaceId, title, actorId],
     );
     await pool.query(
       "INSERT INTO space_discussion_messages (id, discussion_id, seq, role, author_user_id, scope_generation, context_epoch, body) VALUES ($1, $2, 1, 'user', $3, 1, 1, $4)",
-      [messageId, discussionId, actor.id, criterion],
+      [messageId, discussionId, actorId, criterion],
     );
     await pool.query(
       "INSERT INTO space_proposals (id, space_id, discussion_id, coverage_kind, proposed_owner_user_id) VALUES ($1, $2, $3, $4, $5)",
-      [proposalId, spaceId, discussionId, coverageKind, actor.id],
+      [proposalId, spaceId, discussionId, coverageKind, actorId],
     );
     await pool.query(
       `INSERT INTO space_proposal_revisions
@@ -141,15 +128,55 @@ async function seedSpaceDraft(
     );
   });
 
-  return { spaceId, spaceName, discussionId, messageId, tasks: items };
+  return {
+    spaceId,
+    spaceName,
+    discussionId,
+    proposalId,
+    messageId,
+    tasks: items,
+  };
+}
+
+async function confirmInitiative(
+  page: Page,
+  draft: Readonly<{
+    spaceId: string;
+    discussionId: string;
+    proposalId: string;
+    title: string;
+  }>,
+): Promise<string> {
+  const path = `/api/space-discussions/${draft.discussionId}/proposals/${draft.proposalId}/confirm`;
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (candidate) =>
+        candidate.request().method() === "POST" &&
+        new URL(candidate.url()).pathname === path,
+    ),
+    page.getByRole("button", { name: "Confirm and create tasks" }).click(),
+  ]);
+
+  expect(response.status(), await response.text()).toBe(201);
+  const { initiativeId }: { initiativeId: string } = await response.json();
+
+  expect(initiativeId).toBeTruthy();
+  await expect(page).toHaveURL(
+    `/product/spaces/${draft.spaceId}/initiatives/${initiativeId}`,
+  );
+  await expect(
+    page.getByRole("heading", { name: draft.title, level: 1 }),
+  ).toBeVisible();
+
+  return initiativeId;
 }
 
 test("SPC-08 confirms a pinned Space draft and navigates to the linked project task @product-browser", async ({
   page,
 }) => {
-  const { projAlpha, projBeta } = loadFixtures().byKey.spaces;
+  const { projAlpha, projBeta } = await deliveryProjects(test.info());
   const title = "Make package compatibility visible";
-  const { spaceId, spaceName, discussionId, messageId, tasks } =
+  const { spaceId, spaceName, discussionId, proposalId, messageId, tasks } =
     await seedSpaceDraft(
       projAlpha.id,
       title,
@@ -225,15 +252,31 @@ test("SPC-08 confirms a pinned Space draft and navigates to the linked project t
     .getByRole("button", { name: "Review task publication" })
     .press("Enter");
   await expect(page.getByTestId("publication-review")).toBeVisible();
-  await page.getByRole("button", { name: "Confirm and create tasks" }).click();
-  await expect(page).toHaveURL(
-    new RegExp(`/product/spaces/${spaceId}/initiatives/`),
-  );
-  await expect(
-    page.getByRole("heading", { name: title, level: 1 }),
-  ).toBeVisible();
-  await page.reload();
+  await confirmInitiative(page, { spaceId, discussionId, proposalId, title });
   const initiativeUrl = page.url();
+
+  // Verify a cold document read and a reload independently of the SPA's
+  // pending history entry. The new tab shares only the signed-in context.
+  const reader = await page.context().newPage();
+
+  try {
+    const document = await reader.goto(initiativeUrl);
+
+    expect(document?.status()).toBe(200);
+    await expect(reader).toHaveURL(initiativeUrl);
+    await expect(
+      reader.getByRole("heading", { name: title, level: 1 }),
+    ).toBeVisible();
+    const reloaded = await reader.reload();
+
+    expect(reloaded?.status()).toBe(200);
+    await expect(reader).toHaveURL(initiativeUrl);
+    await expect(
+      reader.getByRole("heading", { name: title, level: 1 }),
+    ).toBeVisible();
+  } finally {
+    await reader.close();
+  }
 
   for (const [task, slug] of [
     ["Declare atlas minimum", projBeta.slug],
@@ -297,7 +340,7 @@ test("E2E-EXPW-12 SPC-REVIEW accepts an independent export sample and reloads th
   );
 
   const title = "Export wording";
-  const { spaceId, discussionId, tasks } = await seedSpaceDraft(
+  const { spaceId, discussionId, proposalId, tasks } = await seedSpaceDraft(
     projectId,
     title,
     "Names the exported format",
@@ -310,13 +353,7 @@ test("E2E-EXPW-12 SPC-REVIEW accepts an independent export sample and reloads th
     .getByRole("button", { name: "Review task publication" })
     .press("Enter");
   await expect(page.getByTestId("publication-review")).toBeVisible();
-  await page.getByRole("button", { name: "Confirm and create tasks" }).click();
-  await expect(page).toHaveURL(
-    new RegExp(`/product/spaces/${spaceId}/initiatives/`),
-  );
-  await expect(
-    page.getByRole("heading", { name: title, level: 1 }),
-  ).toBeVisible();
+  await confirmInitiative(page, { spaceId, discussionId, proposalId, title });
   const artifactId = randomUUID();
   const previewText = "Export CSV";
   const digest = createHash("sha256").update(previewText).digest("hex");
@@ -346,7 +383,10 @@ test("E2E-EXPW-12 SPC-REVIEW accepts an independent export sample and reloads th
       dialogStatus: "Done",
       visibility: "project",
     });
-    await pool.query("UPDATE runs SET task_id=$2 WHERE id=$1", [runId, item.task_id]);
+    await pool.query("UPDATE runs SET task_id=$2 WHERE id=$1", [
+      runId,
+      item.task_id,
+    ]);
     await pool.query(
       "INSERT INTO artifact_instances(id,run_id,kind,producer,locator,hash) VALUES ($1,$2,'preview','human',$3,$4)",
       [
@@ -395,7 +435,7 @@ test("E2E-EXPW-12 SPC-REVIEW accepts an independent export sample and reloads th
   await expect(
     review.getByText("Outcome accepted", { exact: true }),
   ).toBeVisible();
-  const viewer = loadFixtures().byKey.spaces.restrictedMember;
+  const viewer = loadSpacesFixtures().byKey.spaces.restrictedMember;
   const grantId = randomUUID();
 
   await withE2EDb(async (pool) => {
@@ -448,16 +488,17 @@ test("E2E-EXPW-12 SPC-REVIEW accepts an independent export sample and reloads th
 test("SPC-RELEASE explains why a passing candidate cannot be rolled out @product-browser", async ({
   page,
 }) => {
-  const { projAlpha, projBeta } = loadFixtures().byKey.spaces;
+  const { projAlpha, projBeta } = await deliveryProjects(test.info());
   const title = "Coordinate a compatible launch stack";
-  const { spaceId, spaceName, discussionId, tasks } = await seedSpaceDraft(
-    projAlpha.id,
-    title,
-    "Explain the installed launch minimum",
-    "Explain the installed package constraint",
-    projBeta.id,
-    "release_coupled",
-  );
+  const { spaceId, spaceName, discussionId, proposalId, tasks } =
+    await seedSpaceDraft(
+      projAlpha.id,
+      title,
+      "Explain the installed launch minimum",
+      "Explain the installed package constraint",
+      projBeta.id,
+      "release_coupled",
+    );
 
   await page.goto(`/product/discussions/${discussionId}`);
   await enterNativeTaskText(page, tasks);
@@ -465,11 +506,12 @@ test("SPC-RELEASE explains why a passing candidate cannot be rolled out @product
     .getByRole("button", { name: "Review task publication" })
     .press("Enter");
   await expect(page.getByTestId("publication-review")).toBeVisible();
-  await page.getByRole("button", { name: "Confirm and create tasks" }).click();
-  await expect(page).toHaveURL(
-    new RegExp(`/product/spaces/${spaceId}/initiatives/`),
-  );
-  const initiativeId = new URL(page.url()).pathname.split("/").at(-1);
+  const initiativeId = await confirmInitiative(page, {
+    spaceId,
+    discussionId,
+    proposalId,
+    title,
+  });
   const platformBaseline = {
     projectId: projAlpha.id,
     commitSha: "1".repeat(40),
@@ -591,7 +633,7 @@ test("SPC-RELEASE explains why a passing candidate cannot be rolled out @product
         "./scripts/_register-shim.mjs",
         "scripts/record-space-qualification.ts",
         releaseSetId,
-        loadFixtures().users.admin.id,
+        loadSpacesFixtures().users.admin.id,
         reportPath,
       ],
       { timeout: 15_000 },
@@ -655,7 +697,7 @@ test("SPC-RELEASE explains why a passing candidate cannot be rolled out @product
 test("E2E-SDS-06 binds an unbound discussion through the scoped preview", async ({
   page,
 }) => {
-  const { spaceA } = loadFixtures().byKey.spaces;
+  const { spaceA } = loadSpacesFixtures().byKey.spaces;
   const created = await page.request.post("/api/space-discussions", {
     headers: { "Idempotency-Key": randomUUID() },
     data: {

@@ -1,7 +1,7 @@
-import path from "node:path";
-
 import { defineConfig, devices } from "@playwright/test";
 
+import { serverShutdown } from "./e2e/shutdown";
+import { browserStatePath } from "./e2e/_seed/state";
 import { resolvePostgresDbUrl } from "./lib/db/postgres-url";
 import {
   EXECUTION_AB_SUPERVISOR_URL,
@@ -14,7 +14,7 @@ import { resolveTestWorktreesRoot } from "./test-support/worktree-test-root";
 // `e2e/execution-ab-global-setup.ts` (production boot + mock ACP adapter), not
 // the e2e test supervisor of the default lane. Serial, no retries: every case
 // is a release-gate observation and a flaky pass is not evidence.
-const PORT = Number(process.env.E2E_AB_WEB_PORT ?? EXECUTION_AB_WEB_PORT);
+const PORT = EXECUTION_AB_WEB_PORT;
 const BASE_URL = `http://localhost:${PORT}`;
 const AUTH_SECRET =
   process.env.AUTH_SECRET ?? "e2e-insecure-test-secret-change-me";
@@ -44,7 +44,7 @@ export default defineConfig({
       testMatch: /execution-ab-.*\.spec\.ts$/,
       use: {
         ...devices["Desktop Chrome"],
-        storageState: "e2e/.auth/admin.json",
+        storageState: browserStatePath("auth/admin.json"),
       },
     },
   ],
@@ -54,14 +54,14 @@ export default defineConfig({
     url: BASE_URL,
     timeout: 180_000,
     reuseExistingServer: false,
-    gracefulShutdown: { signal: "SIGTERM", timeout: 35_000 },
+    gracefulShutdown: serverShutdown,
     env: {
       PORT: String(PORT),
       DB_URL: databaseUrl,
       AUTH_SECRET,
       // Disjoint from the supervisor's runtime root (a fresh temp dir owned by
       // the real-supervisor harness): the web never reads host runtime data.
-      MAISTER_RUNTIME_ROOT: path.resolve("e2e/.runtime-execution-ab-web"),
+      MAISTER_RUNTIME_ROOT: browserStatePath("runtime-execution-ab-web"),
       MAISTER_WORKTREES_ROOT: worktreesRoot,
       MAISTER_SUPERVISOR_URL: EXECUTION_AB_SUPERVISOR_URL,
       MAISTER_API_BASE_URL: BASE_URL,

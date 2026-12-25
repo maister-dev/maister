@@ -1,13 +1,10 @@
-import { mkdtemp } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
-
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import {
   afterAll,
   beforeAll,
   beforeEach,
+  onTestFinished,
   describe,
   expect,
   it,
@@ -19,15 +16,15 @@ import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import {
   type DelegationSeedCtx,
   planRequest,
-  resetDelegationFixture,
+  startGitDelegationCase,
   seedAgent,
   seedFlow,
   seedOrchestratorRun,
   seedTask,
 } from "@/test-support/delegation-seed";
 import {
-  startMainPostgresTestDb,
-  type StartedPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
 } from "@/test-support/pg-container";
 
 // Codex review F3 (ADR-163): the post-commit SOURCE launch of `run_plan` used
@@ -41,10 +38,9 @@ import {
 // abandoned (parity with `run_delegate`'s compensation) and the refusal's code
 // is the answer.
 
-let testDatabase: StartedPostgresTestDb;
+let template: PostgresTestDbTemplate;
 let pool: Pool;
 let db: NodePgDatabase;
-let agentsRoot: string;
 let ctx: DelegationSeedCtx;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
@@ -53,13 +49,9 @@ let issueOrchestratorRunToken: typeof import("@/lib/agents/tokens").issueOrchest
 let planPost: typeof import("@/app/api/v1/ext/runs/plan/route").POST;
 
 beforeAll(async () => {
-  agentsRoot = await mkdtemp(path.join(os.tmpdir(), "maister-plan-refusal-"));
-  testDatabase = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "ext_plan_source_refusal_test",
   });
-  pool = testDatabase.pool;
-  db = testDatabase.db;
-  await fakeExecutionHosts(db);
 
   ({ issueOrchestratorRunToken } = await import("@/lib/agents/tokens"));
   const planPostEndpoint = (await import("@/app/api/v1/ext/runs/plan/route"))
@@ -73,19 +65,19 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
-  await testDatabase?.stop();
+  await template?.stop();
 });
 
 let worker: string;
 let secret: string;
 
 beforeEach(async () => {
-  ctx = await resetDelegationFixture({
-    pool,
-    db,
-    agentsRoot,
-    withGitRepo: true,
-  });
+  ctx = await startGitDelegationCase(template);
+  db = ctx.db;
+  pool = ctx.pool;
+  const { fake } = await fakeExecutionHosts(db);
+
+  onTestFinished(() => fake.waitForCanonicalEvents());
 
   const orchestrator = await seedAgent(ctx, { id: "orchestrator" });
 

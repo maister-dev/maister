@@ -13,6 +13,7 @@ import {
 } from "./use-config-persistence";
 
 import { Button } from "@/components/ui/button";
+import { useIsClient } from "@/lib/use-is-client";
 
 type AvailableOperation = Extract<
   ConfigWorkflow["operation"],
@@ -46,6 +47,7 @@ export function ConfigPersistControl({
   dismissible?: boolean;
 }): ReactElement {
   const t = useTranslations("projects.configPersistence");
+  const ready = useIsClient();
   const { status, workflow, refresh, error } = useConfigStatus(
     slug,
     exportRevision,
@@ -150,6 +152,7 @@ export function ConfigPersistControl({
           </p>
           <Button
             data-testid="config-persist-open"
+            disabled={!ready}
             type="button"
             onPress={() =>
               void controller.show(
@@ -162,6 +165,7 @@ export function ConfigPersistControl({
           {dismissible ? (
             <Button
               aria-label={t("workflow.dismiss")}
+              disabled={!ready}
               type="button"
               onPress={() => {
                 window.localStorage.setItem(key, condition);

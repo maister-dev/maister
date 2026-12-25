@@ -12,7 +12,7 @@ import { parseExecutionHostCapabilities } from "../../runtime/structured-ask-cap
 import { git } from "../test-support/git-fixture";
 
 import { singleValue } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadScratchProject } from "./_seed/fixtures";
 import { readLaunchResult } from "./_seed/launch-stream";
 
 const supervisor = `http://127.0.0.1:${process.env.MAISTER_SUPERVISOR_PORT ?? 7777}`;
@@ -185,7 +185,7 @@ test("QL-MQ-05 an actual adapter reads a fact supplied only through the accepted
     "The next human response includes an ACP file resource for sample. Read its bytes using your file read tool.",
     "Then respond FILE_PROOF: followed by the value of the JSON property challenge.",
   ].join("\n");
-  const projectId = loadFixtures().byKey.scratch.projectId;
+  const projectId = loadScratchProject().projectId;
   const repo = await singleValue<string>(
     "SELECT repo_path AS value FROM projects WHERE id = $1",
     [projectId],
@@ -355,7 +355,7 @@ test("QL-MQ-05-VISUAL: pinned adapter/model independently verifies file-only sec
 
   expect(observed.runtimeObjects).toBe(true);
 
-  const projectId = loadFixtures().byKey.scratch.projectId;
+  const projectId = loadScratchProject().projectId;
   // Generate independent file-only secret and visual-only token; neither appears in prompt, filename, or repo.
   const fileSecret = `FILE-${randomUUID().replaceAll("-", "").slice(0, 12).toUpperCase()}`;
   const visualFact = String(randomInt(10_000_000, 100_000_000));

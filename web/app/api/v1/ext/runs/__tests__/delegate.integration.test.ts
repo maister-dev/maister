@@ -16,6 +16,11 @@ import {
   vi,
 } from "vitest";
 
+import {
+  delegationAgent,
+  delegationCoordinator,
+  insertDelegationMember,
+} from "@/test-support/delegation-tree";
 import { awaitTokenAuditWrites } from "@/test-support/token-audit-quiescence";
 import { bindQueuedDelegationResponse } from "@/test-support/queued-delegation";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
@@ -351,17 +356,15 @@ async function seedOrchestratorRun(args: {
 }): Promise<{ runId: string; secret: string }> {
   const runId = randomUUID();
 
-  await pool.query(
-    `INSERT INTO "runs" ("id", "run_kind", "project_id", "task_id",
-       "status", "flow_version", "flow_revision", "parent_run_id", "root_run_id")
-     VALUES ($1, 'flow', $2, $3, 'Running', 'v1', 'manual', $4, $5)`,
-    [
-      runId,
+  await insertDelegationMember(
+    db,
+    delegationCoordinator({
+      id: runId,
       projectId,
-      args.taskId ?? null,
-      args.parentRunId ?? null,
-      args.rootRunId ?? null,
-    ],
+      taskId: args.taskId ?? null,
+      parentRunId: args.parentRunId ?? null,
+      rootRunId: args.rootRunId ?? null,
+    }),
   );
 
   await pool.query(
@@ -519,10 +522,15 @@ describe("POST /api/v1/ext/runs/delegate", () => {
     // A parent that is itself a child sets an explicit root distinct from its id.
     const rootId = randomUUID();
 
-    await pool.query(
-      `INSERT INTO "runs" ("id", "run_kind", "agent_id", "project_id", "status", "flow_version", "flow_revision")
-       VALUES ($1, 'agent', $2, $3, 'Running', 'agent', 'manual')`,
-      [rootId, orchestrator, projectId],
+    await insertDelegationMember(
+      db,
+      delegationAgent({
+        id: rootId,
+        projectId,
+        agentId: orchestrator,
+        parentRunId: null,
+        rootRunId: null,
+      }),
     );
     await pool.query(
       `INSERT INTO "run_sessions" ("id", "run_id", "session_name", "runner_id")
@@ -722,20 +730,30 @@ describe("POST /api/v1/ext/runs/delegate", () => {
     const r0 = randomUUID();
     const r1 = randomUUID();
 
-    await pool.query(
-      `INSERT INTO "runs" ("id", "run_kind", "agent_id", "project_id", "status", "flow_version", "flow_revision")
-       VALUES ($1, 'agent', $2, $3, 'Running', 'agent', 'manual')`,
-      [r0, orchestrator, projectId],
+    await insertDelegationMember(
+      db,
+      delegationAgent({
+        id: r0,
+        projectId,
+        agentId: orchestrator,
+        parentRunId: null,
+        rootRunId: null,
+      }),
     );
     await pool.query(
       `INSERT INTO "run_sessions" ("id", "run_id", "session_name", "runner_id")
        VALUES ($1, $2, 'default', $3)`,
       [randomUUID(), r0, executorId],
     );
-    await pool.query(
-      `INSERT INTO "runs" ("id", "run_kind", "agent_id", "project_id", "status", "flow_version", "flow_revision", "parent_run_id", "root_run_id")
-       VALUES ($1, 'agent', $2, $3, 'Running', 'agent', 'manual', $4, $4)`,
-      [r1, orchestrator, projectId, r0],
+    await insertDelegationMember(
+      db,
+      delegationAgent({
+        id: r1,
+        projectId,
+        agentId: orchestrator,
+        parentRunId: r0,
+        rootRunId: r0,
+      }),
     );
     await pool.query(
       `INSERT INTO "run_sessions" ("id", "run_id", "session_name", "runner_id")
@@ -968,10 +986,15 @@ describe("POST /api/v1/ext/runs/collect + /cancel", () => {
     // A run that is NOT a child of the bound orchestrator.
     const strayId = randomUUID();
 
-    await pool.query(
-      `INSERT INTO "runs" ("id", "run_kind", "agent_id", "project_id", "status", "flow_version", "flow_revision")
-       VALUES ($1, 'agent', $2, $3, 'Running', 'agent', 'manual')`,
-      [strayId, orchestrator, projectId],
+    await insertDelegationMember(
+      db,
+      delegationAgent({
+        id: strayId,
+        projectId,
+        agentId: orchestrator,
+        parentRunId: null,
+        rootRunId: null,
+      }),
     );
     await pool.query(
       `INSERT INTO "run_sessions" ("id", "run_id", "session_name", "runner_id")
@@ -1057,10 +1080,15 @@ describe("POST /api/v1/ext/runs/collect + /cancel", () => {
 
     const strayId = randomUUID();
 
-    await pool.query(
-      `INSERT INTO "runs" ("id", "run_kind", "agent_id", "project_id", "status", "flow_version", "flow_revision")
-       VALUES ($1, 'agent', $2, $3, 'Running', 'agent', 'manual')`,
-      [strayId, orchestrator, projectId],
+    await insertDelegationMember(
+      db,
+      delegationAgent({
+        id: strayId,
+        projectId,
+        agentId: orchestrator,
+        parentRunId: null,
+        rootRunId: null,
+      }),
     );
     await pool.query(
       `INSERT INTO "run_sessions" ("id", "run_id", "session_name", "runner_id")
@@ -1096,10 +1124,15 @@ describe("POST /api/v1/ext/runs/collect + /cancel", () => {
 
     const strayId = randomUUID();
 
-    await pool.query(
-      `INSERT INTO "runs" ("id", "run_kind", "agent_id", "project_id", "status", "flow_version", "flow_revision")
-       VALUES ($1, 'agent', $2, $3, 'Running', 'agent', 'manual')`,
-      [strayId, orchestrator, projectId],
+    await insertDelegationMember(
+      db,
+      delegationAgent({
+        id: strayId,
+        projectId,
+        agentId: orchestrator,
+        parentRunId: null,
+        rootRunId: null,
+      }),
     );
 
     const cancel = (childRunId: string) => {

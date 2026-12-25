@@ -37,7 +37,7 @@ import path from "node:path";
 import { test, expect, type Page } from "@playwright/test";
 
 import { singleValue, withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadRunFixture } from "./_seed/run-fixtures";
 import {
   readTaskLaunchReceipt,
   waitForTaskLaunchRun,
@@ -122,7 +122,7 @@ async function attemptsFor(runId: string): Promise<AttemptRow[]> {
 test("decide from:output routes to the matched branch; the run reaches Review and writes run.json", async ({
   page,
 }) => {
-  const fx = loadFixtures().byKey.m38.route;
+  const fx = loadRunFixture("m38").route;
 
   const runId = await launchFromBoard(
     page,
@@ -163,7 +163,7 @@ test("decide from:output routes to the matched branch; the run reaches Review an
 test("malformed structured output with no on_mismatch fails the run and never promotes", async ({
   page,
 }) => {
-  const fx = loadFixtures().byKey.m38.mismatch;
+  const fx = loadRunFixture("m38").mismatch;
 
   const runId = await launchFromBoard(
     page,
@@ -192,7 +192,7 @@ test("malformed structured output with no on_mismatch fails the run and never pr
 test("Flow Studio: selecting a node with output.result renders the decide Routing panel", async ({
   page,
 }) => {
-  const fx = loadFixtures().byKey.m38.studio;
+  const fx = loadRunFixture("m38").studio;
 
   await page.goto(`/flows/${fx.projectSlug}/${fx.capId}`);
 

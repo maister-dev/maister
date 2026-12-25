@@ -16,7 +16,7 @@ const result = await runStageAbLane({
 if (!process.send) throw new Error("nested reaper control requires IPC");
 await new Promise((resolve, reject) => {
   process.send(
-    { event: "completed", reportPath: result.reportPath },
+    { event: "completed", invocationId: result.invocation.id, reportPath: result.reportPath },
     (error) => {
       if (error) reject(error);
       else resolve();

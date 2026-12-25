@@ -25,11 +25,12 @@
 import type { Page } from "@playwright/test";
 
 import { execFile } from "node:child_process";
-import { readFileSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 
 import { test, expect } from "@playwright/test";
+
+import { loadReview } from "./_seed/review-fixtures";
 
 const execFileAsync = promisify(execFile);
 
@@ -38,22 +39,6 @@ const execFileAsync = promisify(execFile);
 // the post-claim refresh or at the post-return resume, identically on `master`.
 // The run-detail specs' 120 s budget (m27-workbench-lifecycle).
 test.setTimeout(120_000);
-
-type FixtureRecord = {
-  runId: string;
-  hitlRequestId: string;
-  projectSlug: string;
-  branch: string;
-  worktreePath: string;
-};
-
-function loadM11bFixture(): FixtureRecord {
-  const all = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
-  ) as { byKey: { m11b: FixtureRecord } };
-
-  return all.byKey.m11b;
-}
 
 // Poll the run-detail page (server-rendered) until it settles back to the
 // pending-review state, refreshing between checks. Web-first: the predicate is
@@ -73,7 +58,7 @@ async function reloadUntilPendingReview(
 test("E2E-UIB-12 manual takeover loop: claim → board → commit → return → diff → stale+rerun → fresh review", async ({
   page,
 }) => {
-  const fx = loadM11bFixture();
+  const fx = loadReview("m11b");
 
   // (a) The seeded graph run is paused at the `aif` human_review node offering
   // the `takeover` decision. The run-detail page renders the Take over button.

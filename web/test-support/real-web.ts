@@ -2,13 +2,12 @@ import type { IsolationDriver } from "./process-isolation";
 import type { LinuxIsolationPolicy } from "./linux-isolation";
 import type { LinuxApplicationOutcome } from "./linux-isolation-protocol";
 
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, openSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 import { freePort } from "./real-supervisor";
@@ -23,6 +22,8 @@ import {
   logInvocation,
 } from "./process-invocation";
 import {
+  fixtureHasBound,
+  spawnWithFixtureLog,
   retryFixturePortAllocation,
   retryFixtureStart,
   startOwnedFixture,
@@ -227,26 +228,42 @@ async function runNextBuild(logFile: string): Promise<string> {
   delete env.VITEST;
   delete env.VITEST_POOL_ID;
   delete env.VITEST_WORKER_ID;
-  const logFd = openSync(logFile, "a");
-  const child = spawn(
-    process.execPath,
-    [
-      "--import",
-      FIXTURE_WATCHDOG,
-      createRequire(import.meta.url).resolve("next/dist/bin/next"),
-      // Match the package/Docker production build's default bundler and its
-      // configured aliases; forcing webpack retains a different build graph.
-      "build",
-    ],
-    {
-      cwd: WEB_DIR,
-      env,
-      detached: true,
-      stdio: ["ignore", logFd, logFd],
-    },
+  const { child } = spawnWithFixtureLog(logFile, (logFd) =>
+    spawn(
+      process.execPath,
+      [
+        "--import",
+        FIXTURE_WATCHDOG,
+        createRequire(import.meta.url).resolve("next/dist/bin/next"),
+        // Match the package/Docker production build's default bundler and its
+        // configured aliases; forcing webpack retains a different build graph.
+        "build",
+        // The process-death and worker lanes use /login and Route Handlers.
+        ...(env.MAISTER_TEST_ISOLATION_SERVER_ROUTES === "1"
+          ? [
+              "--debug-build-paths",
+              [
+                "app/**/login/page.tsx",
+                "app/api/auth/**/route.ts",
+                "app/api/cron/**/route.ts",
+                "app/api/projects/route.ts",
+                "app/api/projects/*/agents/*/launch/route.ts",
+                "app/api/runs/**/route.ts",
+                "app/api/scratch-runs/**/route.ts",
+                "app/api/task-launch-intents/**/route.ts",
+                "app/api/v1/ext/runs/*/waits/*/signal/route.ts",
+              ].join(","),
+            ]
+          : []),
+      ],
+      {
+        cwd: WEB_DIR,
+        env,
+        detached: true,
+        stdio: ["ignore", logFd, logFd],
+      },
+    ),
   );
-
-  closeSync(logFd);
   const exit = new Promise<number | null>((resolve, reject) => {
     child.once("error", reject);
     child.once("exit", resolve);
@@ -276,11 +293,18 @@ async function runNextBuild(logFile: string): Promise<string> {
   return (await readFile(BUILD_ID_FILE, "utf8")).trim();
 }
 
-async function waitForLogin(
+export async function waitForLogin(
   url: string,
   timeoutMs: number,
   exited: Promise<number | null>,
+  listener: Readonly<{
+    bootId: string;
+    logFile: string;
+    offset: number;
+    port: number;
+  }>,
 ): Promise<void> {
+  let bound = false;
   const deadline = Date.now() + timeoutMs;
   let done = false;
   let exitFailure: unknown;
@@ -299,6 +323,17 @@ async function waitForLogin(
       throw new Error(`real web exited before /login answered (${url})`, {
         cause: exitFailure,
       });
+    if (!bound) {
+      bound = await fixtureHasBound(
+        listener,
+        { bootId: listener.bootId },
+        listener.port,
+      );
+      if (!bound) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        continue;
+      }
+    }
     try {
       // `server.ts` listens only after `instrumentation.ts` finished booting,
       // so a served page means the production initialization completed.
@@ -307,7 +342,8 @@ async function waitForLogin(
         signal: AbortSignal.timeout(2_000),
       });
 
-      if (res.status === 200) return;
+      await res.body?.cancel();
+      if (res.status === 200 && !done) return;
     } catch {
       /* not up yet */
     }
@@ -361,12 +397,18 @@ async function startRealWebAttempt(options: RealWebOptions): Promise<RealWeb> {
   delete env.VITEST;
   delete env.VITEST_POOL_ID;
   delete env.VITEST_WORKER_ID;
+  const bootId = randomUUID();
+  const listener = pathToFileURL(path.join(HERE, "fixture-listener.mjs"));
+
+  listener.searchParams.set("bootId", bootId);
   const command = [
     process.execPath,
     "--import",
     ...(options.isolation?.driver.name === "bubblewrap"
       ? []
       : [FIXTURE_WATCHDOG, "--import"]),
+    listener.href,
+    "--import",
     TSX_LOADER,
     SERVER_ENTRY,
     "--loopback",
@@ -378,22 +420,21 @@ async function startRealWebAttempt(options: RealWebOptions): Promise<RealWeb> {
         options.isolation.policy,
       )
     : { file: command[0], args: command.slice(1) };
-  const logFd = openSync(logFile, "a");
   const startedAt = performance.now();
-  const child: ChildProcess = spawn(wrapped.file, wrapped.args, {
-    cwd: WEB_DIR,
-    env:
-      options.isolation?.driver.name === "bubblewrap"
-        ? linuxOuterEnvironment(options.isolation.policy!, env)
-        : env,
-    stdio:
-      options.isolation?.driver.name === "bubblewrap"
-        ? ["ignore", logFd, logFd, "pipe"]
-        : ["ignore", logFd, logFd],
-    detached: true,
-  });
-
-  closeSync(logFd);
+  const { child, logStart } = spawnWithFixtureLog(logFile, (logFd) =>
+    spawn(wrapped.file, wrapped.args, {
+      cwd: WEB_DIR,
+      env:
+        options.isolation?.driver.name === "bubblewrap"
+          ? linuxOuterEnvironment(options.isolation.policy!, env)
+          : env,
+      stdio:
+        options.isolation?.driver.name === "bubblewrap"
+          ? ["ignore", logFd, logFd, "pipe"]
+          : ["ignore", logFd, logFd],
+      detached: true,
+    }),
+  );
   const application =
     options.isolation?.driver.name === "bubblewrap"
       ? observeLinuxApplication(child)
@@ -401,6 +442,7 @@ async function startRealWebAttempt(options: RealWebOptions): Promise<RealWeb> {
   const startupDeadline = Date.now() + (options.startTimeoutMs ?? 120_000);
 
   const owned = await startOwnedFixture({
+    logStart,
     invocation,
     child,
     role: "web",
@@ -419,6 +461,7 @@ async function startRealWebAttempt(options: RealWebOptions): Promise<RealWeb> {
         url,
         Math.max(1, startupDeadline - Date.now()),
         exited,
+        { bootId, logFile, offset: logStart, port },
       );
 
       return undefined;

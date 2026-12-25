@@ -7,6 +7,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import path from "node:path";
 
+import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import {
   afterAll,
@@ -38,8 +39,10 @@ import {
 import { createSpace } from "@/lib/spaces/store";
 import { releaseObservationFixture } from "@/test-support/release-observation";
 import { issueOrchestratorRunToken } from "@/lib/agents/tokens";
+import { poll } from "@/test-support/durable-workers-ledger";
+import { readAcrossWriters } from "@/test-support/fault-barriers";
 import { seedRun, seedProject } from "@/test-support/execution-host-seed";
-import { tasks } from "@/lib/db/schema";
+import { createTask } from "@/lib/services/tasks";
 import { createExecutionHosts } from "@/lib/execution-host";
 import { scratchQuestionFacade } from "@/lib/scratch-runs/question-facade";
 import { requestClarification } from "@/lib/tasks/clarification-requests";
@@ -61,8 +64,16 @@ import {
   type ProductionFaultFixture,
   type ProductionFaultSuite,
 } from "@/test-support/production-fault-fixture";
+import { captureOwnedAdapterProcess } from "@/test-support/capture-supervisor-process-groups";
+import {
+  invocationFromEnvironment,
+  signalInvocationProcess,
+} from "@/test-support/process-invocation";
 import { freePort } from "@/test-support/real-supervisor";
-import { buildProductionWeb } from "@/test-support/real-web";
+import {
+  buildProductionWeb,
+  productionWebBuild,
+} from "@/test-support/real-web";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 
 type Profile = "personal-assistant" | "project-integration";
@@ -79,11 +90,17 @@ vi.mock("@/lib/db/client", async (original) => ({
 }));
 
 beforeAll(async () => {
-  const logs =
-    process.env.MAISTER_TEST_EVIDENCE_DIR ??
-    (await mkdtempReal("packaged-mcp-"));
+  if (process.env.MAISTER_ISOLATION_WEB_BUILD_LOG) {
+    // The mandatory owner already built Web. Reject a missing, foreign or
+    // superseded stamp before starting packaged clients.
+    await productionWebBuild();
+  } else {
+    const logs =
+      process.env.MAISTER_TEST_EVIDENCE_DIR ??
+      (await mkdtempReal("packaged-mcp-"));
 
-  await buildProductionWeb(path.join(logs, "packaged-next-build.log"));
+    await buildProductionWeb(path.join(logs, "packaged-next-build.log"));
+  }
   suite = await startProductionFaultSuite();
 }, 600_000);
 
@@ -184,8 +201,55 @@ async function fixturePrompts(runId: string, count: number) {
   );
 }
 
-async function publishScratchQuestion(runId: string) {
-  const [prompt] = await fixturePrompts(runId, 1);
+async function releaseFixturePrompt(
+  runId: string,
+  prompt: Readonly<{ sessionId: string; pid: number }>,
+): Promise<void> {
+  const invocation = invocationFromEnvironment();
+
+  if (!invocation) throw new Error("Controlled prompt has no owning lane");
+  const response = await fetch(
+    `${stack.supervisor.url}/sessions?runId=${encodeURIComponent(runId)}`,
+    { signal: AbortSignal.timeout(2_000) },
+  );
+
+  if (!response.ok)
+    throw new Error(
+      `Session lookup failed for ${runId}: HTTP ${response.status}`,
+    );
+  const sessions = z
+    .array(
+      z.object({
+        sessionId: z.string(),
+        acpSessionId: z.string().optional(),
+        adapterPid: z.number().optional(),
+        status: z.string(),
+      }),
+    )
+    .parse(await response.json())
+    .filter(
+      (s) =>
+        s.status === "live" &&
+        s.adapterPid === prompt.pid &&
+        s.acpSessionId === prompt.sessionId,
+    );
+
+  expect(sessions).toHaveLength(1);
+  const { adapter } = await captureOwnedAdapterProcess({
+    invocation,
+    supervisor: stack.supervisor,
+    sessionId: sessions[0].sessionId,
+    expected: { runId, acpSessionId: prompt.sessionId },
+  });
+
+  expect(adapter.pid).toBe(prompt.pid);
+  await signalInvocationProcess(invocation, adapter, "SIGUSR1");
+}
+
+async function publishScratchQuestion(
+  runId: string,
+  prompt: Awaited<ReturnType<typeof fixturePrompts>>[number],
+) {
   const { client } = await createExecutionHosts({
     db: stack.database.db,
   }).executionFor(runId);
@@ -228,7 +292,7 @@ async function publishScratchQuestion(runId: string) {
   });
 
   expect(result.status, await result.text()).toBe(202);
-  process.kill(prompt.pid, "SIGUSR1");
+  await releaseFixturePrompt(runId, prompt);
 }
 
 async function startHttp(profile: Profile) {
@@ -371,13 +435,18 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
   async function project() {
     const client = await personal("projects:read");
 
-    return z
+    const listed = z
       .object({
         projects: z
           .array(z.object({ slug: z.string(), id: z.string() }))
           .nonempty(),
       })
-      .parse(await call(client, "project_list")).projects[0];
+      .parse(await call(client, "project_list"));
+    const owned = listed.projects.filter(({ id }) => id === stack.projectId);
+
+    expect(owned).toHaveLength(1);
+
+    return owned[0];
   }
 
   it("IT-EXSG-03 requires fresh consent to change and delete the discovered destination", async () => {
@@ -448,15 +517,12 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
       projectId,
       role: "member",
     });
-    const taskId = randomUUID();
+    const { taskId } = await createTask(
+      { title: "Choose region", prompt: "Choose" },
+      { projectId },
+      db,
+    );
 
-    await db.insert(tasks).values({
-      projectId,
-      id: taskId,
-      number: 1,
-      title: "Choose region",
-      prompt: "Choose",
-    });
     await requestClarification(
       {
         taskId,
@@ -580,8 +646,9 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
       }),
     );
 
-    await call(reader, "scratch_get", { slug, runId });
-    await publishScratchQuestion(runId);
+    const [prompt] = await fixturePrompts(runId, 1);
+
+    await publishScratchQuestion(runId, prompt);
     const inbox = await personal("hitl:inbox:read", "hitl:read");
     const pending = async () =>
       z
@@ -598,6 +665,21 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
     const [item] = await pending();
 
     expect(item.runId).toBe(runId);
+    // Inbox visibility follows settlement of the first prompt. The adapter log
+    // alone precedes projection writes that can exhaust the snapshot budget.
+    const read = () => call(reader, "scratch_get", { slug, runId });
+    const current = await readAcrossWriters(
+      stack.database.db,
+      "IT-EXTH-08",
+      [sql`UPDATE projects SET name=name WHERE id=${stack.projectId}`],
+      read,
+    );
+
+    const expected = { runId, visibility: "private", status: "NeedsInput" };
+
+    expect(current).toMatchObject(expected);
+    expect(await read()).toMatchObject(expected);
+
     const detail = await call(inbox, "hitl_list", { runId: item.runId });
     const [question] = z
       .object({
@@ -657,7 +739,11 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
       .object({ state: z.literal("empty"), draftVersion: z.number() })
       .parse(await call(writer, "hitl_media_upload_status", field));
     const draft = z
-      .object({ contentPath: z.string(), uploadId: z.string() })
+      .object({
+        contentPath: z.string(),
+        uploadId: z.string(),
+        draftVersion: z.number(),
+      })
       .parse(
         await call(writer, "hitl_media_upload_reserve", {
           ...reserve,
@@ -680,14 +766,35 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
     });
 
     expect(uploadResult.status, await uploadResult.text()).toBe(200);
-    const sealed = z
-      .object({ state: z.literal("sealed"), attachmentId: z.string() })
-      .parse(
-        await call(writer, "hitl_media_upload_status", {
-          ...field,
-          uploadId: draft.uploadId,
-        }),
-      );
+    // PUT can finish before the host's canonical object event is projected.
+    const receipt = z.object({
+      uploadId: z.literal(draft.uploadId),
+      draftVersion: z.literal(draft.draftVersion),
+    });
+    const status = z.discriminatedUnion("state", [
+      receipt.extend({
+        state: z.literal("uploading"),
+        attachmentId: z.never().optional(),
+      }),
+      receipt.extend({
+        state: z.literal("sealed"),
+        attachmentId: z.string().min(1),
+      }),
+    ]);
+    const sealed = await poll(
+      async () => {
+        const current = status.parse(
+          await call(writer, "hitl_media_upload_status", {
+            ...field,
+            uploadId: draft.uploadId,
+          }),
+        );
+
+        return current.state === "uploading" ? null : current;
+      },
+      30_000,
+      `IT-EXTH-08 upload ${draft.uploadId} to seal at version ${draft.draftVersion}`,
+    );
     const answer = {
       ...item,
       response: {
@@ -711,7 +818,7 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
     const prompts = await fixturePrompts(runId, 2);
 
     expect(prompts).toHaveLength(2);
-    process.kill(prompts[1].pid, "SIGUSR1");
+    await releaseFixturePrompt(runId, prompts[1]);
     await expect
       .poll(async () => call(writer, "hitl_answer_get", item), {
         timeout: 30000,
@@ -767,9 +874,28 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
       (await credential("S", ["agents:read"])).secret,
       "project-integration",
     );
-    const agentId = z
-      .object({ items: z.array(z.object({ agentId: z.string() })).nonempty() })
-      .parse(await call(reader, "agent_list", { slug })).items[0].agentId;
+    const catalog = z.object({
+      items: z.array(z.object({ agentId: z.string() })).nonempty(),
+      nextCursor: z.string().optional(),
+    });
+    const seen = new Set<string>();
+    const { agentId } = seeded;
+    let cursor: string | undefined;
+
+    for (;;) {
+      const page = catalog.parse(
+        await call(reader, "agent_list", {
+          slug,
+          ...(cursor ? { cursor } : {}),
+        }),
+      );
+
+      if (page.items.some((agent) => agent.agentId === agentId)) break;
+      if (!page.nextCursor || seen.has(page.nextCursor))
+        throw new Error("Seeded agent missing from the authorized catalog");
+      cursor = page.nextCursor;
+      seen.add(cursor);
+    }
     const variant = "legacy_project_webhook";
     const input = { agentId, variant, projectId };
 
@@ -777,7 +903,7 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
       error: true,
       status: 403,
     });
-    const accepted = new Set<string>();
+    const accepted = new Map<"U" | "S", string>();
 
     for (const kind of ["U", "S"] as const) {
       const client = await connect(
@@ -798,7 +924,7 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
         .object({ runId: z.string() })
         .parse(await call(client, "agent_event_submit", event));
 
-      accepted.add(first.runId);
+      accepted.set(kind, first.runId);
       const duplicate = await invoke(client, "agent_event_submit", event);
 
       expect(duplicate).toMatchObject({ error: true, status: 409 });
@@ -807,7 +933,12 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
         runId: first.runId,
       });
     }
-    expect(accepted.size).toBe(2);
+    expect(new Set(accepted.values()).size).toBe(2);
+    const userRun = z.string().parse(accepted.get("U"));
+    const serviceRun = z.string().parse(accepted.get("S"));
+    const [userPrompt] = await fixturePrompts(userRun, 1);
+
+    await fixturePrompts(serviceRun, 1);
     const target = { slug, agentId };
     const details = async () =>
       z
@@ -835,7 +966,8 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
       enabled: true,
     };
     const digestSchema = z.object({ digest: z.string() });
-    const impact = digestSchema.parse(
+    const bindingImpact = digestSchema.extend({ impacts: z.array(z.string()) });
+    const impact = bindingImpact.parse(
       await call(config, "agent_binding_preview", {
         ...patch,
         action: "update",
@@ -851,7 +983,58 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
       error: true,
       status: 403,
     });
+    expect(impact.impacts).toContain("work=2");
     await call(config, "agent_update", update);
+
+    // The first update ran with both exact ACP turns held. For the second
+    // preview change only the work set, keeping link and schedule guards fixed.
+    const current = await details();
+    const nextPatch = { ...patch, expectedRevision: current.linkRevision };
+    const previewBinding = async () =>
+      bindingImpact.parse(
+        await call(config, "agent_binding_preview", {
+          ...nextPatch,
+          action: "update",
+        }),
+      );
+    const before = await previewBinding();
+
+    expect(before.impacts).toContain("work=2");
+    await releaseFixturePrompt(userRun, userPrompt);
+    await expect
+      .poll(
+        async () => {
+          const { rows } = await stack.database.pool.query<{
+            id: string;
+            status: string;
+          }>(
+            "SELECT id, status FROM runs WHERE project_id=$1 AND source_agent_id=$2 AND id=ANY($3::text[])",
+            [projectId, agentId, [userRun, serviceRun]],
+          );
+
+          return Object.fromEntries(rows.map((row) => [row.id, row.status]));
+        },
+        { timeout: 30_000 },
+      )
+      .toEqual({
+        [userRun]: expect.stringMatching(/^(Done|Review)$/),
+        [serviceRun]: "Running",
+      });
+    const stale = await invoke(config, "agent_update", {
+      ...nextPatch,
+      impactDigest: before.digest,
+      operationKey: randomUUID(),
+    });
+
+    expect(stale).toMatchObject({ error: true, status: 409 });
+    expect(JSON.parse(stale.text)).toMatchObject({
+      details: { reason: "agent_binding_changed" },
+    });
+    expect(await details()).toEqual(current);
+    const after = await previewBinding();
+
+    expect(after.impacts).toContain("work=1");
+    expect(after.digest).not.toBe(before.digest);
     const scheduler = await personal("schedules:manage");
     const scheduleReader = await personal("schedules:read");
     const { binding } = z
@@ -910,13 +1093,11 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
     expect(await call(launcher, "agent_launch", request)).toMatchObject(
       receipt,
     );
-    await stack.database.db.insert(tasks).values({
-      id: randomUUID(),
-      projectId,
-      number: 50005,
-      title: "Protected",
-      prompt: "manual",
-    });
+    await createTask(
+      { title: "Protected", prompt: "manual" },
+      { projectId },
+      stack.database.db,
+    );
     const available = z
       .object({
         tasks: z.array(
@@ -1059,15 +1240,12 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
           ...consent,
         }),
       );
-    const taskId = randomUUID();
+    const { taskId } = await createTask(
+      { title: "Callback", prompt: "private-input" },
+      { projectId },
+      stack.database.db,
+    );
 
-    await stack.database.db.insert(tasks).values({
-      projectId,
-      id: taskId,
-      number: 50001,
-      title: "Callback",
-      prompt: "private-input",
-    });
     await runWebhookDeliveryJob({ db: stack.database.db });
     await expect.poll(() => receiver.requests.length).toBe(1);
     const [{ headers, rawBody }] = receiver.requests;
@@ -1128,15 +1306,11 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
 
   it("IT-EXSG-05 resumes a personal activity snapshot across transports and rejects a different integration", async () => {
     const { id: projectId } = await project();
-    const taskId = randomUUID();
-
-    await stack.database.db.insert(tasks).values({
-      id: taskId,
-      projectId,
-      number: 50002,
-      title: "Cursor",
-      prompt: "Track this",
-    });
+    const { taskId } = await createTask(
+      { title: "Cursor", prompt: "Track this" },
+      { projectId },
+      stack.database.db,
+    );
     const emit = () =>
       stack.database.pool.query(
         "INSERT INTO task_activity(id,task_id,project_id,actor_type,event_kind,payload) VALUES(gen_random_uuid()::text,$1,$2,'system','run_launched','{}')",
@@ -1177,13 +1351,11 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
   it("IT-EXAS-06 schedules a discovered task through a bound user and refuses a stale deletion", async () => {
     const { id: projectId, slug } = await project();
 
-    await stack.database.db.insert(tasks).values({
-      id: randomUUID(),
-      projectId,
-      number: 50003,
-      title: "Daily",
-      prompt: "Monitor",
-    });
+    await createTask(
+      { title: "Daily", prompt: "Monitor" },
+      { projectId },
+      stack.database.db,
+    );
     const reader = await connect(
       (await credential("U", ["tasks:read", "schedules:read"])).secret,
       "project-integration",
@@ -1473,13 +1645,11 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
     );
     const { id: projectId, slug } = await project();
 
-    await stack.database.db.insert(tasks).values({
-      id: randomUUID(),
-      projectId,
-      number: 50006,
-      title: "Space reference",
-      prompt: "Review",
-    });
+    await createTask(
+      { title: "Space reference", prompt: "Review" },
+      { projectId },
+      stack.database.db,
+    );
     const reader = await personal("spaces:read");
     const manager = await personal("spaces:read", "spaces:manage");
     const members = await personal("spaces:read", "spaces:members");

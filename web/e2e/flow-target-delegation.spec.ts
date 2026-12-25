@@ -29,7 +29,7 @@ import {
   withE2EDb,
 } from "./_seed/db";
 import { DELEGATED_FLOW_RELEASE } from "./_seed/delegated-release";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadFlowCoordinator } from "./_seed/fixtures";
 import {
   readTaskLaunchReceipt,
   waitForTaskLaunchRun,
@@ -55,7 +55,7 @@ test("flow-target delegation: launch → flow children in Review → the parked 
   page,
   request,
 }) => {
-  const fx = loadFixtures().byKey.orchestratorFlow;
+  const fx = loadFlowCoordinator();
 
   // The dispatcher is a SCHEDULER JOB on a 60s cadence and the tick route claims
   // only DUE jobs, so re-arm it before every call (same reason as

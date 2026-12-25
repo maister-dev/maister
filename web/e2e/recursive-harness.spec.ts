@@ -27,7 +27,7 @@ import {
   singleValue,
   withE2EDb,
 } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadRecursiveProject } from "./_seed/fixtures";
 import { RECURSIVE_RESEARCH_RELEASE } from "./_seed/recursive-release";
 import {
   readTaskLaunchReceipt,
@@ -50,7 +50,7 @@ function releaseResearchChildren(): void {
 // Keep content-free completion evidence available if the owning journey fails.
 test.afterEach(async () => {
   releaseResearchChildren();
-  const fixture = loadFixtures().byKey.rah;
+  const fixture = loadRecursiveProject();
   const facts = await withE2EDb((pool) =>
     pool.query<{
       runId: string;
@@ -81,7 +81,7 @@ test("recursive harness: depth-2 tree → result-only Done children → the root
   page,
   request,
 }) => {
-  const fx = loadFixtures().byKey.rah;
+  const fx = loadRecursiveProject();
 
   rmSync(RECURSIVE_RESEARCH_RELEASE, { force: true });
 

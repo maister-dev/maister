@@ -13,6 +13,11 @@ import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
+  delegationAgent,
+  delegationCoordinator,
+  insertDelegationMember,
+} from "@/test-support/delegation-tree";
+import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
@@ -92,17 +97,25 @@ beforeAll(async () => {
   const orchestratorRunId = randomUUID();
   const childRunId = randomUUID();
 
-  await pool.query(
-    `INSERT INTO "runs" ("id", "run_kind", "project_id",
-       "status", "flow_version", "flow_revision", "root_run_id")
-     VALUES ($1, 'flow', $2, 'Running', 'v1', 'manual', $1)`,
-    [orchestratorRunId, projectId],
+  await insertDelegationMember(
+    db,
+    delegationCoordinator({
+      id: orchestratorRunId,
+      projectId,
+      taskId: null,
+      parentRunId: null,
+      rootRunId: orchestratorRunId,
+    }),
   );
-  await pool.query(
-    `INSERT INTO "runs" ("id", "run_kind", "agent_id", "project_id",
-       "status", "flow_version", "flow_revision", "parent_run_id", "root_run_id")
-     VALUES ($1, 'agent', 'test-pkg:worker', $2, 'Running', 'agent', 'manual', $3, $3)`,
-    [childRunId, projectId, orchestratorRunId],
+  await insertDelegationMember(
+    db,
+    delegationAgent({
+      id: childRunId,
+      projectId,
+      agentId: "test-pkg:worker",
+      parentRunId: orchestratorRunId,
+      rootRunId: orchestratorRunId,
+    }),
   );
 
   ({ secret: orchestratorSecret } = await issueOrchestratorRunToken({

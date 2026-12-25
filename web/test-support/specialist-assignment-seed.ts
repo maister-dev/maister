@@ -2,13 +2,13 @@ import type { Db } from "@/lib/execution-host/db";
 import type { PreparedSpecialistAssignment } from "@/lib/specialist-assignments/types";
 
 import { createHash, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 
-import { sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 import { agentDefinitionSha256 } from "@/lib/agents/activity-snapshot";
-import { parseAgentDefinition } from "@/lib/agents/definition";
+import { resolveInstalledAgentDefinition } from "@/lib/agents/effective";
+import { flowRevisions } from "@/lib/db/schema";
 import { createCompanyGrants } from "@/lib/company/grants";
 import { readFormSchemaDocWithBytes } from "@/lib/config";
 import {
@@ -56,31 +56,42 @@ export async function prepareCompanySpecialistAssignment(
   });
 
   await trustPackageRevision({ packageInstallId: installed.id, db });
-  const [pin] = (
-    await db.execute(
-      sql`SELECT installed_path,resolved_revision FROM package_installs WHERE id=${installed.id}`,
-    )
-  ).rows as { installed_path: string; resolved_revision: string }[];
-  const definition = parseAgentDefinition(
+  const effective = await resolveInstalledAgentDefinition(db, {
     agentId,
-    await readFile(
-      join(pin!.installed_path, "maister-agents/evidence-researcher.md"),
-      "utf8",
-    ),
-  );
-  const [flow] = (
-    await db.execute(
-      sql`SELECT id,installed_path FROM flow_revisions WHERE resolved_revision=${pin!.resolved_revision} AND flow_ref_id='rah-control'`,
-    )
-  ).rows as { id: string; installed_path: string }[];
+    packageInstallId: installed.id,
+  });
+
+  if (effective.resolvedRevision !== installed.resolvedRevision) {
+    throw new Error(
+      `Unexpected RAH agent revision for installation ${installed.id}`,
+    );
+  }
+  const definition = effective.parsed;
+  const [flow] = await db
+    .select({
+      id: flowRevisions.id,
+      installedPath: flowRevisions.installedPath,
+    })
+    .from(flowRevisions)
+    .where(
+      and(
+        eq(flowRevisions.resolvedRevision, installed.resolvedRevision),
+        eq(flowRevisions.flowRefId, "rah-control"),
+      ),
+    );
+
+  if (!flow)
+    throw new Error(
+      `Missing rah-control for revision ${installed.resolvedRevision}`,
+    );
   const { schema, bytes } = await readFormSchemaDocWithBytes(
-    flow!.installed_path,
+    flow.installedPath,
     "./schemas/evidence-findings.v1.json",
   );
   const contract = buildFlowExportContract({
     flowRefId: "rah-control",
-    resolvedRevision: pin!.resolved_revision,
-    flowRevisionId: flow!.id,
+    resolvedRevision: installed.resolvedRevision,
+    flowRevisionId: flow.id,
     schemaPath: "./schemas/evidence-findings.v1.json",
     schema,
     sha256: createHash("sha256").update(bytes).digest("hex"),
@@ -113,7 +124,7 @@ export async function prepareCompanySpecialistAssignment(
       agentId,
       packageInstallId: installed.id,
       packageName: installed.name,
-      packageRevision: pin!.resolved_revision,
+      packageRevision: installed.resolvedRevision,
       definitionSha256: agentDefinitionSha256(definition),
       definition,
       configuration: null,

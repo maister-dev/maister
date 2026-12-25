@@ -17,6 +17,7 @@ import {
 } from "@/lib/scratch-runs/visibility";
 import { cleanupRunMaterializations } from "@/lib/capabilities/cleanup";
 import { getDb } from "@/lib/db/client";
+import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { finalizeAgentRun } from "@/lib/agents/launch";
 import { runFlow } from "@/lib/flows/runner";
@@ -87,9 +88,10 @@ function errorResponse(err: unknown, ctx: { runId: string }): NextResponse {
       { status },
     );
   }
-  const message = err instanceof Error ? err.message : String(err);
-
-  log.error({ ...ctx, err: message }, "abandon unhandled error");
+  log.error(
+    { ...ctx, status: 500, ...queryErrorDiagnostics(err) },
+    "abandon unhandled error",
+  );
 
   return NextResponse.json(
     { code: "CRASH", message: "internal error" },
@@ -223,7 +225,7 @@ export async function POST(
             },
           }).then((result) => ({ ok: result.finalized }))
         : await db.transaction(async (tx: Db) => {
-            // Canonical lock order: workspaces FOR UPDATE -> runs FOR UPDATE.
+            // Canonical lock order: workspace before Run.
             // Re-read status and workspace lifecycle claim inside the lock so a
             // concurrent claim or in-flight Git panel op cannot race abandon.
             const [freshWorkspace] = await tx
@@ -238,11 +240,14 @@ export async function POST(
               .where(eq(workspaces.runId, runId))
               .for("update");
 
+            // Serialize status writers without blocking command FK checks.
+            // An upload can hold the assignment FOR SHARE while taking KEY SHARE
+            // on this Run. FOR UPDATE here deadlocks with assignment release.
             const [freshRun] = await tx
               .select({ status: runs.status })
               .from(runs)
               .where(eq(runs.id, runId))
-              .for("update");
+              .for("no key update");
 
             if (!freshRun) {
               return { ok: false as const, reason: "not-found" as const };

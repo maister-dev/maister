@@ -12,8 +12,9 @@ import {
 import { git, initRepoWithWorktree } from "../test-support/git-fixture";
 import { generateToken } from "../lib/tokens/secret";
 
+import { browserStatePath } from "./_seed/state";
 import { withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadAskFixtures } from "./_seed/fixtures";
 
 async function selectLookupResult(
   input: Locator,
@@ -30,6 +31,12 @@ async function selectLookupResult(
   await expect(input).toHaveAttribute("aria-activedescendant", optionId);
   await input.page().keyboard.press("Enter");
   await expect(input).toHaveValue("");
+  // Clearing the query can reopen suggestions after the chip is selected.
+  // Leave the lookup by keyboard before addressing the next form control.
+  await input.press("Escape");
+  await input.press("Tab");
+  await expect(input).not.toBeFocused();
+  await expect(input).toHaveAttribute("aria-expanded", "false");
 }
 
 const declaration = {
@@ -91,7 +98,7 @@ for (const [locale, recovery] of [["en", "browser"], ["ru", "direct"], ["en", "p
     browser,
   }) => {
     test.setTimeout(90_000);
-    const fixtures = loadFixtures();
+    const fixtures = loadAskFixtures();
     const runId = randomUUID();
     const questionId = randomUUID();
     const attemptId = randomUUID();
@@ -131,9 +138,8 @@ for (const [locale, recovery] of [["en", "browser"], ["ru", "direct"], ["en", "p
           [runId],
         );
 
-        blockedDelivery = join(
-          "e2e",
-          ".runtime",
+        blockedDelivery = browserStatePath(
+          "runtime",
           ".maister",
           rows[0].slug,
           "runs",
@@ -218,9 +224,17 @@ for (const [locale, recovery] of [["en", "browser"], ["ru", "direct"], ["en", "p
         },
       ]);
       await page.goto("/inbox");
-      const inbox = page.getByTestId("hitl-card").filter({ hasText: title });
+      // During streaming the same card can also exist in a hidden server
+      // fragment outside main. Keep both visits scoped to the active Inbox.
+      const inbox = page
+        .getByRole("main")
+        .getByTestId("hitl-card")
+        .filter({ hasText: title, visible: true });
+      const disclosure = inbox.getByRole("button", { name: title });
 
-      await inbox.locator("button[aria-expanded]").first().click();
+      await expect(inbox).toHaveCount(1);
+      await disclosure.click();
+      await expect(disclosure).toHaveAttribute("aria-expanded", "true");
       const card = inbox.getByTestId("structured-ask-card");
 
       await card.getByTestId("structured-ask-recommendations").click();
@@ -248,8 +262,6 @@ for (const [locale, recovery] of [["en", "browser"], ["ru", "direct"], ["en", "p
       await expect(combo).toHaveValue("r");
       await expect(english).toHaveCount(0);
       await selectLookupResult(combo, russian);
-      await combo.press("Escape");
-      await combo.press("Tab");
       await expect(card.getByRole("button", { name: /Russian/ })).toBeVisible();
       expect(taskTitle).toBeTruthy();
       const taskSearch = card.getByRole("combobox", { name: "Related task" });
@@ -422,27 +434,23 @@ for (const [locale, recovery] of [["en", "browser"], ["ru", "direct"], ["en", "p
             await staleTab.close();
           }
           await page.goto("/inbox", { waitUntil: "domcontentloaded" });
-          const pending = page
-            .getByTestId("hitl-card")
-            .filter({ hasText: title });
-
-          await pending.locator("button[aria-expanded]").first().click();
+          await expect(inbox).toHaveCount(1);
+          await disclosure.click();
+          await expect(disclosure).toHaveAttribute("aria-expanded", "true");
           await expect(
-            pending.getByTestId("structured-ask-answered"),
+            inbox.getByTestId("structured-ask-answered"),
           ).toContainText("via API token");
-          await pending
+          await inbox
             .getByTestId("structured-ask-answered")
             .locator("summary")
             .click();
           await expect(
-            pending
+            inbox
               .getByTestId("structured-ask-answered")
               .locator("dd")
               .getByText(taskTitle, { exact: true }),
           ).toBeVisible();
-          await expect(pending.getByTestId("structured-ask-card")).toHaveCount(
-            0,
-          );
+          await expect(inbox.getByTestId("structured-ask-card")).toHaveCount(0);
           if (recovery === "personal") {
             const identity = { runId, hitlRequestId: questionId };
             const receipt = await call("hitl_answer_get", identity);
@@ -451,9 +459,22 @@ for (const [locale, recovery] of [["en", "browser"], ["ru", "direct"], ["en", "p
             expect(retry).toMatchObject({ acceptedId: receipt.acceptedId, delivery: "delivered", retryAllowed: false });
             await page.reload();
           } else {
-            await pending.getByRole("button", { name: "Retry delivery" }).click();
+            const [delivery] = await Promise.all([
+              page.waitForResponse(
+                (response) =>
+                  response.request().method() === "POST" &&
+                  new URL(response.url()).pathname ===
+                    `/api/runs/${runId}/hitl/${questionId}/respond`,
+              ),
+              inbox.getByRole("button", { name: "Retry delivery" }).click(),
+            ]);
+
+            expect(delivery.status()).toBe(200);
           }
-          await expect(pending).toHaveCount(0);
+          await expect(
+            page.getByRole("heading", { name: "Inbox", level: 1 }),
+          ).toBeVisible();
+          await expect(inbox).toHaveCount(0);
           await page.goto(runUrl);
         } finally {
           await close();
@@ -598,7 +619,7 @@ test("R1-11 answers the Space assistant question at its original message", async
   page,
 }) => {
   const title = "Review the Space rollout";
-  const requester = loadFixtures().adminEmail;
+  const requester = loadAskFixtures().adminEmail;
   const created = await page.request.post("/api/space-discussions", {
     headers: { "Idempotency-Key": randomUUID() },
     data: { scopeKind: "unbound", title: "R1 rollout discussion" },
@@ -703,7 +724,7 @@ test("R1-11 answers the Space assistant question at its original message", async
 test("R1-11 renders retained answers in the Agent and Scratch conversation entry points", async ({
   page,
 }) => {
-  const source = loadFixtures().byKey.m22.runId;
+  const { m22, scratchDetail } = loadAskFixtures().byKey;
   const agent = randomUUID();
   const scratch = randomUUID();
   const answers = {
@@ -717,15 +738,15 @@ test("R1-11 renders retained answers in the Agent and Scratch conversation entry
   await withE2EDb(async (pool) => {
     await pool.query(
       "INSERT INTO runs(id,project_id,run_kind,status,flow_version,agent_workspace) SELECT $1,project_id,'agent','Done','v1','none' FROM runs WHERE id=$2",
-      [agent, source],
+      [agent, m22.runId],
     );
     await pool.query(
-      "INSERT INTO runs(id,project_id,run_kind,status,flow_version,created_by_user_id) SELECT $1,project_id,'scratch','Running','scratch',created_by_user_id FROM scratch_runs WHERE name='Scratch detail fixture'",
-      [scratch],
+      "INSERT INTO runs(id,project_id,run_kind,status,flow_version,created_by_user_id) SELECT $1,project_id,'scratch','Running','scratch',created_by_user_id FROM scratch_runs WHERE run_id=$2",
+      [scratch, scratchDetail.scratchRunId],
     );
     await pool.query(
-      "INSERT INTO scratch_runs(run_id,project_id,name,initial_prompt,work_mode,reasoning_effort,plan_mode,base_branch,base_commit,target_branch,dialog_status,created_by_user_id) SELECT $1,project_id,'R1 Scratch history',initial_prompt,work_mode,reasoning_effort,plan_mode,base_branch,base_commit,target_branch,'WaitingForUser',created_by_user_id FROM scratch_runs WHERE name='Scratch detail fixture'",
-      [scratch],
+      "INSERT INTO scratch_runs(run_id,project_id,name,initial_prompt,work_mode,reasoning_effort,plan_mode,base_branch,base_commit,target_branch,dialog_status,created_by_user_id) SELECT $1,project_id,'R1 Scratch history',initial_prompt,work_mode,reasoning_effort,plan_mode,base_branch,base_commit,target_branch,'WaitingForUser',created_by_user_id FROM scratch_runs WHERE run_id=$2",
+      [scratch, scratchDetail.scratchRunId],
     );
     for (const [runId, title] of [
       [agent, "Agent rollout answer"],

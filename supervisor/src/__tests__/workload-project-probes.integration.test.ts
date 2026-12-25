@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import Fastify from "fastify";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { EXECUTION_HOST_KEY_HEADER } from "../../../runtime/execution-host-address";
 import { readWssCommand } from "../../../runtime/execution-host-control";
@@ -30,7 +30,9 @@ const fakeMcpFixture = fileURLToPath(
 );
 
 async function fixtureBinary(args: readonly string[]): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "maister-project-probes-test-"));
+  // Leave room for both socket names under Darwin's per-user TMPDIR.
+  const dir = await mkdtemp(join(tmpdir(), "mai-rpw-"));
+  onTestFinished(() => rm(dir, { recursive: true, force: true }));
   const binaryPath = join(dir, "claude-fixture");
 
   await writeFile(
@@ -43,14 +45,8 @@ async function fixtureBinary(args: readonly string[]): Promise<string> {
   return binaryPath;
 }
 
-const cleanupDirs: string[] = [];
-
-afterEach(async () => {
+afterEach(() => {
   vi.unstubAllEnvs();
-  while (cleanupDirs.length > 0) {
-    const dir = cleanupDirs.pop();
-    if (dir) await rm(dir, { recursive: true, force: true });
-  }
 });
 
 describe("workload project runner, model, env-ref, and MCP probes", () => {
@@ -59,7 +55,6 @@ describe("workload project runner, model, env-ref, and MCP probes", () => {
     const runtimeRoot = dirname(binaryPath);
     const stateDir = join(runtimeRoot, "host");
 
-    cleanupDirs.push(runtimeRoot);
     vi.stubEnv("MAISTER_ADAPTER_BINARY_CLAUDE", binaryPath);
     vi.stubEnv("MAISTER_WORKLOAD_CREDENTIAL_ROOT", runtimeRoot);
     vi.stubEnv("ANTHROPIC_API_KEY", undefined);
@@ -324,7 +319,7 @@ describe("workload project runner, model, env-ref, and MCP probes", () => {
         const restartedSock =
           process.platform === "win32"
             ? "\\\\.\\pipe\\maister-smoke-restarted-" + host.bootId
-            : join(runtimeRoot, "runner-restarted.sock");
+            : join(runtimeRoot, "restart.sock");
         await restarted.listen({ path: restartedSock });
         vi.stubEnv("MAISTER_WORKLOAD_SOCKET", restartedSock);
         expect(await presence(authTokenEnv)).toEqual({
@@ -355,7 +350,6 @@ describe("workload project runner, model, env-ref, and MCP probes", () => {
     const runtimeRoot = dirname(binaryPath);
     const stateDir = join(runtimeRoot, "host");
 
-    cleanupDirs.push(runtimeRoot);
     vi.stubEnv("MAISTER_ADAPTER_BINARY_CLAUDE", binaryPath);
     vi.stubEnv("MAISTER_WORKLOAD_CREDENTIAL_ROOT", runtimeRoot);
     vi.stubEnv("ANTHROPIC_API_KEY", undefined);

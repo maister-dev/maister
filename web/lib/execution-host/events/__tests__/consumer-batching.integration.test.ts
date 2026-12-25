@@ -41,6 +41,7 @@ import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { insertScratchEventRun } from "@/test-support/event-ingest-seed";
 import {
   startRealSupervisor,
   // Not a React hook; aliased so the hooks lint rule does not read it as one.
@@ -116,11 +117,12 @@ async function startCase(name: string): Promise<Case> {
       `CB${projectId.slice(0, 6)}`.toUpperCase(),
     ],
   );
-  await database.pool.query(
-    `insert into runs (id, project_id, run_kind, status, flow_version, flow_revision)
-     values ($1, $2, 'scratch', 'Running', 'scratch', 'batching')`,
-    [runId, projectId],
-  );
+  await insertScratchEventRun(database.db, {
+    id: runId,
+    projectId,
+    status: "Running",
+    flowRevision: "batching",
+  });
   await database.pool.query(
     `insert into execution_assignments (id, run_id, execution_host_id, epoch, state, placement_reason)
      values ($1, $2, $3, 1, 'active', 'launch')`,

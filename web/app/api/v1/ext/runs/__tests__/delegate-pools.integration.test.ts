@@ -1,7 +1,3 @@
-import { mkdtemp } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
-
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import {
@@ -9,6 +5,7 @@ import {
   afterEach,
   beforeAll,
   beforeEach,
+  onTestFinished,
   describe,
   expect,
   it,
@@ -19,7 +16,7 @@ import { bindQueuedDelegationResponse } from "@/test-support/queued-delegation";
 import {
   delegateRequest,
   type DelegationSeedCtx,
-  resetDelegationFixture,
+  startGitDelegationCase,
   seedAgent,
   seedChildRun,
   seedFlow,
@@ -28,8 +25,8 @@ import {
 } from "@/test-support/delegation-seed";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import {
-  startMainPostgresTestDb,
-  type StartedPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
 } from "@/test-support/pg-container";
 
 // ADR-163 REQ-17: global concurrency accounting is preserved — a FLOW child
@@ -40,10 +37,9 @@ import {
 // the whole point is the real admission + promote path. Session spawn is stubbed
 // at the supervisor seam and via promoteNextPending's injected `runFlow`.
 
-let testDatabase: StartedPostgresTestDb;
+let template: PostgresTestDbTemplate;
 let pool: Pool;
 let db: NodePgDatabase;
-let agentsRoot: string;
 let ctx: DelegationSeedCtx;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
@@ -73,14 +69,9 @@ let issueOrchestratorRunToken: typeof import("@/lib/agents/tokens").issueOrchest
 let delegatePost: typeof import("@/app/api/v1/ext/runs/delegate/route").POST;
 
 beforeAll(async () => {
-  agentsRoot = await mkdtemp(path.join(os.tmpdir(), "maister-deleg-pool-"));
-  testDatabase = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "ext_delegate_pools_test",
   });
-  pool = testDatabase.pool;
-  db = testDatabase.db;
-  // ADR-166: every launch places the run on the local execution host.
-  await fakeExecutionHosts(db);
 
   ({ issueOrchestratorRunToken } = await import("@/lib/agents/tokens"));
   const delegatePostEndpoint = (
@@ -95,19 +86,20 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
-  await testDatabase?.stop();
+  await template?.stop();
 });
 
 let parentRunId: string;
 let secret: string;
 
 beforeEach(async () => {
-  ctx = await resetDelegationFixture({
-    pool,
-    db,
-    agentsRoot,
-    withGitRepo: true,
-  });
+  ctx = await startGitDelegationCase(template);
+  db = ctx.db;
+  pool = ctx.pool;
+  // ADR-166: every launch places the run on the local execution host.
+  const { fake } = await fakeExecutionHosts(db);
+
+  onTestFinished(() => fake.waitForCanonicalEvents());
 
   await seedFlow(ctx, { flowRefId: "delegated-flow" });
 
@@ -122,8 +114,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  delete process.env.MAISTER_MAX_CONCURRENT_RUNS;
-  delete process.env.MAISTER_MAX_CONCURRENT_AGENTS;
+  vi.unstubAllEnvs();
 });
 
 async function statusOf(runId: string): Promise<string> {
@@ -134,7 +125,7 @@ async function statusOf(runId: string): Promise<string> {
 
 describe("delegated children draw their own pool (ADR-163 REQ-17)", () => {
   it("a saturated FLOW pool parks the child Pending; freeing a slot promotes it", async () => {
-    process.env.MAISTER_MAX_CONCURRENT_RUNS = "2";
+    vi.stubEnv("MAISTER_MAX_CONCURRENT_RUNS", "2");
 
     // The real Flow coordinator holds one slot; an unrelated Flow occupies the
     // second. The child's fanout limit is independent of this saturated pool.
@@ -214,8 +205,8 @@ describe("delegated children draw their own pool (ADR-163 REQ-17)", () => {
   }, 60_000);
 
   it("an AGENT sibling is admitted against the AGENT pool while the FLOW pool is full", async () => {
-    process.env.MAISTER_MAX_CONCURRENT_RUNS = "1";
-    process.env.MAISTER_MAX_CONCURRENT_AGENTS = "3";
+    vi.stubEnv("MAISTER_MAX_CONCURRENT_RUNS", "1");
+    vi.stubEnv("MAISTER_MAX_CONCURRENT_AGENTS", "3");
 
     // The Flow parent itself fills this one-slot pool; no extra over-cap Run
     // is needed to prove the independent agent pool can still admit its child.

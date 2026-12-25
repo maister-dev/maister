@@ -92,9 +92,23 @@ pre-existing failure and provide evidence that the change did not introduce it.
 
 For a shared VPS, use the opt-in [worker limit and sequential validation
 recipe](docs/system-analytics/test-infrastructure.md#validation-on-a-shared-host).
-The default local worker settings are unchanged. The web integration remainder
-is intended to accompany the mandatory A/B and isolation lanes; it is not a
-replacement for complete integration coverage.
+The default local worker settings are unchanged. Run the mandatory External
+owner with `pnpm --filter maister-web test:integration:external` alongside A/B,
+isolation, preflight and the remainder. Serialize Web production builds in
+one checkout. Use `pnpm --filter maister-web test:integration <file> -t <title>`
+for a focused check. Keep explicit filters out of acceptance commands.
+
+Check suite ownership with `pnpm --silent test:inventory` and requirement
+references with `pnpm validate:requirements`. For selector changes, run
+`pnpm test:stage-ab-lane` and `pnpm test:external-collection`. Verify the
+actual reports from the affected lanes before accepting a change.
+Match the [CI attempt diagnostics](docs/system-analytics/test-infrastructure.md#ci-attempt-diagnostics)
+to the job, shard, source revision and attempt of each A/B, External
+(integration and Chromium) or Web remainder report.
+For an offline Web A/B projection, supply all three matching summaries to
+`node scripts/compare-web-shards.mjs part1.json part2.json part3.json`.
+The command leaves shard membership unchanged.
+Run the labelled Web partition with `pnpm --filter maister-web test:integration:remainder`.
 
 Run the full Supervisor integration suite with
 `pnpm --filter @maister/supervisor test:integration`. It inventories every
@@ -105,7 +119,15 @@ For a focused technical check, use
 a focused check does not qualify the full suite.
 
 For concurrent E2E invocations in separate checkouts, choose free `E2E_PORT`
-and `E2E_SUPERVISOR_PORT` values. The existing E2E wrapper owns its Postgres
+and `E2E_SUPERVISOR_PORT` values. Execution A/B uses a dedicated pair,
+`E2E_AB_WEB_PORT` and `E2E_AB_SUPERVISOR_PORT` (3102 and 7797 by default).
+Studio and live profiles use `E2E_LIVE_WEB_PORT` and
+`MAISTER_SUPERVISOR_PORT` (3101 and 7777). Librarian needs four distinct
+ports. Set `E2E_LIBRARIAN_WEB_PORT`, `E2E_LIBRARIAN_WEB_CONTROL_PORT`,
+`E2E_LIBRARIAN_SUPERVISOR_PORT` and `E2E_LIBRARIAN_SUPERVISOR_CONTROL_PORT`
+(defaults 3103, 3104, 7798 and 7799 respectively).
+
+The existing E2E wrapper owns its Postgres
 container and places seeded fixture files under its invocation's test-worktree
 root, so independent invocations do not overwrite each other's Flow fixtures.
 

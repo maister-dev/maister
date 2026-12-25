@@ -40,8 +40,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { type AddressInfo } from "node:net";
-import { readFileSync } from "node:fs";
-import path from "node:path";
 
 import {
   test,
@@ -50,6 +48,7 @@ import {
   type Page,
 } from "@playwright/test";
 
+import { loadReviewBoard } from "./_seed/fixtures";
 import { withE2EDb } from "./_seed/db";
 
 // The deliveries drawer is a fixed right-edge panel with no role/test-id of its
@@ -74,14 +73,6 @@ const CRON_TOKEN = process.env.MAISTER_CRON_TOKEN ?? "e2e-cron-token-change-me";
 const CRON_HEADER = "X-Maister-Cron-Token";
 
 type BoardFixture = { projectId: string; runId: string };
-
-function loadBoard(): BoardFixture {
-  const all = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
-  ) as { byKey: { board: BoardFixture } };
-
-  return all.byKey.board;
-}
 
 // ---------------------------------------------------------------------------
 // In-process HTTP stub — stand-in for a real webhook consumer. Captures every
@@ -314,7 +305,7 @@ test.describe("outbound webhooks end-to-end", () => {
 
   test.beforeAll(async () => {
     stub = await startStub();
-    board = loadBoard();
+    board = loadReviewBoard();
   });
 
   test.afterAll(async () => {

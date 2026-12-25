@@ -3,16 +3,15 @@ import type { DomainEventRow } from "@/lib/db/schema";
 
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { cp, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { cp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
 import { and, asc, eq, sql } from "drizzle-orm";
 import {
   afterAll,
-  afterEach,
   beforeAll,
+  beforeEach,
   describe,
   expect,
   it,
@@ -26,7 +25,10 @@ import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { launchAgentRun, startAgentSession } from "@/lib/agents/launch";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
-import { finalizeAgentRun } from "@/lib/agents/finalization";
+import {
+  finalizeAgentRun,
+  prepareAgentRunFinalization,
+} from "@/lib/agents/finalization";
 import { operationalReferenceEvidence } from "@/lib/agents/operational-context";
 import { registerPackageAgents } from "@/lib/agents/registry";
 import {
@@ -63,14 +65,12 @@ import {
   projectMembers,
   projectPackageAttachments,
   projects,
-  runSessionIncarnations,
   runSessions,
   runs,
   taskLaunchIntents,
   taskLaunchRequests,
   taskQualifications,
   tasks,
-  users,
   workspaces,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -81,10 +81,8 @@ import {
   bindingDigest,
   projectSource,
 } from "@/lib/execution-host/project-binding-authority";
-import { recoverWorkspacePreparation } from "@/lib/execution-host/workspace-prepare-delivery";
-import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-preparation";
 import { projectRunnerSmokeDigest } from "@/lib/execution-host/project-readiness-predicate";
-import { recoverWorkspaceInputCaptures } from "@/lib/execution-host/workspace-input-recovery";
+import { createTaskInTransaction } from "@/lib/services/tasks";
 import { promoteNextPending } from "@/lib/scheduler";
 import { runAutoLaunchTriagedJob } from "@/lib/scheduler/handlers/auto-launch-triaged";
 import { createOrActivateAgentQuestion } from "@/lib/services/agent-question";
@@ -96,15 +94,22 @@ import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source"
 import { prepareTaskQualification } from "@/lib/tasks/qualification";
 import { getTaskQualificationSummaries } from "@/lib/tasks/qualification-queries";
 import { initRepo } from "@/test-support/git-fixture";
+import {
+  latestAssignment,
+  observeAssignmentAdvance,
+} from "@/test-support/assignment-progress";
 import { qualificationFixture } from "@/test-support/task-qualification";
 import {
-  startMainPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { driveRemotePreparation, startRemoteAgentCase, withParkedPrompt, withTerminalQuestion } from "@/test-support/remote-agent-case";
 import {
   REMOTE_OPERATIONAL_TRANSPORT_MODES,
   registerMultiHostOperationalLifecycle,
   startRemoteOperationalHostPair,
+  withEventPump,
   type RemoteOperationalHostPair,
   type RemoteOperationalTransportMode,
 } from "@/test-support/remote-operational";
@@ -133,60 +138,28 @@ describe("Phase 3: Remote Triager, Pinned repo_read, and Operational HITL", () =
   let database: StartedPostgresTestDb;
   let adminId: string;
   let tmpRoot: string;
-  const activePairs: RemoteOperationalHostPair[] = [];
+  let caseResources: AsyncDisposableStack;
+  let template: PostgresTestDbTemplate;
 
   beforeAll(async () => {
-    tmpRoot = await mkdtemp(path.join(os.tmpdir(), "maister-remote-triager-"));
-    database = await startMainPostgresTestDb({
+    template = await startMainPostgresTestDbTemplate({
       databaseName: "maister_remote_triager_test",
-    });
-    const db = database.db as unknown as Db;
-    adminId = randomUUID();
-    await db.insert(users).values({
-      id: adminId,
-      email: `triager-admin-${adminId.slice(0, 8)}@test.local`,
-      role: "admin",
-      accountStatus: "active",
-      mustChangePassword: false,
     });
   }, 180_000);
 
-  afterEach(async () => {
-    vi.unstubAllEnvs();
-    const db = database?.db as unknown as Db | undefined;
-    if (db) {
-      const activeRuns = await db
-        .select({ id: runs.id })
-        .from(runs)
-        .where(
-          sql`${runs.status} NOT IN ('Done', 'Failed', 'Abandoned', 'Crashed')`,
-        );
-      for (const r of activeRuns) {
-        await finalizeAgentRun(r.id, "Abandoned", {
-          db,
-          undispatchedCancellation: true,
-          reason: "test_teardown",
-        }).catch(() => {});
-      }
-    }
-    await new Promise((r) => setTimeout(r, 200));
-    while (activePairs.length > 0) {
-      const pair = activePairs.pop()!;
-      await pair.close().catch(() => {});
-    }
+  beforeEach(async () => {
+    ({ database, adminId, tmpRoot, resources: caseResources } =
+      await startRemoteAgentCase(template));
   });
 
-  afterAll(async () => {
-    await database?.stop();
-    await rm(tmpRoot, { recursive: true, force: true });
-  });
+  afterAll(() => template?.stop());
 
   async function ensureEnrollmentOrigin(): Promise<string> {
     const db = database.db as unknown as Db;
     const [existing] = await db
       .select({ origin: executionHostInstances.origin })
       .from(executionHostInstances)
-      .limit(1);
+      .where(eq(executionHostInstances.id, "singleton"));
     const origin = existing?.origin ?? "https://maister.example.test";
     vi.stubEnv("AUTH_URL", origin);
     vi.stubEnv("MAISTER_API_BASE_URL", origin);
@@ -551,70 +524,22 @@ Legacy core/v1.3.0 triager instructions.
     baseBranch = "main",
     promptOverride?: string,
   ) {
-    const [task] = await db
-      .insert(tasks)
-      .values({
-        id: randomUUID(),
-        projectId,
-        number: Math.floor(Math.random() * 100_000) + 1,
-        title,
-        prompt: promptOverride ?? `Please qualify task: ${title}`,
-        status: "Backlog",
-        baseBranch,
-        createdByUserId: adminId,
-      })
-      .returning();
-    return task;
-  }
+    return db.transaction(async (tx) => {
+      const { taskId } = await createTaskInTransaction(
+        { title, prompt: promptOverride ?? `Please qualify task: ${title}` },
+        { projectId, actorUserId: adminId },
+        tx,
+      );
+      const [task] = await tx
+        .update(tasks)
+        .set({ baseBranch })
+        .where(eq(tasks.id, taskId))
+        .returning();
 
-  async function drivePendingPreparationToGen1(
-    db: Db,
-    pair: RemoteOperationalHostPair,
-    runId: string,
-  ) {
-    for (let step = 0; step < 120; step++) {
-      const [ready] = await db
-        .select({ id: runs.id })
-        .from(runs)
-        .where(
-          and(
-            eq(runs.id, runId),
-            eq(runs.status, "Pending"),
-            workspacePreparationReadySql(sql`${runs.id}`),
-          ),
-        );
-      if (ready) break;
-      const [currentRun] = await db.select().from(runs).where(eq(runs.id, runId));
-      if (!currentRun || currentRun.status !== "Pending") return currentRun;
+      if (!task) throw new Error(`Missing Triager task ${taskId}`);
 
-      const openCmds = await db
-        .select()
-        .from(executionCommands)
-        .where(eq(executionCommands.runId, runId));
-      for (const cmd of openCmds) {
-        if (cmd.state !== "succeeded" && cmd.state !== "failed") {
-          await recoverWorkspacePreparation(
-            db,
-            cmd,
-            pair.transport,
-            new Date(),
-          ).catch((err: unknown) => {
-            if (
-              err instanceof MaisterError &&
-              err.details?.reason === "execution_host_command_not_owned"
-            ) {
-              return;
-            }
-            throw err;
-          });
-        }
-      }
-      await pair.drainEvents(runId);
-      await recoverWorkspaceInputCaptures(db, pair.transport, () => {}, runId);
-      await new Promise((r) => setTimeout(r, 35));
-    }
-    const [run] = await db.select().from(runs).where(eq(runs.id, runId));
-    return run;
+      return task;
+    });
   }
 
   it("IT-ROE-07 resolves task_target on assigned host without Web Git, filters operationalReferenceEvidence to worktree-only (Hole 9), enforces fail-closed guards & CAS, and keeps core/v1.3.0 distinct", async () => {
@@ -639,7 +564,7 @@ Legacy core/v1.3.0 triager instructions.
         [legacyProjId]: barePath,
       },
     });
-    activePairs.push(pair);
+    caseResources.defer(() => pair.close());
 
     // 1. Remote project (repoPath = null) — zero local checkout on Web!
     const remoteProj = await seedProject(db, {
@@ -858,7 +783,7 @@ Read the repo without explicit ref.
         fixtureAdapters: ["claude"],
         fixtureArgs: ["--supports-resume"],
       });
-      activePairs.push(pair);
+      caseResources.defer(() => pair.close());
 
       if (mode === "direct") {
         vi.stubEnv("MAISTER_SUPERVISOR_URL", pair.supervisor.url);
@@ -910,18 +835,16 @@ Read the repo without explicit ref.
       ]);
 
       const task = await createTask(db, project.id, `Event triaged task (${mode})`);
-      const [ev] = await db
-        .insert(domainEvents)
-        .values({
-          kind: "task.created",
-          projectId: project.id,
-          taskId: task.id,
-          actorType: "user",
-          actorId: adminId,
-          payload: { title: task.title },
-          occurredAt: new Date(),
-        })
-        .returning();
+      const created = await db.select().from(domainEvents).where(and(
+        eq(domainEvents.kind, "task.created"),
+        eq(domainEvents.projectId, project.id),
+        eq(domainEvents.taskId, task.id),
+      ));
+
+      expect(created).toHaveLength(1);
+      const [ev] = created;
+
+      expect(ev).toMatchObject({ actorType: "user", actorId: adminId, payload: { title: task.title } });
 
       const consumer = buildAgentTriggersConsumer({ db });
       await consumer.handle([ev as unknown as DomainEventRow]);
@@ -938,7 +861,7 @@ Read the repo without explicit ref.
       expect(triggeredRuns[0]!.taskQualificationSnapshot?.sha).toBe(headSha);
 
       // 2. Drive prepare(readOnlyCheckout) -> capture(0) -> materialize(task-qualification skill) -> advance(1)
-      const preparedRun = await drivePendingPreparationToGen1(db, pair, triagerRunId);
+      const preparedRun = await driveRemotePreparation(db, pair, triagerRunId, 25_000);
       expect(preparedRun?.operationalIntegrityBaseline?.version).toBe(3);
       expect(preparedRun?.operationalIntegrityBaseline?.generation).toBe(1);
       expect(preparedRun?.operationalIntegrityBaseline?.resourceKind).toBe("ephemeral_checkout");
@@ -961,23 +884,13 @@ Read the repo without explicit ref.
         .select({ executionAssignmentId: runs.executionAssignmentId })
         .from(runs)
         .where(eq(runs.id, triagerRunId));
-      const stopPump = new AbortController();
-      const pump = (async () => {
-        while (!stopPump.signal.aborted) {
-          await pair.drainEvents(triagerRunId).catch(() => {});
-          await new Promise((r) => setTimeout(r, 40));
-        }
-      })();
-      try {
+      await withEventPump(pair, triagerRunId, async () => {
         await startAgentSession(triagerRunId, {
           db,
           assignmentId: promotedRun!.executionAssignmentId,
           executionHosts: hosts,
         });
-      } finally {
-        stopPump.abort();
-        await pump.catch(() => {});
-      }
+      });
       await pair.drainEvents(triagerRunId);
       const [dispatchedSession] = await db
         .select({ acpSessionId: runSessions.acpSessionId })
@@ -1081,7 +994,7 @@ Read the repo without explicit ref.
       workspaceRepositories: { [projId]: barePath },
       omitOperations: [PROTECTED_WORKSPACE_INPUTS],
     });
-    activePairs.push(pairNoWrapper);
+    caseResources.defer(() => pairNoWrapper.close());
 
     const project = await seedProject(db, {
       id: projId,
@@ -1146,7 +1059,7 @@ Read the repo without explicit ref.
       fixtureAdapters: ["claude"],
       fixtureArgs: ["--hang-prompt", "--supports-resume"],
     });
-    activePairs.push(pair);
+    caseResources.defer(() => pair.close());
 
     const project = await seedProject(db, {
       id: projId,
@@ -1275,7 +1188,7 @@ Ask human if needed.
       db,
     });
     const triagerRunId = "runId" in launched ? launched.runId : "";
-    await drivePendingPreparationToGen1(db, pair, triagerRunId);
+    await driveRemotePreparation(db, pair, triagerRunId, 25_000);
 
     // While Triager holds the single Host B slot, an unrelated none-hitl launch is refused with capacity!
     await expect(
@@ -1306,157 +1219,128 @@ Ask human if needed.
       .select({ executionAssignmentId: runs.executionAssignmentId })
       .from(runs)
       .where(eq(runs.id, triagerRunId));
-    const stopPromptPump = new AbortController();
-    const promptPump = (async () => {
-      while (!stopPromptPump.signal.aborted) {
-        await pair.drainEvents(triagerRunId).catch(() => {});
-        await new Promise((r) => setTimeout(r, 40));
-      }
-    })();
-    const sessionPromise = startAgentSession(triagerRunId, {
-      db,
-      assignmentId: promotedRow!.executionAssignmentId,
-      executionHosts: hosts,
-    });
-
-    // Wait for active session + prompt command on Host B
-    let activePromptReady = false;
-    for (let i = 0; i < 100; i++) {
-      const [inc] = await db
-        .select()
-        .from(runSessionIncarnations)
-        .where(eq(runSessionIncarnations.runId, triagerRunId));
-      const [cmd] = await db
-        .select()
-        .from(executionCommands)
-        .where(
-          and(
-            eq(executionCommands.runId, triagerRunId),
-            eq(executionCommands.kind, "session.prompt"),
-          ),
-        );
-      if (inc?.acpSessionId && cmd) {
-        activePromptReady = true;
-        break;
-      }
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    expect(activePromptReady).toBe(true);
-
-    // Positive retirement check: while the live ACP process is unretired, quiescence is NOT proven!
-    const { assertAgentExecutionQuiescent } = await import(
-      "@/lib/agents/execution-quiescence"
-    );
-    const [runningBeforeAsk] = await db
-      .select({ executionAssignmentId: runs.executionAssignmentId })
-      .from(runs)
-      .where(eq(runs.id, triagerRunId));
-    await expect(
-      assertAgentExecutionQuiescent(
+    const { askResult, openPermissionId } = await withParkedPrompt(
+      {
         db,
-        {
-          id: triagerRunId,
-          executionAssignmentId: runningBeforeAsk!.executionAssignmentId,
-        },
-        undefined,
-        hosts,
-      ),
-    ).rejects.toSatisfy(
-      (err: unknown) =>
-        err instanceof MaisterError &&
-        (err.details?.reason === "agent_execution_quiescence_unproven" ||
-          err.details?.reason === "agent_execution_not_quiescent"),
-    );
+        pair,
+        runId: triagerRunId,
+        assignmentId: promotedRow!.executionAssignmentId,
+        executionHosts: hosts,
+      },
+      async () => {
+        // Positive retirement check: while the live ACP process is unretired, quiescence is NOT proven!
+        const { assertAgentExecutionQuiescent } =
+          await import("@/lib/agents/execution-quiescence");
+        const [runningBeforeAsk] = await db
+          .select({ executionAssignmentId: runs.executionAssignmentId })
+          .from(runs)
+          .where(eq(runs.id, triagerRunId));
+        await expect(
+          assertAgentExecutionQuiescent(
+            db,
+            {
+              id: triagerRunId,
+              executionAssignmentId: runningBeforeAsk!.executionAssignmentId,
+            },
+            undefined,
+            hosts,
+          ),
+        ).rejects.toSatisfy(
+          (err: unknown) =>
+            err instanceof MaisterError &&
+            (err.details?.reason === "agent_execution_quiescence_unproven" ||
+              err.details?.reason === "agent_execution_not_quiescent"),
+        );
 
-    // Structured Ask v2 media question fails closed when runner tuple is not qualified on Host B
-    vi.stubEnv("MAISTER_R3_TASK_FILE_QUESTIONS", "1");
-    await expect(
-      createOrActivateAgentQuestion(
-        {
-          projectId: project.id,
-          taskId: triagerTask.id,
-          sourceRunId: triagerRunId,
-          sourceAgentId: "core:triager",
-          question: "Attach screenshot please",
-          schema: {
-            kind: "structured_ask",
-            version: 2,
-            sections: [
-              {
-                id: "sec1",
-                title: "Context",
-                questions: [
+        // Structured Ask v2 media question fails closed when runner tuple is not qualified on Host B
+        vi.stubEnv("MAISTER_R3_TASK_FILE_QUESTIONS", "1");
+        await expect(
+          createOrActivateAgentQuestion(
+            {
+              projectId: project.id,
+              taskId: triagerTask.id,
+              sourceRunId: triagerRunId,
+              sourceAgentId: "core:triager",
+              question: "Attach screenshot please",
+              schema: {
+                kind: "structured_ask",
+                version: 2,
+                sections: [
                   {
-                    id: "file1",
-                    kind: "file",
-                    label: "Screenshot",
-                    required: true,
-                    accept: ["image/png"],
+                    id: "sec1",
+                    title: "Context",
+                    questions: [
+                      {
+                        id: "file1",
+                        kind: "file",
+                        label: "Screenshot",
+                        required: true,
+                        accept: ["image/png"],
+                      },
+                    ],
                   },
                 ],
-              },
-            ],
-          } as unknown as Parameters<typeof createOrActivateAgentQuestion>[0]["schema"],
-          reTriggerMode: "agent",
-        },
-        { db, executionHosts: hosts },
-      ),
-    ).rejects.toSatisfy(
-      (err: unknown) =>
-        err instanceof MaisterError &&
-        err.details?.reason === "structured_ask_version_unavailable",
-    );
+              } as unknown as Parameters<
+                typeof createOrActivateAgentQuestion
+              >[0]["schema"],
+              reTriggerMode: "agent",
+            },
+            { db, executionHosts: hosts },
+          ),
+        ).rejects.toSatisfy(
+          (err: unknown) =>
+            err instanceof MaisterError &&
+            err.details?.reason === "structured_ask_version_unavailable",
+        );
 
-    // Open ACP tool permission stays strictly separate from business ask_human!
-    const openPermissionId = randomUUID();
-    await db.insert(hitlRequests).values({
-      id: openPermissionId,
-      runId: triagerRunId,
-      stepId: "agent",
-      kind: "permission",
-      prompt: "Allow bash?",
-      schema: {
-        kind: "permission",
-        requestId: "perm-req-1",
-        options: [{ optionId: "allow_once", name: "Allow once", kind: "allow_once" }],
-      },
-    });
-
-    // 4. Call ask_human: checkpoints original ACP handle, retires process, moves Running -> NeedsInput -> NeedsInputIdle, frees slot!
-    let askResult: Awaited<ReturnType<typeof createOrActivateAgentQuestion>>;
-    try {
-      askResult = await createOrActivateAgentQuestion(
-        {
-          projectId: project.id,
-          taskId: triagerTask.id,
-          sourceRunId: triagerRunId,
-          sourceAgentId: "core:triager",
-          question: "Which environment should this target?",
+        // Open ACP tool permission stays strictly separate from business ask_human!
+        const openPermissionId = randomUUID();
+        await db.insert(hitlRequests).values({
+          id: openPermissionId,
+          runId: triagerRunId,
+          stepId: "agent",
+          kind: "permission",
+          prompt: "Allow bash?",
           schema: {
-            schemaVersion: 1,
-            fields: [
+            kind: "permission",
+            requestId: "perm-req-1",
+            options: [
               {
-                name: "env",
-                label: "Target environment",
-                type: "enum",
-                required: true,
-                options: ["staging", "production"],
+                optionId: "allow_once",
+                name: "Allow once",
+                kind: "allow_once",
               },
             ],
           },
-          reTriggerMode: "agent",
-        },
-        { db, executionHosts: hosts },
-      );
-      // Let promptPump keep draining trailing session.exited / prompt receipt events while sessionPromise settles
-      await Promise.race([
-        sessionPromise.catch(() => {}),
-        new Promise((r) => setTimeout(r, 10_000)),
-      ]);
-    } finally {
-      stopPromptPump.abort();
-      await promptPump.catch(() => {});
-    }
+        });
+
+        // 4. Call ask_human: checkpoints original ACP handle, retires process, moves Running -> NeedsInput -> NeedsInputIdle, frees slot!
+        const askResult = await createOrActivateAgentQuestion(
+          {
+            projectId: project.id,
+            taskId: triagerTask.id,
+            sourceRunId: triagerRunId,
+            sourceAgentId: "core:triager",
+            question: "Which environment should this target?",
+            schema: {
+              schemaVersion: 1,
+              fields: [
+                {
+                  name: "env",
+                  label: "Target environment",
+                  type: "enum",
+                  required: true,
+                  options: ["staging", "production"],
+                },
+              ],
+            },
+            reTriggerMode: "agent",
+          },
+          { db, executionHosts: hosts },
+        );
+        return { askResult, openPermissionId };
+      },
+    );
 
     expect(askResult.activationState).toBe("active");
     const [parkedRun] = await db.select().from(runs).where(eq(runs.id, triagerRunId));
@@ -1495,24 +1379,14 @@ Ask human if needed.
     expect("runId" in unrelatedLaunch && unrelatedLaunch.runId).toBeTruthy();
 
     // 6. Cancelling Triager while in NeedsInputIdle closes HITL and disposes workspace cleanly without respawning!
-    const stopCancelPump = new AbortController();
-    const cancelPump = (async () => {
-      while (!stopCancelPump.signal.aborted) {
-        await pair.drainEvents(triagerRunId).catch(() => {});
-        await new Promise((r) => setTimeout(r, 40));
-      }
-    })();
-    try {
+    await withEventPump(pair, triagerRunId, async () => {
       await finalizeAgentRun(triagerRunId, "Abandoned", {
         db,
         executionHosts: hosts,
         closeOpenHitl: true,
         reason: "user_cancelled_while_parked",
       });
-    } finally {
-      stopCancelPump.abort();
-      await cancelPump.catch(() => {});
-    }
+    });
     const [cancelledRun] = await db.select().from(runs).where(eq(runs.id, triagerRunId));
     expect(cancelledRun?.status).toBe("Abandoned");
     const [closedHitl] = await db
@@ -1552,7 +1426,7 @@ Ask human if needed.
       fixtureAdapters: ["claude"],
       fixtureArgs: ["--supports-resume", "--session-state-dir", sessionStateDir],
     });
-    activePairs.push(hostB);
+    caseResources.defer(() => hostB.close());
     const hostC = await startRemoteOperationalHostPair({
       db,
       pool: database.pool,
@@ -1571,7 +1445,16 @@ Ask human if needed.
       fixtureAdapters: ["claude"],
       fixtureArgs: ["--supports-resume"],
     });
-    activePairs.push(hostC);
+    caseResources.defer(() => hostC.close());
+    // Exercise attachment retirement before pinning the static repository map.
+    // Only the installed workload can acknowledge a dynamic project rebind.
+    if (!hostB.disconnectWss)
+      throw new Error("Expected Host B to own a WSS connection");
+    const reconnectHostB = await hostB.disconnectWss();
+
+    expect(await readActiveDeliveryLease(db, hostB.hostId)).toBeUndefined();
+    expect(await readActiveDeliveryLease(db, hostC.hostId)).toBeTruthy();
+    await reconnectHostB();
     await registerMultiHostOperationalLifecycle([hostB, hostC]);
 
     const project = await seedProject(db, {
@@ -1644,7 +1527,7 @@ Hold slot briefly.
       });
       const runId = "runId" in launched ? launched.runId : "";
       expect(runId).toBeTruthy();
-      await drivePendingPreparationToGen1(db, hostB, runId);
+      await driveRemotePreparation(db, hostB, runId, 25_000);
 
       const promoted = await promoteNextPending({
         db,
@@ -1657,95 +1540,41 @@ Hold slot briefly.
         .from(runs)
         .where(eq(runs.id, runId));
 
-      const stopPump = new AbortController();
-      const pump = (async () => {
-        while (!stopPump.signal.aborted) {
-          await hostB.drainEvents(runId).catch(() => {});
-          await new Promise((r) => setTimeout(r, 40));
-        }
-      })();
-      const sessionPromise = startAgentSession(runId, {
-        db,
-        assignmentId: promotedRow!.executionAssignmentId,
-        executionHosts: hostsB,
-      });
-
-      let originalAcpSessionId = "";
-      for (let i = 0; i < 100; i++) {
-        const [inc] = await db
-          .select()
-          .from(runSessionIncarnations)
-          .where(eq(runSessionIncarnations.runId, runId));
-        const [cmd] = await db
-          .select()
-          .from(executionCommands)
-          .where(
-            and(
-              eq(executionCommands.runId, runId),
-              eq(executionCommands.kind, "session.prompt"),
-              eq(executionCommands.state, "accepted"),
-            ),
-          );
-        if (inc?.acpSessionId && cmd) {
-          originalAcpSessionId = inc.acpSessionId;
-          break;
-        }
-        await new Promise((r) => setTimeout(r, 100));
-      }
-      expect(originalAcpSessionId).toBeTruthy();
-
-      let ask: Awaited<ReturnType<typeof createOrActivateAgentQuestion>>;
-      try {
-        ask = await createOrActivateAgentQuestion(
-          {
-            projectId: project.id,
-            taskId: task.id,
-            sourceRunId: runId,
-            sourceAgentId: "core:triager",
-            question: `Clarify target for ${label}?`,
-            schema: {
-              schemaVersion: 1,
-              fields: [
-                {
-                  name: "targetEnv",
-                  label: "Environment",
-                  type: "enum",
-                  required: true,
-                  options: ["staging", "prod"],
-                },
-              ],
+      const { ask, originalAcpSessionId } = await withParkedPrompt(
+        {
+          db,
+          pair: hostB,
+          runId,
+          assignmentId: promotedRow!.executionAssignmentId,
+          executionHosts: hostsB,
+        },
+        async (originalAcpSessionId) => {
+          const ask = await createOrActivateAgentQuestion(
+            {
+              projectId: project.id,
+              taskId: task.id,
+              sourceRunId: runId,
+              sourceAgentId: "core:triager",
+              question: `Clarify target for ${label}?`,
+              schema: {
+                schemaVersion: 1,
+                fields: [
+                  {
+                    name: "targetEnv",
+                    label: "Environment",
+                    type: "enum",
+                    required: true,
+                    options: ["staging", "prod"],
+                  },
+                ],
+              },
+              reTriggerMode: "triage",
             },
-            reTriggerMode: "triage",
-          },
-          { db, executionHosts: hostsB },
-        );
-        await Promise.race([
-          sessionPromise.catch(() => {}),
-          new Promise((r) => setTimeout(r, 10_000)),
-        ]);
-        for (let i = 0; i < 100; i++) {
-          await hostB.drainEvents(runId).catch(() => {});
-          const [openPrompt] = await db
-            .select({ id: executionCommands.id })
-            .from(executionCommands)
-            .where(
-              and(
-                eq(executionCommands.runId, runId),
-                eq(executionCommands.kind, "session.prompt"),
-                sql`(${executionCommands.state} IN ('queued', 'delivering', 'accepted') OR ${executionCommands.applicationState} IN ('pending', 'applying'))`,
-              ),
-            );
-          if (!openPrompt) break;
-          await new Promise((r) => setTimeout(r, 50));
-        }
-        await Promise.race([
-          sessionPromise.catch(() => {}),
-          new Promise((r) => setTimeout(r, 5_000)),
-        ]);
-      } finally {
-        stopPump.abort();
-        await pump.catch(() => {});
-      }
+            { db, executionHosts: hostsB },
+          );
+          return { ask, originalAcpSessionId };
+        },
+      );
 
       expect(ask.activationState).toBe("active");
       const [parked] = await db.select().from(runs).where(eq(runs.id, runId));
@@ -1760,6 +1589,11 @@ Hold slot briefly.
 
     // 1. Launch & park Triager on Host B, then submit human answer (202) + duplicate replay (200)
     const run1 = await launchAndParkTriager("Same-host resume happy path");
+    const parked = await latestAssignment(database.pool, run1.runId);
+
+    expect(parked).toEqual({ hostId: hostB.hostId, epoch: 1 });
+    const observeResume = () =>
+      observeAssignmentAdvance(database.pool, run1.runId, parked!);
     const ansResp1 = await respondToHitl(
       {
         runId: run1.runId,
@@ -1830,44 +1664,76 @@ Hold slot briefly.
     const [stillParkedCap] = await db.select().from(runs).where(eq(runs.id, run1.runId));
     expect(stillParkedCap?.status).toBe("NeedsInputIdle");
 
-    // 3. Mark Host B's delivery lease closed (offline) BEFORE freeing fillerRunId!
-    // Even after fillerRunId releases Host B's slot and triggers afterCommit promoteNextPending,
-    // resume MUST stay parked on Host B while Host C is online!
-    await db
-      .update(executionHostDelivery)
-      .set({ closedAt: new Date() })
-      .where(eq(executionHostDelivery.hostId, hostB.hostId));
+    // Exercise offline placement on the scheduler connection. Never publish
+    // a closed generation to the gateway and later resurrect its dead socket.
+    const lease = await readActiveDeliveryLease(db, hostB.hostId);
 
-    // Cancel filler to free Host B's slot
-    await finalizeAgentRun(fillerRunId, "Abandoned", {
+    if (!lease) throw new Error("Expected the pinned WSS delivery lease");
+    const cancellation = await prepareAgentRunFinalization(fillerRunId, "Abandoned", {
       db,
       undispatchedCancellation: true,
       reason: "free_slot",
     });
+    const release = await db.transaction(async (tx) => {
+      const pinned = and(
+        eq(executionHostDelivery.hostId, hostB.hostId),
+        eq(executionHostDelivery.generation, lease.generation),
+      );
 
-    const offlineClaim = await claimAgentResumeSlot(db, run1.runId, hostsB);
-    expect(offlineClaim.outcome).toBe("queued");
-    const offlinePromo = await promoteNextPending({
-      db,
-      pool: "agent",
-      startAgentRun: async () => {},
+      await tx
+        .update(executionHostDelivery)
+        .set({ closedAt: new Date() })
+        .where(pinned);
+      expect(await readActiveDeliveryLease(tx, hostB.hostId)).toBeUndefined();
+      expect(await readActiveDeliveryLease(tx, hostC.hostId)).toBeTruthy();
+      const released = await cancellation.apply(tx);
+
+      expect(released.finalized).toBe(true);
+      const offlineClaim = await claimAgentResumeSlot(tx, run1.runId, hostsB);
+
+      expect(offlineClaim.outcome).toBe("queued");
+      const offlinePromo = await promoteNextPending({
+        db: tx,
+        pool: "agent",
+        startAgentRun: async () => {},
+      });
+
+      expect(offlinePromo.promotedRunId).not.toBe(run1.runId);
+      const [stillParkedOffline] = await tx
+        .select()
+        .from(runs)
+        .where(eq(runs.id, run1.runId));
+
+      expect(stillParkedOffline?.status).toBe("NeedsInputIdle");
+      await tx
+        .update(executionHostDelivery)
+        .set({ closedAt: null })
+        .where(pinned);
+
+      return released;
     });
-    expect(offlinePromo.promotedRunId).not.toBe(run1.runId);
-    const [stillParkedOffline] = await db.select().from(runs).where(eq(runs.id, run1.runId));
-    expect(stillParkedOffline?.status).toBe("NeedsInputIdle");
 
-    // Restore Host B's delivery lease -> C3 resumes on original Host B with epoch 2!
-    await db
-      .update(executionHostDelivery)
-      .set({ closedAt: null })
-      .where(eq(executionHostDelivery.hostId, hostB.hostId));
+    // The explicit scheduler contender must win before the cancellation's
+    // post-commit wake so this test can drive the real session below.
+    try {
+      expect(await observeResume()).toEqual({
+        current: parked,
+        advancedOnHost: false,
+      });
+      expect(await readActiveDeliveryLease(db, hostB.hostId)).toMatchObject({
+        generation: lease.generation,
+        attachmentId: lease.attachmentId,
+      });
+      const resumedPromo = await promoteNextPending({
+        db,
+        pool: "agent",
+        startAgentRun: async () => {},
+      });
 
-    const resumedPromo = await promoteNextPending({
-      db,
-      pool: "agent",
-      startAgentRun: async () => {},
-    });
-    expect(resumedPromo.promotedRunId).toBe(run1.runId);
+      expect(resumedPromo.promotedRunId).toBe(run1.runId);
+    } finally {
+      await cancellation.afterCommit(release);
+    }
     const [resumedRunRow] = await db
       .select({ executionAssignmentId: runs.executionAssignmentId })
       .from(runs)
@@ -1878,6 +1744,10 @@ Hold slot briefly.
       .where(eq(executionAssignments.id, resumedRunRow!.executionAssignmentId!));
     expect(epoch2Assign?.executionHostId).toBe(hostB.hostId);
     expect(epoch2Assign?.epoch).toBe(2);
+    expect(await observeResume()).toEqual({
+      current: { hostId: hostB.hostId, epoch: 2 },
+      advancedOnHost: true,
+    });
 
     // Submit candidate qualification for run1 & write confirmed operational_v1 output before resumed turn 2
     const run1Token = await issueAgentRunToken({
@@ -1917,23 +1787,13 @@ Hold slot briefly.
     );
 
     // Run resumed session on Host B (with shorter delay for instant completion)
-    const stopResumePump = new AbortController();
-    const resumePump = (async () => {
-      while (!stopResumePump.signal.aborted) {
-        await hostB.drainEvents(run1.runId).catch(() => {});
-        await new Promise((r) => setTimeout(r, 40));
-      }
-    })();
-    try {
+    await withEventPump(hostB, run1.runId, async () => {
       await startAgentSession(run1.runId, {
         db,
         assignmentId: epoch2Assign!.id,
         executionHosts: hostsB,
       });
-    } finally {
-      stopResumePump.abort();
-      await resumePump.catch(() => {});
-    }
+    });
     await hostB.drainEvents(run1.runId);
 
     const [doneRun1] = await db.select().from(runs).where(eq(runs.id, run1.runId));
@@ -2034,23 +1894,13 @@ Hold slot briefly.
       .from(runs)
       .where(eq(runs.id, run2.runId));
 
-    const stopTamperPump = new AbortController();
-    const tamperPump = (async () => {
-      while (!stopTamperPump.signal.aborted) {
-        await hostB.drainEvents(run2.runId).catch(() => {});
-        await new Promise((r) => setTimeout(r, 40));
-      }
-    })();
-    try {
+    await withEventPump(hostB, run2.runId, async () => {
       await startAgentSession(run2.runId, {
         db,
         assignmentId: tamperRunRow!.executionAssignmentId,
         executionHosts: hostsB,
       });
-    } finally {
-      stopTamperPump.abort();
-      await tamperPump.catch(() => {});
-    }
+    });
     const [tamperedFinal] = await db.select().from(runs).where(eq(runs.id, run2.runId));
     expect(tamperedFinal?.status).toBe("Failed");
     expect(tamperedFinal?.operationalTerminal?.integrity).toBe("changed");
@@ -2096,24 +1946,13 @@ Hold slot briefly.
           eq(executionHostProjectGrants.projectId, project.id),
         ),
       );
-    const stopRevokedPump = new AbortController();
-    const revokedPump = (async () => {
-      while (!stopRevokedPump.signal.aborted) {
-        await hostB.drainEvents(run3.runId).catch(() => {});
-        await new Promise((r) => setTimeout(r, 40));
-      }
-    })();
-    let revokedPromo: Awaited<ReturnType<typeof promoteNextPending>>;
-    try {
-      revokedPromo = await promoteNextPending({
+    const revokedPromo = await withEventPump(hostB, run3.runId, () =>
+      promoteNextPending({
         db,
         pool: "agent",
         startAgentRun: async () => {},
-      });
-    } finally {
-      stopRevokedPump.abort();
-      await revokedPump.catch(() => {});
-    }
+      }),
+    );
     expect(revokedPromo.promotedRunId).not.toBe(run3.runId);
     const [revokedFinal] = await db.select().from(runs).where(eq(runs.id, run3.runId));
     expect(revokedFinal?.status).toBe("Failed");
@@ -2179,7 +2018,7 @@ Hold slot briefly.
       fixtureAdapters: ["claude"],
       fixtureArgs: ["--supports-resume", "--session-state-dir", sessionStateDir],
     });
-    activePairs.push(hostB);
+    caseResources.defer(() => hostB.close());
     const hostC = await startRemoteOperationalHostPair({
       db,
       pool: database.pool,
@@ -2198,7 +2037,7 @@ Hold slot briefly.
       fixtureAdapters: ["claude"],
       fixtureArgs: ["--supports-resume"],
     });
-    activePairs.push(hostC);
+    caseResources.defer(() => hostC.close());
     await registerMultiHostOperationalLifecycle([hostB, hostC]);
 
     const project = await seedProject(db, {
@@ -2243,7 +2082,7 @@ Hold slot briefly.
       db,
     });
     const triagerRunId = "runId" in launchedBC ? launchedBC.runId : "";
-    await drivePendingPreparationToGen1(db, hostB, triagerRunId);
+    await driveRemotePreparation(db, hostB, triagerRunId, 25_000);
 
     const promo1 = await promoteNextPending({
       db,
@@ -2257,65 +2096,40 @@ Hold slot briefly.
       .where(eq(runs.id, triagerRunId));
 
     // Start turn 1 and park via ask_human (reTriggerMode: "triage")
-    const stopP1 = new AbortController();
-    const pump1 = (async () => {
-      while (!stopP1.signal.aborted) {
-        await hostB.drainEvents(triagerRunId).catch(() => {});
-        await new Promise((r) => setTimeout(r, 40));
-      }
-    })();
-    const sess1 = startAgentSession(triagerRunId, {
-      db,
-      assignmentId: p1Row!.executionAssignmentId,
-      executionHosts: hostsB,
-    });
-    for (let i = 0; i < 100; i++) {
-      const [cmd] = await db
-        .select({ id: executionCommands.id })
-        .from(executionCommands)
-        .where(
-          and(
-            eq(executionCommands.runId, triagerRunId),
-            eq(executionCommands.kind, "session.prompt"),
-            eq(executionCommands.state, "accepted"),
-          ),
-        );
-      if (cmd) break;
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    let askBC: Awaited<ReturnType<typeof createOrActivateAgentQuestion>>;
-    try {
-      askBC = await createOrActivateAgentQuestion(
-        {
-          projectId: project.id,
-          taskId: taskBC.id,
-          sourceRunId: triagerRunId,
-          sourceAgentId: "core:triager",
-          question: "Confirm branch strategy?",
-          schema: {
-            schemaVersion: 1,
-            fields: [
-              {
-                name: "strategy",
-                label: "Strategy",
-                type: "enum",
-                required: true,
-                options: ["feature_branch", "direct"],
-              },
-            ],
+    const askBC = await withParkedPrompt(
+      {
+        db,
+        pair: hostB,
+        runId: triagerRunId,
+        assignmentId: p1Row!.executionAssignmentId,
+        executionHosts: hostsB,
+      },
+      async () => {
+        return createOrActivateAgentQuestion(
+          {
+            projectId: project.id,
+            taskId: taskBC.id,
+            sourceRunId: triagerRunId,
+            sourceAgentId: "core:triager",
+            question: "Confirm branch strategy?",
+            schema: {
+              schemaVersion: 1,
+              fields: [
+                {
+                  name: "strategy",
+                  label: "Strategy",
+                  type: "enum",
+                  required: true,
+                  options: ["feature_branch", "direct"],
+                },
+              ],
+            },
+            reTriggerMode: "triage",
           },
-          reTriggerMode: "triage",
-        },
-        { db, executionHosts: hostsB },
-      );
-      await Promise.race([
-        sess1.catch(() => {}),
-        new Promise((r) => setTimeout(r, 5_000)),
-      ]);
-    } finally {
-      stopP1.abort();
-      await pump1.catch(() => {});
-    }
+          { db, executionHosts: hostsB },
+        );
+      },
+    );
 
     // Human answers clarification (bumps qualificationInputRevision 1 -> 2)
     const answerBC = await respondToHitl(
@@ -2398,23 +2212,13 @@ Hold slot briefly.
       .set({ defaultExecutionHostId: hostC.hostId, executionHostAutoPlacement: false })
       .where(eq(projects.id, project.id));
 
-    const stopP2 = new AbortController();
-    const pump2 = (async () => {
-      while (!stopP2.signal.aborted) {
-        await hostB.drainEvents(triagerRunId).catch(() => {});
-        await new Promise((r) => setTimeout(r, 40));
-      }
-    })();
-    try {
+    await withEventPump(hostB, triagerRunId, async () => {
       await startAgentSession(triagerRunId, {
         db,
         assignmentId: p2Row!.executionAssignmentId,
         executionHosts: hostsB,
       });
-    } finally {
-      stopP2.abort();
-      await pump2.catch(() => {});
-    }
+    });
     await hostB.drainEvents(triagerRunId);
 
     // Verify Triager settled Done and published candidate -> accepted atomically!
@@ -2528,7 +2332,7 @@ Hold slot briefly.
       db,
     });
     const missingRefRunId = "runId" in launchedMissingRef ? launchedMissingRef.runId : "";
-    await drivePendingPreparationToGen1(db, hostB, missingRefRunId);
+    await driveRemotePreparation(db, hostB, missingRefRunId, 25_000);
     const mrPromo = await promoteNextPending({ db, pool: "agent", startAgentRun: async () => {} });
     expect(mrPromo.promotedRunId).toBe(missingRefRunId);
     const [mrRow] = await db
@@ -2557,23 +2361,13 @@ Hold slot briefly.
       },
     });
     const mrCandidate = await db.transaction((tx) => mrPrepared.apply(tx as unknown as Db));
-    const stopMr = new AbortController();
-    const mrPump = (async () => {
-      while (!stopMr.signal.aborted) {
-        await hostB.drainEvents(missingRefRunId).catch(() => {});
-        await new Promise((r) => setTimeout(r, 40));
-      }
-    })();
-    try {
+    await withEventPump(hostB, missingRefRunId, async () => {
       await startAgentSession(missingRefRunId, {
         db,
         assignmentId: mrRow!.executionAssignmentId,
         executionHosts: hostsB,
       });
-    } finally {
-      stopMr.abort();
-      await mrPump.catch(() => {});
-    }
+    });
     const [mrQualAfter] = await db
       .select()
       .from(taskQualifications)
@@ -2600,7 +2394,7 @@ Hold slot briefly.
       db,
     });
     const driftRunId = "runId" in launchedDrift ? launchedDrift.runId : "";
-    await drivePendingPreparationToGen1(db, hostB, driftRunId);
+    await driveRemotePreparation(db, hostB, driftRunId, 25_000);
     const driftPromo = await promoteNextPending({ db, pool: "agent", startAgentRun: async () => {} });
     expect(driftPromo.promotedRunId).toBe(driftRunId);
     const [driftRow] = await db
@@ -2640,23 +2434,13 @@ Hold slot briefly.
     const headSha2 = await pushCommitToBareOrigin(barePath, workPath, "drift-1.txt", "drift commit 1\n");
     expect(headSha2).not.toBe(headSha);
 
-    const stopDrift = new AbortController();
-    const driftPump = (async () => {
-      while (!stopDrift.signal.aborted) {
-        await hostB.drainEvents(driftRunId).catch(() => {});
-        await new Promise((r) => setTimeout(r, 40));
-      }
-    })();
-    try {
+    await withEventPump(hostB, driftRunId, async () => {
       await startAgentSession(driftRunId, {
         db,
         assignmentId: driftRow!.executionAssignmentId,
         executionHosts: hostsB,
       });
-    } finally {
-      stopDrift.abort();
-      await driftPump.catch(() => {});
-    }
+    });
     const [driftQualAfter] = await db
       .select()
       .from(taskQualifications)
@@ -2684,7 +2468,7 @@ Hold slot briefly.
       db,
     });
     const daRunId = "runId" in driftAgentRun ? driftAgentRun.runId : "";
-    await drivePendingPreparationToGen1(db, hostB, daRunId);
+    await driveRemotePreparation(db, hostB, daRunId, 25_000);
     const daPromo = await promoteNextPending({ db, pool: "agent", startAgentRun: async () => {} });
     expect(daPromo.promotedRunId).toBe(daRunId);
     const [daRow] = await db
@@ -2724,23 +2508,13 @@ Hold slot briefly.
       .update(projects)
       .set({ defaultExecutionHostId: hostC.hostId })
       .where(eq(projects.id, project.id));
-    const stopDa = new AbortController();
-    const daPump = (async () => {
-      while (!stopDa.signal.aborted) {
-        await hostB.drainEvents(daRunId).catch(() => {});
-        await new Promise((r) => setTimeout(r, 40));
-      }
-    })();
-    try {
+    await withEventPump(hostB, daRunId, async () => {
       await startAgentSession(daRunId, {
         db,
         assignmentId: daRow!.executionAssignmentId,
         executionHosts: hostsB,
       });
-    } finally {
-      stopDa.abort();
-      await daPump.catch(() => {});
-    }
+    });
     // Now advance main tip to headSha3 BEFORE Host C reconciles pending source!
     const headSha3 = await pushCommitToBareOrigin(barePath, workPath, "drift-2.txt", "drift commit 2\n");
     expect(headSha3).not.toBe(headSha2);
@@ -2782,42 +2556,22 @@ Hold slot briefly.
       db,
     });
     const h13RunId = "runId" in launchedH13 ? launchedH13.runId : "";
-    await drivePendingPreparationToGen1(db, hostB, h13RunId);
+    await driveRemotePreparation(db, hostB, h13RunId, 25_000);
     const h13Promo = await promoteNextPending({ db, pool: "agent", startAgentRun: async () => {} });
     expect(h13Promo.promotedRunId).toBe(h13RunId);
     const [h13Row] = await db
       .select({ executionAssignmentId: runs.executionAssignmentId })
       .from(runs)
       .where(eq(runs.id, h13RunId));
-    const stopH13 = new AbortController();
-    const h13Pump = (async () => {
-      while (!stopH13.signal.aborted) {
-        await hostB.drainEvents(h13RunId).catch(() => {});
-        await new Promise((r) => setTimeout(r, 40));
-      }
-    })();
-    const h13Sess = startAgentSession(h13RunId, {
-      db,
-      assignmentId: h13Row!.executionAssignmentId,
-      executionHosts: hostsB,
-    });
-    for (let i = 0; i < 100; i++) {
-      const [cmd] = await db
-        .select({ id: executionCommands.id })
-        .from(executionCommands)
-        .where(
-          and(
-            eq(executionCommands.runId, h13RunId),
-            eq(executionCommands.kind, "session.prompt"),
-            eq(executionCommands.state, "accepted"),
-          ),
-        );
-      if (cmd) break;
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    let askH13: Awaited<ReturnType<typeof createOrActivateAgentQuestion>>;
-    try {
-      askH13 = await createOrActivateAgentQuestion(
+    const promptId = await withTerminalQuestion(
+      {
+        db,
+        pair: hostB,
+        runId: h13RunId,
+        assignmentId: h13Row!.executionAssignmentId,
+        executionHosts: hostsB,
+      },
+      () => createOrActivateAgentQuestion(
         {
           projectId: project.id,
           taskId: hole13Task.id,
@@ -2833,68 +2587,35 @@ Hold slot briefly.
           reTriggerMode: "triage",
         },
         { db, executionHosts: hostsB },
-      );
-      // Drain until the checkpointed prompt reaches its terminal state (`failed`).
-      // Its owner application intentionally stays `pending` while parked in NeedsInputIdle
-      // until the run either resumes on epoch 2 or terminates.
-      for (let i = 0; i < 100; i++) {
-        await hostB.drainEvents(h13RunId).catch(() => {});
-        const [activePrompt] = await db
-          .select({ id: executionCommands.id })
-          .from(executionCommands)
-          .where(
-            and(
-              eq(executionCommands.runId, h13RunId),
-              eq(executionCommands.kind, "session.prompt"),
-              sql`${executionCommands.state} IN ('queued', 'delivering', 'accepted')`,
-            ),
-          );
-        if (!activePrompt) break;
-        await new Promise((r) => setTimeout(r, 50));
-      }
-    } finally {
-      stopH13.abort();
-      await h13Pump.catch(() => {});
-    }
-    // Answer bumps qualificationInputRevision 1 -> 2, then resumed run fails (Crashed)!
-    await respondToHitl(
-      {
-        runId: h13RunId,
-        hitlRequestId: askH13.hitlRequestId,
-        body: { response: { detail: "Use staging config" } },
+      ),
+      async (askH13) => {
+        // Answer bumps qualificationInputRevision 1 -> 2, then resumed run fails (Crashed)!
+        await respondToHitl(
+          {
+            runId: h13RunId,
+            hitlRequestId: askH13.hitlRequestId,
+            body: { response: { detail: "Use staging config" } },
+          },
+          {
+            kind: "user",
+            userId: adminId,
+            label: "Admin",
+            preauthorizedProjectId: project.id,
+          },
+          { db },
+        );
+        await finalizeAgentRun(h13RunId, "Crashed", {
+          db,
+          executionHosts: hostsB,
+          reason: "simulated_post_clarification_crash",
+        });
       },
-      {
-        kind: "user",
-        userId: adminId,
-        label: "Admin",
-        preauthorizedProjectId: project.id,
-      },
-      { db },
     );
-    const stopH13Crash = new AbortController();
-    const h13CrashPump = (async () => {
-      while (!stopH13Crash.signal.aborted) {
-        await hostB.drainEvents(h13RunId).catch(() => {});
-        await new Promise((r) => setTimeout(r, 40));
-      }
-    })();
-    try {
-      await finalizeAgentRun(h13RunId, "Crashed", {
-        db,
-        executionHosts: hostsB,
-        reason: "simulated_post_clarification_crash",
-      });
-      await hostB.drainEvents(h13RunId).catch(() => {});
-      // Terminal finalization wakes the deferred checkpointed prompt owner to mark it superseded.
-      await Promise.race([
-        h13Sess.catch(() => {}),
-        new Promise((r) => setTimeout(r, 5_000)),
-      ]);
-    } finally {
-      stopH13Crash.abort();
-      await h13CrashPump.catch(() => {});
-    }
-    await hostB.drainEvents(h13RunId).catch(() => {});
+    const [retired] = await db
+      .select({ application: executionCommands.applicationState })
+      .from(executionCommands)
+      .where(eq(executionCommands.id, promptId));
+    expect(retired?.application).toBe("superseded");
 
     // Hole 13 assertion: sourceFailure MUST STILL BE VISIBLE after clarification bumped inputRevision 1 -> 2!
     const summariesPostClarif = await getTaskQualificationSummaries(db, [hole13Task.id]);

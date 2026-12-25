@@ -1,12 +1,8 @@
 /* eslint-disable no-console */
 // Standalone e2e fixture seeder. Deliberately uses raw `pg` SQL and avoids
 // importing `@/lib/db/schema` (and anything `server-only`) so it runs in the
-// plain tsx/Playwright context without the register shim. Invoked by
-// e2e/global-setup.ts against the DEDICATED e2e database (never the dev DB).
-//
-// It plants ONE fixture PER authed spec, each on its OWN project/run/worktree
-// (distinct ids + a `.worktrees/<slug>` path) so the `fullyParallel` authed
-// specs claim/return against their own run and never race a shared fixture:
+// plain tsx/Playwright context without the register shim. seed-selected.ts
+// composes writers from the collected Playwright project and spec pairs.
 //
 //   • `e2e-m11a` — a run parked in `NeedsInput` with a graph `human` review
 //     HITL whose schema declares the approve/rework allow-list. The M11a
@@ -22,29 +18,63 @@
 //     gate reruns to a fresh review — so the return route's
 //     resolveBaseRef/logRange/diffRange operate on real git state.
 import type { AdapterId } from "@/lib/acp-runners/adapter-support";
+import type {
+  BrowserBase,
+  FlowViewerFixtureRecord,
+  E2EPlatformAgentsFixture,
+  E2ERegistrationFixture,
+  E2EM22Fixture,
+  E2EUserFixture as UserFixture,
+  SpacesFixtures,
+} from "./fixtures";
+import type { OrchestratorPackage } from "./agent-package";
+import type { RunRecords } from "./run-fixtures";
+import type { ReviewRecords } from "./review-fixtures";
 
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { fileURLToPath } from "node:url";
 
-import bcrypt from "bcryptjs";
 import { Pool } from "pg";
 
-import { createE2EDbPool } from "./db";
+import {
+  attachOrchestratorAgentPackage,
+  seedOrchestratorAgentPackage,
+  writeAgentDefinition,
+} from "./agent-package";
+import {
+  FLOW_VIEWER_BUNDLE_FILES,
+  FLOW_VIEWER_FLOW_YAML,
+  FLOW_VIEWER_IMPLEMENT_NODE,
+  FLOW_VIEWER_MANIFEST,
+  FLOW_VIEWER_REVIEW_NODE,
+} from "./flow-bundle";
+import { attachMentionAgents } from "./mentions";
+import { provisionWorktree, resetDir } from "./git-worktree";
+import { M17_MANIFEST } from "./hitl-manifest";
+import { insertUnpinnedFlowRun } from "./flow-run-record";
+import {
+  e2eClaudeRunnerSnapshot,
+  MANUAL_LAUNCH_RUNNER_ID,
+  PLATFORM_DEFAULT_RUNNER_ID,
+  seedDefaultRunSession,
+} from "./run-session";
+import { browserStatePath } from "./state";
+import { insertUser } from "./users";
+import { seedSpacesFixture } from "./spaces";
 import { DELEGATED_FLOW_RELEASE } from "./delegated-release";
 import { resetFakeGhState } from "./fake-gh";
 import {
   E2E_EXECUTION_HOST_SLUG,
   E2E_ORCHESTRATOR_SLUG,
   E2E_PREWORK_FAILURE_RUNNER,
+  E2E_WORKER_AGENT,
 } from "./fixtures";
 import { E2E_HOLD_TURN_MARKER } from "./stub-supervisor";
 
 import { resolveTestWorktreesRoot } from "@/test-support/worktree-test-root";
-import { LEGACY_STEPS_REFUSAL_MESSAGE } from "@/lib/flows/manifest-shape";
 
 const execFileAsync = promisify(execFile);
 
@@ -52,21 +82,8 @@ type SeedAdapterId = AdapterId;
 
 const ADMIN_EMAIL = "e2e-admin@maister.local";
 const ADMIN_PASSWORD = "E2eReview!pass1";
-const MUST_CHANGE_EMAIL = "e2e-must-change@maister.local";
-const MUST_CHANGE_I18N_EMAIL = "e2e-must-change-i18n@maister.local";
-const MUST_CHANGE_PASSWORD = "E2eMustChange!pass1";
-const PENDING_EMAIL = "e2e-pending@maister.local";
-const PENDING_PASSWORD = "E2ePending!pass1";
-const DISABLED_EMAIL = "e2e-disabled@maister.local";
-const DISABLED_PASSWORD = "E2eDisabled!pass1";
 const MEMBER_EMAIL = "e2e-member@maister.local";
 const MEMBER_PASSWORD = "E2eMember!pass1";
-const EDIT_TARGET_EMAIL = "e2e-edit-target@maister.local";
-const EDIT_TARGET_PASSWORD = "E2eEditTarget!pass1";
-const DELETABLE_EMAIL = "e2e-deletable@maister.local";
-const DELETABLE_PASSWORD = "E2eDeletable!pass1";
-const MEMBER_CANDIDATE_EMAIL = "e2e-member-candidate@maister.local";
-const MEMBER_CANDIDATE_PASSWORD = "E2eMemberCandidate!pass1";
 
 const BOARD_SLUG = "e2e-acceptance-board";
 const SCRATCH_SLUG = "e2e-acceptance-scratch";
@@ -80,112 +97,13 @@ const RUNTIME_ROOT = path.join(
   resolveTestWorktreesRoot("e2e", process.env),
   "fixtures",
 );
-const PLATFORM_DEFAULT_RUNNER_ID = "claude-code";
 const CODEX_RUNNER_ID = "codex-openai";
 const NOT_READY_RUNNER_ID = "codex-zai-glm";
-
-// M42 (ADR-114): `runs` no longer carries the runner/resume mirror columns
-// (runner_id, runner_resolution_tier, capability_agent, runner_snapshot,
-// acp_session_id) — `run_sessions` is the SOLE source of truth. Seeds insert the
-// run WITHOUT those columns, then add the run's `default` session via
-// `seedDefaultRunSession` (mirrors the production insert in lib/services/runs.ts).
-function e2eClaudeRunnerSnapshot(runnerId: string) {
-  return {
-    id: runnerId,
-    adapter: "claude",
-    capabilityAgent: "claude",
-    model: "claude-sonnet-4-6",
-    provider: { kind: "anthropic" },
-    providerKind: "anthropic",
-    permissionPolicy: "default",
-  };
-}
-
-async function seedDefaultRunSession(
-  pool: Pool,
-  args: {
-    acpSessionId?: string | null;
-    capabilityAgent?: string | null;
-    runId: string;
-    runnerId: string | null;
-    runnerResolutionTier?: string | null;
-    runnerSnapshot?: unknown;
-  },
-): Promise<void> {
-  await pool.query(
-    `INSERT INTO run_sessions (id, run_id, session_name, runner_id, runner_resolution_tier, capability_agent, runner_snapshot, acp_session_id)
-     VALUES ($1, $2, 'default', $3, $4, $5, $6, $7)
-     ON CONFLICT (run_id, session_name) DO NOTHING`,
-    [
-      randomUUID(),
-      args.runId,
-      args.runnerId,
-      args.runnerResolutionTier ?? null,
-      args.capabilityAgent ?? null,
-      args.runnerSnapshot != null ? JSON.stringify(args.runnerSnapshot) : null,
-      args.acpSessionId ?? null,
-    ],
-  );
-}
 
 // --- M11a fixture: parked review→rework (real worktree, never resumes) ------
 
 const M11A_SLUG = "e2e-m11a";
 const M11A_BRANCH = "maister/e2e-review-rework";
-
-const OUTPUT_REPAIR_REWORK_SLUG = "e2e-output-repair-rework";
-const OUTPUT_REPAIR_REWORK_BRANCH = "maister/e2e-output-repair-rework";
-
-const OUTPUT_REPAIR_REWORK_REVIEW_SCHEMA = {
-  review: true,
-  allowedDecisions: ["approve", "rework"],
-  transitions: { approve: "done", rework: "implement" },
-  reworkTargets: ["implement"],
-  workspacePolicies: ["keep", "rewind-to-node-checkpoint", "fresh-attempt"],
-  commentsVar: "review_comments",
-};
-
-const OUTPUT_REPAIR_REWORK_MANIFEST = {
-  schemaVersion: 1,
-  name: "Output Repair Rework (e2e)",
-  compat: { engine_min: "3.18.0" },
-  nodes: [
-    {
-      id: "implement",
-      type: "ai_coding",
-      action: {
-        prompt: "implement {{ task.prompt }}\n\n{{ review_comments }}",
-      },
-      output: {
-        changes: { required: true },
-        repair: { enabled: true, max_turns: 2 },
-      },
-      transitions: { success: "review" },
-    },
-    {
-      id: "review",
-      type: "human",
-      finish: {
-        human: {
-          decisions: ["approve", "rework"],
-          commentsVar: "review_comments",
-        },
-      },
-      transitions: { approve: "done", rework: "implement" },
-      rework: {
-        allowedTargets: ["implement"],
-        workspacePolicies: [
-          "keep",
-          "rewind-to-node-checkpoint",
-          "fresh-attempt",
-        ],
-        allow_session_override: true,
-        maxLoops: 3,
-        commentsVar: "review_comments",
-      },
-    },
-  ],
-};
 
 const M11A_REVIEW_SCHEMA = {
   review: true,
@@ -288,18 +206,6 @@ const RC_MANIFEST = {
       },
     },
   ],
-};
-
-type ReviewCommentsFixtureRecord = FixtureRecord & {
-  filePath: string;
-  // Seeded threads (anchor line on the NEW side + body text the spec asserts).
-  inline: { line: number; body: string; reply: string };
-  second: { line: number; body: string };
-  outdated: { line: number; body: string; staleContent: string };
-  // A diff line with NO seeded thread — free for the spec's UI-added root.
-  composeLine: number;
-  maxLoops: number;
-  gateAttempt: number;
 };
 
 // --- M12 fixture: evidence-graph surface on a parked review run --------------
@@ -508,50 +414,9 @@ const M11B_REVIEW_SCHEMA = {
   workspacePolicies: ["keep"],
 };
 
-type FixtureRecord = {
-  runId: string;
-  hitlRequestId: string;
-  projectSlug: string;
-  branch: string;
-  worktreePath: string;
-};
-
 // The M12 evidence fixture additionally carries the impl-diff artifact id and
 // the artifact_required gate id so the e2e spec can flip them in-DB (stale /
 // failed → and back) to drive the board mergeBlocked/evidenceStale pills.
-type M12FixtureRecord = FixtureRecord & {
-  implDiffArtifactId: string;
-  gateResultId: string;
-};
-
-// The M15 readiness fixture carries two run IDs (failed + overridden) to test
-// the readiness badge and panel with different gate statuses.
-type M15FixtureRecord = {
-  projectSlug: string;
-  failedRunId: string;
-  failedHitlRequestId: string;
-  overriddenRunId: string;
-  overriddenHitlRequestId: string;
-  gateId: string;
-};
-
-// The M11c refusal fixture has no run yet (the whole point is that launching it
-// is refused before a run exists), so it carries the task id and the node/class
-// the refusal message must name instead of a runId.
-type RefuseFixtureRecord = {
-  projectSlug: string;
-  taskId: string;
-  nodeId: string;
-  refusedClass: string;
-};
-
-type UserFixture = {
-  id: string;
-  email: string;
-  password: string;
-  name: string;
-};
-
 type ProjectFixture = {
   projectId: string;
   projectSlug: string;
@@ -570,13 +435,6 @@ type HumanAskFixture = {
   taskId: string;
   hitlRequestId: string;
   question: string;
-};
-
-type RegistrationFixture = {
-  repoPath: string;
-  duplicateRepoPath: string;
-  expectedSlug: string;
-  duplicateSlug: string;
 };
 
 const ACCEPTANCE_MANIFEST = {
@@ -629,7 +487,6 @@ const AGENT_BODY_MARKER = "E2E-HELPER-SYSTEM-PROMPT-MARKER";
 // picks the delegation target by looking for this project's delegated flow, so
 // the two loops cannot interfere with each other's child counts.
 const ORCHESTRATOR_FLOW_SLUG = "e2e-orchestrator-flow";
-const E2E_WORKER_AGENT = "e2e-orc-pkg:e2e-worker";
 
 // --- ADR-166 execution-host contract fixture (T6.2) -------------------------
 // One launchable project with a Backlog task bound to a single-`ai_coding`
@@ -959,177 +816,6 @@ const M11C_REFUSE_MANIFEST = {
 const FLOW_VIEWER_SLUG = "e2e-flow-viewer";
 const FLOW_VIEWER_REF = "aif-flow-viewer";
 const FLOW_VIEWER_VERSION = "v0.0.1";
-const FLOW_VIEWER_IMPLEMENT_NODE = "implement";
-const FLOW_VIEWER_REVIEW_NODE = "review";
-
-const FLOW_VIEWER_MANIFEST = {
-  schemaVersion: 1,
-  name: "flow-package-viewer-demo",
-  compat: { engine_min: "1.1.0" },
-  nodes: [
-    {
-      id: FLOW_VIEWER_IMPLEMENT_NODE,
-      type: "ai_coding",
-      action: {
-        prompt: "/aif-implement {{ task.prompt }}\n\n{{ review_comments }}",
-      },
-      transitions: { success: FLOW_VIEWER_REVIEW_NODE },
-    },
-    {
-      id: FLOW_VIEWER_REVIEW_NODE,
-      type: "human",
-      finish: {
-        human: { role: "maintainer", decisions: ["approve", "rework"] },
-      },
-      transitions: { approve: "done", rework: FLOW_VIEWER_IMPLEMENT_NODE },
-      rework: {
-        allowedTargets: [FLOW_VIEWER_IMPLEMENT_NODE],
-        workspacePolicies: ["keep"],
-        maxLoops: 3,
-        commentsVar: "review_comments",
-      },
-    },
-  ],
-  presentation: {
-    nodes: [
-      { id: FLOW_VIEWER_IMPLEMENT_NODE, x: 80, y: 60 },
-      { id: FLOW_VIEWER_REVIEW_NODE, x: 80, y: 260 },
-    ],
-  },
-};
-
-// The raw flow.yaml written to disk + read read-only by the viewer. Kept
-// byte-consistent with FLOW_VIEWER_MANIFEST (same nodes/presentation) so the
-// rendered graph and the raw text agree.
-const FLOW_VIEWER_FLOW_YAML = `schemaVersion: 1
-name: flow-package-viewer-demo
-compat:
-  engine_min: "1.1.0"
-nodes:
-  - id: ${FLOW_VIEWER_IMPLEMENT_NODE}
-    type: ai_coding
-    action:
-      prompt: |-
-        /aif-implement {{ task.prompt }}
-
-        {{ review_comments }}
-    transitions:
-      success: ${FLOW_VIEWER_REVIEW_NODE}
-  - id: ${FLOW_VIEWER_REVIEW_NODE}
-    type: human
-    finish:
-      human:
-        role: maintainer
-        decisions: [approve, rework]
-    transitions:
-      approve: done
-      rework: ${FLOW_VIEWER_IMPLEMENT_NODE}
-    rework:
-      allowedTargets: [${FLOW_VIEWER_IMPLEMENT_NODE}]
-      workspacePolicies: [keep]
-      maxLoops: 3
-      commentsVar: review_comments
-presentation:
-  nodes:
-    - id: ${FLOW_VIEWER_IMPLEMENT_NODE}
-      x: 80
-      y: 60
-    - id: ${FLOW_VIEWER_REVIEW_NODE}
-      x: 80
-      y: 260
-`;
-
-// Bundle artifact files (besides flow.yaml). Each is valid UTF-8 text so the
-// fork's `readAuthoredFlowPackageDirectory` decodes them without throwing, and
-// each classifies to its kind by path (skills/→skill, rules/→rule, etc.).
-const FLOW_VIEWER_BUNDLE_FILES: Record<string, string> = {
-  "skills/demo/SKILL.md": `---
-name: demo
-description: A demo skill bundled with the viewer fixture flow.
----
-
-# Demo skill
-
-This skill exists to populate the package file list for the viewer e2e.
-`,
-  "rules/guard.md": `---
-allowed_paths:
-  - src/**
-forbidden_paths:
-  - .git/**
----
-
-# Guard rule
-
-Keep edits inside src.
-`,
-  "schemas/review.json": `${JSON.stringify(
-    {
-      schemaVersion: 1,
-      fields: [
-        {
-          name: "decision",
-          label: "Decision",
-          type: "enum",
-          required: true,
-          options: ["approve", "rework"],
-        },
-        { name: "notes", label: "Notes", type: "string" },
-      ],
-    },
-    null,
-    2,
-  )}\n`,
-  "scripts/run.sh": `#!/usr/bin/env bash
-set -euo pipefail
-echo "viewer fixture script"
-`,
-  "setup.sh": `#!/usr/bin/env bash
-set -euo pipefail
-echo "viewer fixture setup (never executed by the fork)"
-`,
-  "README.md": `# flow-package-viewer-demo
-
-Fixture flow package for the Flow Studio Phase 2 nav-path e2e.
-`,
-};
-
-type FlowViewerFixtureRecord = {
-  projectSlug: string;
-  flowRefId: string;
-  revisionId: string;
-  implementNode: string;
-  reviewNode: string;
-  // A bundle file the spec opens from the viewer's file list (kind: skill).
-  sampleFilePath: string;
-};
-
-// Local copy of `@/lib/flows/editor/package-file-tree` `classifyPackageFilePath`
-// (the seeder cannot import app modules). Used to build the artifacts fixture's
-// `body.files[].kind` the same way `readAuthoredFlowPackageDirectory` would.
-type BundleFileKind =
-  | "readme"
-  | "setup"
-  | "schema"
-  | "skill"
-  | "rule"
-  | "agent_definition"
-  | "script"
-  | "template"
-  | "asset";
-
-function classifyBundlePath(relativePath: string): BundleFileKind {
-  if (relativePath === "README.md") return "readme";
-  if (relativePath === "setup.sh") return "setup";
-  if (relativePath.startsWith("schemas/")) return "schema";
-  if (relativePath.startsWith("skills/")) return "skill";
-  if (relativePath.startsWith("rules/")) return "rule";
-  if (relativePath.startsWith("agents/")) return "agent_definition";
-  if (relativePath.startsWith("scripts/")) return "script";
-  if (relativePath.startsWith("templates/")) return "template";
-
-  return "asset";
-}
 
 // --- M19 fixture: reconcile + GC UI ----------------------------------------
 // One project carrying a recoverable Crashed flow run plus two terminal
@@ -1320,8 +1006,6 @@ const M17_PROJECT1_SLUG = "e2e-m17-project1";
 const M17_PROJECT2_SLUG = "e2e-m17-project2";
 const M17_BRANCH1 = "maister/e2e-m17-proj1";
 const M17_BRANCH2 = "maister/e2e-m17-proj2";
-const PLAN_REVIEW_SLUG = "e2e-plan-review";
-const PLAN_REVIEW_TASK_TITLE = "Plan review decisions";
 
 const M17_REVIEW_SCHEMA = {
   review: true,
@@ -1330,33 +1014,6 @@ const M17_REVIEW_SCHEMA = {
   reworkTargets: ["implement"],
   workspacePolicies: ["keep"],
   commentsVar: "review_comments",
-};
-
-const M17_MANIFEST = {
-  schemaVersion: 1,
-  name: "AIF HITL (e2e)",
-  compat: { engine_min: "1.1.0" },
-  nodes: [
-    {
-      id: "implement",
-      type: "ai_coding",
-      action: {
-        prompt: "implement {{ task.prompt }}\n\n{{ review_comments }}",
-      },
-    },
-    {
-      id: "review",
-      type: "human",
-      decisions: ["approve", "rework"],
-      transitions: { approve: "done", rework: "implement" },
-      rework: {
-        allowedTargets: ["implement"],
-        workspacePolicies: ["keep"],
-        maxLoops: 3,
-        commentsVar: "review_comments",
-      },
-    },
-  ],
 };
 
 const M18_SLUG = "e2e-m18";
@@ -1673,11 +1330,6 @@ nodes:
       success: done
 `;
 
-function resetDir(dir: string): void {
-  rmSync(dir, { recursive: true, force: true });
-  mkdirSync(dir, { recursive: true });
-}
-
 function writeYamlLike(pathName: string, content: string): void {
   writeFileSync(pathName, `${content.trim()}\n`, "utf8");
 }
@@ -1783,6 +1435,7 @@ async function seedPlatformRuntime(pool: Pool): Promise<void> {
     [
       [
         PLATFORM_DEFAULT_RUNNER_ID,
+        MANUAL_LAUNCH_RUNNER_ID,
         CODEX_RUNNER_ID,
         NOT_READY_RUNNER_ID,
         E2E_PREWORK_FAILURE_RUNNER,
@@ -1808,6 +1461,8 @@ async function seedPlatformRuntime(pool: Pool): Promise<void> {
        ($5, 'codex', 'codex', 'glm-5.1', $6::jsonb, 'default',
         'NotReady', $7::jsonb, true),
        ($8, 'claude', 'claude', $8, $2::jsonb, 'default',
+        'Ready', '[]'::jsonb, true),
+       ($9, 'codex', 'codex', 'gpt-6.1-sol', $4::jsonb, 'default',
         'Ready', '[]'::jsonb, true)`,
     [
       PLATFORM_DEFAULT_RUNNER_ID,
@@ -1825,6 +1480,7 @@ async function seedPlatformRuntime(pool: Pool): Promise<void> {
         "Codex OpenAI-compatible provider materialization is not verified",
       ]),
       E2E_PREWORK_FAILURE_RUNNER,
+      MANUAL_LAUNCH_RUNNER_ID,
     ],
   );
   await pool.query(
@@ -1832,77 +1488,6 @@ async function seedPlatformRuntime(pool: Pool): Promise<void> {
      VALUES ('singleton', $1)`,
     [PLATFORM_DEFAULT_RUNNER_ID],
   );
-}
-
-async function insertUser(
-  pool: Pool,
-  input: {
-    email: string;
-    password: string;
-    name: string;
-    role: "admin" | "member" | "viewer";
-    accountStatus: "pending" | "active" | "disabled";
-    mustChangePassword: boolean;
-  },
-): Promise<UserFixture> {
-  const id = randomUUID();
-  const passwordHash = await bcrypt.hash(input.password, 12);
-
-  await pool.query(
-    `INSERT INTO users (id, name, email, password_hash, role, account_status, must_change_password)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-    [
-      id,
-      input.name,
-      input.email,
-      passwordHash,
-      input.role,
-      input.accountStatus,
-      input.mustChangePassword,
-    ],
-  );
-
-  return {
-    id,
-    email: input.email,
-    password: input.password,
-    name: input.name,
-  };
-}
-
-async function provisionWorktree(
-  repoPath: string,
-  worktreePath: string,
-  branch: string,
-): Promise<void> {
-  resetDir(repoPath);
-  await execFileAsync("git", ["init", "-b", "main", repoPath]);
-  await execFileAsync("git", [
-    "-C",
-    repoPath,
-    "config",
-    "user.email",
-    "e2e@maister.local",
-  ]);
-  await execFileAsync("git", [
-    "-C",
-    repoPath,
-    "config",
-    "user.name",
-    "MAIster E2E",
-  ]);
-  writeFileSync(path.join(repoPath, "README.md"), "base\n");
-  await execFileAsync("git", ["-C", repoPath, "add", "."]);
-  await execFileAsync("git", ["-C", repoPath, "commit", "-m", "base"]);
-  await execFileAsync("git", [
-    "-C",
-    repoPath,
-    "worktree",
-    "add",
-    "-b",
-    branch,
-    worktreePath,
-  ]);
 }
 
 // ADR-141: provision a run branch that is ahead 1 AND behind 1 of its
@@ -1937,7 +1522,7 @@ async function provisionDivergedWorktree(
 async function seedSyncFixture(
   pool: Pool,
   userId: string,
-): Promise<FixtureRecord> {
+): Promise<ReviewRecords["runSync"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -2029,7 +1614,6 @@ async function seedSyncFixture(
 
   return {
     runId: ids.run,
-    hitlRequestId: "",
     projectSlug: SYNC_SLUG,
     branch: SYNC_BRANCH,
     worktreePath,
@@ -2040,7 +1624,7 @@ async function seedSyncFixture(
 async function seedReopenFixture(
   pool: Pool,
   userId: string,
-): Promise<FixtureRecord> {
+): Promise<ReviewRecords["prReopen"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -2137,7 +1721,6 @@ async function seedReopenFixture(
 
   return {
     runId: ids.run,
-    hitlRequestId: "",
     projectSlug: REOPEN_SLUG,
     branch: REOPEN_BRANCH,
     worktreePath,
@@ -2152,19 +1735,10 @@ async function seedReopenFixture(
 const WORKBENCH_GIT_SLUG = "e2e-workbench-git";
 const WORKBENCH_GIT_TASK_TITLE = "Fix the widget";
 
-type WorkbenchGitFixtureRecord = {
-  projectSlug: string;
-  runId: string;
-  taskKey: string;
-  publicBranch: string;
-  worktreePath: string;
-  remotePath: string;
-};
-
 async function seedWorkbenchGitFixture(
   pool: Pool,
   userId: string,
-): Promise<WorkbenchGitFixtureRecord> {
+): Promise<RunRecords["workbenchGit"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -2178,8 +1752,7 @@ async function seedWorkbenchGitFixture(
   const remotePath = `${RUNTIME_ROOT}/${ids.project}.origin.git`;
   // Under MAISTER_WORKTREES_ROOT, like m27's (the lifecycle containment guard).
   const worktreeRoot = path.join(
-    process.env.MAISTER_WORKTREES_ROOT ??
-      path.resolve("e2e/.runtime/worktrees"),
+    resolveTestWorktreesRoot("e2e", process.env),
     ids.project,
   );
   const worktreePath = path.join(worktreeRoot, "run");
@@ -2329,7 +1902,8 @@ async function seedWorkbenchGitFixture(
 async function seedM11aFixture(
   pool: Pool,
   userId: string,
-): Promise<FixtureRecord> {
+  projectSlug: string,
+): Promise<ReviewRecords["m11a"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -2343,7 +1917,6 @@ async function seedM11aFixture(
   const repoPath = `${RUNTIME_ROOT}/${ids.project}`;
   const worktreePath = `${repoPath}/.worktrees/e2e-review`;
 
-  await pool.query(`DELETE FROM projects WHERE slug = $1`, [M11A_SLUG]);
   await provisionWorktree(repoPath, worktreePath, M11A_BRANCH);
 
   await pool.query(
@@ -2351,7 +1924,7 @@ async function seedM11aFixture(
      VALUES ($1, $2, $3, $4, $5, 'E' || upper(substr(md5(random()::text), 1, 8)))`,
     [
       ids.project,
-      M11A_SLUG,
+      projectSlug,
       "MAIster E2E",
       repoPath,
       `${repoPath}/maister.yaml`,
@@ -2417,216 +1990,8 @@ async function seedM11aFixture(
   return {
     runId: ids.run,
     hitlRequestId: ids.hitl,
-    projectSlug: M11A_SLUG,
+    projectSlug,
     branch: M11A_BRANCH,
-    worktreePath,
-  };
-}
-
-// ADR-252 (E2E-RWS-06): Human Gate rework session selection, full rework
-// (fresh-attempt), and Run UI output-repair history visibility.
-async function seedOutputRepairReworkFixture(
-  pool: Pool,
-  userId: string,
-): Promise<FixtureRecord> {
-  const ids = {
-    project: randomUUID(),
-    runner: randomUUID(),
-    flow: randomUUID(),
-    task: randomUUID(),
-    run: randomUUID(),
-    workspace: randomUUID(),
-    hitl: randomUUID(),
-    member: randomUUID(),
-    implAttempt: randomUUID(),
-    reviewAttempt: randomUUID(),
-  };
-  const repoPath = `${RUNTIME_ROOT}/${ids.project}`;
-  const worktreePath = `${repoPath}/.worktrees/e2e-output-repair-rework`;
-
-  await pool.query(`DELETE FROM projects WHERE slug = $1`, [
-    OUTPUT_REPAIR_REWORK_SLUG,
-  ]);
-  await provisionWorktree(repoPath, worktreePath, OUTPUT_REPAIR_REWORK_BRANCH);
-  const { stdout: baseShaRaw } = await execFileAsync("git", [
-    "-C",
-    worktreePath,
-    "rev-parse",
-    "HEAD",
-  ]);
-  const baseSha = baseShaRaw.trim();
-
-  writeFileSync(
-    path.join(worktreePath, "implementation.ts"),
-    "export const repaired = true;\n",
-  );
-  await execFileAsync("git", ["-C", worktreePath, "add", "."]);
-  await execFileAsync("git", [
-    "-C",
-    worktreePath,
-    "commit",
-    "-m",
-    "implement with repaired output",
-  ]);
-
-  await pool.query(
-    `INSERT INTO projects (id, slug, name, repo_path, maister_yaml_path, task_key)
-     VALUES ($1, $2, $3, $4, $5, 'E' || upper(substr(md5(random()::text), 1, 8)))`,
-    [
-      ids.project,
-      OUTPUT_REPAIR_REWORK_SLUG,
-      "MAIster E2E Output Repair",
-      repoPath,
-      `${repoPath}/maister.yaml`,
-    ],
-  );
-  await pool.query(
-    `INSERT INTO platform_acp_runners
-       (id, adapter, capability_agent, model, provider, permission_policy,
-        readiness_status, readiness_reasons, enabled)
-     VALUES ($1, 'claude', 'claude', 'claude-sonnet-4-6',
-        '{"kind":"anthropic"}'::jsonb, 'default', 'Ready', '[]'::jsonb, true)
-     ON CONFLICT (id) DO NOTHING`,
-    [ids.runner],
-  );
-  await pool.query(
-    `INSERT INTO flows (id, project_id, flow_ref_id, source, version, installed_path, manifest, schema_version)
-     VALUES ($1, $2, 'output-repair-rework', $3, 'v0.0.1', $4, $5, 1)`,
-    [
-      ids.flow,
-      ids.project,
-      "github.com/maister/e2e-output-repair-rework",
-      `${RUNTIME_ROOT}/flows/output-repair-rework@v0.0.1`,
-      JSON.stringify(OUTPUT_REPAIR_REWORK_MANIFEST),
-    ],
-  );
-  await pool.query(
-    `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id, status, stage)
-     VALUES ($1, $2, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = $2), $3, $4, $5, 'InFlight', 'Backlog')`,
-    [
-      ids.task,
-      ids.project,
-      "E2E output repair and rework session selection",
-      "Implement feature and verify declared outputs.",
-      ids.flow,
-    ],
-  );
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version)
-     VALUES ($1, $2, $3, $4, 'NeedsInput', 'review', 'v0.0.1')`,
-    [ids.run, ids.task, ids.project, ids.flow],
-  );
-  await seedDefaultRunSession(pool, {
-    capabilityAgent: "claude",
-    runId: ids.run,
-    runnerId: ids.runner,
-    runnerSnapshot: e2eClaudeRunnerSnapshot(ids.runner),
-  });
-  await pool.query(
-    `INSERT INTO workspaces (id, run_id, project_id, branch, worktree_path, parent_repo_path)
-     VALUES ($1, $2, $3, $4, $5, $6)`,
-    [
-      ids.workspace,
-      ids.run,
-      ids.project,
-      OUTPUT_REPAIR_REWORK_BRANCH,
-      worktreePath,
-      repoPath,
-    ],
-  );
-
-  const nowIso = new Date().toISOString();
-  const outputRepairLedger = {
-    schemaVersion: 1,
-    status: "repaired",
-    maxTurns: 2,
-    usedTurns: 1,
-    originalFailure: {
-      deficiencies: [
-        {
-          code: "structured_field_missing",
-          recoverable: true,
-          fieldPath: "/summary",
-          summary: "missing required property summary",
-        },
-      ],
-      summary: "missing required property summary",
-      detectedAt: nowIso,
-    },
-    rounds: [
-      {
-        round: 1,
-        promptOrdinal: 1,
-        commandId: randomUUID(),
-        sessionMode: "live_reuse",
-        promptSha256: "a".repeat(64),
-        promptBytes: 420,
-        startedAt: nowIso,
-        endedAt: nowIso,
-        deficienciesRequested: [
-          {
-            code: "structured_field_missing",
-            recoverable: true,
-            fieldPath: "/summary",
-            summary: "missing required property summary",
-          },
-        ],
-        outcome: "repaired",
-        durationMs: 1200,
-      },
-    ],
-    disposition: "repaired",
-  };
-  const privateSnapshot = {
-    schemaVersion: 1,
-    pendingPrompt: {
-      round: 1,
-      deltaText: "PRIVATE_SNAPSHOT_DO_NOT_LEAK",
-      deltaSha256: "a".repeat(64),
-    },
-  };
-
-  await pool.query(
-    `INSERT INTO node_attempts
-       (id, run_id, node_id, node_type, attempt, status, acp_session_id, checkpoint_ref,
-        action_prompt_ordinal, output_repair, output_repair_snapshot, started_at, ended_at)
-     VALUES ($1, $2, 'implement', 'ai_coding', 1, 'Succeeded', $3, $4, 1, $5::jsonb, $6::jsonb,
-       now() - interval '2 minutes', now() - interval '1 minute')`,
-    [
-      ids.implAttempt,
-      ids.run,
-      "sess-e2e-impl-secret-token",
-      baseSha,
-      JSON.stringify(outputRepairLedger),
-      JSON.stringify(privateSnapshot),
-    ],
-  );
-  await pool.query(
-    `INSERT INTO node_attempts (id, run_id, node_id, node_type, attempt, status, started_at)
-     VALUES ($1, $2, 'review', 'human', 1, 'NeedsInput', now() - interval '30 seconds')`,
-    [ids.reviewAttempt, ids.run],
-  );
-  await pool.query(
-    `INSERT INTO hitl_requests (id, run_id, step_id, kind, schema, prompt)
-     VALUES ($1, $2, 'review', 'human', $3, $4)`,
-    [
-      ids.hitl,
-      ids.run,
-      JSON.stringify(OUTPUT_REPAIR_REWORK_REVIEW_SCHEMA),
-      "Review repaired output. Approve, or request rework with workspace and session controls.",
-    ],
-  );
-  await pool.query(
-    `INSERT INTO project_members (id, project_id, user_id, role)
-     VALUES ($1, $2, $3, 'owner')`,
-    [ids.member, ids.project, userId],
-  );
-
-  return {
-    runId: ids.run,
-    hitlRequestId: ids.hitl,
-    projectSlug: OUTPUT_REPAIR_REWORK_SLUG,
-    branch: OUTPUT_REPAIR_REWORK_BRANCH,
     worktreePath,
   };
 }
@@ -2634,7 +1999,7 @@ async function seedOutputRepairReworkFixture(
 async function seedM12EvidenceFixture(
   pool: Pool,
   userId: string,
-): Promise<M12FixtureRecord> {
+): Promise<ReviewRecords["m12"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -2696,11 +2061,15 @@ async function seedM12EvidenceFixture(
      VALUES ($1, $2, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = $2), $3, $4, $5, 'InFlight', 'Backlog')`,
     [ids.task, ids.project, "E2E evidence graph", "do the thing", ids.flow],
   );
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-     VALUES ($1, $2, $3, $4, 'NeedsInput', 'review', 'v0.0.1', now())`,
-    [ids.run, ids.task, ids.project, ids.flow],
-  );
+  await insertUnpinnedFlowRun(pool, {
+    id: ids.run,
+    taskId: ids.task,
+    projectId: ids.project,
+    flowId: ids.flow,
+    status: "NeedsInput",
+    currentStepId: "review",
+    flowVersion: "v0.0.1",
+  });
   await seedDefaultRunSession(pool, {
     capabilityAgent: "claude",
     runId: ids.run,
@@ -2851,7 +2220,7 @@ async function seedM12EvidenceFixture(
 async function seedM11bFixture(
   pool: Pool,
   userId: string,
-): Promise<FixtureRecord> {
+): Promise<ReviewRecords["m11b"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -2912,11 +2281,15 @@ async function seedM11bFixture(
      VALUES ($1, $2, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = $2), $3, $4, $5, 'InFlight', 'Backlog')`,
     [ids.task, ids.project, "E2E manual takeover", "do the thing", ids.flow],
   );
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-     VALUES ($1, $2, $3, $4, 'NeedsInput', $5, 'v0.0.1', now())`,
-    [ids.run, ids.task, ids.project, ids.flow, M11B_REVIEW_NODE],
-  );
+  await insertUnpinnedFlowRun(pool, {
+    id: ids.run,
+    taskId: ids.task,
+    projectId: ids.project,
+    flowId: ids.flow,
+    status: "NeedsInput",
+    currentStepId: M11B_REVIEW_NODE,
+    flowVersion: "v0.0.1",
+  });
   await seedDefaultRunSession(pool, {
     capabilityAgent: "claude",
     runId: ids.run,
@@ -2983,7 +2356,7 @@ async function seedM11bFixture(
 async function seedAdr159ReworkClaimFixture(
   pool: Pool,
   userId: string,
-): Promise<FixtureRecord> {
+): Promise<ReviewRecords["adr160"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -3042,11 +2415,15 @@ async function seedAdr159ReworkClaimFixture(
     [ids.task, ids.project, "E2E rework claim", "do the thing", ids.flow],
   );
   // Review with a NULL cursor — the state runGraph leaves behind.
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-     VALUES ($1, $2, $3, $4, 'Review', NULL, 'v0.0.1', now())`,
-    [ids.run, ids.task, ids.project, ids.flow],
-  );
+  await insertUnpinnedFlowRun(pool, {
+    id: ids.run,
+    taskId: ids.task,
+    projectId: ids.project,
+    flowId: ids.flow,
+    status: "Review",
+    currentStepId: null,
+    flowVersion: "v0.0.1",
+  });
   await seedDefaultRunSession(pool, {
     capabilityAgent: "claude",
     runId: ids.run,
@@ -3099,8 +2476,6 @@ async function seedAdr159ReworkClaimFixture(
 
   return {
     runId: ids.run,
-    // No open HITL in this fixture; the field is part of the shared record shape.
-    hitlRequestId: ids.reviewAttempt,
     projectSlug: ADR159_SLUG,
     branch: ADR159_BRANCH,
     worktreePath,
@@ -3111,7 +2486,7 @@ async function seedAdr159ReworkClaimFixture(
 async function seedAdr160NodeInterruptFixture(
   pool: Pool,
   userId: string,
-): Promise<FixtureRecord> {
+): Promise<ReviewRecords["adr161"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -3168,11 +2543,15 @@ async function seedAdr160NodeInterruptFixture(
      VALUES ($1, $2, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = $2), $3, $4, $5, 'InFlight', 'Backlog')`,
     [ids.task, ids.project, "E2E node interrupt", "do the thing", ids.flow],
   );
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-     VALUES ($1, $2, $3, $4, 'NeedsInput', $5, 'v0.0.1', now())`,
-    [ids.run, ids.task, ids.project, ids.flow, ADR160_NODE],
-  );
+  await insertUnpinnedFlowRun(pool, {
+    id: ids.run,
+    taskId: ids.task,
+    projectId: ids.project,
+    flowId: ids.flow,
+    status: "NeedsInput",
+    currentStepId: ADR160_NODE,
+    flowVersion: "v0.0.1",
+  });
   await seedDefaultRunSession(pool, {
     capabilityAgent: "claude",
     runId: ids.run,
@@ -3289,7 +2668,7 @@ async function seedReviewCommentsFixture(
   pool: Pool,
   user: UserFixture,
   projectSlug: string,
-): Promise<ReviewCommentsFixtureRecord> {
+): Promise<ReviewRecords["reviewComments"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -3311,8 +2690,6 @@ async function seedReviewCommentsFixture(
   };
   const repoPath = `${RUNTIME_ROOT}/${ids.project}`;
   const worktreePath = `${repoPath}/.worktrees/e2e-review-comments`;
-
-  await pool.query(`DELETE FROM projects WHERE slug = $1`, [projectSlug]);
 
   const { baseCommit } = await provisionReviewCommentsRepo(
     repoPath,
@@ -3356,11 +2733,15 @@ async function seedReviewCommentsFixture(
      VALUES ($1, $2, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = $2), $3, $4, $5, 'InFlight', 'Backlog')`,
     [ids.task, ids.project, "E2E review comments", "do the thing", ids.flow],
   );
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-     VALUES ($1, $2, $3, $4, 'NeedsInput', 'review', 'v0.0.1', now())`,
-    [ids.run, ids.task, ids.project, ids.flow],
-  );
+  await insertUnpinnedFlowRun(pool, {
+    id: ids.run,
+    taskId: ids.task,
+    projectId: ids.project,
+    flowId: ids.flow,
+    status: "NeedsInput",
+    currentStepId: "review",
+    flowVersion: "v0.0.1",
+  });
   await seedDefaultRunSession(pool, {
     capabilityAgent: "claude",
     runId: ids.run,
@@ -3747,7 +3128,7 @@ async function seedLaunchableProjectFixture(
 // its active clarification remains actionable through the task-bound HITL row.
 // Keeping this project separate prevents a visibility test from changing the
 // ordering or count assumptions of existing Inbox fixtures.
-async function seedHumanAskFixture(
+export async function seedHumanAskFixture(
   pool: Pool,
   userId: string,
 ): Promise<HumanAskFixture> {
@@ -3852,7 +3233,7 @@ async function seedHumanAskFixture(
   };
 }
 
-async function createRegistrationFixture(): Promise<RegistrationFixture> {
+export async function createRegistrationFixture(): Promise<E2ERegistrationFixture> {
   const repoPath = path.join(RUNTIME_ROOT, "repos", REGISTRATION_SLUG);
   const duplicateRepoPath = path.join(
     RUNTIME_ROOT,
@@ -3890,7 +3271,7 @@ async function createRegistrationFixture(): Promise<RegistrationFixture> {
 async function seedM11cVisibleFixture(
   pool: Pool,
   userId: string,
-): Promise<FixtureRecord> {
+): Promise<ReviewRecords["m11cVisible"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -3993,7 +3374,7 @@ async function seedM11cVisibleFixture(
 async function seedM11cRefuseFixture(
   pool: Pool,
   userId: string,
-): Promise<RefuseFixtureRecord> {
+): Promise<ReviewRecords["m11cRefuse"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -4117,24 +3498,10 @@ async function seedM11cRefuseFixture(
   };
 }
 
-type M19FixtureRecord = {
-  projectId: string;
-  projectSlug: string;
-  repoPath: string;
-  crashedRunId: string;
-  crashedBranch: string;
-  notRecoverableRunId: string;
-  notRecoverableBranch: string;
-  warningRunId: string;
-  warningBranch: string;
-  dueRunId: string;
-  dueBranch: string;
-};
-
 async function seedM19Fixture(
   pool: Pool,
   userId: string,
-): Promise<M19FixtureRecord> {
+): Promise<RunRecords["m19"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -4150,18 +3517,10 @@ async function seedM19Fixture(
     notRecoverableAttempt: randomUUID(),
     warningTask: randomUUID(),
     warningRun: randomUUID(),
-    warningWorkspace: randomUUID(),
     dueTask: randomUUID(),
     dueRun: randomUUID(),
-    dueWorkspace: randomUUID(),
   };
   const repoPath = `${RUNTIME_ROOT}/${ids.project}`;
-  const now = Date.now();
-  const DAY_MS = 86_400_000;
-  // gcWarningDays defaults to 2 → warning deadline 1 day out (inside window).
-  const warningRemovalAt = new Date(now + 1 * DAY_MS).toISOString();
-  // due deadline already past → ttlState "due".
-  const dueRemovalAt = new Date(now - 1 * DAY_MS).toISOString();
 
   await pool.query(`DELETE FROM projects WHERE slug = $1`, [M19_SLUG]);
 
@@ -4303,67 +3662,28 @@ async function seedM19Fixture(
     ],
   );
 
-  // (2) Abandoned run, workspace removal inside the warning window.
-  await pool.query(
-    `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id, status, stage)
-     VALUES ($1, $2, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = $2), $3, $4, $5, 'Abandoned', 'Backlog')`,
-    [ids.warningTask, ids.project, "E2E ttl warning", "do the thing", ids.flow],
-  );
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at, ended_at)
-     VALUES ($1, $2, $3, $4, 'Abandoned', $5, 'v0.0.1', now(), now())`,
-    [ids.warningRun, ids.warningTask, ids.project, ids.flow, M19_AGENT_NODE],
-  );
-  await seedDefaultRunSession(pool, {
-    capabilityAgent: "claude",
-    runId: ids.warningRun,
-    runnerId: ids.runner,
-    runnerSnapshot: e2eClaudeRunnerSnapshot(ids.runner),
-  });
-  await pool.query(
-    `INSERT INTO workspaces (id, run_id, project_id, branch, worktree_path, parent_repo_path, scheduled_removal_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-    [
-      ids.warningWorkspace,
-      ids.warningRun,
-      ids.project,
-      M19_WARNING_BRANCH,
-      `${repoPath}/.worktrees/m19-warning`,
-      repoPath,
-      warningRemovalAt,
-    ],
-  );
-
-  // (3) Abandoned run, workspace removal deadline already past (due).
-  await pool.query(
-    `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id, status, stage)
-     VALUES ($1, $2, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = $2), $3, $4, $5, 'Abandoned', 'Backlog')`,
-    [ids.dueTask, ids.project, "E2E ttl due", "do the thing", ids.flow],
-  );
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at, ended_at)
-     VALUES ($1, $2, $3, $4, 'Abandoned', $5, 'v0.0.1', now(), now())`,
-    [ids.dueRun, ids.dueTask, ids.project, ids.flow, M19_AGENT_NODE],
-  );
-  await seedDefaultRunSession(pool, {
-    capabilityAgent: "claude",
-    runId: ids.dueRun,
-    runnerId: ids.runner,
-    runnerSnapshot: e2eClaudeRunnerSnapshot(ids.runner),
-  });
-  await pool.query(
-    `INSERT INTO workspaces (id, run_id, project_id, branch, worktree_path, parent_repo_path, scheduled_removal_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-    [
-      ids.dueWorkspace,
-      ids.dueRun,
-      ids.project,
-      M19_DUE_BRANCH,
-      `${repoPath}/.worktrees/m19-due`,
-      repoPath,
-      dueRemovalAt,
-    ],
-  );
+  // Terminal history only. The TTL reader owns both disposable workspaces.
+  for (const [taskId, runId, title] of [
+    [ids.warningTask, ids.warningRun, "E2E ttl warning"],
+    [ids.dueTask, ids.dueRun, "E2E ttl due"],
+  ] as const) {
+    await pool.query(
+      `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id, status, stage)
+       VALUES ($1, $2, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = $2), $3, $4, $5, 'Abandoned', 'Backlog')`,
+      [taskId, ids.project, title, "do the thing", ids.flow],
+    );
+    await pool.query(
+      `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at, ended_at)
+       VALUES ($1, $2, $3, $4, 'Abandoned', $5, 'v0.0.1', now(), now())`,
+      [runId, taskId, ids.project, ids.flow, M19_AGENT_NODE],
+    );
+    await seedDefaultRunSession(pool, {
+      capabilityAgent: "claude",
+      runId,
+      runnerId: ids.runner,
+      runnerSnapshot: e2eClaudeRunnerSnapshot(ids.runner),
+    });
+  }
 
   return {
     projectId: ids.project,
@@ -4383,7 +3703,7 @@ async function seedM19Fixture(
 async function seedM15Fixture(
   pool: Pool,
   userId: string,
-): Promise<M15FixtureRecord> {
+): Promise<ReviewRecords["m15"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -4454,11 +3774,15 @@ async function seedM15Fixture(
       ids.flow,
     ],
   );
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-     VALUES ($1, $2, $3, $4, 'Review', 'review', 'v0.0.1', now())`,
-    [ids.failedRun, ids.failedTask, ids.project, ids.flow],
-  );
+  await insertUnpinnedFlowRun(pool, {
+    id: ids.failedRun,
+    taskId: ids.failedTask,
+    projectId: ids.project,
+    flowId: ids.flow,
+    status: "Review",
+    currentStepId: "review",
+    flowVersion: "v0.0.1",
+  });
   await seedDefaultRunSession(pool, {
     capabilityAgent: "claude",
     runId: ids.failedRun,
@@ -4515,11 +3839,15 @@ async function seedM15Fixture(
       ids.flow,
     ],
   );
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-     VALUES ($1, $2, $3, $4, 'Review', 'review', 'v0.0.1', now())`,
-    [ids.overriddenRun, ids.overriddenTask, ids.project, ids.flow],
-  );
+  await insertUnpinnedFlowRun(pool, {
+    id: ids.overriddenRun,
+    taskId: ids.overriddenTask,
+    projectId: ids.project,
+    flowId: ids.flow,
+    status: "Review",
+    currentStepId: "review",
+    flowVersion: "v0.0.1",
+  });
   await seedDefaultRunSession(pool, {
     capabilityAgent: "claude",
     runId: ids.overriddenRun,
@@ -4592,7 +3920,7 @@ type M16FixtureRecord = ProjectFixture & {
   gateId: string;
 };
 
-async function seedM16Fixture(
+export async function seedM16Fixture(
   pool: Pool,
   userId: string,
 ): Promise<M16FixtureRecord> {
@@ -4644,11 +3972,15 @@ async function seedM16Fixture(
      VALUES ($1, $2, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = $2), $3, $4, $5, 'InFlight', 'Backlog')`,
     [ids.task, base.projectId, "M16 external review", "do the thing", ids.flow],
   );
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-     VALUES ($1, $2, $3, $4, 'NeedsInput', 'review', 'v0.0.1', now())`,
-    [ids.run, ids.task, base.projectId, ids.flow],
-  );
+  await insertUnpinnedFlowRun(pool, {
+    id: ids.run,
+    taskId: ids.task,
+    projectId: base.projectId,
+    flowId: ids.flow,
+    status: "NeedsInput",
+    currentStepId: "review",
+    flowVersion: "v0.0.1",
+  });
   await seedDefaultRunSession(pool, {
     capabilityAgent: "claude",
     runId: ids.run,
@@ -4718,33 +4050,6 @@ async function seedM16Fixture(
 
 // --- M17 Fixture type and seeding function --------------------------------
 
-type M17FixtureRecord = {
-  project1Slug: string;
-  project1Id: string;
-  project1RunId: string;
-  project1HitlId: string;
-  project1Branch: string;
-  project2Slug: string;
-  project2Id: string;
-  project2RunId: string;
-  project2HitlId: string;
-  project2Branch: string;
-};
-
-type PlanReviewFixtureRecord = {
-  projectSlug: string;
-  runId: string;
-  taskTitle: string;
-};
-
-type BudgetForkFixtureRecord = {
-  projectSlug: string;
-  projectId: string;
-  runId: string;
-  hitlRequestId: string;
-  taskTitle: string;
-};
-
 const BUDGET_FORK_SLUG = "e2e-budget-fork";
 const BUDGET_FORK_BRANCH = "maister/e2e-budget-fork";
 const BUDGET_FORK_TASK_TITLE = "Budget Fork Decision";
@@ -4760,7 +4065,7 @@ const BUDGET_FORK_SCHEMA = {
 async function seedM17Fixture(
   pool: Pool,
   _userId: string,
-): Promise<M17FixtureRecord> {
+): Promise<RunRecords["m17"]> {
   const ids = {
     project1: randomUUID(),
     executor1: randomUUID(),
@@ -4827,11 +4132,15 @@ async function seedM17Fixture(
       ids.flow1,
     ],
   );
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-     VALUES ($1, $2, $3, $4, 'NeedsInput', 'review', 'v0.0.1', now())`,
-    [ids.run1, ids.task1, ids.project1, ids.flow1],
-  );
+  await insertUnpinnedFlowRun(pool, {
+    id: ids.run1,
+    taskId: ids.task1,
+    projectId: ids.project1,
+    flowId: ids.flow1,
+    status: "NeedsInput",
+    currentStepId: "review",
+    flowVersion: "v0.0.1",
+  });
   await seedDefaultRunSession(pool, {
     capabilityAgent: "claude",
     runId: ids.run1,
@@ -4906,11 +4215,15 @@ async function seedM17Fixture(
       ids.flow2,
     ],
   );
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-     VALUES ($1, $2, $3, $4, 'NeedsInput', 'review', 'v0.0.1', now())`,
-    [ids.run2, ids.task2, ids.project2, ids.flow2],
-  );
+  await insertUnpinnedFlowRun(pool, {
+    id: ids.run2,
+    taskId: ids.task2,
+    projectId: ids.project2,
+    flowId: ids.flow2,
+    status: "NeedsInput",
+    currentStepId: "review",
+    flowVersion: "v0.0.1",
+  });
   await seedDefaultRunSession(pool, {
     capabilityAgent: "claude",
     runId: ids.run2,
@@ -4973,138 +4286,10 @@ async function seedM17Fixture(
   };
 }
 
-async function seedPlanReviewFixture(
-  pool: Pool,
-): Promise<PlanReviewFixtureRecord> {
-  const ids = {
-    artifact: randomUUID(),
-    flow: randomUUID(),
-    parentHitl: randomUUID(),
-    project: randomUUID(),
-    run: randomUUID(),
-    task: randomUUID(),
-    workspace: randomUUID(),
-    decisionA: randomUUID(),
-    decisionB: randomUUID(),
-  };
-  const repoPath = `${RUNTIME_ROOT}/${ids.project}`;
-  const worktreePath = `${repoPath}/.worktrees/e2e-plan-review`;
-  const parentSchema = {
-    review: true,
-    allowedDecisions: ["approve", "rework"],
-    transitions: { approve: "done", rework: "implement" },
-    reworkTargets: ["implement"],
-    workspacePolicies: ["keep"],
-    planReview: {
-      sourceArtifactId: ids.artifact,
-      answersVar: "plan_answers",
-      assumptions: [],
-      decisions: [{ id: "database" }, { id: "resume" }],
-    },
-  };
-
-  await pool.query(`DELETE FROM projects WHERE slug = $1`, [PLAN_REVIEW_SLUG]);
-  await pool.query(
-    `INSERT INTO projects (id, slug, name, repo_path, maister_yaml_path, task_key)
-     VALUES ($1, $2, 'MAIster E2E Plan Review', $3, $4, 'E' || upper(substr(md5(random()::text), 1, 8)))`,
-    [ids.project, PLAN_REVIEW_SLUG, repoPath, `${repoPath}/maister.yaml`],
-  );
-  await pool.query(
-    `INSERT INTO flows (id, project_id, flow_ref_id, source, version, installed_path, manifest, schema_version)
-     VALUES ($1, $2, 'plan-review', 'github.com/maister/plan-review', 'v0.0.1', $3, $4, 1)`,
-    [
-      ids.flow,
-      ids.project,
-      `${RUNTIME_ROOT}/flows/plan-review@v0.0.1`,
-      JSON.stringify(M17_MANIFEST),
-    ],
-  );
-  await pool.query(
-    `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id, status, stage)
-     VALUES ($1, $2, 1, $3, 'Review this plan', $4, 'InFlight', 'InFlight')`,
-    [ids.task, ids.project, PLAN_REVIEW_TASK_TITLE, ids.flow],
-  );
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-     VALUES ($1, $2, $3, $4, 'NeedsInput', 'review', 'v0.0.1', now())`,
-    [ids.run, ids.task, ids.project, ids.flow],
-  );
-  await seedDefaultRunSession(pool, {
-    capabilityAgent: "claude",
-    runId: ids.run,
-    runnerId: PLATFORM_DEFAULT_RUNNER_ID,
-    runnerSnapshot: e2eClaudeRunnerSnapshot(PLATFORM_DEFAULT_RUNNER_ID),
-  });
-  await pool.query(
-    `INSERT INTO workspaces (id, run_id, project_id, branch, worktree_path, parent_repo_path)
-     VALUES ($1, $2, $3, 'maister/e2e-plan-review', $4, $5)`,
-    [ids.workspace, ids.run, ids.project, worktreePath, repoPath],
-  );
-  await pool.query(
-    `INSERT INTO artifact_instances (
-      id, run_id, artifact_def_id, node_id, attempt, kind, producer, locator, validity
-    ) VALUES ($1, $2, 'plan-review', 'implement', 1, 'plan', 'runner', $3, 'current')`,
-    [
-      ids.artifact,
-      ids.run,
-      JSON.stringify({ kind: "file", path: "artifacts/plan-review.json" }),
-    ],
-  );
-  await pool.query(
-    `INSERT INTO hitl_requests (id, run_id, step_id, kind, schema, prompt)
-     VALUES ($1, $2, 'review', 'human', $3, 'Review the plan')`,
-    [ids.parentHitl, ids.run, JSON.stringify(parentSchema)],
-  );
-  await pool.query(
-    `INSERT INTO hitl_requests (
-      id, run_id, step_id, kind, schema, prompt, parent_hitl_request_id, source_artifact_id, decision_id
-    ) VALUES
-      ($1, $2, 'review', 'decision_request', $3, 'Choose a database', $4, $5, 'database'),
-      ($6, $2, 'review', 'decision_request', $7, 'Choose a resume mode', $4, $5, 'resume')`,
-    [
-      ids.decisionA,
-      ids.run,
-      JSON.stringify({
-        version: 1,
-        sourceArtifactId: ids.artifact,
-        decisionId: "database",
-        question: "Choose a database",
-        options: [
-          { id: "postgres", label: "Postgres", consequences: "Transactional" },
-          { id: "files", label: "Files", consequences: "Separate protocol" },
-        ],
-      }),
-      ids.parentHitl,
-      ids.artifact,
-      ids.decisionB,
-      JSON.stringify({
-        version: 1,
-        sourceArtifactId: ids.artifact,
-        decisionId: "resume",
-        question: "Choose a resume mode",
-        options: [
-          { id: "graph", label: "Graph", consequences: "Cap-safe" },
-          {
-            id: "checkpoint",
-            label: "Checkpoint",
-            consequences: "Requires a later resume",
-          },
-        ],
-      }),
-    ],
-  );
-
-  return {
-    projectSlug: PLAN_REVIEW_SLUG,
-    runId: ids.run,
-    taskTitle: PLAN_REVIEW_TASK_TITLE,
-  };
-}
-
 async function seedBudgetForkFixture(
   pool: Pool,
   _userId: string,
-): Promise<BudgetForkFixtureRecord> {
+): Promise<RunRecords["budgetFork"]> {
   const ids = {
     project: randomUUID(),
     flow: randomUUID(),
@@ -5272,17 +4457,6 @@ const M40_MANIFEST = {
   ],
 };
 
-type M40FixtureRecord = {
-  projectSlug: string;
-  projectId: string;
-  repetitionRunId: string;
-  repetitionHitlId: string;
-  repetitionTaskTitle: string;
-  noProgressRunId: string;
-  noProgressHitlId: string;
-  noProgressTaskTitle: string;
-};
-
 async function seedM40HookTripRun(
   pool: Pool,
   projectId: string,
@@ -5307,11 +4481,15 @@ async function seedM40HookTripRun(
      VALUES ($1, $2, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = $2), $3, $4, $5, 'InFlight', 'Backlog')`,
     [ids.task, projectId, taskTitle, "Loop on a boring task", flowId],
   );
-  await pool.query(
-    `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-     VALUES ($1, $2, $3, $4, 'NeedsInput', 'implement', 'v0.0.1', now())`,
-    [ids.run, ids.task, projectId, flowId],
-  );
+  await insertUnpinnedFlowRun(pool, {
+    id: ids.run,
+    taskId: ids.task,
+    projectId,
+    flowId,
+    status: "NeedsInput",
+    currentStepId: "implement",
+    flowVersion: "v0.0.1",
+  });
   await seedDefaultRunSession(pool, {
     capabilityAgent: "claude",
     runId: ids.run,
@@ -5340,7 +4518,7 @@ async function seedM40HookTripRun(
 async function seedM40Fixture(
   pool: Pool,
   _userId: string,
-): Promise<M40FixtureRecord> {
+): Promise<RunRecords["m40"]> {
   const projectId = randomUUID();
   const flowId = randomUUID();
   const repoPath = `${RUNTIME_ROOT}/${projectId}`;
@@ -5466,19 +4644,10 @@ const CAP_ENFORCE_MANIFEST = {
   ],
 };
 
-type CapabilityEnforcementFixtureRecord = {
-  projectSlug: string;
-  projectId: string;
-  runId: string;
-  hitlId: string;
-  taskTitle: string;
-  nodeId: string;
-};
-
 async function seedCapabilityEnforcementFixture(
   pool: Pool,
   _userId: string,
-): Promise<CapabilityEnforcementFixtureRecord> {
+): Promise<RunRecords["capabilityEnforcement"]> {
   const projectId = randomUUID();
   const flowId = randomUUID();
   const repoPath = `${RUNTIME_ROOT}/${projectId}`;
@@ -5532,34 +4701,6 @@ async function seedCapabilityEnforcementFixture(
     nodeId: CAP_ENFORCE_NODE,
   };
 }
-
-// The M18 fixture carries the three Review run ids (one per promotion scenario)
-// plus the target branch + the pre-seeded PR display fields, so the e2e spec can
-// navigate each run-detail page and assert the promote / conflict / PR-display
-// surfaces deterministically.
-type M18FixtureRecord = {
-  projectSlug: string;
-  repoPath: string;
-  mergeRunId: string;
-  mergeBranch: string;
-  mergeTargetBranch: string;
-  conflictRunId: string;
-  conflictBranch: string;
-  conflictTargetBranch: string;
-  prRunId: string;
-  prBranch: string;
-  prUrl: string;
-  prNumber: number;
-};
-
-type M27FixtureRecord = {
-  projectSlug: string;
-  repoPath: string;
-  flowRunId: string;
-  scratchRunId: string;
-  flowBranch: string;
-  scratchBranch: string;
-};
 
 // Build one run-branch worktree per scenario, off that scenario's OWN target
 // branch, carrying a committed change. The base commit = the target HEAD the run
@@ -5728,7 +4869,7 @@ async function provisionM27Repo(args: {
 async function seedM18Fixture(
   pool: Pool,
   userId: string,
-): Promise<M18FixtureRecord> {
+): Promise<RunRecords["m18"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -5909,11 +5050,15 @@ async function seedM18Fixture(
        VALUES ($1, $2, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = $2), $3, $4, $5, 'InFlight', 'Backlog')`,
       [s.taskId, ids.project, s.taskTitle, "do the thing", ids.flow],
     );
-    await pool.query(
-      `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-       VALUES ($1, $2, $3, $4, 'Review', $5, 'v0.0.1', now())`,
-      [s.runId, s.taskId, ids.project, ids.flow, M18_REVIEW_NODE],
-    );
+    await insertUnpinnedFlowRun(pool, {
+      id: s.runId,
+      taskId: s.taskId,
+      projectId: ids.project,
+      flowId: ids.flow,
+      status: "Review",
+      currentStepId: M18_REVIEW_NODE,
+      flowVersion: "v0.0.1",
+    });
     await seedDefaultRunSession(pool, {
       capabilityAgent: "claude",
       runId: s.runId,
@@ -5983,7 +5128,7 @@ async function seedM18Fixture(
 async function seedM27Fixture(
   pool: Pool,
   userId: string,
-): Promise<M27FixtureRecord> {
+): Promise<RunRecords["m27"]> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -6013,8 +5158,7 @@ async function seedM27Fixture(
   // `.runtime/worktrees` use in the tree; every other seed already reads the
   // variable.
   const worktreeRoot = path.join(
-    process.env.MAISTER_WORKTREES_ROOT ??
-      path.resolve("e2e/.runtime/worktrees"),
+    resolveTestWorktreesRoot("e2e", process.env),
     ids.project,
   );
   const flowWorktreePath = path.join(worktreeRoot, "flow");
@@ -6165,19 +5309,6 @@ async function seedM27Fixture(
 // The M22 fixture carries the run id (workbench owner), the project slug (repo
 // tab), the current node id (current-node emphasis), a Succeeded node id (node
 // color), the run branch, and the seeded VIEWER credentials (member-gate proof).
-type M22FixtureRecord = {
-  projectSlug: string;
-  repoPath: string;
-  runId: string;
-  branch: string;
-  currentNode: string;
-  succeededNode: string;
-  oversizedFile: string;
-  reader: UserFixture;
-  viewerEmail: string;
-  viewerPassword: string;
-};
-
 // Build the M22 parent repo: base commit carrying README.md, src/app.ts, and an
 // oversized tracked blob; then a run branch off base with a committed change so
 // `diffRange(base...runBranch)` renders changed-files. Returns the base SHA.
@@ -6264,7 +5395,7 @@ async function seedM22Fixture(
   userId: string,
   viewer: UserFixture,
   reader: UserFixture,
-): Promise<M22FixtureRecord> {
+): Promise<E2EM22Fixture> {
   const ids = {
     project: randomUUID(),
     runner: randomUUID(),
@@ -6406,6 +5537,7 @@ async function seedM22Fixture(
 
   return {
     reader,
+    projectId: ids.project,
     projectSlug: M22_SLUG,
     repoPath,
     runId: ids.run,
@@ -6416,97 +5548,6 @@ async function seedM22Fixture(
     viewerEmail: viewer.email,
     viewerPassword: viewer.password,
   };
-}
-
-type M43CutoverFixtureRecord = {
-  runId: string;
-};
-
-async function seedM43CutoverFixture(
-  pool: Pool,
-  m22: M22FixtureRecord,
-): Promise<M43CutoverFixtureRecord> {
-  const ids = {
-    flow: randomUUID(),
-    task: randomUUID(),
-    run: randomUUID(),
-    workspace: randomUUID(),
-    session: randomUUID(),
-  };
-  const project = await pool.query<{ id: string; repo_path: string }>(
-    `SELECT id, repo_path FROM projects WHERE slug = $1`,
-    [m22.projectSlug],
-  );
-  const projectRow = project.rows[0];
-
-  if (!projectRow) throw new Error("M43 fixture requires the M22 project");
-
-  await pool.query(
-    `INSERT INTO flows
-     (id, project_id, flow_ref_id, source, version, installed_path, manifest, schema_version)
-     VALUES ($1, $2, 'legacy-cutover', 'e2e', 'v2.9.0', '/tmp/legacy-cutover',
-       '{"schemaVersion":1,"name":"Legacy cut-over","nodes":[]}'::jsonb, 1)`,
-    [ids.flow, projectRow.id],
-  );
-  await pool.query(
-    `INSERT INTO tasks
-       (id, project_id, number, title, prompt, flow_id, status, stage)
-     VALUES ($1, $2,
-       (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = $2),
-       'Legacy run closed by engine 3.0', 'Retained cut-over history', $3,
-       'Done', 'Backlog')`,
-    [ids.task, projectRow.id, ids.flow],
-  );
-  await pool.query(
-    `INSERT INTO runs
-       (id, task_id, project_id, flow_id, status, flow_version, ended_at)
-     VALUES ($1, $2, $3, $4, 'Failed', 'v2.9.0', now())`,
-    [ids.run, ids.task, projectRow.id, ids.flow],
-  );
-  await pool.query(
-    `INSERT INTO run_sessions
-       (id, run_id, session_name, runner_id, runner_resolution_tier,
-        capability_agent, runner_snapshot, acp_session_id, resolution_source)
-     SELECT $1, $2, session_name, runner_id, runner_resolution_tier,
-       capability_agent, runner_snapshot, NULL, resolution_source
-     FROM run_sessions
-     WHERE run_id = $3
-     ORDER BY updated_at DESC
-     LIMIT 1`,
-    [ids.session, ids.run, m22.runId],
-  );
-  await pool.query(
-    `INSERT INTO workspaces
-       (id, run_id, project_id, branch, worktree_path, parent_repo_path,
-        base_branch, target_branch)
-     VALUES ($1, $2, $3, 'main', $4, $4, 'main', 'main')`,
-    [ids.workspace, ids.run, projectRow.id, projectRow.repo_path],
-  );
-  // The post-M43 database trigger prevents creating a new legacy run. Build the
-  // historical row with a graph-shaped cache, then model the old stored cache
-  // after it is terminal. No run row is written against a legacy manifest.
-  await pool.query(
-    `UPDATE flows
-     SET manifest = '{"schemaVersion":1,"name":"Legacy cut-over","steps":[]}'::jsonb
-     WHERE id = $1`,
-    [ids.flow],
-  );
-  await pool.query(
-    `INSERT INTO domain_events
-       (kind, project_id, task_id, run_id, actor_type, payload, occurred_at)
-     VALUES ('run.failed', $1, $2, $3, 'system',
-       jsonb_build_object(
-         'runId', $3::text,
-         'taskId', $2::text,
-         'flowId', $4::text,
-         'runKind', 'flow',
-         'reason', 'legacy_steps_engine_3_cutover',
-         'source', 'upgrade_cutover'
-       ), now())`,
-    [projectRow.id, ids.task, ids.run, ids.flow],
-  );
-
-  return { runId: ids.run };
 }
 
 // --- Scratch detail fixture (M35 T3.5) -------------------------------------
@@ -6524,7 +5565,7 @@ type ScratchDetailFixtureRecord = {
   branch: string;
 };
 
-async function seedScratchDetailFixture(
+export async function seedScratchDetailFixture(
   pool: Pool,
   userId: string,
 ): Promise<ScratchDetailFixtureRecord> {
@@ -6639,28 +5680,6 @@ async function seedScratchDetailFixture(
   };
 }
 
-type M23FixtureRecord = {
-  projectId: string;
-  projectSlug: string;
-  flowId: string;
-  nodeId: string;
-  scratchRunId: string;
-  noCacheProjectSlug: string;
-  // ADR-178: one run per settled outcome bucket, and a project-less scratch
-  // run for the admin-only Platform row. No queued run: `Pending` is transient —
-  // the real scheduler promotes a Pending flow run the moment a slot frees (the
-  // cap is 64 here), and a task-less one fails its dispatch ("task not found")
-  // and strands as Running.
-  deliveredRunId: string;
-  prOpenRunId: string;
-  resultOnlyRunId: string;
-  failedRunId: string;
-  abandonedRunId: string;
-  crashedRunId: string;
-  platformScratchRunId: string;
-  thirdTaskId: string;
-};
-
 // --- M23 fixture: read-only Observatory metrics ----------------------------
 // ONE project with two flow runs carrying repeated check retries, failed
 // blocking gates, rework HITL rows, and log artifacts. No supervisor or
@@ -6711,7 +5730,7 @@ const M23_MANIFEST = {
 async function seedM23Fixture(
   pool: Pool,
   userId: string,
-): Promise<M23FixtureRecord> {
+): Promise<RunRecords["m23"]> {
   const ids = {
     project: randomUUID(),
     noCacheProject: randomUUID(),
@@ -7080,364 +6099,13 @@ async function seedM23Fixture(
   };
 }
 
-// --- M27 fixture: authored flow capability for the flow-graph editor ---------
-// ONE project with a DRAFT authored `flow` capability whose manifest compiles
-// (plan ai_coding -> review human), so the editor page renders the canvas +
-// diff tabs. The e2e adds a node via the toolbar, saves through the existing
-// updateAuthoredFlowAction form, and asserts persistence + the invalid-edit
-// hard-gate refusal.
-const M27_EDITOR_SLUG = "e2e-m27-editor";
-
-const M27_EDITOR_MANIFEST = {
-  schemaVersion: 1,
-  name: "M27 Editor Flow",
-  compat: { engine_min: "1.3.0" },
-  nodes: [
-    {
-      id: "plan",
-      type: "ai_coding",
-      action: { prompt: "Plan the work" },
-      transitions: { done: "review" },
-    },
-    { id: "review", type: "human", transitions: { approve: "done" } },
-  ],
-};
-
-const M27_FLOW_YAML = `schemaVersion: 1
-name: M27 Editor Flow
-compat:
-  engine_min: "1.3.0"
-nodes:
-  - id: plan
-    type: ai_coding
-    action:
-      prompt: Plan the work
-    transitions:
-      done: review
-  - id: review
-    type: human
-    transitions:
-      approve: done
-`;
-
-async function seedM27FlowEditorFixture(
-  pool: Pool,
-  adminId: string,
-): Promise<{ projectId: string; projectSlug: string; capId: string }> {
-  const ids = {
-    project: randomUUID(),
-    member: randomUUID(),
-    cap: randomUUID(),
-    revision: randomUUID(),
-  };
-  const repoPath = `${RUNTIME_ROOT}/${ids.project}`;
-
-  await pool.query(`DELETE FROM projects WHERE slug = $1`, [M27_EDITOR_SLUG]);
-  await pool.query(
-    `INSERT INTO projects (id, slug, name, repo_path, maister_yaml_path, task_key)
-     VALUES ($1, $2, $3, $4, $5, 'E' || upper(substr(md5(random()::text), 1, 8)))`,
-    [
-      ids.project,
-      M27_EDITOR_SLUG,
-      "M27 Flow Editor (e2e)",
-      repoPath,
-      `${repoPath}/maister.yaml`,
-    ],
-  );
-  await pool.query(
-    `INSERT INTO project_members (id, project_id, user_id, role)
-     VALUES ($1, $2, $3, 'owner')`,
-    [ids.member, ids.project, adminId],
-  );
-
-  const body = {
-    flowYaml: M27_FLOW_YAML,
-    manifest: M27_EDITOR_MANIFEST,
-    packageMetadata: { slug: M27_EDITOR_SLUG, name: "M27 Editor Flow" },
-    files: [],
-    validation: {
-      status: "valid",
-      issueCount: 0,
-      issues: [],
-      manifestDigest: null,
-      contentHash: null,
-    },
-  };
-
-  await pool.query(
-    `INSERT INTO authored_capabilities
-       (id, project_id, kind, slug, title, lifecycle, draft_version,
-        current_draft_revision_id)
-     VALUES ($1, $2, 'flow', $3, $4, 'DRAFT', 1, $5)`,
-    [ids.cap, ids.project, M27_EDITOR_SLUG, "M27 Editor Flow", ids.revision],
-  );
-  await pool.query(
-    `INSERT INTO authored_capability_revisions
-       (id, capability_id, project_id, kind, revision_number, lifecycle,
-        draft_version, title, body, manifest, schema_version, content_hash)
-     VALUES ($1, $2, $3, 'flow', 1, 'DRAFT', 1, $4, $5::jsonb, $6::jsonb, 1, $7)`,
-    [
-      ids.revision,
-      ids.cap,
-      ids.project,
-      "M27 Editor Flow",
-      JSON.stringify(body),
-      JSON.stringify(M27_EDITOR_MANIFEST),
-      "m27-e2e-seed",
-    ],
-  );
-
-  return {
-    projectId: ids.project,
-    projectSlug: M27_EDITOR_SLUG,
-    capId: ids.cap,
-  };
-}
-
-// --- flows-authoring fixture: a DRAFT authored Flow capability to open in the
-// CodeMirror editor (ADR-066 Phase 3). No real repo/worktree — the editor reads
-// `body.flowYaml` straight from the revision row. The page resolves `capId`
-// against `authored_capabilities.id`, scoped to the project.
-
-const FLOWS_AUTHORING_SLUG = "e2e-flows-authoring";
-const FLOWS_AUTHORING_CAP_SLUG = "e2e-authoring-flow";
-
-const FLOWS_AUTHORING_FLOW_YAML = `schemaVersion: 1
-name: E2E Authoring Flow
-steps:
-  - id: plan
-    type: agent
-    mode: new-session
-    prompt: "/aif-plan {{ task.prompt }}"
-`;
-
-type FlowsAuthoringFixtureRecord = {
-  projectSlug: string;
-  capId: string;
-  capSlug: string;
-};
-
-async function seedFlowsAuthoringFixture(
-  pool: Pool,
-  userId: string,
-): Promise<FlowsAuthoringFixtureRecord> {
-  const ids = {
-    project: randomUUID(),
-    member: randomUUID(),
-    cap: randomUUID(),
-    revision: randomUUID(),
-  };
-  const repoPath = `${RUNTIME_ROOT}/${ids.project}`;
-  const body = {
-    flowYaml: FLOWS_AUTHORING_FLOW_YAML,
-    manifest: null,
-    packageMetadata: {
-      slug: FLOWS_AUTHORING_CAP_SLUG,
-      name: "E2E Authoring Flow",
-      versionLabel: "none",
-    },
-    files: [],
-    // This fixture's body is a legacy `steps:` manifest, which the validator
-    // REFUSES since the engine-3.0.0 graph-only cut-over — so "valid" with
-    // zero issues was a state no production writer can produce. The flows page
-    // derives `readinessReady` straight from `validation.status === "valid"`,
-    // so the stale payload left Publish ENABLED on a flow that cannot compile,
-    // and `flows-authoring.spec.ts`'s "blocks publish" assertion had nothing
-    // to hold. Seed what the validator actually returns for this body.
-    validation: {
-      status: "invalid",
-      issueCount: 1,
-      issues: [{ path: "", message: LEGACY_STEPS_REFUSAL_MESSAGE }],
-      manifestDigest: null,
-      contentHash: null,
-    },
-  };
-
-  await pool.query(`DELETE FROM projects WHERE slug = $1`, [
-    FLOWS_AUTHORING_SLUG,
-  ]);
-
-  await pool.query(
-    `INSERT INTO projects (id, slug, name, repo_path, main_branch, maister_yaml_path, task_key)
-     VALUES ($1, $2, $3, $4, 'main', $5, 'E' || upper(substr(md5(random()::text), 1, 8)))`,
-    [
-      ids.project,
-      FLOWS_AUTHORING_SLUG,
-      "MAIster E2E Flows Authoring",
-      repoPath,
-      `${repoPath}/maister.yaml`,
-    ],
-  );
-  await pool.query(
-    `INSERT INTO project_members (id, project_id, user_id, role)
-     VALUES ($1, $2, $3, 'owner')`,
-    [ids.member, ids.project, userId],
-  );
-  await pool.query(
-    `INSERT INTO authored_capabilities
-       (id, project_id, kind, slug, title, lifecycle, draft_version,
-        current_draft_revision_id)
-     VALUES ($1, $2, 'flow', $3, $4, 'DRAFT', 1, $5)`,
-    [
-      ids.cap,
-      ids.project,
-      FLOWS_AUTHORING_CAP_SLUG,
-      "E2E Authoring Flow",
-      ids.revision,
-    ],
-  );
-  await pool.query(
-    `INSERT INTO authored_capability_revisions
-       (id, capability_id, project_id, kind, revision_number, lifecycle,
-        draft_version, title, body, manifest, schema_version, content_hash)
-     VALUES ($1, $2, $3, 'flow', 1, 'DRAFT', 1, $4, $5::jsonb, NULL, 1, $6)`,
-    [
-      ids.revision,
-      ids.cap,
-      ids.project,
-      "E2E Authoring Flow",
-      JSON.stringify(body),
-      "e2e0000000000000000000000000000000000000000000000000000000000000",
-    ],
-  );
-
-  return {
-    projectSlug: FLOWS_AUTHORING_SLUG,
-    capId: ids.cap,
-    capSlug: FLOWS_AUTHORING_CAP_SLUG,
-  };
-}
-
-// --- Flow Studio Phase 2 (T5.1): artifact-editing DRAFT fixture --------------
-// A DEDICATED authored `flow` DRAFT the artifact-editing spec opens DIRECTLY
-// (page.goto /flows/<slug>/<capId>, like flows-authoring) — NOT a fork of the
-// shared installed package. Decoupling kills the slug-probe race that flaked
-// when flow-studio-artifacts and flow-package-viewer both forked aif-flow-viewer
-// under fullyParallel (both probed the same free `aif-flow-viewer-fork` slug →
-// one lost the (project_id,kind,slug) unique → CONFLICT 409).
-//
-// The body MIRRORS what `readAuthoredFlowPackageDirectory` produces for the
-// viewer bundle (same flow.yaml + same SKILL.md / review.json / rule / script /
-// setup / readme files), so the editor surface is byte-identical to a fork:
-// the SKILL.md frontmatter form (journey 1), the review.json form-schema builder
-// (journey 2), and — because the revision `manifest` column carries the 2-node
-// graph with `compat.engine_min` — the Graph tab (journeys 3 + 4).
-const FLOW_STUDIO_ARTIFACTS_SLUG = "e2e-flow-studio-artifacts";
-const FLOW_STUDIO_ARTIFACTS_CAP_SLUG = "flow-package-viewer-demo";
-
-// The body files: the viewer bundle (minus flow.yaml), classified by path and
-// sorted by path — exactly the shape readAuthoredFlowPackageDirectory emits.
-const FLOW_STUDIO_ARTIFACTS_FILES = Object.entries(FLOW_VIEWER_BUNDLE_FILES)
-  .map(([rel, content]) => ({
-    kind: classifyBundlePath(rel),
-    path: rel,
-    content,
-  }))
-  .sort((a, b) => a.path.localeCompare(b.path));
-
-type FlowStudioArtifactsFixtureRecord = {
-  projectSlug: string;
-  capId: string;
-  implementNode: string;
-  reviewNode: string;
-};
-
-async function seedFlowStudioArtifactsFixture(
-  pool: Pool,
-  userId: string,
-  projectSlug: string,
-  taskKey: string,
-): Promise<FlowStudioArtifactsFixtureRecord> {
-  const ids = {
-    project: randomUUID(),
-    member: randomUUID(),
-    cap: randomUUID(),
-    revision: randomUUID(),
-  };
-  const repoPath = `${RUNTIME_ROOT}/${ids.project}`;
-  const body = {
-    flowYaml: FLOW_VIEWER_FLOW_YAML,
-    manifest: FLOW_VIEWER_MANIFEST,
-    packageMetadata: {
-      slug: FLOW_STUDIO_ARTIFACTS_CAP_SLUG,
-      name: "flow-package-viewer-demo",
-      versionLabel: "none",
-    },
-    files: FLOW_STUDIO_ARTIFACTS_FILES,
-    validation: {
-      status: "valid",
-      issueCount: 0,
-      issues: [],
-      manifestDigest: null,
-      contentHash: null,
-    },
-  };
-
-  await pool.query(`DELETE FROM projects WHERE slug = $1`, [projectSlug]);
-
-  await pool.query(
-    `INSERT INTO projects (id, slug, name, repo_path, main_branch, maister_yaml_path, task_key)
-     VALUES ($1, $2, $3, $4, 'main', $5, $6)`,
-    [
-      ids.project,
-      projectSlug,
-      "MAIster E2E Flow Studio Artifacts",
-      repoPath,
-      `${repoPath}/maister.yaml`,
-      taskKey,
-    ],
-  );
-  await pool.query(
-    `INSERT INTO project_members (id, project_id, user_id, role)
-     VALUES ($1, $2, $3, 'owner')`,
-    [ids.member, ids.project, userId],
-  );
-  await pool.query(
-    `INSERT INTO authored_capabilities
-       (id, project_id, kind, slug, title, lifecycle, draft_version,
-        current_draft_revision_id)
-     VALUES ($1, $2, 'flow', $3, $4, 'DRAFT', 1, $5)`,
-    [
-      ids.cap,
-      ids.project,
-      FLOW_STUDIO_ARTIFACTS_CAP_SLUG,
-      "flow-package-viewer-demo",
-      ids.revision,
-    ],
-  );
-  // The revision `manifest` column carries the 2-node graph (NOT null) so the
-  // editor's buildAuthoredFlowGraph compiles → the Graph tab is available.
-  await pool.query(
-    `INSERT INTO authored_capability_revisions
-       (id, capability_id, project_id, kind, revision_number, lifecycle,
-        draft_version, title, body, manifest, schema_version, content_hash)
-     VALUES ($1, $2, $3, 'flow', 1, 'DRAFT', 1, $4, $5::jsonb, $6::jsonb, 1, $7)`,
-    [
-      ids.revision,
-      ids.cap,
-      ids.project,
-      "flow-package-viewer-demo",
-      JSON.stringify(body),
-      JSON.stringify(FLOW_VIEWER_MANIFEST),
-      "e2e1111111111111111111111111111111111111111111111111111111111111",
-    ],
-  );
-
-  return {
-    projectSlug,
-    capId: ids.cap,
-    implementNode: FLOW_VIEWER_IMPLEMENT_NODE,
-    reviewNode: FLOW_VIEWER_REVIEW_NODE,
-  };
-}
-
 // --- Flow Studio Phase 2 (T2.5): installed-package viewer + fork fixture -----
 // Writes a REAL immutable bundle to disk, then plants the `flows` + enabled
 // `flow_revisions` rows pointing at it. The bundle dir is rebuilt from scratch
 // each run (rm + recreate) so re-seeds are clean. `flows.source` ==
 // `flow_revisions.source` (the `getFlowPackageDetail` join keys on both), and
 // `package_status='Installed'` keeps the revision out of the `Removed` filter.
-async function seedInstalledPackageFixture(
+export async function seedInstalledPackageFixture(
   pool: Pool,
   userId: string,
 ): Promise<FlowViewerFixtureRecord> {
@@ -7586,70 +6254,10 @@ async function seedInstalledPackageFixture(
   };
 }
 
-type PlatformAgentsFixture = ProjectFixture & {
-  scheduled: { projectId: string; projectSlug: string };
-  helperAgentId: string;
-  auditorAgentId: string;
-  manualTaskId: string;
-  manualTaskNumber: number;
-  boundTaskId: string;
-  boundTaskNumber: number;
-  agentBodyMarker: string;
-  agentsRoot: string;
-  // The repo_read quarantine scenario gets its OWN project: the spec dirties
-  // this repo mid-run, which would flake the clean-parent-repo precondition
-  // of the flow-binding launch if they shared one.
-  quarantine: {
-    projectId: string;
-    projectSlug: string;
-    repoPath: string;
-    taskId: string;
-    taskNumber: number;
-  };
-};
-
-function writeAgentDefinition(args: {
-  agentsRoot: string;
-  id: string;
-  workspace: "none" | "repo_read" | "worktree";
-  triggers: string[];
-  body: string;
-}): string {
-  // ADR-106: ids are package-qualified `<pkg>:<stem>` and the definition file
-  // is `maister-agents/<stem>.md` at the package ROOT — the one layout
-  // `registry.ts` (listAgentFileStems) and `effective.ts` scan off
-  // `package_installs.installed_path`. The pre-ADR-106 `agents/<stem>.md` here
-  // made every boot `resyncAgents()` fail to re-register these fixtures and
-  // flip them to `enabled = false`.
-  const stem = args.id.split(":").pop() ?? args.id;
-  const dir = path.join(args.agentsRoot, "maister-agents");
-
-  mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, `${stem}.md`);
-
-  writeFileSync(
-    file,
-    `---
-name: ${stem}
-description: e2e fixture agent
-workspace: ${args.workspace}
-mode: session
-triggers:
-${args.triggers.map((t) => `  - ${t}`).join("\n")}
-risk_tier: read_only
----
-${args.body}
-`,
-    "utf8",
-  );
-
-  return file;
-}
-
-async function seedPlatformAgentsFixture(
+export async function seedPlatformAgentsFixture(
   pool: Pool,
   adminId: string,
-): Promise<PlatformAgentsFixture> {
+): Promise<E2EPlatformAgentsFixture> {
   const base = await seedLaunchableProjectFixture(pool, {
     slug: AGENTS_SLUG,
     projectName: "E2E Agents",
@@ -7904,30 +6512,85 @@ async function seedPlatformAgentsFixture(
   };
 }
 
-// M37 (ADR-098): a launchable orchestrator flow + its delegate-target agent.
-// ADR-163: `withDelegatedFlow` additionally seeds the in-repo flow the
-// coordinator delegates a FLOW child to.
-async function seedOrchestratorE2EFixture(
+async function launchTaskNumber(
+  pool: Pool,
+  project: ProjectFixture,
+): Promise<number> {
+  if (!project.taskId)
+    throw new Error(`Missing launch task for ${project.projectSlug}`);
+  const { rows } = await pool.query<{ number: number }>(
+    "SELECT number FROM tasks WHERE id = $1 AND project_id = $2 AND flow_id = $3",
+    [project.taskId, project.projectId, project.flowId],
+  );
+
+  if (rows.length !== 1 || !Number.isSafeInteger(rows[0].number))
+    throw new Error(`Invalid launch task for ${project.projectSlug}`);
+
+  return rows[0].number;
+}
+
+// Each invocation owns one immutable worker installation. A focused recursive
+// journey needs that installation even when neither sibling project exists.
+export function orchestratorWriters(
   pool: Pool,
   adminId: string,
-  opts: {
-    slug?: string;
-    projectName?: string;
-    taskTitle?: string;
-    withDelegatedFlow?: boolean;
-    // The agent package is global (one `e2e-orc-pkg` install); only the FIRST
-    // seeding creates it, the rest just attach the existing install.
-    reuseAgentPackage?: boolean;
-  } = {},
+): {
+  orchestrator: () => Promise<OrchestratorFixture>;
+  orchestratorFlow: () => Promise<OrchestratorFixture>;
+  rah: () => Promise<RahFixture>;
+} {
+  let installation: Promise<OrchestratorPackage> | undefined;
+  const shared = (): Promise<OrchestratorPackage> =>
+    (installation ??= seedOrchestratorAgentPackage(
+      pool,
+      path.join(RUNTIME_ROOT, "orc-agents"),
+    ));
+
+  return {
+    orchestrator: async () =>
+      seedCoordinatorProject(pool, adminId, await shared(), {
+        slug: E2E_ORCHESTRATOR_SLUG,
+        projectName: "E2E Orchestrator",
+        taskTitle: "Coordinate the delivery",
+      }),
+    orchestratorFlow: async () => {
+      const project = await seedCoordinatorProject(
+        pool,
+        adminId,
+        await shared(),
+        {
+          slug: ORCHESTRATOR_FLOW_SLUG,
+          projectName: "E2E Orchestrator (flow target)",
+          taskTitle: "Delegate a governed flow",
+        },
+      );
+
+      await seedDelegatedFlowForProject(
+        pool,
+        project.projectId,
+        project.projectSlug,
+      );
+
+      return project;
+    },
+    rah: async () => seedRahE2EFixture(pool, adminId, await shared()),
+  };
+}
+
+async function seedCoordinatorProject(
+  pool: Pool,
+  adminId: string,
+  installation: OrchestratorPackage,
+  project: Readonly<{ slug: string; projectName: string; taskTitle: string }>,
 ): Promise<OrchestratorFixture> {
-  const slug = opts.slug ?? E2E_ORCHESTRATOR_SLUG;
+  const { slug, projectName, taskTitle } = project;
   const base = await seedLaunchableProjectFixture(pool, {
     slug,
-    projectName: opts.projectName ?? "E2E Orchestrator",
+    projectName,
     userId: adminId,
     repoPath: path.join(RUNTIME_ROOT, "repos", slug),
     task: {
-      title: opts.taskTitle ?? "Coordinate the delivery",
+      title: taskTitle,
       prompt: "Break the delivery into sub-tasks and delegate them.",
       status: "Backlog",
       stage: "Backlog",
@@ -7953,37 +6616,16 @@ async function seedOrchestratorE2EFixture(
   // The delegate-target worker agent (workspace=none → a delegated child
   // finalizes Done and emits run.done). Shipped as a package, pinned in the
   // project, attached to it — the same trust contour as platform-agents.
-  const agentsRoot = path.join(RUNTIME_ROOT, "orc-agents");
+  await attachOrchestratorAgentPackage(pool, installation, base.projectId);
 
-  if (!opts.reuseAgentPackage) {
-    await seedOrchestratorAgentPackage(pool, agentsRoot);
-  }
-
-  const orcPkgInstall = await pool.query(
-    `SELECT id FROM package_installs WHERE name = 'e2e-orc-pkg'`,
-  );
-
-  await attachOrchestratorAgentPackage(pool, {
-    projectId: base.projectId,
-    agentsRoot,
-    packageInstallId: orcPkgInstall.rows[0].id as string,
-  });
-
-  if (opts.withDelegatedFlow) {
-    await seedDelegatedFlowForProject(pool, base.projectId, slug);
-  }
-
-  const taskNumber = Number(
-    (await pool.query(`SELECT number FROM tasks WHERE id = $1`, [base.taskId!]))
-      .rows[0].number,
-  );
+  const taskNumber = await launchTaskNumber(pool, base);
 
   return {
     ...base,
     workerAgentId: E2E_WORKER_AGENT,
     delegatedFlowRef: E2E_DELEGATED_FLOW_REF,
     taskNumber,
-    agentsRoot,
+    agentsRoot: installation.agentsRoot,
   };
 }
 
@@ -7996,6 +6638,7 @@ async function seedOrchestratorE2EFixture(
 async function seedRahE2EFixture(
   pool: Pool,
   adminId: string,
+  installation: OrchestratorPackage,
 ): Promise<RahFixture> {
   const slug = "e2e-rah";
   const base = await seedLaunchableProjectFixture(pool, {
@@ -8097,20 +6740,9 @@ async function seedRahE2EFixture(
   // The grandchildren are the SAME `e2e-orc-pkg:e2e-worker` agent the
   // orchestrator specs use (workspace: none → finalizes Done). One agent
   // package for the whole suite; this project just attaches it.
-  const orcPkgInstall = await pool.query(
-    `SELECT id FROM package_installs WHERE name = 'e2e-orc-pkg'`,
-  );
+  await attachOrchestratorAgentPackage(pool, installation, base.projectId);
 
-  await attachOrchestratorAgentPackage(pool, {
-    projectId: base.projectId,
-    agentsRoot: path.join(RUNTIME_ROOT, "orc-agents"),
-    packageInstallId: orcPkgInstall.rows[0].id as string,
-  });
-
-  const taskNumber = Number(
-    (await pool.query(`SELECT number FROM tasks WHERE id = $1`, [base.taskId!]))
-      .rows[0].number,
-  );
+  const taskNumber = await launchTaskNumber(pool, base);
 
   return {
     ...base,
@@ -8118,97 +6750,6 @@ async function seedRahE2EFixture(
     researchFlowRef: RAH_RESEARCH_FLOW_REF,
     resultProfile: RAH_RESEARCH_PROFILE,
   };
-}
-
-// The global `e2e-orc-pkg` agent package: definition file, catalog row, and the
-// Installed package_install every consuming project attaches to.
-async function seedOrchestratorAgentPackage(
-  pool: Pool,
-  agentsRoot: string,
-): Promise<void> {
-  const workerPath = writeAgentDefinition({
-    agentsRoot,
-    id: E2E_WORKER_AGENT,
-    workspace: "none",
-    triggers: ["manual"],
-    body: "You are an e2e delegated worker. Do the sub-task tersely.",
-  });
-
-  await pool.query(`DELETE FROM agents WHERE id = $1`, [E2E_WORKER_AGENT]);
-  await pool.query(
-    `INSERT INTO agents
-       (id, package_name, version_label, origin, name, description, workspace,
-        mode, triggers, risk_tier, source_path)
-     VALUES ($1, 'e2e-orc-pkg', 'v1.0.0', 'git', $1, 'e2e worker agent', 'none',
-        'session', '["manual"]'::jsonb, 'read_only', $2)`,
-    [E2E_WORKER_AGENT, workerPath],
-  );
-
-  const orcPkgRevisionId = randomUUID();
-
-  await pool.query(
-    `DELETE FROM flow_revisions WHERE flow_ref_id = 'e2e-orc-pkg'`,
-  );
-  await pool.query(
-    `INSERT INTO flow_revisions
-       (id, flow_ref_id, source, version_label, resolved_revision,
-        manifest_digest, manifest, schema_version, installed_path, package_status)
-     VALUES ($1, 'e2e-orc-pkg', 'github.com/maister/e2e-orc-pkg', 'v1.0.0',
-             'rev-e2e-orc', 'digest', '{}'::jsonb, 1, $2, 'Installed')`,
-    [orcPkgRevisionId, agentsRoot],
-  );
-  const orcPkgInstallId = randomUUID();
-
-  await pool.query(
-    `DELETE FROM project_package_attachments WHERE package_name = 'e2e-orc-pkg'`,
-  );
-  await pool.query(`DELETE FROM package_installs WHERE name = 'e2e-orc-pkg'`);
-  await pool.query(
-    `INSERT INTO package_installs
-       (id, source_url, name, version_label, resolved_revision, manifest,
-        manifest_digest, installed_path, package_status, trust_status)
-     VALUES ($1, 'github.com/maister/e2e-orc-pkg', 'e2e-orc-pkg', 'v1.0.0',
-             'rev-e2e-orc', '{}'::jsonb, 'digest', $2, 'Installed', 'trusted')`,
-    [orcPkgInstallId, agentsRoot],
-  );
-}
-
-// Attach the global `e2e-orc-pkg` package to ONE project: the project flow row,
-// the package attachment, and the agent link.
-//
-// (ADR-106) Same contract as the platform-agents fixture: the boot
-// `resyncAgents()` re-registers agents from Installed `package_installs` rows
-// and DISABLES every catalog row it cannot re-register, and the delegate route
-// resolves the effective definition through the project's attachment. Without
-// both, the coordinator's delegation is refused with PRECONDITION
-// `agent "e2e-orc-pkg:e2e-worker" is disabled`.
-async function attachOrchestratorAgentPackage(
-  pool: Pool,
-  args: { projectId: string; agentsRoot: string; packageInstallId: string },
-): Promise<void> {
-  const revision = await pool.query(
-    `SELECT id FROM flow_revisions WHERE flow_ref_id = 'e2e-orc-pkg'`,
-  );
-
-  await pool.query(
-    `INSERT INTO flows
-       (id, project_id, flow_ref_id, source, version, installed_path,
-        manifest, schema_version, enabled_revision_id, enablement_state,
-        trust_status, version_binding)
-     VALUES ($1, $2, 'e2e-orc-pkg', 'github.com/maister/e2e-orc-pkg', 'v1.0.0',
-             $3, '{}'::jsonb, 1, $4, 'Enabled', 'trusted', 'pinned')`,
-    [randomUUID(), args.projectId, args.agentsRoot, revision.rows[0].id],
-  );
-  await pool.query(
-    `INSERT INTO project_package_attachments
-       (id, project_id, package_install_id, package_name)
-     VALUES ($1, $2, $3, 'e2e-orc-pkg')`,
-    [randomUUID(), args.projectId, args.packageInstallId],
-  );
-  await pool.query(
-    `INSERT INTO agent_project_links (id, agent_id, project_id) VALUES ($1, $2, $3)`,
-    [randomUUID(), E2E_WORKER_AGENT, args.projectId],
-  );
 }
 
 // ADR-163: the delegate-target FLOW — Enabled, trusted, on an Installed
@@ -8269,7 +6810,7 @@ async function seedDelegatedFlowForProject(
   );
 }
 
-async function seedExecutionHostFixture(
+export async function seedExecutionHostFixture(
   pool: Pool,
   adminId: string,
 ): Promise<ExecutionHostFixture> {
@@ -8301,26 +6842,10 @@ async function seedExecutionHostFixture(
     base.flowId,
   ]);
 
-  const taskNumber = Number(
-    (await pool.query(`SELECT number FROM tasks WHERE id = $1`, [base.taskId!]))
-      .rows[0].number,
-  );
+  const taskNumber = await launchTaskNumber(pool, base);
 
   return { ...base, taskNumber };
 }
-
-type M38DecideCase = {
-  projectSlug: string;
-  taskTitle: string;
-  taskId: string;
-  repoPath: string;
-};
-
-type M38DecideFixtureRecord = {
-  route: M38DecideCase;
-  mismatch: M38DecideCase;
-  studio: { projectSlug: string; capId: string; nodeLabel: string };
-};
 
 // Seeds ONE launchable all-cli project per routing case. Reuses
 // seedLaunchableProjectFixture (real git repo + Enabled/trusted/Installed
@@ -8328,513 +6853,16 @@ type M38DecideFixtureRecord = {
 // M38 decide/on_mismatch shape on BOTH the flow_revisions row (the launch
 // precondition + runtime read it) and the flows row (loadRun/board read it),
 // and writes the output schema doc into the flow's install dir.
-// T3.4 (`E2E-STG-09`): two projects whose tasks share the /work table, and one
-// member who belongs to exactly ONE of them. A single-project fixture cannot
-// tell a working scope from a broken one — the member must be able to see
-// something AND be denied something in the same run.
-const WORK_ALPHA_SLUG = "e2e-work-alpha";
-const WORK_BETA_SLUG = "e2e-work-beta";
-const WORK_MEMBER_EMAIL = "e2e-work-member@maister.local";
-const WORK_MEMBER_PASSWORD = "WorkMember!2345";
-
-type WorkTableFixtureRecord = {
-  alphaSlug: string;
-  alphaName: string;
-  betaSlug: string;
-  betaName: string;
-  alphaKeyRef: string;
-  alphaExecutingKeyRef: string;
-  betaKeyRef: string;
-  member: UserFixture;
-};
-
-async function seedWorkTableFixture(
-  pool: Pool,
-  adminId: string,
-): Promise<WorkTableFixtureRecord> {
-  await pool.query(`DELETE FROM projects WHERE slug IN ($1, $2)`, [
-    WORK_ALPHA_SLUG,
-    WORK_BETA_SLUG,
-  ]);
-  await pool.query(`DELETE FROM users WHERE email = $1`, [WORK_MEMBER_EMAIL]);
-
-  const member = await insertUser(pool, {
-    email: WORK_MEMBER_EMAIL,
-    password: WORK_MEMBER_PASSWORD,
-    name: "E2E Work Member",
-    role: "member",
-    accountStatus: "active",
-    mustChangePassword: false,
-  });
-
-  async function seedProject(
-    slug: string,
-    name: string,
-    taskKey: string,
-  ): Promise<{ projectId: string; flowId: string }> {
-    const projectId = randomUUID();
-    const flowId = randomUUID();
-    const repoPath = `${RUNTIME_ROOT}/${projectId}`;
-
-    await pool.query(
-      `INSERT INTO projects (id, slug, name, repo_path, maister_yaml_path, task_key)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [projectId, slug, name, repoPath, `${repoPath}/maister.yaml`, taskKey],
-    );
-    await pool.query(
-      `INSERT INTO flows (id, project_id, flow_ref_id, source, version, installed_path, manifest, schema_version)
-       VALUES ($1, $2, 'aif', $3, 'v0.0.1', $4, $5, 1)`,
-      [
-        flowId,
-        projectId,
-        "github.com/maister/maister-flow-aif",
-        `${RUNTIME_ROOT}/flows/aif-work@v0.0.1`,
-        JSON.stringify({ schemaVersion: 1, name: "aif", nodes: [] }),
-      ],
-    );
-    await pool.query(
-      `INSERT INTO project_members (id, project_id, user_id, role)
-       VALUES ($1, $2, $3, 'admin')`,
-      [randomUUID(), projectId, adminId],
-    );
-
-    return { projectId, flowId };
-  }
-
-  async function seedTask(
-    project: { projectId: string; flowId: string },
-    title: string,
-    withRun: boolean,
-  ): Promise<number> {
-    const taskId = randomUUID();
-    const { rows } = await pool.query<{ number: number }>(
-      `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id, status, stage, triage_status)
-       VALUES ($1, $2, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = $2), $3, $4, $5, $6, 'Backlog', 'triaged')
-       RETURNING number`,
-      [
-        taskId,
-        project.projectId,
-        title,
-        "work table fixture",
-        project.flowId,
-        withRun ? "InFlight" : "Backlog",
-      ],
-    );
-    const number = rows[0].number;
-
-    if (withRun) {
-      const runId = randomUUID();
-
-      await pool.query(
-        `INSERT INTO runs (id, task_id, project_id, flow_id, status, current_step_id, flow_version, started_at)
-         VALUES ($1, $2, $3, $4, 'Running', 'plan', 'v0.0.1', now())`,
-        [runId, taskId, project.projectId, project.flowId],
-      );
-      // The left rail renders active workspaces on EVERY page and refuses a run
-      // whose snapshot carries no capability agent, so a workspace-bearing run
-      // must have its session even though /work never reads one.
-      await seedDefaultRunSession(pool, {
-        capabilityAgent: "claude",
-        runId,
-        runnerId: PLATFORM_DEFAULT_RUNNER_ID,
-        runnerSnapshot: e2eClaudeRunnerSnapshot(PLATFORM_DEFAULT_RUNNER_ID),
-      });
-      await pool.query(
-        `INSERT INTO workspaces (id, project_id, run_id, branch, worktree_path, parent_repo_path)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
-        [
-          randomUUID(),
-          project.projectId,
-          runId,
-          `maister/work-${number}-${runId.slice(0, 8)}`,
-          `${RUNTIME_ROOT}/wt-${runId}`,
-          `${RUNTIME_ROOT}/${project.projectId}`,
-        ],
-      );
-    }
-
-    return number;
-  }
-
-  const alphaKey = "WKA";
-  const betaKey = "WKB";
-  const alpha = await seedProject(
-    WORK_ALPHA_SLUG,
-    "MAIster E2E Work Alpha",
-    alphaKey,
-  );
-  const beta = await seedProject(
-    WORK_BETA_SLUG,
-    "MAIster E2E Work Beta",
-    betaKey,
-  );
-
-  await pool.query(
-    `INSERT INTO project_members (id, project_id, user_id, role)
-     VALUES ($1, $2, $3, 'member')`,
-    [randomUUID(), alpha.projectId, member.id],
-  );
-
-  const alphaReady = await seedTask(alpha, "Work alpha ready task", false);
-  const alphaExecuting = await seedTask(
-    alpha,
-    "Work alpha executing task",
-    true,
-  );
-  const betaReady = await seedTask(beta, "Work beta ready task", false);
-
-  return {
-    alphaSlug: WORK_ALPHA_SLUG,
-    alphaName: "MAIster E2E Work Alpha",
-    betaSlug: WORK_BETA_SLUG,
-    betaName: "MAIster E2E Work Beta",
-    alphaKeyRef: `${alphaKey}-${alphaReady}`,
-    alphaExecutingKeyRef: `${alphaKey}-${alphaExecuting}`,
-    betaKeyRef: `${betaKey}-${betaReady}`,
-    member,
-  };
-}
-
-const DESK_NOBODY_EMAIL = "e2e-desk-nobody@maister.local";
-const DESK_NOBODY_PASSWORD = "DeskNobody!2345";
-
-type DeskFixtureRecord = {
-  /** A member of NO project — the only reader whose Desk is genuinely empty. */
-  nobody: UserFixture;
-};
-
-/**
- * `E2E-EDGE-NAV-01` needs the Desk's empty state, and the shared e2e database
- * always has projects. A member with zero project memberships is the one reader
- * for whom `getVisibleProjectIds` returns nothing, so the Desk renders its
- * first-run frame — no seeded project required, and nothing for another spec to
- * collide with.
- */
-async function seedDeskFixture(pool: Pool): Promise<DeskFixtureRecord> {
-  await pool.query(`DELETE FROM users WHERE email = $1`, [DESK_NOBODY_EMAIL]);
-
-  const nobody = await insertUser(pool, {
-    email: DESK_NOBODY_EMAIL,
-    password: DESK_NOBODY_PASSWORD,
-    name: "E2E Desk Nobody",
-    role: "member",
-    accountStatus: "active",
-    mustChangePassword: false,
-  });
-
-  return { nobody };
-}
-
-const SPACES_ALPHA_SLUG = "e2e-space-alpha";
-const SPACES_BETA_SLUG = "e2e-space-beta";
-const SPACES_EXCLUDED_SLUG = "e2e-space-excluded";
-const SPACES_RESTRICTED_EMAIL = "e2e-space-restricted@maister.local";
-const SPACES_RESTRICTED_PASSWORD = "E2eSpaceRestricted!1";
-const SPACES_GLOBAL_ADMIN_EMAIL = "e2e-space-global-admin@maister.local";
-const SPACES_GLOBAL_ADMIN_PASSWORD = "E2eSpaceAdmin!1";
-
-async function seedSpacesFixture(pool: Pool, adminId: string) {
-  await pool.query(
-    `DELETE FROM spaces WHERE slug IN ('e2e-space-a', 'e2e-space-b', 'e2e-space-empty', 'e2e-space-retired')`,
-  );
-  await pool.query(`DELETE FROM users WHERE email IN ($1, $2)`, [
-    SPACES_RESTRICTED_EMAIL,
-    SPACES_GLOBAL_ADMIN_EMAIL,
-  ]);
-
-  const restrictedMember = await insertUser(pool, {
-    email: SPACES_RESTRICTED_EMAIL,
-    password: SPACES_RESTRICTED_PASSWORD,
-    name: "E2E Space Restricted",
-    role: "member",
-    accountStatus: "active",
-    mustChangePassword: false,
-  });
-  const globalAdminNoSpace = await insertUser(pool, {
-    email: SPACES_GLOBAL_ADMIN_EMAIL,
-    password: SPACES_GLOBAL_ADMIN_PASSWORD,
-    name: "E2E Space Global Admin",
-    role: "admin",
-    accountStatus: "active",
-    mustChangePassword: false,
-  });
-
-  const projAlpha = await seedLaunchableProjectFixture(pool, {
-    slug: SPACES_ALPHA_SLUG,
-    projectName: "E2E Space Alpha",
-    userId: adminId,
-    repoPath: path.join(RUNTIME_ROOT, "repos", SPACES_ALPHA_SLUG),
-  });
-  const projBeta = await seedLaunchableProjectFixture(pool, {
-    slug: SPACES_BETA_SLUG,
-    projectName: "E2E Space Beta",
-    userId: adminId,
-    repoPath: path.join(RUNTIME_ROOT, "repos", SPACES_BETA_SLUG),
-  });
-  const projExcluded = await seedLaunchableProjectFixture(pool, {
-    slug: SPACES_EXCLUDED_SLUG,
-    projectName: "E2E Space Excluded",
-    userId: adminId,
-    repoPath: path.join(RUNTIME_ROOT, "repos", SPACES_EXCLUDED_SLUG),
-  });
-
-  // Restricted member has access to projAlpha ONLY (zero access to projBeta or projExcluded).
-  await pool.query(
-    `INSERT INTO project_members (id, project_id, user_id, role)
-     VALUES ($1, $2, $3, 'member')`,
-    [randomUUID(), projAlpha.projectId, restrictedMember.id],
-  );
-
-  const spaceA = {
-    id: randomUUID(),
-    slug: "e2e-space-a",
-    name: "E2E Space A",
-  };
-  const spaceB = {
-    id: randomUUID(),
-    slug: "e2e-space-b",
-    name: "E2E Space B",
-  };
-  const spaceEmpty = {
-    id: randomUUID(),
-    slug: "e2e-space-empty",
-    name: "E2E Space Empty",
-  };
-  const spaceRetired = {
-    id: randomUUID(),
-    slug: "e2e-space-retired",
-    name: "E2E Space Retired",
-  };
-
-  await pool.query(
-    `INSERT INTO spaces (id, slug, name, description, status, scope_generation, revision, retired_at, retired_by_user_id, created_by_user_id)
-     VALUES
-       ($1, $2, $3, 'Primary cross-repo space', 'active', 1, 1, NULL, NULL, $13),
-       ($4, $5, $6, 'Secondary space sharing alpha', 'active', 1, 1, NULL, NULL, $13),
-       ($7, $8, $9, 'Empty space with zero projects', 'active', 1, 1, NULL, NULL, $13),
-       ($10, $11, $12, 'Retired space with historical link', 'retired', 2, 2, now(), $13, $13)`,
-    [
-      spaceA.id,
-      spaceA.slug,
-      spaceA.name,
-      spaceB.id,
-      spaceB.slug,
-      spaceB.name,
-      spaceEmpty.id,
-      spaceEmpty.slug,
-      spaceEmpty.name,
-      spaceRetired.id,
-      spaceRetired.slug,
-      spaceRetired.name,
-      adminId,
-    ],
-  );
-
-  for (const s of [spaceA, spaceB, spaceEmpty, spaceRetired]) {
-    await pool.query(
-      `INSERT INTO space_members (space_id, user_id, role, added_by_user_id)
-       VALUES ($1, $2, 'owner', $2)`,
-      [s.id, adminId],
-    );
-  }
-
-  await pool.query(
-    `INSERT INTO space_members (space_id, user_id, role, added_by_user_id)
-     VALUES ($1, $2, 'reader', $3)`,
-    [spaceA.id, restrictedMember.id, adminId],
-  );
-
-  await pool.query(
-    `INSERT INTO space_projects (id, space_id, project_id, status, role_label, added_by_user_id, added_in_generation)
-     VALUES
-       ($1, $2, $3, 'active', 'platform', $10, 1),
-       ($4, $2, $5, 'active', 'plugins', $10, 1),
-       ($6, $7, $3, 'active', 'platform', $10, 1),
-       ($8, $9, $3, 'active', 'platform', $10, 1)`,
-    [
-      randomUUID(),
-      spaceA.id,
-      projAlpha.projectId,
-      randomUUID(),
-      projBeta.projectId,
-      randomUUID(),
-      spaceB.id,
-      randomUUID(),
-      spaceRetired.id,
-      adminId,
-    ],
-  );
-
-  return {
-    projAlpha: {
-      id: projAlpha.projectId,
-      slug: projAlpha.projectSlug,
-      name: "E2E Space Alpha",
-    },
-    projBeta: {
-      id: projBeta.projectId,
-      slug: projBeta.projectSlug,
-      name: "E2E Space Beta",
-    },
-    projExcluded: {
-      id: projExcluded.projectId,
-      slug: projExcluded.projectSlug,
-      name: "E2E Space Excluded",
-    },
-    spaceA,
-    spaceB,
-    spaceEmpty,
-    spaceRetired,
-    restrictedMember,
-    globalAdminNoSpace,
-  };
-}
-
-const ACTIVITY_SLUG = "e2e-activity";
-const ACTIVITY_NAME = "MAIster E2E Activity";
-const ACTIVITY_MEMBER_EMAIL = "e2e-activity-member@maister.local";
-const ACTIVITY_MEMBER_PASSWORD = "ActivityMember!2345";
-
-type ActivityFeedFixtureRecord = {
-  projectSlug: string;
-  projectName: string;
-  member: UserFixture;
-  unreadKeyRefs: string[];
-  seenKeyRefs: string[];
-  flaggedKeyRef: string;
-  decisions: number;
-  unread: number;
-};
-
-/**
- * `E2E-ATN-10` needs a reader whose two counters are BOTH small and BOTH known,
- * which the shared admin can never be — it sees every seeded project. So this
- * fixture owns one project, one member, one flagged task (`decisions` = 1) and
- * four activity rows straddling a read cursor (`updates` = 2).
- */
-async function seedActivityFeedFixture(
-  pool: Pool,
-  adminId: string,
-): Promise<ActivityFeedFixtureRecord> {
-  await pool.query(`DELETE FROM projects WHERE slug = $1`, [ACTIVITY_SLUG]);
-  await pool.query(`DELETE FROM users WHERE email = $1`, [
-    ACTIVITY_MEMBER_EMAIL,
-  ]);
-
-  const member = await insertUser(pool, {
-    email: ACTIVITY_MEMBER_EMAIL,
-    password: ACTIVITY_MEMBER_PASSWORD,
-    name: "E2E Activity Member",
-    role: "member",
-    accountStatus: "active",
-    mustChangePassword: false,
-  });
-
-  const projectId = randomUUID();
-  const flowId = randomUUID();
-  const repoPath = `${RUNTIME_ROOT}/${projectId}`;
-  const taskKey = "ACT";
-
-  await pool.query(
-    `INSERT INTO projects (id, slug, name, repo_path, maister_yaml_path, task_key)
-     VALUES ($1, $2, $3, $4, $5, $6)`,
-    [
-      projectId,
-      ACTIVITY_SLUG,
-      ACTIVITY_NAME,
-      repoPath,
-      `${repoPath}/maister.yaml`,
-      taskKey,
-    ],
-  );
-  await pool.query(
-    `INSERT INTO flows (id, project_id, flow_ref_id, source, version, installed_path, manifest, schema_version)
-     VALUES ($1, $2, 'aif', $3, 'v0.0.1', $4, $5, 1)`,
-    [
-      flowId,
-      projectId,
-      "github.com/maister/maister-flow-aif",
-      `${RUNTIME_ROOT}/flows/aif-activity@v0.0.1`,
-      JSON.stringify({ schemaVersion: 1, name: "aif", nodes: [] }),
-    ],
-  );
-  for (const [userId, role] of [
-    [adminId, "admin"],
-    [member.id, "member"],
-  ] as const) {
-    await pool.query(
-      `INSERT INTO project_members (id, project_id, user_id, role)
-       VALUES ($1, $2, $3, $4)`,
-      [randomUUID(), projectId, userId, role],
-    );
-  }
-
-  async function seedTask(
-    title: string,
-    triageStatus: "triaged" | "flagged",
-  ): Promise<{ id: string; keyRef: string }> {
-    const id = randomUUID();
-    const { rows } = await pool.query<{ number: number }>(
-      `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id, status, stage, triage_status, triage_flag_origin)
-       VALUES ($1, $2, (SELECT COALESCE(MAX(number), 0) + 1 FROM tasks WHERE project_id = $2), $3, 'activity fixture', $4, 'Backlog', 'Backlog', $5,
-         CASE WHEN $5 = 'flagged' THEN 'explicit' ELSE NULL END)
-       RETURNING number`,
-      [id, projectId, title, flowId, triageStatus],
-    );
-
-    return { id, keyRef: `${taskKey}-${rows[0].number}` };
-  }
-
-  const carrier = await seedTask("Activity carrier task", "triaged");
-  const flagged = await seedTask("Activity flagged task", "flagged");
-
-  // The cursor sits between the two pairs, so the feed has a divider with a
-  // non-empty half on either side of it.
-  const cursorAt = "now() - interval '6 hours'";
-  const offsets = [
-    { hours: 10, seen: true },
-    { hours: 8, seen: true },
-    { hours: 4, seen: false },
-    { hours: 2, seen: false },
-  ];
-
-  for (const offset of offsets) {
-    await pool.query(
-      `INSERT INTO task_activity (id, task_id, project_id, actor_type, actor_id, event_kind, payload, created_at)
-       VALUES ($1, $2, $3, 'user', $4, 'comment_added', '{}'::jsonb, now() - ($5 || ' hours')::interval)`,
-      [randomUUID(), carrier.id, projectId, adminId, String(offset.hours)],
-    );
-  }
-
-  await pool.query(
-    `INSERT INTO user_activity_cursors (user_id, seen_through)
-     VALUES ($1, ${cursorAt})
-     ON CONFLICT (user_id) DO UPDATE SET seen_through = ${cursorAt}`,
-    [member.id],
-  );
-
-  return {
-    projectSlug: ACTIVITY_SLUG,
-    projectName: ACTIVITY_NAME,
-    member,
-    unreadKeyRefs: [carrier.keyRef],
-    seenKeyRefs: [carrier.keyRef],
-    flaggedKeyRef: flagged.keyRef,
-    decisions: 1,
-    unread: 2,
-  };
-}
-
 async function seedM38DecideFixture(
   pool: Pool,
   adminId: string,
-): Promise<M38DecideFixtureRecord> {
+): Promise<RunRecords["m38"]> {
   async function seedCase(args: {
     slug: string;
     projectName: string;
     taskTitle: string;
     manifest: unknown;
-  }): Promise<M38DecideCase> {
+  }): Promise<RunRecords["m38"]["route"]> {
     const repoPath = path.join(RUNTIME_ROOT, "repos", args.slug);
     const base = await seedLaunchableProjectFixture(pool, {
       slug: args.slug,
@@ -8896,7 +6924,7 @@ async function seedM38DecideFixture(
 
   // Studio: a DRAFT authored flow (no repo/run) opened in the graph editor so
   // selecting the `classify` node renders the new Routing panel (the editor
-  // reads the manifest from the authored revision; mirrors seedM27FlowEditorFixture).
+  // reads the manifest from the authored revision; as in editor-draft.ts).
   const studioIds = {
     project: randomUUID(),
     member: randomUUID(),
@@ -8977,523 +7005,304 @@ async function seedM38DecideFixture(
   };
 }
 
-async function main(): Promise<void> {
-  const url = process.env.DB_URL;
+function seedAdmin(pool: Pool): Promise<UserFixture> {
+  return insertUser(pool, {
+    email: ADMIN_EMAIL,
+    password: ADMIN_PASSWORD,
+    name: "E2E Admin",
+    role: "admin",
+    accountStatus: "active",
+    mustChangePassword: false,
+  });
+}
 
-  if (!url || !url.startsWith("postgres")) {
-    console.error(`seed-e2e: DB_URL must be a Postgres URL, got: ${url}`);
-    process.exit(1);
-  }
+export async function writeSeedFixtures(
+  pool: Pool,
+  fixtures: object,
+): Promise<void> {
+  const outDir = browserStatePath("auth");
 
-  const pool = createE2EDbPool(url);
-
-  try {
-    await pool.query(`DELETE FROM projects WHERE slug = ANY($1::text[])`, [
-      [
-        M11A_SLUG,
-        M11B_SLUG,
-        M12_SLUG,
-        BOARD_SLUG,
-        SCRATCH_SLUG,
-        REGISTRATION_SLUG,
-        REGISTRATION_DUP_SLUG,
-        E2E_EXECUTION_HOST_SLUG,
-        M11C_VISIBLE_SLUG,
-        M11C_REFUSE_SLUG,
-        M19_SLUG,
-        M15_SLUG,
-        M16_SLUG,
-        M18_SLUG,
-        M27_SLUG,
-        M22_SLUG,
-        M27_EDITOR_SLUG,
-        FLOWS_AUTHORING_SLUG,
-        RC_SLUG,
-        FLOW_STUDIO_ARTIFACTS_SLUG,
-        FLOW_VIEWER_SLUG,
-        M38_ROUTE_SLUG,
-        M38_MISMATCH_SLUG,
-        M38_STUDIO_SLUG,
-      ],
-    ]);
-    await pool.query(`DELETE FROM users WHERE email = ANY($1::text[])`, [
-      [
-        ADMIN_EMAIL,
-        MUST_CHANGE_EMAIL,
-        MUST_CHANGE_I18N_EMAIL,
-        PENDING_EMAIL,
-        DISABLED_EMAIL,
-        MEMBER_EMAIL,
-        EDIT_TARGET_EMAIL,
-        M22_VIEWER_EMAIL,
-        M22_READER_EMAIL,
-        DELETABLE_EMAIL,
-        MEMBER_CANDIDATE_EMAIL,
-      ],
-    ]);
-
-    const admin = await insertUser(pool, {
-      email: ADMIN_EMAIL,
-      password: ADMIN_PASSWORD,
-      name: "E2E Admin",
-      role: "admin",
-      accountStatus: "active",
-      mustChangePassword: false,
-    });
-    const mustChange = await insertUser(pool, {
-      email: MUST_CHANGE_EMAIL,
-      password: MUST_CHANGE_PASSWORD,
-      name: "E2E Must Change",
-      role: "member",
-      accountStatus: "active",
-      mustChangePassword: true,
-    });
-    const mustChangeI18n = await insertUser(pool, {
-      email: MUST_CHANGE_I18N_EMAIL,
-      password: MUST_CHANGE_PASSWORD,
-      name: "E2E Must Change I18n",
-      role: "member",
-      accountStatus: "active",
-      mustChangePassword: true,
-    });
-    const pending = await insertUser(pool, {
-      email: PENDING_EMAIL,
-      password: PENDING_PASSWORD,
-      name: "E2E Pending",
-      role: "member",
-      accountStatus: "pending",
-      mustChangePassword: false,
-    });
-    const disabled = await insertUser(pool, {
-      email: DISABLED_EMAIL,
-      password: DISABLED_PASSWORD,
-      name: "E2E Disabled",
-      role: "member",
-      accountStatus: "disabled",
-      mustChangePassword: false,
-    });
-    const member = await insertUser(pool, {
-      email: MEMBER_EMAIL,
-      password: MEMBER_PASSWORD,
-      name: "E2E Member",
-      role: "member",
-      accountStatus: "active",
-      mustChangePassword: false,
-    });
-    const editTarget = await insertUser(pool, {
-      email: EDIT_TARGET_EMAIL,
-      password: EDIT_TARGET_PASSWORD,
-      name: "E2E Edit Target",
-      role: "member",
-      accountStatus: "active",
-      mustChangePassword: false,
-    });
-    // Unused pending account — no project_members rows → hard-delete eligible.
-    const deletable = await insertUser(pool, {
-      email: DELETABLE_EMAIL,
-      password: DELETABLE_PASSWORD,
-      name: "E2E Deletable",
-      role: "member",
-      accountStatus: "pending",
-      mustChangePassword: false,
-    });
-    // Active member with no project membership — target for add/re-role/remove tests.
-    const memberCandidate = await insertUser(pool, {
-      email: MEMBER_CANDIDATE_EMAIL,
-      password: MEMBER_CANDIDATE_PASSWORD,
-      name: "E2E Member Candidate",
-      role: "member",
-      accountStatus: "active",
-      mustChangePassword: false,
-    });
-    // Global-role `viewer` so it does NOT bypass project RBAC: it proves the
-    // readRepoFiles `member` floor (viewer project member → 403).
-    const m22Viewer = await insertUser(pool, {
-      email: M22_VIEWER_EMAIL,
-      password: M22_VIEWER_PASSWORD,
-      name: "E2E M22 Viewer",
-      role: "viewer",
-      accountStatus: "active",
-      mustChangePassword: false,
-    });
-
-    await seedPlatformRuntime(pool);
-
-    const m11a = await seedM11aFixture(pool, admin.id);
-    const outputRepairRework = await seedOutputRepairReworkFixture(
-      pool,
-      admin.id,
-    );
-    const m11b = await seedM11bFixture(pool, admin.id);
-    const adr160 = await seedAdr159ReworkClaimFixture(pool, admin.id);
-    const adr161 = await seedAdr160NodeInterruptFixture(pool, admin.id);
-    const runSync = await seedSyncFixture(pool, admin.id);
-    const prReopen = await seedReopenFixture(pool, admin.id);
-    const workbenchGit = await seedWorkbenchGitFixture(pool, admin.id);
-    const m12 = await seedM12EvidenceFixture(pool, admin.id);
-    const board = await seedLaunchableProjectFixture(pool, {
-      slug: BOARD_SLUG,
-      projectName: "E2E Acceptance Board",
-      userId: admin.id,
-      repoPath: path.join(RUNTIME_ROOT, "repos", BOARD_SLUG),
-      task: {
-        title: "Acceptance backlog launch",
-        prompt: "Exercise supervisor readiness gating.",
-        status: "Backlog",
-        stage: "Backlog",
-      },
-      hitl: true,
-    });
-    const boardDeferralSlug = "e2e-product-board-deferral";
-    const productBoardDeferral = await seedLaunchableProjectFixture(pool, {
-      slug: boardDeferralSlug,
-      projectName: "E2E Product Board Deferral",
-      userId: admin.id,
-      repoPath: path.join(RUNTIME_ROOT, "repos", boardDeferralSlug),
-      task: {
-        title: "Board deferral task",
-        prompt: "Exercise the Product board read budget.",
-        status: "Backlog",
-        stage: "Backlog",
-      },
-      hitl: true,
-    });
-    // The artifact browser scenario archives its source project. Give it a
-    // separate project so concurrent board reads keep their normal authority.
-    const productArtifactSlug = "e2e-product-artifact-review";
-    const productArtifactReview = await seedLaunchableProjectFixture(pool, {
-      slug: productArtifactSlug,
-      projectName: "E2E Product Artifact Review",
-      userId: admin.id,
-      repoPath: path.join(RUNTIME_ROOT, "repos", productArtifactSlug),
-      task: {
-        title: "Artifact review source",
-        prompt: "Exercise product artifact sharing and access.",
-        status: "Backlog",
-        stage: "Backlog",
-      },
-      hitl: true,
-    });
-    const humanAsk = await seedHumanAskFixture(pool, admin.id);
-
-    // ADR-083 social-board e2e fixture: a deterministic task key on the board
-    // project (random elsewhere) plus a SECOND task to mention as EAB-2 from
-    // a comment on EAB-1 (social-board.spec.ts).
-    await pool.query(`UPDATE projects SET task_key = 'EAB' WHERE slug = $1`, [
-      BOARD_SLUG,
-    ]);
-    await pool.query(
-      `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id, status, stage)
-       SELECT $1, p.id, 42,
-              'Social mention target', 'Referenced from EAB-1 comments.', f.id, 'Backlog', 'Backlog'
-       FROM projects p JOIN flows f ON f.project_id = p.id
-       WHERE p.slug = $2`,
-      [randomUUID(), BOARD_SLUG],
-    );
-
-    const scratch = await seedLaunchableProjectFixture(pool, {
-      slug: SCRATCH_SLUG,
-      projectName: "E2E Acceptance Scratch",
-      userId: admin.id,
-      repoPath: path.join(RUNTIME_ROOT, "repos", SCRATCH_SLUG),
-      defaultRunnerId: CODEX_RUNNER_ID,
-    });
-
-    // FR-D: a project skill so the launcher's CapabilityComposer autocomplete
-    // has a `/`-triggerable entry (scratch-composer.spec).
-    await pool.query(
-      `INSERT INTO capability_records
-         (id, project_id, capability_ref_id, kind, label, source, agents, material)
-       SELECT $1, p.id, 'aif-plan', 'skill', 'AIF Plan', 'flow-package',
-         '["claude","codex"]'::jsonb,
-         '{"description":"Plan a feature","argHint":"<feature>"}'::jsonb
-       FROM projects p WHERE p.slug = $2`,
-      [randomUUID(), SCRATCH_SLUG],
-    );
-    const registration = await createRegistrationFixture();
-    const m11cVisible = await seedM11cVisibleFixture(pool, admin.id);
-    const m11cRefuse = await seedM11cRefuseFixture(pool, admin.id);
-    const m19 = await seedM19Fixture(pool, admin.id);
-    const m15 = await seedM15Fixture(pool, admin.id);
-    const m16 = await seedM16Fixture(pool, admin.id);
-    const m17 = await seedM17Fixture(pool, admin.id);
-    const planReview = await seedPlanReviewFixture(pool);
-    const budgetFork = await seedBudgetForkFixture(pool, admin.id);
-    const m18 = await seedM18Fixture(pool, admin.id);
-    const m27 = await seedM27Fixture(pool, admin.id);
-    const m22Reader = await insertUser(pool, {
-      email: M22_READER_EMAIL,
-      password: randomUUID(),
-      name: "E2E M22 Reader",
-      role: "member",
-      accountStatus: "active",
-      mustChangePassword: false,
-    });
-    const m22 = await seedM22Fixture(pool, admin.id, m22Viewer, m22Reader);
-    const m43Cutover = await seedM43CutoverFixture(pool, m22);
-    const scratchDetail = await seedScratchDetailFixture(pool, admin.id);
-    const m23 = await seedM23Fixture(pool, admin.id);
-    const m27Editor = await seedM27FlowEditorFixture(pool, admin.id);
-    const flowsAuthoring = await seedFlowsAuthoringFixture(pool, admin.id);
-    const reviewComments = await seedReviewCommentsFixture(
-      pool,
-      admin,
-      RC_SLUG,
-    );
-    const reviewDiffScopes = await seedReviewCommentsFixture(
-      pool,
-      admin,
-      "e2e-review-diff-scopes",
-    );
-    const flowStudioArtifacts = await seedFlowStudioArtifactsFixture(
-      pool,
-      admin.id,
-      FLOW_STUDIO_ARTIFACTS_SLUG,
-      "E2EFSA",
-    );
-    const flowStudioWait = await seedFlowStudioArtifactsFixture(
-      pool,
-      admin.id,
-      "e2e-flow-studio-wait",
-      "E2EFSW",
-    );
-    const flowViewer = await seedInstalledPackageFixture(pool, admin.id);
-    const platformAgents = await seedPlatformAgentsFixture(pool, admin.id);
-
-    // ADR-151 agent-mention fixture (agent-mentions.spec.ts): TWO agents
-    // attached to the BOARD project — `mention-summoner` carries an enabled
-    // mention binding (so the composer popover offers it) and
-    // `mention-bystander` does not (so a hand-typed handle expands to a chip
-    // AND draws the not-summonable footnote).
-    //
-    // They ship from their OWN package_installs row whose installed_path holds
-    // real `maister-agents/<stem>.md` files. That is load-bearing, not
-    // ceremony: `instrumentation.ts` runs `resyncAgents()` on every Next boot,
-    // and the resync DISABLES every agent it cannot re-register from an
-    // Installed package — a bare catalog row (or one whose package lays its
-    // definitions out the pre-ADR-106 way) comes back `enabled = false` and
-    // silently stops being summonable.
-    const mentionPkgRoot = path.join(RUNTIME_ROOT, "packages", "e2e-mentions");
-
-    mkdirSync(path.join(mentionPkgRoot, "maister-agents"), { recursive: true });
-
-    const mentionPkgInstallId = randomUUID();
-
-    await pool.query(
-      `INSERT INTO package_installs
-         (id, source_url, name, version_label, resolved_revision, manifest,
-          manifest_digest, installed_path, package_status, trust_status)
-       VALUES ($1, 'github.com/maister/e2e-mentions-pkg', 'e2e-mentions-pkg',
-               'v1.0.0', 'rev-e2e-mentions', '{}'::jsonb, 'digest', $2,
-               'Installed', 'trusted')`,
-      [mentionPkgInstallId, mentionPkgRoot],
-    );
-    await pool.query(
-      `INSERT INTO project_package_attachments
-         (id, project_id, package_install_id, package_name)
-       SELECT $1, p.id, $2, 'e2e-mentions-pkg'
-         FROM projects p WHERE p.slug = $3`,
-      [randomUUID(), mentionPkgInstallId, BOARD_SLUG],
-    );
-
-    for (const [stem, summonable] of [
-      ["summoner", true],
-      ["bystander", false],
-    ] as const) {
-      const agentId = `e2e-mentions-pkg:${stem}`;
-      const sourcePath = path.join(
-        mentionPkgRoot,
-        "maister-agents",
-        `${stem}.md`,
-      );
-
-      writeFileSync(
-        sourcePath,
-        `---
-name: ${stem}
-description: e2e mention fixture agent
-workspace: none
-mode: session
-triggers:
-  - domain_event
-risk_tier: read_only
----
-You answer when summoned by an @mention.
-`,
-        "utf8",
-      );
-
-      await pool.query(
-        `INSERT INTO agents
-           (id, package_name, version_label, origin, name, description, workspace,
-            mode, triggers, risk_tier, source_path)
-         VALUES ($1, 'e2e-mentions-pkg', 'v1.0.0', 'git', $2,
-                 'e2e mention fixture agent', 'none', 'session',
-                 '["domain_event"]'::jsonb, 'read_only', $3)
-         ON CONFLICT (id) DO UPDATE
-           SET enabled = true, source_path = EXCLUDED.source_path`,
-        [agentId, stem, sourcePath],
-      );
-      await pool.query(
-        `INSERT INTO agent_project_links (id, agent_id, project_id)
-         SELECT $1, $2, p.id FROM projects p WHERE p.slug = $3`,
-        [randomUUID(), agentId, BOARD_SLUG],
-      );
-      if (summonable) {
-        await pool.query(
-          `INSERT INTO agent_schedules (id, agent_id, project_id, trigger_type)
-           SELECT $1, $2, p.id, 'mention' FROM projects p WHERE p.slug = $3`,
-          [randomUUID(), agentId, BOARD_SLUG],
-        );
-      }
-    }
-
-    const orchestrator = await seedOrchestratorE2EFixture(pool, admin.id);
-    // ADR-163: a second orchestrator project whose coordinator delegates to a
-    // FLOW. The agent package is global, so this one reuses it.
-    const orchestratorFlow = await seedOrchestratorE2EFixture(pool, admin.id, {
-      slug: ORCHESTRATOR_FLOW_SLUG,
-      projectName: "E2E Orchestrator (flow target)",
-      taskTitle: "Delegate a governed flow",
-      withDelegatedFlow: true,
-      reuseAgentPackage: true,
-    });
-    // ADR-165: the depth-2 recursive-harness project. Seeded AFTER the
-    // orchestrator fixtures because it attaches the same global agent package.
-    const rah = await seedRahE2EFixture(pool, admin.id);
-    const executionHost = await seedExecutionHostFixture(pool, admin.id);
-    const m38 = await seedM38DecideFixture(pool, admin.id);
-    const workTable = await seedWorkTableFixture(pool, admin.id);
-    const activityFeed = await seedActivityFeedFixture(pool, admin.id);
-    const desk = await seedDeskFixture(pool);
-    const spaces = await seedSpacesFixture(pool, admin.id);
-    const m40 = await seedM40Fixture(pool, admin.id);
-    const capabilityEnforcement = await seedCapabilityEnforcementFixture(
-      pool,
-      admin.id,
-    );
-
-    await pool.query(
-      `INSERT INTO project_members (id, project_id, user_id, role)
-       VALUES ($1, $2, $3, 'viewer')`,
-      [randomUUID(), board.projectId, editTarget.id],
-    );
-
-    // fixtures.json: shared admin creds + a per-spec record under `byKey`. The
-    // top-level run/hitl/branch fields preserve the M11a spec's existing reads.
-    const fixtures = {
-      adminEmail: ADMIN_EMAIL,
-      adminPassword: ADMIN_PASSWORD,
-      runId: m11a.runId,
-      hitlRequestId: m11a.hitlRequestId,
-      projectSlug: m11a.projectSlug,
-      branch: m11a.branch,
-      users: {
-        admin,
-        mustChange,
-        mustChangeI18n,
-        pending,
-        disabled,
-        member,
-        editTarget,
-        deletable,
-        memberCandidate,
-      },
-      byKey: {
-        m11a,
-        outputRepairRework,
-        m11b,
-        adr160,
-        adr161,
-        runSync,
-        prReopen,
-        workbenchGit,
-        m12,
-        board,
-        productBoardDeferral,
-        productArtifactReview,
-        humanAsk,
-        scratch,
-        registration,
-        m11cVisible,
-        m11cRefuse,
-        m19,
-        m15,
-        m16,
-        m17,
-        planReview,
-        budgetFork,
-        m18,
-        m27,
-        m22,
-        m43Cutover,
-        scratchDetail,
-        m23,
-        m27Editor,
-        flowsAuthoring,
-        reviewComments,
-        reviewDiffScopes,
-        flowStudioArtifacts,
-        flowStudioWait,
-        flowViewer,
-        platformAgents,
-        orchestrator,
-        orchestratorFlow,
-        rah,
-        executionHost,
-        m38,
-        m40,
-        capabilityEnforcement,
-        workTable,
-        activityFeed,
-        desk,
-        spaces,
-      },
-    };
-    const outDir = path.resolve("e2e/.auth");
-
-    // ADR-078 D1: raw-SQL task fixtures above do not advance the per-project
-    // allocation counter — reconcile every project so runtime createTask
-    // never collides with a seeded number.
-    await pool.query(
-      `UPDATE projects p
+  // ADR-078 D1: raw-SQL task fixtures above do not advance the per-project
+  // allocation counter — reconcile every project so runtime createTask
+  // never collides with a seeded number.
+  await pool.query(
+    `UPDATE projects p
        SET next_task_number = GREATEST(
          p.next_task_number,
          COALESCE((SELECT MAX(t.number) + 1 FROM tasks t WHERE t.project_id = p.id), 1)
        )`,
-    );
+  );
 
-    mkdirSync(outDir, { recursive: true });
-    writeFileSync(
-      path.join(outDir, "fixtures.json"),
-      `${JSON.stringify(fixtures, null, 2)}\n`,
-      "utf8",
-    );
-    console.log(
-      `seed-e2e: seeded m11a ${m11a.runId}, m11b ${m11b.runId}, m12 ${m12.runId} (${M12_SLUG}), board ${board.projectSlug}, scratch ${scratch.projectSlug}` +
-        `, m11c-visible ${m11cVisible.runId} (${M11C_VISIBLE_SLUG}), m11c-refuse ${m11cRefuse.taskId} (${M11C_REFUSE_SLUG})` +
-        `, m19 crashed ${m19.crashedRunId} (${M19_SLUG})` +
-        `, m15 failed ${m15.failedRunId} overridden ${m15.overriddenRunId} (${M15_SLUG})` +
-        `, m16 run ${m16.runId} gate ${m16.gateId} (${M16_SLUG})` +
-        `, m17 proj1 ${m17.project1RunId} proj2 ${m17.project2RunId} (${M17_PROJECT1_SLUG}, ${M17_PROJECT2_SLUG})` +
-        `, budget-fork ${budgetFork.runId} (${BUDGET_FORK_SLUG})` +
-        `, m18 merge ${m18.mergeRunId} conflict ${m18.conflictRunId} pr ${m18.prRunId} (${M18_SLUG})` +
-        `, m27 flow ${m27.flowRunId} scratch ${m27.scratchRunId} (${M27_SLUG})` +
-        `, m22 run ${m22.runId} (${M22_SLUG})` +
-        `, scratch-detail ${scratchDetail.scratchRunId} (${SCRATCH_DETAIL_SLUG})` +
-        `, m23 project ${m23.projectSlug}` +
-        `, flows-authoring cap ${flowsAuthoring.capId} (${FLOWS_AUTHORING_SLUG})` +
-        `, review-comments ${reviewComments.runId} (${RC_SLUG})` +
-        `, flow-studio-artifacts cap ${flowStudioArtifacts.capId} (${FLOW_STUDIO_ARTIFACTS_SLUG})` +
-        `, flow-viewer ref ${flowViewer.flowRefId} (${FLOW_VIEWER_SLUG})` +
-        `, platform-agents ${platformAgents.helperAgentId}/${platformAgents.auditorAgentId} (${AGENTS_SLUG})`,
-    );
-  } finally {
-    await pool.end();
-  }
+  mkdirSync(outDir, { recursive: true });
+  writeFileSync(
+    path.join(outDir, "fixtures.json"),
+    `${JSON.stringify(fixtures, null, 2)}\n`,
+    "utf8",
+  );
 }
 
-/** Seeds only generated inputs; real native runs must be created through the API. */
+export async function seedBrowserBase(pool: Pool): Promise<BrowserBase> {
+  const admin = await seedAdmin(pool);
+
+  await seedPlatformRuntime(pool);
+
+  return {
+    adminEmail: admin.email,
+    adminPassword: admin.password,
+    users: { admin },
+  };
+}
+
+export function seedMember(pool: Pool): Promise<UserFixture> {
+  return insertUser(pool, {
+    email: MEMBER_EMAIL,
+    password: MEMBER_PASSWORD,
+    name: "E2E Member",
+    role: "member",
+    accountStatus: "active",
+    mustChangePassword: false,
+  });
+}
+
+export async function seedReviewProject(
+  pool: Pool,
+  userId: string,
+): Promise<E2EM22Fixture> {
+  // Global-role `viewer` so it does NOT bypass project RBAC: it proves the
+  // readRepoFiles `member` floor (viewer project member → 403).
+  const m22Viewer = await insertUser(pool, {
+    email: M22_VIEWER_EMAIL,
+    password: M22_VIEWER_PASSWORD,
+    name: "E2E M22 Viewer",
+    role: "viewer",
+    accountStatus: "active",
+    mustChangePassword: false,
+  });
+
+  const m22Reader = await insertUser(pool, {
+    email: M22_READER_EMAIL,
+    password: randomUUID(),
+    name: "E2E M22 Reader",
+    role: "member",
+    accountStatus: "active",
+    mustChangePassword: false,
+  });
+
+  return seedM22Fixture(pool, userId, m22Viewer, m22Reader);
+}
+
+export function seedBoard(pool: Pool, userId: string): Promise<ProjectFixture> {
+  return seedLaunchableProjectFixture(pool, {
+    slug: BOARD_SLUG,
+    projectName: "E2E Acceptance Board",
+    userId,
+    repoPath: path.join(RUNTIME_ROOT, "repos", BOARD_SLUG),
+    task: {
+      title: "Acceptance backlog launch",
+      prompt: "Exercise supervisor readiness gating.",
+      status: "Backlog",
+      stage: "Backlog",
+    },
+    hitl: true,
+  });
+}
+
+export async function seedScratchProject(
+  pool: Pool,
+  userId: string,
+): Promise<ProjectFixture> {
+  const project = await seedLaunchableProjectFixture(pool, {
+    slug: SCRATCH_SLUG,
+    projectName: "E2E Acceptance Scratch",
+    userId,
+    repoPath: path.join(RUNTIME_ROOT, "repos", SCRATCH_SLUG),
+    defaultRunnerId: CODEX_RUNNER_ID,
+  });
+
+  // FR-D: a project skill so the launcher's CapabilityComposer autocomplete
+  // has a `/`-triggerable entry (scratch-composer.spec).
+  await pool.query(
+    `INSERT INTO capability_records
+       (id, project_id, capability_ref_id, kind, label, source, agents, material)
+     VALUES ($1, $2, 'aif-plan', 'skill', 'AIF Plan', 'flow-package',
+       '["claude","codex"]'::jsonb,
+       '{"description":"Plan a feature","argHint":"<feature>"}'::jsonb)`,
+    [randomUUID(), project.projectId],
+  );
+
+  return project;
+}
+
+export function seedBrowserSpaces(
+  pool: Pool,
+  userId: string,
+): Promise<SpacesFixtures["byKey"]["spaces"]> {
+  return seedSpacesFixture(
+    pool,
+    userId,
+    RUNTIME_ROOT,
+    seedLaunchableProjectFixture,
+  );
+}
+
+export function runWriters(
+  pool: Pool,
+  adminId: string,
+): {
+  [K in keyof RunRecords]: () => Promise<RunRecords[K]>;
+} {
+  return {
+    budgetFork: () => seedBudgetForkFixture(pool, adminId),
+    capabilityEnforcement: () =>
+      seedCapabilityEnforcementFixture(pool, adminId),
+    m17: () => seedM17Fixture(pool, adminId),
+    m18: () => seedM18Fixture(pool, adminId),
+    m19: () => seedM19Fixture(pool, adminId),
+    m23: () => seedM23Fixture(pool, adminId),
+    m27: () => seedM27Fixture(pool, adminId),
+    m38: () => seedM38DecideFixture(pool, adminId),
+    m40: () => seedM40Fixture(pool, adminId),
+    workbenchGit: () => seedWorkbenchGitFixture(pool, adminId),
+  };
+}
+
+export function reviewWriters(
+  pool: Pool,
+  admin: UserFixture,
+): {
+  [K in keyof ReviewRecords]: () => Promise<ReviewRecords[K]>;
+} {
+  return {
+    runSync: () => seedSyncFixture(pool, admin.id),
+    prReopen: () => seedReopenFixture(pool, admin.id),
+    m11a: () => seedM11aFixture(pool, admin.id, M11A_SLUG),
+    m12: () => seedM12EvidenceFixture(pool, admin.id),
+    m11b: () => seedM11bFixture(pool, admin.id),
+    adr160: () => seedAdr159ReworkClaimFixture(pool, admin.id),
+    adr161: () => seedAdr160NodeInterruptFixture(pool, admin.id),
+    reviewComments: () => seedReviewCommentsFixture(pool, admin, RC_SLUG),
+    m11cVisible: () => seedM11cVisibleFixture(pool, admin.id),
+    m11cRefuse: () => seedM11cRefuseFixture(pool, admin.id),
+    m15: () => seedM15Fixture(pool, admin.id),
+    rework: () => seedM11aFixture(pool, admin.id, "e2e-review-rework"),
+    gateChat: () => seedReviewCommentsFixture(pool, admin, "e2e-gate-chat"),
+    reviewDiffScopes: () =>
+      seedReviewCommentsFixture(pool, admin, "e2e-review-diff-scopes"),
+  };
+}
+
+export function seedProductLaunch(
+  pool: Pool,
+  userId: string,
+): Promise<ProjectFixture> {
+  const slug = "e2e-product-first-send";
+
+  return seedLaunchableProjectFixture(pool, {
+    slug,
+    projectName: "E2E Product First Send",
+    userId,
+    repoPath: path.join(RUNTIME_ROOT, "repos", slug),
+    defaultRunnerId: CODEX_RUNNER_ID,
+  });
+}
+
+export function seedProductBoardDeferral(
+  pool: Pool,
+  userId: string,
+): Promise<ProjectFixture> {
+  const boardDeferralSlug = "e2e-product-board-deferral";
+
+  return seedLaunchableProjectFixture(pool, {
+    slug: boardDeferralSlug,
+    projectName: "E2E Product Board Deferral",
+    userId,
+    repoPath: path.join(RUNTIME_ROOT, "repos", boardDeferralSlug),
+    task: {
+      title: "Board deferral task",
+      prompt: "Exercise the Product board read budget.",
+      status: "Backlog",
+      stage: "Backlog",
+    },
+    hitl: true,
+  });
+}
+
+export function seedProductArtifactReview(
+  pool: Pool,
+  userId: string,
+): Promise<ProjectFixture> {
+  // The artifact browser scenario archives its source project. Give it a
+  // separate project so concurrent board reads keep their normal authority.
+  const productArtifactSlug = "e2e-product-artifact-review";
+
+  return seedLaunchableProjectFixture(pool, {
+    slug: productArtifactSlug,
+    projectName: "E2E Product Artifact Review",
+    userId,
+    repoPath: path.join(RUNTIME_ROOT, "repos", productArtifactSlug),
+    task: {
+      title: "Artifact review source",
+      prompt: "Exercise product artifact sharing and access.",
+      status: "Backlog",
+      stage: "Backlog",
+    },
+    hitl: true,
+  });
+}
+
+export async function seedSocialBoard(
+  pool: Pool,
+  userId: string,
+): Promise<ProjectFixture> {
+  const slug = "e2e-social-board";
+  const project = await seedLaunchableProjectFixture(pool, {
+    slug,
+    projectName: "E2E Social Board",
+    userId,
+    repoPath: path.join(RUNTIME_ROOT, "repos", slug),
+    task: {
+      title: "Social backlog launch",
+      prompt: "Exercise task comments.",
+      status: "Backlog",
+      stage: "Backlog",
+    },
+  });
+
+  await pool.query("UPDATE projects SET task_key = 'EAB' WHERE id = $1", [
+    project.projectId,
+  ]);
+  await pool.query(
+    `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id, status, stage)
+VALUES ($1, $2, 42, 'Social mention target', 'Referenced from EAB-1 comments.', $3, 'Backlog', 'Backlog')`,
+    [randomUUID(), project.projectId, project.flowId],
+  );
+
+  return project;
+}
+
+export async function seedMentions(
+  pool: Pool,
+  userId: string,
+): Promise<ProjectFixture> {
+  const slug = "e2e-agent-mentions";
+  const project = await seedLaunchableProjectFixture(pool, {
+    slug,
+    projectName: "E2E Agent Mentions",
+    userId,
+    repoPath: path.join(RUNTIME_ROOT, "repos", slug),
+    task: {
+      title: "Agent mention source",
+      prompt: "Exercise task comments.",
+      status: "Backlog",
+      stage: "Backlog",
+    },
+  });
+
+  await attachMentionAgents(pool, project.projectId, RUNTIME_ROOT);
+
+  return project;
+}
+
 export async function seedNativeCompanyBrain(): Promise<void> {
   const url = process.env.DB_URL;
 
@@ -9529,7 +7338,7 @@ export async function seedNativeCompanyBrain(): Promise<void> {
       repoPath: path.join(RUNTIME_ROOT, "repos", SCRATCH_SLUG),
       defaultRunnerId: CODEX_RUNNER_ID,
     });
-    const outDir = path.resolve("e2e/.auth");
+    const outDir = browserStatePath("auth");
 
     mkdirSync(outDir, { recursive: true });
     writeFileSync(
@@ -9548,14 +7357,4 @@ export async function seedNativeCompanyBrain(): Promise<void> {
   } finally {
     await pool.end();
   }
-}
-
-if (
-  process.argv[1] &&
-  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
-) {
-  main().catch((err: unknown) => {
-    console.error("seed-e2e failed:", err);
-    process.exit(1);
-  });
 }

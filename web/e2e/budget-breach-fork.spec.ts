@@ -1,6 +1,8 @@
 import { test, expect } from "@playwright/test";
 
-import { loadFixtures } from "./_seed/fixtures";
+import { expectActionAfterHydration } from "./helpers/action-hydration";
+import { browserBaseURL } from "./_seed/browser-address";
+import { loadRunFixture } from "./_seed/run-fixtures";
 
 test.describe.configure({ mode: "serial" });
 
@@ -8,7 +10,7 @@ test.describe("Budget breach fork HITL surface", () => {
   test("inbox card renders progress and the four server-provided options", async ({
     page,
   }) => {
-    const fx = loadFixtures().byKey.budgetFork;
+    const fx = loadRunFixture("budgetFork");
 
     await page.goto("/inbox");
 
@@ -32,16 +34,17 @@ test.describe("Budget breach fork HITL surface", () => {
   });
 
   test("run detail mirrors the budget fork controls in Russian locale", async ({
+    baseURL,
     context,
     page,
   }) => {
-    const fx = loadFixtures().byKey.budgetFork;
+    const fx = loadRunFixture("budgetFork");
 
     await context.addCookies([
       {
         name: "NEXT_LOCALE",
         value: "ru",
-        url: process.env.E2E_BASE_URL ?? "http://localhost:3100",
+        url: browserBaseURL(baseURL),
       },
     ]);
 
@@ -62,25 +65,31 @@ test.describe("Budget breach fork HITL surface", () => {
     await expect(panel.getByTestId("budget-breach-abandon")).toBeVisible();
   });
 
-  test("raise submits the existing resume path", async ({ context, page }) => {
-    const fx = loadFixtures().byKey.budgetFork;
+  test("raise submits the existing resume path", async ({
+    baseURL,
+    context,
+    page,
+  }) => {
+    const fx = loadRunFixture("budgetFork");
 
     await context.addCookies([
       {
         name: "NEXT_LOCALE",
         value: "en",
-        url: process.env.E2E_BASE_URL ?? "http://localhost:3100",
+        url: browserBaseURL(baseURL),
       },
     ]);
-
-    await page.goto(`/runs/${fx.runId}`);
 
     const panel = page
       .getByTestId("budget-breach-card")
       .filter({ visible: true });
 
-    await expect(panel).toBeVisible();
+    const raise = panel.getByTestId("budget-breach-raise");
 
+    await expectActionAfterHydration(raise, () =>
+      page.goto(`/runs/${fx.runId}`, { waitUntil: "commit" }),
+    );
+    await expect(panel).toBeVisible();
     const responsePromise = page.waitForResponse(
       (response) =>
         response
@@ -89,7 +98,7 @@ test.describe("Budget breach fork HITL surface", () => {
         response.request().method() === "POST",
     );
 
-    await panel.getByTestId("budget-breach-raise").click();
+    await raise.click();
 
     const response = await responsePromise;
 

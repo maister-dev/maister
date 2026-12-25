@@ -3,7 +3,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { expect } from "@playwright/test";
 
 import { withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { activeMemberForCase } from "./_seed/account";
+import {
+  loadProductArtifactReview,
+  loadScratchDetailFixture,
+} from "./_seed/fixtures";
 import { test } from "./_seed/isolated-admin";
 
 test("PW-08/PW-10 opens a pinned preview on demand and checks current reader authority @product-browser", async ({
@@ -11,13 +15,10 @@ test("PW-08/PW-10 opens a pinned preview on demand and checks current reader aut
   browser,
   baseURL,
 }) => {
-  const fixtures = loadFixtures();
-  const { runId, projectId, projectSlug } =
-    fixtures.byKey.productArtifactReview;
-  const colleague = fixtures.users.member;
+  const { runId, projectId, projectSlug } = loadProductArtifactReview();
+  const colleague = await activeMemberForCase(test.info());
   const grantId = randomUUID();
 
-  if (!runId) throw new Error("Artifact review fixture needs a Run");
   const id = randomUUID();
   const replyId = randomUUID();
   const html =
@@ -101,7 +102,9 @@ test("PW-08/PW-10 opens a pinned preview on demand and checks current reader aut
     ).toHaveAttribute("sandbox", "allow-scripts");
     await page.getByRole("button", { name: "Back to conversation" }).click();
     await expect(page).toHaveURL(shared);
-    await expect(page.locator("iframe[title='Pricing prototype']")).toHaveCount(0);
+    await expect(page.locator("iframe[title='Pricing prototype']")).toHaveCount(
+      0,
+    );
     await expect(chip).toBeFocused();
     expect(payloadReads).toBe(1);
     const reply = page.getByRole("button", {
@@ -220,21 +223,29 @@ test("PW-08/PW-10 opens a pinned preview on demand and checks current reader aut
     } finally {
       await recipient.close();
     }
-    await page.addInitScript(() => {
-      Object.defineProperty(navigator, "clipboard", {
-        configurable: true,
-        value: {
-          writeText: async () => {
-            throw new DOMException("Denied", "NotAllowedError");
-          },
-        },
-      });
-    });
     await page.goto(`/runs/${runId}`);
     const mode = page.getByTestId("workspace-mode-desktop");
 
     try {
-      await mode.getByRole("button", { name: "Product", exact: true }).click();
+      const product = mode.getByRole("button", {
+        name: "Product",
+        exact: true,
+      });
+
+      await product.click();
+      await expect(product).toHaveAttribute("aria-pressed", "true");
+      await expect(product).toBeEnabled();
+      // Install the denial on the active document after the mode refresh.
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: {
+            writeText: async () => {
+              throw new DOMException("Denied", "NotAllowedError");
+            },
+          },
+        });
+      });
       const share = page.getByTestId("product-run-transcript");
 
       await share.getByText("Share", { exact: true }).click();
@@ -382,7 +393,7 @@ test("PW-08/PW-10 opens a pinned preview on demand and checks current reader aut
 test("PW-09 preserves an annotation while changing preview targets and after a refused send @product-browser", async ({
   page,
 }) => {
-  const { scratchRunId: runId } = loadFixtures().byKey.scratchDetail;
+  const { scratchRunId: runId } = loadScratchDetailFixture();
   const id = randomUUID();
   const html = "<h1>Payment draft</h1><button>Apply change</button>";
   const digest = createHash("sha256").update(html).digest("hex");

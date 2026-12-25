@@ -1,6 +1,5 @@
 import type { Db } from "@/lib/execution-host/db";
 import type { RealSupervisor } from "@/test-support/real-supervisor";
-import type { ProjectionWorker } from "@/lib/execution-host/events/projection-worker";
 import type { FlowYamlV1 } from "@/lib/config.schema";
 import type { ExecutionCommand } from "@/lib/db/schema";
 import type { ProcessIdentity } from "@/test-support/process-invocation";
@@ -9,12 +8,20 @@ import type { TestRunnerAgent } from "@/lib/__tests__/runner-fixtures";
 
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
-import { fork, spawn, type ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
 import path from "node:path";
 
 import { and, eq, isNotNull } from "drizzle-orm";
 import { Client } from "pg";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import {
   executionCommands,
@@ -79,8 +86,12 @@ import { defaultTransport } from "@/lib/execution-host/default-transport";
 import { UNKNOWN_OUTCOME_DETAIL } from "@/lib/execution-host/contracts";
 import { MaisterError } from "@/lib/errors";
 import { mintAssignment } from "@/lib/execution-host/assignments";
-import { canonicalProjectors } from "@/lib/execution-host/events/projection-runtime";
-import { startProjectionWorker } from "@/lib/execution-host/events/projection-worker";
+import {
+  forkPromptDriver,
+  type PromptDriver,
+  type PromptDriverScript,
+} from "@/test-support/prompt-owner-driver";
+import { startPromptOwnerProjection } from "@/test-support/prompt-owner-projection";
 import {
   startRuntimeEventConsumer,
   stopRuntimeEventConsumers,
@@ -117,9 +128,7 @@ import {
 
 let database: StartedPostgresTestDb;
 let supervisor: RealSupervisor;
-let worker: ProjectionWorker;
-let restoreUrl: () => void = () => {};
-let priorRuntimeRoot: string | undefined;
+const resources = new AsyncDisposableStack();
 let mediaFixtureDb: Db | undefined;
 
 vi.mock("@/lib/db/client", async (original) => {
@@ -142,7 +151,8 @@ const logLines = vi.hoisted(
   () => [] as Array<{ fields: unknown; message?: string }>,
 );
 
-vi.mock("pino", () => {
+vi.mock("pino", async (original) => {
+  const actual = await original<typeof import("pino")>();
   const record = (fields: unknown, message?: string): void => {
     logLines.push({ fields, message });
   };
@@ -157,13 +167,27 @@ vi.mock("pino", () => {
     flush: (callback: (error?: Error) => void): void => callback(),
   };
 
-  return { default: () => logger };
+  return {
+    ...actual,
+    default: (options?: { name?: string }) => {
+      if (options?.name !== "test-database") return logger;
+
+      // Preserve database observations and include them in the privacy check.
+      return actual.default(options, {
+        write(line: string): void {
+          record(JSON.parse(line) as unknown);
+          process.stdout.write(line);
+        },
+      });
+    },
+  };
 });
 
 beforeAll(async () => {
   database = await startMainPostgresTestDb({
     databaseName: "flow_prompt_owners",
   });
+  resources.defer(() => database.stop());
   supervisor = await startRealSupervisor({
     fixtureArgs: ["--hang", "--lines", "0", "--supports-resume"],
     fixtureAdapters: ["claude", "codex"],
@@ -172,30 +196,31 @@ beforeAll(async () => {
         "claude:claude-sonnet-4-6,codex:gpt-5-codex",
     },
   });
-  restoreUrl = useRealSupervisorUrl(supervisor.url);
-  resetRegistrarStateForTests();
-  resetResolverForTests();
-  worker = startProjectionWorker({
-    db: database.db as unknown as Db,
-    projectors: canonicalProjectors,
-  });
+  resources.defer(() => supervisor.kill());
+
   // The crash-recover arm re-enters through production `runFlow`, which takes
   // no runtimeRoot from its caller — it resolves the configured one. Point that
   // at the supervisor's root so the recovered dispatch adopts the same
   // workspace the driver did.
-  priorRuntimeRoot = process.env.MAISTER_RUNTIME_ROOT;
+  const priorRuntimeRoot = process.env.MAISTER_RUNTIME_ROOT;
+
+  resources.defer(() => {
+    if (priorRuntimeRoot === undefined) delete process.env.MAISTER_RUNTIME_ROOT;
+    else process.env.MAISTER_RUNTIME_ROOT = priorRuntimeRoot;
+  });
   process.env.MAISTER_RUNTIME_ROOT = supervisor.runtimeRoot;
+  startPromptOwnerProjection(
+    resources,
+    database.db as unknown as Db,
+    supervisor.url,
+  );
 }, 180_000);
 
-afterAll(async () => {
-  await stopRuntimeEventConsumers();
-  if (priorRuntimeRoot === undefined) delete process.env.MAISTER_RUNTIME_ROOT;
-  else process.env.MAISTER_RUNTIME_ROOT = priorRuntimeRoot;
-  restoreUrl();
-  await worker?.stop();
-  await supervisor?.kill();
-  await database?.stop();
+afterEach(() => {
+  logLines.length = 0;
 });
+
+afterAll(() => resources.disposeAsync());
 
 async function seedOwnerFlow(
   nodes: FlowYamlV1["nodes"],
@@ -971,41 +996,15 @@ async function resumeOwnedPrompt(command: ExecutionCommand): Promise<void> {
 }
 
 function startFixtureProcess(
-  script: string,
+  script: PromptDriverScript,
   targetId: string,
   additionalArgs: readonly string[] = [],
-): {
-  child: ChildProcess;
-  exited: Promise<number | null>;
-  output: () => string;
-} {
-  const child = fork(
-    path.resolve("test-support", script),
+): PromptDriver {
+  return forkPromptDriver(
+    script,
     [targetId, supervisor.runtimeRoot, ...additionalArgs],
-    {
-      execArgv: [
-        "--import",
-        "tsx",
-        "--import",
-        path.resolve("scripts/_register-shim.mjs"),
-      ],
-      env: { ...process.env, DB_URL: database.databaseUrl },
-      stdio: ["ignore", "pipe", "pipe", "ipc"],
-    },
+    database.databaseUrl,
   );
-  let output = "";
-  const record = (chunk: Buffer): void => {
-    output = (output + chunk.toString("utf8")).slice(-16_384);
-  };
-
-  child.stdout?.on("data", record);
-  child.stderr?.on("data", record);
-  const exited = new Promise<number | null>((resolve, reject) => {
-    child.once("exit", resolve);
-    child.once("error", reject);
-  });
-
-  return { child, exited, output: () => output };
 }
 
 async function killBeforeSecondWorkAttempt(runId: string): Promise<void> {
@@ -3154,7 +3153,8 @@ describe("Flow prompt owners through the production graph driver", () => {
       );
       const { runId } = seed;
 
-      startDriver(runId);
+      const driver = startDriver(runId);
+
       await expect
         .poll(
           async () => {
@@ -3168,6 +3168,8 @@ describe("Flow prompt owners through the production graph driver", () => {
           { timeout: 30_000 },
         )
         .toBe("Failed");
+      // A terminal Run precedes projector shutdown and physical driver exit.
+      await expect(driver.exited).resolves.toBe(0);
       const attempts = await database.db
         .select()
         .from(nodeAttempts)

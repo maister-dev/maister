@@ -19,8 +19,6 @@
 //   C4 anonymous, non-member and foreign-run access is refused
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { generateToken } from "../lib/tokens/secret";
-import { SCRATCH_QUESTION_PREFIX, SCRATCH_QUESTION_SCOPE } from "../lib/scratch-runs/structured-ask-contract";
 
 import {
   expect,
@@ -30,8 +28,17 @@ import {
   type Page,
 } from "@playwright/test";
 
+import {
+  SCRATCH_QUESTION_PREFIX,
+  SCRATCH_QUESTION_SCOPE,
+} from "../lib/scratch-runs/structured-ask-contract";
+import { generateToken } from "../lib/tokens/secret";
+
+import { browserStatePath } from "./_seed/state";
 import { singleValue, withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { activeMemberForCase } from "./_seed/account";
+import { loadScratchProject } from "./_seed/fixtures";
+import { loadReview } from "./_seed/review-fixtures";
 import { readLaunchResult } from "./_seed/launch-stream";
 
 const MARKER = `pwned-${randomUUID().slice(0, 8)}`;
@@ -242,10 +249,10 @@ async function signIn(
 
 test.beforeAll(async ({ baseURL, browser }) => {
   const context = await browser.newContext({
-    storageState: "e2e/.auth/admin.json",
+    storageState: browserStatePath("auth/admin.json"),
   });
   const request = context.request;
-  const fx = loadFixtures().byKey.scratch;
+  const fx = loadScratchProject();
   const form = new FormData();
 
   scratchLaunchName = `AT-12 safe download ${randomUUID().slice(0, 8)}`;
@@ -410,11 +417,11 @@ test("C4: anonymous, non-member and foreign-run access to a private Scratch obje
   expect(anonymousRead.headers()["content-disposition"]).toBeUndefined();
   await anonymous.close();
 
-  const fixtures = loadFixtures();
+  const candidate = await activeMemberForCase(test.info());
   const outsider = await browser.newContext({ storageState: EMPTY_STORAGE });
 
   try {
-    await signIn(outsider, fixtures.users.memberCandidate);
+    await signIn(outsider, candidate);
     const outsiderRead = await outsider.request.get(contentUrl("evil.html"));
 
     expect(outsiderRead.status()).toBe(404);
@@ -450,7 +457,7 @@ test("C4: anonymous, non-member and foreign-run access to a private Scratch obje
   // The same object id under another run the admin CAN read is not found:
   // the catalog binds the object to its run before any authorization.
   const foreign = await request.get(
-    `/api/runs/${fixtures.runId}/runtime-objects/${objectIds.get("evil.html")}/content`,
+    `/api/runs/${loadReview("m11a").runId}/runtime-objects/${objectIds.get("evil.html")}/content`,
   );
 
   expect(foreign.status()).toBe(404);
@@ -499,6 +506,68 @@ async function publishGalleryFixture(fileName: string, name: string): Promise<st
   return attachmentId;
 }
 
+async function compareGalleryImages(
+  page: Page,
+  list: string,
+  baselineId: string,
+  actualId: string,
+): Promise<void> {
+  const baseline = page.getByRole("button", {
+    name: "Select Gallery layout.png as baseline",
+  });
+  const actual = page.getByRole("button", {
+    name: "Alternative layout.png",
+    exact: true,
+  });
+  const preview = (id: string): string =>
+    `${list}/${id}/representations/preview`;
+  const responses = new Map<string, number>();
+
+  page.on("response", (response) => {
+    const path = new URL(response.url()).pathname;
+
+    if (path === preview(baselineId) || path === preview(actualId))
+      responses.set(path, response.status());
+  });
+  async function expectPreview(id: string, name: string): Promise<void> {
+    const image = page.getByRole("img", { name, exact: true });
+
+    await expect.poll(() => responses.get(preview(id)), preview(id)).toBe(200);
+    await expect(image).toHaveAttribute("src", preview(id));
+    await expect(image).toBeVisible();
+    await image.evaluate((node: HTMLImageElement) => node.decode());
+  }
+
+  // Keep the real baseline request pending until the second image decodes.
+  const release = Promise.withResolvers<void>();
+  const match = (url: URL): boolean => url.pathname === preview(baselineId);
+  let held = false;
+
+  await page.route(
+    match,
+    async (route) => {
+      held = true;
+      await release.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    await baseline.press("Enter");
+    await expect(baseline).toHaveAttribute("aria-pressed", "true");
+    await expect.poll(() => held, "baseline preview requested").toBe(true);
+    await actual.press("Enter");
+    await expect(actual).toHaveAttribute("aria-pressed", "true");
+    await expectPreview(actualId, "Alternative layout.png");
+  } finally {
+    release.resolve();
+  }
+  await expectPreview(baselineId, "Gallery layout.png");
+  await expect(baseline).toHaveAttribute("aria-pressed", "true");
+  await expect(actual).toHaveAttribute("aria-pressed", "true");
+  await expectPreview(actualId, "Alternative layout.png");
+}
+
 test("E2E-MRV-04 E2E-MRV-05 compares sealed images and delivers a pinned region to Scratch", async ({ page, request }) => {
   test.setTimeout(60_000);
   await expect.poll(
@@ -532,10 +601,7 @@ test("E2E-MRV-04 E2E-MRV-05 compares sealed images and delivers a pinned region 
   await page.getByText("Files and media", { exact: true }).filter({ visible: true }).click();
   await expect(page.getByRole("button", { name: "Gallery layout.png", exact: true })).toBeVisible();
   expect(previews).toEqual([]);
-  await page.getByRole("button", { name: "Select Gallery layout.png as baseline" }).press("Enter");
-  await page.getByRole("button", { name: "Alternative layout.png", exact: true }).press("Enter");
-  await expect(page.getByRole("img", { name: "Gallery layout.png", exact: true })).toBeVisible();
-  await expect(page.getByRole("img", { name: "Alternative layout.png", exact: true })).toBeVisible();
+  await compareGalleryImages(page, list, attachmentId, alternate);
   const base = page.getByRole("region", { name: "Baseline", exact: true });
   await base.getByRole("button", { name: "Actual size" }).click();
   await expect(base.getByRole("slider", { name: "Zoom percentage" })).toHaveValue("100");
@@ -596,13 +662,43 @@ test("E2E-MRV-03 switches an addressed CSV between a literal table and Raw", asy
   await expect(page.locator("pre").getByText(/=1\+1,"quoted, value"/u)).toBeVisible();
 });
 
+async function openDecisionCorrection(
+  page: Page,
+  question: string,
+): Promise<void> {
+  // Streamed HTML may still be staged outside the active history landmark.
+  const decision = page
+    .getByRole("main")
+    .getByRole("article")
+    .getByTestId("structured-ask-answered")
+    .filter({ hasText: question });
+
+  await expect(decision).toHaveCount(1);
+  await expect(decision).toBeVisible();
+  await decision.locator("summary").click();
+  const correction = decision
+    .locator("dl > div")
+    .filter({ hasText: "Correction" });
+
+  await correction
+    .getByRole("button", { name: "Open attachment" })
+    .press("Enter");
+  await expect
+    .poll(() =>
+      correction
+        .locator("img")
+        .evaluate((node: HTMLImageElement) => node.naturalWidth),
+    )
+    .toBeGreaterThan(0);
+}
+
 test("E2E-MQ-02 E2E-MQ-08 E2E-MRV-02 opens pinned context and shares a correction across Run, Inbox and decisions", async ({ baseURL, browser, page, request }) => {
   test.setTimeout(120_000);
   const layout = randomUUID();
   const brainRecord = randomUUID();
   const credential = generateToken();
   const runName = `R3 layout review ${layout.slice(0, 8)}`;
-  const projectId = loadFixtures().byKey.scratch.projectId;
+  const projectId = loadScratchProject().projectId;
   const task = randomUUID();
   const brainAssertion = "The review uses the approved checkout layout.";
   await withE2EDb(async (pool) => {
@@ -712,7 +808,7 @@ test("E2E-MQ-02 E2E-MQ-08 E2E-MRV-02 opens pinned context and shares a correctio
     "SELECT scratch_question_ready_at IS NOT NULL AS value FROM hitl_requests WHERE id = $1", [questionId],
   ), { timeout: 30_000 }).toBe(true);
 
-  const member = loadFixtures().users.memberCandidate;
+  const member = await activeMemberForCase(test.info());
   await withE2EDb((pool) => pool.query(
     `INSERT INTO project_members(id,project_id,user_id,role)
      SELECT $1,r.project_id,u.id,'member' FROM runs r, users u
@@ -800,11 +896,7 @@ test("E2E-MQ-02 E2E-MQ-08 E2E-MRV-02 opens pinned context and shares a correctio
 
   const historyPath = `/work/runs/${runId}/decisions`;
   await page.goto(historyPath);
-  const decision = page.getByTestId("structured-ask-answered").filter({ hasText: question });
-  await decision.locator("summary").click();
-  const correction = decision.locator("dl > div").filter({ hasText: "Correction" });
-  await correction.getByRole("button", { name: "Open attachment" }).press("Enter");
-  await expect.poll(() => correction.locator("img").evaluate((node: HTMLImageElement) => node.naturalWidth)).toBeGreaterThan(0);
+  await openDecisionCorrection(page, question);
 
   const observer = await browser.newContext({ storageState: EMPTY_STORAGE });
   try {
@@ -825,13 +917,7 @@ test("E2E-MQ-02 E2E-MQ-08 E2E-MRV-02 opens pinned context and shares a correctio
     try {
       expect((await changeVisibility("project")).status()).toBe(200);
       await viewer.goto(historyPath);
-      const shared = viewer.getByTestId("structured-ask-answered").filter({ hasText: question });
-      await expect(shared).toBeVisible();
-      await shared.locator("summary").click();
-      const sharedCorrection = shared.locator("dl > div").filter({ hasText: "Correction" });
-      await sharedCorrection.getByRole("button", { name: "Open attachment" }).press("Enter");
-      await expect.poll(() => sharedCorrection.locator("img").evaluate((img: HTMLImageElement) => img.naturalWidth))
-        .toBeGreaterThan(0);
+      await openDecisionCorrection(viewer, question);
     } finally {
       expect((await changeVisibility("private")).status()).toBe(200);
     }

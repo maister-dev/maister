@@ -20,6 +20,9 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     port: EXECUTION_AB_SUPERVISOR_PORT,
     // The web adopts the worktree it creates under the lane's worktrees root.
     workspaceRoots: [worktreesRoot],
+    // Scratch uses Claude. Opening Settings reconciles the manual launch
+    // runner against this Supervisor's Codex diagnostics before WI-03.
+    fixtureAdapters: ["claude", "codex"],
     fixtureArgs: ["--lines", "1"],
     env: { MAISTER_STRUCTURED_ASK_FILE_RUNNERS: "claude:claude-sonnet-4-6" },
   });

@@ -278,9 +278,13 @@ export async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> 
       SELECT (exists(SELECT 1 FROM due) OR exists(SELECT 1 FROM company_work) OR exists(SELECT 1 FROM project_agent_work) OR exists(SELECT 1 FROM addressed_workspace_prep) OR exists(SELECT 1 FROM scratch_work)
         OR exists(SELECT 1 FROM scratch_expiry WHERE deadline <= clock_timestamp()) OR exists(SELECT 1 FROM resumes)) AS due,
         exists(SELECT 1 FROM project_agent_work) AS "pendingProjectAgent",
-        coalesce(least(${MAX_RECONCILE_WAIT_MS},greatest(1,
-          ceil(extract(epoch FROM (min(deadline)-clock_timestamp()))*1000)
-        )),${MAX_RECONCILE_WAIT_MS})::int AS "waitMs"
+        -- PostgreSQL GREATEST ignores NULL. Handle an empty queue before
+        -- clamping real deadlines, or idle pools wake every millisecond.
+        CASE WHEN min(deadline) IS NULL THEN ${MAX_RECONCILE_WAIT_MS}
+          ELSE least(${MAX_RECONCILE_WAIT_MS}, greatest(1,
+            ceil(extract(epoch FROM (min(deadline)-clock_timestamp()))*1000)
+          ))
+        END::int AS "waitMs"
       FROM future
     `),
   );
@@ -461,7 +465,7 @@ export function startTaskLaunchWorker(input: { db: Db }): DurableWorkerHandle {
 
           if (idleDeadline !== null && now < idleDeadline) {
             await waitAfterNoProgress(
-              Math.ceil(idleDeadline - now),
+              Math.min(work.waitMs, Math.ceil(idleDeadline - now)),
               controller.signal,
             );
             idleDeadline = null;
@@ -479,7 +483,15 @@ export function startTaskLaunchWorker(input: { db: Db }): DurableWorkerHandle {
         failures.set(pool, reason);
         if (controller.signal.aborted) shutdownFailure ??= { error };
         log.error(
-          { workerId, pool, reason, causeChain: operationalCauseChain(error) },
+          {
+            workerId,
+            pool,
+            reason,
+            failureReason: isMaisterError(error)
+              ? error.details?.reason
+              : undefined,
+            causeChain: operationalCauseChain(error),
+          },
           "[FIX:R18] task launch worker degraded",
         );
         await waitAfterNoProgress(MAX_RECONCILE_WAIT_MS, controller.signal);

@@ -1,23 +1,22 @@
+import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { AgentKind } from "@/lib/agents/kind";
 import type { RunResultContract } from "@/lib/run-results/types";
 
 import { randomUUID } from "node:crypto";
 
-import * as fullSchema from "@/lib/db/schema";
+import { eq } from "drizzle-orm";
 
-// FIXME(any): dual drizzle-orm peer-dep variants — the suites pass a
-// Testcontainers client; rows are written through the schema tables.
-type Db = any;
+import { insertExistingTask } from "./existing-task";
 
-const schema = fullSchema as unknown as Record<string, any>;
+import * as schema from "@/lib/db/schema";
+import { isSettledRunStatus } from "@/lib/runs/run-status-sets";
 
 export type WorkbenchRunSeed = {
   parentRepoPath: string;
   worktreePath: string;
   branch: string;
-  baseCommit?: string | null;
-  status?: string;
-  runKind?: "flow" | "agent" | "scratch";
+  status?: typeof schema.runs.$inferSelect.status;
+  now?: Date;
   agentKind?: AgentKind;
   agentWorkspace?: "none" | "repo_read" | "worktree";
   resultContract?: RunResultContract;
@@ -39,10 +38,14 @@ export type WorkbenchRunSeed = {
   // The allocator of a shared writable tree (ADR-102): `shared` + `worktree`,
   // rooted at itself, so siblings join it by `root_run_id = runId`.
   sharedTreeAllocator?: boolean;
-  // Required for `runKind: "scratch"`: no production writer creates a scratch
-  // run without its `scratch_runs` row, which locks its promote and PR target.
-  scratch?: { createdByUserId: string; targetBranch?: string | null };
-};
+} & (
+  | { runKind?: "flow" | "agent"; baseCommit?: string | null; scratch?: never }
+  | {
+      runKind: "scratch";
+      baseCommit: string;
+      scratch: { createdByUserId: string; targetBranch?: string | null };
+    }
+);
 
 export type SeededWorkbenchRun = {
   projectId: string;
@@ -55,9 +58,16 @@ export type SeededWorkbenchRun = {
 // One project + (optional) task + run + workspace, shaped as the production
 // writers leave them. The project's repo path IS the parent clone.
 export async function seedWorkbenchRun(
-  db: Db,
+  db: NodePgDatabase,
   seed: WorkbenchRunSeed,
 ): Promise<SeededWorkbenchRun> {
+  if (seed.runKind === "scratch" && (!seed.scratch || !seed.baseCommit))
+    throw new Error(
+      "seedWorkbenchRun: a scratch run needs seed.scratch and seed.baseCommit for its scratch_runs row",
+    );
+
+  const now = seed.now ?? new Date();
+  const status = seed.status ?? "Failed";
   const projectId = randomUUID();
   const runId = randomUUID();
   const workspaceId = randomUUID();
@@ -86,7 +96,8 @@ export async function seedWorkbenchRun(
 
   if (task !== null) {
     taskId = randomUUID();
-    await db.insert(schema.tasks).values({
+    await insertExistingTask(db, {
+      attemptNumber: 1,
       id: taskId,
       projectId,
       number: task.number,
@@ -101,7 +112,7 @@ export async function seedWorkbenchRun(
     projectId,
     taskId,
     flowVersion: "v1.0.0",
-    status: seed.status ?? "Failed",
+    status,
     runKind: seed.runKind ?? "flow",
     agentKind: seed.agentKind ?? null,
     agentWorkspace: seed.agentWorkspace ?? null,
@@ -113,16 +124,12 @@ export async function seedWorkbenchRun(
       ? { agentWorkspace: "worktree", rootRunId: runId }
       : {}),
     parentRunId: seed.parentRunId ?? null,
-    startedAt: new Date(),
-    endedAt: new Date(),
+    startedAt: now,
+    endedAt: isSettledRunStatus(status) ? now : null,
+    reviewEnteredAt: status === "Review" ? now : null,
   });
 
   if (seed.runKind === "scratch") {
-    if (!seed.scratch || !seed.baseCommit) {
-      throw new Error(
-        "seedWorkbenchRun: a scratch run needs seed.scratch and seed.baseCommit for its scratch_runs row",
-      );
-    }
     await db.insert(schema.scratchRuns).values({
       runId,
       projectId,
@@ -154,12 +161,12 @@ export async function seedWorkbenchRun(
     removedAt: seed.removedAt ?? null,
     removalKind: seed.removedAt ? "drop" : null,
     archivedBranch: seed.archivedBranch ?? null,
-    archivedAt: seed.archivedBranch ? new Date() : null,
+    archivedAt: seed.archivedBranch ? now : null,
     ...(published
       ? {
           publishedBranch: published.branch,
           publishedRemote: published.remote,
-          publishedAt: published.at ?? new Date(),
+          publishedAt: published.at ?? now,
         }
       : {}),
   });
@@ -168,27 +175,29 @@ export async function seedWorkbenchRun(
 }
 
 export async function workspaceRow(
-  db: Db,
+  db: NodePgDatabase,
   workspaceId: string,
-): Promise<Record<string, any>> {
-  const { eq } = await import("drizzle-orm");
+): Promise<typeof schema.workspaces.$inferSelect> {
   const rows = await db
     .select()
     .from(schema.workspaces)
     .where(eq(schema.workspaces.id, workspaceId));
 
+  if (!rows[0]) throw new Error(`Missing fixture workspace: ${workspaceId}`);
+
   return rows[0];
 }
 
 export async function runRow(
-  db: Db,
+  db: NodePgDatabase,
   runId: string,
-): Promise<Record<string, any>> {
-  const { eq } = await import("drizzle-orm");
+): Promise<typeof schema.runs.$inferSelect> {
   const rows = await db
     .select()
     .from(schema.runs)
     .where(eq(schema.runs.id, runId));
+
+  if (!rows[0]) throw new Error(`Missing fixture Run: ${runId}`);
 
   return rows[0];
 }

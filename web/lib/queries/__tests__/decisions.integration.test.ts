@@ -9,31 +9,26 @@
 // queue test over one population proves almost nothing about the union.
 
 import { randomUUID } from "node:crypto";
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 
-import { sql } from "drizzle-orm";
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { agentDefinitionSha256 } from "@/lib/agents/activity-snapshot";
 import { createCompanySpecialistBinding } from "@/lib/agents/company-bindings";
 import { reserveCompanyAgentRun } from "@/lib/agents/company-agent-launch";
-import { parseAgentDefinition } from "@/lib/agents/definition";
+import { resolveInstalledAgentDefinition } from "@/lib/agents/effective";
 import { buildOperationalContract } from "@/lib/agents/launch-contract";
 import { createCompanyGrants } from "@/lib/company/grants";
-import * as fullSchema from "@/lib/db/schema";
+import * as schema from "@/lib/db/schema";
 import { createExecutionHosts } from "@/lib/execution-host";
 import {
   installPackageRevision,
   trustPackageRevision,
 } from "@/lib/packages/attach";
-import {
-  testPlatformRunnerRow,
-  testRunnerSnapshot,
-} from "@/lib/__tests__/runner-fixtures";
+import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { createSpecialistAssignment } from "@/lib/specialist-assignments/store";
 import { createFakeExecutionHost } from "@/test-support/fake-execution-host";
 import {
@@ -41,14 +36,14 @@ import {
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 import { prepareCompanySpecialistAssignment } from "@/test-support/specialist-assignment-seed";
-
-// FIXME(any): drizzle-orm dual peer-dep variants — the fixture-insert cast every
-// other board/portfolio integration test uses.
-const schema = fullSchema as unknown as Record<string, any>;
+import { activePrincipal } from "@/test-support/active-principal";
+import { insertExistingTask } from "@/test-support/existing-task";
+import { addProjectMember } from "@/test-support/librarian-seed";
+import { portfolioSession } from "@/test-support/portfolio-seed";
 
 let testDatabase: StartedPostgresTestDb;
 let pool: Pool;
-let db: NodePgDatabase;
+let db: StartedPostgresTestDb["db"];
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 
@@ -90,18 +85,19 @@ const fx = {
   viewer: randomUUID(),
 };
 
-let taskNumber = 0;
-
 async function seedProject(
   projectId: string,
   slug: string,
   key: string,
 ): Promise<void> {
-  await pool.query(
-    `insert into projects (id, slug, name, repo_path, maister_yaml_path, task_key)
-     values ($1, $2, $2, $3, '/tmp/m.yaml', $4)`,
-    [projectId, slug, `/tmp/${slug}`, key],
-  );
+  await db.insert(schema.projects).values({
+    id: projectId,
+    slug,
+    name: slug,
+    repoPath: `/tmp/${slug}`,
+    maisterYamlPath: "/tmp/m.yaml",
+    taskKey: key,
+  });
 }
 
 async function seedFlow(flowId: string, projectId: string): Promise<void> {
@@ -122,16 +118,17 @@ async function seedTask(
   projectId: string,
   flowId: string,
   opts: {
+    number: number;
     title: string;
     status?: "Backlog" | "InFlight";
     triageStatus?: "triaged" | "flagged";
   },
 ): Promise<void> {
-  taskNumber += 1;
-  await db.insert(schema.tasks).values({
+  await insertExistingTask(db, {
     id: taskId,
     projectId,
-    number: taskNumber,
+    number: opts.number,
+    attemptNumber: 1,
     title: opts.title,
     prompt: "p",
     flowId,
@@ -161,14 +158,9 @@ async function seedRun(
     reviewEnteredAt:
       status === "Review" ? new Date("2026-09-09T09:00:00.000Z") : null,
   });
-  await db.insert(schema.runSessions).values({
-    id: randomUUID(),
-    runId,
-    sessionName: "default",
-    runnerId: fx.runner,
-    capabilityAgent: "claude",
-    runnerSnapshot: testRunnerSnapshot(fx.runner),
-  });
+  await db
+    .insert(schema.runSessions)
+    .values(portfolioSession(randomUUID(), runId, fx.runner));
   await db.insert(schema.workspaces).values({
     id: randomUUID(),
     projectId,
@@ -187,40 +179,50 @@ beforeAll(async () => {
   pool = testDatabase.pool;
   db = testDatabase.db;
 
-  for (const [userId, email, role] of [
-    [fx.member, "dq-member@test.local", "member"],
-    [fx.stranger, "dq-stranger@test.local", "member"],
-    [fx.viewer, "dq-viewer@test.local", "member"],
-  ] as const) {
-    await pool.query(
-      `insert into users (id, email, role) values ($1, $2, $3)`,
-      [userId, email, role],
-    );
-  }
+  await db.insert(schema.users).values([
+    activePrincipal({
+      id: fx.member,
+      email: "dq-member@test.local",
+      name: null,
+      role: "member",
+    }),
+    activePrincipal({
+      id: fx.stranger,
+      email: "dq-stranger@test.local",
+      name: null,
+      role: "member",
+    }),
+    activePrincipal({
+      id: fx.viewer,
+      email: "dq-viewer@test.local",
+      name: null,
+      role: "member",
+    }),
+  ]);
 
   await seedProject(fx.project, "dq-own", "DQO");
   await seedProject(fx.foreignProject, "dq-foreign", "DQF");
   await seedProject(fx.secondProject, "dq-second", "DQS");
-  await pool.query(
-    `insert into project_members (id, project_id, user_id, role)
-     values ($1, $2, $3, 'member')`,
-    [randomUUID(), fx.project, fx.member],
-  );
-  await pool.query(
-    `insert into project_members (id, project_id, user_id, role)
-     values ($1, $2, $3, 'member')`,
-    [randomUUID(), fx.secondProject, fx.member],
-  );
-  await pool.query(
-    `insert into project_members (id, project_id, user_id, role)
-     values ($1, $2, $3, 'viewer')`,
-    [randomUUID(), fx.project, fx.viewer],
-  );
-  await pool.query(
-    `insert into project_members (id, project_id, user_id, role)
-     values ($1, $2, $3, 'member')`,
-    [randomUUID(), fx.foreignProject, fx.stranger],
-  );
+  await addProjectMember(db, {
+    projectId: fx.project,
+    userId: fx.member,
+    role: "member",
+  });
+  await addProjectMember(db, {
+    projectId: fx.secondProject,
+    userId: fx.member,
+    role: "member",
+  });
+  await addProjectMember(db, {
+    projectId: fx.project,
+    userId: fx.viewer,
+    role: "viewer",
+  });
+  await addProjectMember(db, {
+    projectId: fx.foreignProject,
+    userId: fx.stranger,
+    role: "member",
+  });
   await db
     .insert(schema.platformAcpRunners)
     .values(testPlatformRunnerRow(fx.runner, "claude"));
@@ -230,6 +232,7 @@ beforeAll(async () => {
 
   // (1) respondable HITL
   await seedTask(fx.hitlTask, fx.project, fx.flow, {
+    number: 1,
     title: "awaiting a permission answer",
     status: "InFlight",
   });
@@ -251,6 +254,7 @@ beforeAll(async () => {
   // scope test's discriminant: it belongs to the unscoped queue and must be
   // absent from a queue scoped to `fx.project`.
   await seedTask(fx.secondHitlTask, fx.secondProject, fx.secondFlow, {
+    number: 1,
     title: "awaiting an answer in the second project",
     status: "InFlight",
   });
@@ -273,6 +277,7 @@ beforeAll(async () => {
 
   // (2) mechanically promotable
   await seedTask(fx.promoTask, fx.project, fx.flow, {
+    number: 2,
     title: "ready to promote",
     status: "InFlight",
   });
@@ -280,6 +285,7 @@ beforeAll(async () => {
 
   // (3) crashed, owing recover/discard
   await seedTask(fx.crashTask, fx.project, fx.flow, {
+    number: 3,
     title: "crashed run",
     status: "InFlight",
   });
@@ -287,13 +293,18 @@ beforeAll(async () => {
 
   // (4) triage-flagged
   await seedTask(fx.flaggedTask, fx.project, fx.flow, {
+    number: 4,
     title: "flagged by triage",
     triageStatus: "flagged",
   });
 
   // Relation-blocked, and deliberately eligible through TWO populations.
-  await seedTask(fx.blockerTask, fx.project, fx.flow, { title: "the blocker" });
+  await seedTask(fx.blockerTask, fx.project, fx.flow, {
+    number: 5,
+    title: "the blocker",
+  });
   await seedTask(fx.blockedTask, fx.project, fx.flow, {
+    number: 6,
     title: "blocked and flagged",
     triageStatus: "flagged",
   });
@@ -310,6 +321,7 @@ beforeAll(async () => {
 
   // A fourth-kind item in a project the member cannot see.
   await seedTask(fx.foreignTask, fx.foreignProject, fx.foreignFlow, {
+    number: 1,
     title: "someone else's flagged task",
     triageStatus: "flagged",
   });
@@ -504,15 +516,15 @@ describe("IT-EDGE-ATN-09 empty company scope stays project-only through the memo
 
     vi.stubEnv("HOME", tempHome);
     try {
-      await pool.query(
-        `INSERT INTO users (id, email, role, account_status) VALUES ($1, $2, 'admin', 'active')`,
-        [adminId, `edge-atn-09-admin-${adminId}@test.local`],
+      await db.insert(schema.users).values(
+        activePrincipal({
+          id: adminId,
+          email: `edge-atn-09-admin-${adminId}@test.local`,
+          name: null,
+          role: "admin",
+        }),
       );
-      await pool.query(
-        `UPDATE users SET account_status = 'active' WHERE id = $1`,
-        [fx.member],
-      );
-      const prepared = await prepareCompanySpecialistAssignment(db as never, {
+      const prepared = await prepareCompanySpecialistAssignment(db, {
         administratorId: adminId,
         requesterId: fx.member,
         version: "rah/edge-atn-09",
@@ -538,34 +550,29 @@ describe("IT-EDGE-ATN-09 empty company scope stays project-only through the memo
       const installed = await installPackageRevision({
         source,
         version: "rah/edge-atn-09-specialist",
-        db: db as never,
+        db,
       });
 
       await trustPackageRevision({
         packageInstallId: installed.id,
-        db: db as never,
+        db,
       });
-      const [pin] = (
-        await db.execute(
-          sql`SELECT installed_path, resolved_revision FROM package_installs WHERE id = ${installed.id}`,
-        )
-      ).rows as { installed_path: string; resolved_revision: string }[];
-      const definition = parseAgentDefinition(
-        prepared.responsibleAgentId,
-        await readFile(
-          join(pin!.installed_path, "maister-agents/evidence-researcher.md"),
-          "utf8",
-        ),
-      );
+      const effective = await resolveInstalledAgentDefinition(db, {
+        agentId: prepared.responsibleAgentId,
+        packageInstallId: installed.id,
+      });
+
+      expect(effective.resolvedRevision).toBe(installed.resolvedRevision);
+      const definition = effective.parsed;
       const definitionSha256 = agentDefinitionSha256(definition);
 
-      await createCompanyGrants(db as never, adminId, {
+      await createCompanyGrants(db, adminId, {
         principalKind: "user",
         principalId: adminId,
         actions: ["specialists:manage", "specialists:read"],
         idempotencyKey: randomUUID(),
       });
-      await createCompanyGrants(db as never, adminId, {
+      await createCompanyGrants(db, adminId, {
         principalKind: "user",
         principalId: fx.member,
         actions: ["assignments:answer"],
@@ -573,13 +580,13 @@ describe("IT-EDGE-ATN-09 empty company scope stays project-only through the memo
       });
 
       const binding = await createCompanySpecialistBinding(
-        db as never,
+        db,
         adminId,
         prepared.responsibleAgentId,
         {
           owner: companyOwner,
           packageInstallId: installed.id,
-          packageRevision: pin!.resolved_revision,
+          packageRevision: installed.resolvedRevision,
           definitionSha256,
           enabled: true,
           configuration: {},
@@ -588,42 +595,30 @@ describe("IT-EDGE-ATN-09 empty company scope stays project-only through the memo
           idempotencyKey: randomUUID(),
         },
       );
-      const contract = buildOperationalContract({
-        agentId: prepared.responsibleAgentId,
-        parsed: definition,
-        packageInstallId: installed.id,
-        packageName: installed.name,
-        versionLabel: "rah/edge-atn-09-specialist",
-        resolvedRevision: pin!.resolved_revision,
-        execTrust: "trusted",
-      } as never);
-      const assignment = await createSpecialistAssignment(
-        db as never,
-        fx.member,
-        {
-          ...prepared,
-          specialistBindingId: binding.specialist.bindingId,
-          objectiveInput: {
-            ...prepared.objectiveInput,
-            expectedResult: {
-              schemaRef: contract.schemaRef,
-              schemaVersion: contract.schemaVersion,
-              sha256: contract.sha256,
-              required: true,
-            },
-          },
-          standingDefinition: {
-            ...prepared.standingDefinition,
-            packageInstallId: installed.id,
-            packageRevision: pin!.resolved_revision,
-            definitionSha256,
-            definition,
+      const contract = buildOperationalContract(effective);
+      const assignment = await createSpecialistAssignment(db, fx.member, {
+        ...prepared,
+        specialistBindingId: binding.specialist.bindingId,
+        objectiveInput: {
+          ...prepared.objectiveInput,
+          expectedResult: {
+            schemaRef: contract.schemaRef,
+            schemaVersion: contract.schemaVersion,
+            sha256: contract.sha256,
+            required: true,
           },
         },
-      );
+        standingDefinition: {
+          ...prepared.standingDefinition,
+          packageInstallId: installed.id,
+          packageRevision: installed.resolvedRevision,
+          definitionSha256,
+          definition,
+        },
+      });
       const fakeHost = createFakeExecutionHost();
       const hosts = createExecutionHosts({
-        db: db as never,
+        db,
         transport: {
           ...fakeHost.transport,
           capabilities: async () => ({
@@ -640,7 +635,7 @@ describe("IT-EDGE-ATN-09 empty company scope stays project-only through the memo
         },
       });
       const reservation = await reserveCompanyAgentRun(
-        db as never,
+        db,
         fx.member,
         {
           companyId: companyOwner.companyId,

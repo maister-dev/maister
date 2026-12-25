@@ -31,6 +31,7 @@ import {
   startRealSupervisor,
   useRealSupervisorUrl,
 } from "@/test-support/real-supervisor";
+import { readAcrossWriters } from "@/test-support/fault-barriers";
 import { startSupervisorFaultProxy } from "@/test-support/supervisor-fault-proxy";
 
 const execFileAsync = promisify(execFile);
@@ -387,6 +388,37 @@ it("IT-EXPW-01 launches with a personal token alone and recovers the allocated R
     await releasePrompt(id, 1);
     await awaitDialog(id, "WaitingForUser");
   }
+  const read = () => get(request(token, "/" + runId), context(runId));
+  const projectWrite = sql`UPDATE projects SET name=name WHERE id=${projectId}`;
+  const recovered = await readAcrossWriters(
+    db,
+    "IT-EXPW-01 recovery",
+    [projectWrite],
+    read,
+  );
+
+  expect(recovered.status).toBe(200);
+  expect(await recovered.json()).toMatchObject({
+    runId,
+    visibility: "private",
+  });
+  const exhausted = await readAcrossWriters(
+    db,
+    "IT-EXPW-01 exhaustion",
+    [
+      projectWrite,
+      sql`UPDATE users SET role=role WHERE id=${USER_ID}`,
+      sql`UPDATE project_members SET role=role WHERE project_id=${projectId} AND user_id=${USER_ID}`,
+    ],
+    read,
+  );
+
+  expect(exhausted.status).toBe(409);
+  expect(await exhausted.json()).toMatchObject({
+    code: "CONFLICT",
+    details: { reason: "external_resync_required" },
+  });
+  expect((await read()).status).toBe(200);
   const [local] = await db
     .insert(schema.localPackages)
     .values({
@@ -433,14 +465,15 @@ it("IT-EXPW-01 launches with a personal token alone and recovers the allocated R
   ).json();
 
   expect(next.items[0].runId).not.toBe(page.items[0].runId);
-  expect(
-    (
-      await list(
-        request(other, "?limit=1&cursor=" + page.nextCursor),
-        context(),
-      )
-    ).status,
-  ).toBe(409);
+  const foreignPage = await list(
+    request(other, "?limit=1&cursor=" + page.nextCursor),
+    context(),
+  );
+
+  expect(foreignPage.status).toBe(409);
+  expect(await foreignPage.json()).toMatchObject({
+    details: { reason: "external_resync_required", pageExpired: true },
+  });
   await db
     .update(schema.projects)
     .set({ archivedAt: new Date() })

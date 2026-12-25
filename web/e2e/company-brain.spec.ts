@@ -7,7 +7,8 @@ import { expect, test, type Page, type Request } from "@playwright/test";
 
 import { prepareKnowledgeReview } from "./_seed/knowledge-review";
 import { chooseSelectOption } from "./_seed/select-field";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadPlatformAgents, loadBrowserBase } from "./_seed/fixtures";
+import { loadReview } from "./_seed/review-fixtures";
 import { createE2EDbPool } from "./_seed/db";
 
 import { resolvePostgresDbUrl } from "@/lib/db/postgres-url";
@@ -82,14 +83,14 @@ test("C20 pages conflicts and revisions independently on an exact Knowledge revi
   page,
 }) => {
   const pool = createE2EDbPool(resolvePostgresDbUrl());
-  const { byKey, users } = loadFixtures();
+  const { users } = loadBrowserBase();
   const recordId = randomUUID();
   const path = `/knowledge/${recordId}`;
 
   try {
     const projectId = await enableKnowledgeProject(
       pool,
-      byKey.m11a.projectSlug,
+      loadReview("m11a").projectSlug,
     );
 
     await pool.query(
@@ -291,11 +292,10 @@ test("C5 changes the Review owner from a legacy History continuation", async ({
 });
 
 test("K07 opens authored rule and skill outcomes with their original Markdown", async ({
-  page,
+  context,
 }) => {
   test.setTimeout(90000);
-  const { byKey } = loadFixtures();
-  const projectSlug = byKey.m11a.projectSlug;
+  const projectSlug = loadReview("m11a").projectSlug;
   const pool = createE2EDbPool(resolvePostgresDbUrl());
 
   try {
@@ -329,6 +329,9 @@ test("K07 opens authored rule and skill outcomes with their original Markdown", 
         proposalId,
       });
 
+      // Each draft owns its navigation. A pending client transition from the
+      // rule must not cancel the next document request in Firefox.
+      const page = await context.newPage();
       const detailPath = `/api/inbox/reviews/brain/${proposalId}`;
       const [recheck] = await Promise.all([
         waitForPendingReviewRecheck(page, "brain", proposalId),
@@ -370,6 +373,7 @@ test("K07 opens authored rule and skill outcomes with their original Markdown", 
       await expect(
         page.getByRole("button", { name: "Save draft" }),
       ).toHaveCount(0);
+      await page.close();
     }
   } finally {
     await pool.end();
@@ -380,7 +384,6 @@ test("E2E-CBU-01 correction retains an explicit missing-evidence declaration and
   page,
   context,
 }) => {
-  const { byKey } = loadFixtures();
   const pool = createE2EDbPool(resolvePostgresDbUrl());
   const assertion = `Unverified maintenance hypothesis ${randomUUID()}`;
   const missing =
@@ -391,7 +394,7 @@ test("E2E-CBU-01 correction retains an explicit missing-evidence declaration and
   try {
     const projectId = await enableKnowledgeProject(
       pool,
-      byKey.m11a.projectSlug,
+      loadReview("m11a").projectSlug,
     );
     const created = await page.request.post("/api/knowledge/proposals", {
       data: {
@@ -624,7 +627,6 @@ test("E2E-CBU-01 missing retained evidence and legacy metadata diagnostics use t
   page,
   context,
 }, testInfo) => {
-  const { byKey } = loadFixtures();
   const pool = createE2EDbPool(resolvePostgresDbUrl());
   const recordId = randomUUID();
   const original = "Legacy retained maintenance observation";
@@ -632,7 +634,7 @@ test("E2E-CBU-01 missing retained evidence and legacy metadata diagnostics use t
   try {
     const projectId = await enableKnowledgeProject(
       pool,
-      byKey.m11a.projectSlug,
+      loadReview("m11a").projectSlug,
     );
 
     await pool.query(
@@ -691,7 +693,6 @@ test("E2E-CBU-01 original delegated input is inspectable in English and Russian 
   context,
 }, testInfo) => {
   test.setTimeout(120000);
-  const { byKey } = loadFixtures();
   const runId = randomUUID();
   const pool = createE2EDbPool(resolvePostgresDbUrl());
   const parentId = randomUUID();
@@ -706,7 +707,7 @@ test("E2E-CBU-01 original delegated input is inspectable in English and Russian 
       (
         await pool.query(
           "SELECT project_id,task_id,flow_id,flow_version FROM runs WHERE id=$1",
-          [byKey.m11a.runId],
+          [loadReview("m11a").runId],
         )
       ).rows[0],
     );
@@ -716,7 +717,7 @@ test("E2E-CBU-01 original delegated input is inspectable in English and Russian 
     sourceGeneration: 1,
     sourceActor: {
       kind: "agent",
-      id: byKey.platformAgents.helperAgentId,
+      id: loadPlatformAgents().helperAgentId,
       runId: parentId,
       attemptId: null,
     },
@@ -838,7 +839,7 @@ test("E2E-UIB-18 E2E-CBU-01 an administrator explicitly enables company knowledg
   browser,
 }, testInfo) => {
   test.setTimeout(120000);
-  const { users } = loadFixtures();
+  const { users } = loadBrowserBase();
   const surface = page.getByRole("main");
   const title = `Company runbook ${randomUUID()}`;
   const source =
@@ -1379,8 +1380,7 @@ test("E2E-CBU-01 findings preserve exact evidence links and retained revisions i
   context,
 }, testInfo) => {
   test.setTimeout(120000);
-  const { byKey } = loadFixtures();
-  const projectSlug = byKey.m11a.projectSlug;
+  const projectSlug = loadReview("m11a").projectSlug;
   const pool = createE2EDbPool(resolvePostgresDbUrl());
   const runId = randomUUID();
   const childRunId = randomUUID();

@@ -744,7 +744,7 @@ export async function recordCompanyRunnerReadiness(
     response: CompanyRunnerCheckResponse;
   }>,
 ): Promise<void> {
-  await db.transaction(async (tx) => {
+  const recorded = await db.transaction(async (tx) => {
     await lockScheduler(tx);
     await declareStageDHostRegistryWriter(tx);
     const observedAt = new Date(input.response.observedAt);
@@ -752,7 +752,7 @@ export async function recordCompanyRunnerReadiness(
       ? null
       : (input.response.reason ?? "runner_configuration_unavailable");
 
-    await tx
+    const rows = await tx
       .insert(executionHostCompanyReadiness)
       .values({
         hostId: input.hostId,
@@ -783,7 +783,12 @@ export async function recordCompanyRunnerReadiness(
           reason,
           observedAt,
         },
-      });
+        // Overlapping probes can complete in reverse observation order.
+        setWhere: sql`${executionHostCompanyReadiness.observedAt} <= excluded.observed_at`,
+      })
+      .returning({ runnerId: executionHostCompanyReadiness.runnerId });
+
+    return rows.length === 1;
   });
 
   log.info(
@@ -792,10 +797,14 @@ export async function recordCompanyRunnerReadiness(
       hostId: input.hostId,
       grantRevision: input.grantRevision,
       runnerId: input.runnerId,
+      observedAt: input.response.observedAt,
+      recorded,
       ready: input.response.ready,
       reason: input.response.reason,
     },
-    "recorded company runner readiness",
+    recorded
+      ? "recorded company runner readiness"
+      : "ignored older company runner readiness",
   );
 }
 

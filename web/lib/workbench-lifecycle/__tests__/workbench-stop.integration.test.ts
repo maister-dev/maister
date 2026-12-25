@@ -25,6 +25,7 @@ import {
   fakeExecutionHosts,
   memoryExecutionHosts,
 } from "@/test-support/fake-execution-host";
+import { seedActiveUser } from "@/test-support/librarian-seed";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -38,15 +39,10 @@ let stopThenArchive: typeof import("@/lib/workbench-lifecycle/service").stopThen
 let stopScratchWorkbench: typeof import("@/lib/scratch-runs/service").stopScratchWorkbench;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
-// authz is dynamically imported by the default workbench deps; no-op it so the
-// integration test exercises the DB-real stop path without a live session.
-vi.mock("@/lib/authz", () => ({
-  requireActiveSession: vi.fn(async () => ({
-    id: "stop-user",
-    email: "stop@test",
-    role: "admin",
-  })),
-  requireProjectAction: vi.fn(async () => undefined),
+let operatorId: string;
+
+vi.mock("@/auth", () => ({
+  auth: async () => ({ user: { id: operatorId } }),
 }));
 
 beforeAll(async () => {
@@ -78,6 +74,7 @@ beforeEach(async () => {
   await pool.query(`DELETE FROM "tasks"`);
   await pool.query(`DELETE FROM "users"`);
   await pool.query(`DELETE FROM "projects"`);
+  operatorId = await seedActiveUser(db, { role: "admin" });
 });
 
 async function assignmentRows(runId: string) {
@@ -271,13 +268,8 @@ describe("workbench stop — scratch runs", () => {
     hasWorkspace: boolean;
   }): Promise<{ runId: string }> {
     const projectId = await seedProject();
-    const userId = "stop-user";
     const runId = randomUUID();
 
-    await pool.query(
-      `INSERT INTO "users" ("id", "email", "role") VALUES ($1, $2, 'admin')`,
-      [userId, `u-${userId.slice(0, 8)}@test`],
-    );
     await pool.query(
       `INSERT INTO "runs" ("id", "run_kind", "trigger_source", "project_id", "flow_version", "flow_revision", "status")
        VALUES ($1, 'scratch', 'manual', $2, 'scratch', 'scratch', 'Running')`,
@@ -286,7 +278,7 @@ describe("workbench stop — scratch runs", () => {
     await pool.query(
       `INSERT INTO "scratch_runs" ("run_id", "project_id", "initial_prompt", "base_branch", "base_commit", "dialog_status", "created_by_user_id")
        VALUES ($1, $2, 'do a thing', 'main', 'abc1234', 'WaitingForUser', $3)`,
-      [runId, projectId, userId],
+      [runId, projectId, operatorId],
     );
 
     if (args.hasWorkspace) {

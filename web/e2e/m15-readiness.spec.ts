@@ -37,30 +37,15 @@ import { test, expect } from "@playwright/test";
 import { drizzle } from "drizzle-orm/node-postgres";
 
 import { seedScratchRun } from "../test-support/execution-host-seed";
+
+import { loadReview } from "./_seed/review-fixtures";
 import { withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
-
-type M15Fixture = {
-  projectSlug: string;
-  failedRunId: string;
-  failedHitlRequestId: string;
-  overriddenRunId: string;
-  overriddenHitlRequestId: string;
-  gateId: string;
-};
-
-function loadM15Fixture(): M15Fixture {
-  const all = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
-  ) as { byKey: { m15: M15Fixture } };
-
-  return all.byKey.m15;
-}
+import { loadBrowserBase } from "./_seed/fixtures";
 
 test("readiness summary: badge on board/portfolio + panel on run-detail", async ({
   page,
 }) => {
-  const fx = loadM15Fixture();
+  const fx = loadReview("m15");
 
   // (1) Navigate to the project board. Two In Flight cards with readiness
   // badges: one "failed", one "overridden".
@@ -214,7 +199,7 @@ test("readiness summary: badge on board/portfolio + panel on run-detail", async 
 test("UX-07 Running operational work and historical executor failure stay separate from Flow verification", async ({
   page,
 }) => {
-  const { failedRunId } = loadM15Fixture();
+  const { failedRunId } = loadReview("m15");
   const operational = randomUUID();
   const scratch = randomUUID();
   const flow = randomUUID();
@@ -231,12 +216,17 @@ test("UX-07 Running operational work and historical executor failure stay separa
       "INSERT INTO runs(id,project_id,run_kind,agent_kind,status,agent_workspace,flow_version,result_contract) SELECT $1,project_id,'agent','operational','Running','none','test',$3 FROM runs WHERE id=$2",
       [operational, failedRunId, operationalContract],
     );
-    const { rows: [scratchOwner] } = await pool.query<{ project_id: string; user_id: string }>(
+    const {
+      rows: [scratchOwner],
+    } = await pool.query<{ project_id: string; user_id: string }>(
       "SELECT r.project_id, u.id AS user_id FROM runs r JOIN users u ON u.email=$2 WHERE r.id=$1",
-      [failedRunId, loadFixtures().adminEmail],
+      [failedRunId, loadBrowserBase().adminEmail],
     );
 
-    if (!scratchOwner) throw new Error("The Scratch Run fixture requires a project and its admin");
+    if (!scratchOwner)
+      throw new Error(
+        "The Scratch Run fixture requires a project and its admin",
+      );
     await seedScratchRun(drizzle(pool), {
       projectId: scratchOwner.project_id,
       createdByUserId: scratchOwner.user_id,
@@ -433,7 +423,7 @@ test("UX-07 Running operational work and historical executor failure stay separa
 test("legacy Flow without a graph keeps its step control and verified request checks reachable @flow-controls", async ({
   page,
 }) => {
-  const { failedRunId } = loadM15Fixture();
+  const { failedRunId } = loadReview("m15");
   const runId = randomUUID(),
     attempt = randomUUID(),
     evaluation = randomUUID(),

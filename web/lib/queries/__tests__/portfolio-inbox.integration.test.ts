@@ -1,8 +1,6 @@
 import { randomUUID } from "node:crypto";
 
 import { eq } from "drizzle-orm";
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
-import { Pool } from "pg";
 import {
   afterAll,
   beforeAll,
@@ -13,21 +11,25 @@ import {
   vi,
 } from "vitest";
 
+import { addProjectMember } from "@/test-support/librarian-seed";
 import {
-  testPlatformRunnerRow,
-  testRunnerSnapshot,
-} from "@/lib/__tests__/runner-fixtures";
-import * as schemaModule from "@/lib/db/schema";
+  createPortfolioUser,
+  createPortfolioProject,
+  createPortfolioFlow,
+  createPortfolioTask,
+  createPortfolioRunner,
+  portfolioSession,
+} from "@/test-support/portfolio-seed";
+import * as schema from "@/lib/db/schema";
 import {
-  startMainPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 
-const schema = schemaModule as unknown as Record<string, any>;
-
-let testDatabase: StartedPostgresTestDb;
-let pool: Pool;
-let db: NodePgDatabase;
+let template: PostgresTestDbTemplate;
+let db: StartedPostgresTestDb["db"];
+let pool: StartedPostgresTestDb["pool"];
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 
@@ -37,12 +39,9 @@ let getInboxCardContext: typeof import("@/lib/queries/inbox-context").getInboxCa
 let getRunDetail: typeof import("@/lib/queries/run").getRunDetail;
 
 beforeAll(async () => {
-  testDatabase = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "portfolio_inbox_test",
   });
-
-  pool = testDatabase.pool;
-  db = testDatabase.db;
 
   ({ getCrossProjectHitlInbox } = await import("@/lib/queries/portfolio"));
   ({ getHitlInbox } = await import("@/lib/queries/hitl"));
@@ -51,127 +50,19 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
-  await testDatabase?.stop();
+  await template?.stop();
+});
+
+beforeEach(async () => {
+  const database = await template.createDatabase();
+
+  db = database.db;
+  pool = database.pool;
+
+  return () => database.stop();
 });
 
 describe("getCrossProjectHitlInbox (M17 P5, integration)", () => {
-  async function createUser(email: string): Promise<string> {
-    const id = randomUUID();
-
-    await db.insert(schema.users).values({
-      id,
-      name: `User ${email}`,
-      email,
-      passwordHash: null,
-      role: "member",
-    });
-
-    return id;
-  }
-
-  async function createAdminUser(email: string): Promise<string> {
-    const id = randomUUID();
-
-    await db.insert(schema.users).values({
-      id,
-      name: `Admin ${email}`,
-      email,
-      passwordHash: null,
-      role: "admin",
-    });
-
-    return id;
-  }
-
-  async function createProject(name: string): Promise<string> {
-    const id = randomUUID();
-    const slug = `proj-${id.slice(0, 8)}`;
-
-    await db.insert(schema.projects).values({
-      taskKey: `T${crypto.randomUUID().slice(0, 8)}`.toUpperCase(),
-      id,
-      slug,
-      name,
-      repoPath: `/repos/${slug}`,
-      maisterYamlPath: `/repos/${slug}/maister.yaml`,
-    });
-
-    return id;
-  }
-
-  async function addProjectMember(
-    userId: string,
-    projectId: string,
-    role: "owner" | "admin" | "member" | "viewer" = "member",
-  ): Promise<void> {
-    await db.insert(schema.projectMembers).values({
-      id: randomUUID(),
-      userId,
-      projectId,
-      role,
-    });
-  }
-
-  async function createFlow(projectId: string): Promise<string> {
-    const id = randomUUID();
-
-    await db.insert(schema.flows).values({
-      id,
-      projectId,
-      flowRefId: `flow-${id.slice(0, 8)}`,
-      source: "github.com/x/y",
-      version: "v1.0.0",
-      revision: "abc123",
-      installedPath: "/tmp/flows/test",
-      manifest: {
-        schemaVersion: 1,
-        name: "Test Flow",
-        nodes: [
-          {
-            id: "run",
-            type: "cli",
-            action: { command: "true" },
-            transitions: { success: "done" },
-          },
-        ],
-      },
-      schemaVersion: 1,
-    });
-
-    return id;
-  }
-
-  async function createExecutor(): Promise<string> {
-    const id = randomUUID();
-
-    await db
-      .insert(schema.platformAcpRunners)
-      .values(testPlatformRunnerRow(id, "claude"));
-
-    return id;
-  }
-
-  async function createTask(
-    projectId: string,
-    flowId: string,
-    title: string,
-  ): Promise<string> {
-    const id = randomUUID();
-
-    await db.insert(schema.tasks).values({
-      number: Math.trunc(Math.random() * 1e9) + 1,
-      id,
-      projectId,
-      title,
-      prompt: `Prompt for ${title}`,
-      flowId,
-      status: "Backlog",
-      stage: "Backlog",
-    });
-
-    return id;
-  }
-
   async function createRun(
     projectId: string,
     taskId: string,
@@ -191,14 +82,9 @@ describe("getCrossProjectHitlInbox (M17 P5, integration)", () => {
       flowVersion: "v1.0.0",
       startedAt: new Date(),
     });
-    await db.insert(schema.runSessions).values({
-      id: randomUUID(),
-      runId: id,
-      sessionName: "default",
-      runnerId: executorId,
-      capabilityAgent: "claude",
-      runnerSnapshot: testRunnerSnapshot(executorId),
-    });
+    await db
+      .insert(schema.runSessions)
+      .values(portfolioSession(randomUUID(), id, executorId));
 
     return id;
   }
@@ -224,14 +110,9 @@ describe("getCrossProjectHitlInbox (M17 P5, integration)", () => {
       createdByUserId: userId,
       startedAt: new Date(),
     });
-    await db.insert(schema.runSessions).values({
-      id: randomUUID(),
-      runId: id,
-      sessionName: "default",
-      runnerId: executorId,
-      capabilityAgent: "claude",
-      runnerSnapshot: testRunnerSnapshot(executorId),
-    });
+    await db
+      .insert(schema.runSessions)
+      .values(portfolioSession(randomUUID(), id, executorId));
     await db.insert(schema.scratchRuns).values({
       runId: id,
       projectId,
@@ -292,28 +173,21 @@ describe("getCrossProjectHitlInbox (M17 P5, integration)", () => {
     ]);
   }
 
-  beforeEach(async () => {
-    // Clear all tables between tests.
-    await db.delete(schema.assignments);
-    await db.delete(schema.hitlRequests);
-    await db.delete(schema.workspaces);
-    await db.delete(schema.runCostRollups);
-    await db.delete(schema.nodeAttempts);
-    await db.delete(schema.runs);
-    await db.delete(schema.tasks);
-    await db.delete(schema.flows);
-    await db.delete(schema.platformAcpRunners);
-    await db.delete(schema.projectMembers);
-    await db.delete(schema.projects);
-    await db.delete(schema.users);
-  });
-
   it("projects a claimed permission on project, global and run reads until delivery", async () => {
-    const admin = await createAdminUser("admin-stored@test.com");
-    const projectId = await createProject("Stored answer");
-    const flowId = await createFlow(projectId);
-    const runnerId = await createExecutor();
-    const taskId = await createTask(projectId, flowId, "Stored answer");
+    const admin = await createPortfolioUser(
+      db,
+      "admin-stored@test.com",
+      "admin",
+    );
+    const projectId = await createPortfolioProject(db, "Stored answer");
+    const flowId = await createPortfolioFlow(db, projectId);
+    const runnerId = await createPortfolioRunner(db);
+    const taskId = await createPortfolioTask(
+      db,
+      projectId,
+      flowId,
+      "Stored answer",
+    );
     const runId = await createRun(projectId, taskId, flowId, runnerId);
 
     await createWorkspace(runId, projectId);
@@ -392,17 +266,17 @@ describe("getCrossProjectHitlInbox (M17 P5, integration)", () => {
   });
 
   it("admin sees ALL pending HITL items across all projects with schema, criticality, projectSlug, projectName", async () => {
-    const admin = await createAdminUser("admin@test.com");
-    const proj1 = await createProject("Project 1");
-    const proj2 = await createProject("Project 2");
+    const admin = await createPortfolioUser(db, "admin@test.com", "admin");
+    const proj1 = await createPortfolioProject(db, "Project 1");
+    const proj2 = await createPortfolioProject(db, "Project 2");
 
-    const flow1 = await createFlow(proj1);
-    const flow2 = await createFlow(proj2);
-    const exec1 = await createExecutor();
-    const exec2 = await createExecutor();
+    const flow1 = await createPortfolioFlow(db, proj1);
+    const flow2 = await createPortfolioFlow(db, proj2);
+    const exec1 = await createPortfolioRunner(db);
+    const exec2 = await createPortfolioRunner(db);
 
-    const task1 = await createTask(proj1, flow1, "Task 1");
-    const task2 = await createTask(proj2, flow2, "Task 2");
+    const task1 = await createPortfolioTask(db, proj1, flow1, "Task 1");
+    const task2 = await createPortfolioTask(db, proj2, flow2, "Task 2");
 
     const run1 = await createRun(proj1, task1, flow1, exec1, "NeedsInput");
     const run2 = await createRun(proj2, task2, flow2, exec2, "NeedsInput");
@@ -458,11 +332,16 @@ describe("getCrossProjectHitlInbox (M17 P5, integration)", () => {
   });
 
   it("each item carries taskTitle and a stage {label,type} (inbox-card-redesign)", async () => {
-    const admin = await createAdminUser("admin@test.com");
-    const proj = await createProject("Stage Project");
-    const flow = await createFlow(proj);
-    const exec = await createExecutor();
-    const task = await createTask(proj, flow, "Refactor session store");
+    const admin = await createPortfolioUser(db, "admin@test.com", "admin");
+    const proj = await createPortfolioProject(db, "Stage Project");
+    const flow = await createPortfolioFlow(db, proj);
+    const exec = await createPortfolioRunner(db);
+    const task = await createPortfolioTask(
+      db,
+      proj,
+      flow,
+      "Refactor session store",
+    );
     const run = await createRun(proj, task, flow, exec, "NeedsInput");
 
     await createWorkspace(run, proj);
@@ -481,20 +360,28 @@ describe("getCrossProjectHitlInbox (M17 P5, integration)", () => {
   });
 
   it("member sees ONLY their projects' HITL; projects they are NOT a member of are absent (RBAC strict)", async () => {
-    const memberUser = await createUser("member@test.com");
-    const memberProj = await createProject("Member Project");
-    const otherProj = await createProject("Other Project");
+    const memberUser = await createPortfolioUser(
+      db,
+      "member@test.com",
+      "member",
+    );
+    const memberProj = await createPortfolioProject(db, "Member Project");
+    const otherProj = await createPortfolioProject(db, "Other Project");
 
     // Add member to only one project.
-    await addProjectMember(memberUser, memberProj, "member");
+    await addProjectMember(db, {
+      userId: memberUser,
+      projectId: memberProj,
+      role: "member",
+    });
 
-    const flow1 = await createFlow(memberProj);
-    const flow2 = await createFlow(otherProj);
-    const exec1 = await createExecutor();
-    const exec2 = await createExecutor();
+    const flow1 = await createPortfolioFlow(db, memberProj);
+    const flow2 = await createPortfolioFlow(db, otherProj);
+    const exec1 = await createPortfolioRunner(db);
+    const exec2 = await createPortfolioRunner(db);
 
-    const task1 = await createTask(memberProj, flow1, "Task 1");
-    const task2 = await createTask(otherProj, flow2, "Task 2");
+    const task1 = await createPortfolioTask(db, memberProj, flow1, "Task 1");
+    const task2 = await createPortfolioTask(db, otherProj, flow2, "Task 2");
 
     const run1 = await createRun(memberProj, task1, flow1, exec1, "NeedsInput");
     const run2 = await createRun(otherProj, task2, flow2, exec2, "NeedsInput");
@@ -515,16 +402,16 @@ describe("getCrossProjectHitlInbox (M17 P5, integration)", () => {
   });
 
   it("sorts by criticality DESC (critical>high>medium>low>null) then by createdAt ASC (oldest first)", async () => {
-    const admin = await createAdminUser("admin@test.com");
-    const proj = await createProject("Test Project");
-    const flow = await createFlow(proj);
-    const exec = await createExecutor();
+    const admin = await createPortfolioUser(db, "admin@test.com", "admin");
+    const proj = await createPortfolioProject(db, "Test Project");
+    const flow = await createPortfolioFlow(db, proj);
+    const exec = await createPortfolioRunner(db);
 
-    const task1 = await createTask(proj, flow, "Task 1");
-    const task2 = await createTask(proj, flow, "Task 2");
-    const task3 = await createTask(proj, flow, "Task 3");
-    const task4 = await createTask(proj, flow, "Task 4");
-    const task5 = await createTask(proj, flow, "Task 5");
+    const task1 = await createPortfolioTask(db, proj, flow, "Task 1");
+    const task2 = await createPortfolioTask(db, proj, flow, "Task 2");
+    const task3 = await createPortfolioTask(db, proj, flow, "Task 3");
+    const task4 = await createPortfolioTask(db, proj, flow, "Task 4");
+    const task5 = await createPortfolioTask(db, proj, flow, "Task 5");
 
     const run1 = await createRun(proj, task1, flow, exec, "NeedsInput");
     const run2 = await createRun(proj, task2, flow, exec, "NeedsInput");
@@ -609,13 +496,13 @@ describe("getCrossProjectHitlInbox (M17 P5, integration)", () => {
   });
 
   it("excludes answered HITL (respondedAt IS NOT NULL)", async () => {
-    const admin = await createAdminUser("admin@test.com");
-    const proj = await createProject("Test Project");
-    const flow = await createFlow(proj);
-    const exec = await createExecutor();
+    const admin = await createPortfolioUser(db, "admin@test.com", "admin");
+    const proj = await createPortfolioProject(db, "Test Project");
+    const flow = await createPortfolioFlow(db, proj);
+    const exec = await createPortfolioRunner(db);
 
-    const task1 = await createTask(proj, flow, "Task 1");
-    const task2 = await createTask(proj, flow, "Task 2");
+    const task1 = await createPortfolioTask(db, proj, flow, "Task 1");
+    const task2 = await createPortfolioTask(db, proj, flow, "Task 2");
 
     const run1 = await createRun(proj, task1, flow, exec, "NeedsInput");
     const run2 = await createRun(proj, task2, flow, exec, "NeedsInput");
@@ -643,11 +530,11 @@ describe("getCrossProjectHitlInbox (M17 P5, integration)", () => {
   });
 
   it("getHitlInbox (single-project) now carries schema and criticality on each item", async () => {
-    const proj = await createProject("Test Project");
-    const flow = await createFlow(proj);
-    const exec = await createExecutor();
+    const proj = await createPortfolioProject(db, "Test Project");
+    const flow = await createPortfolioFlow(db, proj);
+    const exec = await createPortfolioRunner(db);
 
-    const task = await createTask(proj, flow, "Task");
+    const task = await createPortfolioTask(db, proj, flow, "Task");
     const run = await createRun(proj, task, flow, exec, "NeedsInput");
 
     await createWorkspace(run, proj);
@@ -674,11 +561,20 @@ describe("getCrossProjectHitlInbox (M17 P5, integration)", () => {
   });
 
   it("surfaces an active agent question after its source agent run is terminal", async () => {
-    const admin = await createAdminUser("admin-agent-question@test.com");
-    const proj = await createProject("Agent Question Project");
-    const flow = await createFlow(proj);
-    const exec = await createExecutor();
-    const task = await createTask(proj, flow, "Clarify deployment");
+    const admin = await createPortfolioUser(
+      db,
+      "admin-agent-question@test.com",
+      "admin",
+    );
+    const proj = await createPortfolioProject(db, "Agent Question Project");
+    const flow = await createPortfolioFlow(db, proj);
+    const exec = await createPortfolioRunner(db);
+    const task = await createPortfolioTask(
+      db,
+      proj,
+      flow,
+      "Clarify deployment",
+    );
     const run = await createRun(proj, task, flow, exec, "NeedsInput");
     const agentId = `test:requesting-${randomUUID().slice(0, 8)}`;
 
@@ -755,9 +651,13 @@ describe("getCrossProjectHitlInbox (M17 P5, integration)", () => {
   });
 
   it("surfaces project scratch-run HITL without a flow row", async () => {
-    const admin = await createAdminUser("admin-scratch@test.com");
-    const proj = await createProject("Scratch Project");
-    const exec = await createExecutor();
+    const admin = await createPortfolioUser(
+      db,
+      "admin-scratch@test.com",
+      "admin",
+    );
+    const proj = await createPortfolioProject(db, "Scratch Project");
+    const exec = await createPortfolioRunner(db);
     const run = await createScratchRun(proj, admin, exec);
 
     await createWorkspace(run, proj);
@@ -784,11 +684,15 @@ describe("getCrossProjectHitlInbox (M17 P5, integration)", () => {
   });
 
   it("excludes actively claimed budget-breach rows from needs-you inboxes", async () => {
-    const admin = await createAdminUser("admin-budget-claim@test.com");
-    const proj = await createProject("Budget Claim Project");
-    const flow = await createFlow(proj);
-    const exec = await createExecutor();
-    const task = await createTask(proj, flow, "Budget claim");
+    const admin = await createPortfolioUser(
+      db,
+      "admin-budget-claim@test.com",
+      "admin",
+    );
+    const proj = await createPortfolioProject(db, "Budget Claim Project");
+    const flow = await createPortfolioFlow(db, proj);
+    const exec = await createPortfolioRunner(db);
+    const task = await createPortfolioTask(db, proj, flow, "Budget claim");
     const run = await createRun(proj, task, flow, exec, "NeedsInput");
 
     await createWorkspace(run, proj);
@@ -850,10 +754,10 @@ describe("getCrossProjectHitlInbox (M17 P5, integration)", () => {
   });
 
   it("builds budget progress from scoped token spend and consecutive failure streaks", async () => {
-    const proj = await createProject("Budget Progress Project");
-    const flow = await createFlow(proj);
-    const exec = await createExecutor();
-    const task = await createTask(proj, flow, "Budget progress");
+    const proj = await createPortfolioProject(db, "Budget Progress Project");
+    const flow = await createPortfolioFlow(db, proj);
+    const exec = await createPortfolioRunner(db);
+    const task = await createPortfolioTask(db, proj, flow, "Budget progress");
     const currentRun = await createRun(proj, task, flow, exec, "NeedsInput");
     const newestFailedRun = randomUUID();
     const priorDoneRun = randomUUID();

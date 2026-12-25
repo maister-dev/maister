@@ -18,7 +18,10 @@ import {
   runs,
   type ExecutionHost,
 } from "@/lib/db/schema";
-import { declareExecutionHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import {
+  declareExecutionHostRegistryWriter,
+  declareStageDHostRegistryWriter,
+} from "@/lib/db/stage-d-writer-capability";
 
 export { declareExecutionHostRegistryWriter };
 
@@ -227,7 +230,8 @@ export async function markHostReadiness(
   now: Date = new Date(),
 ): Promise<ExecutionHost | null> {
   return db.transaction(async (tx) => {
-    await declareExecutionHostRegistryWriter(tx);
+    // Event ingest also degrades enrolled outbound hosts on identity conflicts.
+    await declareStageDHostRegistryWriter(tx);
     const [row] = await tx
       .update(executionHosts)
       .set({ readiness, readinessReason: reason, updatedAt: now })

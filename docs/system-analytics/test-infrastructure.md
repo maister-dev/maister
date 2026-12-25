@@ -9,6 +9,584 @@ owns real-process isolation, deterministic fault placement and invocation-scoped
 cleanup. S5.2 close-out controls below are implemented; qualification remains open until their named evidence
 is recorded; the existing denied-root and durable-worker core is Implemented.
 
+## Local inventory and measurements
+
+Run `pnpm --silent test:inventory` from the root after installation to reconcile
+tracked tests with Vitest project discovery on the current platform. The JSON
+reports file owners, primary requirement links and source line numbers
+for likely setup, SQL, lifecycle and timing work. Review those candidates
+in context. A line count cannot measure execution frequency.
+
+Use `rows[].sites` to triage ordering and teardown. Compare `fixedWait`,
+`deadline`, `race` and `waitPredicate` with the actual completion condition,
+then trace `cancelledWait` and `ignoredRejection` through the owning scope.
+Check `environment` and `sharedState` against `reset` and any imported
+fixture disposers. Review `pageBoundary` with `ordering` for ambiguous
+ties, missing continuation and first-row assumptions. An existence check
+or a lookup by a unique key needs no tie-breaker. These line matches
+include comments and omit indirect calls. Confirm each suspected defect
+with a controlled order, delayed receipt or failed setup.
+Use each suite's `writes` and the shared `fixtureOwners` list to review Run
+and related table inserts in Web tests, support modules and browser seeds.
+These entries identify SQL literals and Drizzle calls by table and line.
+The scope distinguishes hooks, individual cases and shared helpers. IDs
+come from enclosing literal titles or the literal prefix of a template.
+A hook inherits IDs from its enclosing suite. Join each title ID to
+`primaryByTestId` for matrix requirements, including IDs on local callers.
+For a reverse lookup, use the same key in `primaryWitnesses`. Its `files`
+list is the static title match. Its `cases` entries are zero-based pairs
+`[reportIndex, caseIndex]` into `reports`. Read the case's project, title,
+status and attempts there. Empty cases are normal for partial selections.
+A source match alone gives no execution credit. Missing required source titles
+fail inventory, while unresolved planned references remain visible.
+
+Compare observable failures before combining tests with the same requirement.
+The project follows the collecting file. A title prefix such as `QL` does
+not prove a qualification profile ran.
+
+| Shared requirement | Independent evidence to retain |
+| --- | --- |
+| SID-12 | Proxy cutover and mixed deployments, shared consumer asset delivery, offline launch draft and pending request deduplication |
+| RPW-12 | Signed receipt validation, pathless remote restoration, refusal and creator-only inspection after browser reload |
+| OPA-06 | Package eligibility and editor behavior, authenticated collect diagnostics and localized result actions |
+| CLIP-12 | DOM paste handling, persisted gate attachments and browser paste, removal and deduplication |
+| CPC-03 and CPC-04 | Byte-preserving YAML, repository locks, committed status and complete diffs, publication receipts and push review |
+| MRV-08 | Finalized recording playback in Chromium and the separately configured AVC/MP4 input |
+| PVE-08 | Confirmed PNG preserved through Scratch upload and capture from an isolated live workspace |
+
+Each write's `evidence` lists `consumers`, `testIds` and distinct `primaryFor`
+entries reached through these bindings. `unnumbered` records a case or hook
+without a literal ID, even when another consumer has one. Empty consumers
+require manual tracing. A file's `primaryFor` includes other scenarios. Never assign all those
+requirements to every write. Absence of a primary link leaves the intent
+for manual review.
+For shared local functions, `callers` follows direct calls and named test
+or hook registrations to their source lines. For a local Playwright `test`
+created via `extend`, it also follows fixtures requested by the case's
+destructured parameter. A callback returned in a shorthand property points
+to the factory's consumers, even when a particular branch never invokes it.
+An empty list gives no
+evidence of a local caller. For shared writers, join the module path and
+`exports` to a suite's `fixtureImports`. Named imports and local aliases
+retain the called helper, hook or case and its own IDs. One export may
+reach several writes, including conditional branches. Review re-exports,
+callbacks passed through data, dynamic dispatch and indirect SQL separately. A static path does not
+establish that a particular parameter row ran. Check the migration cutoff
+and the intended state before converting a writer. The inventory omits statement text and values.
+
+For indirect Run writes, trace the following boundaries. In the browser
+seed, follow `selectedWriters` in `seed-selected.ts` through the listed
+key to the collecting owners in `browser-fixture-profiles.ts`. A reader
+can request multiple keys. A conditional writer may never run.
+
+| Indirect writer | Consumer and state to preserve |
+| --- | --- |
+| `flow-run-record.ts` | Existing unpinned Flow history for Work, plan review, the consensus parent and review fixtures. Keep the caller's task, status, node and transaction. A new admission must supply a pinned revision. |
+| `seed-e2e.ts` review and Git | `runSync`, `prReopen`, `workbenchGit`, `m11a`, `rework` and `m11cVisible` distinguish review entry, terminal branch state and pending review. Preserve the real repository when checking Git effects. |
+| `seedLaunchableProjectFixture` | Only `board`, `productBoardDeferral` and `productArtifactReview` request the pending review with a revision, session and worktree. Other project users must not inherit it. |
+| `seed-e2e.ts` other history | `humanAsk` retains a completed agent, `m19` retains crash and GC positions, `budgetFork` retains cost and age, `m27` retains both review kinds and actor. Keep `m22` execution policy, `scratchDetail` ownership and the `m23` observatory population explicit. |
+| `cutover-history.ts` | `m43Cutover` depends on the same workbench as `m22` and adds a separate legacy failure. |
+| Playwright extensions | `active-workspaces.ts` owns distinct Flow and Scratch rail rows. `consensus.ts` owns the participants under the parent. Both retire their projects. `plan-review.ts` creates the parent and decisions atomically, abandons the Run through the application and verifies terminal state. The invocation database retains its protected commands until teardown. |
+| Browser helper and child | `memory-foundation-disclosure.ts` uses the three completed subjects in `memory-disclosure.ts` for scoped snapshot reads. `specialist-assignments.spec.ts` starts `seed-specialist-assignments.ts` for a running parent and paged history. |
+| `consensus-carrier.ts` | The dynamic import in `inherited-workspace.integration.test.ts` is specific to the graph option of IT-RPW-09 / IT-EDGE-RPW-06. Other workspace cases do not exercise that carrier. |
+
+For direct PostgreSQL helpers, `databaseSites` records the migration
+lineage, journal cutoff, storage, pool cap and expected writer policy.
+Literal and locally bound tags must exist in the journal. Parameter tables
+and conditional branches provide candidates. A dynamic or indirect choice
+requires checking the caller. Join `databaseWrappers` and `databaseChild`
+to `databaseOwners` by path. The former records calls to reviewed imports,
+including aliases. The latter records known child-process fixtures. A
+support module can also launch from a smoke script, the E2E wrapper or a
+specialized control. The Ryuk worker owns its own 128 MiB tmpfs container
+and a single-connection pool. Keep it separate from template candidates.
+Deduplicate source locations before reporting static totals and confirm
+actual use with pool, connection and migration events.
+`databaseRetention` reports why each database owner retains its current
+allocation boundary. Follow `child-owned` and `wrapper-owned` to the named
+allocator. Process, pool, transaction, restart and server DDL markers are
+source leads. Confirm them before changing isolation. A dedicated current
+schema with `no-qualified-clone-gain` stays dedicated until a matched pilot
+improves elapsed time within the memory, storage and isolation limits.
+Existing template owners still require independent writable clones.
+The `qualification` field records each specialized command, prerequisite
+markers and gate owner. Provision the selected profile first. The inventory
+checks that execution-image still runs the assigned-host MCP profile.
+Pass one or more `--report <path>` arguments for local Vitest, Node or Playwright
+JSON to join fully qualified titles, IDs, outcomes and timings. Reports
+remain separate so a diagnostic rerun cannot fill gaps in an earlier run.
+For Playwright, `browserProfiles` links each JSON input index to its setup,
+project/spec pairs and focused seed choices. An imported helper can declare
+tests in another file. The top-level file suite owns those cases, and
+`declaration` retains the source location. To inspect the whole selection
+use the wrapper's planned and actual receipts. Individual seed choices cannot
+prove that a mixed native execution is legal.
+Pair each report in order with a `--reference <path>` to require matching
+file, project, ancestor and leaf title counts. For Vitest output from
+another worktree specify the original absolute `--reference-root` or
+`--report-root` for the corresponding side. Each side defaults to the
+current checkout. All files must still resolve to the same tracked owners.
+For example, compare a Playwright JSON list to the execution JSON with
+`pnpm --silent test:inventory --reference list.json --report execution.json`.
+A reference may contain failed or unexecuted cases. Each candidate must pass
+with no skipped cases. Browser reports must show exactly one passing attempt.
+Vitest JSON supplies the file, so its project comes from the discovery join.
+For Vitest, generate a reference with runtime collection. The default static
+list can miss generated rows and can treat unrelated calls as tests. For
+example, in a private directory named by `$evidence`, use
+
+```sh
+pnpm --filter maister-web exec vitest list --project integration --no-staticParse \
+  --maxWorkers=1 app/api/v1/ext/__tests__/mcp-packaged.integration.test.ts \
+  --json="$evidence/collected.json"
+pnpm --filter maister-web test:integration app/api/v1/ext/__tests__/mcp-packaged.integration.test.ts
+```
+
+Pass the resulting `collected.json` as `--reference` and the runner's
+`reportPath` as `--report`. Run discovery only for trusted suites. It loads
+their modules and setup files. The list format supplies rendered names,
+so the comparison rejects ambiguous ancestor and leaf combinations.
+Retain structured Vitest reports to detect changes in hierarchy alone.
+Use the owning lane to validate the runtime project and build identity.
+Keep this output private. Use each lane's validators to verify completeness.
+
+For Node suites, collect the native case events and TAP in one process.
+Run from the checkout root and use a fresh private destination. Compare the
+TAP totals for tests, passed, failed, skipped and todo with the JSON counts.
+The JSON reporter keeps nested titles and suite paths without console output.
+
+```sh
+evidence=$(mktemp -d)
+node --test --test-reporter=tap --test-reporter-destination="$evidence/node.tap" \
+  --test-reporter=./scripts/node-case-reporter.mjs --test-reporter-destination="$evidence/node.json" \
+  scripts/stage-d-qualification.test.mjs scripts/validate-external-collection.test.mjs
+pnpm --silent test:inventory --report "$evidence/node.json" > "$evidence/inventory.json"
+```
+
+For local measurements use
+`node scripts/observe-tests.mjs warm pnpm --filter maister-web test:integration test-support/__tests__/pg-template.integration.test.ts`.
+The first argument labels the cache state you prepared. Record the commit and
+dirty changes, image, host, Node, Docker VM, worker and heap limits, selected
+cases and cache state. Compare three fresh and three warm runs per focused
+arm under identical conditions. Retain failed runs separately. Record the
+median, range, setup and teardown, and freeze the required improvement and
+allowable noise before changing a cohort.
+
+The observer prints a private directory containing resources.json with
+one-second process-tree RSS and CPU observations and three-second samples of
+only PostgreSQL containers labeled for this observation. Each list is limited
+to 4096 entries. RSS sums may count shared pages more than once.
+`treePeak` captures the time, process count and RSS by executable role at
+the highest sampled tree RSS. Its `rssKiB` values sum to `peakTreeKiB`.
+`peakRoleKiB` reports each role's own maximum across all samples. Compare
+these independently because peaks may occur at different times. Both fields
+are null without a tree sample. A generic Node executable may host workers,
+so use the invocation ledger and worker events to attribute its work. Short-lived
+processes and containers can escape sampling. Treat missing observations and
+failed samples as incomplete evidence. Correlate with pool and migration logs,
+compare against uninstrumented timings and keep raw logs local. Remove private
+evidence after review. The observation label never authorizes cleanup.
+The observer atomically replaces a private progress file during sampling.
+Check `complete`, launch error, exit code, signal, sample failures, missed
+ticks and truncation independently. A complete receipt can describe a failed
+test. In schema 4, `code` and `signal` describe the child. The observer
+retains the first cancellation in `cancellation` even when a draining child
+exits successfully. Check `exitCode` for the wrapper result. The sampled
+`peakEvidenceKiB` covers only the private evidence directory, excluding
+other temporary roots and VM storage. `peakTemporaryKiB` samples live
+registered roots outside that directory after checking identity and ownership.
+Nested roots count once. Symlink targets are excluded. A null peak means no
+successful sample with live roots. Compare `temporarySamples` and
+`temporaryFailures` as well. `peakContainerBytes` is the maximum sum from
+one complete Docker response. Duplicate or missing IDs invalidate the entire
+sample and increment `dockerFailures`. `dockerStatsFailures` counts the
+subset after a successful listing. Only on stats failure, query the same
+observation label again. `dockerDeparturesOnFailure` counts failed samples
+where at least one original container is no longer listed.
+`dockerRecheckFailures` counts unsuccessful follow-up lists. A departure
+does not prove the cause. Never reconstruct a peak from a partial sample.
+Neither peak includes VM overhead. An empty Docker label query reports a null
+`peakContainers`. Older checkouts and containers that stop between samples
+can both produce empty results. Terminal receipts include `ledgers` with counts by
+invocation and role, plus root and container counts. An empty array means
+no supported ledger was discovered. A null value means inspection failed.
+Registrations do not prove retirement. Use lane cleanup receipts for that.
+Web workers emit V8 memory peaks and CPU deltas for each file scope.
+Pair `pool-created` and `pool-retirement` by pool ID. Compare `requestedMax`
+with the static policy and `effectiveMax` with observed peak clients and
+checkouts. Join `ready` and `clone-ready` to the pool by `poolId`. Clones
+identify the separate DDL pool with `controlPoolId`. Check remaining clients
+and waiters against teardown errors. A deliberately misclosed pool can
+produce a failed retirement even when zero clients remain.
+Match `clone-ready` and `clone-stop` by container ID and database name.
+A successful DROP sets `dropped` even when a pool error makes cleanup fail.
+Inspect `errorCount` and `outcome` on clone and template retirement.
+Use `durationMs` on each migration receipt. The main+Brain total already
+includes both individual migration timings.
+
+### CI attempt diagnostics
+
+Look for `browser-case-failed` and `vitest-case-failed` in the live log
+when cancellation interrupts a suite before its final summary. The browser
+wrapper and CI receipt lanes using the A/B Vitest runner emit the case file,
+duration and available source coordinates at failure time. These events
+omit assertion values, titles and request content. They cannot establish a
+successful run or replace collection and cleanup receipts.
+
+For the first five failed browser cases, correlate the last six Playwright
+steps by source line and time with up to twelve network records. The first
+failure also appears as `firstBrowserFailure` in the command's CI diagnostic.
+The reporter reads only network entries from local Playwright traces up to
+32 MiB with up to 4 MiB of expanded network data. Writes take priority over reads, and
+cancelled background prefetches come last. URLs, headers, bodies, raw errors, step
+titles and trace archives stay out of the summary.
+
+Times are milliseconds from test start. A recorded request with a null
+status has no observed HTTP response. Check `failure` for a transport error.
+An absent operation is inconclusive if records were omitted or the trace was
+missing, oversized or unreadable. Browser observation alone cannot prove
+that the server committed an operation.
+
+The same receipt includes `server` for the owning Web process. On failure
+the reporter reads at most the last 512 KiB of `e2e-web.log`. Within the
+case time window it records structured errors, fatal events and warnings
+with HTTP 5xx. If more than six qualify, it keeps the first and the last
+five. Match `atMs` against the request window. Only known source labels,
+levels, domain error codes, HTTP status and SQLSTATE are exported.
+The source `other` includes unrecognized loggers. Parallel cases can overlap,
+and a partial or unavailable log cannot establish that no error occurred.
+Never upload the raw server log, SQL parameters or request bodies.
+
+Isolation, the combined gate, image, native install and Stage D keep their
+mandatory reports at their original paths. `observe-tests.mjs cold
+--qualification <group>` leaves the evidence directory with the child.
+Each measured command owns one aggregate JSON file under
+`$RUNNER_TEMP/maister-qualification`. The separate `resources-<job>`
+artifact names include the matrix part or target where applicable and
+the attempt number. Match the checkout revision, run, attempt, group
+and platform to the mandatory reports. A missing or incomplete sample
+cannot prove qualification. No raw process list or command arguments
+are in these uploads. Windows records elapsed time and exit only.
+Use original lane reports for selection, build identity and cleanup.
+Compare `replica-build`, `predecessor-install`, `predecessor-build` and
+`candidate-build` separately. The observation revision identifies the
+workflow checkout. Both predecessor commands target the detached worktree
+at `MAISTER_BROWSER_AUTH_PREDECESSOR_REVISION`. Its invitation-only profile
+and the candidate's installed smoke require distinct builds.
+
+The runtime and Supervisor matrix separates installation, runtime tests
+and lane contracts from the Supervisor A/B integration receipt. Compare
+only matching Node versions. The native install job records dependencies,
+platform tests and the signed install separately. It also records the
+Windows service tests, macOS onboarding and POSIX browser handoff on
+their respective targets. Windows observations report elapsed time only.
+
+The Docker-free job measures its frozen install, lint, type checks,
+onboarding, Supervisor, MCP and stand connector commands in separate
+groups. The observer needs only Node built-ins and the checkout for the
+install measurement. It never probes Docker in this job. Keep the MCP
+unit and wire selection checks on their original reports.
+
+Both Web unit jobs compare the Vitest JSON report with tracked unit files
+and retain a digest of the complete title multiset. The observer skips
+Docker sampling in the `webUnit` group. A null cleanup count means the
+unit owner uses Vitest hooks without a separate process sweep.
+
+The Node 26 compatibility job records its four Vitest suites under
+`runtime` and the real Supervisor browser cases under `transport`. Keep
+both summaries separate even when they run on the same checkout.
+These commands, the External integration and browser jobs, Web remainder
+and A/B Web and Supervisor integration commands run inside
+`scripts/observe-tests.mjs` with a private root below `runner.temp`. Only
+the outer integration runner writes `lane.json`. It records the selected files and
+the first failing phase, then the number of terminal cleanup errors.
+A successful collection includes a digest of the per-file title inventory.
+The digest measures drift. It does not establish independent coverage.
+
+Browser acceptance jobs write a private `browser.json` after cleanup. It
+records the first failing phase, cleanup error count and planned selection.
+`phaseMs` measures elapsed time from the wrapper's monotonic clock. Setup
+includes database preparation, collection includes discovery and the
+final selection check, and build includes the production build child.
+Playwright includes server startup. Cleanup ends after the database stop.
+An interrupted attempt reports only the phases it reached.
+The summary rebuilds the plan digest from Playwright JSON. Require setup,
+the exact collecting projects and files, a single first-attempt pass per
+case and the same invocation for compilation and browser execution. The
+full Chromium job checks the default owners in the fixture registry. Both
+the full and External Chromium jobs also check the External requirements.
+`scripts/observe-browser.sh` reads the stamp before the next build. Studio
+and Structured Ask keep separate evidence directories for each command.
+The remote project matrix publishes one summary per suite and attempt.
+A failed attempt keeps its exit and phase without claiming any passed count.
+
+`scripts/ci-test-receipt.mjs` joins this record to one observation. The
+join requires the source SHA, job, Node, run and attempt. The shard selects
+the exact expected file list. For the labelled Web remainder, compare the
+runner’s filesystem selection against tracked Web integration sources after
+excluding dedicated owners. For a successful browser or External command, the Web build
+stamp must match the invocation ledger, revision and on-disk build ID.
+Only a digest of the build ID leaves the checkout in this summary. Look for the `test-diagnostics-` artifact
+with the matching matrix and attempt. It contains one JSON summary per command,
+retained for seven days. Paths, test names, logs and process samples stay
+out of this summary. Existing Vitest and failure artifacts remain separate.
+For successful Web A/B shards, `moduleMs` contains one positive integer
+per file in that revision's selected manifest order. These are Vitest
+module durations rounded up to milliseconds, including test hooks and
+excluding imports. The JSON reporter's first-to-last case span omits file
+hooks. Keep setup, build and runner overhead separate when evaluating
+shards. Failed or incomplete attempts have no usable module timings.
+The Web integration remainder, full Chromium job and External browser subset
+build with `cold-no-maps` and two Turbopack threads. The scheduler clock
+fixture builds the full application before starting PostgreSQL and Supervisor.
+The remainder logs aggregate process-tree RSS by role on the first successful
+sample and every 60 samples so a runner shutdown can leave evidence even
+when the final upload is skipped. The signed Stage D candidate keeps its own
+build profile.
+The Web timing profile records the cache declaration, OS, architecture
+and worker count from the lane. From the matching clean checkout, use
+`node scripts/compare-web-shards.mjs part1.json part2.json part3.json`
+with one diagnostic per part. Append additional complete triplets to
+compute medians. Supply only runs with comparable runner and install
+conditions. The command checks the source revision, profile, selection
+counts and title digests. It rejects mixed attempts, duplicate observations,
+incomplete data and concurrent workers.
+
+The local comparison keeps the six remote operational controls on their
+existing parts. It assigns the remaining files by descending median cost,
+breaking ties by path, lowest total and then shard number. It restores
+manifest order within each part and replays every input vector. Totals,
+worst part and standard deviation describe module milliseconds only.
+The projection cannot establish wall time, memory headroom or a scheduling
+change. Validate any proposed split against real runs before adoption.
+Keep this output local because it contains file paths.
+A killed job can leave only a progress sample or no upload. Check both
+`complete` and `exitCode` and require a verified lane report. Never combine
+attempts. Isolation and Stage D retain their own evidence protocols.
+
+### Fixture ownership
+
+Start Web, Supervisor and production builds through `spawnWithFixtureLog`.
+The parent owns its append descriptor until the synchronous launch returns
+or throws. The child keeps its own copy. Preserve earlier attempts and use
+the returned offset for this launch's readiness evidence.
+
+For a real Supervisor startup, match `fixture-loopback-listening` to the
+registered child PID and requested port in the current launch's log segment.
+Only then accept the host key and boot ID from `/health`. A valid response
+from a competing process can otherwise satisfy the probe.
+
+For an unlaunched Flow task use `seedFlowTask` from `durable-flow-task.ts`.
+It writes the pinned fixture assets, then calls `createTask` to allocate a
+project number and start with zero attempts. The launch route still owns the
+first Run. Import login and platform helpers from `durable-workers-seed.ts`
+so stand-alone consumers do not load server services. For existing tasks
+with a fixed identity, `insertExistingTask` persists the explicit number
+and attempt and advances the project counter in the same transaction.
+
+In serial Company tests, keep the target host eligible when testing queued
+admission. `occupySchedulerPool` registers a running fixture in the requested
+pool and verifies that the scheduler counts it. Release it before dispatch.
+Host pressure can refuse placement before allocation. Keep the refusal
+assertion separate. For cron, explicitly request the dispatcher job after
+setting the schedule due. A prior tick can have advanced its next run.
+
+Web uses the same bind event with a unique preload ID and port before
+probing `/login`. A Linux launcher and the isolated Node process can see
+different PIDs. Keep the launcher handshake and the bind check independent.
+
+Use the production fault fixture's `restartWeb()` and `restartSupervisor()`
+when replacing its processes. Await each restart before using its handle.
+If teardown starts during readiness, `close()` joins the restart, stops the
+replacement and only then releases the database clone. The interrupted
+caller cannot continue with a handle owned by teardown.
+
+Remote Company, operational, Intake and Triager suites, Scratch lifecycle,
+event ingest, batch ingest, Portfolio and its Inbox clone a frozen template
+for each case in a serial suite. Remote Company applies main and Brain
+migrations. Company agent context uses `startSeededMainAndBrainTemplate`
+to install the catalog before cloning. Keep mutable assignments, permissions
+and dialogue history local to each clone.
+
+For remote Intake and Triager, `startRemoteAgentCase` owns the temporary
+root, administrator, database and lifecycle reset. Defer each host pair on
+its resource stack. On WSS and HTTPS polling the Gateway owns event intake
+and acknowledgements. Call `pair.drainEvents(runId)` to project committed
+events and check the persisted outcome for that Run. Only direct transport
+needs a fixture stream reader. A second reader can replay events while the
+Gateway holds the claim.
+
+For a pending Run without a preparation worker, `driveRemotePreparation`
+selects queued preparation commands by Run and host, drives the production
+recovery paths and requires the persisted readiness predicate. For a parked
+question, verify the accepted prompt against the session incarnation and
+assignment. `withParkedPrompt` yields the driver at `NeedsInputIdle`, then
+checks the terminal receipt, its projected event when present, and release
+of the checkpointed slot before resume. `withTerminalQuestion` keeps the
+driver through the answer and terminal outcome and joins it before returning
+the prompt ID. Assert the owner application against that ID.
+
+Use `portfolio-seed.ts` to create users, projects, installed Flow identities,
+tasks and runner sessions for read projections. Call the actual query with
+the intended viewer after seeding. Keep gate status, the live attempt and
+the Run's links explicit in the test. Keep writable caches,
+Git roots and application connections scoped to the case. Verify the default
+runner or Run ledger starts clean before seeding. Never simulate cleanup by
+rewriting surviving Runs, commands or grants. Dropping the clone protects
+other cases, but explicit cleanup assertions inside each case still apply.
+
+For a selected host pair, use `withSelectedHostCase` and defer each host's
+disposal immediately on its resource stack. The test still owns enrolment,
+fault placement and identity assertions. A restart changes which handle
+must be released. In prompt-owner suites use `startPromptOwnerProjection`
+after registering the database and host. Consumers and the projection
+worker stop before the host and database. Keep Vitest titles and fault
+windows visible in their collecting files. `forkPromptDriver` retains
+the last 16 KiB of the driver output. A driver still alive after the
+scenario's own teardown fails the test even if containment succeeds.
+
+For event ingestion create current-schema Scratch ledger rows with
+`scratchEventRun` and explicitly seed the stream prefix needed by the
+scenario. An event on a released assignment advances the host watermark
+without consuming a Run sequence. Verify the expected epoch, host and Run
+positions independently. Keep old-schema inserts in their migration tests.
+
+The Web integration and qualification scripts pair a private Vitest
+collection receipt with the user's reporters. For a filtered run, compare
+the projects, module paths and full title multiset selected at collection
+with first-attempt passes. An empty match fails even with a custom reporter.
+The `standalone-selection` event records the digest and counts. It cannot
+qualify an entire lane. The nested reaper control verifies the released
+invocation after its runner exits and takes over containment if that
+handoff or the independent resource checks fail.
+
+To exercise template owner death, run
+`node scripts/check-template-ownership.mjs "$INSTALLED_SIBLING_WORKTREE"`
+from the root with another installed worktree of the same repository.
+The control creates a private database in each worktree and commits
+different values at the same key. It kills one verified worker, requires
+the cleanup guard to report and reclaim its leaked container, then checks
+the other worker's committed value. Ryuk can be shared across worktrees.
+Waiting for it alone cannot prove cleanup of an individual invocation.
+
+### Diagnosing a failed lane
+
+Record SHA, attempt, platform, Node, cache profile, invocation ID and the
+first failing operation. Correlate the process ledger, build stamp and
+database phases before attributing subsequent termination or cleanup errors.
+For a Docker port timeout compare requested versus published bindings,
+container state, health and OOM status at `container-start-inspection`.
+A healthy container may have no host binding. Keep the failed receipt when a
+focused rerun succeeds. Use `pnpm test:stage-ab-lane` and
+`pnpm test:external-collection` to check the owners and rejection controls.
+
+The Linux inventory has 84 Web A/B files, 39 External, 742 remainder,
+ten isolation and one preflight. Darwin omits the Linux driver. Recompute
+these numbers with `pnpm --silent test:inventory` when adding suites.
+Use `pnpm validate:requirements` for all registered groups, including groups
+outside the two standalone validation scripts. In CI the documentation
+structure and contract schema commands share one run of all groups. Local
+`pnpm validate:docs:all` and `pnpm validate:contracts` still include their
+original requirement checks.
+
+Browser discovery with `--list` runs without PostgreSQL, seeding or a Next
+build. The wrapper uses Playwright to collect projects, spec files and case
+IDs before provisioning and compares the selection digest at execution.
+Register each collecting project and spec in `web/e2e/browser-fixture-profiles.ts`.
+An unknown pair stops the invocation before PostgreSQL starts. The Stage D
+TLS journey runs under its own installed harness. The inventory's `reads`
+lists every required shared fixture set. Include indirect SQL, Git and
+runtime dependencies. Only unauthenticated Chromium cases can omit auth
+setup. For base, Spaces and selected profiles, `_seed/seed-selected.ts` reads
+the wrapper's private Playwright plan before opening its pool. It creates
+admin and platform records once and composes each requested set once.
+An authenticated Spaces delivery selection adds only Spaces. The External
+Chromium owner adds the schedule board, token and gate project, review
+project with its reader and viewer, Scratch project and detail Run, and
+member. Structured Ask uses the detail Run ID for its retained history.
+Schedule previews read the exact seeded task and Flow. Register new writers
+and narrow readers together. Mixed selections use the union of those sets. The orchestrator, Flow delegation and
+recursive projects attach the same installation and revision by ID. The
+first selected coordinator creates the worker package. Each writer owns
+its project and launch task. Execution host placement has its own project.
+Workbench and cutover history share the Workbench project by ID. The
+cutover writer targets its default session explicitly. Task context
+allocates its case number from the project counter inside the Run creation
+transaction. Task context and transcript cases retire their own Runs after
+closing the page, including when assertions fail.
+Git publication, branch promotion, recovery, Observatory, guardrails and
+decision routing use `run-fixtures.ts`. Focused and mixed selections
+use the same writer and validated reader. M19 distinguishes
+the recoverable Run from the Run without a checkpoint. Consensus uses
+the base installation and its own project per locale. Both locales reuse
+the M17 manifest without adding a card to either M17 project.
+
+Desk, Work and Activity read validated records from `work.ts`.
+The Work member can see Alpha and cannot see Beta. The Activity reader
+owns the read cursor. Push exercises separate members per test and
+registers two subscriptions for a second account before checking denial.
+The members' browser contexts close before their accounts are removed.
+
+The Flow editor, CodeMirror and Studio artifact specs get a draft per
+test from `editor-draft.ts`. Only immutable bundle definitions are shared
+with the installation used by the package viewer. The legacy steps
+refusal and the graph save can run concurrently because each project
+owns its capability, revision and edit lock. The artifact journey retains
+its save and reload in one test.
+
+Review projects use the validated records in `review-fixtures.ts`. The
+rework decision owns a different Run from the pending review used by
+child navigation. Gate Chat, comment submission and diff scopes each
+target their own pending request. Sync, reopen and rework claims have
+no pending request ID. Do not substitute an attempt ID for an open gate.
+A focused output-repair selection receives
+just admin and platform state.
+Each execution creates a separate project, Git worktree, Run and review
+request. A focused `admin-users.spec.ts` run uses the same base. Account
+edits and deletions target case-owned users created by `insertUser`.
+Use `scenarioNamespace(testInfo)` for mutable identities so different
+projects, tests and repeat indices cannot overwrite each other's data.
+Plan Review also starts from this base. The test owns a project, a real Git
+worktree and both blocking decisions. Keep the validated questions, options
+and rework comments variable on the parent. The last answer may start
+rework before cleanup abandons the Run. Exercise that overlap in the
+abandon route integration suite with the runtime upload admission barrier.
+Create children in reverse order to check that Inbox follows the plan order.
+The active workspace rail also uses the base installation. Each case owns
+a project and a runner. Only the task-link case provisions a Flow and task.
+Other rail cases create a private Scratch session. Delete by owned ID.
+Focused scheduler, MCP catalog and runner suggestion checks use the same
+admin and platform base. Give changes to company authority private principals.
+The remote host policy check logs in as its own administrator and personal
+host owner. Clipboard uploads use a separate administrator and a uniquely
+named installation specialist. The assignment inbox owns its pagination,
+revocation and project grants. Replaying that entire seed for an upload
+would grant unrelated actors access and register a live binding twice.
+Attaching a project to a Space removes it from the standalone
+rail. Use `insertProjectRecord` for an independent project that does not need
+a Git checkout and retire the Space and project by ID.
+The social board owns the EAB task key and both tasks. Agent mentions use a
+separate project with an installed package so startup resync reads its actual
+definitions. Product artifact review archives its own project. Provision
+mutable member accounts with `activeMemberForCase(test.info())`. The
+invocation owns their audit history. No ordinary selection preloads the
+entire fixture catalog.
+Run each native specialist spec separately with its setup dependency and an
+empty Run ledger. A mixed native selection fails before database startup.
+
+The wrapper registers a private temporary root for auth, fixture records,
+fake GitHub state, stub sessions and browser runtimes. Use `browserStatePath`
+in readers and writers. Git worktrees use their own cleanup owner.
+The default Playwright configuration rejects invalid or equal `E2E_PORT`
+and `E2E_SUPERVISOR_PORT` values during collection. Assign each checkout
+a free pair. Execution A/B validates its own Web and real Supervisor pair
+at the same boundary. Studio and live validate their own pair. Librarian
+also checks both restart control ports. See [port configuration](../../CONTRIBUTING.md).
+Resolve cookies and browser requests from Playwright's
+`baseURL` so they follow the selected origin. Serialize
+production builds and serving in the same checkout because Next shares
+one output directory.
+
 ## Domain entities
 
 - **Test database helper** — owner of a Testcontainers lifecycle.
@@ -31,11 +609,12 @@ Disposable PostgreSQL containers default to a 512 MiB `tmpfs` for their data
 directory. The installed Company Brain package qualification selects an
 anonymous Docker data volume for its real recursive session transcripts and
 execution events. Container teardown removes that volume.
-For a local production fault suite with a full Docker volume filesystem,
-`MAISTER_TEST_PRODUCTION_DB_STORAGE=tmpfs` places PostgreSQL's disposable data
-directory in the existing 512 MiB tmpfs. PostgreSQL remains up while the test
-kills Web or supervisor processes. Record this storage choice in the result.
-CI and tests of volume-backed capacity continue to use the Docker volume.
+The production fault fixture defaults to a Docker volume. Intel isolation
+parts 2 and 4 set `MAISTER_TEST_PRODUCTION_DB_STORAGE=tmpfs` to keep checkpoint
+writes off the Colima disk. The same 512 MiB cap applies locally with this
+setting. PostgreSQL stays live while Web or Supervisor dies. Each scenario
+still owns a separate clone. Record storage mode when comparing runs.
+The other fault suites in CI and volume capacity checks keep their volumes.
 Each container starts a fresh PostgreSQL 16/pgvector server, uses the existing
 allocation ownership and reaper lifecycle, and retains `fsync`,
 `full_page_writes` and `synchronous_commit` enabled. The helper promises data
@@ -100,6 +679,38 @@ server through `e2e/web-server.ts`. Compilation finishes before browser workers
 start; Playwright sends SIGTERM and allows the wrapper to stop its owned server.
 Run browser lanes sequentially because they share the `.next` build directory.
 
+To qualify shutdown, run these local controls separately from the repository
+root with Docker and the browser prerequisites available. Run the normal
+workbench journey as a separate positive control.
+
+```sh
+node scripts/check-e2e-interruption.mjs allocation
+node scripts/check-e2e-interruption.mjs seed
+node scripts/check-e2e-interruption.mjs selected-seed
+pnpm --filter maister-web test:e2e --project=authed e2e/workbench-git.spec.ts
+node scripts/check-e2e-interruption.mjs browser
+```
+
+The wrapper starts the installed Playwright CLI directly under Node. On
+interruption it forwards SIGINT to the controller so Playwright can shut
+down workers, global fixtures and its Web server. The original wrapper
+signal determines its status. Preparation children have five seconds to
+exit. The controller also owns Playwright's 35-second Web shutdown
+window, which contains the fixture's 30-second stop and the application's
+25-second deadline. The wrapper escalates after that window plus the
+five-second child grace. The final independent sweep still fails on leaks.
+Browser servers opt out of built-in remote package discovery with
+`MAISTER_DEFAULT_PACKAGE_SOURCES=""`. Package journeys provision their
+own sources and exercise discovery and installation explicitly.
+
+The harness sends SIGTERM to its own wrapper during allocation, immediately
+after seed registration or after authenticated setup. It requires exit 143,
+a clean process sweep, no live invocation members, removal of the worktree
+and browser roots, one matching database stop and no container with that ID.
+It never removes a resource to make an assertion pass. Keep the private
+evidence path printed at startup for investigation. Missing boundary events
+fail the control. A teardown failure must preserve the first child exit code.
+
 ```mermaid
 sequenceDiagram
   participant Wrapper as E2E wrapper
@@ -116,7 +727,7 @@ sequenceDiagram
   alt Playwright exits normally
     Playwright-->>Wrapper: exit observed
   else SIGINT or SIGTERM
-    Wrapper->>Playwright: forward signal to the process group, then SIGKILL after grace if needed
+    Wrapper->>Playwright: request controller SIGINT, then SIGKILL the group if the shutdown deadline expires
     Playwright-->>Wrapper: process-group exit observed
   end
   Wrapper->>Wrapper: release invocation processes and containers
@@ -145,6 +756,12 @@ unit workers and one database/browser/process worker. Configure the optional
 [worker limit](../configuration.md#test-worker-limit) on commands executed by
 the MAIster task; ordinary local invocations retain their defaults.
 
+A queued launcher writes `heavy_check_waiting` on contention and once per
+minute while waiting. Match its PID with `heavy_check_acquired` for the
+zero-based slot and monotonic `waitMs`. Report that interval separately
+from test duration. A cancelled waiter has no acquisition receipt.
+Uncontended launches stay silent.
+
 ```sh
 MAISTER_TEST_MAX_WORKERS=2 pnpm --filter maister-web test:unit
 MAISTER_TEST_MAX_WORKERS=2 pnpm --filter @maister/supervisor test:unit
@@ -154,10 +771,9 @@ MAISTER_BUILD_MAX_WORKERS=1 NODE_OPTIONS=--max-old-space-size=4096 pnpm --filter
 ```
 
 For focused validation, select the relevant existing files with Vitest or
-Playwright. For broad integration validation, run each owner once:
-
-Set these variables in that validation job's environment so production fixture
-builds inherit the same budget; leave them unset for ordinary local work.
+Playwright. For broad integration validation, run each owner once. Set the
+variables below in that job so fixture builds inherit the same budget.
+Leave them unset for ordinary local work.
 
 Docker builds need an explicit build argument because the host environment is
 not inherited by build stages:
@@ -168,8 +784,12 @@ CI passes its worker setting through this argument as well.
 export MAISTER_TEST_MAX_WORKERS=1
 export MAISTER_BUILD_MAX_WORKERS=1
 export NODE_OPTIONS=--max-old-space-size=4096
+pnpm validate:requirements
+pnpm --silent test:inventory
 pnpm --filter maister-web test:integration:ab
+pnpm --filter maister-web test:integration:external
 pnpm --filter maister-web test:integration:remainder
+node --input-type=module -e 'import {runStageAbLane} from "./scripts/run-stage-ab-tests.mjs"; import {isolationPreflightFiles} from "./scripts/isolation-ci-evidence.mjs"; await runStageAbLane({slice:"isolation",files:isolationPreflightFiles})'
 pnpm --filter maister-web test:integration:isolation
 pnpm --filter @maister/supervisor test:integration
 pnpm --filter @maister/mcp test:integration
@@ -195,8 +815,8 @@ and the remainder build the bundled MCP facade from the checkout before tests
 start.
 `test:integration` still selects the complete web integration project; do not
 run it in addition to the partitioned commands above. The remainder discovers
-new ordinary integration files automatically, excludes files owned by A/B,
-isolation and preflight, and uses the existing invocation cleanup/report
+new ordinary integration files automatically, excludes files owned by External,
+A/B, isolation and preflight, and uses the existing invocation cleanup/report
 validator. The partition test requires complete, disjoint ownership of all
 integration files. CI uses this remainder in its label-gated job.
 
@@ -220,6 +840,17 @@ traces. Live Librarian scenarios belong only to their dedicated configuration.
 An empty Vitest selection fails in all three packages.
 
 ### External clients and packaged MCP
+
+The mandatory External command reads Web integration keys from
+`scripts/external-case-inventory.json`. The same invocation owns the MCP build,
+production Web build, reaper, workers and report. A fresh report must pass
+the complete suite validator, External requirement and transport checks and
+the reviewed title inventory in `scripts/external-integration-titles.json`.
+For an intentional change, compare the complete old and new reports and
+record the preserved witness before updating counts or digests. Inspect
+`node scripts/vitest-case-inventory.mjs <report>` from the repository root.
+Each digest covers sorted ancestor and leaf titles with repetitions. Static
+discovery can retain unexpanded parameter names and cannot approve the result.
 
 Run `pnpm --filter maister-web test:integration app/api/v1/ext/__tests__/mcp-packaged.integration.test.ts` for the external client journeys. The Web package builds the facade before Vitest starts. Each transport uses an isolated database clone, production Web, a Supervisor with a controlled ACP process, and clients with issued bearer tokens. The fixture owns setup and observer enrollment. Public clients discover resources, use HTTP for file bytes, and reconcile through the operation ledger or the owning service. The local webhook receiver checks the signature and correlates the event with its destination revision. These checks do not qualify live providers or physical remote hosts.
 
@@ -296,6 +927,12 @@ counted without consuming the partition. Duplicate single-shot consumption is
 an error; repeated matches on a persistent partition are expected. No boolean
 multi-mode helper: use typed actions with separate handlers.
 
+P1 follows the application claim observed at B2 through the single committed
+write. Each token identifies one attempt. The disposable database records
+committed token changes so a successor must prove lease expiry or a service
+retry with a due retry deadline. The command ID and request digest remain
+fixed, with one adapter prompt, one application and one transcript result.
+
 D3's fault frontier holds the exact seal event while
 the real upload command completes successfully. ACK evidence records seal
 metadata but cannot promote the pending catalogue row; only event evidence
@@ -308,11 +945,22 @@ unrelated upload failure. B4 uses the same ACK-before-event positive control,
 then its original scoped catalogue-write barrier and authorized readback.
 A rejected launch must surface its HTTP or launch-stream error while waiting for a barrier;
 an unreached proxy cannot explain a failure that precedes all upload traffic.
-Failure diagnostics retain the exact owned PostgreSQL container's state,
-restart/OOM indicators and a finite 200-line log snapshot, bounded to 64 KiB
-with a three-second Docker request deadline. They record the database name,
-not its credential-bearing URL. All three production-fault fixture consumers
-close their fixture in `finally`, including when diagnostics fail.
+Failure diagnostics retain the owned PostgreSQL container's state,
+restart/OOM indicators and database name. Omit the connection URL. Read
+up to 200 Docker log lines with a three-second deadline and keep at most
+64 KiB. The three serialized log strings together use at most 96 KiB,
+including JSON escapes, with 16 KiB each for Web and Supervisor.
+Docker metadata and the compact JSON envelope bring the limit to 100 KiB.
+Check `metadataTruncated` and the log truncation flags before inferring an event was absent. Keep the original
+failure when diagnostics fail and close the fixture on every path.
+
+For Scratch dispatch recovery, match the adapter's complete prompt record to
+the assignment epoch, incarnation and target session before signalling a
+verified process. Keep worker admission separate from completion after a
+consumer lease expires. The `scratch-recovery-progress` event records state
+transitions for the new command without the prompt payload. Confirm the
+logical operation key, original payload, final dialog and first eligible
+worker ticks in the owning scenario.
 
 Persistent `hold-responses` remains available for actual response-partition
 controls, with bounded retained bytes and observations. An upstream `ECONNRESET` from an owned
@@ -327,9 +975,13 @@ Ordinary downstream cancellation is transport evidence: an aborted upload's
 the proxy. Structured disconnect metadata remains visible. Forwarding errors
 are classified even after downstream closure, so malformed buffered SSE,
 frame limits and unresolved barriers still fail `assertDrained`/`close`.
-`supervisor-fault-proxy.integration.test.ts` owns three real loopback controls:
-upload cancellation with continued forwarding, SSE cancellation with reconnect,
-and parser/barrier refusal both before and after client cancellation.
+Each proxy owns a keep-alive agent and both ends of its forwarded traffic.
+Concurrent shutdown callers share one result. Stop intake, abort outstanding
+waits, close idle and streaming sockets, then check forwarding and barrier
+failures. A sibling proxy can keep serving the same Supervisor.
+`supervisor-fault-proxy.integration.test.ts` checks hop headers, independent
+shutdown, upload cancellation, SSE reconnect and parser/barrier refusal
+before and after client cancellation.
 
 D1 drives checkpointing through the existing authenticated `POST /api/cron/gc`
 endpoint and its durable scheduler claim, after observing the unavailable
@@ -340,7 +992,7 @@ not invoke reducers, add a timer or implement S5.3's permission deadline.
 
 Barrier states: `armed → reached → released | owned_process_killed`.
 An explicit drop/cut is a release with that recorded fault disposition, not an
-untracked socket close. Disposal of an unresolved barrier fails before cleanup.
+untracked socket close. An unresolved barrier still fails disposal after connection cleanup.
 `unreached`, `unreleased`, selector mismatch, client abort without disposition,
 or invalid repeated single-shot consumption fails the test. `finally` destroys sockets,
 rejects pending waits, releases DB locks and removes test triggers while retaining
@@ -617,16 +1269,17 @@ claim acquisition; it does not extend shutdown or lease timeouts.
 
 ### S5.2 hosted CI repair contract (Implemented; hosted qualification pending)
 
-The mandatory push workflow runs the expensive web A/B inventory once on Node
-24.22.3, in two deterministic, disjoint file lists with a 60-minute limit per
-job. Their union is exactly `laneSuites.web`; the runner tests check complete,
-disjoint ownership. Runtime and supervisor A/B checks run on Node 24.22.3 and
-26.13.1. These four Linux legs run `runtime:check`, keep unique artifacts and
+The mandatory workflow runs the Web A/B inventory on Node 24.22.3 in
+three shards with a 75-minute limit each. The selector assigns files by
+manifest index modulo three. Flow and Agent prompt owners run on shards
+1 and 2 respectively to keep their long setups apart. Runner tests check the disjoint union against
+`laneSuites.web`. Runtime and supervisor A/B checks run on Node 24.22.3 and
+26.13.1. These five Linux legs run `runtime:check`, keep unique artifacts and
 upload their actual JSON reporter with `if-no-files-found: error`.
 
-The separate Node 26 compatibility job runs all web unit tests, four integration
-owners (host registration, event ingestion, production boot and real supervisor
-lifecycle), then the complete execution A/B browser lane. It has one test/build
+Node 26.13.1 has a separate Web unit job. Its compatibility job runs four
+integration owners (host registration, event ingestion, production boot and
+real supervisor lifecycle), then the complete execution A/B browser lane. It has one test/build
 worker and a 4 GiB Node heap. This exercises the newer LTS without repeating the
 entire expensive web A/B inventory. The deployment image remains on Node 24;
 local results do not constitute hosted or image qualification.
@@ -642,10 +1295,22 @@ background use of the shared database pool during foreground calls.
 The macOS split keeps each owning suite whole. Part 5 runs the upload,
 receipt and replay partitions. Part 6 runs AT-16 kernel isolation and P4
 checkpoint fencing. Every Intel part uses the `cold-no-maps` profile to
-compile production Web with Turbopack. Fixture servers load built routes on
-demand, finish production startup and answer `/login` before reporting
-readiness. Each nested cleanup control starts its own real PostgreSQL
-container, supervisor and Web process.
+compile production Web with `TURBO_TASKS_AVAILABLE_PARALLELISM=2` while the
+two-vCPU Colima guest is running. For this profile, fixture builds with
+`MAISTER_TEST_WEB_ON_DEMAND_ROUTES=1` use Turbopack nested async chunking
+on the server to reduce duplication across dynamically imported modules.
+These short-lived fixtures skip server minification. This trades a larger
+`.next/server` directory for a shorter cold build. Intel parts 2 and 3 set
+`MAISTER_TEST_ISOLATION_SERVER_ROUTES=1`. Their production Next build uses
+`--debug-build-paths` with the login probe and the Route Handler paths in
+`web/test-support/real-web.ts`. When a worker or fault case needs another
+endpoint, extend that list and run both parts. Other parts, Linux and
+browser lanes retain the complete route tree. Client assets and release
+builds keep their normal minification settings.
+Fixture servers load built routes on demand, finish production startup
+and answer `/login` before reporting readiness. Each
+nested cleanup control starts its own real PostgreSQL container, supervisor
+and Web process.
 
 | Part | Owning suites | Required cases |
 | --- | --- | --- |
@@ -719,14 +1384,15 @@ receipt is logged. This job does not collect V8 coverage; other jobs and the
 Linux driver environment retain their existing configuration. These semantics
 follow the [pinned Node module-cache contract](https://nodejs.org/download/release/v24.19.0/docs/api/module.html#module-compile-cache).
 
-Within the 15-minute setup step, the first `colima start` has 480 seconds.
+The 15-minute setup step allocates 540 of its 780 startup seconds to the
+first `colima start`, including a possible guest restart during Docker setup.
 Recovery is allowed once before `READY` for a startup timeout with a
 Lima guest SSH warning about a DHCP lease deadline (stopping the profile with
 a 45-second bound first), a startup timeout after Colima restarts its guest
 during Docker startup without reaching `READY` again (deleting the profile
 with a 45-second bound first), or a transient image-download transport failure
 (`connection reset by peer`, `connection timed out`, `i/o timeout`, or
-`TLS handshake timeout`), followed by one bounded 300-second restart.
+`TLS handshake timeout`), followed by one bounded 240-second restart.
 Each command allows 10 seconds for forced termination. A different failure,
 failed stop/delete or failed second boot fails setup. Preflight and test
 execution are never retried.
@@ -745,8 +1411,15 @@ refuses before Docker contact or environment publication. The VM declares
 `1.1.1.1` as its sole upstream resolver and records the guest kernel, resolver
 and dnsmasq configuration. This replaces the implicit gateway resolver, without
 changing host or production DNS. Hosted reachability remains an executed gate;
-a daemon `info` response does not prove registry access. The separate preflight
-retains the real Ryuk pull and PostgreSQL operation. A missing URI/socket or failed `docker version`/`info`
+a daemon `info` response does not prove registry access. The Intel preflight
+pulls pgvector and the Ryuk image resolved by Web's installed Testcontainers
+on the job-owned daemon. Both transfers are timed separately within the
+600-second stage budget. Either pull failing stops the stage before workers.
+The runner then has 30 seconds for Docker discovery and real Ryuk acquisition
+combined. Deadline errors identify which of these operations was pending.
+The 360-second I-CI case still starts its own container via Testcontainers,
+migrates Main and Brain, queries PostgreSQL and closes the fixture. A
+missing URI/socket or failed `docker version`/`info`
 fails with a recorded cause. Report uploads are mandatory after successful
 runtime setup, including on preflight or suite failure. If setup fails, the
 job retains diagnostics and skips uploading nonexistent test reports.
@@ -1099,7 +1772,7 @@ runner uses Vitest project `integration`; no placeholder/todo cases are active.
 All five Linux controls are implemented and pass their native owning suite,
 including nested mounts, invalid restart, acquisition cancellation and process
 lifecycle cuts. The full selector requires 61 Linux cases and 57 Darwin cases,
-each with a separate preflight. Darwin CI runs parts of 25, 8, 14 and 10 cases. Linux parts
+each with a separate preflight. Darwin CI runs parts of 15, 8, 14, 10, 5 and 5 cases. Linux parts
 and unknown platforms refuse selection. The
 [final native qualification](../../.ai-factory/plans/s53a-linux-isolation.md#final-native-qualification)
 binds the corrective code to its whole-code SHA256 and exact reports. Native
@@ -1258,13 +1931,20 @@ late success receipt after that phase has failed. Endpoint, TLS and socket
 selection must match Testcontainers, and a configured unreachable endpoint
 must fail explicitly. No container may start before both phases pass.
 
-`migrateTestDatabase` reads the committed lineages through Drizzle and preserves
-its ledger schema, hashes, timestamps, ordering and pending-migration selection.
-Main precedes Brain. It creates/checks the ledger, then submits all pending SQL
-and each corresponding ledger insertion together inside one Drizzle transaction.
-A fresh lineage takes six query submissions regardless of its file count; a
-no-op takes five. SQL bytes and full-lineage rollback remain unchanged, including
-the original failure cause. Every SQL fragment executes against real PostgreSQL.
+Both full-schema fixtures read committed migrations through Drizzle. They
+preserve its ledger schema, hashes, timestamps, ordering and pending-file
+selection. Each lineage executes inside one transaction. A failed later
+file rolls back earlier files and ledger writes and retains the original
+failure cause.
+
+- Main-only setup uses `migrateTestDatabaseByFile`. Each submission contains
+  one file and its ledger entry. The client avoids constructing an extra
+  SQL buffer containing the whole lineage.
+- The paired fixture uses `migrateTestDatabase` for main and then Brain.
+  Each fresh lineage takes six submissions. Both helpers take five for
+  a no-op with no pending files.
+
+Every SQL fragment executes against real PostgreSQL.
 The existing `pg-container.integration.test.ts` parity owner compares schema,
 seeds and both ledgers with the installed official migrator, exercises
 incremental application/reapplication and runtime-failure rollback, and records
@@ -1518,6 +2198,14 @@ the dump inside the guest to limit transfer time. The workflow
 uses the recorded image and matching PGDG build ID to symbolize it before runtime
 cleanup. The diagnostics artifact contains the bounded backtrace without frame
 arguments or local variables. Core files stay outside the artifact directory.
+
+The durable worker boot and concurrency suites record the live container
+state and a bounded PostgreSQL log tail in `durable-workers-postgres-<task-id>.json`
+on failure, before the next case can displace the server log. A client refusal
+with SQLSTATE `57P03` during recovery identifies when admission failed. Use
+the earlier server entries to determine what initiated recovery. D1 also
+requires the live launch stream and the admitted command to identify the
+same Run. Only D2 and E deliberately stop the issuing Web process.
 
 Admin browser specs are opt-in alternatives in `AUTHED_SPEC`; discovery is a
 contract because any omitted filename falls into the unauthenticated Chromium

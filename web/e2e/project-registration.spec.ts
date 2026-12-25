@@ -3,7 +3,8 @@ import type { Page } from "@playwright/test";
 import { test, expect } from "@playwright/test";
 
 import { countRows } from "./_seed/db";
-import { loadFixtures, type E2EUserFixture } from "./_seed/fixtures";
+import { activeMemberForCase } from "./_seed/account";
+import { loadRegistration, type E2EUserFixture } from "./_seed/fixtures";
 
 async function loginAs(page: Page, user: E2EUserFixture): Promise<void> {
   await page.goto("/login");
@@ -18,7 +19,7 @@ async function loginAs(page: Page, user: E2EUserFixture): Promise<void> {
 test("admin registers a local project and duplicate registration conflicts", async ({
   page,
 }) => {
-  const fx = loadFixtures().byKey.registration;
+  const fx = loadRegistration();
 
   await page.goto("/projects/new");
   // The form opens in "Clone from URL" mode, where submit is gated on the URL
@@ -82,7 +83,7 @@ test("non-admin users cannot register projects", async ({
   // round-trip alone can eat the default 30s budget.
   test.slow();
   if (!baseURL) throw new Error("Playwright baseURL is required");
-  const { users } = loadFixtures();
+  const member = await activeMemberForCase(test.info());
   const context = await browser.newContext({
     baseURL,
     storageState: { cookies: [], origins: [] },
@@ -90,7 +91,7 @@ test("non-admin users cannot register projects", async ({
   const page = await context.newPage();
 
   try {
-    await loginAs(page, users.memberCandidate);
+    await loginAs(page, member);
     await page.goto("/projects/new");
     // `.first()`: the refusal is rendered twice — once in the page body and
     // once in a variant that stays hidden — so an unscoped match is a strict

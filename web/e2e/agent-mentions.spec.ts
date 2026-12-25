@@ -4,20 +4,21 @@
 // draws its footnote. Launch behavior (the decision table) is owned by
 // lib/agents/__tests__/triggers.integration.test.ts — no overlap here.
 //
-// Fixture: the e2e-acceptance-board project with `e2e-mentions-pkg:summoner` (mention
+// Fixture: the e2e-agent-mentions project with `e2e-mentions-pkg:summoner` (mention
 // binding) and `e2e-mentions-pkg:bystander` (attached, no binding) — seed-e2e.ts.
 
 import { expect, test, type Page } from "@playwright/test";
 
-const SLUG = "e2e-acceptance-board";
+import { loadMentions } from "./_seed/fixtures";
 
 async function submitComment(page: Page): Promise<void> {
+  const { projectSlug } = loadMentions();
   const [response] = await Promise.all([
     page.waitForResponse(
       (res) =>
         res.request().method() === "POST" &&
         new URL(res.url()).pathname ===
-          `/api/projects/${SLUG}/tasks/1/comments`,
+          `/api/projects/${projectSlug}/tasks/1/comments`,
     ),
     page.getByRole("button", { name: /^(Comment|Комментировать)$/ }).click(),
   ]);
@@ -28,7 +29,9 @@ async function submitComment(page: Page): Promise<void> {
 test("composer autocompletes a summonable agent and renders it as a chip", async ({
   page,
 }) => {
-  await page.goto(`/projects/${SLUG}/tasks/1`);
+  const { projectSlug } = loadMentions();
+
+  await page.goto(`/projects/${projectSlug}/tasks/1`);
 
   const composer = page.getByRole("main").getByRole("combobox");
 
@@ -72,7 +75,9 @@ test("composer autocompletes a summonable agent and renders it as a chip", async
 test("a resolved but non-summonable mention renders a chip plus its footnote", async ({
   page,
 }) => {
-  await page.goto(`/projects/${SLUG}/tasks/1`);
+  const { projectSlug } = loadMentions();
+
+  await page.goto(`/projects/${projectSlug}/tasks/1`);
 
   const composer = page.getByRole("main").getByRole("combobox");
 
@@ -93,7 +98,9 @@ test("a resolved but non-summonable mention renders a chip plus its footnote", a
 });
 
 test("an unknown handle stays literal text with no chip", async ({ page }) => {
-  await page.goto(`/projects/${SLUG}/tasks/1`);
+  const { projectSlug } = loadMentions();
+
+  await page.goto(`/projects/${projectSlug}/tasks/1`);
 
   const composer = page.getByRole("main").getByRole("combobox");
 

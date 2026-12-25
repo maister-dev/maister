@@ -12,6 +12,7 @@ import { expect } from "@playwright/test";
 
 import { agentDefinitionSha256 } from "@/lib/agents/activity-snapshot";
 import { createCompanySpecialistBinding } from "@/lib/agents/company-bindings";
+import { resolveCompanyBindingPlacementDemand } from "@/lib/agents/company-remote-workspace";
 import { resolveInstalledAgentDefinition } from "@/lib/agents/effective";
 import { attachPackage, installPackageRevision } from "@/lib/packages/attach";
 import {
@@ -384,24 +385,34 @@ export async function qualifyInstalledRemoteOperational(input: Readonly<{
   );
   assert([200, 409].includes(grantRes.status()), `Company host grant failed (${grantRes.status()}: ${await grantRes.text()})`);
 
+  const demand = await resolveCompanyBindingPlacementDemand(database.db, {
+    companyId: input.companyId,
+    bindingId: input.companySpecialistBindingId,
+  });
+
+  assert(demand.runnerIds.length, "Stage D requires a resolved company runner");
   await expect
     .poll(
       async () => {
         const { rows } = await database.pool.query<{ ready: boolean }>(
           `SELECT (
              g.applied_at IS NOT NULL
-             AND EXISTS (
-               SELECT 1 FROM execution_host_company_readiness r
-               WHERE r.host_id = g.host_id
-                 AND r.company_id = g.company_id
-                 AND r.grant_revision = g.revision
-                 AND r.ready = true
+             AND NOT EXISTS (
+               SELECT 1 FROM unnest($3::text[]) AS required(runner_id)
+               WHERE NOT EXISTS (
+                 SELECT 1 FROM execution_host_company_readiness r
+                 WHERE r.host_id = g.host_id
+                   AND r.company_id = g.company_id
+                   AND r.runner_id = required.runner_id
+                   AND r.grant_revision = g.revision
+                   AND r.ready = true
+               )
              )
            ) AS ready
            FROM execution_host_company_grants g
            WHERE g.host_id = $1 AND g.company_id = $2 AND g.revoked_at IS NULL
            ORDER BY g.revision DESC LIMIT 1`,
-          [wssPeer.hostId, input.companyId],
+          [wssPeer.hostId, input.companyId, demand.runnerIds],
         );
         return rows[0]?.ready ?? false;
       },

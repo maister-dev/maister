@@ -7,8 +7,13 @@ import { cp, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { withE2EDb } from "./db";
-import { loadFixtures } from "./fixtures";
+import { E2E_PREWORK_FAILURE_RUNNER, loadBrowserBase } from "./fixtures";
+import {
+  MANUAL_LAUNCH_RUNNER_ID,
+  PLATFORM_DEFAULT_RUNNER_ID,
+} from "./run-session";
 
+import { poll } from "@/test-support/durable-workers-ledger";
 import { git, initRepo } from "@/test-support/git-fixture";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 
@@ -44,9 +49,11 @@ export async function seedManualTaskLaunchFixture(): Promise<ManualTaskLaunchFix
   const flowId = randomUUID();
   const flowRef = `${MANUAL_LAUNCH_FLOW_PREFIX}${id.slice(0, 8)}`;
   const revisionId = randomUUID();
-  const runnerId = `e2e-codex-sol-${id.slice(0, 8)}`;
-  const defaultRunnerId = randomUUID();
-  const failedRunnerId = randomUUID();
+  // Retry previews include the entire eligible catalog. Use immutable entries
+  // provisioned before Web starts, even when other workers create projects.
+  const runnerId = MANUAL_LAUNCH_RUNNER_ID;
+  const defaultRunnerId = PLATFORM_DEFAULT_RUNNER_ID;
+  const failedRunnerId = E2E_PREWORK_FAILURE_RUNNER;
   const qualifierName = `e2e-manual-qualifier-${id.slice(0, 8)}`;
   const qualifierId = `${qualifierName}:triager`;
   const packageId = randomUUID();
@@ -106,10 +113,6 @@ export async function seedManualTaskLaunchFixture(): Promise<ManualTaskLaunchFix
   });
   await withE2EDb(async (pool) => {
     await pool.query(
-      "INSERT INTO platform_acp_runners(id,adapter,capability_agent,model,provider,permission_policy,readiness_status,readiness_reasons,enabled) VALUES($1,'codex','codex','gpt-6.1-sol','{\"kind\":\"openai\"}','default','Ready','[]',true),($2,'claude','claude','claude-sonnet-4-6','{\"kind\":\"anthropic\"}','default','Ready','[]',true),($3,'claude','claude','e2e-prework-unavailable','{\"kind\":\"anthropic\"}','default','Ready','[]',true)",
-      [runnerId, defaultRunnerId, failedRunnerId],
-    );
-    await pool.query(
       "INSERT INTO projects(id,slug,name,repo_path,maister_yaml_path,task_key,provider,repo_url,default_runner_id,task_qualification_baseline) VALUES($1,$2,'Manual launch browser fixture',$3,$4,$5,'github','https://github.com/maister-e2e/workbench-git.git',$6,'required')",
       [
         projectId,
@@ -122,7 +125,7 @@ export async function seedManualTaskLaunchFixture(): Promise<ManualTaskLaunchFix
     );
     await pool.query(
       "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'owner')",
-      [randomUUID(), projectId, loadFixtures().users.admin.id],
+      [randomUUID(), projectId, loadBrowserBase().users.admin.id],
     );
     await pool.query(
       "INSERT INTO flow_revisions(id,flow_ref_id,source,version_label,resolved_revision,manifest_digest,manifest,schema_version,installed_path,setup_status,package_status,exec_trust) VALUES($1,$2,'fixture','v1',$3,$4,$5,1,$6,'not_required','Installed','trusted')",
@@ -211,6 +214,35 @@ export async function holdManualTaskLaunchRepository(
     await import("@/lib/project-config-persistence/repository-lock");
 
   return acquireRepositoryMutationFence(repo);
+}
+
+/** Leave the real busy receipt intact while the browser cancels this exact revision. */
+export async function holdBusyManualLaunch(
+  taskId: string,
+  intentId: string,
+  holdMs: number,
+): Promise<number> {
+  return withE2EDb((pool) =>
+    poll(
+      async () => {
+        // The worker rechecks due_at under this row's lock before claiming it.
+        const result = await pool.query<{ state_version: number }>(
+          `UPDATE task_launch_intents
+             SET due_at = clock_timestamp() + $3 * interval '1 millisecond'
+           WHERE id = $1 AND task_id = $2 AND basis->>'kind' = 'manual'
+             AND state = 'queued' AND reason = 'operation_busy'
+             AND run_id IS NULL AND dispatch_committed_at IS NULL
+           RETURNING state_version`,
+          [intentId, taskId, holdMs],
+        );
+
+        return result.rows[0]?.state_version;
+      },
+      20_000,
+      `manual launch ${intentId} deferred by the repository fence`,
+      100,
+    ),
+  );
 }
 
 /** Preparation may fail before publishing a workspace row; resolve its real owned checkout identity. */

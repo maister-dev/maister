@@ -29,6 +29,7 @@ import {
   versionedStructuredAskPublicationSchema,
 } from "@/lib/structured-ask";
 import { Button } from "@/components/ui/button";
+import { useIsClient } from "@/lib/use-is-client";
 import { flowQuestionAgent } from "@/lib/hitl-response-contract";
 import {
   HitlDecisionControls,
@@ -675,13 +676,19 @@ function LegacyRunHitlResponse({
     void post({ response });
   }
 
+  const ready = useIsClient();
   const activeBudgetClaim =
     kind === "budget_breach" &&
     claimStage != null &&
     claimStage !== "failed" &&
     claimStage !== "relaunch_failed";
   const disabled =
-    busy || pending || loadingBudgetRestart || !canAct || activeBudgetClaim;
+    (kind === "budget_breach" && !ready) ||
+    busy ||
+    pending ||
+    loadingBudgetRestart ||
+    !canAct ||
+    activeBudgetClaim;
 
   // M11a graph review HITL: the row's schema declares the allow-list.
   const reviewSchema =

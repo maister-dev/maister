@@ -77,6 +77,17 @@ export function createTestWorktreesRoot(
   );
 }
 
+// Use a sibling of the reconciler's input directory. Suites may redirect
+// MAISTER_WORKTREES_ROOT to a real Supervisor, including during a restart.
+export function vitestGraphRoot(): string {
+  const owner = process.env.MAISTER_TEST_WORKTREE_INVOCATION_ID;
+
+  if (!owner)
+    throw new Error("Graph fixtures require the Vitest invocation ID");
+
+  return createTestWorktreesRoot("vitest", `graph-${owner}-${process.pid}`);
+}
+
 export function resolveTestWorktreesRoot(
   lane: TestWorktreeLane,
   environment: NodeJS.ProcessEnv,
@@ -241,6 +252,17 @@ export async function cleanupTestWorktrees(root: string): Promise<void> {
   }
 
   await rm(safeRoot, { force: true, recursive: true });
+}
+
+export async function ownedTempDirectory(
+  resources: AsyncDisposableStack,
+  prefix: string,
+): Promise<string> {
+  const root = await mkdtempReal(prefix);
+
+  resources.defer(() => rm(root, { recursive: true, force: true }));
+
+  return root;
 }
 
 /**

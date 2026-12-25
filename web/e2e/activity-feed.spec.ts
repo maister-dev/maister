@@ -17,7 +17,7 @@ import { test, expect } from "@playwright/test";
 
 import { withE2EDb } from "./_seed/db";
 import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
-import { loadFixtures, type E2EUserFixture } from "./_seed/fixtures";
+import { loadActivityFeed, type E2EUserFixture } from "./_seed/fixtures";
 
 test("C2 can continue past the latest hundred rows and C11 applies visible log filters", async ({
   page,
@@ -59,10 +59,9 @@ test("C2 can continue past the latest hundred rows and C11 applies visible log f
     await page.goto(
       `/projects/${projectSlug}?tab=activity&actor_type=system&page=999`,
     );
-    await expect(page.getByTestId("pagination-page-3")).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
+    await expect(
+      page.getByRole("link", { name: "Page 3", exact: true }),
+    ).toHaveAttribute("aria-current", "page");
     const activity = page.getByRole("region", { name: "Task log" });
 
     await expect(page.getByRole("table").getByRole("row")).toHaveCount(2);
@@ -160,7 +159,7 @@ test("the rail entry lands on /activity and marks itself active", async ({
 test("E2E-UIB-11 E2E-ATN-10 the divider marks the last visit, and clearing it leaves the decision badge untouched", async ({
   browser,
 }) => {
-  const fx = loadFixtures().byKey.activityFeed;
+  const fx = loadActivityFeed();
   const page = await pageAs(browser, fx.member);
 
   try {

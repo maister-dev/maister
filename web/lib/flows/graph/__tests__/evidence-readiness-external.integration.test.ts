@@ -46,7 +46,7 @@ async function seedRun(): Promise<string> {
   const { runId } = await seedGraphRun(
     db,
     { schemaVersion: 1, name: "g", nodes: [] },
-    { runnerOnRun: true, workspace: false, run: { status: "Review" } },
+    { session: "absent", workspace: false, run: { status: "Review" } },
   );
 
   return runId;

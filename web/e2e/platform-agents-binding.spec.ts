@@ -12,7 +12,7 @@
 import { test, expect } from "@playwright/test";
 
 import { singleValue } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadPlatformAgents } from "./_seed/fixtures";
 import { readTaskLaunchReceipt } from "./_seed/task-launch";
 
 test("flow-bound agent launch records its selected Flow settings and any actual Run binding", async ({
@@ -20,7 +20,7 @@ test("flow-bound agent launch records its selected Flow settings and any actual 
   baseURL,
   page,
 }) => {
-  const fx = loadFixtures().byKey.platformAgents;
+  const fx = loadPlatformAgents();
   const launchRequests: string[] = [];
 
   page.on("request", (request) => {

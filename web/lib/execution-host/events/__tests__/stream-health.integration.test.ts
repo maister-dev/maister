@@ -16,6 +16,7 @@ import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { insertScratchEventRun } from "@/test-support/event-ingest-seed";
 
 let testDatabase: StartedPostgresTestDb;
 let projectId: string;
@@ -98,11 +99,12 @@ beforeAll(async () => {
      values ($1, 'stream-health', 'Stream health', '/tmp/stream-health', '/tmp/stream-health/maister.yaml', 'SH')`,
     [projectId],
   );
-  await testDatabase.pool.query(
-    `insert into runs (id, project_id, run_kind, status, flow_version, flow_revision)
-     values ($1, $2, 'scratch', 'Running', 'scratch', 'manual')`,
-    [runId, projectId],
-  );
+  await insertScratchEventRun(testDatabase.db, {
+    id: runId,
+    projectId,
+    status: "Running",
+    flowRevision: "manual",
+  });
   await testDatabase.pool.query(
     `insert into execution_hosts (id, host_key, kind, display_name, transport, readiness)
      values ($1, $2, 'local_direct', 'stream health host', '{"kind":"local_direct"}', 'ready')`,

@@ -1,7 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
@@ -10,18 +7,23 @@ import {
   afterEach,
   beforeAll,
   beforeEach,
+  onTestFinished,
   describe,
   expect,
   it,
   vi,
 } from "vitest";
 
+import {
+  delegationAgent,
+  insertDelegationMember,
+} from "@/test-support/delegation-tree";
 import { bindQueuedDelegationResponse } from "@/test-support/queued-delegation";
 import {
   countRows,
   delegateRequest,
   type DelegationSeedCtx,
-  resetDelegationFixture,
+  startDelegationCase,
   seedAgent,
   seedOrchestratorRun,
   seedTask,
@@ -29,14 +31,13 @@ import {
 } from "@/test-support/delegation-seed";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import {
-  startMainPostgresTestDb,
-  type StartedPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
 } from "@/test-support/pg-container";
 
-let testDatabase: StartedPostgresTestDb;
+let template: PostgresTestDbTemplate;
 let pool: Pool;
 let db: NodePgDatabase;
-let agentsRoot: string;
 let ctx: DelegationSeedCtx;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
@@ -69,14 +70,9 @@ let issueOrchestratorRunToken: typeof import("@/lib/agents/tokens").issueOrchest
 let delegatePost: typeof import("@/app/api/v1/ext/runs/delegate/route").POST;
 
 beforeAll(async () => {
-  agentsRoot = await mkdtemp(path.join(os.tmpdir(), "maister-deleg-compat-"));
-  testDatabase = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "ext_delegate_compat_test",
   });
-  pool = testDatabase.pool;
-  db = testDatabase.db;
-  // ADR-166: every launch places the run on the local execution host.
-  await fakeExecutionHosts(db);
 
   ({ issueOrchestratorRunToken } = await import("@/lib/agents/tokens"));
   const delegatePostEndpoint = (
@@ -91,15 +87,31 @@ beforeAll(async () => {
 }, 180_000);
 
 afterAll(async () => {
-  await testDatabase?.stop();
+  await template?.stop();
 });
 
 beforeEach(async () => {
-  ctx = await resetDelegationFixture({ pool, db, agentsRoot });
+  const previousRunnerId = ctx?.executorId;
+
+  ctx = await startDelegationCase(template);
+  db = ctx.db;
+  pool = ctx.pool;
+  // ADR-166: every launch places the run on the local execution host.
+  const { fake } = await fakeExecutionHosts(db);
+
+  onTestFinished(() => fake.waitForCanonicalEvents());
+  if (previousRunnerId) {
+    const previous = await pool.query(
+      "SELECT id FROM platform_acp_runners WHERE id = $1",
+      [previousRunnerId],
+    );
+
+    expect(previous.rowCount, "previous case's platform runner").toBe(0);
+  }
 });
 
 afterEach(() => {
-  delete process.env.MAISTER_ORCHESTRATOR_MAX_DEPTH;
+  vi.unstubAllEnvs();
 });
 
 // ADR-163 REQ-02: the AGENT arm of `run_delegate` must keep working
@@ -219,10 +231,15 @@ describe("run_delegate — agent-target compatibility replay (ADR-163 REQ-02)", 
       const worker = await seedAgent(ctx, { id: "worker" });
       const rootRunId = randomUUID();
 
-      await pool.query(
-        `INSERT INTO "runs" ("id", "run_kind", "agent_id", "project_id", "status", "flow_version", "flow_revision")
-         VALUES ($1, 'agent', $2, $3, 'Running', 'agent', 'manual')`,
-        [rootRunId, orchestrator, ctx.projectId],
+      await insertDelegationMember(
+        db,
+        delegationAgent({
+          id: rootRunId,
+          projectId: ctx.projectId,
+          agentId: orchestrator,
+          parentRunId: null,
+          rootRunId: null,
+        }),
       );
 
       const { secret } = await seedOrchestratorRun(ctx, {
@@ -384,7 +401,7 @@ describe("run_delegate — agent-target compatibility replay (ADR-163 REQ-02)", 
       code: "CONFIG",
       status: 422,
       arrange: async () => {
-        process.env.MAISTER_ORCHESTRATOR_MAX_DEPTH = "2";
+        vi.stubEnv("MAISTER_ORCHESTRATOR_MAX_DEPTH", "2");
 
         const orchestrator = await seedAgent(ctx, { id: "orchestrator" });
         const worker = await seedAgent(ctx, { id: "worker" });
@@ -395,10 +412,15 @@ describe("run_delegate — agent-target compatibility replay (ADR-163 REQ-02)", 
           [r0, null],
           [r1, r0],
         ] as [string, string | null][]) {
-          await pool.query(
-            `INSERT INTO "runs" ("id", "run_kind", "agent_id", "project_id", "status", "flow_version", "flow_revision", "parent_run_id", "root_run_id")
-             VALUES ($1, 'agent', $2, $3, 'Running', 'agent', 'manual', $4, $5)`,
-            [id, orchestrator, ctx.projectId, parent, parent],
+          await insertDelegationMember(
+            db,
+            delegationAgent({
+              id,
+              projectId: ctx.projectId,
+              agentId: orchestrator,
+              parentRunId: parent,
+              rootRunId: parent,
+            }),
           );
           await pool.query(
             `INSERT INTO "run_sessions" ("id", "run_id", "session_name", "runner_id")

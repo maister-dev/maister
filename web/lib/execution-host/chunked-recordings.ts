@@ -202,7 +202,7 @@ export async function streamChunkedRecording(db: Db, request: Request, runId: st
   if (activeStreams >= MAX_STREAMS) return retryRecording();
   activeStreams++;
   const abort = new AbortController();
-  const signal = streamAbortSignal(abort.signal, request.signal);
+  const signal = streamAbortSignal(abort.signal, request);
   let position = Math.floor(start / RECORDING_CHUNK_BYTES);
   const stopPosition = Math.floor(end / RECORDING_CHUNK_BYTES);
   let verified = 0;

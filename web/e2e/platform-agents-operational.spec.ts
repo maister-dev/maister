@@ -1,3 +1,9 @@
+import type {
+  OperationalCleanup,
+  OperationalResultV1,
+  OperationalTerminal,
+} from "@/lib/run-results/operational-types";
+
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, writeFile, readFile, unlink } from "node:fs/promises";
@@ -5,6 +11,7 @@ import path from "node:path";
 
 import { expect, test } from "@playwright/test";
 
+import { expectActionAfterHydration } from "./helpers/action-hydration";
 import { readStubSessionRecords } from "./_seed/session-records";
 import {
   E2E_HOLD_TURN_MARKER,
@@ -12,7 +19,10 @@ import {
 } from "./_seed/stub-supervisor";
 import { withE2EDb, seedDefaultRunSession } from "./_seed/db";
 import { seedOperationalStopAgent } from "./_seed/operational-stop-agent";
-import contract from "./_seed/operational-contract.json" with { type: "json" };
+import {
+  insertOperationalHistory,
+  insertOperationalResult,
+} from "./_seed/operational-history";
 import {
   seedManualTaskLaunchFixture,
   manualQualifierCheckoutPath,
@@ -29,6 +39,87 @@ const successId = randomUUID();
 const performedId = randomUUID();
 const failedId = randomUUID();
 const codeId = randomUUID();
+
+function worktreeOutcome(
+  status: "Done" | "Failed",
+  id: string,
+  recordedAt: string,
+): {
+  value: OperationalResultV1;
+  terminal: OperationalTerminal;
+  cleanup: OperationalCleanup;
+} {
+  const success = status === "Done";
+  const performed = id === performedId;
+  const value: OperationalResultV1 = {
+    schemaVersion: 1,
+    outcome: success ? "success" : "blocked",
+    summary: performed
+      ? "External operation completed."
+      : success
+        ? "Complete scan; no new work."
+        : "GitHub denied the scan.",
+    coverage: {
+      state: success ? "complete" : "not_started",
+      remainingKnown: success ? 0 : null,
+    },
+    counts: {
+      scanned: performed ? 1 : 0,
+      attempted: performed ? 1 : 0,
+      completed: performed ? 1 : 0,
+      failed: 0,
+      skipped: 0,
+      created: 0,
+    },
+    references: [],
+    diagnostics: success
+      ? []
+      : [
+          {
+            code: "github_http_403",
+            severity: "error",
+            operation: "list_issues",
+            message: "GitHub returned HTTP 403.",
+            retryable: false,
+            remediation:
+              "Restore repository issue access, then start a new attempt.",
+            service: "github",
+            httpStatus: 403,
+          },
+        ],
+  };
+  const terminal: OperationalTerminal = {
+    version: 1,
+    status,
+    cause: "agent_exit",
+    effectiveOutcome: value.outcome,
+    successful: success,
+    validation: "valid",
+    integrity: "clean",
+    baselineGeneration: 1,
+    resultRevision: 1,
+    reasonCodes: success ? [] : ["reported_blocked"],
+    evidenceIds: [],
+  };
+  const cleanup: OperationalCleanup = {
+    version: 1,
+    resourceKind: "worktree",
+    workspace: "worktree",
+    state: success ? "released" : "exhausted",
+    revision: 6,
+    armedAt: recordedAt,
+    attempts: 5,
+    dueAt: null,
+    errorCode: success ? null : "operational_preservation_failed",
+    evidenceIds: [],
+    removedAt: success ? recordedAt : null,
+    releasedAt: success ? recordedAt : null,
+    lease: null,
+    rearmReceipt: null,
+  };
+
+  return { value, terminal, cleanup };
+}
 
 test.describe("operational results, history and attention", () => {
   test.describe.configure({ mode: "serial" });
@@ -57,105 +148,33 @@ test.describe("operational results, history and attention", () => {
         [failedId, "Failed", true],
         [codeId, "Review", false],
       ] as const) {
-        const success = status === "Done";
-        const performed = id === performedId;
-        const value = {
-          schemaVersion: 1,
-          outcome: success ? "success" : "blocked",
-          summary: performed
-            ? "External operation completed."
-            : success
-              ? "Complete scan; no new work."
-              : "GitHub denied the scan.",
-          coverage: {
-            state: success ? "complete" : "not_started",
-            remainingKnown: success ? 0 : null,
-          },
-          counts: {
-            scanned: performed ? 1 : 0,
-            attempted: performed ? 1 : 0,
-            completed: performed ? 1 : 0,
-            failed: 0,
-            skipped: 0,
-            created: 0,
-          },
-          references: [],
-          diagnostics: success
-            ? []
-            : [
-                {
-                  code: "github_http_403",
-                  severity: "error",
-                  operation: "list_issues",
-                  message: "GitHub returned HTTP 403.",
-                  retryable: false,
-                  remediation:
-                    "Restore repository issue access, then start a new attempt.",
-                  service: "github",
-                  httpStatus: 403,
-                },
-              ],
-        };
-        const terminal = {
-          version: 1,
-          status,
-          cause: "agent_exit",
-          effectiveOutcome: value.outcome,
-          successful: success,
-          validation: "valid",
-          integrity: "clean",
-          baselineGeneration: 1,
-          resultRevision: 1,
-          reasonCodes: success ? [] : ["reported_blocked"],
-          evidenceIds: [],
-        };
-        const cleanup = {
-          version: 1,
-          resourceKind: "worktree",
-          workspace: "worktree",
-          state: success ? "released" : "exhausted",
-          revision: 6,
-          armedAt: new Date().toISOString(),
-          attempts: 5,
-          dueAt: null,
-          errorCode: success ? null : "operational_preservation_failed",
-          evidenceIds: [],
-          removedAt: success ? new Date().toISOString() : null,
-          releasedAt: success ? new Date().toISOString() : null,
-          lease: null,
-          rearmReceipt: null,
-        };
-        // Result publication and the exact terminal receipt share one tx, as in
-        // production; deferred SQL guards reject a fabricated success.
+        const recordedAt = new Date();
         const connection = await pool.connect();
 
         try {
           await connection.query("BEGIN");
-          await connection.query(
-            `INSERT INTO runs (id,project_id,run_kind,agent_id,agent_kind,agent_workspace,status,flow_version,result_contract,operational_terminal,operational_cleanup,ended_at) VALUES ($1,$2,'agent',$3,$4,'worktree',$5,'agent',$6::jsonb,$7::jsonb,$8::jsonb,now())`,
-            [
+          if (!operational) {
+            await connection.query(
+              `INSERT INTO runs (id,project_id,run_kind,agent_kind,agent_workspace,status,flow_version,ended_at)
+               VALUES ($1,$2,'agent','code_delivery','worktree',$3,'agent',now())`,
+              [id, projectId, status],
+            );
+          } else {
+            const { value, terminal, cleanup } = worktreeOutcome(
+              status,
+              id,
+              recordedAt.toISOString(),
+            );
+
+            await insertOperationalHistory(connection, {
               id,
               projectId,
-              operational ? agentId : null,
-              operational ? "operational" : "code_delivery",
-              status,
-              operational ? JSON.stringify(contract) : null,
-              operational ? JSON.stringify(terminal) : null,
-              operational ? JSON.stringify(cleanup) : null,
-            ],
-          );
-          if (operational)
-            await connection.query(
-              `INSERT INTO run_results (id,run_id,revision,validity,schema_ref,schema_version,schema_sha256,value,value_bytes,producer_kind,producer_ref,engine_version) VALUES ($1,$2,1,'valid',$3,1,$4,$5::jsonb,$6,'agent_session','session:default','3.9.0')`,
-              [
-                randomUUID(),
-                id,
-                contract.schemaRef,
-                contract.sha256,
-                JSON.stringify(value),
-                Buffer.byteLength(JSON.stringify(value)),
-              ],
-            );
+              agentId,
+              terminal,
+              cleanup,
+            });
+            await insertOperationalResult(connection, id, value, "3.9.0");
+          }
           await connection.query("COMMIT");
         } catch (error) {
           await connection.query("ROLLBACK");
@@ -172,8 +191,8 @@ test.describe("operational results, history and attention", () => {
             `maister/${id}`,
             `/tmp/${slug}/${id}`,
             `/tmp/${slug}`,
-            success ? new Date() : null,
-            success ? "retention_gc" : null,
+            status === "Done" ? recordedAt : null,
+            status === "Done" ? "retention_gc" : null,
           ],
         );
         await seedDefaultRunSession(pool, {
@@ -375,46 +394,63 @@ test.describe("operational results, history and attention", () => {
     // A cleanup worker can advance the revision after the page was rendered.
     // The refusal must show localized feedback, and a refreshed retry must
     // still show its own success feedback through the shared provider.
-    await withE2EDb(async (pool) => {
-      await pool.query(
-        "UPDATE runs SET operational_cleanup=jsonb_set(operational_cleanup, '{revision}', '7') WHERE id=$1",
-        [failedId],
-      );
+    await page.route(
+      `**/api/runs/${failedId}/operational/cleanup/retry`,
+      async (route) => {
+        expect(route.request().postDataJSON()).toMatchObject({
+          expectedRevision: 6,
+        });
+        const changed = await withE2EDb((pool) =>
+          pool.query(
+            "UPDATE runs SET operational_cleanup=jsonb_set(operational_cleanup, '{revision}', '7') WHERE id=$1 AND operational_cleanup->>'revision'='6'",
+            [failedId],
+          ),
+        );
+
+        expect(changed.rowCount).toBe(1);
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    const cleanupButton = page.getByRole("button", {
+      name: "Retry workspace cleanup",
+      exact: true,
     });
-    const [stale] = await Promise.all([
-      page.waitForResponse(
-        (response) =>
-          response.request().method() === "POST" &&
-          response
-            .url()
-            .endsWith(`/api/runs/${failedId}/operational/cleanup/retry`),
-      ),
-      page
-        .getByRole("button", { name: "Retry workspace cleanup", exact: true })
-        .click(),
-    ]);
+    const retryCleanup = async () => {
+      const [response] = await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            response.request().method() === "POST" &&
+            response
+              .url()
+              .endsWith(`/api/runs/${failedId}/operational/cleanup/retry`),
+        ),
+        cleanupButton.click(),
+      ]);
+
+      return response;
+    };
+    const stale = await retryCleanup();
 
     expect(stale.status()).toBe(409);
-    await expect(
-      page.getByText(
-        "Action failed. Refresh and review the current revision.",
-        { exact: true },
-      ),
-    ).toBeVisible();
-    await page.reload();
-    const [retry] = await Promise.all([
-      page.waitForResponse(
-        (response) =>
-          response.request().method() === "POST" &&
-          response
-            .url()
-            .endsWith(`/api/runs/${failedId}/operational/cleanup/retry`),
-      ),
-      page
-        .getByRole("button", { name: "Retry workspace cleanup", exact: true })
-        .click(),
-    ]);
+    const failure = "Action failed. Refresh and review the current revision.";
 
+    await expect(
+      page.getByTestId("operational-result").getByRole("alert"),
+    ).toHaveText(failure);
+    await expect(
+      page
+        .getByRole("region", { name: /notification/i })
+        .getByText(failure, { exact: true }),
+    ).toBeVisible();
+    await expectActionAfterHydration(cleanupButton, () =>
+      page.reload({ waitUntil: "commit" }),
+    );
+    const retry = await retryCleanup();
+
+    expect(retry.request().postDataJSON()).toMatchObject({
+      expectedRevision: 7,
+    });
     await expect(
       page.getByText("Workspace cleanup scheduled.", { exact: true }),
     ).toBeVisible();
@@ -694,7 +730,21 @@ test("E2E-CAP-05 save, inspect and restore a project persona in EN and RU", asyn
       name: localized("Save changes", "Сохранить изменения"),
     });
 
-    await save.press("Enter");
+    async function savePersona(): Promise<void> {
+      const [response] = await Promise.all([
+        page.waitForResponse(
+          (result) =>
+            result.request().method() === "PATCH" &&
+            new URL(result.url()).pathname === api,
+        ),
+        save.press("Enter"),
+      ]);
+
+      expect(response.status(), await response.text()).toBe(200);
+      expect(await response.json()).toMatchObject({ ok: true });
+    }
+
+    await savePersona();
     await expect(compare).toBeVisible();
     await compare.focus();
     await expect(page.getByRole("tooltip")).toBeVisible();
@@ -722,9 +772,21 @@ test("E2E-CAP-05 save, inspect and restore a project persona in EN and RU", asyn
           { timeout: 45000 },
         )
         .toContain(changed);
+      // Exercise the binding review while this Run is still in the work set.
+      await page.reload();
+      await expect(compare).toBeVisible();
       const stopped = await page.request.post(`/api/runs/${runId}/stop`);
 
-      expect(stopped.ok(), await stopped.text()).toBe(true);
+      expect(stopped.status(), await stopped.text()).toBe(200);
+      expect(await stopped.json()).toMatchObject({
+        ok: true,
+        runId,
+        runStatus: "Abandoned",
+      });
+      // Stop changes the work set. Obtain its current review before opening
+      // the editor, even when the automatic refresh has not arrived yet.
+      await page.reload();
+      await expect(compare).toBeVisible();
     }
     await edit.press("Enter");
     await page
@@ -736,7 +798,7 @@ test("E2E-CAP-05 save, inspect and restore a project persona in EN and RU", asyn
       })
       .press("Enter");
     await expect(text).toHaveValue(original);
-    await save.press("Enter");
+    await savePersona();
     await expect(compare).toHaveCount(0);
     const persisted = await page.request.get(`${api}/definition`);
 

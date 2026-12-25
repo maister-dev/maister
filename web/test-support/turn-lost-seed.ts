@@ -1,15 +1,13 @@
-import type { Db } from "@/lib/execution-host/db";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
 import { randomUUID } from "node:crypto";
 
 import { eq } from "drizzle-orm";
 
-import * as fullSchema from "@/lib/db/schema";
-import { mintAssignment } from "@/lib/execution-host/assignments";
+import { seedRun } from "./execution-host-seed";
 
-// FIXME(any): dual drizzle-orm peer-dep variants — same cast as graph-run-seed.
-const schema = fullSchema as unknown as Record<string, any>;
+import * as schema from "@/lib/db/schema";
+import { mintAssignment } from "@/lib/execution-host/assignments";
 
 // ADR-177. A `Running` (or `Crashed`) flow run parked on an `ai_coding` node
 // whose owned `session.prompt` carries the evidence shape under test. Shared by
@@ -98,13 +96,14 @@ export type SeedLostTurnInput = {
   repoPath: string;
   hostId: string;
   flow: SeededFlowGraph;
-  status?: string;
+  status?: typeof schema.runs.$inferSelect.status;
+  now?: Date;
   runKind?: "flow" | "scratch" | "agent";
-  attemptStatus?: string;
+  attemptStatus?: typeof schema.nodeAttempts.$inferSelect.status;
   lastError?: Record<string, unknown>;
-  applicationState?: string;
+  applicationState?: typeof schema.executionCommands.$inferSelect.applicationState;
   completionAppliedAt?: Date | null;
-  commandState?: string;
+  commandState?: typeof schema.executionCommands.$inferSelect.state;
   terminalEvidence?: boolean;
   /** Seed the `run_sessions` + `run_session_incarnations` pair a prompt-owner
    * adapter's `lockFlowPromptOwner` requires. Only the owner-side suites need
@@ -118,8 +117,9 @@ export async function seedLostTurn(
   input: SeedLostTurnInput,
 ): Promise<SeededLostTurn> {
   const { db, projectId, hostId, flow } = input;
-  const { seedRun } = await import("@/test-support/execution-host-seed");
   const status = input.status ?? "Running";
+  const now = input.now?.getTime() ?? Date.now();
+  const completedAt = new Date(now - 120_000);
   const runId = await seedRun(db, {
     projectId,
     status,
@@ -144,7 +144,7 @@ export async function seedLostTurn(
     parentRepoPath: input.repoPath,
   });
   const assignment = await db.transaction(async (tx) =>
-    mintAssignment(tx as unknown as Db, { runId, hostId, reason: "launch" }),
+    mintAssignment(tx, { runId, hostId, reason: "launch" }),
   );
   let runSessionId: string | undefined;
   let incarnationId: string | undefined;
@@ -184,7 +184,7 @@ export async function seedLostTurn(
     executionAssignmentId: assignment.id,
     actionPromptOrdinal: 0,
     // Definitively OUTSIDE the 90 s grace: a skip can only be an evidence arm.
-    startedAt: new Date(Date.now() - 600_000),
+    startedAt: new Date(now - 600_000),
   });
   const commandId = randomUUID();
   const commandState = input.commandState ?? "failed";
@@ -230,7 +230,7 @@ export async function seedLostTurn(
         status: commandState,
         error: input.lastError ?? TURN_LOST_NESTED_ERROR,
       },
-      occurredAt: new Date(Date.now() - 120_000),
+      occurredAt: completedAt,
       ingestDisposition: "accepted",
     });
   }
@@ -263,9 +263,9 @@ export async function seedLostTurn(
     requestSchema: "maister.command.request.v1",
     requestSha256: "b".repeat(64),
     state: commandState,
-    acceptedAt: new Date(Date.now() - 300_000),
+    acceptedAt: new Date(now - 300_000),
     ...(commandState === "failed" || commandState === "succeeded"
-      ? { completedAt: new Date(Date.now() - 120_000) }
+      ? { completedAt }
       : {}),
     ...(terminal
       ? {
@@ -279,8 +279,8 @@ export async function seedLostTurn(
             phase: commandState === "succeeded" ? "completed" : "rejected",
             httpStatus: commandState === "succeeded" ? 200 : 409,
             body: { details: { reason: "turn_lost" } },
-            receivedAt: new Date(Date.now() - 120_000).toISOString(),
-            completedAt: new Date(Date.now() - 120_000).toISOString(),
+            receivedAt: completedAt.toISOString(),
+            completedAt: completedAt.toISOString(),
             eventId: terminalEventId,
             inflight: false,
           },

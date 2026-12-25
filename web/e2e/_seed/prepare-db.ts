@@ -1,51 +1,20 @@
-import { execFileSync } from "node:child_process";
+type RunPreparation = (args: readonly string[], label: string) => Promise<void>;
 
-/**
- * Prepares the isolated E2E database before Next.js is allowed to boot.
- * Playwright starts `webServer` before `globalSetup`; keeping this outside
- * global setup lets the production migration guard observe an applied ledger.
- */
-async function migrateE2eDatabase(
-  databaseUrl: string,
-  environment: NodeJS.ProcessEnv,
-): Promise<void> {
-  const env: NodeJS.ProcessEnv = {
-    ...environment,
-    DB_URL: databaseUrl,
-    NODE_ENV: "test",
-  };
-
+/** Finish both journals before starting any seed or production server. */
+async function migrateE2eDatabase(run: RunPreparation): Promise<void> {
   for (const script of ["lib/db/migrate.ts", "lib/db/migrate-brain.ts"]) {
-    execFileSync(
-      "pnpm",
-      ["exec", "tsx", "--import", "./scripts/_register-shim.mjs", script],
-      { stdio: "inherit", env },
-    );
+    await run(["--import", "./scripts/_register-shim.mjs", script], script);
   }
 }
 
-export async function prepareE2eDatabase(
-  databaseUrl: string,
-  environment: NodeJS.ProcessEnv,
-): Promise<void> {
-  await migrateE2eDatabase(databaseUrl, environment);
-  execFileSync("pnpm", ["exec", "tsx", "e2e/_seed/seed-e2e.ts"], {
-    stdio: "inherit",
-    env: { ...environment, DB_URL: databaseUrl, NODE_ENV: "test" },
-  });
+export async function prepareE2eDatabase(run: RunPreparation): Promise<void> {
+  await migrateE2eDatabase(run);
+  await run(["e2e/_seed/seed-selected.ts"], "Selected browser sets");
 }
 
 export async function prepareNativeCompanyBrainDatabase(
-  databaseUrl: string,
-  environment: NodeJS.ProcessEnv,
+  run: RunPreparation,
 ): Promise<void> {
-  await migrateE2eDatabase(databaseUrl, environment);
-  execFileSync(
-    "pnpm",
-    ["exec", "tsx", "e2e/_seed/seed-native-company-brain.ts"],
-    {
-      stdio: "inherit",
-      env: { ...environment, DB_URL: databaseUrl, NODE_ENV: "test" },
-    },
-  );
+  await migrateE2eDatabase(run);
+  await run(["e2e/_seed/seed-native-company-brain.ts"], "Native company seed");
 }

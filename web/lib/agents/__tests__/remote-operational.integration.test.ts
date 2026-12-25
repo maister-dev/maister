@@ -1,12 +1,21 @@
 import type { Db } from "@/lib/execution-host/db";
 
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, lstat, mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { and, eq, sql } from "drizzle-orm";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import {
   agentPreparationOperations,
@@ -76,6 +85,7 @@ import {
 } from "@/lib/execution-host/project-placement";
 import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import { reservedHostOccupancy } from "@/lib/execution-host/host-capacity-evidence";
+import { driveRemotePreparation } from "@/test-support/remote-agent-case";
 import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-preparation";
 import {
   recoverWorkspacePreparation,
@@ -92,7 +102,10 @@ import { claimAddressedRunStop } from "@/lib/execution-host/workspace-stop";
 import { recoverAddressedAgentStop } from "@/lib/runs/stop";
 import { canonicalLifecycleProjector } from "@/lib/execution-host/events/lifecycle-projector";
 import { canonicalRuntimeObjectProjector } from "@/lib/execution-host/events/runtime-object-projector";
-import { consumeRuntimeEventStreamOnce } from "@/lib/execution-host/events/consumer";
+import {
+  consumeRuntimeEventStreamOnce,
+  stopRuntimeEventConsumers,
+} from "@/lib/execution-host/events/consumer";
 import { projectExecutionEvents } from "@/lib/execution-host/events/projector";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { createLocalDirectTransport } from "@/lib/execution-host/transports/local-direct";
@@ -116,6 +129,8 @@ import {
   createCanaryTokenSet,
   REMOTE_OPERATIONAL_TRANSPORT_MODES,
   startRemoteOperationalHostPair,
+  ownHostTasks,
+  withEventPump,
   type RemoteOperationalHostPair,
   type RemoteOperationalTransportMode,
 } from "@/test-support/remote-operational";
@@ -125,6 +140,7 @@ import {
   WORKSPACE_GIT_RECOVERY_HEADER,
 } from "../../../../runtime/execution-host-address";
 import { parseExecutionHostCapabilities } from "../../../../runtime/structured-ask-capability";
+import { poll } from "@/test-support/durable-workers-ledger";
 import { startRealSupervisor } from "@/test-support/real-supervisor";
 import {
   WORKSPACE_TERMINAL_EVENT,
@@ -158,26 +174,46 @@ import {
 import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
 import {
   declareCurrentTestDatabaseWriter,
-  startMainPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { mkdtempReal } from "@/test-support/worktree-test-root";
 
+// The client mock and process environment belong to this serial worker.
+let template: PostgresTestDbTemplate;
 let database: StartedPostgresTestDb;
 let cacheRoot: string;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => database.db }));
 
 beforeAll(async () => {
-  cacheRoot = await mkdtemp(join(tmpdir(), "maister-rem-op-pkg-"));
-  database = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "remote_operational_it",
   });
-  await declareCurrentTestDatabaseWriter(database);
 }, 180_000);
 
-afterAll(async () => {
-  await database?.stop();
-  if (cacheRoot) await rm(cacheRoot, { recursive: true, force: true });
+afterAll(() => template?.stop());
+
+beforeEach(async () => {
+  const resources = new AsyncDisposableStack();
+
+  onTestFinished(() => resources.disposeAsync());
+  const root = await mkdtempReal("maister-rem-op-pkg-");
+
+  resources.defer(() => rm(root, { recursive: true, force: true }));
+  cacheRoot = root;
+  const current = await template.createDatabase();
+
+  resources.defer(() => current.stop());
+  resources.defer(stopRuntimeEventConsumers);
+  database = current;
+  await declareCurrentTestDatabaseWriter(current);
+  const inherited = await database.db
+    .select({ defaultRunnerId: platformRuntimeSettings.defaultRunnerId })
+    .from(platformRuntimeSettings);
+
+  expect(inherited.every((row) => row.defaultRunnerId === null)).toBe(true);
 });
 
 afterEach(() => {
@@ -185,6 +221,19 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
+
+async function selectScenarioRunner(
+  db: Db,
+  defaultRunnerId: string,
+): Promise<void> {
+  await db
+    .insert(platformRuntimeSettings)
+    .values({ id: "singleton", defaultRunnerId })
+    .onConflictDoUpdate({
+      target: platformRuntimeSettings.id,
+      set: { defaultRunnerId },
+    });
+}
 
 function readyDiagnosticsPayload() {
   const checkedAt = new Date().toISOString();
@@ -637,13 +686,7 @@ describe("Phase 2 — Remote Operational Execution (workspace: none)", () => {
         testPlatformRunnerRow(defaultRunnerId, "claude"),
         testPlatformRunnerRow(opRunnerId, "codex"),
       ]);
-    await db
-      .insert(platformRuntimeSettings)
-      .values({ id: "singleton", defaultRunnerId })
-      .onConflictDoUpdate({
-        target: platformRuntimeSettings.id,
-        set: { defaultRunnerId },
-      });
+    await selectScenarioRunner(db, defaultRunnerId);
 
     // 1. Remote project with repo_path = NULL (zero local checkout on Web)
     const project = await seedRemoteProject(db, { autoPlacement: true });
@@ -926,13 +969,7 @@ describe("Phase 2 — Remote Operational Execution (workspace: none)", () => {
     await db
       .insert(platformAcpRunners)
       .values(testPlatformRunnerRow(runnerId, "codex"));
-    await db
-      .insert(platformRuntimeSettings)
-      .values({ id: "singleton", defaultRunnerId: runnerId })
-      .onConflictDoUpdate({
-        target: platformRuntimeSettings.id,
-        set: { defaultRunnerId: runnerId },
-      });
+    await selectScenarioRunner(db, runnerId);
 
     const project = await seedRemoteProject(db);
     await db.insert(projectMembers).values({
@@ -1259,13 +1296,7 @@ describe("Phase 2 — Remote Operational Execution (workspace: none)", () => {
     await db
       .insert(platformAcpRunners)
       .values(testPlatformRunnerRow(runnerId, "codex"));
-    await db
-      .insert(platformRuntimeSettings)
-      .values({ id: "singleton", defaultRunnerId: runnerId })
-      .onConflictDoUpdate({
-        target: platformRuntimeSettings.id,
-        set: { defaultRunnerId: runnerId },
-      });
+    await selectScenarioRunner(db, runnerId);
 
     const project = await seedRemoteProject(db);
     await db.insert(projectMembers).values({
@@ -1479,7 +1510,15 @@ describe("Phase 2 — Remote Operational Execution (workspace: none)", () => {
       .update(executionCommands)
       .set({ state: "accepted", attempts: 1 })
       .where(eq(executionCommands.id, prepCmd.id));
-    expect((await readPoolWork(db, "agent")).due).toBe(false);
+    // Neither pool has a future deadline. Sleep until a wake or the normal
+    // reconciliation interval, even with an accepted host command in flight.
+    expect([
+      await readPoolWork(db, "agent"),
+      await readPoolWork(db, "flow"),
+    ]).toEqual([
+      { due: false, waitMs: 1_000 },
+      { due: false, waitMs: 1_000 },
+    ]);
 
     // 4. Even after materialization gen=1 + V3 baseline gen=0 (before advance(1)), still NOT ready!
     const wsHandle = `ws_${randomUUID().replaceAll("-", "")}`;
@@ -1763,13 +1802,7 @@ describe("Phase 2 — Remote Operational Execution (workspace: none)", () => {
     await db
       .insert(platformAcpRunners)
       .values(testPlatformRunnerRow(runnerId, "codex"));
-    await db
-      .insert(platformRuntimeSettings)
-      .values({ id: "singleton", defaultRunnerId: runnerId })
-      .onConflictDoUpdate({
-        target: platformRuntimeSettings.id,
-        set: { defaultRunnerId: runnerId },
-      });
+    await selectScenarioRunner(db, runnerId);
 
     const project = await seedRemoteProject(db);
     await db.insert(projectMembers).values({
@@ -1923,13 +1956,7 @@ describe("Phase 2 — Remote Operational Execution (workspace: none)", () => {
     await db
       .insert(platformAcpRunners)
       .values(testPlatformRunnerRow(runnerId, "codex"));
-    await db
-      .insert(platformRuntimeSettings)
-      .values({ id: "singleton", defaultRunnerId: runnerId })
-      .onConflictDoUpdate({
-        target: platformRuntimeSettings.id,
-        set: { defaultRunnerId: runnerId },
-      });
+    await selectScenarioRunner(db, runnerId);
 
     const project = await seedRemoteProject(db);
     await db.insert(projectMembers).values({
@@ -2923,13 +2950,7 @@ describe("Phase 2 — Remote Operational Execution (workspace: none)", () => {
     await db
       .insert(platformAcpRunners)
       .values(testPlatformRunnerRow(runnerId, "codex"));
-    await db
-      .insert(platformRuntimeSettings)
-      .values({ id: "singleton", defaultRunnerId: runnerId })
-      .onConflictDoUpdate({
-        target: platformRuntimeSettings.id,
-        set: { defaultRunnerId: runnerId },
-      });
+    await selectScenarioRunner(db, runnerId);
 
     const project = await seedRemoteProject(db);
     await db.insert(projectMembers).values({
@@ -3184,13 +3205,7 @@ describe("Phase 2 — Remote Operational Execution (workspace: none)", () => {
     await db
       .insert(platformAcpRunners)
       .values(testPlatformRunnerRow(runnerId, "codex"));
-    await db
-      .insert(platformRuntimeSettings)
-      .values({ id: "singleton", defaultRunnerId: runnerId })
-      .onConflictDoUpdate({
-        target: platformRuntimeSettings.id,
-        set: { defaultRunnerId: runnerId },
-      });
+    await selectScenarioRunner(db, runnerId);
 
     const project = await seedRemoteProject(db);
     await db.insert(projectMembers).values({
@@ -4085,13 +4100,7 @@ describe("Phase 2 — Remote Operational Execution (workspace: none)", () => {
         testPlatformRunnerRow(codexRunnerId, "codex"),
         testPlatformRunnerRow(agyRunnerId, "agy"),
       ]);
-    await db
-      .insert(platformRuntimeSettings)
-      .values({ id: "singleton", defaultRunnerId: codexRunnerId })
-      .onConflictDoUpdate({
-        target: platformRuntimeSettings.id,
-        set: { defaultRunnerId: codexRunnerId },
-      });
+    await selectScenarioRunner(db, codexRunnerId);
 
     const project = await seedRemoteProject(db);
     await db.insert(projectMembers).values({
@@ -4374,7 +4383,7 @@ describe("Phase 2 — Remote Operational Execution (workspace: none)", () => {
       .set({ revokedAt: new Date() })
       .where(eq(executionHostProjectGrants.hostId, revokeCreateHost.hostId));
 
-    await startAgentSession(revokedRunId, { db }).catch(() => undefined);
+    await startAgentSession(revokedRunId, { db });
     expect(createCalls).toBe(0);
     expect(promptCalls).toBe(0);
 
@@ -4608,7 +4617,7 @@ describe("Phase 2 — Remote Operational Execution (workspace: none)", () => {
       codexAgentId,
       tamperHost,
     );
-    await startAgentSession(tamperRunId, { db }).catch(() => undefined);
+    await startAgentSession(tamperRunId, { db });
     expect(tamperCreateCalls).toBe(1);
     expect(tamperPromptCalls).toBe(0);
     // Verify changed observation was persisted in PG
@@ -4758,7 +4767,7 @@ describe("Phase 2b — T17 diagnostic_archive, 5th projector branch, and OD (052
             transport,
             owner: "test-roi-11",
             signal: AbortSignal.timeout(500),
-          }).catch(() => undefined);
+          });
           await projectExecutionEvents({
             db,
             runId,
@@ -4909,7 +4918,7 @@ describe("Phase 2b — T17 diagnostic_archive, 5th projector branch, and OD (052
           transport,
           owner: "test-roi-11",
           signal: AbortSignal.timeout(500),
-        }).catch(() => undefined);
+        });
         await projectExecutionEvents({
           db,
           runId: dirty.runId,
@@ -4976,7 +4985,7 @@ describe("Phase 2b — T17 diagnostic_archive, 5th projector branch, and OD (052
           transport,
           owner: "test-roi-11",
           signal: AbortSignal.timeout(500),
-        }).catch(() => undefined);
+        });
         await projectExecutionEvents({
           db,
           runId: dirty.runId,
@@ -5118,7 +5127,7 @@ describe("Phase 2b — T17 diagnostic_archive, 5th projector branch, and OD (052
           transport,
           owner: "test-roi-11",
           signal: AbortSignal.timeout(500),
-        }).catch(() => undefined);
+        });
         await projectExecutionEvents({
           db,
           runId: clean.runId,
@@ -5179,7 +5188,7 @@ describe("Phase 2b — T17 diagnostic_archive, 5th projector branch, and OD (052
           transport,
           owner: "test-roi-11",
           signal: AbortSignal.timeout(500),
-        }).catch(() => undefined);
+        });
         await projectExecutionEvents({
           db,
           runId: clean.runId,
@@ -5543,6 +5552,7 @@ describe("Phase 2b — T17 diagnostic_archive, 5th projector branch, and OD (052
       const hostId = reg.host.id;
 
       // Background outbox drainer + concurrent projector so runRemoteOperationalVerify & settleRetainedWorkspaceCommand receive events immediately
+      await using drains = new AsyncDisposableStack();
       const stopDrainController = new AbortController();
       const project = await seedProjectRow(database.db, {
         slug: `t18-roe05-${randomUUID().slice(0, 6)}`,
@@ -5555,7 +5565,7 @@ describe("Phase 2b — T17 diagnostic_archive, 5th projector branch, and OD (052
             transport,
             owner: "test-roe-05-drain",
             signal: stopDrainController.signal,
-          }).catch(() => undefined);
+          });
           if (!stopDrainController.signal.aborted) {
             await new Promise((r) => setTimeout(r, 40));
           }
@@ -5563,37 +5573,34 @@ describe("Phase 2b — T17 diagnostic_archive, 5th projector branch, and OD (052
       })();
       const projectLoop = (async () => {
         while (!stopDrainController.signal.aborted) {
-          try {
-            const activeRuns = await db
-              .select({ id: runs.id })
-              .from(runs)
-              .where(
-                and(
-                  eq(runs.projectId, project.id),
-                  eq(runs.agentKind, "operational"),
-                ),
-              );
-            for (const r of activeRuns) {
-              if (stopDrainController.signal.aborted) break;
-              await projectExecutionEvents({
-                db,
-                runId: r.id,
-                projector: canonicalLifecycleProjector,
-                owner: "test-roe-05-drain",
-              }).catch(() => undefined);
-              await projectExecutionEvents({
-                db,
-                runId: r.id,
-                projector: canonicalRuntimeObjectProjector,
-                owner: "test-roe-05-drain",
-              }).catch(() => undefined);
-            }
-          } catch {
+          const activeRuns = await db
+            .select({ id: runs.id })
+            .from(runs)
+            .where(
+              and(
+                eq(runs.projectId, project.id),
+                eq(runs.agentKind, "operational"),
+              ),
+            );
+          for (const r of activeRuns) {
             if (stopDrainController.signal.aborted) break;
+            await projectExecutionEvents({
+              db,
+              runId: r.id,
+              projector: canonicalLifecycleProjector,
+              owner: "test-roe-05-drain",
+            });
+            await projectExecutionEvents({
+              db,
+              runId: r.id,
+              projector: canonicalRuntimeObjectProjector,
+              owner: "test-roe-05-drain",
+            });
           }
           await new Promise((r) => setTimeout(r, 40));
         }
       })();
+      ownHostTasks(drains, stopDrainController, consumeLoop, projectLoop);
       const runnerId = `runner-roe05-${randomUUID().slice(0, 6)}`;
       await db
         .insert(platformAcpRunners)
@@ -5943,7 +5950,7 @@ describe("Phase 2b — T17 diagnostic_archive, 5th projector branch, and OD (052
         ],
       });
 
-      try {
+      {
         // Case 1: valid+clean -> Done + rollback-retry atomicity -> single result -> remote clean disposal (empty_verified)
         const r1 = await createPreparedRunningRun();
         const prep1 = await prepareAgentRunFinalization(r1.runId, "Done", {
@@ -6206,9 +6213,6 @@ describe("Phase 2b — T17 diagnostic_archive, 5th projector branch, and OD (052
           .from(runs)
           .where(eq(runs.id, failRunId));
         expect(failRunAfter?.operationalCleanup?.state).toBe("released");
-      } finally {
-        stopDrainController.abort();
-        await Promise.allSettled([consumeLoop, projectLoop]);
       }
     } finally {
       await supervisor.stop();
@@ -6861,44 +6865,32 @@ describe("T20 — Slice S1 repository-free operational qualification (direct, WS
       .onConflictDoNothing();
   }
 
-  async function driveOperationalPreparationToReady(
+  async function prepareAcrossCaptureRestart(
     db: Db,
     pair: RemoteOperationalHostPair,
     runId: string,
-    opts?: {
-      restartAfterCapture?: boolean;
-      dropCaptureAckOnce?: boolean;
-    },
   ): Promise<void> {
-    let restarted = false;
     let droppedCaptureAck = false;
     const deadline = Date.now() + 60_000;
     while (Date.now() < deadline) {
       const [run] = await db.select().from(runs).where(eq(runs.id, runId));
       if (!run) throw new Error(`Run ${runId} disappeared during preparation`);
-      if (run.status !== "Pending") return;
+      if (run.status !== "Pending")
+        throw new Error(`Run ${runId} left preparation before restart`);
 
-      const openCmds = await db
+      const pending = await db
         .select()
         .from(executionCommands)
-        .where(eq(executionCommands.runId, runId));
-      const pending = openCmds.filter(
-        (c) =>
-          (c.kind === "workspace.prepare" ||
-            c.kind === "workspace.materialize" ||
-            c.kind === "workspace.integrity.capture" ||
-            c.kind === "workspace.integrity.advance") &&
-          c.state !== "succeeded" &&
-          c.state !== "failed",
-      );
+        .where(
+          and(
+            eq(executionCommands.runId, runId),
+            eq(executionCommands.executionHostId, pair.hostId),
+            eq(executionCommands.state, "queued"),
+          ),
+        );
 
       for (const cmd of pending) {
-        if (
-          opts?.dropCaptureAckOnce &&
-          !droppedCaptureAck &&
-          cmd.kind === "workspace.integrity.capture" &&
-          pair.mode !== "direct"
-        ) {
+        if (cmd.kind === "workspace.integrity.capture" && !droppedCaptureAck) {
           droppedCaptureAck = true;
           pair.dropNextCommandReply("sendWorkspaceIntegrityCommand");
           // Delivery returns false (unknown_outcome/timeout) because reply was dropped after accept.
@@ -6907,9 +6899,19 @@ describe("T20 — Slice S1 repository-free operational qualification (direct, WS
             cmd,
             pair.transport,
             new Date(),
-          ).catch(() => undefined);
-          // Let supervisor finish the capture and verify next pass reconciles via GET /v1/commands/:id!
-          await new Promise((r) => setTimeout(r, 150));
+          );
+          const lookup = pair.transport.getWorkspaceCommandReceipt;
+
+          if (!lookup) throw new Error("Capture recovery requires a workspace receipt reader");
+          await poll(async () => {
+            const receipt = await lookup.call(pair.transport, cmd.id);
+
+            if (!receipt || receipt.phase === "accepted") return null;
+            expect(receipt.commandId).toBe(cmd.id);
+            expect(receipt.phase).toBe("completed");
+
+            return receipt;
+          }, deadline - Date.now(), `capture receipt ${cmd.id} after dropped reply`, 50);
           const [refreshed] = await db
             .select()
             .from(executionCommands)
@@ -6924,49 +6926,29 @@ describe("T20 — Slice S1 repository-free operational qualification (direct, WS
           }
           continue;
         }
-        await recoverWorkspacePreparation(db, cmd, pair.transport, new Date());
+        if (cmd.kind === "workspace.prepare")
+          await recoverWorkspacePreparation(
+            db,
+            cmd,
+            pair.transport,
+            new Date(),
+          );
       }
 
       await pair.drainEvents(runId);
+      const [current] = await db.select().from(runs).where(eq(runs.id, runId));
+      const baseline = current?.operationalIntegrityBaseline;
 
-      // Optional real supervisor restart right after capture(0) commits!
-      if (opts?.restartAfterCapture && !restarted) {
-        const [checkRun] = await db.select().from(runs).where(eq(runs.id, runId));
-        if (
-          checkRun?.operationalIntegrityBaseline &&
-          "version" in checkRun.operationalIntegrityBaseline &&
-          checkRun.operationalIntegrityBaseline.version === 3 &&
-          checkRun.operationalIntegrityBaseline.generation === 0
-        ) {
-          restarted = true;
-          await pair.restartSupervisor();
-        }
-      }
+      if (
+        baseline &&
+        "version" in baseline &&
+        baseline.version === 3 &&
+        baseline.generation === 0
+      ) {
+        expect(droppedCaptureAck).toBe(true);
+        await pair.restartSupervisor();
+        await driveRemotePreparation(db, pair, runId, deadline - Date.now());
 
-      // Publish workspace input captures (uploads packaged skill bundle via real transport)
-      await recoverWorkspaceInputCaptures(
-        db,
-        pair.transport,
-        (rid, err) => {
-          throw new Error(
-            `T20 recoverWorkspaceInputCaptures failed for ${rid}: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        },
-        runId,
-      );
-
-      // Check if workspace preparation is now ready (gen === 1 clean)
-      const [readyRow] = await db
-        .select({ id: runs.id })
-        .from(runs)
-        .where(
-          and(
-            eq(runs.id, runId),
-            eq(runs.status, "Pending"),
-            workspacePreparationReadySql(sql`${runs.id}`),
-          ),
-        );
-      if (readyRow) {
         return;
       }
       await new Promise((r) => setTimeout(r, 30));
@@ -6986,21 +6968,10 @@ describe("T20 — Slice S1 repository-free operational qualification (direct, WS
     });
     expect(promoted.promotedRunId).toBe(runId);
 
-    const stopPump = new AbortController();
-    const pump = (async () => {
-      while (!stopPump.signal.aborted) {
-        await pair.drainEvents(runId).catch(() => undefined);
-        await new Promise((r) => setTimeout(r, 25));
-      }
-    })();
-
-    try {
+    await withEventPump(pair, runId, async () => {
       await startAgentSession(runId, { db });
       await pair.drainEvents(runId);
-    } finally {
-      stopPump.abort();
-      await pump.catch(() => undefined);
-    }
+    });
   }
 
   it.each(REMOTE_OPERATIONAL_TRANSPORT_MODES)(
@@ -7149,10 +7120,9 @@ describe("T20 — Slice S1 repository-free operational qualification (direct, WS
         }
         const cleanRunId = launchedClean.runId;
 
-        await driveOperationalPreparationToReady(db, pair, cleanRunId, {
-          restartAfterCapture: mode === "wss",
-          dropCaptureAckOnce: mode === "wss",
-        });
+        if (mode === "wss")
+          await prepareAcrossCaptureRestart(db, pair, cleanRunId);
+        else await driveRemotePreparation(db, pair, cleanRunId, 60_000);
 
         await runSingleOperationalTurn(db, pair, cleanRunId);
 
@@ -7307,7 +7277,7 @@ describe("T20 — Slice S1 repository-free operational qualification (direct, WS
         if (!("runId" in launchedDirty)) throw new Error("Expected dirty runId");
         const dirtyRunId = launchedDirty.runId;
 
-        await driveOperationalPreparationToReady(db, pair, dirtyRunId);
+        await driveRemotePreparation(db, pair, dirtyRunId, 60_000);
         await runSingleOperationalTurn(db, pair, dirtyRunId);
 
         const [dirtyRun] = await db
@@ -7418,7 +7388,7 @@ describe("T20 — Slice S1 repository-free operational qualification (direct, WS
         if (!("runId" in launchedIndet)) throw new Error("Expected indet runId");
         const indetRunId = launchedIndet.runId;
 
-        await driveOperationalPreparationToReady(db, pair, indetRunId);
+        await driveRemotePreparation(db, pair, indetRunId, 60_000);
         // Lower entry ceiling to 1 right before turn: pre_create/pre_prompt have 0 entries (clean),
         // then agent creates 2 files -> terminal verify exceeds limit (2 > 1) -> indeterminate!
         await db
@@ -7484,13 +7454,7 @@ describe("T20 — Slice S1 repository-free operational qualification (direct, WS
     await db
       .insert(platformAcpRunners)
       .values(testPlatformRunnerRow(runnerId, "claude"));
-    await db
-      .insert(platformRuntimeSettings)
-      .values({ id: "singleton", defaultRunnerId: runnerId })
-      .onConflictDoUpdate({
-        target: platformRuntimeSettings.id,
-        set: { defaultRunnerId: runnerId },
-      });
+    await selectScenarioRunner(db, runnerId);
 
     const legacyPair = await startRemoteOperationalHostPair({
       db,

@@ -946,6 +946,7 @@ export async function sweepInvocation(
 export async function readLogTail(
   filename: string,
   maxBytes = 16 * 1024,
+  startOffset = 0,
 ): Promise<string> {
   if (
     !Number.isSafeInteger(maxBytes) ||
@@ -959,7 +960,9 @@ export async function readLogTail(
 
   try {
     const info = await handle.stat();
-    const buffer = new Uint8Array(Math.min(info.size, maxBytes));
+    const buffer = new Uint8Array(
+      Math.min(Math.max(0, info.size - startOffset), maxBytes),
+    );
     const { bytesRead } = await handle.read(
       buffer,
       0,
@@ -1014,6 +1017,35 @@ async function assertInvocationProcessesQuiescent(
     );
 }
 
+/** Recheck the recorded identity before observation or retirement. */
+export async function invocationRootPresent(
+  invocation: Invocation,
+  record: RootRecord,
+): Promise<boolean> {
+  let info;
+
+  try {
+    info = await lstat(record.root);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+  if (
+    info.isSymbolicLink() ||
+    info.dev !== record.device ||
+    info.ino !== record.inode ||
+    (await readFile(
+      path.join(record.root, ".maister-test-invocation"),
+      "utf8",
+    )) !== invocation.id
+  )
+    throw new InvocationOwnershipError(
+      `root ownership changed: ${record.rootRole}`,
+    );
+
+  return true;
+}
+
 /** Terminal cleanup; prepare linked roots only after their process owners retire. */
 export async function removeInvocationRoots(
   invocation: Invocation,
@@ -1039,26 +1071,7 @@ export async function removeInvocationRoots(
   );
 
   for (const record of roots.sort((a, b) => b.root.length - a.root.length)) {
-    let info;
-
-    try {
-      info = await lstat(record.root);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-      throw error;
-    }
-    if (
-      info.isSymbolicLink() ||
-      info.dev !== record.device ||
-      info.ino !== record.inode ||
-      (await readFile(
-        path.join(record.root, ".maister-test-invocation"),
-        "utf8",
-      )) !== invocation.id
-    )
-      throw new InvocationOwnershipError(
-        `root ownership changed: ${record.rootRole}`,
-      );
+    if (!(await invocationRootPresent(invocation, record))) continue;
     if (record.rootRole === "worktrees") {
       const { cleanupTestWorktrees } = (await import(
         new NodeURL("./worktree-test-root.ts", import.meta.url).href
@@ -1103,6 +1116,53 @@ export async function registerContainer(
   await writeRecord(invocation, { kind: "container", id });
 }
 
+async function listInvocationContainers(
+  invocation: Invocation,
+): Promise<string[]> {
+  const { stdout } = await execFileAsync(
+    "docker",
+    [
+      "container",
+      "ls",
+      "--all",
+      "--no-trunc",
+      "--filter",
+      `label=${INVOCATION_CONTAINER_LABEL}=${invocation.id}`,
+      "--format",
+      "{{.ID}}",
+    ],
+    { timeout: 30_000 },
+  );
+
+  return stdout.trim().split("\n").filter(Boolean);
+}
+
+/** A parent verifies its child's completed release without repeating disposal. */
+export async function assertInvocationReleased(
+  invocation: Invocation,
+): Promise<void> {
+  await assertInvocationProcessesQuiescent(invocation);
+  const records = await invocationRecords(invocation);
+
+  if (
+    records.some((record) => record.kind === "container") &&
+    (await listInvocationContainers(invocation)).length
+  )
+    throw new InvocationOwnershipError("owned database survived lane release");
+  for (const record of records) {
+    if (record.kind !== "root") continue;
+    try {
+      await lstat(record.root);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    throw new InvocationOwnershipError(
+      `root survived lane release: ${record.rootRole}`,
+    );
+  }
+}
+
 /** Ryuk may be shared with live sibling lanes, so it cannot own this boundary. */
 export async function removeInvocationContainers(
   invocation: Invocation,
@@ -1117,25 +1177,7 @@ export async function removeInvocationContainers(
     throw new InvocationOwnershipError(
       "cannot remove containers while invocation clients remain alive",
     );
-  const list = async (): Promise<string[]> => {
-    const { stdout } = await execFileAsync(
-      "docker",
-      [
-        "container",
-        "ls",
-        "--all",
-        "--no-trunc",
-        "--filter",
-        `label=${INVOCATION_CONTAINER_LABEL}=${invocation.id}`,
-        "--format",
-        "{{.ID}}",
-      ],
-      { timeout: 30_000 },
-    );
-
-    return stdout.trim().split("\n").filter(Boolean);
-  };
-  const containers = await list();
+  const containers = await listInvocationContainers(invocation);
 
   for (const id of containers) {
     if (!/^[a-f0-9]{64}$/u.test(id))
@@ -1169,11 +1211,12 @@ export async function removeInvocationContainers(
       });
     } catch (error) {
       if (error instanceof InvocationOwnershipError) throw error;
-      if ((await list()).includes(id)) throw error;
+      if ((await listInvocationContainers(invocation)).includes(id))
+        throw error;
       // Concurrent normal teardown or Ryuk already removed this exact object.
     }
   }
-  if ((await list()).length)
+  if ((await listInvocationContainers(invocation)).length)
     throw new InvocationOwnershipError(
       "invocation containers survived terminal cleanup",
     );

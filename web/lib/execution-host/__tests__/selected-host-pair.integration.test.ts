@@ -1,12 +1,12 @@
 import type { WorkspaceChangeSummaryQuery } from "../../../../runtime/workspace-prepare";
+import type { StartedPostgresTestDb } from "@/test-support/pg-container";
 import type { Db } from "@/lib/execution-host/db";
 import type { ExecutionHost } from "@/lib/db/schema";
 
 import { fork } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createConnection, createServer, type Socket } from "node:net";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -79,7 +79,7 @@ import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source"
 import { MaisterError } from "@/lib/errors";
 import { seedRun } from "@/test-support/execution-host-seed";
 import { git } from "@/test-support/git-fixture";
-import { startMainPostgresTestDb } from "@/test-support/pg-container";
+import { withSelectedHostCase } from "@/test-support/selected-host-case";
 import { withEnrolledSupervisors } from "@/test-support/enrolled-supervisor";
 import { closeWssAttachment, readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { startRealSupervisor } from "@/test-support/real-supervisor";
@@ -90,6 +90,21 @@ import { seedTaskAgentFlowFacadeFixture } from "@/test-support/task-agent-flow-f
 const session = vi.hoisted(() => ({ userId: "" }));
 
 vi.mock("@/auth", () => ({ auth: async () => ({ user: { id: session.userId } }) }));
+
+function retainApplicationLifecycle(resources: AsyncDisposableStack): void {
+  const previous = applicationLifecycle();
+
+  resources.defer(() => {
+    if (previous) registerApplicationLifecycle(previous);
+    else if (
+      !Reflect.deleteProperty(
+        globalThis,
+        Symbol.for("maister.application-lifecycle.v1"),
+      )
+    )
+      throw new Error("Cannot release the selected host test lifecycle");
+  });
+}
 
 async function identityOf(url: string): Promise<{ hostKey: string; bootId: string }> {
   const health = await fetch(url + "/health");
@@ -129,7 +144,10 @@ async function killAdmissionWorker(checkpoint: "provisional" | "bound", intentId
   }
 }
 
-async function expireAdmissionLease(database: Awaited<ReturnType<typeof startMainPostgresTestDb>>, intentId: string): Promise<void> {
+async function expireAdmissionLease(
+  database: StartedPostgresTestDb,
+  intentId: string,
+): Promise<void> {
   await database.db.transaction(async (tx) => {
     await declareStageDPlacementWriter(tx);
     await tx.update(taskLaunchIntents).set({ leaseExpiresAt: sql`clock_timestamp()+interval '100 milliseconds'` })
@@ -144,15 +162,25 @@ async function expireAdmissionLease(database: Awaited<ReturnType<typeof startMai
 }
 
 it("IT-EDGE-HPL-04 retains one debit when workers die before and after assignment binding", async () => {
-  const database = await startMainPostgresTestDb({ databaseName: "stage_d_admission_workers" });
-  const db: Db = database.db;
-  const root = await mkdtemp(join(tmpdir(), "stage-d-admission-workers-"));
-  const { projectId, userId, repo, flowId, runnerId } = await seedTaskLaunchFixture(database, root);
-  const supervisor = await startRealSupervisor({
-    env: { MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({ [projectId]: repo }) },
-    fixtureAdapters: ["codex"],
-  });
-  try {
+  await withSelectedHostCase(
+    "stage_d_admission_workers",
+    async ({ database, root, resources }) => {
+      resources.defer(() => {
+        session.userId = "";
+      });
+      const db: Db = database.db;
+      const { projectId, userId, repo, flowId, runnerId } =
+        await seedTaskLaunchFixture(database, root);
+      const supervisor = await startRealSupervisor({
+        env: {
+          MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({ [projectId]: repo }),
+        },
+        fixtureAdapters: ["codex"],
+      });
+
+      resources.defer(() => supervisor.kill());
+      resources.defer(closeDb);
+      resources.defer(stopRuntimeEventConsumers);
     session.userId = userId;
     const { hostKey } = await identityOf(supervisor.url);
     vi.stubEnv("DB_URL", database.databaseUrl);
@@ -226,28 +254,37 @@ it("IT-EDGE-HPL-04 retains one debit when workers die before and after assignmen
     expect(await listCommandsForRun(db, runId)).toEqual([
       expect.objectContaining({ id: queued.id, executionAssignmentId: assignment?.id, attempts: 1 }),
     ]);
-  } finally {
-    await stopRuntimeEventConsumers();
-    await closeDb();
-    vi.unstubAllEnvs();
-    try {
-      await supervisor.kill();
-    } finally {
-      await database.stop();
-      await rm(root, { recursive: true, force: true });
-    }
-  }
+    },
+  );
 }, 180_000);
 
 it("IT-HPL-03 advances an eligible request past 100 earlier busy pins", async () => {
-  const database = await startMainPostgresTestDb({ databaseName: "stage_d_queue_prefix" });
-  const db: Db = database.db;
-  const root = await mkdtemp(join(tmpdir(), "stage-d-queue-prefix-"));
-  const { projectId, userId, repo, flowId, runnerId } = await seedTaskLaunchFixture(database, root);
-  const env = { MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({ [projectId]: repo }) };
-  const primary = await startRealSupervisor({ env, fixtureAdapters: ["codex"] });
-  const secondary = await startRealSupervisor({ env, fixtureAdapters: ["codex"] });
-  try {
+  await withSelectedHostCase(
+    "stage_d_queue_prefix",
+    async ({ database, root, resources }) => {
+      resources.defer(() => {
+        session.userId = "";
+      });
+      const db: Db = database.db;
+      const { projectId, userId, repo, flowId, runnerId } =
+        await seedTaskLaunchFixture(database, root);
+      const env = {
+        MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({ [projectId]: repo }),
+      };
+      const primary = await startRealSupervisor({
+        env,
+        fixtureAdapters: ["codex"],
+      });
+
+      resources.defer(() => primary.kill());
+      const secondary = await startRealSupervisor({
+        env,
+        fixtureAdapters: ["codex"],
+      });
+
+      resources.defer(() => secondary.kill());
+      resources.defer(closeDb);
+      resources.defer(stopRuntimeEventConsumers);
     session.userId = userId;
     const [busy, available] = await Promise.all([identityOf(primary.url), identityOf(secondary.url)]);
     vi.stubEnv("DB_URL", database.databaseUrl);
@@ -297,26 +334,30 @@ it("IT-HPL-03 advances an eligible request past 100 earlier busy pins", async ()
       [ids.slice(0, 100)],
     );
     expect(blocked.total).toBe(100);
-  } finally {
-    await stopRuntimeEventConsumers();
-    await closeDb();
-    vi.unstubAllEnvs();
-    try {
-      await Promise.all([primary.kill(), secondary.kill()]);
-    } finally {
-      await database.stop();
-      await rm(root, { recursive: true, force: true });
-    }
-  }
+    },
+  );
 }, 180_000);
 
 it("IT-HPL-03 yields the last slot to an equally ranked backlogged pool after a flow debit", async () => {
-  const database = await startMainPostgresTestDb({ databaseName: "stage_d_pool_contention" });
-  const db: Db = database.db;
-  const root = await mkdtemp(join(tmpdir(), "stage-d-pool-contention-"));
-  const { projectId, userId, repo, flowId, runnerId } = await seedTaskLaunchFixture(database, root);
-  const supervisor = await startRealSupervisor({ env: { MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({ [projectId]: repo }) }, fixtureAdapters: ["codex"] });
-  try {
+  await withSelectedHostCase(
+    "stage_d_pool_contention",
+    async ({ database, root, resources }) => {
+      resources.defer(() => {
+        session.userId = "";
+      });
+      const db: Db = database.db;
+      const { projectId, userId, repo, flowId, runnerId } =
+        await seedTaskLaunchFixture(database, root);
+      const supervisor = await startRealSupervisor({
+        env: {
+          MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({ [projectId]: repo }),
+        },
+        fixtureAdapters: ["codex"],
+      });
+
+      resources.defer(() => supervisor.kill());
+      resources.defer(closeDb);
+      resources.defer(stopRuntimeEventConsumers);
     session.userId = userId;
     const identity = await identityOf(supervisor.url);
     vi.stubEnv("DB_URL", database.databaseUrl);
@@ -396,24 +437,13 @@ it("IT-HPL-03 yields the last slot to an equally ranked backlogged pool after a 
         phase: "completed", commandId: prepare.id, owner: { runId: winner.runId },
       });
     }, { timeout: 15_000 });
-  } finally {
-    await stopRuntimeEventConsumers();
-    await closeDb();
-    vi.unstubAllEnvs();
-    try {
-      await supervisor.kill();
-    } finally {
-      await database.stop();
-      await rm(root, { recursive: true, force: true });
-    }
-  }
+    },
+  );
 }, 180_000);
 
 it("IT-EDGE-RPC-01 RPS-04 only B resolves the approved source and both replicas enforce the enrolled profile", async () => {
-  const database = await startMainPostgresTestDb({ databaseName: "rpe_access" });
-  const root = await mkdtemp(join(tmpdir(), "rpe-access-"));
-  vi.stubEnv("AUTH_URL", "https://maister.example.test");
-  try {
+  await withSelectedHostCase("rpe_access", async ({ database, root }) => {
+    vi.stubEnv("AUTH_URL", "https://maister.example.test");
     const fixture = await seedTaskLaunchFixture(database, root);
     const { projectId, userId, runnerId } = fixture;
     const seeded = await seedReadyProjectSupervisor(database.db, {
@@ -492,11 +522,7 @@ it("IT-EDGE-RPC-01 RPS-04 only B resolves the approved source and both replicas 
         expect(current?.effectiveOperations).toEqual(["health", "uploadRuntimeObject", multi]);
       }
     });
-  } finally {
-    vi.unstubAllEnvs();
-    await database.stop();
-    await rm(root, { recursive: true, force: true });
-  }
+  });
 }, 90_000);
 
 async function acknowledgeFixtureBinding(
@@ -541,13 +567,18 @@ async function acknowledgeFixtureBinding(
 }
 
 it.each(["detached", "attached"])("IT-RPS-10 IT-RPW-04 IT-EDGE-RPW-03 IT-RPW-02 IT-EDGE-RPW-01 IT-EDGE-RPS-08 retains the accepted remote commit across replica races and a branch advance (%s)", async (attachment) => {
-  const database = await startMainPostgresTestDb({ databaseName: "remote_admission" });
-  const db: Db = database.db;
-  const root = await mkdtemp(join(tmpdir(), "remote-task-"));
-  const previous = applicationLifecycle();
-  vi.stubEnv("AUTH_URL", "https://maister.example.test");
-  vi.stubEnv("DB_URL", database.databaseUrl);
-  try {
+    await withSelectedHostCase(
+      "remote_admission",
+      async ({ database, root, resources }) => {
+        resources.defer(() => {
+          session.userId = "";
+        });
+        const db: Db = database.db;
+
+        retainApplicationLifecycle(resources);
+        vi.stubEnv("AUTH_URL", "https://maister.example.test");
+        vi.stubEnv("DB_URL", database.databaseUrl);
+        resources.defer(closeDb);
     const fixture = await seedTaskLaunchFixture(
       database,
       root,
@@ -952,27 +983,17 @@ it.each(["detached", "attached"])("IT-RPS-10 IT-RPW-04 IT-EDGE-RPW-03 IT-RPW-02 
         ),
       ).toMatchObject([{ state: "succeeded", executionHostId: hostId }]);
     });
-  } finally {
-    if (previous) registerApplicationLifecycle(previous);
-    else
-      Reflect.deleteProperty(
-        globalThis,
-        Symbol.for("maister.application-lifecycle.v1"),
-      );
-    await closeDb();
-    vi.unstubAllEnvs();
-    await database.stop();
-    await rm(root, { recursive: true, force: true });
-  }
+      },
+    );
 }, 120000);
 
 it("IT-RPC-03 IT-RPC-07 IT-RPC-08 IT-EDGE-RPC-05 recovers B's inputs and preflight with no selected endpoint and a narrow default", async () => {
-  const database = await startMainPostgresTestDb({ databaseName: "rpe_owner_recovery" });
-  const root = await mkdtemp(join(tmpdir(), "rpe-owner-"));
-  vi.stubEnv("AUTH_URL", "https://maister.example.test");
-  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", undefined);
-  const previous = applicationLifecycle();
-  try {
+  await withSelectedHostCase(
+    "rpe_owner_recovery",
+    async ({ database, root, resources }) => {
+      vi.stubEnv("AUTH_URL", "https://maister.example.test");
+      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", undefined);
+      retainApplicationLifecycle(resources);
     const fixture = await seedTaskLaunchFixture(database, root);
     const { projectId, userId, repo } = fixture;
     const db: Db = database.db;
@@ -1292,20 +1313,15 @@ it("IT-RPC-03 IT-RPC-07 IT-RPC-08 IT-EDGE-RPC-05 recovers B's inputs and preflig
       await expect(validateExecutionHostReadResult(db, hostId, request, { status: 200, body: summary }))
         .rejects.toMatchObject({ details: { reason: "source_access_revoked" } });
     });
-  } finally {
-    if (previous) registerApplicationLifecycle(previous);
-    else Reflect.deleteProperty(globalThis, Symbol.for("maister.application-lifecycle.v1"));
-    vi.unstubAllEnvs();
-    await database.stop();
-    await rm(root, { recursive: true, force: true });
-  }
+    },
+  );
 }, 90_000);
 
 async function assertRetainedAdmissionRefused(operation: "sendWorkspaceGitCommand" | "getWorkspaceDiff"): Promise<void> {
-  const database = await startMainPostgresTestDb({ databaseName: "rpe_pinned_reentry" });
-  const root = await mkdtemp(join(tmpdir(), "rpe-reentry-"));
-  vi.stubEnv("AUTH_URL", "https://maister.example.test");
-  try {
+  await withSelectedHostCase(
+    "rpe_pinned_reentry",
+    async ({ database, root }) => {
+      vi.stubEnv("AUTH_URL", "https://maister.example.test");
     const fixture = await seedTaskLaunchFixture(database, root);
     const db: Db = database.db;
     const { projectId, flowId } = fixture;
@@ -1382,11 +1398,8 @@ async function assertRetainedAdmissionRefused(operation: "sendWorkspaceGitComman
         LEFT JOIN execution_host_slot_reservations s ON s.assignment_id = a.id WHERE a.run_id = ${runId}`);
       expect(rows).toEqual([{ epoch: initial.epoch, assignment_id: null }]);
     });
-  } finally {
-    vi.unstubAllEnvs();
-    await database.stop();
-    await rm(root, { recursive: true, force: true });
-  }
+    },
+  );
 }
 
 it("IT-EDGE-RPC-03 refuses both retained claims when B loses Git during admission",
@@ -1396,31 +1409,67 @@ it("IT-RPC-06 refuses both retained claims when B loses diff during admission",
   () => assertRetainedAdmissionRefused("getWorkspaceDiff"), 90_000);
 
 it("C-13/C-14 isolate transport and retain a slot through partition, restart and drain", async () => {
-  const database = await startMainPostgresTestDb({ databaseName: "stage_c_host_pair" });
-  const db = database.db as unknown as Db;
-  const root = await mkdtemp(join(tmpdir(), "stage-c-pair-source-"));
-  const { projectId, userId: operatorId, repo: repository, flowId, runnerId } = await seedTaskLaunchFixture(database, root);
-  session.userId = operatorId;
-  const env = { MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({ [projectId]: repository }) };
-  const a = await startRealSupervisor({ env, fixtureAdapters: ["codex"] });
-  let b = await startRealSupervisor({ env, fixtureAdapters: ["codex"] });
-  let partitioned = false;
-  const connections = new Set<Socket>();
-  const relay = createServer((client) => {
-    if (partitioned) {
-      client.destroy();
-      return;
-    }
-    const endpoint = new URL(b.url);
-    const upstream = createConnection({ host: endpoint.hostname, port: Number(endpoint.port) });
-    connections.add(client);
-    client.on("error", () => upstream.destroy());
-    upstream.on("error", () => client.destroy());
-    client.on("close", () => { upstream.destroy(); connections.delete(client); });
-    upstream.on("close", () => client.destroy());
-    client.pipe(upstream).pipe(client);
-  });
-  try {
+  await withSelectedHostCase(
+    "stage_c_host_pair",
+    async ({ database, root, resources }) => {
+      resources.defer(() => {
+        session.userId = "";
+      });
+      const db = database.db as unknown as Db;
+      const {
+        projectId,
+        userId: operatorId,
+        repo: repository,
+        flowId,
+        runnerId,
+      } = await seedTaskLaunchFixture(database, root);
+
+      session.userId = operatorId;
+      const env = {
+        MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({
+          [projectId]: repository,
+        }),
+      };
+      const a = await startRealSupervisor({ env, fixtureAdapters: ["codex"] });
+
+      resources.defer(() => a.kill());
+      let b = await startRealSupervisor({ env, fixtureAdapters: ["codex"] });
+
+      resources.defer(() => b.kill());
+      let partitioned = false;
+      const connections = new Set<Socket>();
+      const relay = createServer((client) => {
+        if (partitioned) {
+          client.destroy();
+
+          return;
+        }
+        const endpoint = new URL(b.url);
+        const upstream = createConnection({
+          host: endpoint.hostname,
+          port: Number(endpoint.port),
+        });
+
+        connections.add(client);
+        client.on("error", () => upstream.destroy());
+        upstream.on("error", () => client.destroy());
+        client.on("close", () => {
+          upstream.destroy();
+          connections.delete(client);
+        });
+        upstream.on("close", () => client.destroy());
+        client.pipe(upstream).pipe(client);
+      });
+
+      resources.defer(async () => {
+        for (const connection of connections) connection.destroy();
+        if (relay.listening)
+          await new Promise<void>((resolve, reject) =>
+            relay.close((error) => (error ? reject(error) : resolve())),
+          );
+      });
+      resources.defer(closeDb);
+      resources.defer(stopRuntimeEventConsumers);
     await new Promise<void>((resolve, reject) => {
       relay.once("error", reject);
       relay.listen(0, "127.0.0.1", resolve);
@@ -1704,14 +1753,6 @@ it("C-13/C-14 isolate transport and retain a slot through partition, restart and
     await expect(readAddressedWorkspaceStatus(db, bCheckout)).resolves.toMatchObject({
       workspace: { handle: bCheckout.executionWorkspaceId },
     });
-  } finally {
-    await stopRuntimeEventConsumers();
-    await closeDb();
-    vi.unstubAllEnvs();
-    for (const connection of connections) connection.destroy();
-    if (relay.listening) await new Promise<void>((resolve, reject) => relay.close((error) => error ? reject(error) : resolve()));
-    await Promise.all([a.kill(), b.kill()]);
-    await database.stop();
-    await rm(root, { recursive: true, force: true });
-  }
+    },
+  );
 }, 120_000);

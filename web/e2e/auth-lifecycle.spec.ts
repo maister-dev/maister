@@ -1,9 +1,11 @@
 import type { Page } from "@playwright/test";
+import type { E2EUserFixture } from "./_seed/fixtures";
 
 import { test, expect } from "@playwright/test";
 
+import { accountForCase } from "./_seed/account";
+import { scenarioNamespace } from "./_seed/scenario-namespace";
 import { countRows } from "./_seed/db";
-import { loadFixtures, type E2EUserFixture } from "./_seed/fixtures";
 
 async function signIn(
   page: Page,
@@ -26,16 +28,25 @@ test.describe("authentication lifecycle", () => {
     await expect(page).toHaveURL(/\/login/);
   });
 
-  test("pending and disabled users cannot sign in", async ({ page }) => {
-    const { users } = loadFixtures();
+  test("pending and disabled users cannot sign in", async ({ page }, info) => {
+    const pending = await accountForCase(info, {
+      role: "member",
+      accountStatus: "pending",
+      mustChangePassword: false,
+    });
+    const disabled = await accountForCase(info, {
+      role: "member",
+      accountStatus: "disabled",
+      mustChangePassword: false,
+    });
 
-    await signIn(page, users.pending);
+    await signIn(page, pending);
     await expect(
       page.getByText("This account is waiting for admin approval."),
     ).toBeVisible();
     await expect(page).toHaveURL(/\/login/);
 
-    await signIn(page, users.disabled);
+    await signIn(page, disabled);
     await expect(
       page.getByText("This account is disabled. Ask an admin to re-enable it."),
     ).toBeVisible();
@@ -44,11 +55,15 @@ test.describe("authentication lifecycle", () => {
 
   test("E2E-UIB-07 forced-password-change user must set a new password before app access", async ({
     page,
-  }) => {
-    const { users } = loadFixtures();
+  }, info) => {
+    const mustChange = await accountForCase(info, {
+      role: "member",
+      accountStatus: "active",
+      mustChangePassword: true,
+    });
     const newPassword = "E2eChanged!pass1";
 
-    await signIn(page, users.mustChange);
+    await signIn(page, mustChange);
     await page.waitForURL(/\/change-password/, { timeout: 30_000 });
     await expect(
       page.getByRole("heading", { name: "Change your password" }),
@@ -70,7 +85,7 @@ test.describe("authentication lifecycle", () => {
     const mustChangeCount = await countRows(
       "users",
       "email = $1 AND must_change_password = true",
-      [users.mustChange.email],
+      [mustChange.email],
     );
 
     expect(mustChangeCount).toBe(0);
@@ -78,8 +93,8 @@ test.describe("authentication lifecycle", () => {
 
   test("public registration creates a pending member account", async ({
     page,
-  }) => {
-    const email = `new-user-${Date.now()}@maister.local`;
+  }, info) => {
+    const email = `new-user-${scenarioNamespace(info)}@maister.local`;
 
     await page.goto("/login");
     await page.getByRole("tab", { name: "Create account" }).click();

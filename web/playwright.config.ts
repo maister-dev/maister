@@ -4,12 +4,22 @@ import { defineConfig, devices } from "@playwright/test";
 
 import { testMaxWorkers } from "../scripts/validation-resources.mjs";
 
+import { serverShutdown } from "./e2e/shutdown";
+import { browserStatePath } from "./e2e/_seed/state";
 import { resolvePostgresDbUrl } from "./lib/db/postgres-url";
 import { FAKE_GH_BIN_DIR, FAKE_GH_STATE } from "./e2e/_seed/fake-gh";
-import { STUB_SUPERVISOR_URL } from "./e2e/_seed/stub-supervisor";
+import { browserPort } from "./e2e/_seed/browser-address";
+import {
+  STUB_SUPERVISOR_PORT,
+  STUB_SUPERVISOR_URL,
+} from "./e2e/_seed/stub-supervisor";
 import { resolveTestWorktreesRoot } from "./test-support/worktree-test-root";
 
-const PORT = Number(process.env.E2E_PORT ?? 3100);
+const PORT = browserPort("E2E_PORT", process.env.E2E_PORT ?? "3100");
+
+if (PORT === STUB_SUPERVISOR_PORT)
+  throw new RangeError("E2E_PORT and E2E_SUPERVISOR_PORT must be distinct");
+
 const BASE_URL = process.env.E2E_BASE_URL ?? `http://localhost:${PORT}`;
 const AUTH_SECRET =
   process.env.AUTH_SECRET ?? "e2e-insecure-test-secret-change-me";
@@ -42,7 +52,7 @@ const MAISTER_VAPID_PUBLIC_KEY =
 const MAISTER_VAPID_PRIVATE_KEY =
   process.env.MAISTER_VAPID_PRIVATE_KEY ??
   "notARealVapidPrivateKey-e2ePlaceholder00000";
-const AUTH_FILE = "e2e/.auth/admin.json";
+const AUTH_FILE = browserStatePath("auth/admin.json");
 const databaseUrl = resolvePostgresDbUrl();
 const worktreesRoot = resolveTestWorktreesRoot("e2e", process.env);
 
@@ -108,12 +118,12 @@ export default defineConfig({
     // The E2E wrapper builds Web before this readiness deadline starts.
     timeout: Number(process.env.E2E_WEB_SERVER_TIMEOUT_MS ?? 180_000),
     reuseExistingServer: false,
-    gracefulShutdown: { signal: "SIGTERM", timeout: 35_000 },
+    gracefulShutdown: serverShutdown,
     env: {
       PORT: String(PORT),
       DB_URL: databaseUrl,
       AUTH_SECRET,
-      MAISTER_RUNTIME_ROOT: path.resolve("e2e/.runtime"),
+      MAISTER_RUNTIME_ROOT: browserStatePath("runtime"),
       MAISTER_WORKTREES_ROOT: worktreesRoot,
       // Points at the e2e stub supervisor (global-setup), which answers ONLY
       // `GET /health` ready and implements NOTHING else. It is NOT a real

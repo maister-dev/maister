@@ -9,8 +9,11 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import bcrypt from "bcryptjs";
 
+import { browserBaseURL } from "./_seed/browser-address";
 import { withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadSpacesFixtures } from "./_seed/fixtures";
+import { loadReview } from "./_seed/review-fixtures";
+import { loadRunFixture } from "./_seed/run-fixtures";
 
 const EMPTY_STORAGE = { cookies: [], origins: [] };
 const LOCALES = ["en", "ru"] as const;
@@ -79,8 +82,9 @@ test.describe("CMSG-08 root client i18n messages (EN / RU)", () => {
       baseURL,
     }, testInfo) => {
       test.setTimeout(120_000);
-      const fixtures = loadFixtures();
-      const resolvedBase = baseURL ?? "http://localhost:3100";
+      const fixtures = loadReview("m11a");
+      const { spaceA } = loadSpacesFixtures().byKey.spaces;
+      const resolvedBase = browserBaseURL(baseURL);
       const hits: MissingMessageHit[] = [];
       let routeLabel = "/";
 
@@ -116,13 +120,13 @@ test.describe("CMSG-08 root client i18n messages (EN / RU)", () => {
         `/projects/${fixtures.projectSlug}?tab=settings`,
         `/projects/${fixtures.projectSlug}?tab=webhooks`,
         `/runs/${fixtures.runId}`,
-        `/scratch-runs/${fixtures.byKey.m23.scratchRunId}`,
+        `/scratch-runs/${loadRunFixture("m23").scratchRunId}`,
         "/studio",
         "/knowledge",
         "/settings",
         "/specialist-assignments",
-        `/product/spaces/${fixtures.byKey.spaces.spaceA.id}`,
-        `/spaces/${fixtures.byKey.spaces.spaceA.id}`,
+        `/product/spaces/${spaceA.id}`,
+        `/spaces/${spaceA.id}`,
         "/account",
         "/account/password",
       ];
@@ -140,7 +144,7 @@ test.describe("CMSG-08 root client i18n messages (EN / RU)", () => {
       // 3. Unauthenticated `/login` + forced `/change-password` flow
       const passwordUserId = randomUUID();
       const passwordUserEmail = `i18n-${locale}-${passwordUserId}@example.test`;
-      const password = fixtures.users.mustChange.password;
+      const password = `Change-${passwordUserId}!`;
       const unauthContext = await browser.newContext({
         baseURL: resolvedBase,
         storageState: EMPTY_STORAGE,

@@ -44,6 +44,7 @@ import {
 import {
   clearWorkbenchGitTables,
   seedWorkbenchRun,
+  type WorkbenchRunSeed,
   workspaceRow,
 } from "@/test-support/workbench-git-seed";
 
@@ -124,7 +125,7 @@ async function removedRun(opts: {
   keepLocal: boolean;
   published?: boolean;
   archive?: boolean;
-  status?: string;
+  status?: WorkbenchRunSeed["status"];
 }) {
   const branch = `maister/task-${Math.random().toString(36).slice(2)}/attempt-1`;
   const worktree = await addRunWorktree(root, repo.parent, branch);

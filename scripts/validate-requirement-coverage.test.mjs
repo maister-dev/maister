@@ -242,10 +242,14 @@ test("rejects a declared id absent from the matrix and a matrix row no document 
 
 test("only describe/it/test titles count as resolvable test ids", () => {
   const ids = testIdsInSource(
-    '// IT-LCV-09 is mentioned in a comment\ndescribe("IT-LCV-01 conversation", () => { it("IT-EDGE-LCV-01 two tabs", () => {}); });',
+    `// it("IT-LCV-09 in a comment", check)
+     const example = 'test("IT-LCV-08 in a string", check)';
+     test.skipIf("IT-LCV-07")("no identifier", check);
+     test(\`case \${type === "IT-LCV-06" ? "IT-LCV-02" : type}\`, check);
+     describe("IT-LCV-01 conversation", () => { it("IT-EDGE-LCV-01 two tabs", () => {}); });`,
     PREFIXES,
   );
-  assert.deepEqual([...ids].sort(), ["IT-EDGE-LCV-01", "IT-LCV-01"]);
+  assert.deepEqual([...ids].sort(), ["IT-EDGE-LCV-01", "IT-LCV-01", "IT-LCV-02"]);
 });
 
 test("resolves literal table-driven test titles without counting data as tests", () => {

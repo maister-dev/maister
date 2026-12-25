@@ -5,13 +5,11 @@ import { randomUUID } from "node:crypto";
 
 import { sql } from "drizzle-orm";
 
-import * as fullSchema from "@/lib/db/schema";
+import * as schema from "@/lib/db/schema";
 
 // Minimal rows for execution-host tests: one project, one run, one registered
 // local host, optionally a workspace / local package. Kept deliberately narrow
 // — assignment/command tests must not depend on the flow/task seed chain.
-// FIXME(any): drizzle duplicate peer copies — same cast as graph-run-seed.ts.
-const schema = fullSchema as unknown as Record<string, any>;
 
 export type SeededProject = { id: string; slug: string; repoPath: string };
 
@@ -23,6 +21,7 @@ export async function seedProjectRow(
     name?: string;
     repoPath?: string;
     taskKey?: string;
+    nextTaskNumber?: number;
   } = {},
 ): Promise<SeededProject> {
   const projectId = input.id ?? randomUUID();
@@ -36,8 +35,8 @@ export async function seedProjectRow(
   // predates later `projects` columns, and a drizzle insert emits every column
   // (a defaulted one as DEFAULT) — which does not exist yet there.
   await db.execute(sql`
-    INSERT INTO "projects" ("id", "slug", "name", "repo_path", "maister_yaml_path", "task_key")
-    VALUES (${projectId}, ${slug}, ${name}, ${repoPath}, '/tmp/m.yaml', ${taskKey})
+    INSERT INTO "projects" ("id", "slug", "name", "repo_path", "maister_yaml_path", "task_key", "next_task_number")
+    VALUES (${projectId}, ${slug}, ${name}, ${repoPath}, '/tmp/m.yaml', ${taskKey}, ${input.nextTaskNumber ?? sql`DEFAULT`})
   `);
 
   return { id: projectId, slug, repoPath };
@@ -64,7 +63,7 @@ export async function seedRun(
     rootRunId?: string;
     workspaceMode?: "own" | "shared";
     executionDataPlaneMode?: "canonical_events_v1";
-  } = { projectId: "" },
+  },
 ): Promise<string> {
   const runId = input.id ?? randomUUID();
 
@@ -79,50 +78,32 @@ export async function seedRun(
   // migration 0171 is what surfaced it; the next column on `runs` would do the
   // same. Naming the columns makes this helper depend on the columns it uses
   // rather than on every column the schema happens to declare.
-  if (input.createdByUserId !== undefined) {
-    await db.execute(sql`
-      INSERT INTO runs (
-        id, project_id, run_kind, status, flow_version, flow_revision,
-        created_by_user_id, agent_workspace, local_package_id, context_mounts,
-        root_run_id, workspace_mode, execution_data_plane_mode
-      ) VALUES (
-        ${runId},
-        ${input.projectId || null},
-        ${input.runKind ?? "scratch"},
-        ${input.status ?? "Running"},
-        'scratch',
-        'manual',
-        ${input.createdByUserId},
-        ${input.agentWorkspace ?? null},
-        ${input.localPackageId ?? null},
-        ${input.contextMounts ? JSON.stringify(input.contextMounts) : null}::jsonb,
-        ${input.rootRunId ?? null},
-        ${input.workspaceMode ?? null},
-        ${input.executionDataPlaneMode ?? "canonical_events_v1"}
-      )
-    `);
-  } else {
-    await db.execute(sql`
-      INSERT INTO runs (
-        id, project_id, run_kind, status, flow_version, flow_revision,
-        agent_workspace, local_package_id, context_mounts, root_run_id,
-        workspace_mode, execution_data_plane_mode
-      ) VALUES (
-        ${runId},
-        ${input.projectId || null},
-        ${input.runKind ?? "scratch"},
-        ${input.status ?? "Running"},
-        'scratch',
-        'manual',
-        ${input.agentWorkspace ?? null},
-        ${input.localPackageId ?? null},
-        ${input.contextMounts ? JSON.stringify(input.contextMounts) : null}::jsonb,
-        ${input.rootRunId ?? null},
-        ${input.workspaceMode ?? null},
-        ${input.executionDataPlaneMode ?? "canonical_events_v1"}
-      )
-    `);
-  }
+  // Historical cutoffs can predate created_by_user_id. Omit that column
+  // entirely unless the scenario owns the creator relationship.
+  const creator = input.createdByUserId;
+  const column = creator === undefined ? sql`` : sql`, created_by_user_id`;
+  const value = creator === undefined ? sql`` : sql`, ${creator}`;
+
+  await db.execute(sql`
+    INSERT INTO runs (
+      id, project_id, run_kind, status, flow_version, flow_revision,
+      agent_workspace, local_package_id, context_mounts, root_run_id,
+      workspace_mode, execution_data_plane_mode${column}
+    ) VALUES (
+      ${runId},
+      ${input.projectId || null},
+      ${input.runKind ?? "scratch"},
+      ${input.status ?? "Running"},
+      'scratch',
+      'manual',
+      ${input.agentWorkspace ?? null},
+      ${input.localPackageId ?? null},
+      ${input.contextMounts ? JSON.stringify(input.contextMounts) : null}::jsonb,
+      ${input.rootRunId ?? null},
+      ${input.workspaceMode ?? null},
+      ${input.executionDataPlaneMode ?? "canonical_events_v1"}${value}
+    )
+  `);
 
   return runId;
 }

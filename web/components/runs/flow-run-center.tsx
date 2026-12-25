@@ -15,7 +15,7 @@ import type {
   FlowNodeReviewResult,
 } from "@/lib/runs/flow-node-result";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import clsx from "clsx";
@@ -423,6 +423,20 @@ function NodeResultDetails({
   );
 }
 
+// Browser traversal can complete while the router is still refreshing the
+// workbench. Apply it to the modal (including focus and inertness) immediately.
+function onTraversal(notify: () => void): () => void {
+  window.addEventListener("popstate", notify);
+
+  return () => window.removeEventListener("popstate", notify);
+}
+
+function fullscreenRequested(): boolean {
+  return (
+    new URLSearchParams(window.location.search).get("flow") === "fullscreen"
+  );
+}
+
 export function FlowRunCenter({
   result,
   labels,
@@ -457,8 +471,12 @@ export function FlowRunCenter({
   const surface = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLAnchorElement>(null);
   const position = useRef<{ x: number; y: number } | null>(null);
-  const expanded =
-    !!graphView && result.graph.kind === "ready" && state.flow === "fullscreen";
+  const fullscreen = useSyncExternalStore(
+    onTraversal,
+    fullscreenRequested,
+    () => state.flow === "fullscreen",
+  );
+  const expanded = !!graphView && result.graph.kind === "ready" && fullscreen;
   const active = expanded && readRunPeekQuery(searchParams).selected === null;
   const close = (): void => {
     window.history.pushState(

@@ -1,12 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import path from "node:path";
 
 import { expect, test } from "@playwright/test";
 
+import { browserStatePath } from "./_seed/state";
 import { chooseSelectOption } from "./_seed/select-field";
-import { loadFixtures } from "./_seed/fixtures";
+import { activeMemberForCase } from "./_seed/account";
+import { type E2EUserFixture, loadBrowserBase, loadReviewBoard } from "./_seed/fixtures";
 
 test.use({ actionTimeout: 15000 });
 test.describe.configure({ mode: "serial" });
@@ -22,12 +24,11 @@ const objective = `Inspect the staging runbook ${marker}`;
 const otherObjective = `Inspect the production runbook ${marker}`;
 const projectObjective = `Review project work ${marker}`;
 
-test.beforeAll(() => {
-  const { adminEmail } = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
-  ) as { adminEmail: string };
-  const home = path.resolve(`e2e/.runtime/specialist-home-${marker}`);
-  const fixtures = loadFixtures();
+let managerAccount: E2EUserFixture;
+
+test.beforeAll(async () => {
+  const home = browserStatePath(`runtime/specialist-home-${marker}`);
+  managerAccount = await activeMemberForCase(test.info());
 
   mkdirSync(home, { recursive: true });
   // Domain code is server-only; seed it in a shimmed child process with a
@@ -38,12 +39,12 @@ test.beforeAll(() => {
       "--import",
       "./scripts/_register-shim.mjs",
       "e2e/_seed/seed-specialist-assignments.ts",
-      adminEmail,
+      loadBrowserBase().adminEmail,
       marker,
       objective,
       otherObjective,
-      fixtures.users.member.id,
-      fixtures.byKey.board.projectId,
+      managerAccount.id,
+      loadReviewBoard().projectId,
     ],
     { encoding: "utf8", env: { ...process.env, HOME: home } },
   );
@@ -147,7 +148,7 @@ test("AV-06 administers installation reach and restores access to retained Memor
       { name: "NEXT_LOCALE", value: "en", url: baseURL! },
     ]);
     const manager = await managerContext.newPage();
-    const user = loadFixtures().users.member;
+    const user = managerAccount;
 
     await manager.goto("/login");
     await manager.locator('input[name="email"]').fill(user.email);
@@ -203,7 +204,7 @@ test("E2E-CBU-02 lists, filters and opens accessible specialist work", async ({
   );
   await expect(page.getByRole("link", { name: objective })).toHaveCount(0);
   await page.getByRole("button", { name: "Clear filters" }).click();
-  const project = loadFixtures().byKey.board.projectSlug;
+  const project = loadReviewBoard().projectSlug;
 
   await page.goto(
     `/specialist-assignments?project=${project}&status=cancelled&cursor=one&cursor=two`,

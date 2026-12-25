@@ -4,6 +4,8 @@
 // promoteNextPending to free the slot for a queued Pending run.
 // Owns matrix row: abandon-humanworking-frees-slot.
 
+import type { Db } from "@/lib/execution-host/db";
+
 import { randomUUID } from "node:crypto";
 
 import { eq } from "drizzle-orm";
@@ -29,6 +31,15 @@ import {
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 import { executionCommands } from "@/lib/db/schema";
+import {
+  getAssignmentById,
+  isAdmissible,
+  mintAssignment,
+} from "@/lib/execution-host/assignments";
+import { insertCommand } from "@/lib/execution-host/commands";
+import { seedLocalHost } from "@/test-support/execution-host-seed";
+import { holdDatabaseWrite } from "@/test-support/fault-barriers";
+import { poll } from "@/test-support/durable-workers-ledger";
 
 const schema = schemaModule as unknown as Record<string, any>;
 const { flows, projectMembers, projects, runs, tasks, users } = schema;
@@ -208,6 +219,88 @@ beforeEach(async () => {
 });
 
 describe("POST /api/runs/{runId}/abandon", () => {
+  it("abandons a resumed Flow during runtime object upload admission", async () => {
+    const runId = await seedRun("Running");
+    const host = await seedLocalHost(db);
+    const owner: Db = testDatabase.db;
+    const objectId = randomUUID();
+    const assignment = await owner.transaction((tx) =>
+      mintAssignment(tx, { runId, hostId: host.id, reason: "legacy_backfill" }),
+    );
+    const barrier = await holdDatabaseWrite({
+      pool: testDatabase.pool,
+      table: "execution_commands",
+      matches: { run_id: runId, kind: "runtime_object.upload" },
+      caseId: "abandon-command-admission",
+    });
+    const admission = insertCommand(owner, {
+      runId,
+      assignmentId: assignment.id,
+      assignmentEpoch: assignment.epoch,
+      hostId: host.id,
+      kind: "runtime_object.upload",
+      targetSessionId: objectId,
+      payload: {
+        objectId,
+        generation: 1,
+        sizeBytes: 1,
+        sha256: "a".repeat(64),
+      },
+      maxAttempts: 3,
+    });
+
+    try {
+      const pid = await Promise.race([
+        barrier.awaitReached(5000),
+        admission.then(() => {
+          throw new Error("Command missed admission barrier");
+        }),
+      ]);
+      const abandon = abandonPOST(req(runId), {
+        params: Promise.resolve({ runId }),
+      });
+
+      // The addressed-stop trigger holds the assignment FOR SHARE. Resume
+      // the command's FK checks only once abandon is waiting to release it.
+      try {
+        await poll(
+          async () => {
+            const blocked = await testDatabase.pool.query<{ pid: number }>(
+              `SELECT pid FROM pg_stat_activity WHERE datname=current_database()
+             AND $1 = ANY(pg_blocking_pids(pid)) AND query LIKE '%execution_assignments%'`,
+              [pid],
+            );
+
+            return blocked.rows[0]?.pid;
+          },
+          5000,
+          "abandon blocked on admission",
+          20,
+        );
+      } finally {
+        await barrier.release();
+      }
+      const [response, command] = await Promise.all([abandon, admission]);
+
+      expect(response.status, await response.text()).toBe(200);
+      const [run] = await owner
+        .select()
+        .from(schemaModule.runs)
+        .where(eq(schemaModule.runs.id, runId));
+      const released = await getAssignmentById(
+        owner,
+        command.executionAssignmentId,
+      );
+
+      expect(run.status).toBe("Abandoned");
+      if (!released) throw new Error("Upload lost its execution assignment");
+      expect(released.state).toBe("released");
+      expect(isAdmissible(command.kind, released.state)).toBe(false);
+    } finally {
+      await barrier.close();
+    }
+  });
+
   it("abandon-humanworking-frees-slot: HumanWorking → Abandoned, queued Pending promoted", async () => {
     const runId = await seedRun("HumanWorking");
     const pendingId = await seedRun("Pending");

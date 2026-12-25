@@ -636,7 +636,7 @@ export default async function ProjectBoardPage({
       />
 
       <div className="mb-3">
-        {tab !== "brain" ? configBanner : null}
+        {!panel && tab !== "brain" ? configBanner : null}
         <ProjectWorkspaces
           active={pageData.activeExecutions}
           attemptLimit={workspacePageLimit(one(search.workspaceAttempts))}
@@ -684,6 +684,8 @@ export default async function ProjectBoardPage({
               />
             </section>
           ) : null}
+          {/* Keep late checkout status below the actionable inbox. */}
+          {configBanner}
           <NativeProjectBoard
             canAct={canAct}
             data={panel.board}

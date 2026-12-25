@@ -4,7 +4,6 @@ import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
-import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -12,8 +11,8 @@ import { DatabaseSync } from "node:sqlite";
 import { and, asc, eq, sql } from "drizzle-orm";
 import {
   afterAll,
-  afterEach,
   beforeAll,
+  beforeEach,
   describe,
   expect,
   it,
@@ -70,7 +69,6 @@ import {
   specialistRunLinks,
   taskExternalSources,
   tasks,
-  users,
   workspaces,
   taskLaunchIntents,
   taskLaunchRequests,
@@ -113,23 +111,24 @@ import {
   bindTaskSource,
   findTaskIdBySource,
 } from "@/lib/tasks/external-source/service";
-import { recoverWorkspaceInputCaptures } from "@/lib/execution-host/workspace-input-recovery";
 import { recoverWorkspacePreparation } from "@/lib/execution-host/workspace-prepare-delivery";
 import {
   reserveHostWorkspace,
-  workspacePreparationReadySql,
 } from "@/lib/execution-host/workspace-preparation";
 import { disposeOperationalRun } from "@/lib/gc/operational-disposition";
 import { promoteNextPending } from "@/lib/scheduler";
 import { disposeBudgetWorkbench } from "@/lib/workbench-lifecycle/service";
 import { initRepo } from "@/test-support/git-fixture";
 import {
-  startMainPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { driveRemotePreparation, startRemoteAgentCase } from "@/test-support/remote-agent-case";
 import {
   REMOTE_OPERATIONAL_TRANSPORT_MODES,
   startRemoteOperationalHostPair,
+  withEventPump,
   type RemoteOperationalHostPair,
   type RemoteOperationalTransportMode,
 } from "@/test-support/remote-operational";
@@ -209,71 +208,32 @@ describe("Phase 4a: Remote Operational Worktrees, Branches, Derived Refs, and Co
   let database: StartedPostgresTestDb;
   let adminId: string;
   let tmpRoot: string;
-  const activePairs: RemoteOperationalHostPair[] = [];
+  let caseResources: AsyncDisposableStack;
+  let template: PostgresTestDbTemplate;
 
   beforeAll(async () => {
-    tmpRoot = await mkdtemp(path.join(os.tmpdir(), "maister-remote-intake-"));
-    database = await startMainPostgresTestDb({
+    template = await startMainPostgresTestDbTemplate({
       databaseName: "maister_remote_intake_test",
-    });
-    hoistedDbState.db = database.db as unknown as Db;
-    const db = database.db as unknown as Db;
-    adminId = randomUUID();
-    await db.insert(users).values({
-      id: adminId,
-      email: `intake-admin-${adminId.slice(0, 8)}@test.local`,
-      role: "admin",
-      accountStatus: "active",
-      mustChangePassword: false,
     });
   }, 180_000);
 
-  afterEach(async () => {
-    vi.unstubAllEnvs();
-    const db = database?.db as unknown as Db | undefined;
-    if (db) {
-      const activeRuns = await db
-        .select({ id: runs.id, runKind: runs.runKind })
-        .from(runs)
-        .where(
-          sql`${runs.status} NOT IN ('Done', 'Failed', 'Abandoned', 'Crashed')`,
-        );
-      for (const r of activeRuns) {
-        if (r.runKind === "agent") {
-          await finalizeAgentRun(r.id, "Abandoned", {
-            db,
-            undispatchedCancellation: true,
-            reason: "test_teardown",
-          }).catch(() => {});
-        } else {
-          await releaseAssignmentForRun(db, r.id, "test_teardown").catch(
-            () => {},
-          );
-          await db
-            .update(runs)
-            .set({ status: "Abandoned", endedAt: new Date() })
-            .where(eq(runs.id, r.id));
-        }
-      }
-    }
-    await new Promise((r) => setTimeout(r, 150));
-    while (activePairs.length > 0) {
-      const pair = activePairs.pop()!;
-      await pair.close().catch(() => {});
-    }
+  beforeEach(async () => {
+    ({ database, adminId, tmpRoot, resources: caseResources } =
+      await startRemoteAgentCase(template));
+    hoistedDbState.db = database.db as unknown as Db;
+    caseResources.defer(() => {
+      hoistedDbState.db = null;
+    });
   });
 
-  afterAll(async () => {
-    await database?.stop();
-    await rm(tmpRoot, { recursive: true, force: true });
-  });
+  afterAll(() => template?.stop());
 
   async function ensureEnrollmentOrigin(): Promise<string> {
     const db = database.db as unknown as Db;
     const [existing] = await db
       .select({ origin: executionHostInstances.origin })
       .from(executionHostInstances)
-      .limit(1);
+      .where(eq(executionHostInstances.id, "singleton"));
     const origin = existing?.origin ?? "https://maister.example.test";
     vi.stubEnv("AUTH_URL", origin);
     vi.stubEnv("MAISTER_API_BASE_URL", origin);
@@ -520,74 +480,6 @@ ${body}
       .onConflictDoNothing();
   }
 
-  async function drivePreparationToReady(
-    db: Db,
-    pair: RemoteOperationalHostPair,
-    runId: string,
-  ): Promise<void> {
-    const deadline = Date.now() + 30_000;
-    while (Date.now() < deadline) {
-      const queued = await db
-        .select()
-        .from(executionCommands)
-        .where(
-          and(
-            eq(executionCommands.runId, runId),
-            sql`${executionCommands.kind} IN ('workspace.prepare', 'workspace.materialize', 'workspace.integrity.capture', 'workspace.integrity.advance')`,
-            sql`${executionCommands.state} IN ('queued', 'delivering', 'accepted')`,
-          ),
-        );
-      for (const cmd of queued) {
-        await recoverWorkspacePreparation(
-          db,
-          cmd,
-          pair.transport,
-          new Date(),
-        ).catch((err: unknown) => {
-          if (
-            err instanceof MaisterError &&
-            err.details?.reason === "execution_host_command_not_owned"
-          ) {
-            return;
-          }
-          throw err;
-        });
-      }
-      await recoverWorkspaceInputCaptures(db, pair.transport, () => {});
-      await pair.drainEvents(runId);
-
-      const [runRow] = await db.select().from(runs).where(eq(runs.id, runId));
-      if (runRow && runRow.status !== "Pending") return;
-      const [readyRow] = await db
-        .select({ ready: workspacePreparationReadySql(sql`${runs.id}`) })
-        .from(runs)
-        .where(eq(runs.id, runId));
-      if (readyRow?.ready) return;
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    throw new Error(`Timed out driving preparation for run ${runId}`);
-  }
-
-  async function withEventPump<T>(
-    pair: RemoteOperationalHostPair,
-    runId: string,
-    fn: () => Promise<T>,
-  ): Promise<T> {
-    const stop = new AbortController();
-    const pump = (async () => {
-      while (!stop.signal.aborted) {
-        await pair.drainEvents(runId).catch(() => {});
-        await new Promise((r) => setTimeout(r, 40));
-      }
-    })();
-    try {
-      return await fn();
-    } finally {
-      stop.abort();
-      await pump.catch(() => {});
-    }
-  }
-
   async function readSupervisorWorkspaceRealPath(
     pair: RemoteOperationalHostPair,
     handle: string,
@@ -693,7 +585,7 @@ ${body}
             [projectId]: origin.barePath,
           },
         });
-        activePairs.push(pair);
+        caseResources.defer(() => pair.close());
 
         const project = await seedRemoteProject(db, {
           id: projectId,
@@ -744,7 +636,7 @@ ${body}
         const cleanRunId = launched.runId;
         const expectedBranchRef = `refs/heads/maister-op/${cleanRunId}`;
 
-        await drivePreparationToReady(db, pair, cleanRunId);
+        await driveRemotePreparation(db, pair, cleanRunId, 30_000);
 
         // Verify PG operational_workspace_resources & SQLite operational_worktree_branches
         const [wsRow] = await db
@@ -838,25 +730,14 @@ ${body}
             .select()
             .from(executionCommands)
             .where(eq(executionCommands.id, siblingPrepCmd!.id));
-          if (
-            currentPrep &&
-            currentPrep.state !== "succeeded" &&
-            currentPrep.state !== "failed"
-          ) {
+
+          if (currentPrep?.state === "queued") {
             await recoverWorkspacePreparation(
               db,
               currentPrep,
               pair.transport,
               new Date(),
-            ).catch((err: unknown) => {
-              if (
-                err instanceof MaisterError &&
-                err.details?.reason === "execution_host_command_not_owned"
-              ) {
-                return;
-              }
-              throw err;
-            });
+            );
           }
           await pair.drainEvents(siblingFlowRunId);
           [siblingWs] = await db
@@ -973,7 +854,7 @@ ${body}
         const dirtyRunId = dirtyLaunched.runId;
         const dirtyBranchRef = `refs/heads/maister-op/${dirtyRunId}`;
 
-        await drivePreparationToReady(db, pair, dirtyRunId);
+        await driveRemotePreparation(db, pair, dirtyRunId, 30_000);
         const [dirtyWs] = await db
           .select()
           .from(workspaces)
@@ -1142,7 +1023,7 @@ ${body}
         [projectId]: origin.barePath,
       },
     });
-    activePairs.push(partialPair);
+    caseResources.defer(() => partialPair.close());
 
     const project = await seedRemoteProject(db, {
       id: projectId,
@@ -1189,7 +1070,7 @@ ${body}
         [projectId]: origin.barePath,
       },
     });
-    activePairs.push(fullPair);
+    caseResources.defer(() => fullPair.close());
     await bindProjectAndRunnerOnHost({
       db,
       pair: fullPair,
@@ -1212,7 +1093,7 @@ ${body}
     expect("runId" in launched).toBe(true);
     if (!("runId" in launched)) throw new Error("Expected runId");
     const opRunId = launched.runId;
-    await drivePreparationToReady(db, fullPair, opRunId);
+    await driveRemotePreparation(db, fullPair, opRunId, 30_000);
 
     const [wsRow] = await db
       .select()
@@ -1518,7 +1399,7 @@ ${body}
             [ctxProjectBId]: ctxRepoB.barePath,
           },
         });
-        activePairs.push(pair);
+        caseResources.defer(() => pair.close());
 
         const modeSlug = mode.toLowerCase();
         const mainProject = await seedRemoteProject(db, {
@@ -1743,7 +1624,7 @@ ${body}
         if (!("runId" in webhookLaunch)) throw new Error("Expected runId");
         const runId = webhookLaunch.runId;
 
-        await drivePreparationToReady(db, pair, runId);
+        await driveRemotePreparation(db, pair, runId, 30_000);
 
         // Verify ordered operational_workspace_resources (primary + context 0 + context 1)
         const resources = await db
@@ -1916,7 +1797,7 @@ ${body}
         [projectId]: origin.barePath,
       },
     });
-    activePairs.push(pair);
+    caseResources.defer(() => pair.close());
 
     // Remote project with executionHostAutoPlacement = true and NO defaultExecutionHostId
     const project = await seedRemoteProject(db, {
@@ -2517,7 +2398,7 @@ ${body}
         [projectId]: origin.barePath,
       },
     });
-    activePairs.push(pair);
+    caseResources.defer(() => pair.close());
 
     const project = await seedRemoteProject(db, {
       id: projectId,
@@ -2567,7 +2448,7 @@ ${body}
     // 1. Prepared host_owned worktree specialist fails before dispatch -> replacement retry succeeds
     const r1 = await submitSpec(`t30-prepared-${randomUUID().slice(0, 8)}`);
     const run1Id = r1.assignment.runIds[0]!;
-    await drivePreparationToReady(db, pair, run1Id);
+    await driveRemotePreparation(db, pair, run1Id, 30_000);
 
     // 1a. While an integrity command is still unsettled (delivering), retry is fenced
     const [advCmd] = await db
@@ -2712,7 +2593,7 @@ ${body}
     // 3. Retry refused after session.prompt (never blind retry after agent turn / external effects)
     const r3 = await submitSpec(`t30-postprompt-${randomUUID().slice(0, 8)}`);
     const run3Id = r3.assignment.runIds[0]!;
-    await drivePreparationToReady(db, pair, run3Id);
+    await driveRemotePreparation(db, pair, run3Id, 30_000);
     const [run3Row] = await db.select().from(runs).where(eq(runs.id, run3Id));
     await db.insert(executionCommands).values({
       id: randomUUID(),
@@ -2771,7 +2652,7 @@ ${body}
         [projectId]: origin.barePath,
       },
     });
-    activePairs.push(httpsPair);
+    caseResources.defer(() => httpsPair.close());
     await bindProjectAndRunnerOnHost({
       db,
       pair: httpsPair,
@@ -3059,7 +2940,7 @@ ${body}
     // Seed a separate source_kind='local' project alongside the remote project so directPair
     // (configured as a local_direct secondary host) can verify both Stage D remote-source refusal
     // and full host-owned specialist replacement retry on a local project.
-    const localRepoDir = await mkdtemp(path.join(os.tmpdir(), "maister-t30-local-"));
+    const localRepoDir = await mkdtemp(path.join(tmpRoot, "maister-t30-local-"));
     await git(localRepoDir, "clone", origin.barePath, ".");
     const localProjectId = randomUUID();
     const [localProject] = await db
@@ -3105,7 +2986,7 @@ ${body}
         [localProjectId]: origin.barePath,
       },
     });
-    activePairs.push(directPair);
+    caseResources.defer(() => directPair.close());
     await bindProjectAndRunnerOnHost({
       db,
       pair: directPair,
@@ -3308,7 +3189,7 @@ ${body}
         localProjectId,
       );
       const run5Id = r5.assignment.runIds[0]!;
-      await drivePreparationToReady(db, directPair, run5Id);
+      await driveRemotePreparation(db, directPair, run5Id, 30_000);
       await db.transaction((tx) =>
         settlePendingOperationalFailureInTx(tx, {
           runId: run5Id,
@@ -3583,7 +3464,7 @@ ${body}
           MAISTER_MCP_ALLOWED_DIGESTS: "",
         },
       });
-      activePairs.push(pairNoGh);
+      caseResources.defer(() => pairNoGh.close());
 
       const project = await seedRemoteProject(db, {
         id: projectId,
@@ -3836,7 +3717,7 @@ ${body}
           MAISTER_GH_BIN: authGh,
         },
       });
-      activePairs.push(pairWithGh);
+      caseResources.defer(() => pairWithGh.close());
       await bindProjectAndRunnerOnHost({
         db,
         pair: pairWithGh,
@@ -4019,7 +3900,7 @@ ${body}
               MAISTER_GH_BIN: authGh,
             },
           });
-          activePairs.push(pair);
+          caseResources.defer(() => pair.close());
 
           const localDir =
             mode === "direct"
@@ -4127,7 +4008,7 @@ ${body}
             expect(wsRow?.branch).toBe(`maister-op/${runId}`);
 
             // Drive host-owned prepare -> capture -> materialize -> advance(1) on Host B
-            await drivePreparationToReady(db, pair, runId);
+            await driveRemotePreparation(db, pair, runId, 30_000);
 
             // Verify operational contract + package skill + MCP separation
             const effective = await resolveEffectiveAgentDefinition(

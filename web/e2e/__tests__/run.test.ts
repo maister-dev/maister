@@ -25,6 +25,9 @@ const mocks = vi.hoisted(() => ({
     MAISTER_TEST_PROCESS_OWNER: '{"pid":1}',
     MAISTER_TEST_PROCESS_PARENT: '{"pid":1}',
   })),
+  plannedSelection: vi.fn(async () => ({
+    owners: ["setup/auth.setup.ts", "authed/flow-editor.spec.ts"],
+  })),
   prepareE2eDatabase: vi.fn(),
   prepareNativeCompanyBrainDatabase: vi.fn(),
   registerProcess: vi.fn(async () => undefined),
@@ -76,6 +79,7 @@ vi.mock("@/test-support/pg-container", () => ({
 }));
 
 vi.mock("@/test-support/process-invocation", () => ({
+  FIXTURE_WATCHDOG: "/fixture-watchdog.mjs",
   createInvocation: mocks.createInvocation,
   fixtureProcessEnvironment: mocks.fixtureProcessEnvironment,
   registerProcess: mocks.registerProcess,
@@ -91,15 +95,27 @@ vi.mock("@/test-support/worktree-test-root", () => ({
   createTestWorktreesRoot: mocks.createTestWorktreesRoot,
 }));
 
+vi.mock("../browser-selection", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../browser-selection")>()),
+  plannedSelection: mocks.plannedSelection,
+  verifySelection: async () => undefined,
+}));
+
+vi.mock("../owned-state", () => ({
+  createBrowserState: async () => "/tmp/owned-browser-state",
+}));
+
 vi.mock("../_seed/prepare-db", () => ({
   prepareE2eDatabase: mocks.prepareE2eDatabase,
   prepareNativeCompanyBrainDatabase: mocks.prepareNativeCompanyBrainDatabase,
 }));
 
+import { selectedBrowserSets, selectBrowserSeed } from "../browser-selection";
 import {
   buildE2eMigrationEnvironment,
   buildE2ePlaywrightEnvironment,
   installE2eShutdownSignals,
+  e2eFailureExitCode,
   runE2eInvocation,
 } from "../run";
 
@@ -176,6 +192,7 @@ describe("E2E wrapper environment", () => {
       KEEP: "value",
     });
     expect(environment.NODE_ENV).toBeUndefined();
+    expect(environment.MAISTER_DEFAULT_PACKAGE_SOURCES).toBe("");
   });
 
   it("replaces a caller worktree root with an invocation-scoped test root", () => {
@@ -222,6 +239,23 @@ describe("E2E wrapper environment", () => {
     expect(mocks.cleanupTestWorktrees).toHaveBeenCalledWith(
       "/tmp/maister-test-worktrees/e2e/invocation",
     );
+  });
+
+  it("lists selected journeys without acquiring a database, seeding or building", async () => {
+    const stop = configureTestDatabase();
+    const child = createChildProcess();
+
+    mocks.spawn.mockReturnValue(child);
+    const invocation = runE2eInvocation(["--list", "--project=authed"]);
+
+    await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledOnce());
+    emitChildExit(child, 0, null);
+    await expect(invocation).resolves.toBe(0);
+    expect(mocks.startBarePostgresTestDb).not.toHaveBeenCalled();
+    expect(mocks.prepareE2eDatabase).not.toHaveBeenCalled();
+    expect(mocks.spawnBuild).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+    expect(mocks.releaseInvocation).toHaveBeenCalledOnce();
   });
 
   it("cleans Git inside quiescent root retirement before stopping the database", async () => {
@@ -285,6 +319,7 @@ describe("E2E wrapper environment", () => {
       child,
     );
     expect(mocks.spawn.mock.calls[0]?.[2]?.env).toMatchObject({
+      MAISTER_E2E_STATE_ROOT: "/tmp/owned-browser-state",
       MAISTER_TEST_WORKTREE_INVOCATION_ID: "minted-invocation",
       MAISTER_TEST_PROCESS_LEDGER:
         "/tmp/maister-e2e/processes/minted-invocation",
@@ -438,6 +473,21 @@ describe("E2E wrapper environment", () => {
     expect(mocks.createTestWorktreesRoot).toHaveBeenCalledWith("e2e-live");
   });
 
+  it("rejects mixed native selection before provisioning", async () => {
+    mocks.plannedSelection.mockResolvedValueOnce({
+      owners: [
+        "setup/auth.setup.ts",
+        "live-supervisor/live-company-brain-specialists.spec.ts",
+        "live-supervisor/live-stand-specialists.spec.ts",
+      ],
+    });
+    await expect(
+      runE2eInvocation(["--config", "playwright.live.config.ts"]),
+    ).rejects.toThrow("separately");
+    expect(mocks.startBarePostgresTestDb).not.toHaveBeenCalled();
+    expect(mocks.spawnBuild).not.toHaveBeenCalled();
+  });
+
   it.each([
     "live-company-brain-specialists.spec.ts",
     "live-stand-specialists.spec.ts",
@@ -445,14 +495,29 @@ describe("E2E wrapper environment", () => {
     configureTestDatabase();
     const child = createChildProcess();
 
-    mocks.spawn.mockReturnValue(child);
+    mocks.plannedSelection.mockResolvedValueOnce({
+      owners: ["setup/auth.setup.ts", "live-supervisor/" + spec],
+    });
+    mocks.prepareNativeCompanyBrainDatabase.mockImplementationOnce(
+      async (run: (args: string[], label: string) => Promise<void>) =>
+        run(["e2e/_seed/seed-native-company-brain.ts"], "native seed"),
+    );
+    mocks.spawn
+      .mockImplementationOnce(() => {
+        const seed = createChildProcess();
+
+        queueMicrotask(() => emitChildExit(seed, 0, null));
+
+        return seed;
+      })
+      .mockReturnValue(child);
     const invocation = runE2eInvocation([
       "--config",
       "playwright.live.config.ts",
       spec,
     ]);
 
-    await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledTimes(2));
     emitChildExit(child, 0, null);
     await expect(invocation).resolves.toBe(0);
     expect(mocks.startBarePostgresTestDb).toHaveBeenCalledWith({
@@ -460,11 +525,22 @@ describe("E2E wrapper environment", () => {
       lane: "e2e",
       storage: "volume",
     });
-    expect(mocks.prepareNativeCompanyBrainDatabase).toHaveBeenCalledWith(
-      "postgres://test",
+    expect(mocks.spawn).toHaveBeenNthCalledWith(
+      1,
+      process.execPath,
+      [
+        "--import",
+        "/fixture-watchdog.mjs",
+        "--import",
+        "tsx",
+        "e2e/_seed/seed-native-company-brain.ts",
+      ],
       expect.objectContaining({
-        DB_URL: "postgres://test",
-        MAISTER_WORKTREES_ROOT: "/tmp/maister-test-worktrees/e2e/invocation",
+        env: expect.objectContaining({
+          DB_URL: "postgres://test",
+          MAISTER_WORKTREES_ROOT: "/tmp/maister-test-worktrees/e2e/invocation",
+          MAISTER_TEST_WORKTREE_INVOCATION_ID: "minted-invocation",
+        }),
       }),
     );
     expect(mocks.prepareE2eDatabase).not.toHaveBeenCalled();
@@ -503,30 +579,57 @@ describe("E2E wrapper environment", () => {
 
       await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledOnce());
       expect(mocks.spawn).toHaveBeenCalledWith(
-        "pnpm",
-        expect.any(Array),
+        process.execPath,
+        expect.arrayContaining([expect.stringMatching(/cli\.js$/), "test"]),
         expect.objectContaining({ detached: process.platform !== "win32" }),
       );
 
-      controller.abort(shutdownSignal);
-
-      await vi.waitFor(() =>
-        expect(killProcess).toHaveBeenCalledWith(-12_345, shutdownSignal),
-      );
-      expect(child.kill).not.toHaveBeenCalled();
-      expect(stop).not.toHaveBeenCalled();
-
-      emitChildExit(child, null, shutdownSignal);
-
-      await expect(invocation).rejects.toThrow(
+      const stopped = expect(invocation).rejects.toThrow(
         `interrupted by ${shutdownSignal}`,
       );
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        controller.abort(shutdownSignal);
+        expect(child.kill).toHaveBeenCalledWith("SIGINT");
+        // A real authenticated cancellation took 5,010 ms to drain Web alone.
+        await vi.advanceTimersByTimeAsync(5_010);
+        expect(killProcess).not.toHaveBeenCalled();
+        expect(child.kill).toHaveBeenCalledTimes(1);
+        expect(stop).not.toHaveBeenCalled();
+      } finally {
+        emitChildExit(child, null, shutdownSignal);
+        vi.useRealTimers();
+      }
+
+      await stopped;
       expect(stop).toHaveBeenCalledOnce();
       expect(mocks.cleanupTestWorktrees).toHaveBeenCalledWith(
         "/tmp/maister-test-worktrees/e2e/invocation",
       );
     },
   );
+
+  it("surfaces a rejected controller signal without waiting forever for exit", async () => {
+    const stop = configureTestDatabase();
+    const child = createChildProcess();
+    const controller = new AbortController();
+    const refusal = new Error("controller signal refused");
+
+    vi.spyOn(child, "kill").mockImplementation(() => {
+      throw refusal;
+    });
+    mocks.spawn.mockReturnValue(child);
+    const invocation = runE2eInvocation([], process.env, controller.signal);
+
+    await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledOnce());
+    controller.abort("SIGTERM");
+    await expect(invocation).rejects.toMatchObject({
+      errors: [expect.objectContaining({ signal: "SIGTERM" }), refusal],
+    });
+    expect(mocks.releaseInvocation).toHaveBeenCalledOnce();
+    expect(stop).toHaveBeenCalledOnce();
+  });
 
   it("stops the database without preparing or spawning after startup is interrupted", async () => {
     const stop = vi.fn(async () => undefined);
@@ -543,6 +646,9 @@ describe("E2E wrapper environment", () => {
 
     const invocation = runE2eInvocation([], process.env, controller.signal);
 
+    await vi.waitFor(() =>
+      expect(mocks.startBarePostgresTestDb).toHaveBeenCalledOnce(),
+    );
     controller.abort("SIGTERM");
     resolveDatabase?.({ databaseUrl: "postgres://test", stop });
 
@@ -583,6 +689,30 @@ describe("E2E wrapper environment", () => {
     expect(mocks.releaseInvocation).toHaveBeenCalledOnce();
   });
 
+  it("keeps the Playwright exit code ahead of database cleanup errors", async () => {
+    const stop = configureTestDatabase();
+    const child = createChildProcess();
+    const failure = new Error("database cleanup failed");
+
+    stop.mockRejectedValueOnce(failure);
+    mocks.spawn.mockReturnValue(child);
+    const invocation = runE2eInvocation([]);
+
+    await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledOnce());
+    emitChildExit(child, 7, null);
+
+    await expect(invocation).rejects.toMatchObject({
+      errors: [
+        expect.objectContaining({ message: "Playwright exited with code 7" }),
+        failure,
+      ],
+    });
+    await expect(invocation).rejects.toSatisfy(
+      (error: unknown) => e2eFailureExitCode(error) === 7,
+    );
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
   it("retains the Playwright failure when cleanup also fails", async () => {
     configureTestDatabase();
     const child = createChildProcess();
@@ -607,4 +737,140 @@ describe("E2E wrapper environment", () => {
       );
     });
   });
+});
+
+it("unions the verified browser sets without sharing mutable review data", () => {
+  const setup = "setup/auth.setup.ts";
+  const review = "flow-firefox/output-repair-rework.spec.ts";
+  const spaces = "authed/spaces-delivery.spec.ts";
+
+  const admin = "authed/admin-users.spec.ts";
+
+  const rail = "authed/active-workspaces.spec.ts";
+
+  const platform = [
+    "authed/admin-scheduler.spec.ts",
+    "authed/mcps.spec.ts",
+    "authed/model-suggestions.spec.ts",
+    "authed/plan-review-decisions.spec.ts",
+  ];
+
+  expect(
+    selectedBrowserSets([
+      setup,
+      "authed/m11a-review-rework.spec.ts",
+      "authed/gate-chat.spec.ts",
+      "authed/review-comments.spec.ts",
+      "authed/review-diff-scopes.spec.ts",
+    ]),
+  ).toEqual(["gateChat", "reviewComments", "reviewDiffScopes", "rework"]);
+
+  expect(selectedBrowserSets([setup, "authed/child-run-peek.spec.ts"])).toEqual(
+    ["m11a", "m22"],
+  );
+  for (const project of ["flow-chromium", "flow-firefox"]) {
+    expect(
+      selectedBrowserSets([setup, `${project}/child-run-peek.spec.ts`]),
+    ).toEqual(["m22"]);
+    expect(
+      selectedBrowserSets([
+        setup,
+        `${project}/m22-workbench.spec.ts`,
+        `${project}/m15-readiness.spec.ts`,
+        review,
+      ]),
+    ).toEqual(["m15", "m22"]);
+  }
+
+  expect(
+    selectedBrowserSets([
+      setup,
+      "authed/workbench-git.spec.ts",
+      "authed/m19-reconcile-gc.spec.ts",
+      "authed/m17-hitl-hybrid.spec.ts",
+      "authed/consensus-resolution.spec.ts",
+    ]),
+  ).toEqual(["m17", "m19", "workbenchGit"]);
+
+  expect(
+    selectBrowserSeed([setup, "authed/consensus-resolution.spec.ts"]),
+  ).toBe("base");
+  expect(
+    selectBrowserSeed([
+      setup,
+      "authed/flow-editor.spec.ts",
+      "authed/m27-flow-editor.spec.ts",
+      "authed/flows-authoring.spec.ts",
+      "authed/flow-studio-artifacts.spec.ts",
+    ]),
+  ).toBe("base");
+  expect(
+    selectedBrowserSets([setup, "authed/push-notifications.spec.ts"]),
+  ).toEqual([]);
+  expect(
+    selectedBrowserSets([
+      setup,
+      "authed/desk.spec.ts",
+      "authed/activity-feed.spec.ts",
+      "authed/work-table.spec.ts",
+    ]),
+  ).toEqual(["activityFeed", "desk", "m11a", "m19", "m27", "workTable"]);
+  const ask = "authed/r1-structured-ask.spec.ts";
+  const scratch = "authed/scratch-detail.spec.ts";
+  const schedules = "authed/run-schedules.spec.ts";
+
+  expect(selectBrowserSeed([setup, ask, scratch])).toBe("selected");
+  expect(selectedBrowserSets([setup, ask])).toEqual([
+    "m22",
+    "scratchDetail",
+    "users",
+  ]);
+  expect(selectedBrowserSets([setup, scratch, ask, schedules, spaces])).toEqual(
+    ["board", "m22", "scratch", "scratchDetail", "spaces", "users"],
+  );
+  expect(
+    selectedBrowserSets([setup, "authed/recursive-harness.spec.ts"]),
+  ).toEqual(["rah"]);
+  expect(
+    selectedBrowserSets([setup, "authed/flow-target-delegation.spec.ts"]),
+  ).toEqual(["orchestratorFlow"]);
+  expect(
+    selectedBrowserSets([
+      setup,
+      "authed/m43-cutover-history.spec.ts",
+      "authed/m22-workbench.spec.ts",
+    ]),
+  ).toEqual(["m22", "m43Cutover"]);
+  expect(selectedBrowserSets([setup, schedules])).toEqual(["board"]);
+  expect(
+    selectedBrowserSets([setup, ask, "authed/i18n-client-messages.spec.ts"]),
+  ).toEqual(["m11a", "m22", "m23", "scratchDetail", "spaces", "users"]);
+  expect(
+    selectedBrowserSets([setup, ask, "authed/project-members.spec.ts"]),
+  ).toEqual(["board", "m22", "scratchDetail", "users"]);
+  expect(selectBrowserSeed([setup, ...platform])).toBe("base");
+  expect(selectBrowserSeed([setup, ...platform, spaces])).toBe("spaces");
+  expect(selectBrowserSeed([setup, rail])).toBe("base");
+  expect(selectBrowserSeed([setup, admin, rail])).toBe("base");
+  expect(selectBrowserSeed([setup, admin])).toBe("base");
+  expect(selectBrowserSeed([setup, admin, spaces])).toBe("spaces");
+  expect(
+    selectBrowserSeed([setup, admin, "authed/m13-assignments.spec.ts"]),
+  ).toBe("base");
+  expect(selectBrowserSeed(["chromium/auth-lifecycle.spec.ts"])).toBe("base");
+  expect(selectBrowserSeed([setup, review])).toBe("base");
+  expect(selectBrowserSeed([setup, spaces, review])).toBe("spaces");
+  expect(selectBrowserSeed([setup, review, spaces])).toBe("spaces");
+  expect(
+    selectBrowserSeed([setup, spaces, "authed/i18n-client-messages.spec.ts"]),
+  ).toBe("selected");
+  expect(selectBrowserSeed([setup])).toBe("base");
+  expect(() => selectBrowserSeed([spaces])).toThrow("requires auth setup");
+  expect(() =>
+    selectBrowserSeed([
+      setup,
+      "authed/i18n-client-messages.spec.ts",
+      "authed/unmapped.spec.ts",
+    ]),
+  ).toThrow(/Unmapped Playwright fixture owner/);
 });

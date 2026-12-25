@@ -1,7 +1,6 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
-import { closeSync, openSync } from "node:fs";
 import { createRequire } from "node:module";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -19,6 +18,8 @@ import {
 } from "./process-invocation";
 import { captureSupervisorProcessGroups } from "./capture-supervisor-process-groups";
 import {
+  fixtureHasBound,
+  spawnWithFixtureLog,
   retryFixturePortAllocation,
   retryFixtureStart,
   startOwnedFixture,
@@ -164,18 +165,40 @@ async function waitForHealth(
   url: string,
   timeoutMs: number,
   exited: Promise<number | null>,
+  listener: { pid: number; port: number; logFile: string; offset: number },
 ): Promise<{ bootId: string; hostKey: string }> {
   const deadline = Date.now() + timeoutMs;
   let done = false;
 
-  void exited.then(() => {
-    done = true;
-  });
+  let bound = false;
+  let exitFailure: unknown;
+
+  void exited.then(
+    () => {
+      done = true;
+    },
+    (error: unknown) => {
+      done = true;
+      exitFailure = error;
+    },
+  );
   while (Date.now() < deadline) {
     if (done)
       throw new Error(
         `real supervisor exited before /health answered (${url})`,
+        { cause: exitFailure },
       );
+    if (!bound) {
+      bound = await fixtureHasBound(
+        listener,
+        { pid: listener.pid },
+        listener.port,
+      );
+      if (!bound) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        continue;
+      }
+    }
     try {
       const res = await fetch(`${url}/health`, {
         cache: "no-store",
@@ -193,7 +216,7 @@ async function waitForHealth(
         )
           throw new Error("supervisor health has no host/boot identity");
 
-        return body.host;
+        if (!done) return body.host;
       }
     } catch {
       /* not up yet */
@@ -276,32 +299,34 @@ async function startRealSupervisorAttempt(
   delete env.VITEST_POOL_ID;
   delete env.VITEST_WORKER_ID;
 
-  const logFd = openSync(logFile, "a");
   // The supervisor MUST be the direct child: pnpm's `.bin/tsx` shim and the
   // tsx CLI both put a proxy process in front (SIGKILL is never relayed), so
   // node runs `main.ts` itself with tsx registered as an import hook. It
   // leads its own process group so `kill()` reaches the adapters it spawns.
-  const child: ChildProcess = spawn(
-    process.execPath,
-    [
-      "--import",
-      FIXTURE_WATCHDOG,
-      "--import",
-      TSX_LOADER,
-      SUPERVISOR_MAIN,
-      "--loopback",
-    ],
-    {
-      cwd: SUPERVISOR_DIR,
-      env,
-      stdio: ["ignore", logFd, logFd],
-      detached: true,
-    },
+  const { child, logStart } = spawnWithFixtureLog(logFile, (logFd) =>
+    spawn(
+      process.execPath,
+      [
+        "--import",
+        FIXTURE_WATCHDOG,
+        "--import",
+        path.join(HERE, "fixture-listener.mjs"),
+        "--import",
+        TSX_LOADER,
+        SUPERVISOR_MAIN,
+        "--loopback",
+      ],
+      {
+        cwd: SUPERVISOR_DIR,
+        env,
+        stdio: ["ignore", logFd, logFd],
+        detached: true,
+      },
+    ),
   );
 
-  closeSync(logFd);
-
   const owned = await startOwnedFixture({
+    logStart,
     invocation,
     child,
     role: "supervisor",
@@ -310,8 +335,14 @@ async function startRealSupervisorAttempt(
     bootId: `starting:${child.pid ?? -1}`,
     killGraceMs: 10_000,
     ready: async (exited: Promise<number | null>) =>
-      (await waitForHealth(url, options.startTimeoutMs ?? 60_000, exited))
-        .bootId,
+      (
+        await waitForHealth(url, options.startTimeoutMs ?? 60_000, exited, {
+          pid: child.pid ?? -1,
+          port,
+          logFile,
+          offset: logStart,
+        })
+      ).bootId,
   });
   const { pid, exited } = owned;
   const sessionGroups = new Set<number>();

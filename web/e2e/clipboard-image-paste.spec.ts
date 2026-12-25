@@ -7,9 +7,12 @@ import path, { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import sharp from "sharp";
 
+import { browserStatePath } from "./_seed/state";
 import { withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
-import { expectSelectedOption } from "./_seed/select-field";
+import { loadBrowserBase, loadScratchProject } from "./_seed/fixtures";
+import { insertProjectRecord } from "./_seed/project-record";
+import { signInIsolatedAdmin } from "./_seed/isolated-admin";
+import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
 
 test.use({ actionTimeout: 15_000 });
 
@@ -146,7 +149,7 @@ test("E2E-CLIP-12 Scratch Launcher and Scratch Composer paste, dedup, remove, im
 }) => {
   test.setTimeout(120_000);
   const assertNoErrors = watchRuntimeErrors(page);
-  const fx = loadFixtures().byKey.scratch;
+  const fx = loadScratchProject();
 
   try {
     await test.step("Scratch Launcher: paste two image.png files, remove one, launch, and verify transcript thumbnail + lightbox", async () => {
@@ -241,7 +244,7 @@ test("E2E-CLIP-12 Personal Librarian panel pastes PNG and renders owner bubble t
         conversation: { id: string; ownerUserId?: string };
         segment: { id: string };
       };
-      const { adminEmail } = loadFixtures();
+      const { adminEmail } = loadBrowserBase();
       const messageId = seededMessageId;
       const attachmentId = randomUUID();
       const sha256 = createHash("sha256").update(bluePngBuffer).digest("hex");
@@ -328,20 +331,33 @@ test("E2E-CLIP-12 Space Discussions paste PNG on create and follow-up in Discuss
   page,
 }) => {
   const assertNoErrors = watchRuntimeErrors(page);
-  const { adminEmail, byKey } = loadFixtures();
+  const actor = loadBrowserBase().users.admin;
+  const projectId = randomUUID();
   const spaceId = randomUUID();
   const discussionId = randomUUID();
   const marker = randomUUID().slice(0, 8);
 
-  try {
-    await withE2EDb(async (pool) => {
-    const {
-      rows: [actor],
-    } = await pool.query<{ id: string }>(
-      "SELECT id FROM users WHERE email = $1",
-      [adminEmail],
-    );
+  await using owned = new AsyncDisposableStack();
 
+  owned.defer(() =>
+    withE2EDb(async (pool) => {
+      await pool.query("DELETE FROM projects WHERE id = $1", [projectId]);
+    }),
+  );
+  owned.defer(() =>
+    withE2EDb(async (pool) => {
+      await pool.query("DELETE FROM spaces WHERE id = $1", [spaceId]);
+    }),
+  );
+  await withE2EDb(async (pool) => {
+    // Linking the shared board would remove it from the standalone Product rail.
+    await insertProjectRecord(pool, {
+      id: projectId,
+      slug: `clip-project-${marker}`,
+      name: `Clipboard Project ${marker}`,
+      taskKey: `CL${marker.toUpperCase()}`,
+      nextTaskNumber: 1,
+    });
     await pool.query(
       "INSERT INTO spaces (id, slug, name, created_by_user_id) VALUES ($1, $2, $3, $4)",
       [spaceId, `clip-space-${marker}`, `Clipboard Space ${marker}`, actor.id],
@@ -352,7 +368,7 @@ test("E2E-CLIP-12 Space Discussions paste PNG on create and follow-up in Discuss
     );
     await pool.query(
       "INSERT INTO space_projects (id, space_id, project_id, added_in_generation) VALUES ($1, $2, $3, 1)",
-      [randomUUID(), spaceId, byKey.board.projectId],
+      [randomUUID(), spaceId, projectId],
     );
     await pool.query(
       "INSERT INTO space_discussions (id, scope_kind, space_id, title, created_by_user_id) VALUES ($1, 'space', $2, $3, $4)",
@@ -404,7 +420,9 @@ test("E2E-CLIP-12 Space Discussions paste PNG on create and follow-up in Discuss
     const view = page.getByTestId("discussion-view");
 
     await expect(view).toBeVisible();
-    const composer = view.getByTestId("discussion-composer").locator("textarea");
+    const composer = view
+      .getByTestId("discussion-composer")
+      .locator("textarea");
 
     await composer.click();
     await dispatchPastePng(composer, greenPngBase64, "space-followup.png");
@@ -424,10 +442,7 @@ test("E2E-CLIP-12 Space Discussions paste PNG on create and follow-up in Discuss
 
     await assertThumbnailLoaded(thumb);
   });
-    assertNoErrors();
-  } finally {
-    // No DB cleanup needed
-  }
+  assertNoErrors();
 });
 
 test("E2E-CLIP-12 Flow Studio AI Assistant pastes PNG on launch and follow-up", async ({
@@ -582,24 +597,19 @@ test("E2E-CLIP-12 Specialist Assignments paste PNG into form and verify detail I
   test.setTimeout(120_000);
   const assertNoErrors = watchRuntimeErrors(page);
   const marker = randomUUID().slice(0, 8);
-  const fixtures = loadFixtures();
-  const home = path.resolve(`e2e/.runtime/clip-specialist-home-${marker}`);
+  const adminId = await signInIsolatedAdmin(page);
+  const home = browserStatePath(`runtime/clip-specialist-home-${marker}`);
 
-  try {
-    mkdirSync(home, { recursive: true });
+  mkdirSync(home, { recursive: true });
   tempDirs.push(home);
   execFileSync(
     path.resolve("node_modules/.bin/tsx"),
     [
       "--import",
       "./scripts/_register-shim.mjs",
-      "e2e/_seed/seed-specialist-assignments.ts",
-      fixtures.adminEmail,
+      "e2e/_seed/seed-clipboard-specialist.ts",
+      adminId,
       marker,
-      `Seeded objective ${marker}`,
-      `Other objective ${marker}`,
-      fixtures.users.member.id,
-      fixtures.byKey.board.projectId,
     ],
     { encoding: "utf8", env: { ...process.env, HOME: home } },
   );
@@ -608,21 +618,27 @@ test("E2E-CLIP-12 Specialist Assignments paste PNG into form and verify detail I
     await page.goto("/specialist-assignments");
     const main = page.getByRole("main");
 
-    await main.locator("details summary").first().click();
-    const form = main.locator("details form").first();
+    await main.getByText("New assignment", { exact: true }).click();
+    const form = main
+      .locator("details form")
+      .filter({ has: page.locator('input[name="objective"]') });
 
-    await form.locator('button[aria-haspopup="listbox"]').first().click();
-    await page
-      .locator('[role="option"]:not([aria-disabled="true"])')
-      .first()
-      .click();
+    await chooseSelectOption(
+      form,
+      /Responsible specialist/,
+      `Clipboard observer ${marker}`,
+    );
     const objectiveInput = form.locator('input[name="objective"]');
 
     await objectiveInput.fill(`Verify pasted screenshot ${marker}`);
     await form
       .locator('input[name="outcome"]')
       .fill("Confirm pasted image attachment renders on detail page");
-    await dispatchPastePng(objectiveInput, bluePngBase64, "specialist-shot.png");
+    await dispatchPastePng(
+      objectiveInput,
+      bluePngBase64,
+      "specialist-shot.png",
+    );
 
     await expect(form.getByTestId("pasted-image-item")).toHaveCount(1);
     await expect(form.getByTestId("pasted-image-item")).toContainText(
@@ -657,10 +673,7 @@ test("E2E-CLIP-12 Specialist Assignments paste PNG into form and verify detail I
       inputSection.getByTestId("message-image-thumb").first(),
     );
   });
-    assertNoErrors();
-  } finally {
-    // No DB cleanup needed
-  }
+  assertNoErrors();
 });
 
 test("E2E-CLIP-12 Run HITL Gate Chat pastes PNG, submits image-only turn, and verifies lightbox Escape", async ({
@@ -668,7 +681,7 @@ test("E2E-CLIP-12 Run HITL Gate Chat pastes PNG, submits image-only turn, and ve
 }) => {
   test.setTimeout(120_000);
   const assertNoErrors = watchRuntimeErrors(page);
-  const fx = loadFixtures().byKey.scratch;
+  const fx = loadScratchProject();
   const runId = randomUUID();
   const hitlId = randomUUID();
   const taskId = randomUUID();

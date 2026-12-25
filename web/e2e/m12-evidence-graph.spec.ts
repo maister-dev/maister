@@ -24,7 +24,6 @@
 //     real worktree: gate fails → review refused → run Failed (≠ Done); artifact
 //     current → approve → run reaches Review — Done is the M18 promotion path,
 //     not the graph terminal).
-import { readFileSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -32,6 +31,8 @@ import path from "node:path";
 import { Pool } from "pg";
 import { test, expect } from "@playwright/test";
 
+import { browserStatePath } from "./_seed/state";
+import { loadReview } from "./_seed/review-fixtures";
 import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
 import { createE2EDbPool } from "./_seed/db";
 
@@ -39,24 +40,6 @@ import { resolvePostgresDbUrl } from "@/lib/db/postgres-url";
 
 // These cases inspect and temporarily mutate the same run’s evidence.
 test.describe.configure({ mode: "default" });
-
-type M12Fixture = {
-  runId: string;
-  hitlRequestId: string;
-  projectSlug: string;
-  branch: string;
-  worktreePath: string;
-  implDiffArtifactId: string;
-  gateResultId: string;
-};
-
-function loadM12Fixture(): M12Fixture {
-  const all = JSON.parse(
-    readFileSync(path.resolve("e2e/.auth/fixtures.json"), "utf8"),
-  ) as { byKey: { m12: M12Fixture } };
-
-  return all.byKey.m12;
-}
 
 // A short-lived pool to flip evidence state in-DB (simulating rework → stale,
 // then re-produce). The route reads the live row, so a plain UPDATE is enough.
@@ -73,7 +56,7 @@ async function withDb<T>(fn: (pool: Pool) => Promise<T>): Promise<T> {
 test("E2 opens a result payload from the list and retains the selected graph address", async ({
   page,
 }) => {
-  const fx = loadM12Fixture();
+  const fx = loadReview("m12");
 
   await page.goto(`/runs/${fx.runId}?wb=evidence`);
   const result = page
@@ -109,15 +92,15 @@ test("E2 opens a result payload from the list and retains the selected graph add
 test("E2 renders typed evidence and keeps unknown payloads generic", async ({
   page,
 }) => {
-  const { projectSlug, runId } = loadM12Fixture();
+  const { projectSlug, runId } = loadReview("m12");
   const reportId = randomUUID();
   const genericId = randomUUID();
   const markdownId = randomUUID();
   const oversized =
     "# Evidence notes\n\n" + "Z".repeat(64 * 1024) + "outside preview";
   const filename = `${markdownId}.md`;
-  const directory = path.resolve(
-    "e2e/.runtime/.maister",
+  const directory = browserStatePath(
+    "runtime/.maister",
     projectSlug,
     "runs",
     runId,
@@ -209,7 +192,7 @@ test("E2 renders typed evidence and keeps unknown payloads generic", async ({
 test("E2E-UIB-17 UX-03C/D evidence filters fit artifacts and the board readiness badge tracks stale/merge-blocked", async ({
   page,
 }) => {
-  const fx = loadM12Fixture();
+  const fx = loadReview("m12");
 
   // (1) The evidence explorer renders with the seeded node-attempt + artifact
   // nodes. React Flow only mounts nodes inside the fitView viewport, so assert

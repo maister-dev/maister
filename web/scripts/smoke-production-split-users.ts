@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { chromium, expect, type Browser } from "@playwright/test";
 import { Pool } from "pg";
 
+import { createTask } from "../lib/services/tasks";
 import { readLaunchResult } from "../e2e/_seed/launch-stream";
 import { readTaskLaunchReceipt } from "../e2e/_seed/task-launch";
 import { poll } from "../test-support/durable-workers-ledger";
@@ -152,7 +153,8 @@ ${adapterScript}EOF
     import {closeDb,getDb} from "./lib/db/client.ts";
     import {flowRevisions,platformAcpRunners,projects,tasks} from "./lib/db/schema.ts";
     import {testPlatformRunnerRow} from "./lib/__tests__/runner-fixtures.ts";
-    import {seedAdmin,seedPlatformRunner,seedProjectRepo,seedFlowTask} from "./test-support/durable-workers-seed.ts";
+    import {seedAdmin,seedPlatformRunner,seedProjectRepo} from "./test-support/durable-workers-seed.ts";
+    import {seedFlowTask} from "./test-support/durable-flow-task.ts";
     const db = getDb();
     await seedAdmin(db);
     const runnerId = await seedPlatformRunner(db);
@@ -919,14 +921,21 @@ ${adapterScript}EOF
       witness.repoPath,
     ]);
     assert.notEqual(nextCommit, witness.baseCommit);
-    const secondTaskId = randomUUID();
-    const secondTitle = "Private Next task after upstream update";
-    const seeded = await db.pool.query(
-      `insert into tasks (id,project_id,number,title,prompt,flow_id)
-       select $1,project_id,number+1,$2,prompt,flow_id from tasks where id=$3`,
-      [secondTaskId, secondTitle, witness.taskId],
+    const original = await db.pool.query<{ prompt: string; flow_id: string }>(
+      "SELECT prompt, flow_id FROM tasks WHERE id=$1 AND project_id=$2",
+      [witness.taskId, witness.projectId],
     );
-    assert.equal(seeded.rowCount, 1);
+    assert.equal(original.rowCount, 1);
+    const copyTask = async (title: string): Promise<string> => {
+      const { taskId } = await createTask(
+        { title, prompt: original.rows[0].prompt, flowId: original.rows[0].flow_id },
+        { projectId: witness.projectId },
+        db.db,
+      );
+      return taskId;
+    };
+    const secondTitle = "Private Next task after upstream update";
+    const secondTaskId = await copyTask(secondTitle);
     const second = await verifyBuild(secondTaskId, nextCommit, secondTitle, "ru");
     const retained = await api(`/api/runs/${first.runId}/diff?scope=run&raw=1`);
     assert.equal(retained.status, 200);
@@ -942,17 +951,6 @@ ${adapterScript}EOF
       const peer = secondary;
       const peerIdentity = secondHost;
       const peerHost = await registeredHost(peerIdentity);
-      const copyTask = async (title: string): Promise<string> => {
-        const id = randomUUID();
-        const created = await db.pool.query(
-          `insert into tasks (id,project_id,number,title,prompt,flow_id)
-           select $1,t.project_id,(select max(number)+1 from tasks where project_id=t.project_id),$2,t.prompt,t.flow_id
-           from tasks t where t.id=$3`,
-          [id, title, witness.taskId],
-        );
-        assert.equal(created.rowCount, 1);
-        return id;
-      };
       const peerTitle = "Private Next build pinned to B";
       const peerRunId = await startBoardBuild(await copyTask(peerTitle), peerHost, peerTitle);
       const privateCheckout = await poll(
@@ -1639,7 +1637,7 @@ ${adapterScript}EOF
         'umask 002; exec node --import tsx --import ./scripts/_register-shim.mjs --input-type=module -e "$1"',
         "sh",
         `
-    import {closeDb,getDb} from "./lib/db/client.ts"; import {seedFlowTask} from "./test-support/durable-workers-seed.ts";
+    import {closeDb,getDb} from "./lib/db/client.ts"; import {seedFlowTask} from "./test-support/durable-flow-task.ts";
     const task=await seedFlowTask(getDb(),{projectId:${JSON.stringify(witness.projectId)},installedPath:"/s53/shared",terminalDelayMs:0}); console.log("S53_TASK:"+task.taskId); await closeDb();
     `,
       ],

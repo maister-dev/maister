@@ -116,7 +116,10 @@ export function RunMemorySummary({
                 })}
               </span>
             ) : null}
-            <InjectedMemoryDisclosure block={block} />
+            <InjectedMemoryDisclosure
+              block={block}
+              onCurated={triggerRefresh}
+            />
           </div>
         ) : null,
       )}

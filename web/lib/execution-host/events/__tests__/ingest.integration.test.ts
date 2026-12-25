@@ -3,8 +3,17 @@ import type { ExecutionHostTransport } from "@/lib/execution-host/contracts";
 import { randomUUID } from "node:crypto";
 
 import { sql } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
 
+import { runs } from "@/lib/db/schema";
 import { ingestRuntimeEvent } from "@/lib/execution-host/events/ingest";
 import { consumeRuntimeEventStreamOnce } from "@/lib/execution-host/events/consumer";
 import {
@@ -23,12 +32,16 @@ import { streamCanonicalSessionEvents } from "@/lib/execution-host/events/sessio
 import { appendManagerRunStreamEvent } from "@/lib/runs/run-stream-event";
 import { declareExecutionHostRegistryWriter, retireHost } from "@/lib/execution-host/hosts";
 import { releaseAssignmentForRun } from "@/lib/execution-host/assignments";
+import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { scratchEventRun } from "@/test-support/event-ingest-seed";
 import {
   applyMainMigration,
-  startMainPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 
+let template: PostgresTestDbTemplate;
 let testDatabase: StartedPostgresTestDb;
 let projectId: string;
 let runId: string;
@@ -39,9 +52,16 @@ let hostKey: string;
 let streamId: string;
 
 beforeAll(async () => {
-  testDatabase = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "execution_event_ingest_test",
   });
+}, 240_000);
+
+beforeEach(async () => {
+  const current = await template.createDatabase();
+
+  onTestFinished(() => current.stop());
+  testDatabase = current;
   projectId = randomUUID();
   runId = randomUUID();
   hostId = randomUUID();
@@ -55,10 +75,13 @@ beforeAll(async () => {
      values ($1, 'event-ingest', 'Event ingest', '/tmp/event-ingest', '/tmp/event-ingest/maister.yaml', 'EVT-INGEST')`,
     [projectId],
   );
-  await testDatabase.pool.query(
-    `insert into runs (id, project_id, run_kind, status, flow_version, flow_revision)
-     values ($1, $2, 'scratch', 'Pending', 'scratch', 'manual')`,
-    [runId, projectId],
+  await testDatabase.db.insert(runs).values(
+    scratchEventRun({
+      id: runId,
+      projectId,
+      status: "Pending",
+      flowRevision: "manual",
+    }),
   );
   await testDatabase.pool.query(
     `insert into execution_hosts (id, host_key, kind, display_name, transport)
@@ -84,7 +107,7 @@ beforeAll(async () => {
 }, 240_000);
 
 afterAll(async () => {
-  await testDatabase?.stop();
+  await template?.stop();
 });
 
 function event(
@@ -110,6 +133,25 @@ function event(
   };
 }
 
+// Host sequence 2 belongs to the released epoch and consumes no Run
+// sequence. Recreate the frontier through ingest, even in a filtered run.
+async function seedStreamThrough(lastSequence: number): Promise<void> {
+  for (let sequence = 0; sequence <= lastSequence; sequence += 1) {
+    const stale = sequence === 2;
+    const result = await ingestRuntimeEvent({
+      db: testDatabase.db,
+      executionHostId: hostId,
+      envelope: event(
+        String(sequence),
+        stale ? { assignmentId: staleAssignmentId, assignmentEpoch: 2 } : {},
+      ),
+    });
+
+    expect(result.disposition).toBe(stale ? "stale_epoch" : "accepted");
+    expect(result.contiguousThrough).toBe(String(sequence));
+  }
+}
+
 describe("runtime event ingestion", () => {
   it("advances all context consumers past a confirmed content tombstone", async () => {
     const evidenceRunId = randomUUID();
@@ -124,9 +166,13 @@ describe("runtime event ingestion", () => {
     const sealedAt = "2026-09-04T00:00:00.000Z";
     const sha256 = "a".repeat(64);
 
-    await testDatabase.pool.query(
-      "INSERT INTO runs (id, project_id, run_kind, status, flow_version, flow_revision) VALUES ($1,$2,'scratch','Running','scratch','context-retention')",
-      [evidenceRunId, projectId],
+    await testDatabase.db.insert(runs).values(
+      scratchEventRun({
+        id: evidenceRunId,
+        projectId,
+        status: "Running",
+        flowRevision: "context-retention",
+      }),
     );
     await testDatabase.pool.query(
       "INSERT INTO execution_hosts (id, host_key, kind, display_name, transport, retired_at) VALUES ($1,$2,'local_direct','context retirement fixture','{\"kind\":\"local_direct\"}',now())",
@@ -290,9 +336,13 @@ describe("runtime event ingestion", () => {
     const hostBootId = randomUUID();
     const hostSessionId = randomUUID();
 
-    await testDatabase.pool.query(
-      "INSERT INTO runs (id, project_id, run_kind, status, flow_version, flow_revision) VALUES ($1,$2,'scratch','Running','scratch','context')",
-      [contextRunId, projectId],
+    await testDatabase.db.insert(runs).values(
+      scratchEventRun({
+        id: contextRunId,
+        projectId,
+        status: "Running",
+        flowRevision: "context",
+      }),
     );
     await testDatabase.pool.query(
       "INSERT INTO execution_hosts (id, host_key, kind, display_name, transport, retired_at) VALUES ($1,$2,'local_direct','context fixture','{\"kind\":\"local_direct\"}',now())",
@@ -611,11 +661,13 @@ describe("runtime event ingestion", () => {
     const canonicalStreamId = randomUUID();
     const hostSessionId = randomUUID();
 
-    await testDatabase.pool.query(
-      `insert into runs
-        (id, project_id, run_kind, status, flow_version, flow_revision, execution_data_plane_mode)
-       values ($1, $2, 'scratch', 'Pending', 'scratch', 'canonical-stream', 'canonical_events_v1')`,
-      [canonicalRunId, projectId],
+    await testDatabase.db.insert(runs).values(
+      scratchEventRun({
+        id: canonicalRunId,
+        projectId,
+        status: "Pending",
+        flowRevision: "canonical-stream",
+      }),
     );
     await testDatabase.pool.query(
       `insert into execution_hosts (id, host_key, kind, display_name, transport, retired_at)
@@ -709,11 +761,13 @@ describe("runtime event ingestion", () => {
     const canonicalHostKey = `eh_${randomUUID().replace(/-/g, "")}`;
     const canonicalStreamId = randomUUID();
 
-    await testDatabase.pool.query(
-      `insert into runs
-        (id, project_id, run_kind, status, flow_version, flow_revision, execution_data_plane_mode)
-       values ($1, $2, 'scratch', 'Pending', 'scratch', 'canonical', 'canonical_events_v1')`,
-      [canonicalRunId, projectId],
+    await testDatabase.db.insert(runs).values(
+      scratchEventRun({
+        id: canonicalRunId,
+        projectId,
+        status: "Pending",
+        flowRevision: "canonical",
+      }),
     );
     await testDatabase.pool.query(
       `insert into execution_hosts
@@ -789,11 +843,13 @@ describe("runtime event ingestion", () => {
   it("rejects unsafe manager event payloads before allocating canonical history", async () => {
     const canonicalRunId = randomUUID();
 
-    await testDatabase.pool.query(
-      `insert into runs
-        (id, project_id, run_kind, status, flow_version, flow_revision, execution_data_plane_mode)
-       values ($1, $2, 'scratch', 'Pending', 'scratch', 'canonical', 'canonical_events_v1')`,
-      [canonicalRunId, projectId],
+    await testDatabase.db.insert(runs).values(
+      scratchEventRun({
+        id: canonicalRunId,
+        projectId,
+        status: "Pending",
+        flowRevision: "canonical",
+      }),
     );
 
     await expect(
@@ -864,6 +920,7 @@ describe("runtime event ingestion", () => {
   });
 
   it("advances stale epochs only as audited stream history, never as a run sequence", async () => {
+    await seedStreamThrough(1);
     const stale = event("2", {
       assignmentId: staleAssignmentId,
       assignmentEpoch: 2,
@@ -892,6 +949,7 @@ describe("runtime event ingestion", () => {
   });
 
   it("ACKs only after commit and reconciles an acknowledgement response loss from the durable watermark", async () => {
+    await seedStreamThrough(2);
     const next = event("3");
     const acknowledgements: Array<{
       streamId: string;
@@ -967,6 +1025,7 @@ describe("runtime event ingestion", () => {
   });
 
   it("isolates a poisoned projector cursor while an independent view and another host advance", async () => {
+    await seedStreamThrough(3);
     const lifecycle = await projectExecutionEvents({
       db: testDatabase.db,
       runId,
@@ -1008,8 +1067,14 @@ describe("runtime event ingestion", () => {
       await declareExecutionHostRegistryWriter(tx);
       await tx.execute(sql`insert into execution_hosts (id,host_key,kind,display_name,transport)
         values (${otherHostId},${otherHostKey},'local_direct','independent event host','{"kind":"local_direct","role":"secondary"}')`);
-      await tx.execute(sql`insert into runs (id,project_id,run_kind,status,flow_version,flow_revision)
-        values (${otherRunId},${projectId},'scratch','Pending','scratch','manual')`);
+      await tx.insert(runs).values(
+        scratchEventRun({
+          id: otherRunId,
+          projectId,
+          status: "Pending",
+          flowRevision: "manual",
+        }),
+      );
       await tx.execute(sql`insert into execution_assignments (id,run_id,execution_host_id,epoch,state,placement_reason)
         values (${otherAssignmentId},${otherRunId},${otherHostId},1,'active','launch')`);
       await tx.execute(sql`update runs set execution_assignment_id=${otherAssignmentId} where id=${otherRunId}`);
@@ -1059,15 +1124,18 @@ describe("runtime event ingestion", () => {
   });
 
   it("projects a canonical prompt terminal event exactly once and rejects a stale epoch from mutating it", async () => {
+    await seedStreamThrough(4);
     const promptRunId = randomUUID();
     const promptAssignmentId = randomUUID();
     const commandId = randomUUID();
 
-    await testDatabase.pool.query(
-      `insert into runs
-         (id, project_id, run_kind, status, execution_data_plane_mode, flow_version, flow_revision)
-       values ($1, $2, 'scratch', 'Pending', 'canonical_events_v1', 'scratch', 'manual')`,
-      [promptRunId, projectId],
+    await testDatabase.db.insert(runs).values(
+      scratchEventRun({
+        id: promptRunId,
+        projectId,
+        status: "Pending",
+        flowRevision: "manual",
+      }),
     );
     await testDatabase.pool.query(
       `insert into execution_assignments
@@ -1567,11 +1635,13 @@ describe("runtime event ingestion", () => {
     const lateStreamId = randomUUID();
     const lateSessionId = randomUUID();
 
-    await testDatabase.pool.query(
-      `insert into runs
-         (id, project_id, run_kind, status, execution_data_plane_mode, flow_version, flow_revision)
-       values ($1, $2, 'scratch', 'Pending', 'canonical_events_v1', 'scratch', 'manual')`,
-      [lateRunId, projectId],
+    await testDatabase.db.insert(runs).values(
+      scratchEventRun({
+        id: lateRunId,
+        projectId,
+        status: "Pending",
+        flowRevision: "manual",
+      }),
     );
     await testDatabase.pool.query(
       `insert into execution_hosts
@@ -1685,15 +1755,18 @@ describe("runtime event ingestion", () => {
   });
 
   it("promotes a pending runtime-object intent when availability arrives before the ACK", async () => {
+    await seedStreamThrough(8);
     const objectRunId = randomUUID();
     const objectAssignmentId = randomUUID();
     const objectId = randomUUID();
 
-    await testDatabase.pool.query(
-      `insert into runs
-         (id, project_id, run_kind, status, execution_data_plane_mode, flow_version, flow_revision)
-       values ($1, $2, 'scratch', 'Pending', 'canonical_events_v1', 'scratch', 'manual')`,
-      [objectRunId, projectId],
+    await testDatabase.db.insert(runs).values(
+      scratchEventRun({
+        id: objectRunId,
+        projectId,
+        status: "Pending",
+        flowRevision: "manual",
+      }),
     );
     await testDatabase.pool.query(
       `insert into execution_assignments
@@ -1812,6 +1885,7 @@ describe("runtime event ingestion", () => {
   });
 
   it("rejects duplicate event IDs whose immutable envelope spine changed", async () => {
+    await seedStreamThrough(10);
     const baseline = event("11");
 
     await ingestRuntimeEvent({
@@ -1873,7 +1947,36 @@ describe("runtime event ingestion", () => {
     expect(watermark.rows).toEqual([{ sequence: "11" }]);
   });
 
+  it("records an identity conflict against the selected outbound host", async () => {
+    const outboundId = randomUUID();
+    const outboundKey = `eh_${outboundId.replaceAll("-", "")}`;
+    await testDatabase.db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx);
+      await tx.execute(sql`insert into execution_hosts (id, host_key, kind, display_name, transport)
+        values (${outboundId}, ${outboundKey}, 'outbound', 'selected host', '{"kind":"outbound"}')`);
+    });
+
+    await expect(
+      ingestRuntimeEvent({
+        db: testDatabase.db,
+        executionHostId: outboundId,
+        envelope: event("0"),
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "event_identity_conflict", hostId: outboundId },
+    });
+    const result = await testDatabase.pool.query(
+      "select readiness, readiness_reason from execution_hosts where id = $1",
+      [outboundId],
+    );
+    expect(result.rows).toEqual([
+      { readiness: "unavailable", readiness_reason: "event_identity_conflict" },
+    ]);
+  });
+
   it("degrades a host rather than silently accepting a replacement stream", async () => {
+    await seedStreamThrough(11);
     await expect(
       ingestRuntimeEvent({
         db: testDatabase.db,
@@ -1898,10 +2001,13 @@ describe("runtime event ingestion", () => {
   }> {
     const failureRunId = randomUUID();
 
-    await testDatabase.pool.query(
-      `insert into runs (id, project_id, run_kind, status, flow_version, flow_revision)
-       values ($1, $2, 'scratch', 'Pending', 'scratch', 'projection-failure')`,
-      [failureRunId, projectId],
+    await testDatabase.db.insert(runs).values(
+      scratchEventRun({
+        id: failureRunId,
+        projectId,
+        status: "Pending",
+        flowRevision: "projection-failure",
+      }),
     );
     const appended = await appendManagerRunStreamEvent(testDatabase.db, {
       runId: failureRunId,
@@ -2170,15 +2276,13 @@ describe("runtime event ingestion", () => {
     }
   }, 10_000);
 
-  // Regression, and deliberately LAST: it consumes stream sequences and one
-  // canonical run sequence, which the ordered tests above depend on.
-  //
   // A foreign run's event used to abort ingest with PRECONDITION. The consumer
   // recorded the failure, reconnected, and the replay handed back the same
   // event — permanently, because a run id is never created retroactively. Every
   // later event of a LIVE run stayed locked behind it and prompt admission
   // stopped host-wide.
   it("steps over an event for a run it does not own instead of wedging the stream", async () => {
+    await seedStreamThrough(11);
     const db = testDatabase.db;
     const foreignRunId = randomUUID();
 

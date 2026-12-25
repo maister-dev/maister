@@ -1,40 +1,52 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 
-import { loadFixtures } from "./_seed/fixtures";
+import { test } from "./_seed/plan-review";
 
 test.describe("Plan-review decision requests", () => {
   test("answers a blocking decision from Inbox, keeps its parent chat, and schedules rework after the final answer", async ({
     page,
+    review: fixture,
   }) => {
-    const fixture = loadFixtures().byKey.planReview;
     const inboxProject = page.getByRole("region", {
-      name: "MAIster E2E Plan Review",
+      name: fixture.projectName,
+      exact: true,
     });
 
     await page.goto("/inbox");
 
-    await expect(inboxProject.getByTestId("hitl-card")).toHaveCount(3);
-    const inboxDatabaseDecision = inboxProject
-      .getByTestId("hitl-card")
-      .filter({ hasText: "Choose a database" });
+    const review = inboxProject.getByTestId("hitl-task-card");
+    const position = review.getByTestId("plan-review-decision-position");
+    const decision = review.getByTestId("plan-decision-card");
+    const responseFor = (id: string) =>
+      page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          new URL(response.url()).pathname ===
+            `/api/runs/${fixture.runId}/hitl/${id}/respond`,
+      );
 
-    await inboxDatabaseDecision
-      .getByRole("button", { name: "Respond" })
-      .click();
-    await expect(
-      inboxDatabaseDecision.getByTestId("plan-decision-card"),
-    ).toBeVisible();
-    await inboxDatabaseDecision
-      .getByRole("radio", { name: /Postgres/ })
-      .check();
-    await inboxDatabaseDecision
-      .getByRole("button", { name: "Answer", exact: true })
-      .click();
-    await expect(
-      inboxProject
-        .getByTestId("hitl-card")
-        .filter({ hasText: "Choose a database" }),
-    ).toHaveCount(0);
+    await expect(inboxProject).toContainText("· 3 waiting");
+    await expect(review).toHaveCount(1);
+    await expect(review).toHaveAttribute("data-run-id", fixture.runId);
+    await expect(position).toHaveText("Decision 1 of 2");
+    await review.getByRole("button", { name: "Respond" }).click();
+    await expect(decision).toContainText("Choose a database");
+    await decision.getByRole("radio", { name: /Postgres/ }).check();
+    const first = responseFor(fixture.databaseRequestId);
+
+    await decision.getByRole("button", { name: "Answer", exact: true }).click();
+    const recorded = await first;
+
+    expect(recorded.status()).toBe(200);
+    expect(await recorded.json()).toMatchObject({
+      ok: true,
+      state: "awaiting-decisions",
+      remainingDecisionCount: 1,
+    });
+    await expect(inboxProject).toContainText("· 2 waiting");
+    await expect(position).toHaveText("Decision 2 of 2");
+    await expect(decision).toContainText("Choose a resume mode");
+    await expect(review.getByText("Choose a database")).toHaveCount(0);
 
     await page.goto(`/runs/${fixture.runId}`);
 
@@ -56,19 +68,20 @@ test.describe("Plan-review decision requests", () => {
     await expect(databaseDecision).toHaveCount(0);
     await expect(resumeDecision).toHaveCount(1);
 
-    const answered = page.waitForResponse((response) => {
-      const { pathname } = new URL(response.url());
-
-      return response.request().method() === "POST" &&
-        pathname.startsWith(`/api/runs/${fixture.runId}/hitl/`) &&
-        pathname.endsWith("/respond");
-    });
+    const answered = responseFor(fixture.resumeRequestId);
 
     await resumeDecision.getByRole("radio", { name: /Graph/ }).check();
     await resumeDecision
       .getByRole("button", { name: "Answer", exact: true })
       .click();
-    expect((await answered).status()).toBe(202);
+    const queued = await answered;
+
+    expect(queued.status()).toBe(202);
+    expect(await queued.json()).toMatchObject({
+      ok: true,
+      state: expect.stringMatching(/^(resume-queued|rework-scheduled)$/),
+      remainingDecisionCount: 0,
+    });
 
     await expect(decisionCards.filter({ visible: true })).toHaveCount(0);
     await expect(page.getByRole("main").locator("#agent-chat")).toBeHidden();

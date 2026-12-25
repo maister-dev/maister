@@ -15,6 +15,7 @@ import {
   ingestRuntimeEventBatch,
   PROMOTE_READ_ROWS,
 } from "@/lib/execution-host/events/ingest";
+import { scratchEventRun } from "@/test-support/event-ingest-seed";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -57,10 +58,13 @@ beforeAll(async () => {
     const assignmentId = randomUUID();
 
     assignments.set(runId, assignmentId);
-    await testDatabase.pool.query(
-      `insert into runs (id, project_id, run_kind, status, flow_version, flow_revision)
-       values ($1, $2, 'scratch', 'Pending', 'scratch', 'manual')`,
-      [runId, projectId],
+    await testDatabase.db.insert(fullSchema.runs).values(
+      scratchEventRun({
+        id: runId,
+        projectId,
+        status: "Pending",
+        flowRevision: "manual",
+      }),
     );
     await testDatabase.pool.query(
       `insert into execution_assignments

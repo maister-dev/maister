@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test, expect, type Page } from "@playwright/test";
 
 import { chooseSelectOption } from "./_seed/select-field";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadReviewBoard } from "./_seed/fixtures";
 import { withE2EDb } from "./_seed/db";
 
 // ADR-132 / ADR-149 — the forked-package loop through the UI. The heavy git/DB
@@ -32,9 +32,10 @@ let upstreamInstallId: string;
 let cut1InstallId: string;
 let fork1Id: string;
 
-function git(cwd: string, ...args: string[]): void {
-  execFileSync("git", args, {
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", args, {
     cwd,
+    encoding: "utf8",
     env: {
       ...process.env,
       GIT_AUTHOR_NAME: "e2e",
@@ -42,11 +43,7 @@ function git(cwd: string, ...args: string[]): void {
       GIT_COMMITTER_NAME: "e2e",
       GIT_COMMITTER_EMAIL: "e2e@test",
     },
-  });
-}
-
-function gitOut(cwd: string, ...args: string[]): string {
-  return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  }).trim();
 }
 
 function buildPackageRepo(): string {
@@ -229,7 +226,7 @@ test("install → fork → edit → cut → evaluation batch shows fork-vs-upstr
   page,
 }) => {
   test.setTimeout(300_000);
-  const fx = loadFixtures().byKey.board;
+  const fx = loadReviewBoard();
 
   repo = buildPackageRepo();
 
@@ -470,7 +467,7 @@ test("attach the fork beside its upstream: rename explainer → rename + re-cut 
   page,
 }) => {
   test.setTimeout(240_000);
-  const fx = loadFixtures().byKey.board;
+  const fx = loadReviewBoard();
 
   // Picking the name-colliding cut surfaces the explainer and blocks Attach.
   await page.goto(`/projects/${fx.projectSlug}?tab=packages`);
@@ -659,9 +656,9 @@ test("upstream re-tag → install & sync with conflict → resolve → publish b
 
   // Advance the local remote independently to verify the exact sync-first refusal.
   const branch = defaultBranch;
-  const parent = gitOut(barePath, "rev-parse", branch);
-  const tree = gitOut(barePath, "rev-parse", `${branch}^{tree}`);
-  const moved = gitOut(
+  const parent = git(barePath, "rev-parse", branch);
+  const tree = git(barePath, "rev-parse", `${branch}^{tree}`);
+  const moved = git(
     barePath,
     "commit-tree",
     tree,
@@ -679,13 +676,13 @@ test("upstream re-tag → install & sync with conflict → resolve → publish b
   expect(await refusal.json()).toMatchObject({
     details: { reason: "upstream_moved", canSync: true },
   });
-  expect(gitOut(barePath, "rev-parse", branch)).toBe(moved);
+  expect(git(barePath, "rev-parse", branch)).toBe(moved);
 
   const latest = await findInstall(
     page,
     (install) => install.versionLabel === `${RUN_TAG}/v2.0.0`,
   );
-  const { projectSlug } = loadFixtures().byKey.board;
+  const { projectSlug } = loadReviewBoard();
 
   await page.goto(`/projects/${projectSlug}?tab=packages`);
   await page.getByRole("link", { name: RUN_TAG, exact: true }).click();

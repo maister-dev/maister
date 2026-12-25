@@ -823,7 +823,11 @@ transaction; an invalid one is recorded in `execution_event_ingest_failures`
 and the call fails `ACP_PROTOCOL`, as before. Inside one transaction, in order:
 
 1. Read the host row (plain read) and lock the stream row `FOR UPDATE`, with
-   its claim owner and expiry.
+   its claim owner and expiry. When first deliveries race, PostgreSQL arbitrates
+   both the host/stream pair and the single active stream per host. The losing
+   transaction locks the committed row in a fresh statement. A matching stream
+   continues through duplicate classification. A different active stream
+   triggers the existing stream identity conflict.
 2. With a claim, compare the locked owner to the pass's owner; a match arms the
    lease renewal that step 8 writes.
 3. Classify duplicates with set reads — skip ledger by event id,
@@ -903,6 +907,14 @@ the pass as `claim_lost` after the commit and logs
 `runtime-event-consumer-claim-renew-missed`. The loop's progress clock advances
 after every committed batch and confirmed ACK, so a healthy pass that stays open
 longer than the 300 s stall window is not replaced.
+
+When another manager holds the ACK lease, a reader still resumes after the
+committed contiguous sequence read under the stream lock. Starting from the
+beginning could fill every bounded batch with the same duplicates while a
+later command waited for delivery. A competing reader may commit a batch and
+wake projection. It must acquire the lease before sending an ACK. If the
+stream stays idle, the reader reopens at the observed lease expiry so a
+survivor can acknowledge the committed tail after the previous holder exits.
 
 **Host subscriber pump.** `GET /runtime-events` keeps its open contract: the
 `Last-Event-ID` grammar, the first page read before the headers so a lost floor

@@ -27,6 +27,11 @@ import {
   vi,
 } from "vitest";
 
+import {
+  delegationAgent,
+  delegationCoordinator,
+  insertDelegationMember,
+} from "@/test-support/delegation-tree";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import * as schemaModule from "@/lib/db/schema";
 import {
@@ -300,11 +305,15 @@ async function seedOrchestratorRun(
 ): Promise<{ runId: string; secret: string }> {
   const runId = randomUUID();
 
-  await pool.query(
-    `INSERT INTO "runs" ("id", "run_kind", "project_id",
-       "status", "flow_version", "flow_revision", "root_run_id")
-     VALUES ($1, 'flow', $2, 'Running', 'v1', 'manual', $1)`,
-    [runId, pid],
+  await insertDelegationMember(
+    db,
+    delegationCoordinator({
+      id: runId,
+      projectId: pid,
+      taskId: null,
+      parentRunId: null,
+      rootRunId: runId,
+    }),
   );
 
   await pool.query(
@@ -497,10 +506,15 @@ describe("POST /api/v1/ext/runs/promote", () => {
     // A Review run whose parent is a STRAY id, not the bound orchestrator.
     const strayParent = randomUUID();
 
-    await pool.query(
-      `INSERT INTO "runs" ("id", "run_kind", "agent_id", "project_id", "status", "flow_version", "flow_revision", "root_run_id")
-       VALUES ($1, 'agent', $2, $3, 'Running', 'agent', 'manual', $1)`,
-      [strayParent, orchestrator, projectId],
+    await insertDelegationMember(
+      db,
+      delegationAgent({
+        id: strayParent,
+        projectId,
+        agentId: orchestrator,
+        parentRunId: null,
+        rootRunId: strayParent,
+      }),
     );
     await pool.query(
       `INSERT INTO "run_sessions" ("id", "run_id", "session_name", "runner_id")

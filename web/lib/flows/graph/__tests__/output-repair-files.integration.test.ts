@@ -323,7 +323,7 @@ async function attachHostOwnedRun(input: {
       attempt: 1,
       status: "Reworked",
       startedAt: new Date(Date.now() - 10_000),
-      finishedAt: new Date(Date.now() - 9_000),
+      endedAt: new Date(Date.now() - 9_000),
     });
     await db.insert(schema.artifactInstances).values({
       id: `run:${priorAttemptId}:${input.seedPriorCurrentArtifact.artifactDefId}`,
@@ -1069,7 +1069,10 @@ describe("Phase 4 host-authoritative AI file output repair & promotion", () => {
       .from(schema.executionEvents)
       .where(eq(schema.executionEvents.runId, h.seeded.runId));
     const maxSeq = existingEvents.reduce(
-      (max, row) => (row.runSequence > max ? row.runSequence : max),
+      (max, row) =>
+        row.runSequence !== null && row.runSequence > max
+          ? row.runSequence
+          : max,
       0n,
     );
     const seqBase = maxSeq + 100n;

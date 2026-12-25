@@ -4,18 +4,16 @@ import { resolvePostgresDbUrl } from "../lib/db/postgres-url";
 import { invocationFromEnvironment } from "../test-support/process-invocation";
 import { startRealWeb } from "../test-support/real-web";
 
+import { browserPort } from "./_seed/browser-address";
+
 const invocation = invocationFromEnvironment();
-const port = Number(process.env.PORT);
+const port = browserPort("PORT", process.env.PORT);
 const runtimeRoot = process.env.MAISTER_RUNTIME_ROOT;
 const worktreesRoot = process.env.MAISTER_WORKTREES_ROOT;
 const supervisorUrl = process.env.MAISTER_SUPERVISOR_URL;
 
 if (!invocation)
   throw new Error("E2E web server requires an owning invocation");
-if (!Number.isInteger(port) || port < 1 || port > 65535)
-  throw new RangeError(
-    "E2E web server PORT must be an integer from 1 to 65535",
-  );
 if (!runtimeRoot || !worktreesRoot || !supervisorUrl)
   throw new Error(
     "E2E web server requires runtime/worktree roots and supervisor URL",

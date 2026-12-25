@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { test, expect, type Locator, type Page } from "@playwright/test";
 
 import { singleValue, withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadScratchProject, loadReviewBoard } from "./_seed/fixtures";
 import { chooseSelectOption } from "./_seed/select-field";
 import {
   readTaskLaunchReceipt,
@@ -618,7 +618,7 @@ test("canonical Studio wizard creates a package Flow and adds another Flow in th
   );
 
   expect(commit.ok()).toBeTruthy();
-  const fx = loadFixtures().byKey.board;
+  const fx = loadReviewBoard();
   const cut = await page.request.post(
     `/api/studio/local-packages/${packageId}/cut-version`,
     { data: { attachToProjectId: fx.projectId } },
@@ -1398,7 +1398,8 @@ test("E2E-CAT-02 discards stale catalog replies and delivers the edited skill an
   });
 
   expect(commit.ok(), await commit.text()).toBeTruthy();
-  const { board, scratch } = loadFixtures().byKey;
+  const board = loadReviewBoard();
+  const scratch = loadScratchProject();
   const cut = await page.request.post(base + "/cut-version", {
     data: { attachToProjectId: board.projectId },
   });

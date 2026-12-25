@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { test, expect } from "@playwright/test";
 
 import { withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadReviewBoard } from "./_seed/fixtures";
 import { chooseSelectOption } from "./_seed/select-field";
 
 const created = {
@@ -124,7 +124,7 @@ test("E2E-UIB-13 Automations: schedule, inspect overdue recovery, cancel, and sh
 
   page.on("pageerror", (err) => pageErrors.push(err));
 
-  const fx = loadFixtures().byKey.board;
+  const fx = loadReviewBoard();
   const taskId = randomUUID();
   const taskTitle = `e2e automation target ${Date.now()}`;
   const task = await withE2EDb(async (pool) => {

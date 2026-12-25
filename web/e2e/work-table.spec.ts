@@ -10,8 +10,9 @@ import type { Browser, Page } from "@playwright/test";
 
 import { test, expect } from "@playwright/test";
 
-import { withE2EDb } from "./_seed/db";
-import { loadFixtures, type E2EUserFixture } from "./_seed/fixtures";
+import { withE2EDb, withE2ETransaction } from "./_seed/db";
+import { loadWorkTable, type E2EUserFixture } from "./_seed/fixtures";
+import { scenarioNamespace } from "./_seed/scenario-namespace";
 
 // The project runs authenticated as the seeded admin, so `/login` redirects
 // away for it. A member view needs its OWN context, started from empty storage.
@@ -47,7 +48,7 @@ test("E2E-STG-09 admin reads rows from every visible project; a member only thei
   browser,
   page,
 }) => {
-  const fx = loadFixtures().byKey.workTable;
+  const fx = loadWorkTable();
 
   // The suite can fill the unfiltered first page before this test runs.
   await page.goto(`/work?project=${fx.alphaSlug}`);
@@ -87,7 +88,7 @@ test("the rail entry lands on /work and marks itself active", async ({
 });
 
 test("filters and grouping round-trip through the URL", async ({ page }) => {
-  const fx = loadFixtures().byKey.workTable;
+  const fx = loadWorkTable();
 
   await page.goto("/work");
   await work(page)
@@ -124,13 +125,16 @@ test("filters and grouping round-trip through the URL", async ({ page }) => {
 test("C1 reaches every row of a group across numbered pages", async ({
   page,
 }) => {
-  const slug = "e2e-work-group-continuation";
+  const namespace = scenarioNamespace(test.info());
+  const slug = `e2e-work-group-${namespace}`;
+  const taskKey = `PG${namespace.slice(0, 8).toUpperCase()}`;
+  const keyPattern = new RegExp(`^${taskKey}-\\d+$`);
 
-  await withE2EDb(async (db) => {
+  await withE2ETransaction(async (db) => {
     await db.query(
       `INSERT INTO projects (id, slug, name, repo_path, maister_yaml_path, task_key)
-       VALUES ($1, $1, 'Grouped fixture', $2, $3, 'PAGE')`,
-      [slug, `/tmp/${slug}`, `/tmp/${slug}/maister.yaml`],
+       VALUES ($1, $1, 'Grouped fixture', $2, $3, $4)`,
+      [slug, `/tmp/${slug}`, `/tmp/${slug}/maister.yaml`, taskKey],
     );
     await db.query(
       `INSERT INTO tasks (id, project_id, number, title, prompt, status, stage)
@@ -144,21 +148,23 @@ test("C1 reaches every row of a group across numbered pages", async ({
     const rows = work(page)
       .locator(`tbody[data-group="${slug}"] tr`)
       .filter({
-        has: page.getByRole("link", { name: /^PAGE-\d+$/ }),
+        has: page.getByRole("link", { name: keyPattern }),
       });
 
     await expect(rows).toHaveCount(50);
     const first = await rows
-      .getByRole("link", { name: /^PAGE-\d+$/ })
+      .getByRole("link", { name: keyPattern })
       .allTextContents();
 
-    await page.getByTestId("pagination-page-2").click();
+    await page.getByRole("link", { name: "Page 2", exact: true }).click();
     await expect(rows).toHaveCount(2);
     const second = await rows
-      .getByRole("link", { name: /^PAGE-\d+$/ })
+      .getByRole("link", { name: keyPattern })
       .allTextContents();
 
-    expect(new Set([...first, ...second]).size).toBe(52);
+    expect(new Set([...first, ...second])).toEqual(
+      new Set(Array.from({ length: 52 }, (_, i) => `${taskKey}-${i + 1}`)),
+    );
     await work(page)
       .getByRole("button", { name: "Clear filters", exact: true })
       .click();
@@ -175,7 +181,7 @@ test("C1 reaches every row of a group across numbered pages", async ({
 test("E2E-STG-09 an unreachable project filter is dropped, not refused", async ({
   browser,
 }) => {
-  const fx = loadFixtures().byKey.workTable;
+  const fx = loadWorkTable();
   const memberPage = await pageAs(browser, fx.member);
   const response = await memberPage.goto(`/work?project=${fx.betaSlug}`);
 
@@ -186,7 +192,7 @@ test("E2E-STG-09 an unreachable project filter is dropped, not refused", async (
 });
 
 test("a saved view restores its filters", async ({ page }) => {
-  const fx = loadFixtures().byKey.workTable;
+  const fx = loadWorkTable();
 
   await page.goto(`/work?project=${fx.alphaSlug}&stage=Ready`);
   await work(page).getByLabel("Name this view").fill("Alpha ready");

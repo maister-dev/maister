@@ -33,7 +33,7 @@ export async function GET(
     const wake = runEventWakeBus.wait(
       owner.runId,
       2_500,
-      streamAbortSignal(subscription.signal, request.signal),
+      streamAbortSignal(subscription.signal, request),
     );
     try {
       const draft = await readStructuredAskUpload(db, owner);

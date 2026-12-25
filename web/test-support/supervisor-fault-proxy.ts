@@ -1,6 +1,7 @@
 import type { Socket } from "node:net";
 
 import {
+  Agent,
   createServer,
   request,
   type IncomingHttpHeaders,
@@ -335,7 +336,32 @@ export async function startSupervisorFaultProxy(
       "fault proxy requires an owned loopback HTTP supervisor",
     );
   const rules: Rule[] = [];
+  // The global HTTP agent can lend the same idle socket to a sibling proxy.
+  const agent = new Agent({ keepAlive: true });
   const sockets = new Set<Socket>();
+  const transfers = new Set<Promise<void>>();
+  let closing: Promise<void> | undefined;
+
+  function ownSocket(socket: Socket): void {
+    if (sockets.has(socket)) return;
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+    if (closing) socket.destroy();
+  }
+
+  function track(transfer: Promise<void>): void {
+    transfers.add(transfer);
+    void transfer.then(
+      () => transfers.delete(transfer),
+      (error: unknown) => {
+        failures.push(
+          error instanceof Error ? error : new FaultBarrierError(String(error)),
+        );
+        transfers.delete(transfer);
+      },
+    );
+  }
+
   const failures: Error[] = [];
   const traffic: FaultWitness[] = [];
 
@@ -387,6 +413,9 @@ export async function startSupervisorFaultProxy(
     const method = incoming.method ?? "GET";
     const pathname = incoming.url ?? "/";
     const body = await bytes(incoming, MAX_BODY);
+
+    if (closing || downstream.destroyed) return;
+
     const decoded =
       incoming.headers["content-type"]?.includes("application/json") &&
       body.length > 0
@@ -449,6 +478,7 @@ export async function startSupervisorFaultProxy(
       if (downstream.destroyed) return;
     }
     const upstream = request(new URL(pathname, upstreamBase), {
+      agent,
       method,
       headers: {
         ...endToEndHeaders(incoming.headers),
@@ -456,6 +486,7 @@ export async function startSupervisorFaultProxy(
       },
     });
 
+    upstream.once("socket", ownSocket);
     downstream.once("close", () => upstream.destroy());
     upstream.once("error", (error) => {
       if (!downstream.destroyed) {
@@ -738,45 +769,46 @@ export async function startSupervisorFaultProxy(
         downstream.end(responseBody);
       };
 
-      void forward().catch((error: unknown) => {
-        if (
-          error instanceof Error &&
-          (error as NodeJS.ErrnoException).code === "ECONNRESET"
-        ) {
-          recordFaultEvent("proxy", "upstream-reset", {
-            ...witness,
-            error: error.message,
-          });
-          downstream.destroy();
-        } else fail(error, downstream);
-      });
+      track(
+        forward().catch((error: unknown) => {
+          if (
+            error instanceof Error &&
+            (error as NodeJS.ErrnoException).code === "ECONNRESET"
+          ) {
+            recordFaultEvent("proxy", "upstream-reset", {
+              ...witness,
+              error: error.message,
+            });
+            downstream.destroy();
+          } else fail(error, downstream);
+        }),
+      );
     });
     upstream.end(body);
   }
   const server = createServer((incoming, response) => {
-    void serve(incoming, response).catch((error: unknown) => {
-      if (
-        incoming.aborted &&
-        error instanceof Error &&
-        (error as NodeJS.ErrnoException).code === "ECONNRESET"
-      ) {
-        recordFaultEvent("proxy", "downstream-request-aborted", {
-          method: incoming.method ?? "GET",
-          path: incoming.url ?? "/",
-          error: error.message,
-        });
-        response.destroy();
+    track(
+      serve(incoming, response).catch((error: unknown) => {
+        if (
+          incoming.aborted &&
+          error instanceof Error &&
+          (error as NodeJS.ErrnoException).code === "ECONNRESET"
+        ) {
+          recordFaultEvent("proxy", "downstream-request-aborted", {
+            method: incoming.method ?? "GET",
+            path: incoming.url ?? "/",
+            error: error.message,
+          });
+          response.destroy();
 
-        return;
-      }
-      fail(error, response);
-    });
+          return;
+        }
+        fail(error, response);
+      }),
+    );
   });
 
-  server.on("connection", (socket) => {
-    sockets.add(socket);
-    socket.once("close", () => sockets.delete(socket));
-  });
+  server.on("connection", ownSocket);
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", resolve);
@@ -800,10 +832,36 @@ export async function startSupervisorFaultProxy(
       );
   }
 
+  async function shutdown(): Promise<void> {
+    const stopped = new Promise<void>((resolve) =>
+      server.close((error) => {
+        if (error) failures.push(error);
+        resolve();
+      }),
+    );
+
+    for (const rule of rules)
+      rule.abort(new FaultBarrierError("fault proxy closed"));
+    const closed = Array.from(
+      sockets,
+      (socket) =>
+        new Promise<void>((resolve) => {
+          socket.once("close", resolve);
+          socket.destroy();
+        }),
+    );
+
+    agent.destroy();
+    await Promise.all([stopped, ...closed]);
+    await Promise.all(transfers);
+    assertDrained();
+  }
+
   return {
     url: `http://127.0.0.1:${address.port}`,
     traffic,
     arm(selector, action) {
+      if (closing) throw new FaultBarrierError("fault proxy closed");
       if (selector.path.global || selector.path.sticky)
         throw new FaultBarrierError("stateful route patterns are forbidden");
       if (
@@ -820,21 +878,10 @@ export async function startSupervisorFaultProxy(
       return rule;
     },
     assertDrained,
-    async close() {
-      let failure: unknown;
+    close() {
+      closing ??= shutdown();
 
-      try {
-        assertDrained();
-      } catch (error) {
-        failure = error;
-      }
-      for (const rule of rules)
-        rule.abort(new FaultBarrierError("fault proxy closed"));
-      for (const socket of sockets) socket.destroy();
-      await new Promise<void>((resolve, reject) =>
-        server.close((error) => (error ? reject(error) : resolve())),
-      );
-      if (failure) throw failure;
+      return closing;
     },
   };
 }

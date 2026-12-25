@@ -5,8 +5,9 @@ import { test, expect } from "@playwright/test";
 import { generateToken } from "../lib/tokens/secret";
 
 import { chooseSelectOption } from "./_seed/select-field";
-import { loadFixtures } from "./_seed/fixtures";
-import { withE2EDb } from "./_seed/db";
+import { loadBrowserBase, loadHumanAsk } from "./_seed/fixtures";
+import { loadReview } from "./_seed/review-fixtures";
+import { seedDefaultRunSession, withE2EDb } from "./_seed/db";
 
 // Inbox card redesign: the full-bleed, project-grouped /inbox surface rendering
 // the unified 3-tier HitlCard, plus the canonical `decisions` badge fan-out
@@ -46,7 +47,7 @@ test("E2E-UIB-08 AV-04 applies a webhook run's pending note through Inbox while 
   const token = generateToken();
   const reviewerId = randomUUID();
   const reviewerEmail = `vault-${reviewerId}@example.test`;
-  const { adminEmail, adminPassword } = loadFixtures();
+  const { adminEmail, adminPassword } = loadBrowserBase();
   const administratorState = await page.context().storageState();
 
   await withE2EDb(async (pool) => {
@@ -87,11 +88,18 @@ test("E2E-UIB-08 AV-04 applies a webhook run's pending note through Inbox while 
       "INSERT INTO agent_project_links(id,project_id,agent_id,memory_enabled) VALUES ($1,$2,$3,true)",
       [randomUUID(), projectId, agentId],
     );
+    // The token belongs to an active webhook session. A Pending Run is
+    // eligible for dispatch and can add an unrelated failure to the Inbox.
     await pool.query(
       `INSERT INTO runs(id,project_id,run_kind,agent_id,status,flow_version,agent_workspace,trigger_source)
-      VALUES ($1,$2,'agent',$3,'Pending','test','none','webhook')`,
+      VALUES ($1,$2,'agent',$3,'Running','test','none','webhook')`,
       [runId, projectId, agentId],
     );
+    await seedDefaultRunSession(pool, {
+      runId,
+      runnerId: null,
+      capabilityAgent: "claude",
+    });
     await pool.query(
       `INSERT INTO project_tokens(id,project_id,bound_run_id,origin_kind,name,token_kind,agent_id,prefix,token_hash,scopes,expires_at)
       VALUES ($1,$2,$3,'agent_run',$4,'agent',$5,$6,$7,'["agent_memory:read","agent_memory:write"]',now()+interval '1 hour')`,
@@ -440,7 +448,7 @@ test.describe("Inbox card redesign", () => {
   test("shows an active agent clarification after its source agent has ended", async ({
     page,
   }) => {
-    const humanAsk = loadFixtures().byKey.humanAsk;
+    const humanAsk = loadHumanAsk();
 
     await page.goto("/inbox");
 
@@ -483,7 +491,7 @@ test.describe("Inbox card redesign", () => {
   }) => {
     // This parked gate has a real Git worktree and stays open after the
     // diff-scope scenario records its dirty-worktree decision.
-    const reviewRunId = loadFixtures().byKey.reviewDiffScopes.runId;
+    const reviewRunId = loadReview("reviewDiffScopes").runId;
 
     await page.goto("/inbox");
 

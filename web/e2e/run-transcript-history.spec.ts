@@ -1,13 +1,13 @@
 import type { Locator, Page, Request } from "@playwright/test";
 
 import { randomUUID } from "node:crypto";
-import { setTimeout as delay } from "node:timers/promises";
 
 import { expect } from "@playwright/test";
 
-import { retireFixtureRuns, withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
-import { test } from "./_seed/isolated-admin";
+import { retireFixtureRuns, withE2EDb, withE2ETransaction } from "./_seed/db";
+import { loadWorkbench } from "./_seed/fixtures";
+import { test as base } from "./_seed/isolated-admin";
+import { waitForRouteRefresh } from "./helpers/route-refresh";
 
 type HistoryFixture = {
   agentRunId: string;
@@ -15,17 +15,15 @@ type HistoryFixture = {
   nodeAttemptId: string;
 };
 
-let fixture: HistoryFixture;
-
-test.beforeEach(async () => {
-  fixture = {
+async function seedHistory(): Promise<HistoryFixture> {
+  const fixture = {
     agentRunId: randomUUID(),
     flowRunId: randomUUID(),
     nodeAttemptId: randomUUID(),
   };
-  const source = loadFixtures().byKey.m22.runId;
+  const source = loadWorkbench().runId;
 
-  await withE2EDb(async (pool) => {
+  await withE2ETransaction(async (pool) => {
     await pool.query(
       "INSERT INTO runs(id,project_id,run_kind,status,flow_version,flow_revision,agent_workspace) SELECT $1,project_id,'agent','Running','v1','history','none' FROM runs WHERE id=$2",
       [fixture.agentRunId, source],
@@ -49,13 +47,28 @@ test.beforeEach(async () => {
       ],
     );
   });
-});
 
-test.afterEach(async ({ page }) => {
-  if (!page.isClosed()) await page.close();
-  await retireFixtureRuns([fixture.agentRunId, fixture.flowRunId], (description) =>
-    test.info().annotations.push({ type: "fixture-cleanup-retry", description }),
-  );
+  return fixture;
+}
+
+const test = base.extend<{ fixture: HistoryFixture }>({
+  fixture: async ({ page }, provide, info) => {
+    const fixture = await seedHistory();
+
+    await using resources = new AsyncDisposableStack();
+    resources.defer(() =>
+      retireFixtureRuns(
+        [fixture.agentRunId, fixture.flowRunId],
+        (description) => {
+          info.annotations.push({ type: "fixture-cleanup-retry", description });
+        },
+      ),
+    );
+    resources.defer(async () => {
+      if (!page.isClosed()) await page.close();
+    });
+    await provide(fixture);
+  },
 });
 
 function history(page: Page): Locator {
@@ -66,6 +79,7 @@ function history(page: Page): Locator {
 }
 
 test("restores the Product reading position after switching presentation @product-browser", async ({
+  fixture,
   page,
 }) => {
   await withE2EDb((pool) =>
@@ -94,6 +108,7 @@ test("restores the Product reading position after switching presentation @produc
     const anchor = transcript.getByText("Project discussion entry 20", {
       exact: true,
     });
+
     await expect
       .poll(async () => {
         if (await anchor.count()) return true;
@@ -101,8 +116,10 @@ test("restores the Product reading position after switching presentation @produc
           const earlier = element.querySelector<HTMLButtonElement>(
             '[data-testid="transcript-earlier"]',
           );
+
           if (earlier && !earlier.disabled) earlier.click();
         });
+
         return false;
       })
       .toBe(true);
@@ -175,6 +192,7 @@ async function observeRunChanges(page: Page, runId: string): Promise<void> {
 
 for (const surface of ["agent", "node"] as const) {
   test(`${surface} history publishes a slow initial response during live updates without concurrent reloads`, async ({
+    fixture,
     page,
   }) => {
     const runId = surface === "agent" ? fixture.agentRunId : fixture.flowRunId;
@@ -273,6 +291,7 @@ for (const surface of ["agent", "node"] as const) {
 }
 
 test("agent history distinguishes a failed load from empty history and retries", async ({
+  fixture,
   page,
 }) => {
   let fail = true;
@@ -308,6 +327,7 @@ test("agent history distinguishes a failed load from empty history and retries",
 });
 
 test("main history loads the latest portion, retries an automatic earlier load and respects live reading position", async ({
+  fixture,
   page,
 }) => {
   await withE2EDb(async (pool) => {
@@ -602,6 +622,7 @@ test("main history loads the latest portion, retries an automatic earlier load a
 
 for (const surface of ["agent", "node"] as const) {
   test(`${surface} transcript renders a large complete tool and its following message without empty preview cards`, async ({
+    fixture,
     page,
   }) => {
     const runId = surface === "agent" ? fixture.agentRunId : fixture.flowRunId;
@@ -722,6 +743,7 @@ for (const surface of ["agent", "node"] as const) {
     await scrollWithinDocument(reading, 0.35);
     await expect(reading).toBeInViewport();
     const before = (await reading.boundingBox())!.y;
+    const documentStart = await page.evaluate(() => performance.timeOrigin);
 
     await compact.evaluate((button: HTMLButtonElement) =>
       button.focus({ preventScroll: true }),
@@ -744,10 +766,17 @@ for (const surface of ["agent", "node"] as const) {
     await detailed.press("Space");
     await expect(detailed).toHaveAttribute("aria-pressed", "true");
     await expect(transcript).toContainText("first boundary result");
+    expect(new URL(page.url()).searchParams.get("transcriptView")).toBe(
+      "detailed",
+    );
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(
+      documentStart,
+    );
   });
 }
 
 test("an edit within the latest window renders with only the latest-page request", async ({
+  fixture,
   page,
 }) => {
   await page.goto(`/runs/${fixture.agentRunId}`);
@@ -774,6 +803,7 @@ test("an edit within the latest window renders with only the latest-page request
 });
 
 test("a newer visible-window response wins over the older latest snapshot in the same refresh", async ({
+  fixture,
   page,
 }) => {
   await page.goto(`/runs/${fixture.agentRunId}`);
@@ -855,6 +885,7 @@ const packagedExplanation =
 const compactPrompt = `Task <unsafe>\n${"Describe the requested implementation precisely. ".repeat(60)}\n## Packaged skills\n${packagedExplanation}\n${Array.from({ length: 21 }, (_, i) => `- skill-${i}: \`workspace/skill-${i}/SKILL.md\``).join("\n")}\nEnd of original prompt.`;
 
 async function seedUserPrompts(
+  fixture: HistoryFixture,
   contents: readonly string[],
   node = false,
 ): Promise<string[]> {
@@ -885,17 +916,24 @@ function userRow(page: Page, id: string): Locator {
 
 for (const surface of ["agent", "node"] as const) {
   test(`${surface} long USER disclosures preserve exact content, URL and keyboard access`, async ({
+    fixture,
     page,
     context,
   }) => {
     const ids = await seedUserPrompts(
+      fixture,
       [compactPrompt, "clarification", compactPrompt],
       surface === "node",
     );
     const runId = surface === "node" ? fixture.flowRunId : fixture.agentRunId;
 
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-    await page.goto(`/runs/${runId}`);
+    const liveRefresh = waitForRouteRefresh(
+      page,
+      (url) => url.pathname === `/runs/${runId}`,
+    );
+
+    await page.goto(`/runs/${runId}?unrelated=value#anchor`);
     const first = userRow(page, ids[0]);
     const repeat = userRow(page, ids[2]);
     const preview = first.getByTestId("user-message-preview");
@@ -924,6 +962,12 @@ for (const surface of ["agent", "node"] as const) {
       compactPrompt,
     );
     const summary = first.locator("summary").first();
+    // Seed history once before toggling, without starting another router update.
+    const entry = await page.evaluate(() => {
+      window.history.replaceState({ ...window.history.state, retained: 7 }, "");
+
+      return { origin: performance.timeOrigin, length: window.history.length };
+    });
 
     await summary.focus();
     await page.keyboard.press("Enter");
@@ -936,16 +980,17 @@ for (const surface of ["agent", "node"] as const) {
     await expect(skills).toContainText("workspace/skill-20/SKILL.md");
     await expect(first).toContainText("Task <unsafe>");
     await expect(first.locator("unsafe")).toHaveCount(0);
-    await page.evaluate(() => {
-      const url = new URL(window.location.href);
-
-      url.searchParams.set("unrelated", "value");
-      url.hash = "anchor";
-      window.history.replaceState({ retained: 7 }, "", url);
-    });
+    await liveRefresh;
+    await expect(skills).toHaveAttribute("open", "");
     await summary.click();
     await expect(first.locator("details").first()).not.toHaveAttribute("open");
-    expect(await page.evaluate(() => window.history.state.retained)).toBe(7);
+    expect(
+      await page.evaluate(() => ({
+        origin: performance.timeOrigin,
+        length: window.history.length,
+        retained: window.history.state.retained,
+      })),
+    ).toEqual({ ...entry, retained: 7 });
     expect(new URL(page.url()).searchParams.get("unrelated")).toBe("value");
     expect(new URL(page.url()).hash).toBe("#anchor");
     await summary.click();
@@ -967,12 +1012,13 @@ for (const surface of ["agent", "node"] as const) {
 }
 
 test("bounded USER expansion and copying use the real full-content endpoint once", async ({
+  fixture,
   page,
   context,
 }) => {
   const original =
     compactPrompt + "\n" + "Full retained content. ".repeat(30_000);
-  const [id] = await seedUserPrompts([original]);
+  const [id] = await seedUserPrompts(fixture, [original]);
   const requests: Request[] = [];
 
   page.on("request", (request) => {
@@ -1006,9 +1052,10 @@ test("bounded USER expansion and copying use the real full-content endpoint once
 });
 
 test("clipboard refusal stays retryable without false copied feedback", async ({
+  fixture,
   page,
 }) => {
-  const [id] = await seedUserPrompts([compactPrompt]);
+  const [id] = await seedUserPrompts(fixture, [compactPrompt]);
 
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "clipboard", {

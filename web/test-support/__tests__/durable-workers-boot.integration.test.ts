@@ -42,7 +42,7 @@ import {
   startMainAndBrainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
-import { postgresDiagnostics } from "@/test-support/production-fault-fixture";
+import { retainWorkerPostgresDiagnostics } from "@/test-support/production-fault-fixture";
 import {
   startRealSupervisor,
   type RealSupervisor,
@@ -57,12 +57,12 @@ import {
   fixturePrompt,
   seedAdmin,
   seedAgentDefinition,
-  seedFlowTask,
   seedPlatformRunner,
   seedProjectRepo,
   WORKER_ADMIN,
   type SeededProject,
 } from "@/test-support/durable-workers-seed";
+import { seedFlowTask } from "@/test-support/durable-flow-task";
 import {
   awaitOwnedPrompt,
   poll,
@@ -226,17 +226,8 @@ const domains: DomainRow[] = [
 ];
 
 describe("P0-2 durable workers in the production web boot", () => {
-  beforeEach(({ onTestFailed, task }) => {
-    onTestFailed(async () => {
-      if (!testDatabase) return;
-      const diagnostics = await postgresDiagnostics(testDatabase);
-
-      await writeFile(
-        path.join(logs, `durable-workers-postgres-${task.id}.json`),
-        JSON.stringify({ test: task.name, ...diagnostics }, null, 2),
-        { mode: 0o600 },
-      );
-    }, 30_000);
+  beforeEach((context) => {
+    retainWorkerPostgresDiagnostics(context, testDatabase, logs);
   });
 
   beforeAll(async () => {
@@ -554,6 +545,18 @@ describe("P0-2 durable workers in the production web boot", () => {
           .from(schema.runs)
           .where(eq(schema.runs.taskLaunchIntentId, accepted.intentId)),
       ).toHaveLength(1);
+      const [launched] = await testDatabase.db
+        .select({
+          number: schema.tasks.number,
+          attempt: schema.tasks.attemptNumber,
+          next: schema.projects.nextTaskNumber,
+        })
+        .from(schema.tasks)
+        .innerJoin(schema.projects, eq(schema.projects.id, schema.tasks.projectId))
+        .where(eq(schema.tasks.id, target.taskId));
+
+      expect(launched.attempt).toBe(1);
+      expect(launched.next).toBeGreaterThan(launched.number);
       const commands = await poll(
         async () => {
           const rows = await testDatabase.db

@@ -1,6 +1,10 @@
 import type { Pool } from "pg";
 
-import { readMigrationFiles, type MigrationConfig } from "drizzle-orm/migrator";
+import {
+  readMigrationFiles,
+  type MigrationConfig,
+  type MigrationMeta,
+} from "drizzle-orm/migrator";
 import { NodePgSession } from "drizzle-orm/node-postgres";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
@@ -30,10 +34,32 @@ export async function retireIdleTestDatabaseSessions(
   }
 }
 
-/** Preserve Drizzle's ledger/transaction semantics with one pending-lineage submission. */
-export async function migrateTestDatabase(
+type Pending = readonly MigrationMeta[];
+
+function* individualFiles(pending: Pending): Iterable<Pending> {
+  for (const migration of pending) yield [migration];
+}
+
+/** Keep only one file and its ledger insertion in the outgoing SQL buffer. */
+export function migrateTestDatabaseByFile(
   pool: Pool,
   config: MigrationConfig,
+): Promise<TestDatabaseMigrationReceipt> {
+  return applyTestMigrations(pool, config, individualFiles);
+}
+
+/** Submit a whole pending lineage at once for the paired fixture. */
+export function migrateTestDatabase(
+  pool: Pool,
+  config: MigrationConfig,
+): Promise<TestDatabaseMigrationReceipt> {
+  return applyTestMigrations(pool, config, (pending) => [pending]);
+}
+
+async function applyTestMigrations(
+  pool: Pool,
+  config: MigrationConfig,
+  groups: (pending: Pending) => Iterable<Pending>,
 ): Promise<TestDatabaseMigrationReceipt> {
   const startedAt = Date.now();
   const migrations = readMigrationFiles(config);
@@ -71,21 +97,23 @@ export async function migrateTestDatabase(
 
     await session.transaction(async (transaction) => {
       if (pending.length === 0) return;
-      const batch = sql.join(
-        pending.flatMap((migration) => [
-          // PostgreSQL simple-query batches cannot bind values. Drizzle's own
-          // string escaping preserves the source-derived hash as a SQL literal.
-          // A newline before the terminator also closes trailing SQL comments.
-          sql.raw(`${migration.sql.join("\n")}\n;`),
-          sql`INSERT INTO ${ledger} ("hash", "created_at") VALUES (
+      for (const group of groups(pending)) {
+        const batch = sql.join(
+          group.flatMap((migration) => [
+            // PostgreSQL simple-query batches cannot bind values. Drizzle's own
+            // string escaping preserves the source-derived hash as a SQL literal.
+            // A newline before the terminator also closes trailing SQL comments.
+            sql.raw(`${migration.sql.join("\n")}\n;`),
+            sql`INSERT INTO ${ledger} ("hash", "created_at") VALUES (
           ${sql.raw(dialect.escapeString(migration.hash))},
           ${sql.raw(String(migration.folderMillis))}
         );`,
-        ]),
-        sql.raw("\n"),
-      );
+          ]),
+          sql.raw("\n"),
+        );
 
-      await transaction.execute(batch);
+        await transaction.execute(batch);
+      }
     });
   } catch (error) {
     logger.error(

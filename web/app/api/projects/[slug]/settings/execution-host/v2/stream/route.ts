@@ -22,7 +22,7 @@ export async function GET(request: Request, { params }: ProjectBindingRouteConte
     const readRevision = async () => (await getProjectBindingSettings(db, scope, request.url)).body.viewRevision;
     const initial = await readRevision();
     const close = new AbortController();
-    const signal = streamAbortSignal(request.signal, close.signal);
+    const signal = streamAbortSignal(request, close.signal);
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         const emit = (data: object) => controller.enqueue(encoder.encode(sseFrame({ data })));

@@ -24,7 +24,10 @@ import {
   type StartedPostgresTestDb,
 } from "../pg-container";
 import { holdDatabaseWrite } from "../fault-barriers";
-import { migrateTestDatabase } from "../migrate-test-database";
+import {
+  migrateTestDatabase,
+  migrateTestDatabaseByFile,
+} from "../migrate-test-database";
 import {
   INVOCATION_CONTAINER_LABEL,
   invocationFromEnvironment,
@@ -468,6 +471,11 @@ describe("shared Testcontainers Postgres helper", () => {
     });
 
     databases.push(standard);
+    const bounded = await startBarePostgresTestDb({
+      databaseName: "test_support_by_file",
+    });
+
+    databases.push(bounded);
     const configs: readonly (MigrationConfig & {
       migrationsTable: "__drizzle_migrations" | "__drizzle_brain_migrations";
     })[] = [
@@ -524,6 +532,20 @@ describe("shared Testcontainers Postgres helper", () => {
       expect(await migrationCatalog(batched.pool)).toEqual(
         await migrationCatalog(standard.pool),
       );
+      if (ledger === "__drizzle_migrations") {
+        const files = await migrateTestDatabaseByFile(bounded.pool, config);
+
+        expect(files.querySubmissions).toBe(source.length + 5);
+        expect(files.querySubmissions).toBeLessThan(standardSubmissions);
+        expect(await migrationLedger(bounded.pool, ledger)).toEqual(expected);
+        expect(await migrationCatalog(bounded.pool)).toEqual(
+          await migrationCatalog(standard.pool),
+        );
+        const repeated = await migrateTestDatabaseByFile(bounded.pool, config);
+
+        expect(repeated.querySubmissions).toBe(5);
+        expect(await migrationLedger(bounded.pool, ledger)).toEqual(expected);
+      }
       const reapplied = await migrateTestDatabase(batched.pool, config);
 
       expect(reapplied.querySubmissions).toBe(5);
@@ -533,6 +555,9 @@ describe("shared Testcontainers Postgres helper", () => {
       "SELECT id, name, email, password_hash, role, must_change_password FROM users ORDER BY id";
 
     expect((await batched.pool.query<AdminSeed>(adminSql)).rows).toEqual(
+      (await standard.pool.query<AdminSeed>(adminSql)).rows,
+    );
+    expect((await bounded.pool.query<AdminSeed>(adminSql)).rows).toEqual(
       (await standard.pool.query<AdminSeed>(adminSql)).rows,
     );
     const invalid = await mkdtemp(join(tmpdir(), "test-migration-rollback-"));
@@ -570,29 +595,34 @@ describe("shared Testcontainers Postgres helper", () => {
         join(invalid, "0001_failure.sql"),
         "ALTER TABLE migration_rollback_probe ADD COLUMN added text;\n--> statement-breakpoint\nSELECT 1 / 0;\n",
       );
-      await expect(
-        migrateTestDatabase(batched.pool, {
-          migrationsFolder: invalid,
-          migrationsSchema: "rollback_checks",
-        }),
-      ).rejects.toMatchObject({ cause: { code: "22012" } });
-      expect(
-        (
-          await batched.pool.query<{ relation: string | null }>(
-            "SELECT to_regclass('migration_rollback_probe') AS relation",
-          )
-        ).rows,
-      ).toEqual([{ relation: null }]);
-      expect(
-        (
-          await batched.pool.query<{ hash: string }>(
-            "SELECT hash FROM rollback_checks.__drizzle_migrations",
-          )
-        ).rows,
-      ).toEqual([]);
-      expect(
-        await migrationLedger(batched.pool, "__drizzle_migrations"),
-      ).toEqual(await migrationLedger(standard.pool, "__drizzle_migrations"));
+      for (const [pool, apply] of [
+        [batched.pool, migrateTestDatabase],
+        [bounded.pool, migrateTestDatabaseByFile],
+      ] as const) {
+        await expect(
+          apply(pool, {
+            migrationsFolder: invalid,
+            migrationsSchema: "rollback_checks",
+          }),
+        ).rejects.toMatchObject({ cause: { code: "22012" } });
+        expect(
+          (
+            await pool.query<{ relation: string | null }>(
+              "SELECT to_regclass('migration_rollback_probe') AS relation",
+            )
+          ).rows,
+        ).toEqual([{ relation: null }]);
+        expect(
+          (
+            await pool.query<{ hash: string }>(
+              "SELECT hash FROM rollback_checks.__drizzle_migrations",
+            )
+          ).rows,
+        ).toEqual([]);
+        expect(await migrationLedger(pool, "__drizzle_migrations")).toEqual(
+          await migrationLedger(standard.pool, "__drizzle_migrations"),
+        );
+      }
       const fullJournal = JSON.parse(
         await readFile(join(invalid, "meta/_journal.json"), "utf8"),
       ) as { entries: { idx: number; when: number; tag: string }[] };

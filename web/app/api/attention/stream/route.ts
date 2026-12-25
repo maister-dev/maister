@@ -262,7 +262,7 @@ export async function GET(req: NextRequest): Promise<Response> {
   const encoder = new TextEncoder();
   const startedAt = Date.now();
   const cancelController = new AbortController();
-  const signal = streamAbortSignal(req.signal, cancelController.signal);
+  const signal = streamAbortSignal(req, cancelController.signal);
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {

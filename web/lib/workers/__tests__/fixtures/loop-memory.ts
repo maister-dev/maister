@@ -48,6 +48,14 @@ await runWorkerLoop(aborted.signal, async () => {
   assert.fail("an aborted worker must not start work");
 });
 
+const queued = new AbortController();
+const pending = runWorkerLoop(queued.signal, async () => {
+  assert.fail("stopping before the first microtask must cancel queued work");
+});
+
+queued.abort();
+await pending;
+
 const draining = new AbortController();
 let finished = false;
 

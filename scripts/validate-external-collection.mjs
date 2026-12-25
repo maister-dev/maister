@@ -33,6 +33,18 @@ function laneOf(file) {
   return integration ? "integration" : "unit";
 }
 
+export function externalIntegrationFiles(cases = inventory) {
+  return Object.keys(cases)
+    .filter(file => file.startsWith("web/") && laneOf(file) === "integration")
+    .map(file => {
+      assert(/^web\/(app|lib|scripts|test-support|e2e)\/[a-zA-Z0-9_./[\]()-]+\.integration\.test\.ts$/.test(file)
+        && !file.split("/").some(segment => ["", ".", ".."].includes(segment)),
+      "Invalid External integration owner: " + file);
+      return file.slice(4);
+    })
+    .sort();
+}
+
 function* browserCases(suites) {
   for (const suite of suites) {
     yield* browserCases(suite.suites ?? []);

@@ -1,4 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +11,14 @@ import {
   prepareE2eDatabase,
   prepareNativeCompanyBrainDatabase,
 } from "./_seed/prepare-db";
+import {
+  plannedSelection,
+  selectBrowserSeed,
+  selectionArguments,
+  verifySelection,
+} from "./browser-selection";
+import { createBrowserState } from "./owned-state";
+import { childGraceMs, controllerGraceMs } from "./shutdown";
 
 import {
   cleanupTestWorktrees,
@@ -26,6 +36,7 @@ import {
   registerSpawnedProcess,
   removeInvocationContainers,
   removeInvocationRoots,
+  FIXTURE_WATCHDOG,
   releaseInvocation,
   sweepInvocation,
   type Invocation,
@@ -33,11 +44,13 @@ import {
 } from "@/test-support/process-invocation";
 
 const E2E_SHUTDOWN_SIGNALS = ["SIGINT", "SIGTERM"] as const;
-const PLAYWRIGHT_SHUTDOWN_GRACE_MS = 5_000;
 const E2E_INTERRUPTION_EXIT_CODES: Record<E2eShutdownSignal, number> = {
   SIGINT: 130,
   SIGTERM: 143,
 };
+const playwrightCli = createRequire(import.meta.url).resolve(
+  "@playwright/test/cli",
+);
 const logger = pino({ name: "e2e-wrapper" });
 
 export type E2eShutdownSignal = (typeof E2E_SHUTDOWN_SIGNALS)[number];
@@ -50,6 +63,24 @@ export class E2eInvocationInterruptedError extends Error {
   constructor(readonly signal: E2eShutdownSignal) {
     super(`e2e invocation interrupted by ${signal}`);
   }
+}
+
+class E2eChildExitError extends Error {
+  constructor(
+    label: string,
+    readonly code: number,
+  ) {
+    super(`${label} exited with code ${code}`);
+  }
+}
+
+export function e2eFailureExitCode(error: unknown): number {
+  if (error instanceof AggregateError)
+    return e2eFailureExitCode(error.errors[0]);
+  if (error instanceof E2eInvocationInterruptedError)
+    return E2E_INTERRUPTION_EXIT_CODES[error.signal];
+
+  return error instanceof E2eChildExitError ? error.code : 1;
 }
 
 function shutdownSignalFromAbortReason(reason: unknown): E2eShutdownSignal {
@@ -98,11 +129,12 @@ function waitForChildExit(
 export async function terminatePlaywrightChild(
   child: ChildProcess,
   signal: E2eShutdownSignal,
-  graceMs = PLAYWRIGHT_SHUTDOWN_GRACE_MS,
+  graceMs = childGraceMs,
+  requestStop = signalPlaywrightProcessTree,
 ): Promise<void> {
   if (childHasExited(child)) return;
 
-  signalPlaywrightProcessTree(child, signal);
+  requestStop(child, signal);
 
   if (await waitForChildExit(child, graceMs)) return;
 
@@ -179,6 +211,9 @@ export function buildE2ePlaywrightEnvironment(
   const childEnvironment = {
     ...environment,
     DB_URL: databaseUrl,
+    // Browser journeys add their own package sources. Avoid an unrelated
+    // remote Git refresh on boot that would also block application drain.
+    MAISTER_DEFAULT_PACKAGE_SOURCES: "",
     MAISTER_WORKTREES_ROOT: worktreesRoot,
   };
 
@@ -246,11 +281,22 @@ async function mintE2eInvocation(
     "e2e invocation minted",
   );
 
-  return { invocation, environment: invocationEnvironment };
+  return {
+    invocation,
+    environment: {
+      ...invocationEnvironment,
+      MAISTER_E2E_STATE_ROOT: await createBrowserState(invocation),
+    },
+  };
 }
 
 function runE2eChild(
-  command: { program: string; args: readonly string[]; label: string },
+  command: {
+    program: string;
+    args: readonly string[];
+    label: string;
+    requestStop?: typeof signalPlaywrightProcessTree;
+  },
   environment: NodeJS.ProcessEnv,
   signal: AbortSignal | undefined,
   registerChild: (child: ChildProcess) => Promise<unknown>,
@@ -278,18 +324,33 @@ function runE2eChild(
         },
         "[FIX:e2e-shutdown] stopping fixture process group before database teardown",
       );
-      void terminatePlaywrightChild(child, interruption).catch(
-        (error: unknown) => {
-          logger.error(
-            {
-              error: error instanceof Error ? error.message : String(error),
-              pid: child.pid ?? null,
-              signal: interruption,
-            },
-            "[FIX:e2e-shutdown] fixture process termination failed",
-          );
-        },
-      );
+      void terminatePlaywrightChild(
+        child,
+        interruption,
+        command.requestStop ? controllerGraceMs : childGraceMs,
+        command.requestStop,
+      ).catch((error: unknown) => {
+        logger.error(
+          {
+            error: error instanceof Error ? error.message : String(error),
+            pid: child.pid ?? null,
+            signal: interruption,
+          },
+          "[FIX:e2e-shutdown] fixture process termination failed",
+        );
+        removeAbortListener();
+        reject(
+          new AggregateError(
+            [
+              new E2eInvocationInterruptedError(
+                shutdownSignalFromAbortReason(signal?.reason),
+              ),
+              error,
+            ],
+            "E2E interruption and fixture termination failed",
+          ),
+        );
+      });
     };
 
     child.once("error", (error) => {
@@ -337,59 +398,151 @@ export async function runE2eInvocation(
 ): Promise<number> {
   const lane = worktreeLaneForE2eArguments(arguments_);
   const worktreesRoot = createTestWorktreesRoot(lane);
-  const nativeCompanyBrain = arguments_.some((argument) =>
-    [
-      "live-company-brain-specialists.spec.ts",
-      "live-stand-specialists.spec.ts",
-    ].includes(path.basename(argument)),
-  );
   let invocationError: unknown;
   let e2eInvocation: E2eInvocation | undefined;
   let testDatabase: StartedPostgresTestDb | undefined;
+  let planned: Awaited<ReturnType<typeof plannedSelection>> | undefined;
+
+  type Phase = "setup" | "collection" | "build" | "playwright" | "cleanup";
+  const phaseMs: Partial<Record<Phase, number>> = {};
+  let phase: Phase = "setup";
+  let verified = false;
+  let started = performance.now();
+
+  // Discovery and result verification both contribute to collection.
+  // Never report a zero for a phase the invocation did not reach.
+  function enter(next: Phase): Phase {
+    const now = performance.now();
+    const previous = phase;
+
+    phaseMs[previous] = (phaseMs[previous] ?? 0) + Math.round(now - started);
+    started = now;
+    phase = next;
+
+    return previous;
+  }
 
   try {
-    e2eInvocation = await mintE2eInvocation(environment, lane);
-    testDatabase = await startBarePostgresTestDb({
-      databaseName: "maister_e2e",
-      lane: "e2e",
-      // Real recursive sessions can retain more output than the normal tmpfs.
-      ...(nativeCompanyBrain ? { storage: "volume" } : {}),
-    });
     throwIfE2eInvocationInterrupted(signal);
+    e2eInvocation = await mintE2eInvocation(environment, lane);
+    const { invocation } = e2eInvocation;
+    const discovery = arguments_.some((argument) =>
+      ["--list", "--help", "-h"].includes(argument),
+    );
+    // Config evaluation validates DB_URL even for collection. Never forward
+    // a developer database or start a server for a metadata-only command.
+    let databaseUrl = "postgresql://collection.invalid/metadata";
 
-    const prepareDatabase = nativeCompanyBrain
-      ? prepareNativeCompanyBrainDatabase
-      : prepareE2eDatabase;
+    logger.info(
+      {
+        invocationId: invocation.id,
+        event: "browser-worktrees",
+        worktreesRoot,
+      },
+      "browser worktree ownership",
+    );
+    const stateRoot = e2eInvocation.environment.MAISTER_E2E_STATE_ROOT;
+    const args = selectionArguments(discovery ? [] : arguments_);
 
-    await prepareDatabase(
-      testDatabase.databaseUrl,
-      // The SAME root the Playwright env below gets — seeding somewhere the
-      // app cannot reach is the whole defect this argument closes.
-      buildE2eMigrationEnvironment(
-        environment,
+    if (!discovery) {
+      const collectionEnvironment = buildE2ePlaywrightEnvironment(
+        {
+          ...environment,
+          ...e2eInvocation.environment,
+          MAISTER_E2E_SELECTION_PHASE: "discovery",
+        },
+        databaseUrl,
+        worktreesRoot,
+      );
+
+      enter("collection");
+      planned = await plannedSelection(stateRoot, () =>
+        runE2eChild(
+          {
+            program: process.execPath,
+            args: [playwrightCli, "test", ...args.discovery],
+            label: "Playwright collection",
+          },
+          collectionEnvironment,
+          signal,
+          (child) =>
+            registerSpawnedProcess(
+              invocation,
+              e2eProcessRecord(invocation, lane, "playwright"),
+              child,
+            ),
+        ),
+      );
+      throwIfE2eInvocationInterrupted(signal);
+      enter("setup");
+      const seed = selectBrowserSeed(planned.owners);
+
+      logger.info(
+        { invocationId: invocation.id, seed, ...planned },
+        "browser selection",
+      );
+      testDatabase = await startBarePostgresTestDb({
+        databaseName: "maister_e2e",
+        lane: "e2e",
+        // Real recursive sessions can retain more output than the normal tmpfs.
+        ...(seed === "native" ? { storage: "volume" } : {}),
+      });
+      throwIfE2eInvocationInterrupted(signal);
+
+      const prepareDatabase =
+        seed === "native"
+          ? prepareNativeCompanyBrainDatabase
+          : prepareE2eDatabase;
+
+      const migrationEnvironment = buildE2eMigrationEnvironment(
+        { ...environment, ...e2eInvocation.environment },
         testDatabase.databaseUrl,
         worktreesRoot,
-      ),
-    );
-    throwIfE2eInvocationInterrupted(signal);
+      );
 
-    const { invocation } = e2eInvocation;
+      await prepareDatabase(async (args, label) => {
+        throwIfE2eInvocationInterrupted(signal);
+        const code = await runE2eChild(
+          {
+            program: process.execPath,
+            args: ["--import", FIXTURE_WATCHDOG, "--import", "tsx", ...args],
+            label,
+          },
+          migrationEnvironment,
+          signal,
+          async (child) => {
+            await registerSpawnedProcess(
+              invocation,
+              e2eProcessRecord(invocation, lane, "fixture"),
+              child,
+            );
+            logger.info(
+              {
+                event: "browser-preparation",
+                invocationId: invocation.id,
+                childPid: child.pid,
+                label,
+              },
+              "registered browser preparation child",
+            );
+          },
+        );
+
+        if (code !== 0) throw new E2eChildExitError(label, code);
+      });
+      throwIfE2eInvocationInterrupted(signal);
+      databaseUrl = testDatabase.databaseUrl;
+    }
 
     const childEnvironment = {
-      ...buildE2ePlaywrightEnvironment(
-        environment,
-        testDatabase.databaseUrl,
-        worktreesRoot,
-      ),
+      ...buildE2ePlaywrightEnvironment(environment, databaseUrl, worktreesRoot),
       ...e2eInvocation.environment,
+      MAISTER_E2E_SELECTION_PHASE: "execution",
     };
 
     // Keep compilation outside Playwright's server readiness deadline.
-    if (
-      !arguments_.some((argument) =>
-        ["--list", "--help", "-h"].includes(argument),
-      )
-    ) {
+    if (!discovery) {
+      enter("build");
       const buildExit = await runE2eChild(
         {
           program: process.execPath,
@@ -406,15 +559,32 @@ export async function runE2eInvocation(
           ),
       );
 
-      if (buildExit !== 0) return buildExit;
+      if (buildExit !== 0) {
+        invocationError = new E2eChildExitError(
+          "Production Web build",
+          buildExit,
+        );
+
+        return buildExit;
+      }
       throwIfE2eInvocationInterrupted(signal);
     }
 
-    return await runE2eChild(
+    enter("playwright");
+    const playwrightExit = await runE2eChild(
       {
-        program: "pnpm",
-        args: ["exec", "playwright", "test", ...arguments_],
+        program: process.execPath,
+        args: [
+          playwrightCli,
+          "test",
+          ...(discovery ? arguments_ : args.execution),
+        ],
         label: "Playwright",
+        // Playwright's SigIntWatcher drains workers and stops the owned server.
+        // Keep the outer exit code tied to the original interruption.
+        requestStop: (controller) => {
+          controller.kill("SIGINT");
+        },
       },
       childEnvironment,
       signal,
@@ -425,11 +595,24 @@ export async function runE2eInvocation(
           child,
         ),
     );
+
+    if (playwrightExit !== 0)
+      invocationError = new E2eChildExitError("Playwright", playwrightExit);
+
+    if (playwrightExit === 0 && planned) {
+      enter("collection");
+      await verifySelection(stateRoot, planned);
+      verified = true;
+    }
+
+    return playwrightExit;
   } catch (error) {
     invocationError = error;
 
     throw error;
   } finally {
+    const lastPhase = enter("cleanup");
+
     // Retire processes before touching Git; linked worktrees still need their
     // registered parent repositories. Database teardown remains reachable even
     // when quiescence or either root cleanup fails.
@@ -460,6 +643,35 @@ export async function runE2eInvocation(
         result.status === "rejected" ? [result.reason] : [],
       ),
     ];
+
+    phaseMs.cleanup = Math.round(performance.now() - started);
+
+    if (environment.MAISTER_TEST_CI_RECEIPT === "1" && e2eInvocation) {
+      const { invocation } = e2eInvocation;
+
+      try {
+        await writeFile(
+          path.join(invocation.directory, "browser.json"),
+          JSON.stringify({
+            invocation: invocation.id,
+            observation: environment.MAISTER_TEST_OBSERVATION_ID,
+            phaseMs,
+            phase: !verified
+              ? lastPhase
+              : cleanupErrors.length
+                ? "cleanup"
+                : "complete",
+            files: planned?.owners ?? null,
+            digest: planned?.digest ?? null,
+            selected: planned?.count ?? null,
+            cleanupErrors: cleanupErrors.length,
+          }),
+          { flag: "wx", mode: 0o600 },
+        );
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    }
 
     if (cleanupErrors.length > 0) {
       if (invocationError !== undefined) {
@@ -495,11 +707,26 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         }
 
         logger.error(
-          { error: error instanceof Error ? error.message : String(error) },
+          {
+            exitCode: e2eFailureExitCode(error),
+            error: error instanceof Error ? error.message : String(error),
+            causes:
+              error instanceof AggregateError
+                ? error.errors
+                    .slice(0, 8)
+                    .map((cause: unknown) =>
+                      cause instanceof E2eChildExitError
+                        ? cause.message
+                        : cause instanceof Error
+                          ? cause.name
+                          : "unknown",
+                    )
+                : undefined,
+          },
           "e2e wrapper failed",
         );
         process.stderr.write("e2e wrapper failed; inspect preceding logs\n");
-        process.exitCode = 1;
+        process.exitCode = e2eFailureExitCode(error);
       },
     )
     .finally(removeShutdownSignals);

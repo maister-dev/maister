@@ -11,6 +11,7 @@ import { useRouter } from "next/navigation";
 import { WorkspaceIntegrityNotice } from "./workspace-integrity-notice";
 
 import { operationalSafeReasonMessageKey } from "@/lib/agents/operational-reason-presenter";
+import { useIsClient } from "@/lib/use-is-client";
 import { Button } from "@/components/ui/button";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 
@@ -40,7 +41,7 @@ export function OperationalRunResult({
   const ackCleanupRef = useRef<HTMLButtonElement | null>(null);
   const retryCleanupRef = useRef<HTMLButtonElement | null>(null);
   const attention = outcome.continuationAttention;
-  const actionsDisabled = busy || isRefreshing;
+  const actionsDisabled = !useIsClient() || busy || isRefreshing;
 
   async function mutate(
     path: "acknowledge" | "cleanup/retry" | "continuation/retry",

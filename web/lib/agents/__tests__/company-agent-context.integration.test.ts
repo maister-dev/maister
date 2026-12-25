@@ -6,22 +6,16 @@ import type { SessionUser } from "@/lib/authz";
 import type { AgentScheduleInput } from "@/lib/agents/project-links";
 import type { Db } from "@/lib/execution-host/db";
 import type { OperationalWorkspaceContext } from "../operational-context";
-import type { StartedPostgresTestDb } from "@/test-support/pg-container";
+import type {
+  PostgresTestDbTemplate,
+  StartedPostgresTestDb,
+} from "@/test-support/pg-container";
 import type { CompanyAgentExecutionSnapshot } from "../company-agent-execution-types";
 import type { PreparedSpecialistAssignment } from "@/lib/specialist-assignments/types";
 
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import {
-  cp,
-  lstat,
-  mkdir,
-  mkdtemp,
-  readFile,
-  realpath,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { cp, lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
 import { join, resolve, sep } from "node:path";
@@ -35,6 +29,7 @@ import { NextRequest } from "next/server";
 import {
   afterAll,
   beforeAll,
+  beforeEach,
   describe,
   expect,
   it,
@@ -94,6 +89,7 @@ import {
 } from "../company-agent-launch";
 import {
   acceptAgentRetry,
+  type AgentRetryReceipt,
   getAgentRetryOptions,
   getAgentRetryReceipt,
   runAgentRetryAdmissionSweep,
@@ -102,6 +98,8 @@ import { reobserveAgentSession, startAgentSession } from "../launch";
 import * as agentLaunch from "../launch";
 import { startAgentContinuationWorker } from "../continuation-worker";
 import { getCompanyAgentRunHistory } from "../activity-queries";
+
+import { projectCoordinatorSteps } from "./project-coordinator-steps";
 
 import { runReconcileSweep } from "@/lib/reconcile";
 import { wakeParkedCoordinator } from "@/lib/flows/graph/coordinator-wake";
@@ -115,6 +113,12 @@ import { validateOperationalEvidenceReferences } from "@/lib/run-results/operati
 import { decideAgentResult } from "@/lib/run-results/agent-result";
 import * as flowRunner from "@/lib/flows/runner";
 import { poll } from "@/test-support/durable-workers-ledger";
+import {
+  controlResumeCreate,
+  expectAcceptedAgentResume,
+  expectRetriedAgentResume,
+} from "@/test-support/agent-prompt-receipt";
+import { holdDatabaseWrite } from "@/test-support/fault-barriers";
 import { answerAssignmentQuestion } from "@/lib/services/assignment-question-response";
 import { assignmentQuestionReceiptSchema } from "@/lib/specialist-assignments/question-types";
 import { retainDelegatedWorkInTransaction } from "@/lib/specialist-assignments/delegated-intake";
@@ -136,11 +140,6 @@ import {
 import { runSweepTick } from "@/lib/runs/keepalive-sweeper";
 import { readTranscriptPage } from "@/lib/runs/transcript-page";
 import { authorizePeekRun } from "@/lib/runs/peek-read-model";
-import {
-  getHumanTaskAssessmentDraft,
-  recordHumanTaskAssessment,
-} from "@/lib/tasks/human-assessment";
-import { QUALIFICATION_DIMENSIONS } from "@/lib/tasks/qualification-types";
 import { requireActiveUserById } from "@/lib/authz";
 import { GET as companyHistoryGet } from "@/app/api/specialists/[specialistId]/runs/route";
 import { GET as streamGet } from "@/app/api/runs/[runId]/stream/route";
@@ -233,6 +232,10 @@ import { issueUserAccessToken, issueToken } from "@/lib/tokens/issue";
 import { createCompanyCronSchedule } from "@/lib/agents/company-schedules";
 import { createCompanyEventSchedule } from "@/lib/agents/company-event-schedules";
 import { resolveCompanyEventChainDepth } from "@/lib/agents/chain-depth";
+import {
+  ensureDefaultSchedulerJobs,
+  requestSchedulerJobNow,
+} from "@/lib/scheduler/jobs";
 import { runSchedulerTick } from "@/lib/scheduler/tick-service";
 import {
   dispatchDomainEvents,
@@ -291,7 +294,9 @@ import {
 import { loadNativeInputForUser } from "@/lib/orchestrator/native-input-read";
 import { attachAgent, updateAgentLink } from "@/lib/agents/project-links";
 import { enableRevision } from "@/lib/flows/lifecycle";
-import { startMainAndBrainPostgresTestDb } from "@/test-support/pg-container";
+import { startSeededMainAndBrainTemplate } from "@/test-support/pg-container";
+import { occupySchedulerPool } from "@/test-support/scheduler-capacity";
+import { createCompanyContextHome } from "@/test-support/company-context-home";
 import { seedProjectRow } from "@/test-support/execution-host-seed";
 import { git, initRepo } from "@/test-support/git-fixture";
 import { addDetachedWorktree } from "@/lib/worktree";
@@ -301,6 +306,8 @@ import { reconcileRunCostRollups } from "@/lib/runs/cost-rollups";
 import { claimCompanyStop } from "@/lib/runs/stop";
 
 const browserSession = vi.hoisted(() => ({ user: null as SessionUser | null }));
+const resources = new AsyncDisposableStack();
+let catalog: PostgresTestDbTemplate;
 let database: StartedPostgresTestDb;
 let root: string;
 let assignmentInput: PreparedSpecialistAssignment;
@@ -468,16 +475,37 @@ vi.mock("@/lib/authz", async (original) => {
   };
 });
 
-beforeAll(async () => {
-  vi.stubEnv("AUTH_SECRET", "company-agent-knowledge-cursor-fixture");
-  database = await startMainAndBrainPostgresTestDb({
-    databaseName: "company_agent_context",
+async function makeAgentDispatcherDue(): Promise<void> {
+  await ensureDefaultSchedulerJobs({ db: database.db });
+  await requestSchedulerJobNow({
+    db: database.db,
+    jobId: "agent_tick.dispatcher",
   });
-  root = await realpath(
-    await mkdtemp(join(os.tmpdir(), "company-agent-context-")),
-  );
+}
+
+beforeAll(async () => {
+  root = await createCompanyContextHome(resources, "company-agent-context-");
+  vi.stubEnv("AUTH_SECRET", "company-agent-knowledge-cursor-fixture");
   vi.stubEnv("MAISTER_WORKTREES_ROOT", join(root, "worktrees"));
+  catalog = await startSeededMainAndBrainTemplate(
+    { databaseName: "company_agent_context" },
+    seedCompanyCatalog,
+  );
+  resources.defer(() => catalog.stop());
+}, 180000);
+
+beforeEach(async () => {
+  const scenario = await catalog.createDatabase();
+
+  onTestFinished(() => scenario.stop());
+  database = scenario;
+});
+
+async function seedCompanyCatalog(
+  template: StartedPostgresTestDb,
+): Promise<void> {
   vi.spyOn(os, "homedir").mockReturnValue(root);
+  database = template;
   await database.pool.query(
     "INSERT INTO users(id,email,role,account_status) VALUES($1,$2,'admin','active'),($3,$4,'member','active')",
     [
@@ -897,17 +925,9 @@ beforeAll(async () => {
     bindingRevision: 1,
     triggerSource: "manual",
   };
-}, 180000);
+}
 
-afterAll(async () => {
-  try {
-    await database?.stop();
-    if (root) await rm(root, { recursive: true, force: true });
-  } finally {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  }
-});
+afterAll(() => resources.disposeAsync());
 
 describe("company and project intake through the real supervisor and ACP", () => {
   it("IT-CBC-01 fails closed on incomplete work witnesses and retains company source identity after catalog removal", async () => {
@@ -1708,9 +1728,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
           },
         },
       });
-      await database.pool.query(
-        "INSERT INTO execution_host_pressure(execution_host_id,pressured_since) SELECT id,now() FROM execution_hosts WHERE kind='local_direct' AND retired_at IS NULL ON CONFLICT DO NOTHING",
-      );
+      const releaseEventSlot = await occupySchedulerPool(database, "agent");
       expect(await dispatchDomainEvents({ db })).toMatchObject({ failures: 0 });
       expect(
         (
@@ -1744,7 +1762,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
           },
         ],
       });
-      await database.pool.query("DELETE FROM execution_host_pressure");
+      await releaseEventSlot();
       expect(
         await tryStartRun(eventAttempts[0]!.reserved_run_id, { db }),
       ).toMatchObject({ started: true });
@@ -1797,7 +1815,6 @@ describe("company and project intake through the real supervisor and ACP", () =>
         ).toBe(404);
       } finally {
         await revokeAgentRunToken(eventContextCredential.tokenId, db);
-        await database.pool.query("DELETE FROM execution_host_pressure");
         await startAgentSession(eventAttempts[0]!.reserved_run_id, {
           db,
           executionHosts: hosts,
@@ -1921,9 +1938,8 @@ describe("company and project intake through the real supervisor and ACP", () =>
         "UPDATE agent_schedules SET enabled=true,cron_expr='invalid source',company_config_revision=company_config_revision+1,next_fire_at=clock_timestamp()-interval '1 day' WHERE id=$1",
         [poisonCron.scheduleId],
       );
-      await database.pool.query(
-        "INSERT INTO execution_host_pressure(execution_host_id,pressured_since) SELECT id,now() FROM execution_hosts WHERE kind='local_direct' AND retired_at IS NULL ON CONFLICT DO NOTHING",
-      );
+      await makeAgentDispatcherDue();
+      const releaseCronSlot = await occupySchedulerPool(database, "agent");
       const cronTicks = await Promise.all([
         runSchedulerTick({ jobKind: "agent_tick" }),
         runSchedulerTick({ jobKind: "agent_tick" }),
@@ -1982,7 +1998,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
       });
 
       expect(pendingCron.duplicate).toBe(true);
-      await database.pool.query("DELETE FROM execution_host_pressure");
+      await releaseCronSlot();
       await wakePendingSpecialistAssignment(db, pendingCron);
       await vi.waitFor(
         async () => {
@@ -2505,10 +2521,30 @@ describe("company and project intake through the real supervisor and ACP", () =>
       expect((await submit(null)).status).toBe(401);
       const recoveryKey = randomUUID();
 
-      await localHost({ db, transport: createLocalDirectTransport() });
+      const host = await localHost({
+        db,
+        transport: createLocalDirectTransport(),
+      });
+
       await database.pool.query(
-        "INSERT INTO execution_host_pressure(execution_host_id,pressured_since) SELECT id,now() FROM execution_hosts WHERE kind='local_direct' AND retired_at IS NULL ON CONFLICT DO NOTHING",
+        "INSERT INTO execution_host_pressure(execution_host_id,pressured_since) VALUES ($1,now())",
+        [host.id],
       );
+      try {
+        const refused = await submit(token.secret, body, randomUUID());
+
+        expect(refused.status).toBe(503);
+        expect(await refused.json()).toMatchObject({
+          code: "EXECUTOR_UNAVAILABLE",
+          details: { reason: "host_pressured" },
+        });
+      } finally {
+        await database.pool.query(
+          "DELETE FROM execution_host_pressure WHERE execution_host_id=$1",
+          [host.id],
+        );
+      }
+      const releaseRecoverySlot = await occupySchedulerPool(database, "agent");
       const recovery = await createCompanyGrants(db, administratorId, {
         principalKind: "user",
         principalId: userId,
@@ -2576,7 +2612,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
 
         await db.transaction(settle.apply);
       } finally {
-        await database.pool.query("DELETE FROM execution_host_pressure");
+        await releaseRecoverySlot();
         await revokeCompanyGrant(db, administratorId, recoveryGrant.id, {
           expectedRevision: recoveryGrant.revision,
           reason: "Release webhook recovery qualification authority",
@@ -2699,8 +2735,9 @@ describe("company and project intake through the real supervisor and ACP", () =>
       );
       expect((await submit(token.secret)).status).toBe(401);
       expect((await submit(rotated.secret)).status).toBe(200);
-      await database.pool.query(
-        "INSERT INTO execution_host_pressure(execution_host_id,pressured_since) SELECT id,now() FROM execution_hosts WHERE kind='local_direct' AND retired_at IS NULL ON CONFLICT DO NOTHING",
+      const releaseIndependentSlot = await occupySchedulerPool(
+        database,
+        "agent",
       );
       const independentKey = randomUUID();
       const independentResponse = await submit(
@@ -2726,9 +2763,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
           )
         ).rows,
       ).toEqual([{ status: "Pending", effects: 0 }]);
-      await database.pool.query(
-        "DELETE FROM execution_host_pressure WHERE execution_host_id IN (SELECT id FROM execution_hosts WHERE kind='local_direct' AND retired_at IS NULL)",
-      );
+      await releaseIndependentSlot();
       expect((await submit(rotated.secret, body, independentKey)).status).toBe(
         200,
       );
@@ -3111,9 +3146,10 @@ describe("company and project intake through the real supervisor and ACP", () =>
             definitionSha256: agentDefinitionSha256(effective.parsed),
           },
         });
+        const createControl = controlResumeCreate(createLocalDirectTransport());
         const hosts = createExecutionHosts({
           db,
-          transport: createLocalDirectTransport(),
+          transport: createControl.transport,
         });
         const receipt = await reserveCompanyAgentRun(
           db,
@@ -4056,29 +4092,13 @@ describe("company and project intake through the real supervisor and ACP", () =>
               )
             ).rows,
           ).toEqual([{ count: 1 }]);
-          const waitForAnsweredPrompt = async (
-            ordinal: number,
-          ): Promise<void> => {
-            await expect
-              .poll(
-                async () =>
-                  (
-                    await database.pool.query(
-                      "SELECT count(*)::int AS count FROM agent_turns turn JOIN execution_commands command ON command.id=turn.command_id WHERE turn.run_id=$1 AND turn.ordinal=$2 AND turn.state='dispatched' AND command.state='accepted'",
-                      [runId, ordinal],
-                    )
-                  ).rows[0].count,
-                { timeout: 30000, interval: 25 },
-              )
-              .toBe(1);
-          };
 
+          await expectAcceptedAgentResume(db, receipt.runId, 2);
           for (
             let completedAnswers = 2;
             completedAnswers < 32;
             completedAnswers += 1
           ) {
-            await waitForAnsweredPrompt(completedAnswers);
             const boundedQuestion = await createOrActivateAssignmentQuestion(
               db,
               { kind: "user", userId },
@@ -4094,6 +4114,26 @@ describe("company and project intake through the real supervisor and ACP", () =>
               { executionHosts: hosts },
             );
 
+            // Hold the real create reply until the independent projector
+            // reaches activation, then exercise its deadline on the same turn.
+            const fault =
+              completedAnswers === 23
+                ? {
+                    activation: await holdDatabaseWrite({
+                      pool: database.pool,
+                      caseId: "IT-CBA-05-activation",
+                      table: "run_session_incarnations",
+                      matches: { run_id: receipt.runId, state: "active" },
+                    }),
+                    reply: createControl.holdNext(receipt.runId),
+                  }
+                : undefined;
+
+            if (fault) {
+              onTestFinished(() => fault.activation.close());
+              onTestFinished(() => fault.reply.release());
+            }
+
             await answerAssignmentQuestion(
               db,
               userId,
@@ -4106,8 +4146,23 @@ describe("company and project intake through the real supervisor and ACP", () =>
                 idempotencyKey: randomUUID(),
               },
             );
+
+            if (fault) {
+              await expectRetriedAgentResume(
+                db,
+                receipt.runId,
+                completedAnswers + 1,
+                fault.activation,
+                fault.reply,
+              );
+            } else {
+              await expectAcceptedAgentResume(
+                db,
+                receipt.runId,
+                completedAnswers + 1,
+              );
+            }
           }
-          await waitForAnsweredPrompt(32);
           const beforeLimit = (
             await database.pool.query(
               "SELECT count(*)::int AS count FROM execution_commands WHERE run_id=$1 AND kind='session.checkpoint'",
@@ -4695,105 +4750,12 @@ describe("company and project intake through the real supervisor and ACP", () =>
       "Record diagnostic qualification evidence",
     );
     const project = await seedProjectRow(database.db, { repoPath: repo });
-    const qualifyCoordinatorTask = async (
-      taskId: string,
-      assessorId: string,
-    ): Promise<void> => {
-      const qualificationScope = {
-        projectId: project.id,
-        taskId,
-        userId: assessorId,
-      };
-      const qualificationDraft = await getHumanTaskAssessmentDraft(
-        db,
-        qualificationScope,
-        { repository: true },
-      );
-
-      expect(qualificationDraft.repository).not.toBeNull();
-      await recordHumanTaskAssessment(db, qualificationScope, {
-        requestKey: randomUUID(),
-        contextToken: qualificationDraft.contextToken,
-        expectedInputRevision: qualificationDraft.expectedInputRevision,
-        expectedQualificationRevision:
-          qualificationDraft.expectedQualificationRevision,
-        repositoryToken: qualificationDraft.repository!.token,
-        requestType: "feature",
-        decision: "ready",
-        checks: QUALIFICATION_DIMENSIONS.map((dimension) => ({
-          dimension,
-          state: dimension === "bug_evidence" ? "not_applicable" : "pass",
-          rationale:
-            dimension === "bug_evidence"
-              ? "This is a diagnostic feature request."
-              : "Reviewed the retained original specialist input, source reservation and evidence-linked result requirement.",
-          evidenceIndexes: [0],
-        })),
-        evidence: [{ kind: "file", path: "README.md" }],
-        nextActions: [],
-      });
-    };
-    const drainProjectTriggerEvents = async (): Promise<void> => {
-      const watermark = (
-        await database.pool.query<{ id: string }>(
-          "SELECT coalesce(max(id),0)::text AS id FROM domain_events",
-        )
-      ).rows[0].id;
-
-      await poll(
-        async () => {
-          expect(await dispatchDomainEvents({ db })).toMatchObject({
-            failures: 0,
-          });
-          const cursor = (
-            await database.pool.query<{ complete: boolean }>(
-              "SELECT cursor_event_id >= $1::bigint AS complete FROM domain_event_consumers WHERE consumer_id='agent_triggers'",
-              [watermark],
-            )
-          ).rows[0];
-
-          return cursor?.complete ? true : null;
-        },
-        30000,
-        `agent_triggers cursor through event ${watermark}`,
-        25,
-      );
-    };
-    const qualifyQueuedCoordinators = async (): Promise<void> => {
-      await drainProjectTriggerEvents();
-      const queued = (
-        await database.pool.query<{ task_id: string }>(
-          `SELECT head.project_task_id AS task_id FROM specialist_assignments head
-       JOIN specialist_input_revisions input ON input.assignment_id=head.id AND input.revision=head.input_revision
-       WHERE head.project_id=$1 AND head.status='queued' AND head.project_task_id IS NOT NULL
-         AND input.standing_definition->'schemaVersion'='2'::jsonb
-         AND NOT EXISTS(SELECT 1 FROM task_launch_intents intent WHERE intent.task_id=head.project_task_id)`,
-          [project.id],
-        )
-      ).rows;
-
-      for (const work of queued)
-        await qualifyCoordinatorTask(work.task_id, administratorId);
-      await drainProjectTriggerEvents();
-    };
-    const driveCoordinatorAssignment = async (
-      assignmentId: string,
-    ): Promise<void> => {
-      const intents = (
-        await database.pool.query<{ id: string }>(
-          `SELECT intent.id FROM task_launch_intents intent JOIN specialist_assignments head
-       ON head.project_task_id=intent.task_id WHERE head.id=$1`,
-          [assignmentId],
-        )
-      ).rows;
-
-      expect(intents).toHaveLength(1);
-      const { prepareTaskLaunchIntent, dispatchTaskLaunchIntent } =
-        await import("@/lib/tasks/launch-dispatch");
-
-      await prepareTaskLaunchIntent(db, intents[0].id);
-      await dispatchTaskLaunchIntent(db, intents[0].id);
-    };
+    const {
+      qualifyCoordinatorTask,
+      drainProjectTriggerEvents,
+      qualifyQueuedCoordinators,
+      driveCoordinatorAssignment,
+    } = projectCoordinatorSteps(database, project.id, administratorId);
 
     await database.pool.query(
       "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
@@ -5576,9 +5538,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
       await database.pool.query(
         "DELETE FROM execution_host_pressure WHERE execution_host_id IN (SELECT id FROM execution_hosts WHERE kind='local_direct' AND retired_at IS NULL)",
       );
-      await database.pool.query(
-        "UPDATE scheduler_jobs SET next_run_at=clock_timestamp()-interval '1 second' WHERE id='agent_tick.dispatcher'",
-      );
+      await makeAgentDispatcherDue();
       expect(await runSchedulerTick({ jobKind: "agent_tick" })).toMatchObject({
         succeededCount: 1,
         failedCount: 0,
@@ -7143,9 +7103,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
           "UPDATE agent_schedules SET next_fire_at=clock_timestamp()-interval '1 second' WHERE id=$1",
           [cronSource.id],
         );
-        await database.pool.query(
-          "UPDATE scheduler_jobs SET next_run_at=clock_timestamp()-interval '1 second' WHERE id='agent_tick.dispatcher'",
-        );
+        await makeAgentDispatcherDue();
         expect(await runSchedulerTick({ jobKind: "agent_tick" })).toMatchObject(
           {
             succeededCount: 1,
@@ -7282,9 +7240,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
       } finally {
         await database.pool.query("DELETE FROM execution_host_pressure");
       }
-      await database.pool.query(
-        "UPDATE scheduler_jobs SET next_run_at=clock_timestamp()-interval '1 second' WHERE id='agent_tick.dispatcher'",
-      );
+      await makeAgentDispatcherDue();
       expect(await runSchedulerTick({ jobKind: "agent_tick" })).toMatchObject({
         succeededCount: 1,
         failedCount: 0,
@@ -7347,9 +7303,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
           "UPDATE agent_schedules SET next_fire_at=clock_timestamp()-interval '1 second' WHERE id=$1",
           [scheduleId],
         );
-        await database.pool.query(
-          "UPDATE scheduler_jobs SET next_run_at=clock_timestamp()-interval '1 second' WHERE id='agent_tick.dispatcher'",
-        );
+        await makeAgentDispatcherDue();
         expect(await runSchedulerTick({ jobKind: "agent_tick" })).toMatchObject(
           {
             succeededCount: 1,
@@ -7458,9 +7412,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
       } finally {
         await database.pool.query("DELETE FROM execution_host_pressure");
       }
-      await database.pool.query(
-        "UPDATE scheduler_jobs SET next_run_at=clock_timestamp()-interval '1 second' WHERE id='agent_tick.dispatcher'",
-      );
+      await makeAgentDispatcherDue();
       expect(await runSchedulerTick({ jobKind: "agent_tick" })).toMatchObject({
         succeededCount: 1,
         failedCount: 0,
@@ -7987,9 +7939,7 @@ describe("company and project intake through the real supervisor and ACP", () =>
       } finally {
         await database.pool.query("DELETE FROM execution_host_pressure");
       }
-      await database.pool.query(
-        "UPDATE scheduler_jobs SET next_run_at=clock_timestamp()-interval '1 second' WHERE id='agent_tick.dispatcher'",
-      );
+      await makeAgentDispatcherDue();
       await runSchedulerTick({ jobKind: "agent_tick" });
       await vi.waitFor(
         async () => {
@@ -12039,10 +11989,35 @@ describe("observation guards, source-bound replacement and execution handoff", (
       recoverGrant = restored.page.items.find(
         (grant) => grant.action === "assignments:recover",
       )!;
-      const receipts = await Promise.all([
-        acceptAgentRetry(db, source.runId, userId, retry),
-        acceptAgentRetry(db, source.runId, userId, retry),
-      ]);
+      // A preview can expire while authority is being revoked and restored.
+      const clock = vi
+        .spyOn(Date, "now")
+        .mockReturnValue(Date.parse(preview.expiresAt));
+
+      let receipts: [AgentRetryReceipt, AgentRetryReceipt];
+
+      try {
+        await expect(
+          acceptAgentRetry(db, source.runId, userId, retry),
+        ).rejects.toMatchObject({ details: { reason: "retry_preview_stale" } });
+        const refreshed = await getAgentRetryOptions(db, source.runId, userId);
+
+        expect(refreshed).toMatchObject({
+          eligible: true,
+          selectedRunnerId: retry.runnerId,
+        });
+        const currentRetry = {
+          ...retry,
+          previewFingerprint: refreshed.previewFingerprint,
+        };
+
+        receipts = await Promise.all([
+          acceptAgentRetry(db, source.runId, userId, currentRetry),
+          acceptAgentRetry(db, source.runId, userId, currentRetry),
+        ]);
+      } finally {
+        clock.mockRestore();
+      }
 
       expect(receipts[0]).toMatchObject({
         intentState: "launched",
@@ -15863,14 +15838,9 @@ describe("context disclosure and retained company execution reads", () => {
       "INSERT INTO project_members(id,project_id,user_id,role) VALUES($1,$2,$3,'member')",
       [randomUUID(), project.id, userId],
     );
-    const first = await reserveCompanyFixtureRun();
-    const second = await reserveCompanyFixtureRun();
-    const hidden = await reserveCompanyFixtureRun({
-      ...assignmentInput,
-      sourceRestrictions: [{ kind: "project_context", projectId: project.id }],
-    });
-
-    for (const fixture of [first, second, hidden]) {
+    async function publishHistory(
+      fixture: Awaited<ReturnType<typeof reserveCompanyFixtureRun>>,
+    ): Promise<void> {
       await database.pool.query(
         "UPDATE runs SET knowledge_access=$2::jsonb WHERE id=$1",
         [
@@ -15891,6 +15861,20 @@ describe("context disclosure and retained company execution reads", () => {
         ],
       );
     }
+
+    // Two visible rows fill the page. The third must be visible to issue a
+    // cursor even after project access removes the newest row.
+    const older = await reserveCompanyFixtureRun();
+    const first = await reserveCompanyFixtureRun();
+    const second = await reserveCompanyFixtureRun();
+    const hidden = await reserveCompanyFixtureRun({
+      ...assignmentInput,
+      sourceRestrictions: [{ kind: "project_context", projectId: project.id }],
+    });
+
+    for (const fixture of [older, first, second, hidden]) {
+      await publishHistory(fixture);
+    }
     await database.pool.query(
       "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
       [project.id, userId],
@@ -15907,25 +15891,7 @@ describe("context disclosure and retained company execution reads", () => {
     expect(page.nextCursor).not.toBeNull();
     const later = await reserveCompanyFixtureRun();
 
-    await database.pool.query(
-      "UPDATE runs SET knowledge_access=$2::jsonb WHERE id=$1",
-      [
-        later.runId,
-        JSON.stringify({
-          schemaVersion: 1,
-          state: "complete",
-          generation: 1,
-          restrictions: [
-            {
-              kind: "assignment_input",
-              assignmentId: later.snapshot.assignment.id,
-              inputRevision: later.snapshot.assignment.inputRevision,
-              inputSha256: later.snapshot.assignment.inputSha256,
-            },
-          ],
-        }),
-      ],
-    );
+    await publishHistory(later);
     const next = await getCompanyAgentRunHistory(database.db, userId, {
       agentId,
       limit: 2,
@@ -15933,14 +15899,8 @@ describe("context disclosure and retained company execution reads", () => {
     });
 
     expect(next.asOf).toBe(page.asOf);
-    expect(
-      next.items.every(
-        (item) =>
-          ![first.runId, second.runId, hidden.runId, later.runId].includes(
-            item.runId,
-          ),
-      ),
-    ).toBe(true);
+    expect(next.items.map((item) => item.runId)).toEqual([older.runId]);
+    expect(next.nextCursor).toBeNull();
     await expect(
       getCompanyAgentRunHistory(database.db, administratorId, { agentId }),
     ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
@@ -17352,6 +17312,13 @@ describe("company terminal evidence and project child dispatch", () => {
         prepareCompanyAgentContext(tx, administratorId, request),
       ),
     ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await expect(
+      database.db.transaction((tx) =>
+        prepareCompanyAgentContext(tx, userId, request),
+      ),
+    ).resolves.toMatchObject({
+      authority: { actor: { kind: "user", id: userId } },
+    });
     await revokeCompanyGrant(database.db, administratorId, grantId, {
       expectedRevision: 1,
       reason: "Admission revoked",
@@ -18687,7 +18654,10 @@ it("AV-06 reserves an installation Run and intersects current project authority 
 
   process.env.MAISTER_MAX_CONCURRENT_AGENTS = "1";
   try {
-    await runSchedulerTick({ jobKind: "agent_tick" });
+    await makeAgentDispatcherDue();
+    expect(await runSchedulerTick({ jobKind: "agent_tick" })).toMatchObject({
+      succeededCount: 1,
+    });
   } finally {
     if (previousCap === undefined)
       delete process.env.MAISTER_MAX_CONCURRENT_AGENTS;
@@ -18998,13 +18968,11 @@ it("AV-06 reserves an installation Run and intersects current project authority 
     const { dispatchCompanyAgentEvents } =
       await import("../company-event-dispatch");
 
-    await database.pool.query(
-      "INSERT INTO execution_host_pressure(execution_host_id,pressured_since) SELECT id,now() FROM execution_hosts WHERE kind='local_direct' AND retired_at IS NULL ON CONFLICT DO NOTHING",
-    );
+    const releaseEventSlot = await occupySchedulerPool(database, "agent");
     try {
       await dispatchCompanyAgentEvents(db, [event]);
     } finally {
-      await database.pool.query("DELETE FROM execution_host_pressure");
+      await releaseEventSlot();
     }
     expect(
       (

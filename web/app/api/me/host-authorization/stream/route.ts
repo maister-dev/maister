@@ -75,7 +75,7 @@ export async function GET(request: Request): Promise<Response> {
       cookie,
     );
     const cancellation = new AbortController();
-    const signal = streamAbortSignal(cancellation.signal, request.signal);
+    const signal = streamAbortSignal(cancellation.signal, request);
     const encoder = new TextEncoder();
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {

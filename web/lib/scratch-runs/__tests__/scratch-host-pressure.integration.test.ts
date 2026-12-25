@@ -7,57 +7,39 @@
 //
 // The send-time `session/resume` of the checkpointed session is A4's residual
 // (owner decision Q2); this suite pins only the classification.
-import type { Db } from "@/lib/execution-host/db";
-import type { ProjectionWorker } from "@/lib/execution-host/events/projection-worker";
 import type { RealSupervisor } from "@/test-support/real-supervisor";
 import type { ScratchLaunchInput } from "@/lib/scratch-runs/types";
 import type { SupervisorFaultProxy } from "@/test-support/supervisor-fault-proxy";
 
-import { randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { promisify } from "node:util";
-
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import * as schema from "@/lib/db/schema";
-import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
-import { canonicalProjectors } from "@/lib/execution-host/events/projection-runtime";
-import { startProjectionWorker } from "@/lib/execution-host/events/projection-worker";
-import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
-import { resetRegistrarStateForTests } from "@/lib/execution-host/registrar";
-import { resetResolverForTests } from "@/lib/execution-host/resolver";
+import {
+  bindScratchSupervisor,
+  scratchRepository,
+  launchOwnedScratch,
+  seedScratchOperator,
+} from "@/test-support/scratch-operator";
+import { ownedTempDirectory } from "@/test-support/worktree-test-root";
 import en from "@/messages/en.json";
 import ru from "@/messages/ru.json";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
-import {
-  startRealSupervisor,
-  useRealSupervisorUrl,
-} from "@/test-support/real-supervisor";
-import { startSupervisorFaultProxy } from "@/test-support/supervisor-fault-proxy";
+import { startRealSupervisor } from "@/test-support/real-supervisor";
 
-const execFileAsync = promisify(execFile);
+const resources = new AsyncDisposableStack();
 const USER_ID = "scratch-host-pressure-user";
 
 vi.mock("@/lib/db/client", () => ({
   getDb: () => db,
   closeDb: async () => {},
 }));
-vi.mock("@/lib/authz", () => ({
-  requireActiveSession: vi.fn(async () => ({
-    id: USER_ID,
-    email: "scratch@test",
-    role: "admin",
-  })),
-  requireProjectAction: vi.fn(async () => undefined),
-  requireProjectActionForUser: vi.fn(async () => undefined),
+vi.mock("@/auth", () => ({
+  auth: async () => ({ user: { id: USER_ID } }),
 }));
 
 type Service = typeof import("@/lib/scratch-runs/service");
@@ -67,23 +49,18 @@ let testDatabase: StartedPostgresTestDb;
 let db: NodePgDatabase<typeof schema>;
 let supervisor: RealSupervisor;
 let proxy: SupervisorFaultProxy;
-let worker: ProjectionWorker;
-let restoreUrl: () => void = () => {};
 let projectId: string;
-const savedEnv: Record<string, string | undefined> = {};
-
-async function git(cwd: string, ...args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync("git", ["-C", cwd, ...args]);
-
-  return stdout;
-}
 
 beforeAll(async () => {
   testDatabase = await startMainPostgresTestDb({
     databaseName: "adr183_scratch_host_pressure",
   });
+  resources.defer(() => testDatabase.stop());
   db = testDatabase.db;
-  const journalDir = await mkdtemp(join(tmpdir(), "adr183-scratch-journal-"));
+  const journalDir = await ownedTempDirectory(
+    resources,
+    "adr183-scratch-journal-",
+  );
 
   supervisor = await startRealSupervisor({
     fixture: "mock-acp-adapter-resumable.mjs",
@@ -101,79 +78,21 @@ beforeAll(async () => {
       MOCK_ACP_HOLD_AFTER_FLOOD: "1",
     },
   });
-  proxy = await startSupervisorFaultProxy(supervisor.url);
-  restoreUrl = useRealSupervisorUrl(proxy.url);
-  resetRegistrarStateForTests();
-  resetResolverForTests();
-  worker = startProjectionWorker({
-    db: db as unknown as Db,
-    projectors: canonicalProjectors,
-  });
+  resources.defer(() => supervisor.kill());
+  proxy = await bindScratchSupervisor(resources, testDatabase, supervisor);
   service = await import("@/lib/scratch-runs/service");
-  for (const key of [
-    "DB_URL",
-    "MAISTER_RUNTIME_ROOT",
-    "MAISTER_WORKTREES_ROOT",
-  ])
-    savedEnv[key] = process.env[key];
-  process.env.DB_URL = testDatabase.container.getConnectionUri();
-  process.env.MAISTER_RUNTIME_ROOT = join(supervisor.runtimeRoot, "runtime");
-  process.env.MAISTER_WORKTREES_ROOT = join(
-    supervisor.runtimeRoot,
-    "worktrees",
-  );
+  const repo = await scratchRepository(supervisor);
 
-  const repo = await mkdtemp(join(supervisor.runtimeRoot, "repo-"));
-  const runnerId = randomUUID();
-
-  await execFileAsync("git", ["init", "-q", "-b", "main", repo]);
-  await git(repo, "config", "user.email", "t@t.local");
-  await git(repo, "config", "user.name", "T");
-  await git(repo, "config", "commit.gpgsign", "false");
-  await writeFile(join(repo, "base.txt"), "base\n");
-  await git(repo, "add", "-A");
-  await git(repo, "commit", "-q", "-m", "base");
-
-  projectId = randomUUID();
-  await db.insert(schema.users).values({
-    id: USER_ID,
-    email: `${USER_ID}@maister.local`,
-    role: "member",
-    accountStatus: "active",
-  });
-  await db
-    .insert(schema.platformAcpRunners)
-    .values(
-      testPlatformRunnerRow(
-        runnerId,
-        "claude",
-      ) as typeof schema.platformAcpRunners.$inferInsert,
-    );
-  await db.insert(schema.platformRuntimeSettings).values({
-    id: "singleton",
-    defaultRunnerId: runnerId,
-  });
-  await db.insert(schema.projects).values({
-    id: projectId,
-    slug: `scratch-${projectId.slice(0, 8)}`,
-    name: "Scratch host pressure",
+  projectId = await seedScratchOperator(db, {
+    userId: USER_ID,
     repoPath: repo,
+    slugPrefix: "scratch",
+    name: "Scratch host pressure",
     taskKey: "SHP",
   });
 }, 240_000);
 
-afterAll(async () => {
-  for (const [key, value] of Object.entries(savedEnv)) {
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
-  await stopRuntimeEventConsumers();
-  restoreUrl();
-  await proxy?.close();
-  await worker?.stop();
-  await supervisor?.kill();
-  await testDatabase?.stop();
-});
+afterAll(() => resources.disposeAsync());
 
 async function hostPressured(): Promise<boolean> {
   const health = (await (
@@ -200,21 +119,15 @@ describe("ADR-183 D3-scratch — a host-parked dialog is classified", () => {
       },
       "hold-events",
     );
-    let launch: Promise<unknown> = Promise.resolve();
+    let launch: Awaited<ReturnType<typeof launchOwnedScratch>>;
 
     try {
-      const staged = service.launchScratchRunStaged({
+      launch = await launchOwnedScratch(
+        service.launchScratchRun,
         body,
-        userId: USER_ID,
-      });
-
-      launch = (async () => {
-        for (;;) {
-          const step = await staged.next();
-
-          if (step.done) return step.value;
-        }
-      })().catch(() => undefined);
+        USER_ID,
+        30_000,
+      );
       await expect
         .poll(hostPressured, { timeout: 30_000, interval: 100 })
         .toBe(true);
@@ -228,19 +141,14 @@ describe("ADR-183 D3-scratch — a host-parked dialog is classified", () => {
         )
         .toBe(true);
     } finally {
-      held.release();
+      if (held.observations.length) held.release();
     }
-    await launch;
-
-    const [run] = await db
-      .select({ id: schema.runs.id })
-      .from(schema.runs)
-      .where(
-        and(
-          eq(schema.runs.projectId, projectId),
-          eq(schema.runs.runKind, "scratch"),
-        ),
-      );
+    expect(held.observations.length).toBeGreaterThan(0);
+    await expect(launch.done).rejects.toMatchObject({
+      code: "ACP_PROTOCOL",
+      details: { reason: "session_checkpointed", cause: "outbox_pressure" },
+    });
+    const run = { id: launch.runId };
     const readDialog = async () =>
       (
         await db

@@ -1,15 +1,13 @@
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { Pool } from "pg";
+import type { PostgresTestDbTemplate } from "./pg-container";
 
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, writeFile, realpath } from "node:fs/promises";
-import os from "node:os";
+import { mkdir, writeFile, rm } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
 
 import { NextRequest } from "next/server";
-import { vi } from "vitest";
+import { vi, onTestFinished } from "vitest";
 
 // Direct route tests own request completion; actual intent binding remains explicit in acceptance cases.
 vi.mock("next/server", async (original) => ({
@@ -17,30 +15,31 @@ vi.mock("next/server", async (original) => ({
   after: vi.fn(),
 }));
 
+import { git } from "./git-fixture";
+import {
+  cleanupTestWorktrees,
+  createTestWorktreesRoot,
+  mkdtempReal,
+} from "./worktree-test-root";
+import { invocationFromEnvironment, registerRoot } from "./process-invocation";
+
 import { awaitTokenAuditWrites } from "@/test-support/token-audit-quiescence";
 import { historicalChildFixtureAdmission } from "@/test-support/queued-delegation";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
-import * as fullSchema from "@/lib/db/schema";
+import * as schema from "@/lib/db/schema";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
-
-// FIXME(any): the delegation suites write seed rows through an untyped schema
-// view because the typed insert builders reject the loose fixture literals.
-// This mirrors test-support/graph-run-seed.ts's single shared cast.
-const schema = fullSchema as unknown as Record<string, any>;
 
 export type DelegationSeedCtx = {
   pool: Pool;
   db: NodePgDatabase;
-  /** A per-suite tmpdir standing in for the package install root. */
+  /** A per-case tmpdir standing in for the package install root. */
   agentsRoot: string;
   projectId: string;
   executorId: string;
-  /** `projects.repo_path` — a real git repo only when `withGitRepo` was set. */
+  /** `projects.repo_path` — a real Git repository for launch scenarios. */
   repoPath: string;
 };
-
-const execFileAsync = promisify(execFile);
 
 /** Enroll a newly seeded live parent using its actual current professional definition. */
 export async function enrollNativeDelegationParent(
@@ -78,67 +77,82 @@ export async function enrollNativeDelegationParent(
  * refusal suites deliberately skip it — they never reach git, and a repo per
  * `beforeEach` is pure cost there.
  */
-export async function initGitRepo(): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "maister-deleg-repo-"));
+async function initGitRepo(): Promise<string> {
+  const dir = await mkdtempReal("maister-deleg-repo-");
 
-  await execFileAsync("git", ["-C", dir, "init", "-q", "-b", "main"]);
-  await execFileAsync("git", ["-C", dir, "config", "user.email", "t@t"]);
-  await execFileAsync("git", ["-C", dir, "config", "user.name", "t"]);
+  onTestFinished(() => rm(dir, { recursive: true, force: true }));
+  await git(dir, "init", "-q", "-b", "main");
+  await git(dir, "config", "user.email", "t@t");
+  await git(dir, "config", "user.name", "t");
   await writeFile(path.join(dir, "README.md"), "seed\n", "utf8");
-  await execFileAsync("git", ["-C", dir, "add", "."]);
-  await execFileAsync("git", ["-C", dir, "commit", "-q", "-m", "seed"]);
+  await git(dir, "add", "--", "README.md");
+  await git(dir, "commit", "-q", "-m", "seed");
 
-  return realpath(dir);
+  return dir;
 }
 
-const TABLES_IN_DELETE_ORDER = [
-  "execution_commands",
-  "domain_events",
-  "run_sessions",
-  "workspaces",
-  "node_attempts",
-  "runs",
-  "task_relations",
-  "tasks",
-  "project_tokens",
-  "agent_project_links",
-  "agents",
-  "project_package_attachments",
-  "package_installs",
-  "flows",
-  "flow_revisions",
-  "projects",
-];
+type DelegationResources = Pick<
+  DelegationSeedCtx,
+  "pool" | "db" | "agentsRoot"
+>;
 
-/**
- * Truncate the delegation working set and seed a fresh project + platform
- * runner + the pinned `test-pkg` package chain the agent effective-definition
- * resolver walks. Returns the context every other helper here takes.
- *
- * Extracted rather than copy-pasted into each suite: the agent-compat replay,
- * the refusal table, and the flow-arm behaviour suites all need the identical
- * fixture, and three drifting copies of it is how a "passing" suite stops
- * testing the thing it names.
- */
-export async function resetDelegationFixture(args: {
-  pool: Pool;
-  db: NodePgDatabase;
-  agentsRoot: string;
-  /** Back `projects.repo_path` with a real git repo (needed to LAUNCH a flow). */
-  withGitRepo?: boolean;
-}): Promise<DelegationSeedCtx> {
-  const { pool, db, agentsRoot } = args;
+// Truncating the Run tables left earlier platform runners and installed files
+// visible to later cases. Only the migrated, immutable template is shared.
+async function openDelegationResources(
+  template: PostgresTestDbTemplate,
+): Promise<DelegationResources> {
+  const database = await template.createDatabase();
 
-  await awaitTokenAuditWrites();
-  await pool.query(
-    `TRUNCATE ${TABLES_IN_DELETE_ORDER.map((table) => `"${table}"`).join(",")} RESTART IDENTITY CASCADE`,
+  onTestFinished(() => database.stop());
+  const agentsRoot = await mkdtempReal("maister-deleg-case-");
+
+  onTestFinished(() => rm(agentsRoot, { recursive: true, force: true }));
+  onTestFinished(awaitTokenAuditWrites);
+
+  return { pool: database.pool, db: database.db, agentsRoot };
+}
+
+/** Admission and read scenarios never need a checkout. */
+export async function startDelegationCase(
+  template: PostgresTestDbTemplate,
+): Promise<DelegationSeedCtx> {
+  return insertDelegationProject(await openDelegationResources(template));
+}
+
+/** Launch scenarios own their repository as well as the package installation. */
+export async function startGitDelegationCase(
+  template: PostgresTestDbTemplate,
+): Promise<DelegationSeedCtx> {
+  const resources = await openDelegationResources(template);
+
+  const repository = await initGitRepo();
+  const worktrees = createTestWorktreesRoot(
+    "vitest",
+    `delegation-${randomUUID()}`,
   );
 
+  // Git needs the parent registry while verifying and retiring its linked trees.
+  // Register last so the worktrees retire before their repository.
+  await mkdir(worktrees, { recursive: true, mode: 0o700 });
+  onTestFinished(() => cleanupTestWorktrees(worktrees));
+  const invocation = invocationFromEnvironment();
+
+  if (invocation) await registerRoot(invocation, worktrees, "worktrees");
+  vi.stubEnv("MAISTER_WORKTREES_ROOT", worktrees);
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+
+  return insertDelegationProject(resources, repository);
+}
+
+async function insertDelegationProject(
+  { pool, db, agentsRoot }: DelegationResources,
+  repository?: string,
+): Promise<DelegationSeedCtx> {
   const projectId = randomUUID();
   const executorId = randomUUID();
-  const repoPath = args.withGitRepo
-    ? await initGitRepo()
-    : `/repos/${projectId}`;
+  const repoPath = repository ?? `/repos/${projectId}`;
 
   await pool.query(
     `INSERT INTO "projects" ("id", "slug", "name", "repo_path", "main_branch", "branch_prefix", "maister_yaml_path", "task_key", "next_task_number")
@@ -154,7 +168,7 @@ export async function resetDelegationFixture(args: {
     ],
   );
 
-  await (db as any)
+  await db
     .insert(schema.platformAcpRunners)
     .values(testPlatformRunnerRow(executorId, "claude"));
   await pool.query(
@@ -208,10 +222,6 @@ export type SeedFlowOptions = {
   schemaVersion?: number;
   engineMin?: string | null;
   engineMax?: string | null;
-  /** Leave `flows.enabled_revision_id` NULL (the broken-pointer refusal). */
-  withoutEnabledRevision?: boolean;
-  /** Insert the flow row but NOT its revision row (the dangling-pointer refusal). */
-  withoutRevisionRow?: boolean;
   manifest?: Record<string, unknown>;
 };
 
@@ -256,28 +266,26 @@ export async function seedFlow(
     "utf8",
   );
 
-  if (!opts.withoutRevisionRow) {
-    await ctx.pool.query(
-      `INSERT INTO "flow_revisions"
+  await ctx.pool.query(
+    `INSERT INTO "flow_revisions"
          ("id", "flow_ref_id", "source", "version_label", "resolved_revision",
           "manifest_digest", "manifest", "schema_version", "engine_min", "engine_max",
           "installed_path", "package_status", "setup_status")
        VALUES ($1, $2, $3, 'v1.0.0', $4, 'digest', $5::jsonb, $6, $7, $8, $9, $10, $11)`,
-      [
-        revisionId,
-        opts.flowRefId,
-        `github.com/acme/${opts.flowRefId}`,
-        opts.resolvedRevision ?? `rev-${opts.flowRefId}`,
-        JSON.stringify(manifest),
-        opts.schemaVersion ?? 1,
-        opts.engineMin ?? null,
-        opts.engineMax ?? null,
-        installedPath,
-        opts.packageStatus ?? "Installed",
-        opts.setupStatus ?? "done",
-      ],
-    );
-  }
+    [
+      revisionId,
+      opts.flowRefId,
+      `github.com/acme/${opts.flowRefId}`,
+      opts.resolvedRevision ?? `rev-${opts.flowRefId}`,
+      JSON.stringify(manifest),
+      opts.schemaVersion ?? 1,
+      opts.engineMin ?? null,
+      opts.engineMax ?? null,
+      installedPath,
+      opts.packageStatus ?? "Installed",
+      opts.setupStatus ?? "done",
+    ],
+  );
 
   await ctx.pool.query(
     `INSERT INTO "flows"
@@ -293,13 +301,30 @@ export async function seedFlow(
       installedPath,
       JSON.stringify(manifest),
       opts.schemaVersion ?? 1,
-      opts.withoutEnabledRevision ? null : revisionId,
+      revisionId,
       opts.enablementState ?? "Enabled",
       opts.trustStatus ?? "trusted",
     ],
   );
 
   return { flowId, revisionId };
+}
+
+/** Keep the revision installed but remove the project's enabled pointer. */
+export async function seedFlowWithoutEnabledRevision(
+  ctx: DelegationSeedCtx,
+  flowRefId: string,
+): Promise<void> {
+  const { flowId, revisionId } = await seedFlow(ctx, { flowRefId });
+  const updated = await ctx.pool.query(
+    "UPDATE flows SET enabled_revision_id = NULL WHERE id = $1 AND project_id = $2 AND enabled_revision_id = $3",
+    [flowId, ctx.projectId, revisionId],
+  );
+
+  if (updated.rowCount !== 1)
+    throw new Error(
+      `Expected the installed revision on delegation fixture Flow ${flowId}`,
+    );
 }
 
 /**

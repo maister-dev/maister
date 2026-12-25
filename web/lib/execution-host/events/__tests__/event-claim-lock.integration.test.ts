@@ -16,6 +16,7 @@ import {
   startRuntimeEventConsumer,
   stopRuntimeEventConsumers,
 } from "@/lib/execution-host/events/consumer";
+import { RuntimeEventWireEnvelopeSchema } from "@/lib/execution-host/runtime-events";
 import { mintAssignment } from "@/lib/execution-host/assignments";
 import { projectRuntimeObject } from "@/lib/execution-host/events/runtime-object-projector";
 import {
@@ -28,6 +29,7 @@ import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { insertScratchEventRun } from "@/test-support/event-ingest-seed";
 
 let testDatabase: StartedPostgresTestDb;
 let db: Db;
@@ -228,6 +230,111 @@ describe("Event ingestion and assignment claim locks", () => {
     }
   });
 
+  it("fills a replay gap behind another ACK owner without replaying the committed prefix", async () => {
+    const streamId = randomUUID();
+    const id = randomUUID();
+    const frames = [0, 1, 2].map((sequence) =>
+      event(String(sequence), {
+        streamId,
+        runId: randomUUID(),
+        assignmentId: randomUUID(),
+        hostSessionId: randomUUID(),
+        eventType: "session.update",
+        payloadSchema: "maister.session.update.v1",
+        payload: { update: { state: "working" } },
+      }),
+    );
+
+    await db.insert(executionEventStreams).values({
+      id,
+      executionHostId: hostId,
+      streamId,
+      state: "active",
+    });
+    try {
+      for (const envelope of [frames[0], frames[2]])
+        await ingestRuntimeEvent({ db, executionHostId: hostId, envelope });
+      const now = new Date();
+      const owner = await claimRuntimeEventStream({
+        db,
+        executionHostId: hostId,
+        owner: "live",
+        now,
+        leaseMs: 100,
+      });
+
+      expect(owner?.afterSequence).toBe("0");
+      const pass = await consumeRuntimeEventStreamOnce({
+        db,
+        executionHostId: hostId,
+        owner: "contender",
+        maxEvents: 1,
+        now: () => now,
+        transport: {
+          async *streamRuntimeEvents({ afterSequence } = {}) {
+            for (const frame of frames.slice(Number(afterSequence ?? -1) + 1))
+              yield RuntimeEventWireEnvelopeSchema.parse(frame);
+          },
+          async acknowledgeRuntimeEvents() {
+            throw new Error("contender cannot ACK");
+          },
+        },
+      });
+
+      expect(pass).toMatchObject({
+        received: 1,
+        duplicates: 0,
+        acknowledged: 0,
+        reconnectReason: "claim_lost",
+      });
+      const [stream] = await db
+        .select()
+        .from(executionEventStreams)
+        .where(eq(executionEventStreams.id, id));
+
+      expect(stream).toMatchObject({
+        claimOwner: "live",
+        lastContiguousSequence: 2n,
+        lastAckConfirmedSequence: null,
+      });
+      // No more frames arrive. The follower must leave the idle read when
+      // the holder's lease ends so the next pass can ACK the committed tail.
+      const idle = await consumeRuntimeEventStreamOnce({
+        db,
+        executionHostId: hostId,
+        owner: "contender",
+        now: () => now,
+        transport: {
+          async *streamRuntimeEvents({ signal, afterSequence } = {}) {
+            expect(afterSequence).toBe("2");
+            if (!signal) throw new Error("missing stream cancellation");
+            await new Promise<void>((resolve) => {
+              if (signal.aborted) return resolve();
+              signal.addEventListener("abort", () => resolve(), { once: true });
+            });
+          },
+          async acknowledgeRuntimeEvents() {
+            throw new Error("idle contender cannot ACK");
+          },
+        },
+      });
+
+      expect(idle).toMatchObject({ received: 0, acknowledged: 0 });
+      expect(
+        await claimRuntimeEventStream({
+          db,
+          executionHostId: hostId,
+          owner: "contender",
+          now: new Date(now.getTime() + 101),
+        }),
+      ).toMatchObject({ afterSequence: "2", acknowledgedThrough: undefined });
+    } finally {
+      await db
+        .delete(executionEventStreams)
+        .where(eq(executionEventStreams.id, id));
+    }
+  });
+
   it("renews a long pass's claim in every batch, while a killed holder's claim still lapses", async () => {
     // ADR-167 amendment 2026-09-25: a pass now stays open under load far
     // longer than the 30 s lease. Each event below lands 20 s of lease time
@@ -324,11 +431,12 @@ describe("Event ingestion and assignment claim locks", () => {
     let projections: Promise<void>[] = [];
     let settled: Promise<PromiseSettledResult<void>[]> | undefined;
 
-    await testDatabase.pool.query(
-      `INSERT INTO runs (id, project_id, run_kind, status, flow_version, flow_revision)
-       VALUES ($1, $2, 'scratch', 'Running', 'scratch', 'object-projection')`,
-      [targetRunId, projectId],
-    );
+    await insertScratchEventRun(testDatabase.db, {
+      id: targetRunId,
+      projectId,
+      status: "Running",
+      flowRevision: "object-projection",
+    });
     await testDatabase.pool.query(
       `INSERT INTO execution_assignments (id, run_id, execution_host_id, epoch, state, placement_reason)
        VALUES ($1, $2, $3, 1, 'active', 'launch')`,
@@ -385,13 +493,14 @@ describe("Event ingestion and assignment claim locks", () => {
 
     try {
       await barrier.query("SELECT pg_advisory_lock(260914, $1)", [key]);
+      // Shared waiters race the insert once the exclusive barrier is lifted.
       await testDatabase.pool.query(
-        `CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id = '${objectId}' THEN PERFORM pg_advisory_xact_lock(260914, ${key}); END IF; RETURN NEW; END $$`,
+        `CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.id = '${objectId}' THEN PERFORM pg_advisory_xact_lock_shared(260914, ${key}); END IF; RETURN NEW; END $$`,
       );
       await testDatabase.pool.query(
         `CREATE TRIGGER ${trigger} BEFORE INSERT ON execution_runtime_objects FOR EACH ROW EXECUTE FUNCTION ${trigger}()`,
       );
-      projections = [0, 1].map(() =>
+      projections = Array.from({ length: 4 }, () =>
         db.transaction((tx) => projectRuntimeObject(tx, storedEvent)),
       );
       settled = Promise.allSettled(projections);
@@ -407,12 +516,9 @@ describe("Event ingestion and assignment claim locks", () => {
           },
           { timeout: 10_000, interval: 25 },
         )
-        .toBe(2);
+        .toBe(projections.length);
       await barrier.query("SELECT pg_advisory_unlock_all()");
-      expect(await settled).toEqual([
-        { status: "fulfilled", value: undefined },
-        { status: "fulfilled", value: undefined },
-      ]);
+      await Promise.all(projections);
       await expect(
         db.transaction((tx) =>
           projectRuntimeObject(tx, {
@@ -457,11 +563,12 @@ describe("Event ingestion and assignment claim locks", () => {
     let ingestion: Promise<unknown> | undefined;
     let claim: Promise<unknown> | undefined;
 
-    await testDatabase.pool.query(
-      `insert into runs (id, project_id, run_kind, status, flow_version, flow_revision)
-       values ($1, $2, 'scratch', 'NeedsInputIdle', 'scratch', 'lock-upgrade')`,
-      [targetRunId, projectId],
-    );
+    await insertScratchEventRun(testDatabase.db, {
+      id: targetRunId,
+      projectId,
+      status: "NeedsInputIdle",
+      flowRevision: "lock-upgrade",
+    });
     await testDatabase.pool.query(
       `insert into execution_assignments
        (id, run_id, execution_host_id, epoch, state, placement_reason, ended_at, released_reason)

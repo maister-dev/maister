@@ -16,13 +16,13 @@
  * `notifications` up front, which is what a reader clicking "Allow" produces.
  */
 
-import type { Browser, Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 
-import { test, expect } from "@playwright/test";
+import { randomUUID } from "node:crypto";
 
-import { loadFixtures, type E2EUserFixture } from "./_seed/fixtures";
+import { expect } from "@playwright/test";
 
-const EMPTY_STORAGE = { cookies: [], origins: [] };
+import { test } from "./_seed/notification-member";
 
 // The panel is page content, read inside <main>: for a moment after a load the
 // page can be in the document twice (web/CLAUDE.md, "A freshly loaded page
@@ -31,29 +31,35 @@ function panel(page: Page) {
   return page.getByRole("main").getByTestId("notifications-panel");
 }
 
-async function signIn(
-  browser: Browser,
-  user: Pick<E2EUserFixture, "email" | "password">,
-): Promise<Page> {
-  const context = await browser.newContext({
-    storageState: EMPTY_STORAGE,
-    // What "Allow" produces. Without it `Notification.requestPermission()`
-    // resolves `default` under automation and the opt-in silently no-ops.
-    permissions: ["notifications"],
-  });
-  const page = await context.newPage();
+async function subscribePair(page: Page): Promise<string[]> {
+  const id = randomUUID();
+  const endpoints = [
+    `https://push.e2e.invalid/${id}-a`,
+    `https://push.e2e.invalid/${id}-b`,
+  ];
+  const created = await page.evaluate(async (urls: string[]) => {
+    const out: number[] = [];
 
-  await page.goto("/login");
-  await page.locator('input[name="email"]').fill(user.email);
-  await page.locator('input[name="password"]').fill(user.password);
-  await page.locator('form button[type="submit"]').click();
-  await page.waitForURL((url) => !url.pathname.startsWith("/login"), {
-    timeout: 60_000,
-  });
+    for (const endpoint of urls) {
+      const response = await fetch("/api/push/subscribe", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          endpoint,
+          keys: { p256dh: "e2e-p256dh", auth: "e2e-auth" },
+        }),
+      });
 
-  return page;
+      out.push(response.status);
+    }
+
+    return out;
+  }, endpoints);
+
+  expect(created).toEqual([201, 201]);
+
+  return endpoints;
 }
-
 test("the service worker is served at / with the scope-widening header", async ({
   page,
 }) => {
@@ -108,99 +114,56 @@ test("E2E-NTF the worker registers at scope / in a real browser", async ({
  * stored endpoints back.
  */
 test("E2E-NTF opt in stores the endpoint for the session user, and revoking removes it", async ({
-  browser,
+  memberPage: page,
 }) => {
-  const fx = loadFixtures().byKey.activityFeed;
-  const page = await signIn(browser, fx.member);
+  await page.goto("/account");
+  await expect(panel(page)).toBeVisible();
 
-  // Measured 2026-09-26: this headless Chromium reads `Notification.permission`
-  // as "denied" whatever the context grants (context-wide or origin-scoped),
-  // and the panel hides the other-browsers count in that state. The count was
-  // only ever seen on the server's markup, before the panel mounted. Pin the
-  // value "Allow" produces, so the reader-visible panel is what is asserted.
-  await page.addInitScript(() => {
-    Object.defineProperty(Notification, "permission", {
-      configurable: true,
-      get: () => "granted",
+  const endpoints = await subscribePair(page);
+
+  // The page reads the stored endpoints back: two browsers registered means
+  // one "other" besides this one.
+  await page.reload();
+  await expect(panel(page)).toContainText("1 other browser");
+
+  // Re-registering the same endpoint is idempotent, not cumulative.
+  const again = await page.evaluate(async (endpoint: string) => {
+    const response = await fetch("/api/push/subscribe", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        endpoint,
+        keys: { p256dh: "rotated", auth: "rotated" },
+      }),
     });
-  });
 
-  try {
-    await page.goto("/account");
-    await expect(panel(page)).toBeVisible();
+    return response.status;
+  }, endpoints[0]);
 
-    const endpoints = [
-      `https://push.e2e.invalid/${Date.now()}-a`,
-      `https://push.e2e.invalid/${Date.now()}-b`,
-    ];
+  expect(again).toBe(201);
+  await page.reload();
+  await expect(panel(page)).toContainText("1 other browser");
 
-    const created = await page.evaluate(async (urls: string[]) => {
-      const out: number[] = [];
+  // REVOKE both.
+  const removed = await page.evaluate(async (urls: string[]) => {
+    const out: number[] = [];
 
-      for (const endpoint of urls) {
-        const response = await fetch("/api/push/subscribe", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            endpoint,
-            keys: { p256dh: "e2e-p256dh", auth: "e2e-auth" },
-          }),
-        });
-
-        out.push(response.status);
-      }
-
-      return out;
-    }, endpoints);
-
-    expect(created).toEqual([201, 201]);
-
-    // The page reads the stored endpoints back: two browsers registered means
-    // one "other" besides this one.
-    await page.reload();
-    await expect(panel(page)).toContainText("1 other browser");
-
-    // Re-registering the same endpoint is idempotent, not cumulative.
-    const again = await page.evaluate(async (endpoint: string) => {
+    for (const endpoint of urls) {
       const response = await fetch("/api/push/subscribe", {
-        method: "POST",
+        method: "DELETE",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          endpoint,
-          keys: { p256dh: "rotated", auth: "rotated" },
-        }),
+        body: JSON.stringify({ endpoint }),
       });
 
-      return response.status;
-    }, endpoints[0]);
+      out.push(response.status);
+    }
 
-    expect(again).toBe(201);
-    await page.reload();
-    await expect(panel(page)).toContainText("1 other browser");
+    return out;
+  }, endpoints);
 
-    // REVOKE both.
-    const removed = await page.evaluate(async (urls: string[]) => {
-      const out: number[] = [];
-
-      for (const endpoint of urls) {
-        const response = await fetch("/api/push/subscribe", {
-          method: "DELETE",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ endpoint }),
-        });
-
-        out.push(response.status);
-      }
-
-      return out;
-    }, endpoints);
-
-    expect(removed).toEqual([204, 204]);
-    await page.reload();
-    await expect(panel(page)).not.toContainText("other browser");
-  } finally {
-    await page.context().close();
-  }
+  expect(removed).toEqual([204, 204]);
+  await page.reload();
+  await expect(panel(page)).not.toContainText("other browser");
 });
 
 test("E2E-NTF the subscribe route refuses a body naming an owner", async ({
@@ -229,20 +192,16 @@ test("E2E-NTF the subscribe route refuses a body naming an owner", async ({
 });
 
 test("E2E-NTF a member sees their own panel and no one else's subscriptions", async ({
-  browser,
+  memberPage: page,
+  otherMemberPage: owner,
 }) => {
-  const fx = loadFixtures().byKey.activityFeed;
-  const page = await signIn(browser, fx.member);
-
-  try {
-    await page.goto("/account");
-    await expect(panel(page)).toBeVisible();
-
-    // The panel is per-reader: it never names another account's browsers.
-    await expect(panel(page)).not.toContainText("other browser");
-  } finally {
-    await page.context().close();
-  }
+  await owner.goto("/account");
+  await subscribePair(owner);
+  await owner.reload();
+  await expect(panel(owner)).toContainText("1 other browser");
+  await page.goto("/account");
+  await expect(panel(page)).toBeVisible();
+  await expect(panel(page)).not.toContainText("other browser");
 });
 
 test("the personal token dialog takes keyboard focus and restores the opener", async ({
