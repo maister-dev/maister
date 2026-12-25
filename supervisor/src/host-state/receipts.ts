@@ -1,4 +1,11 @@
 import type { DatabaseSync } from "node:sqlite";
+import type { IsolationMcpFacadeReservation } from "../isolation-mcp-facade-store";
+import type {
+  IsolationApplication,
+  IsolationReservation,
+  IsolationRetirement,
+  IsolationStore,
+} from "../isolation-store";
 import type { ReceiptAdmission } from "../outbox-budget";
 import type { HostStateContext } from "./context";
 import type {
@@ -12,11 +19,15 @@ import type {
   SettledReceiptRow,
 } from "./types";
 
+import { parseIsolationRetirement } from "../../../runtime/execution-isolation";
 import {
+  WORKSPACE_COMMAND_SCHEMA,
   isWorkspaceCancelTarget,
   isWorkspaceGenerationTarget,
 } from "../../../runtime/workspace-prepare";
 import { commandReceiptPayloadV2 } from "../command-event";
+import { workspaceIsolationKey } from "../isolation-store";
+import { persistProtectedCreateRejection } from "../protected-create-rejection";
 import { outboxLimitOf } from "../host-runtime-errors";
 import {
   admitReceipt,
@@ -36,9 +47,15 @@ import {
   pendingSessionProcesses,
   SESSION_PROCESS_COLUMNS,
 } from "./fences-and-processes";
+import { applyReceiptIsolation } from "./isolation-evidence";
+import {
+  reconcileStaleIsolationScopes,
+  recoverIsolatedWorkspaceCommand,
+} from "./isolation-recovery";
 import {
   appendRuntimeEventInTransaction,
   ensureRuntimeEventStreamInTransaction,
+  hasIsolationApplication,
 } from "./outbox";
 import { HostRuntimeEventError, isUnconfirmedWorkspaceReceipt } from "./types";
 
@@ -92,9 +109,7 @@ type LostWallet = {
   host_session_id: string | null;
 };
 
-function toCommandReceiptRow(
-  row: CommandReceiptDbRow,
-): CommandReceiptRow {
+function toCommandReceiptRow(row: CommandReceiptDbRow): CommandReceiptRow {
   return {
     commandId: row.command_id,
     runId: row.run_id,
@@ -118,10 +133,7 @@ function toCommandReceiptRow(
   };
 }
 
-function writeReceiptRow(
-  db: DatabaseSync,
-  row: CommandReceiptRow,
-): void {
+function writeReceiptRow(db: DatabaseSync, row: CommandReceiptRow): void {
   const bodyJson = JSON.stringify(row.body ?? {});
 
   if (Buffer.byteLength(bodyJson, "utf8") > MAX_RECEIPT_BODY_BYTES)
@@ -298,17 +310,29 @@ function settleLostSessionReceipt(
         details?: { sessionCreateFailure?: unknown };
       }
     | undefined;
+  const state = deps.getHostState();
+  const protectedCreateV2 =
+    row.kind === "session.create" && row.request_version === 2;
+  const scope = protectedCreateV2
+    ? state.isolation.getCommand(row.command_id)
+    : null;
+  const quiescence =
+    scope?.retirement_kind === "no_start"
+      ? "not_started"
+      : process && row.kind === "session.create"
+        ? "terminated"
+        : null;
   const body = {
     code: "PRECONDITION",
     message: "the turn for this command id was lost in a host restart",
     details: {
       reason: "turn_lost",
       runId: row.run_id,
-      ...(process && row.kind === "session.create"
+      ...(quiescence
         ? {
             sessionCreateQuiescence: {
               version: 1,
-              process: "terminated",
+              process: quiescence,
             },
             ...(previous?.details?.sessionCreateFailure
               ? {
@@ -325,7 +349,9 @@ function settleLostSessionReceipt(
     kind: row.kind,
     assignmentId: row.assignment_id,
     epoch: row.epoch,
-    hostSessionId: row.host_session_id ?? wallet?.host_session_id ?? null,
+    hostSessionId: protectedCreateV2
+      ? row.host_session_id
+      : (row.host_session_id ?? wallet?.host_session_id ?? null),
     requestDigest: row.request_digest,
     requestSchema: row.request_schema,
     requestVersion: row.request_version,
@@ -338,6 +364,12 @@ function settleLostSessionReceipt(
     receivedAt: row.received_at,
     completedAt: now().toISOString(),
   };
+
+  if (protectedCreateV2) {
+    persistProtectedCreateRejection(state, receipt);
+
+    return;
+  }
 
   putReceiptWithRuntimeEvent(receipt, {
     terminal: true,
@@ -399,7 +431,7 @@ function settleLostSessionWallet(
   });
 }
 
-function markUnconfirmedCreateReceipts503(ctx: HostStateContext): void {
+function markUnconfirmedCreateReceipts(ctx: HostStateContext): void {
   const { db, storage } = ctx;
 
   // This is an unresolved outcome update, not a fabricated terminal fact.
@@ -434,27 +466,152 @@ function markUnconfirmedCreateReceipts503(ctx: HostStateContext): void {
     storage.write(() =>
       db
         .prepare(
-          `UPDATE command_receipts SET http_status=503,body_json=?
+          `UPDATE command_receipts SET http_status=?,body_json=?
           WHERE command_id=? AND phase='accepted'`,
         )
-        .run(JSON.stringify(body), process.commandId),
+        .run(
+          receipt.requestVersion === 2 ? 202 : 503,
+          JSON.stringify(body),
+          process.commandId,
+        ),
     );
+  }
+}
+
+function assertFirstAcceptance(
+  db: DatabaseSync,
+  isolation: IsolationStore,
+  row: CommandReceiptRow,
+  protectedReservation: IsolationReservation | undefined,
+): void {
+  const existingRow = db
+    .prepare(`SELECT phase FROM command_receipts WHERE command_id = ?`)
+    .get(row.commandId) as { phase: string } | undefined;
+
+  if (existingRow && existingRow.phase !== "accepted") {
+    throw new HostRuntimeEventError(
+      "command_invariant_conflict",
+      "Cannot overwrite a terminal receipt with an accepted receipt",
+    );
+  }
+  if (
+    !existingRow &&
+    row.kind === "workspace.run" &&
+    db
+      .prepare(
+        `SELECT 1 FROM workspace_workload_cancel_fences WHERE target_command_id = ?`,
+      )
+      .get(row.commandId)
+  ) {
+    throw new SupervisorError(
+      "CONFLICT",
+      "The retained cancellation forbids admitting this workload",
+      { details: { reason: "workspace_workload_cancelled" } },
+    );
+  }
+  if (!existingRow && row.kind === "workspace.run" && !protectedReservation) {
+    const target = (row.body as { workspaceTarget?: { handle?: unknown } })
+      ?.workspaceTarget;
+
+    if (typeof target?.handle === "string") {
+      const ws = db
+        .prepare(
+          "SELECT real_path FROM workspaces WHERE id = ? AND released_at IS NULL",
+        )
+        .get(target.handle) as { real_path: string } | undefined;
+
+      if (
+        ws &&
+        isolation.hasWorkspaceHold(workspaceIsolationKey(ws.real_path))
+      ) {
+        throw new SupervisorError(
+          "CONFLICT",
+          "An isolated scope still owns the workspace",
+          { details: { reason: "workspace_in_use" } },
+        );
+      }
+    }
+  }
+  if (!existingRow && row.kind === "session.create" && !protectedReservation) {
+    const workspaceId = (row.body as { _executionWorkspaceId?: unknown })
+      ?._executionWorkspaceId;
+    const wsRows = (
+      typeof workspaceId === "string"
+        ? (db
+            .prepare(
+              "SELECT DISTINCT real_path FROM workspaces WHERE id = ? AND released_at IS NULL",
+            )
+            .all(workspaceId) as Array<{ real_path: string }>)
+        : (db
+            .prepare(
+              "SELECT DISTINCT real_path FROM workspaces WHERE run_id = ? AND released_at IS NULL",
+            )
+            .all(row.runId) as Array<{ real_path: string }>)
+    ).map((entry) => entry.real_path);
+
+    for (const realPath of wsRows) {
+      if (isolation.hasWorkspaceHold(workspaceIsolationKey(realPath))) {
+        throw new SupervisorError(
+          "CONFLICT",
+          "An isolated scope still owns the workspace",
+          { details: { reason: "workspace_in_use" } },
+        );
+      }
+    }
   }
 }
 
 function putReceiptInStore(
   ctx: HostStateContext,
+  deps: ReceiptsStoreDeps,
   row: CommandReceiptRow,
   admission?: ReceiptAdmission,
+  protectedReservation?: IsolationReservation,
+  mcpFacade?: IsolationMcpFacadeReservation,
 ): void {
   const { db, storage } = ctx;
+  const state = deps.getHostState();
+  const { isolation, isolationMcpFacades } = state;
+  const { reserveMcpFacade } = deps;
+  const priorAccepted =
+    row.phase === "accepted" &&
+    !protectedReservation &&
+    !mcpFacade &&
+    state.getReceipt(row.commandId)?.phase === "accepted";
+
+  if (priorAccepted) {
+    state.updateAcceptedReceipt(row);
+
+    return;
+  }
 
   storage.write(() => {
     try {
       if (row.phase === "accepted" && admission?.kind !== "teardown")
         ctx.assertPhysicalAdmission();
       withImmediateTransaction(db, () => {
+        if (
+          row.kind === "session.create" &&
+          hasIsolationApplication(row.body) &&
+          (row.phase !== "completed" || !isolation.getCommand(row.commandId))
+        )
+          throw new HostRuntimeEventError(
+            "command_invariant_conflict",
+            "Session receipt cannot carry unpaired isolation evidence",
+          );
+        if (
+          row.kind === "session.create" &&
+          row.requestVersion === 2 &&
+          row.phase === "rejected" &&
+          isolation.getCommand(row.commandId)?.owner_kind === "acp_session"
+        )
+          throw new HostRuntimeEventError(
+            "command_invariant_conflict",
+            "Protected v2 create rejection requires its canonical event",
+          );
         admitRuntimeReceipt(ctx, row, admission);
+        if (row.phase === "accepted")
+          assertFirstAcceptance(db, isolation, row, protectedReservation);
         const dispositionId = (row.body as { archiveDispositionId?: unknown })
           .archiveDispositionId;
 
@@ -476,6 +633,44 @@ function putReceiptInStore(
             { details: { reason: "workspace_writer_active" } },
           );
         writeReceiptRow(db, row);
+        if (protectedReservation) {
+          if (
+            row.phase !== "accepted" ||
+            !("commandId" in protectedReservation.owner) ||
+            protectedReservation.owner.commandId !== row.commandId
+          )
+            throw new HostRuntimeEventError(
+              "command_invariant_conflict",
+              "Isolation reservation requires its own accepted receipt",
+            );
+          const reserved = isolation.reserveInTransaction(protectedReservation);
+          const existingFacade = isolationMcpFacades.get(
+            protectedReservation.executionId,
+          );
+
+          if (mcpFacade) {
+            if (
+              protectedReservation.executionId !==
+                mcpFacade.parentExecutionId ||
+              (reserved === "existing" && !existingFacade)
+            )
+              throw new HostRuntimeEventError(
+                "command_invariant_conflict",
+                "MCP facade reservation requires its original ACP owner",
+              );
+            reserveMcpFacade(mcpFacade);
+          } else if (existingFacade) {
+            throw new HostRuntimeEventError(
+              "command_invariant_conflict",
+              "ACP reservation replay omitted its original MCP facade",
+            );
+          }
+        } else if (mcpFacade) {
+          throw new HostRuntimeEventError(
+            "command_invariant_conflict",
+            "MCP facade reservation requires its original ACP owner",
+          );
+        }
         if (row.kind === "workspace.cancel" && row.phase === "accepted") {
           const target = (row.body as { workspaceTarget?: unknown })
             .workspaceTarget;
@@ -515,8 +710,61 @@ function putReceiptInStore(
   });
 }
 
+function updateAcceptedReceipt(
+  ctx: HostStateContext,
+  row: CommandReceiptRow,
+): void {
+  const { db, storage } = ctx;
+
+  if (row.phase !== "accepted") {
+    throw new HostRuntimeEventError(
+      "command_invariant_conflict",
+      "updateAcceptedReceipt only updates an accepted receipt in place",
+    );
+  }
+  const bodyJson = JSON.stringify(row.body ?? {});
+
+  if (Buffer.byteLength(bodyJson, "utf8") > MAX_RECEIPT_BODY_BYTES) {
+    throw new HostRuntimeEventError(
+      "command_invariant_conflict",
+      "command receipt exceeds the 2 MiB durable response bound",
+    );
+  }
+  storage.write(() =>
+    withImmediateTransaction(db, () => {
+      const existing = getReceiptFromDb(db, row.commandId);
+
+      if (
+        !existing ||
+        existing.phase !== "accepted" ||
+        existing.kind !== row.kind ||
+        existing.runId !== row.runId ||
+        existing.assignmentId !== row.assignmentId ||
+        existing.epoch !== row.epoch ||
+        existing.requestDigest !== row.requestDigest ||
+        (existing.requestVersion ?? 1) !==
+          (row.requestVersion ?? existing.requestVersion ?? 1) ||
+        (existing.hostKey ?? null) !==
+          (row.hostKey ?? existing.hostKey ?? null) ||
+        existing.hostSessionId !== row.hostSessionId
+      ) {
+        throw new HostRuntimeEventError(
+          "command_invariant_conflict",
+          "accepted receipt identity changed during in-place update",
+        );
+      }
+      db.prepare(
+        `UPDATE command_receipts
+       SET http_status = ?, body_json = ?
+       WHERE command_id = ? AND phase = 'accepted'`,
+      ).run(row.httpStatus, bodyJson, row.commandId);
+    }),
+  );
+}
+
 function retireReceiptInStore(
   ctx: HostStateContext,
+  isolation: IsolationStore,
   commandId: string,
   request: CommandRetirementProof,
 ): ReceiptRetirementOutcome {
@@ -530,20 +778,30 @@ function retireReceiptInStore(
     withImmediateTransaction(db, () => {
       const row = db
         .prepare(
-          `SELECT command_id, phase, http_status, request_digest, request_version,
-            epoch, terminal_sequence, retired_at
-          FROM command_receipts WHERE command_id = ?`,
+          `SELECT command_id, kind, phase, http_status, request_digest, request_version,
+          request_schema, epoch, terminal_sequence, retired_at,
+          json_extract(body_json, '$.workspacePhase') AS workspace_phase,
+          json_type(body_json, '$.workspaceProcess') AS has_ws_process,
+          json_extract(body_json, '$.workspaceProcessRetired') AS ws_process_retired,
+          json_extract(body_json, '$.result.quiescence') AS ws_quiescence
+        FROM command_receipts WHERE command_id = ?`,
         )
         .get(commandId) as
         | {
             command_id: string;
+            kind: string;
             phase: string;
             http_status: number;
             request_digest: string | null;
             request_version: number;
+            request_schema: string | null;
             epoch: number;
             terminal_sequence: string | null;
             retired_at: string | null;
+            workspace_phase: string | null;
+            has_ws_process: string | null;
+            ws_process_retired: number | null;
+            ws_quiescence: string | null;
           }
         | undefined;
 
@@ -552,6 +810,12 @@ function retireReceiptInStore(
 
       if (!row) return refuse("missing");
       if (row.phase === "accepted") return refuse("not_terminal");
+      if (
+        row.request_schema === WORKSPACE_COMMAND_SCHEMA &&
+        row.workspace_phase === "indeterminate"
+      ) {
+        return refuse("not_terminal");
+      }
       // A null digest is "not asserted", not "matches anything": the
       // manager only records a request digest for owned prompts, and the
       // command id, epoch and phase are compared either way. A digest the
@@ -581,10 +845,26 @@ function retireReceiptInStore(
         )
         .get(commandId);
 
-      if (openProducer || pendingProcess || workspaceWriter)
+      const unretiredWorkspaceProcess =
+        row.request_schema === WORKSPACE_COMMAND_SCHEMA &&
+        row.kind === "workspace.run" &&
+        row.has_ws_process !== null &&
+        row.ws_process_retired !== 1 &&
+        row.ws_quiescence !== "proved";
+
+      if (
+        openProducer ||
+        pendingProcess ||
+        workspaceWriter ||
+        unretiredWorkspaceProcess ||
+        isolation.hasCommandHold(commandId)
+      )
         return refuse("producer_open");
 
-      if (row.request_version === 2) {
+      if (
+        row.request_version === 2 ||
+        row.request_schema === WORKSPACE_COMMAND_SCHEMA
+      ) {
         if (row.terminal_sequence === null)
           return refuse("terminal_event_unacked");
         const stream = ensureRuntimeEventStreamInTransaction(db, now);
@@ -601,9 +881,71 @@ function retireReceiptInStore(
       const retiredAt = row.retired_at ?? now().toISOString();
 
       if (!alreadyRetired) {
+        // Keep the original rejection classification (and pre-launch no-start
+        // retirement witness, if present) after removing private details.
+        let tombstone = RETIRED_RECEIPT_BODY;
+
+        if (row.request_version === 2 && row.phase === "rejected") {
+          const rejectionFields = db
+            .prepare(
+              `SELECT
+                json_extract(body_json, '$.code') AS code,
+                json_type(body_json, '$._preLaunchNoStartRetirement') AS pre_launch_type,
+                json_extract(body_json, '$._preLaunchNoStartRetirement') AS pre_launch_json
+              FROM command_receipts WHERE command_id = ?`,
+            )
+            .get(commandId) as
+            | {
+                code: unknown;
+                pre_launch_type: string | null;
+                pre_launch_json: string | null;
+              }
+            | undefined;
+          const hasPreLaunchProof =
+            rejectionFields?.pre_launch_type === "object" &&
+            typeof rejectionFields.pre_launch_json === "string";
+          const protectedRejection =
+            row.kind === "session.create" &&
+            (isolation.getCommand(commandId) !== null || hasPreLaunchProof);
+
+          if (protectedRejection) {
+            const code = rejectionFields?.code;
+
+            if (typeof code !== "string" || !code || code.length > 128)
+              return refuse("identity_mismatch");
+            let preLaunchProof:
+              ReturnType<typeof parseIsolationRetirement> | undefined;
+
+            if (hasPreLaunchProof) {
+              try {
+                preLaunchProof = parseIsolationRetirement(
+                  JSON.parse(rejectionFields.pre_launch_json!),
+                );
+              } catch {
+                return refuse("identity_mismatch");
+              }
+            }
+            tombstone = JSON.stringify({
+              code,
+              message: "The protected session rejection has been retired",
+              ...(preLaunchProof
+                ? { _preLaunchNoStartRetirement: preLaunchProof }
+                : {}),
+            });
+          } else if (
+            typeof rejectionFields?.code === "string" &&
+            rejectionFields.code.length > 0 &&
+            rejectionFields.code.length <= 128
+          ) {
+            tombstone = JSON.stringify({
+              code: rejectionFields.code,
+              message: "The command rejection has been retired",
+            });
+          }
+        }
         db.prepare(
           "UPDATE command_receipts SET body_json = ?, retired_at = ? WHERE command_id = ?",
-        ).run(RETIRED_RECEIPT_BODY, retiredAt, commandId);
+        ).run(tombstone, retiredAt, commandId);
       }
 
       return {
@@ -619,9 +961,12 @@ function retireReceiptInStore(
 
 function putReceiptWithRuntimeEventInStore(
   ctx: HostStateContext,
+  state: HostState,
   receipt: CommandReceiptRow,
   eventInput: OutboxEventInput,
   admission?: ReceiptAdmission,
+  protectedApplication?: IsolationApplication,
+  protectedRetirement?: IsolationRetirement,
 ) {
   const { db, storage, limits, hostKey, bootId, now } = ctx;
 
@@ -652,11 +997,22 @@ function putReceiptWithRuntimeEventInStore(
               "Workspace reconciliation lost its original terminal receipt",
             );
         }
+        const { protectedCreation, endsSession } = applyReceiptIsolation(
+          ctx,
+          state,
+          receipt,
+          eventInput,
+          protectedApplication,
+          protectedRetirement,
+        );
         const emitted = appendRuntimeEventInTransaction(db, {
           limits,
           hostKey,
           bootId,
           now,
+          ...(protectedCreation
+            ? { protectedCreateCommandId: receipt.commandId }
+            : {}),
           input: eventInput,
         });
 
@@ -680,6 +1036,19 @@ function putReceiptWithRuntimeEventInStore(
             receipt.commandId,
             emitted.eventId,
           );
+        if (endsSession) {
+          // A prospective host session can bind credits before startup.
+          // Verified no-start or drained teardown ends its exact producer.
+          db.prepare(
+            `UPDATE runtime_event_wallets SET session_ended=1
+            WHERE wallet_id=? AND run_id=? AND assignment_id=? AND assignment_epoch=?`,
+          ).run(
+            receipt.commandId,
+            receipt.runId,
+            receipt.assignmentId,
+            receipt.epoch,
+          );
+        }
         settleReceiptBudget(db, receipt);
         if (
           receipt.kind === "workspace.checkpoint" ||
@@ -726,6 +1095,21 @@ function putReceiptWithRuntimeEventInStore(
                 WHERE workspace_id=? AND generation=? AND operation_claim_id=?`,
               )
               .run(handle, generation, body.result?.dispositionId ?? null);
+            const retained = state.getWorkspace(handle);
+
+            if (
+              retained &&
+              state.isolation.hasWorkspaceHold(
+                workspaceIsolationKey(retained.realPath),
+              )
+            )
+              throw new SupervisorError(
+                "CONFLICT",
+                "A protected process still owns the workspace release",
+                {
+                  details: { reason: "workspace_writer_active" },
+                },
+              );
             const workspace = db
               .prepare(
                 `UPDATE workspaces SET released_at=? WHERE id=? AND released_at IS NULL AND run_id=?`,
@@ -756,6 +1140,7 @@ function putReceiptWithRuntimeEventInStore(
 }
 
 export type ReceiptsStoreDeps = {
+  reserveMcpFacade: (reservation: IsolationMcpFacadeReservation) => void;
   getHostState: () => HostState;
   appendRuntimeEvent: HostState["appendRuntimeEvent"];
 };
@@ -765,12 +1150,14 @@ export type ReceiptsStore = Pick<
   | "getReceipt"
   | "acceptedRuntimeObjectReceipts"
   | "putReceipt"
+  | "updateAcceptedReceipt"
   | "producerWalletOpen"
   | "reserveProducerReceipt"
   | "bindProducerSession"
   | "closeProducerWallet"
   | "recoverReleasedSessionProcess"
   | "recoverAcceptedPromptReceipts"
+  | "recoverIsolatedWorkspaceCommand"
   | "retainedReceiptCount"
   | "retireReceipt"
   | "putReceiptWithRuntimeEvent"
@@ -786,12 +1173,33 @@ export function createReceiptsStore(
     receipt: CommandReceiptRow,
     eventInput: OutboxEventInput,
     admission?: ReceiptAdmission,
-  ) => putReceiptWithRuntimeEventInStore(ctx, receipt, eventInput, admission);
+    protectedApplication?: IsolationApplication,
+    protectedRetirement?: IsolationRetirement,
+  ) =>
+    putReceiptWithRuntimeEventInStore(
+      ctx,
+      deps.getHostState(),
+      receipt,
+      eventInput,
+      admission,
+      protectedApplication,
+      protectedRetirement,
+    );
 
   const putReceipt: HostState["putReceipt"] = (
     row: CommandReceiptRow,
     admission?: ReceiptAdmission,
-  ) => putReceiptInStore(ctx, row, admission);
+    protectedReservation?: IsolationReservation,
+    mcpFacade?: IsolationMcpFacadeReservation,
+  ) =>
+    putReceiptInStore(
+      ctx,
+      deps,
+      row,
+      admission,
+      protectedReservation,
+      mcpFacade,
+    );
 
   return {
     getReceipt(commandId) {
@@ -810,6 +1218,9 @@ export function createReceiptsStore(
       ).map(toCommandReceiptRow);
     },
     putReceipt,
+    updateAcceptedReceipt(row) {
+      return updateAcceptedReceipt(ctx, row);
+    },
     producerWalletOpen(walletId) {
       return (
         db
@@ -845,6 +1256,7 @@ export function createReceiptsStore(
       });
     },
     recoverReleasedSessionProcess(commandId) {
+      if (deps.getHostState().isolation.hasCommandHold(commandId)) return 0;
       const process = db
         .prepare(
           `SELECT ${SESSION_PROCESS_COLUMNS} FROM session_process_obligations
@@ -893,7 +1305,12 @@ export function createReceiptsStore(
     recoverAcceptedPromptReceipts() {
       let recoveredCount = 0;
 
-      markUnconfirmedCreateReceipts503(ctx);
+      const state = deps.getHostState();
+      const { isolation } = state;
+
+      // OS boot evidence must precede lost-session and workspace settlement.
+      state.retireIsolationScopesFromPriorOsBoot();
+      markUnconfirmedCreateReceipts(ctx);
 
       // Each repair commits separately so both transient memory and the SQLite
       // write transaction are bounded even for an older receipt backlog.
@@ -904,12 +1321,21 @@ export function createReceiptsStore(
             host_session_id, request_digest, request_schema, request_version, host_key, accepted_sequence, received_at FROM command_receipts
           WHERE phase = 'accepted' AND assignment_id IS NOT NULL AND (
             (kind = 'session.prompt' AND host_session_id IS NOT NULL) OR
+            (kind='session.create' AND request_version=2 AND EXISTS (
+              SELECT 1 FROM isolation_process_scopes s
+              WHERE s.command_id=command_receipts.command_id AND s.owner_kind='acp_session'
+                AND s.phase='retired')) OR
             EXISTS (SELECT 1 FROM runtime_event_wallets w WHERE w.closed = 0 AND
               (w.wallet_id = command_receipts.command_id OR w.host_session_id = command_receipts.host_session_id)))
             AND NOT EXISTS (SELECT 1 FROM session_process_obligations p
               WHERE p.phase<>'released' AND p.run_id=command_receipts.run_id
                 AND p.assignment_id=command_receipts.assignment_id AND p.epoch=command_receipts.epoch
                 AND (p.command_id=command_receipts.command_id OR p.host_session_id=command_receipts.host_session_id))
+            AND NOT EXISTS (SELECT 1 FROM isolation_process_scopes s
+              LEFT JOIN session_process_obligations p ON p.command_id=s.session_process_command_id
+              WHERE s.phase<>'retired' AND s.run_id=command_receipts.run_id
+                AND s.assignment_id=command_receipts.assignment_id AND s.epoch=command_receipts.epoch
+                AND (s.command_id=command_receipts.command_id OR p.host_session_id=command_receipts.host_session_id))
           ORDER BY received_at ASC, command_id ASC LIMIT 100`,
           )
           .all() as LostReceipt[];
@@ -937,6 +1363,7 @@ export function createReceiptsStore(
 
       for (const wallet of wallets) {
         if (
+          isolation.hasCommandHold(wallet.wallet_id) ||
           db
             .prepare(
               "SELECT 1 FROM session_process_obligations WHERE command_id=? AND phase<>'released'",
@@ -947,7 +1374,14 @@ export function createReceiptsStore(
         settleLostSessionWallet(ctx, deps, wallet);
       }
 
-      return recoveredCount;
+      return recoveredCount + reconcileStaleIsolationScopes(ctx, state);
+    },
+    recoverIsolatedWorkspaceCommand(commandId) {
+      return recoverIsolatedWorkspaceCommand(
+        ctx,
+        deps.getHostState(),
+        commandId,
+      );
     },
     retainedReceiptCount() {
       const row = db
@@ -957,7 +1391,12 @@ export function createReceiptsStore(
       return Number(row.n);
     },
     retireReceipt(commandId, request) {
-      return retireReceiptInStore(ctx, commandId, request);
+      return retireReceiptInStore(
+        ctx,
+        deps.getHostState().isolation,
+        commandId,
+        request,
+      );
     },
     putReceiptWithRuntimeEvent,
   };

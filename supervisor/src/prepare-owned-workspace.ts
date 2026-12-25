@@ -207,21 +207,6 @@ export async function realDirectory(path: string): Promise<string | null> {
   }
 }
 
-export async function privateDirectory(
-  parent: string,
-  name: string,
-): Promise<string> {
-  const path = join(parent, name);
-  if (!isUnderRoot(parent, path))
-    throw operationalPathUnsafeError(
-      "workspace directory escaped its private root",
-    );
-  await mkdir(path, { recursive: true, mode: 0o700 });
-  const verified = await assertCanonicalDirectoryNoFollow(path, parent);
-
-  return verified.realPath;
-}
-
 /** Git creates the checkout using the host umask. Seal the private ancestor fence
  * and enforce platform-appropriate worktree permissions without breaking Linux
  * read-only Live Preview containers (UID 65532) when isolation is disabled. */

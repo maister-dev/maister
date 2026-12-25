@@ -11,6 +11,19 @@ import type {
   WorkspacePrepareInput,
   WorkspaceTerminalPayload,
 } from "../../../runtime/workspace-prepare";
+import type {
+  IsolationMcpFacadeReservation,
+  IsolationMcpFacadeStore,
+} from "../isolation-mcp-facade-store";
+import type {
+  IsolationApplication,
+  IsolationProcessScope,
+  IsolationRegistration,
+  IsolationReservation,
+  IsolationRetirement,
+  IsolationStore,
+} from "../isolation-store";
+import type { ProtectedSessionHomeStore } from "../protected-session-home-store";
 import type { NewWorkRefusal } from "../host-runtime-errors";
 import type { projectReceiptStore } from "../non-run-receipts";
 import type { OperationalIntegrityStore } from "../operational-integrity-store";
@@ -43,7 +56,7 @@ export const HOST_KEY_PATTERN = EXECUTION_HOST_KEY_PATTERN;
 export const HOST_STATE_FILE = "state.sqlite";
 export const EXECUTION_HOST_PROTOCOL_VERSION = 1;
 // `PRAGMA user_version` of the state file; bumped with every migration.
-export const HOST_STATE_SCHEMA_VERSION = 31;
+export const HOST_STATE_SCHEMA_VERSION = 34;
 
 export const RUNTIME_EVENT_PRUNE_INTERVAL_MS = 60 * 60 * 1_000;
 
@@ -96,6 +109,8 @@ export type RegisterSessionProcess = Readonly<{
   hostSessionId: string;
   processGroup: number;
   processOwnerToken?: string;
+  workspaceId?: string;
+  isolation?: IsolationRegistration;
 }>;
 
 export function keyPrefix(key: string): string {
@@ -295,9 +310,11 @@ export type AppendRuntimeEventInput<
   funding?: EventFunding;
 };
 
-export type OutboxEventInput = AppendRuntimeEventInput<
-  RuntimeEventDraft | WorkspaceTerminalDraft
->;
+export type WorkspaceTerminalInput =
+  AppendRuntimeEventInput<WorkspaceTerminalDraft> & {
+    workspaceOutputs?: readonly AppendRuntimeEventInput[];
+  };
+export type OutboxEventInput = AppendRuntimeEventInput | WorkspaceTerminalInput;
 
 export type RuntimeEventOutboxStats = {
   budget: OutboxBudgetSnapshot;
@@ -410,6 +427,13 @@ export type HostCompanyBindingRow = Readonly<{
   removedAt: string | null;
 }>;
 
+export type ActiveProjectBinding = Readonly<{
+  grantRevision: string;
+  sourceRevision: string;
+  locator: string;
+  digest: string;
+}>;
+
 export type HostState = {
   readonly limits: RuntimeLimits;
   runtimeFileBudget(): RuntimeFileBudgetSnapshot;
@@ -437,9 +461,15 @@ export type HostState = {
   readonly storeId: string;
   readonly projectOperations: ReturnType<typeof projectReceiptStore>;
   readonly operationalIntegrity: OperationalIntegrityStore;
+  readonly isolation: IsolationStore;
+  readonly protectedSessionHomes: ProtectedSessionHomeStore;
+  readonly isolationMcpFacades: IsolationMcpFacadeStore;
   applyProjectBinding(update: ProjectBindingUpdate): ProjectBindingOutcome;
   getProjectRepository(repositoryId: string): string | undefined;
   getProjectRepositoryRevision(repositoryId: string): string | undefined;
+  getActiveProjectBinding(
+    repositoryId: string,
+  ): ActiveProjectBinding | undefined;
   boundRepository(
     projectId: string,
     grant: string,
@@ -457,14 +487,23 @@ export type HostState = {
   registerSessionProcess(input: RegisterSessionProcess): void;
   pendingSessionProcesses(): readonly SessionProcessObligation[];
   outstandingWorkspaceWorkloads(): boolean;
+  hasUnretiredIsolationScopes(): boolean;
+  unretiredAcpScopesForRun(runId: string): readonly IsolationProcessScope[];
   sessionProcessesForRun(runId: string): readonly SessionProcessObligation[];
   releaseSessionProcess(commandId: string, retiredAt: string): void;
   releaseSessionProcessesFromPriorBoot(): number;
+  retireIsolationScopesFromPriorOsBoot(): number;
   getReceipt(commandId: string): CommandReceiptRow | null;
   // ADR-183 D5: an accepted receipt names its admission; a settlement
   // (completed / rejected) admits nothing, so it names none.
-  putReceipt(row: CommandReceiptRow, admission: ReceiptAdmission): void;
+  putReceipt(
+    row: CommandReceiptRow,
+    admission: ReceiptAdmission,
+    isolation?: IsolationReservation,
+    mcpFacade?: IsolationMcpFacadeReservation,
+  ): void;
   putReceipt(row: SettledReceiptRow): void;
+  updateAcceptedReceipt(row: CommandReceiptRow): void;
   // ADR-183: whether a producer wallet can still fund terminal evidence; a
   // teardown of a session whose wallet closed writes regular rows instead.
   producerWalletOpen(walletId: string): boolean;
@@ -489,6 +528,7 @@ export type HostState = {
   // Startup may settle lost turns only after their native process obligation
   // is released. Missing in-memory sessions never prove physical retirement.
   recoverAcceptedPromptReceipts(): number;
+  recoverIsolatedWorkspaceCommand(commandId: string): boolean;
   recoverReleasedSessionProcess(commandId: string): number;
   retainedReceiptCount(): number;
   retireReceipt(
@@ -505,6 +545,10 @@ export type HostState = {
   getWorkspace(id: string): WorkspaceRow | null;
   getWorkspaceExecutionState(id: string): WorkspaceExecutionState | null;
   workspacePreparationBaseline(
+    handle: string,
+    generation: number,
+  ): string | null;
+  workspacePreparationProjectBindingDigest(
     handle: string,
     generation: number,
   ): string | null;
@@ -529,6 +573,19 @@ export type HostState = {
     group: number,
     physicalKey: string,
     ownerToken?: string,
+    isolation?: IsolationRegistration,
+  ): boolean;
+  hasActiveWorkspaceWorkload(
+    physicalKey: string,
+    options?: Readonly<{ realPath?: string; excludeCommandId?: string }>,
+  ): boolean;
+  hasActiveSessionProcessForWorkspace(
+    realPath: string,
+    excludeCommandId?: string,
+  ): boolean;
+  hasActiveWorkspaceGitOperation(
+    realPath: string,
+    excludeCommandId?: string,
   ): boolean;
   recordWorkspacePreparationStop(
     commandId: string,
@@ -561,6 +618,7 @@ export type HostState = {
       generation: number;
     }>,
   ): boolean;
+  hasWorkspaceCancelFence(commandId: string): boolean;
   insertWorkspace(row: WorkspaceRow): void;
   releaseWorkspace(id: string, releasedAt: string): boolean;
   getWorkspaceWait(waitId: string): WorkspaceWaitWitness | null;
@@ -622,11 +680,16 @@ export type HostState = {
   ): HostRuntimeEventRow;
   putReceiptWithRuntimeEvent(
     receipt: SettledReceiptRow,
-    event: AppendRuntimeEventInput<WorkspaceTerminalDraft>,
+    event: WorkspaceTerminalInput,
+    admission?: undefined,
+    isolation?: IsolationApplication,
+    retirement?: IsolationRetirement,
   ): HostRuntimeEventRow;
   putReceiptWithRuntimeEvent(
     receipt: SettledReceiptRow,
     event: AppendRuntimeEventInput,
+    admission?: undefined,
+    isolation?: IsolationApplication,
   ): HostRuntimeEventRow;
   getRuntimeEventStreamId(): string;
   nextRuntimeEventPosition(): { streamId: string; sequence: string };

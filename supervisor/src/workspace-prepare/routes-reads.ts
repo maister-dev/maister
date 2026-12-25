@@ -16,6 +16,7 @@ import {
   WORKSPACE_COMMAND_SCHEMA,
   WORKSPACE_INTEGRITY_VERIFY_OPERATION,
   WORKSPACE_LOG_MAX_PAGE_SIZE,
+  WORKSPACE_RUN_OPERATION,
 } from "../../../runtime/workspace-prepare";
 import { isLiteralRepositoryPath } from "../../../runtime/workspace-change-preview";
 import {
@@ -24,7 +25,9 @@ import {
   readOwnedWorkspaceRepositoryFiles,
   sealWorkspaceFilePreview,
 } from "../workspace-change-preview";
-import { isSupervisorError, SupervisorError } from "../types";
+import { CommandRetirementProofSchema, isSupervisorError, SupervisorError } from "../types";
+import { readWorkspaceIsolationRetirement } from "../command-isolation-retirement";
+import { isUnconfirmedWorkspaceReceipt } from "../host-state";
 import { inspectWorkspace, loadPreparedWorkspace } from "../workspace-status";
 import {
   readWorkspaceChangeSummary,
@@ -147,10 +150,27 @@ const pullRequestQuery = workspaceQuery.extend({
   baseRef: z.string().refine(isWorkspaceSourceRef),
 });
 
+const HIDDEN_WORKSPACE_RECEIPT_FIELDS = new Set([
+  "workspacePhase",
+  "checkpointCommit",
+  "removalProof",
+  "gateChatPauseId",
+  "workspaceTarget",
+  "workspaceProcess",
+  "workspaceProcessRetired",
+  "sourceDigest",
+  "projectBindingDigest",
+  "priorWorkspaceReceipt",
+  "workspaceOwner",
+  "integrityRetainedOwner",
+  "archiveDispositionId",
+  "archiveQuiescenceId",
+]);
+
 export function registerWorkspaceReadRoutes(
   ctx: WorkspacePrepareContext,
 ): void {
-  const { app, state, objects, events, runtimeRoot, sources, logger } = ctx;
+  const { app, state, objects, events, runtimeRoot, sources, logger, inflight } = ctx;
 
   async function readWorkspaceStatus(id: string, query: unknown) {
     const handle = workspaceHandle.safeParse(id);
@@ -586,37 +606,77 @@ export function registerWorkspaceReadRoutes(
     return result ?? reply.status(404).send(missingWorkspace);
   });
 
-  app.get<{ Params: { commandId: string }; Querystring: { eventId?: string } }>(
-    "/v1/commands/:commandId",
-    async (req, reply) => {
-      const latest = state.getReceipt(req.params.commandId);
-      const eventId = z.string().uuid().optional().safeParse(req.query.eventId);
+  app.get<{
+    Params: { commandId: string };
+    Querystring: { eventId?: string };
+  }>("/v1/commands/:commandId", async (req, reply) => {
+    const candidate = state.getReceipt(req.params.commandId);
 
-      if (!eventId.success)
-        return reply
-          .status(400)
-          .send(
-            refusal(
-              "PRECONDITION",
-              "invalid_request",
-              "Invalid workspace receipt event",
-            ),
-          );
-      const prior = (
-        latest?.body as { priorWorkspaceReceipt?: CommandReceiptRow } | undefined
-      )?.priorWorkspaceReceipt;
-      const row =
-        !eventId.data || latest?.eventId === eventId.data
-          ? latest
-          : prior?.eventId === eventId.data
-            ? prior
-            : null;
+    if (
+      candidate &&
+      candidate.kind === "workspace.run" &&
+      !inflight.has(req.params.commandId) &&
+      (candidate.phase === "accepted" ||
+        isUnconfirmedWorkspaceReceipt(candidate))
+    ) {
+      state.recoverIsolatedWorkspaceCommand(req.params.commandId);
+    }
+    const latest = state.getReceipt(req.params.commandId);
+    const eventId = z.string().uuid().optional().safeParse(req.query.eventId);
+
+    if (!eventId.success)
+      return reply
+        .status(400)
+        .send(
+          refusal(
+            "PRECONDITION",
+            "invalid_request",
+            "Invalid workspace receipt event",
+          ),
+        );
+    const prior = (
+      latest?.body as { priorWorkspaceReceipt?: CommandReceiptRow } | undefined
+    )?.priorWorkspaceReceipt;
+    const row =
+      !eventId.data || latest?.eventId === eventId.data
+        ? latest
+        : prior?.eventId === eventId.data
+          ? prior
+          : null;
+
+    if (
+      !row ||
+      row.requestSchema !== WORKSPACE_COMMAND_SCHEMA ||
+      row.hostKey !== state.hostKey
+    )
+      return reply
+        .status(404)
+        .send(
+          refusal(
+            "NOT_FOUND",
+            "resource_not_found",
+            "Workspace receipt not found",
+          ),
+        );
+
+    if ((row.body as { retired?: unknown }).retired === true) {
+      const scope =
+        row.kind === "workspace.run"
+          ? state.isolation.getCommand(row.commandId)
+          : null;
+      const isolationRetirement =
+        scope?.owner_kind === "workspace_command" &&
+        scope.compacted_at !== null &&
+        scope.workspace_handle &&
+        scope.workspace_generation !== null
+          ? readWorkspaceIsolationRetirement(state, row)
+          : undefined;
 
       if (
-        !row ||
-        (row.body as { retired?: unknown }).retired === true ||
-        row.requestSchema !== WORKSPACE_COMMAND_SCHEMA ||
-        row.hostKey !== state.hostKey
+        !scope ||
+        !isolationRetirement ||
+        !scope.workspace_handle ||
+        scope.workspace_generation === null
       )
         return reply
           .status(404)
@@ -627,57 +687,135 @@ export function registerWorkspaceReadRoutes(
               "Workspace receipt not found",
             ),
           );
-      const binding = receiptBinding(row);
-      const retainedIntegrityOwner =
-        binding.operationId === WORKSPACE_INTEGRITY_VERIFY_OPERATION
-          ? storedRetainedIntegrityOwner(row)
-          : null;
-      const record = {
-        commandId: row.commandId,
-        requestSha256: row.requestDigest,
-        ...binding,
-        owner: isWorkspaceRetainedOperation(binding.operationId)
-          ? storedPublicationOwner(row)
-          : (retainedIntegrityOwner ?? {
-              kind: "assignment",
-              hostKey: row.hostKey,
-              runId: row.runId,
-              assignmentId: row.assignmentId,
-              assignmentEpoch: row.epoch,
-            }),
-      };
-
-      if (row.phase === "accepted")
-        return reply.status(200).send({
-          ...record,
-          phase: "accepted",
-          status: 202,
-          acceptance: acceptance(row.commandId),
-        });
-
-      const {
-        workspacePhase,
-        checkpointCommit: _checkpointCommit,
-        removalProof: _removalProof,
-        gateChatPauseId: _gateChatPauseId,
-        workspaceTarget: _workspaceTarget,
-        workspaceProcess: _workspaceProcess,
-        workspaceProcessRetired: _workspaceProcessRetired,
-        sourceDigest: _sourceDigest,
-        priorWorkspaceReceipt: _priorWorkspaceReceipt,
-        workspaceOwner: _workspaceOwner,
-        integrityRetainedOwner: _integrityRetainedOwner,
-        archiveDispositionId: _archiveDispositionId,
-        archiveQuiescenceId: _archiveQuiescenceId,
-        ...outcome
-      } = row.body as Record<string, unknown>;
 
       return reply.status(200).send({
-        ...record,
-        phase: workspacePhase,
+        commandId: row.commandId,
+        requestSha256: row.requestDigest,
+        operationId: WORKSPACE_RUN_OPERATION,
+        target: {
+          kind: "workspace",
+          handle: scope.workspace_handle,
+          generation: scope.workspace_generation,
+        },
+        owner: {
+          kind: "assignment",
+          hostKey: row.hostKey,
+          runId: row.runId,
+          assignmentId: row.assignmentId,
+          assignmentEpoch: row.epoch,
+        },
+        isolationRetirement,
+        phase: row.phase,
         streamId: row.terminalStreamId,
         eventId: row.eventId,
-        ...outcome,
+        retired: true,
+      });
+    }
+    const binding = receiptBinding(row);
+    const retainedIntegrityOwner =
+      binding.operationId === WORKSPACE_INTEGRITY_VERIFY_OPERATION
+        ? storedRetainedIntegrityOwner(row)
+        : null;
+    const record = {
+      commandId: row.commandId,
+      requestSha256: row.requestDigest,
+      ...binding,
+      owner: isWorkspaceRetainedOperation(binding.operationId)
+        ? storedPublicationOwner(row)
+        : (retainedIntegrityOwner ?? {
+            kind: "assignment",
+            hostKey: row.hostKey,
+            runId: row.runId,
+            assignmentId: row.assignmentId,
+            assignmentEpoch: row.epoch,
+          }),
+    };
+
+    if (row.phase === "accepted")
+      return reply.status(200).send({
+        ...record,
+        phase: "accepted",
+        status: 202,
+        acceptance: acceptance(row.commandId),
+      });
+
+    const body = row.body as Record<string, unknown>;
+    const outcome = Object.fromEntries(
+      Object.entries(body).filter(
+        ([key]) => !HIDDEN_WORKSPACE_RECEIPT_FIELDS.has(key),
+      ),
+    );
+    const isolationRetirement =
+      binding.operationId === WORKSPACE_RUN_OPERATION
+        ? readWorkspaceIsolationRetirement(state, row)
+        : undefined;
+
+    return reply.status(200).send({
+      ...record,
+      ...(isolationRetirement && { isolationRetirement }),
+      phase: body.workspacePhase,
+      streamId: row.terminalStreamId,
+      eventId: row.eventId,
+      ...outcome,
+    });
+  });
+
+  app.post<{ Params: { commandId: string } }>(
+    "/v1/commands/:commandId/retirement",
+    async (req, reply) => {
+      const proof = CommandRetirementProofSchema.safeParse(req.body);
+
+      if (!proof.success) {
+        return reply.status(400).send({
+          code: "PRECONDITION",
+          message: "invalid retirement proof",
+          details: { reason: "invalid_retirement_proof" },
+        });
+      }
+
+      const existing = state.getReceipt(req.params.commandId);
+
+      if (!existing) {
+        return reply.status(404).send({
+          code: "PRECONDITION",
+          message: "no retained receipt for this command",
+          details: { reason: "retirement_evidence_missing" },
+        });
+      }
+      if (existing.requestSchema !== WORKSPACE_COMMAND_SCHEMA) {
+        return reply.status(409).send({
+          code: "CONFLICT",
+          message: "command is not eligible for workspace receipt retirement",
+          details: { reason: "identity_mismatch" },
+        });
+      }
+
+      const outcome = state.retireReceipt(req.params.commandId, proof.data);
+
+      if (outcome.outcome === "missing") {
+        return reply.status(404).send({
+          code: "PRECONDITION",
+          message: "no retained receipt for this command",
+          details: { reason: "retirement_evidence_missing" },
+        });
+      }
+      if (
+        outcome.outcome !== "retired" &&
+        outcome.outcome !== "already_retired"
+      ) {
+        return reply.status(409).send({
+          code: "CONFLICT",
+          message: "command is not eligible for retirement",
+          details: { reason: outcome.outcome },
+        });
+      }
+
+      return reply.status(200).send({
+        commandId: outcome.commandId,
+        requestSha256: outcome.requestSha256,
+        phase: outcome.phase,
+        retiredAt: outcome.retiredAt,
+        compacted: outcome.outcome === "retired",
       });
     },
   );

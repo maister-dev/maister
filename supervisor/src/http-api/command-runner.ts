@@ -10,6 +10,7 @@ import type {
   HostRuntimeObjectRow,
   HostState,
 } from "../host-state";
+import type { OfflineIsolationDriver } from "../offline-session-launch";
 import type { ReceiptAdmission } from "../outbox-budget";
 import type { RegistryEntry } from "../registry";
 import type {
@@ -28,6 +29,7 @@ import { REPLAYED_HEADER } from "../command-receipts";
 import { applyFence, evictLowerEpochSessions } from "../execution-fence";
 import { HostRuntimeEventError } from "../host-state";
 import { SESSION_EVENT_CHANNEL } from "../registry";
+import { assertSessionIsolationEffect } from "../session-isolation-authority";
 import { reconcileRunSessionProcesses } from "../session-process-ownership";
 import {
   CommandEnvelopeSchema,
@@ -101,7 +103,11 @@ export function parseCommandBody<T>(
   body: unknown,
   kind: CommandKind,
   payloadSchema: ZodType<T, unknown>,
-  options: { route: string; guard?: (payload: unknown) => void },
+  options: {
+    route: string;
+    offlineIsolation?: OfflineIsolationDriver;
+    guard?: (payload: unknown) => void;
+  },
 ): ParsedCommand<T> {
   if (!isEnvelopedBody(body)) {
     throw new SupervisorError(
@@ -120,7 +126,43 @@ export function parseCommandBody<T>(
     );
   }
 
+  // Discovery alone cannot authorize dispatch. The driver is host-owned.
+  const protectedCreate =
+    kind === "session.create" &&
+    options.offlineIsolation &&
+    Object.hasOwn(envelope.payload, "isolationIntent");
+  const followUp =
+    kind === "session.prompt" ||
+    kind === "session.input" ||
+    kind === "session.steer" ||
+    kind === "session.checkpoint";
+
+  if (
+    (!protectedCreate && Object.hasOwn(envelope.payload, "isolationIntent")) ||
+    (!followUp && Object.hasOwn(envelope.payload, "isolationBinding"))
+  )
+    throw new SupervisorError(
+      "PRECONDITION",
+      "The requested workload isolation is unavailable",
+      { details: { reason: "isolation_unavailable" } },
+    );
   options.guard?.(envelope.payload);
+
+  if (protectedCreate) {
+    const payload = { ...envelope.payload };
+
+    delete payload.isolationIntent;
+
+    return { envelope, payload: payloadSchema.parse(payload) };
+  }
+  // The original envelope, including the binding, owns the request digest.
+  if (followUp && Object.hasOwn(envelope.payload, "isolationBinding")) {
+    const payload = { ...envelope.payload };
+
+    delete payload.isolationBinding;
+
+    return { envelope, payload: payloadSchema.parse(payload) };
+  }
 
   return { envelope, payload: payloadSchema.parse(envelope.payload) };
 }
@@ -141,7 +183,7 @@ function createCommandEvent(
   };
 }
 
-function emitCommandEvent(
+export function emitCommandEvent(
   ctx: HttpApiContext,
   entry: RegistryEntry,
   event: SessionCommandEvent,
@@ -154,7 +196,7 @@ function emitCommandEvent(
   }
 }
 
-function commandStatus(
+export function commandStatus(
   outcome: CommandOutcome,
 ): "succeeded" | "failed" | "fenced" {
   if (outcome.status < 400) return "succeeded";
@@ -210,7 +252,7 @@ function persistCommandReceipt(
   }
 }
 
-function sendCommandOutcome(
+export function sendCommandOutcome(
   reply: FastifyReply,
   outcome: ExecutedCommand,
 ): void {
@@ -232,25 +274,29 @@ function sendCommandOutcome(
 // concurrent duplicate of the same command id joins the eviction instead of
 // executing beside it (E-EH-04).
 /** Terminal receipts only replay evidence; every potentially executable command must first retire older owners. */
-async function requirePriorEpochRetirement(
+export async function requirePriorEpochRetirement(
   ctx: HttpApiContext,
   envelope: CommandEnvelope,
 ): Promise<void> {
   const previous = ctx.receipts.lookup(envelope.command.id);
 
   if (previous && previous.phase !== "accepted") return;
+  await requirePriorEpochRetirementForFence(ctx, envelope.fence);
+}
+
+export async function requirePriorEpochRetirementForFence(
+  ctx: HttpApiContext,
+  fence: CommandEnvelope["fence"],
+): Promise<void> {
   await evictLowerEpochSessions({
     registry: ctx.registry,
-    runId: envelope.fence.runId,
-    epoch: envelope.fence.assignmentEpoch,
+    runId: fence.runId,
+    epoch: fence.assignmentEpoch,
     killGraceMs: ctx.killGraceMs,
     logger: ctx.fenceLog,
+    pendingCreates: ctx.pendingProtectedCreates.values(),
   });
-  await reconcileRunSessionProcesses(
-    ctx.hostState,
-    ctx.registry,
-    envelope.fence.runId,
-  );
+  await reconcileRunSessionProcesses(ctx.hostState, ctx.registry, fence.runId);
 }
 
 export async function runCommand(
@@ -271,6 +317,23 @@ export async function runCommand(
   const { reply, parsed, kind, entry } = args;
   const envelope = parsed.envelope;
   const sessionKind = isSessionCommandKind(kind) ? kind : null;
+  // Reject mismatched terminal replays before advancing run_fences.
+  const terminalReplay = ctx.receipts.isTerminalReplay(
+    envelope,
+    entry?.record.sessionId,
+  );
+
+  if (
+    entry &&
+    (kind === "session.input" || kind === "session.steer") &&
+    !terminalReplay
+  )
+    assertSessionIsolationEffect(
+      ctx.hostState,
+      entry,
+      envelope.payload.isolationBinding,
+    );
+
   const admission = receiptAdmission(kind, {
     payload: parsed.payload,
     entry,
@@ -287,6 +350,18 @@ export async function runCommand(
     logger: ctx.fenceLog,
   });
   await requirePriorEpochRetirement(ctx, envelope);
+
+  if (
+    entry &&
+    kind === "session.checkpoint" &&
+    !ctx.receipts.isTerminalReplay(envelope, entry.record.sessionId)
+  )
+    assertSessionIsolationEffect(
+      ctx.hostState,
+      entry,
+      envelope.payload.isolationBinding,
+      { checkpoint: true },
+    );
 
   const outcome = await ctx.receipts.execute({
     envelope,
@@ -355,23 +430,28 @@ export async function runRestartableUploadCommand(
     execute: () => Promise<CommandOutcome>;
   },
 ): Promise<void> {
-  applyFence({
-    state: ctx.hostState,
-    fence: args.parsed.envelope.fence,
-    expectedRunId: args.expectedRunId,
-    logger: ctx.fenceLog,
-  });
-  await requirePriorEpochRetirement(ctx, args.parsed.envelope);
+  const { envelope } = args.parsed;
+  const objectId =
+    envelope.payload &&
+    typeof envelope.payload === "object" &&
+    "objectId" in envelope.payload
+      ? String(envelope.payload.objectId)
+      : undefined;
+
+  if (!ctx.receipts.isTerminalReplay(envelope, objectId)) {
+    applyFence({
+      state: ctx.hostState,
+      fence: envelope.fence,
+      expectedRunId: args.expectedRunId,
+      logger: ctx.fenceLog,
+    });
+    await requirePriorEpochRetirement(ctx, envelope);
+  }
 
   const outcome = await ctx.receipts.executeRestartableUpload({
     admission: receiptAdmission("runtime_object.upload", {}),
-    envelope: args.parsed.envelope,
-    hostSessionId:
-      args.parsed.envelope.payload &&
-      typeof args.parsed.envelope.payload === "object" &&
-      "objectId" in args.parsed.envelope.payload
-        ? String(args.parsed.envelope.payload.objectId)
-        : undefined,
+    envelope,
+    hostSessionId: objectId,
     persistReceipt: (transition) => {
       const event = args.runtimeEvent(transition);
 
@@ -558,6 +638,14 @@ export async function runAsyncPromptCommand(
 ): Promise<void> {
   const { reply, parsed, entry } = args;
   const envelope = parsed.envelope;
+
+  if (!ctx.receipts.isTerminalReplay(envelope, entry.record.sessionId))
+    assertSessionIsolationEffect(
+      ctx.hostState,
+      entry,
+      envelope.payload.isolationBinding,
+    );
+
   const commandEvents = new Map<
     "accepted" | "completed" | "rejected",
     SessionCommandEvent

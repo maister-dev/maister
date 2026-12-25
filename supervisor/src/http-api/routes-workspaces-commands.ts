@@ -15,6 +15,7 @@ import {
   normalizePublicationOrigin,
   PUBLICATION_REPO_IDENTITY,
 } from "../../../runtime/workspace-publication";
+import { readCommandIsolationRetirement } from "../command-isolation-retirement";
 import { receiptToResponse } from "../command-receipts";
 import { reconcileRunSessionProcesses } from "../session-process-ownership";
 import {
@@ -431,6 +432,7 @@ async function handleGetCommand(
       receiptToResponse(
         receipt,
         ctx.receipts.hasInflight(req.params.commandId),
+        readCommandIsolationRetirement(ctx.hostState, receipt),
       ),
     );
 }

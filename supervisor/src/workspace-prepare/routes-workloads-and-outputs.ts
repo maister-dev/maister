@@ -10,6 +10,9 @@ import type {
 
 import { z } from "zod";
 
+import { parseWorkspaceWorkloadControlRequest } from "../../../runtime/execution-host-control";
+import { isUnconfirmedWorkspaceReceipt } from "../host-state";
+
 import {
   isWorkspaceGenerationTarget,
   WORKSPACE_ANSWER_ALIAS,
@@ -360,10 +363,26 @@ export function registerWorkspaceWorkloadAndOutputRoutes(
   app.post<{ Params: { id: string } }>(
     "/v1/workspaces/:id/commands",
     async (req, reply) => {
-      const parsed = workloadSchema.safeParse(req.body);
       const handle = workspaceHandle.safeParse(req.params.id);
+      let request:
+        ReturnType<typeof parseWorkspaceWorkloadControlRequest> | undefined;
 
-      if (!parsed.success || !handle.success)
+      try {
+        if (handle.success) {
+          const payload = (req.body as { payload?: unknown } | null)?.payload;
+
+          if (
+            payload &&
+            typeof payload === "object" &&
+            Object.hasOwn(payload, "isolationIntent")
+          )
+            request = parseWorkspaceWorkloadControlRequest(
+              req.body,
+              handle.data,
+            );
+          else request = workloadSchema.parse(req.body);
+        }
+      } catch {
         return reply
           .status(400)
           .send(
@@ -373,25 +392,15 @@ export function registerWorkspaceWorkloadAndOutputRoutes(
               "Invalid workspace workload request",
             ),
           );
-      const request = parsed.data;
-
-      if (
-        request.owner.hostKey === state.hostKey &&
-        !state.getReceipt(request.command.id) &&
-        state.isWorkspaceWorkloadCancelled({
-          ...request.owner,
-          commandId: request.command.id,
-          handle: handle.data,
-          generation: request.payload.generation,
-        })
-      )
+      }
+      if (!request || !handle.success)
         return reply
-          .status(409)
+          .status(400)
           .send(
             refusal(
-              "CONFLICT",
-              "workspace_workload_cancelled",
-              "The retained cancellation forbids admitting this workload",
+              "PRECONDITION",
+              "invalid_request",
+              "Invalid workspace workload request",
             ),
           );
 
@@ -406,7 +415,18 @@ export function registerWorkspaceWorkloadAndOutputRoutes(
           },
         },
         sourceDigest: null,
-        async run(assertOwner) {
+        revalidateBeforeAdmit: () =>
+          state.hasWorkspaceCancelFence(request.command.id)
+            ? {
+                status: 409,
+                body: refusal(
+                  "CONFLICT",
+                  "workspace_workload_cancelled",
+                  "The retained cancellation forbids admitting this workload",
+                ),
+              }
+            : null,
+        async run(assertOwner, _assertMayCreate, qualification) {
           const controller = new AbortController();
 
           workloads.set(request.command.id, controller);
@@ -419,6 +439,11 @@ export function registerWorkspaceWorkloadAndOutputRoutes(
               objects,
               runtimeRoot,
               signal: controller.signal,
+              ...(qualification && {
+                qualifiedCommand: qualification.command,
+                hasVerifiedScopeRetirement: qualification.scopeEmpty,
+                recordQualifiedOutput: qualification.recordOutput,
+              }),
               assertOwner,
               logger,
             });
@@ -453,41 +478,32 @@ export function registerWorkspaceWorkloadAndOutputRoutes(
             ),
           );
       const request = parsed.data;
-      const original = state.getReceipt(targetId.data);
-      const originalTarget = (
-        original?.body as { workspaceTarget?: unknown } | undefined
-      )?.workspaceTarget;
-      const workspace = state.getWorkspace(handle.data);
-      const matchingOriginal =
-        original &&
-        original.kind === "workspace.run" &&
-        original.runId === request.owner.runId &&
-        original.assignmentId === request.owner.assignmentId &&
-        original.epoch === request.owner.assignmentEpoch &&
-        isWorkspaceGenerationTarget(originalTarget) &&
-        originalTarget.handle === handle.data &&
-        originalTarget.generation === request.payload.generation;
-      const pendingTarget =
-        !original &&
-        workspace?.runId === request.owner.runId &&
-        workspace.releasedAt === null &&
-        state.getWorkspaceExecutionState(handle.data)?.generation ===
-          request.payload.generation;
+      const resolveCancelTarget = () => {
+        const original = state.getReceipt(targetId.data);
+        const originalTarget = (
+          original?.body as { workspaceTarget?: unknown } | undefined
+        )?.workspaceTarget;
+        const workspace = state.getWorkspace(handle.data);
+        const matchingOriginal = Boolean(
+          original &&
+          original.kind === "workspace.run" &&
+          original.runId === request.owner.runId &&
+          original.assignmentId === request.owner.assignmentId &&
+          original.epoch === request.owner.assignmentEpoch &&
+          isWorkspaceGenerationTarget(originalTarget) &&
+          originalTarget.handle === handle.data &&
+          originalTarget.generation === request.payload.generation,
+        );
+        const pendingTarget = Boolean(
+          !original &&
+          workspace?.runId === request.owner.runId &&
+          workspace.releasedAt === null &&
+          state.getWorkspaceExecutionState(handle.data)?.generation ===
+            request.payload.generation,
+        );
 
-      if (
-        !state.getReceipt(request.command.id) &&
-        !matchingOriginal &&
-        !pendingTarget
-      )
-        return reply
-          .status(409)
-          .send(
-            refusal(
-              "FENCED",
-              "stale_workspace_generation",
-              "The cancellation owner differs from the retained workload",
-            ),
-          );
+        return { original, matchingOriginal, pendingTarget };
+      };
 
       return admit(reply, {
         request,
@@ -501,9 +517,24 @@ export function registerWorkspaceWorkloadAndOutputRoutes(
           },
         },
         sourceDigest: null,
+        revalidateBeforeAdmit: () => {
+          const { matchingOriginal, pendingTarget } = resolveCancelTarget();
+
+          return !matchingOriginal && !pendingTarget
+            ? {
+                status: 409,
+                body: refusal(
+                  "FENCED",
+                  "stale_workspace_generation",
+                  "The cancellation owner differs from the retained workload",
+                ),
+              }
+            : null;
+        },
         async run(assertOwner) {
           assertOwner();
           const targetCommandId = targetId.data;
+          const { original, matchingOriginal } = resolveCancelTarget();
 
           if (!original) {
             if (
@@ -535,17 +566,34 @@ export function registerWorkspaceWorkloadAndOutputRoutes(
           workloads.get(targetCommandId)?.abort();
           await inflight.get(targetCommandId);
           const receipt = state.getReceipt(targetCommandId);
+
+          if (
+            receipt &&
+            (receipt.phase === "accepted" ||
+              isUnconfirmedWorkspaceReceipt(receipt)) &&
+            state.isolation.getCommand(targetCommandId)?.phase === "retired"
+          ) {
+            state.recoverIsolatedWorkspaceCommand(targetCommandId);
+
+            return {
+              targetCommandId,
+              quiescence: "proved",
+              objects: [],
+            };
+          }
           const completed =
             receipt?.phase === "completed"
               ? (receipt.body as { result?: WorkspaceWorkloadResult }).result
               : undefined;
           const retained =
-            completed?.quiescence === "proved"
+            completed?.quiescence === "proved" &&
+            !state.isolation.hasCommandHold(targetCommandId)
               ? completed
               : receipt
                 ? await recoverWorkspaceWorkload(
                     receipt,
                     request.payload.generation,
+                    state.isolation,
                   )
                 : undefined;
 
