@@ -648,8 +648,8 @@ Split into **Phase 6a** (`HitlDecisionControls`, pure stateless presentation & s
   - `agent_question` `enum` fields continue coercing to `string` (`L1914`) so free text stays available alongside option chips.
   - Plan-review approve disabling (`planBlocked`), `reworkExhausted` (`gateAttempt > maxLoops`), and all 39 `data-testid`s preserved verbatim.
 - **Explicit implementation tasks:**
-  - [ ] **Task 6.1:** Extract pure schema parsers & coercers (`L67-621`) → `web/components/board/hitl/hitl-schema-views.ts` and label interfaces → `hitl-decision-labels.ts`. Keep all existing named exports re-exported from `hitl-decision-controls.tsx`. *Logging:* Pure helpers — no logs.
-  - [ ] **Task 6.2:** Extract `FormFieldControl`, `ConsensusHitlCard` cluster, `BudgetBreachCard`, `HookTripCard`, and `ReviewGateControls` into `web/components/board/hitl/*`; reduce `HitlDecisionControls` to a clean kind dispatcher (~180L) and add all new `.tsx` files to `MIGRATED_B_SCOPE_FILES` in `b-scope-compliance.test.ts`. *Logging:* None.
+  - [x] **Task 6.1:** Extract pure schema parsers & coercers (`L67-621`) → `web/components/board/hitl/hitl-schema-views.ts` and label interfaces → `hitl-decision-labels.ts`. Keep all existing named exports re-exported from `hitl-decision-controls.tsx`. *Logging:* Pure helpers — no logs.
+  - [x] **Task 6.2:** Extract `FormFieldControl`, `ConsensusHitlCard` cluster, `BudgetBreachCard`, `HookTripCard`, and `ReviewGateControls` into `web/components/board/hitl/*`; reduce `HitlDecisionControls` to a clean kind dispatcher (~180L) and add all new `.tsx` files to `MIGRATED_B_SCOPE_FILES` in `b-scope-compliance.test.ts`. *Logging:* None.
 - **Exact validation commands:**
   - `pnpm --filter maister-web typecheck`
   - `pnpm --filter maister-web exec eslint --quiet components/board/hitl-decision-controls.tsx components/board/hitl/`
