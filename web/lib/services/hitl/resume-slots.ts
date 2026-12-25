@@ -31,6 +31,96 @@ import {
 import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 
+type PlacementHost = Awaited<ReturnType<typeof resolveRunPlacementHost>>;
+
+export type AgentIdleSlotClaimResult =
+  | { outcome: "claimed"; assignmentId: string | null }
+  | { outcome: "queued" }
+  | { outcome: "pending-evidence" }
+  | { outcome: "noop" };
+
+/**
+ * Shared transactional HPL-02 host-capacity + agent pool cap + SAVEPOINT
+ * slot-reservation claim for `NeedsInputIdle` agent runs. Must be called under
+ * `takeSchedulerLock(tx)`.
+ */
+export async function claimAgentIdleSlotInTx(
+  tx: Db,
+  opts: {
+    runId: string;
+    placementHost: PlacementHost;
+    recordSuccessAudit?: (tx: Db) => Promise<void>;
+  },
+): Promise<AgentIdleSlotClaimResult> {
+  const { runId, placementHost, recordSuccessAudit } = opts;
+  const hostWait = await readHostCapacityWaitReason(tx, placementHost.id);
+
+  if (
+    hostWait ||
+    (await countLiveRuns(tx, "agent")) >=
+      (await effectivePoolCap(tx, "agent")).cap
+  ) {
+    await tx
+      .update(runs)
+      .set({
+        resumeRequestedAt: sql`coalesce(${runs.resumeRequestedAt}, clock_timestamp())`,
+      })
+      .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle")));
+    await recordSuccessAudit?.(tx);
+    if (hostWait) {
+      log.debug(
+        { runId, hostId: placementHost.id, waitReason: hostWait },
+        "agent idle resume deferred by host capacity or availability",
+      );
+    }
+
+    return { outcome: "queued" };
+  }
+
+  // ADR-166 D3: the idle wake is a new driver generation, minted inside
+  // this claim. Guard capacity reservation with a SAVEPOINT so refusal
+  // never leaks a mutated checkpointAt, burned epoch, or bound handoff.
+  await tx.execute(sql`SAVEPOINT agent_idle_resume_claim`);
+  const claim = await claimAgentIdleResumeInTransaction(tx, runId, {
+    placement: { host: placementHost },
+    ...(recordSuccessAudit ? { recordSuccessAudit } : {}),
+  });
+
+  if (claim.ok) {
+    const capacityWait = await reserveRunHostCapacity(tx, runId);
+
+    if (capacityWait) {
+      await tx.execute(sql`ROLLBACK TO SAVEPOINT agent_idle_resume_claim`);
+      await tx.execute(sql`RELEASE SAVEPOINT agent_idle_resume_claim`);
+      await tx
+        .update(runs)
+        .set({
+          resumeRequestedAt: sql`coalesce(${runs.resumeRequestedAt}, clock_timestamp())`,
+        })
+        .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle")));
+      await recordSuccessAudit?.(tx);
+      log.warn(
+        { runId, hostId: placementHost.id, waitReason: capacityWait },
+        "agent idle resume deferred after host capacity reservation refusal",
+      );
+
+      return { outcome: "queued" };
+    }
+  }
+  await tx.execute(sql`RELEASE SAVEPOINT agent_idle_resume_claim`);
+
+  if (claim.ok) {
+    return {
+      outcome: "claimed",
+      assignmentId: claim.assignment?.id ?? null,
+    };
+  }
+
+  return claim.reason === "pending-evidence"
+    ? { outcome: "pending-evidence" }
+    : { outcome: "noop" };
+}
+
 // Schedule a runner wake-up for a delivered HITL row. Called from both
 // the first-success path and the same-payload retry path so a process
 // restart between Phase 3 commit and the original microtask cannot
@@ -259,64 +349,16 @@ export async function claimAgentResumeSlot(
         : { outcome: "noop" };
     }
 
-    // NeedsInputIdle freed the slot — cap-gate the reclaim (INV-1 + host slot cap).
+    // NeedsInputIdle freed the slot — cap-gate the reclaim (INV-1 + HPL-02 host slot cap).
     if (cur.status === "NeedsInputIdle") {
-      const hostWait = await readHostCapacityWaitReason(tx, placementHost.id);
-
-      if (
-        hostWait ||
-        (await countLiveRuns(tx, "agent")) >=
-          (await effectivePoolCap(tx, "agent")).cap
-      ) {
-        await tx
-          .update(runs)
-          .set({
-            resumeRequestedAt: sql`coalesce(${runs.resumeRequestedAt}, clock_timestamp())`,
-          })
-          .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle")));
-        if (hostWait) {
-          log.debug(
-            { runId, hostId: placementHost.id, waitReason: hostWait },
-            "agent idle resume deferred by host capacity or availability",
-          );
-        }
-
-        return { outcome: "queued" };
-      }
-
-      // ADR-166 D3: the idle wake is a new driver generation, minted inside
-      // this claim. Guard capacity reservation with a SAVEPOINT so refusal
-      // never leaks a mutated checkpointAt, burned epoch, or bound handoff.
-      await tx.execute(sql`SAVEPOINT agent_idle_resume_claim`);
-      const claim = await claimAgentIdleResumeInTransaction(tx, runId, {
-        placement: { host: placementHost },
+      const idleClaim = await claimAgentIdleSlotInTx(tx, {
+        runId,
+        placementHost,
       });
 
-      if (claim.ok) {
-        const capacityWait = await reserveRunHostCapacity(tx, runId);
-
-        if (capacityWait) {
-          await tx.execute(sql`ROLLBACK TO SAVEPOINT agent_idle_resume_claim`);
-          await tx.execute(sql`RELEASE SAVEPOINT agent_idle_resume_claim`);
-          await tx
-            .update(runs)
-            .set({
-              resumeRequestedAt: sql`coalesce(${runs.resumeRequestedAt}, clock_timestamp())`,
-            })
-            .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle")));
-          log.warn(
-            { runId, hostId: placementHost.id, waitReason: capacityWait },
-            "agent idle resume deferred after host capacity reservation refusal",
-          );
-
-          return { outcome: "queued" };
-        }
-      }
-      await tx.execute(sql`RELEASE SAVEPOINT agent_idle_resume_claim`);
-
-      return claim.ok
-        ? { outcome: "claimed", assignmentId: claim.assignment?.id ?? null }
-        : { outcome: "noop" };
+      return idleClaim.outcome === "pending-evidence"
+        ? { outcome: "noop" }
+        : idleClaim;
     }
 
     return { outcome: "noop" };

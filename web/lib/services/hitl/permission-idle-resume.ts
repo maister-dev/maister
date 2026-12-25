@@ -7,6 +7,7 @@ import { NextResponse } from "next/server";
 
 import { markDeliveryFailure } from "../hitl-answer-receipt";
 
+import { claimAgentIdleSlotInTx } from "./resume-slots";
 import {
   deliveryUnavailableReason,
   log,
@@ -20,8 +21,6 @@ import { hitlRequests, runs, scratchRuns } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { isFencedError } from "@/lib/execution-host";
 import { resolveRunPlacementHost } from "@/lib/execution-host/resolver";
-import { claimAgentIdleResumeInTransaction } from "@/lib/runs/state-transitions";
-import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { assertParkedAssistantAnswerable } from "@/lib/scratch-runs/authorization";
 
@@ -222,37 +221,23 @@ export async function runAgentIdleResume(
     });
   }
 
-  // ADR-121 (T14, G4): cap-gate the agent idle-resume claim atomically.
+  // ADR-121 (T14, G4) + Stage D (HPL-02): cap-gate and debit per-host capacity atomically.
   const claimed = await db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
-    const live = await countLiveRuns(tx, "agent");
-
-    if (live >= (await effectivePoolCap(tx, "agent")).cap) {
-      await tx
-        .update(runs)
-        .set({
-          resumeRequestedAt: sql`coalesce(${runs.resumeRequestedAt}, clock_timestamp())`,
-        })
-        .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle")));
-      await args.recordSuccessAudit?.(tx, 202);
-
-      return "queued" as const;
-    }
-
-    // ADR-166 D3: the idle wake is a new driver generation, minted inside
-    // this claim; startAgentSession binds to it.
-    const claim = await claimAgentIdleResumeInTransaction(tx, runId, {
-      placement: { host: placementHost },
+    const result = await claimAgentIdleSlotInTx(tx, {
+      runId,
+      placementHost,
       recordSuccessAudit: async (t) => {
         await args.recordSuccessAudit?.(t, 202);
       },
     });
 
-    return claim.ok
-      ? { assignmentId: claim.assignment?.id ?? null }
-      : claim.reason === "pending-evidence"
-        ? ("pending" as const)
-        : (false as const);
+    if (result.outcome === "claimed")
+      return { assignmentId: result.assignmentId };
+    if (result.outcome === "queued") return "queued" as const;
+    if (result.outcome === "pending-evidence") return "pending" as const;
+
+    return false as const;
   });
 
   if (claimed === "queued" || claimed === "pending") {

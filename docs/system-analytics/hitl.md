@@ -1450,7 +1450,13 @@ from `message`, and fall back to localized per-code copy for unknown reasons.
 | EXECUTOR_UNAVAILABLE | `event_outbox_backpressure` | The execution host refused the answer at its hard outbox bound; the answer is saved (ADR-183 D-M6). | Retry delivery once the host catches up. | 503 |
 
 The `session_checkpointed` token belongs to the **host's** 410; web converts
-that arm to 202 and never exposes it as a terminal HITL refusal. The host's
+that arm to 202 and never exposes it as a terminal HITL refusal. Interactive
+parked-agent permission resumes (`runAgentIdleResume`) share the transactional
+`HPL-02` host-capacity check and savepoint-guarded slot reservation with
+background idle resumes (`claimAgentResumeSlot`), deferring to `202`
+(`NeedsInputIdle`) without burning an epoch when the host is occupied while
+preserving the HTTP `503` (`EXECUTOR_UNAVAILABLE`) retryable response when the
+assigned placement host is offline. The host's
 two other 410 reasons — `session_ended` (the child crashed or exited) and
 `permission_not_pending` (a live session with no such deferred) — map to 409
 `session_ended` and 410 `permission_not_pending` above (Implemented). **The

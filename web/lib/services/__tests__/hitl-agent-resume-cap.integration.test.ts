@@ -13,10 +13,15 @@ import { Pool } from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import * as fullSchema from "@/lib/db/schema";
+import { MaisterError } from "@/lib/errors";
 import { claimAgentResumeSlot, respondToHitl } from "@/lib/services/hitl";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
-import { getLatestAssignment, mintAssignment } from "@/lib/execution-host/assignments";
+import {
+  getLatestAssignment,
+  mintAssignment,
+  releaseAssignmentForRun,
+} from "@/lib/execution-host/assignments";
 import type { Db } from "@/lib/execution-host/db";
 import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
@@ -347,5 +352,207 @@ describe("the C3 FIFO key is kept across repeated deferrals (D-M4)", () => {
     expect(assigns).toHaveLength(1);
     expect(assigns[0]?.epoch).toBe(1);
     expect(assigns[0]?.state).toBe("released");
+  });
+
+  it("Test A (HPL-02): interactive respondToHitl defers parked agent permission when pinned host owner_slots=1 is occupied without burning epoch 2", async () => {
+    process.env.MAISTER_MAX_CONCURRENT_AGENTS = "5";
+    const projectId = await seedProject();
+    const checkpointAt = new Date("2026-09-26T09:00:00.000Z");
+    const { runId: parkedRunId, hitlId } = await parkedWithPermission(
+      projectId,
+      new Date("2026-09-26T09:05:00.000Z"),
+    );
+
+    await db
+      .update(runs)
+      .set({ checkpointAt, resumeRequestedAt: null })
+      .where(eq(runs.id, parkedRunId));
+    const { hostId } = await seedRetainedOutboundOwner(
+      testDatabase.db,
+      parkedRunId,
+    );
+
+    resetResolverForTests();
+
+    await pool.query(
+      `UPDATE execution_host_observations SET owner_slots = 1 WHERE host_id = $1`,
+      [hostId],
+    );
+    const occupantRunId = await seedAgentRun(projectId, "Running");
+
+    await testDatabase.db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx);
+      await mintAssignment(tx, {
+        runId: occupantRunId,
+        hostId,
+        reason: "launch",
+      });
+      expect(
+        await reserveRunHostCapacity(tx as unknown as Db, occupantRunId),
+      ).toBeNull();
+    });
+
+    const response = await respondToHitl(
+      {
+        runId: parkedRunId,
+        hitlRequestId: hitlId,
+        body: { optionId: "allow" },
+      },
+      {
+        kind: "user",
+        userId: "perm-operator",
+        label: "Operator",
+        preauthorizedProjectId: projectId,
+      },
+      { db, executionHosts: hosts },
+    );
+
+    expect(response.status).toBe(202);
+    expect(await response.json()).toMatchObject({
+      ok: true,
+      runStatus: "NeedsInputIdle",
+      state: "resume-in-progress",
+    });
+
+    const [afterRow] = await db
+      .select({
+        status: runs.status,
+        checkpointAt: runs.checkpointAt,
+        resumeRequestedAt: runs.resumeRequestedAt,
+      })
+      .from(runs)
+      .where(eq(runs.id, parkedRunId));
+
+    expect(afterRow?.status).toBe("NeedsInputIdle");
+    expect(afterRow?.checkpointAt?.toISOString()).toBe(
+      checkpointAt.toISOString(),
+    );
+    expect(afterRow?.resumeRequestedAt).not.toBeNull();
+
+    const assigns = await assignmentsOf(parkedRunId);
+
+    expect(assigns).toHaveLength(1);
+    expect(assigns[0]).toMatchObject({ epoch: 1, state: "released" });
+  });
+
+  it("Test B (HPL-02): interactive respondToHitl reserves a host slot on admission and blocks a second parked run from over-admitting", async () => {
+    process.env.MAISTER_MAX_CONCURRENT_AGENTS = "5";
+    const projectId = await seedProject();
+    const first = await parkedWithPermission(
+      projectId,
+      new Date("2026-09-26T10:00:00.000Z"),
+    );
+    const secondRunId = await seedAgentRun(projectId, "NeedsInputIdle", {
+      resumeRequestedAt: new Date("2026-09-26T10:01:00.000Z"),
+    });
+    const { hostId } = await seedRetainedOutboundOwner(
+      testDatabase.db,
+      first.runId,
+    );
+
+    // Pin the second parked run to the exact same enrolled host (released epoch 1).
+    await testDatabase.db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx);
+      await mintAssignment(tx, {
+        runId: secondRunId,
+        hostId,
+        reason: "launch",
+      });
+      await releaseAssignmentForRun(tx, secondRunId, "checkpoint");
+    });
+    resetResolverForTests();
+
+    await pool.query(
+      `UPDATE execution_host_observations SET owner_slots = 1 WHERE host_id = $1`,
+      [hostId],
+    );
+
+    const response = await respondToHitl(
+      {
+        runId: first.runId,
+        hitlRequestId: first.hitlId,
+        body: { optionId: "allow" },
+      },
+      {
+        kind: "user",
+        userId: "perm-operator",
+        label: "Operator",
+        preauthorizedProjectId: projectId,
+      },
+      { db, executionHosts: hosts },
+    );
+
+    expect(response.status).toBe(202);
+    expect((await rowOf(first.runId)).status).toBe("Running");
+
+    const { rows: slotRows } = await pool.query(
+      `SELECT r.assignment_id, a.epoch
+         FROM execution_host_slot_reservations r
+         JOIN execution_assignments a ON a.id = r.assignment_id
+        WHERE a.run_id = $1`,
+      [first.runId],
+    );
+
+    expect(slotRows).toHaveLength(1);
+    expect(slotRows[0]).toMatchObject({ epoch: 2 });
+
+    // The second parked run on the same 1-slot host must now defer instead of over-admitting.
+    const secondClaim = await claimAgentResumeSlot(db, secondRunId, hosts);
+
+    expect(secondClaim).toEqual({ outcome: "queued" });
+    expect((await rowOf(secondRunId)).status).toBe("NeedsInputIdle");
+  });
+
+  it("Test C (non-regression): interactive respondToHitl still returns HTTP 503 and records delivery failure when placement host is offline", async () => {
+    process.env.MAISTER_MAX_CONCURRENT_AGENTS = "5";
+    const projectId = await seedProject();
+    const { runId, hitlId } = await parkedWithPermission(
+      projectId,
+      new Date("2026-09-26T10:00:00.000Z"),
+    );
+
+    resetResolverForTests();
+    const offlineHosts = {
+      ...hosts,
+      transport: {
+        ...hosts.transport,
+        health: async (): Promise<never> => {
+          throw new MaisterError("EXECUTOR_UNAVAILABLE", "supervisor offline");
+        },
+      },
+    };
+
+    const response = await respondToHitl(
+      {
+        runId,
+        hitlRequestId: hitlId,
+        body: { optionId: "allow" },
+      },
+      {
+        kind: "user",
+        userId: "perm-operator",
+        label: "Operator",
+        preauthorizedProjectId: projectId,
+      },
+      { db, executionHosts: offlineHosts },
+    );
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({
+      code: "EXECUTOR_UNAVAILABLE",
+      terminal: false,
+    });
+    const [hitlRow] = await db
+      .select({
+        lastDeliveryErrorCode: schema.hitlRequests.lastDeliveryErrorCode,
+        lastDeliveryErrorReason: schema.hitlRequests.lastDeliveryErrorReason,
+      })
+      .from(schema.hitlRequests)
+      .where(eq(schema.hitlRequests.id, hitlId));
+
+    expect(hitlRow).toMatchObject({
+      lastDeliveryErrorCode: "EXECUTOR_UNAVAILABLE",
+      lastDeliveryErrorReason: "delivery_unavailable",
+    });
   });
 });
