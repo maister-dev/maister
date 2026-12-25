@@ -393,7 +393,7 @@ jobs:
       - if: matrix.suite == 'ProjectUI'
         run: bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e --project=authed e2e/project-registration.spec.ts e2e/project-onboarding.spec.ts e2e/product-workspace.spec.ts e2e/admin-execution-host.spec.ts e2e/task-launch-gating.spec.ts e2e/project-automations.spec.ts e2e/package-management.spec.ts e2e/mcps.spec.ts e2e/scratch-launch.spec.ts e2e/scratch-detail.spec.ts
       - if: matrix.suite == 'ReviewUI'
-        run: bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e --project=authed e2e/execution-host-contract.spec.ts e2e/gate-chat.spec.ts e2e/review-diff-scopes.spec.ts e2e/m11b-takeover.spec.ts e2e/flow-waits.spec.ts e2e/workbench-git.spec.ts e2e/consensus-resolution.spec.ts e2e/platform-agents-launch.spec.ts e2e/platform-agents-remote-operational.spec.ts
+        run: bash scripts/observe-browser.sh pnpm --filter maister-web test:e2e --project=authed --project=authed-isolation-inspector e2e/execution-host-contract.spec.ts e2e/protected-run-inspector.spec.ts e2e/gate-chat.spec.ts e2e/review-diff-scopes.spec.ts e2e/m11b-takeover.spec.ts e2e/flow-waits.spec.ts e2e/workbench-git.spec.ts e2e/consensus-resolution.spec.ts e2e/platform-agents-launch.spec.ts e2e/platform-agents-remote-operational.spec.ts
       - name: Retain bounded browser metrics
         if: always()
         uses: actions/upload-artifact@v7.0.2

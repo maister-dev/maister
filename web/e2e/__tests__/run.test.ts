@@ -747,6 +747,17 @@ it("unions the verified browser sets without sharing mutable review data", () =>
   const admin = "authed/admin-users.spec.ts";
 
   const rail = "authed/active-workspaces.spec.ts";
+  const inspector =
+    "authed-isolation-inspector/protected-run-inspector.spec.ts";
+
+  expect(selectedBrowserSets([setup, inspector])).toEqual([]);
+  expect(
+    selectedBrowserSets([
+      setup,
+      inspector,
+      "authed/execution-host-contract.spec.ts",
+    ]),
+  ).toEqual(["board", "executionHost"]);
 
   const platform = [
     "authed/admin-scheduler.spec.ts",

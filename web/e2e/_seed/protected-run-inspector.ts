@@ -10,13 +10,21 @@ import { randomUUID } from "node:crypto";
 import { register } from "node:module";
 import { fileURLToPath } from "node:url";
 
-import { eq, inArray, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 
 import { isolationCapabilityDigest } from "../../../runtime/execution-isolation";
 import { isolationPolicyDigest } from "../../../runtime/isolation-access-policy";
+import { parseCapabilityEvidenceEnvelope } from "../../../runtime/structured-ask-capability";
 
 import { withE2EDb } from "./db";
+import { seedProtectedInspectorProject } from "./seed-e2e";
+import {
+  STUB_BOOT_ID,
+  STUB_HOST_KEY,
+  STUB_STORE_ID,
+  STUB_SUPERVISOR_URL,
+} from "./stub-supervisor";
 
 import * as schema from "@/lib/db/schema";
 import {
@@ -28,7 +36,6 @@ import {
   projects,
   runs,
   scratchRuns,
-  tasks,
   workspaces,
 } from "@/lib/db/schema";
 import {
@@ -36,19 +43,44 @@ import {
   asCommandId,
   asExecutionWorkspaceId,
 } from "@/lib/execution-host/types";
-import { seedLocalHost } from "@/test-support/execution-host-seed";
 
 register(
   new URL("../../scripts/_server-only-shim.mjs", import.meta.url),
   import.meta.url,
 );
 
+const capability: IsolationCapability = {
+  version: 1,
+  hostKey: STUB_HOST_KEY,
+  storeId: STUB_STORE_ID,
+  bootId: STUB_BOOT_ID,
+  build: "fixture",
+  os: "darwin",
+  osVersion: "26.6.2",
+  arch: "arm64",
+  driver: "darwin_seatbelt",
+  driverVersion: "1",
+  profiles: [
+    {
+      workloadClass: "acp_session",
+      workspace: "none",
+      network: "none",
+      hardLimits: [],
+    },
+  ],
+};
+const capabilityDigest = isolationCapabilityDigest(capability);
+
+type InspectorContext = Readonly<{
+  host: Pick<typeof executionHosts.$inferSelect, "id" | "hostKey">;
+  project: Pick<typeof projects.$inferSelect, "id" | "isolationRevision">;
+  platformRevision: bigint;
+  userId: string;
+}>;
+
 async function seedProtectedCreate(
   db: Db,
-  projectId: string,
-  userId: string,
-  hostId: string,
-  originalStoreId: string,
+  { host, project, platformRevision, userId }: InspectorContext,
 ) {
   const { mintAssignment } = await import("@/lib/execution-host/assignments");
   const { storeCreateIntent } =
@@ -64,34 +96,8 @@ async function seedProtectedCreate(
     `ws_${workspaceId.replaceAll("-", "")}`,
   );
 
-  const [host] = await db
-    .select()
-    .from(executionHosts)
-    .where(eq(executionHosts.id, hostId));
-  const bootId = host.lastBootId ?? randomUUID();
   const expiresAt = new Date(createdAt.getTime() + 60_000);
   const authorityDigest = "a".repeat(64);
-  const capability: IsolationCapability = {
-    version: 1,
-    hostKey: host.hostKey,
-    storeId: originalStoreId,
-    bootId,
-    build: "fixture",
-    os: "darwin",
-    osVersion: "26.6.2",
-    arch: "arm64",
-    driver: "darwin_seatbelt",
-    driverVersion: "1",
-    profiles: [
-      {
-        workloadClass: "acp_session",
-        workspace: "none",
-        network: "none",
-        hardLimits: [],
-      },
-    ],
-  };
-  const capabilityDigest = isolationCapabilityDigest(capability);
   const policy: EffectiveIsolationPolicy = {
     version: 1,
     workspace: "none",
@@ -112,29 +118,6 @@ async function seedProtectedCreate(
   };
   const policyDigest = isolationPolicyDigest(policy);
 
-  const [project] = await db
-    .select()
-    .from(projects)
-    .where(eq(projects.id, projectId));
-  const [platform] = await db.select().from(platformRuntimeSettings);
-
-  await db
-    .update(executionHosts)
-    .set({
-      lastBootId: bootId,
-      capabilities: {
-        ...host.capabilities,
-        isolation: capability,
-        capabilityEvidence: {
-          evidenceVersion: 1,
-          sourceMode: "direct",
-          storeId: originalStoreId,
-          bootId,
-          observedAt: createdAt.toISOString(),
-        },
-      },
-    })
-    .where(eq(executionHosts.id, host.id));
   await db.insert(runs).values({
     id: runId,
     projectId: project.id,
@@ -154,7 +137,7 @@ async function seedProtectedCreate(
           policy,
           policyDigest,
           sourceRevisions: {
-            platform: Number(platform.isolationRevision),
+            platform: Number(platformRevision),
             project: {
               id: project.id,
               revision: Number(project.isolationRevision),
@@ -176,7 +159,7 @@ async function seedProtectedCreate(
     baseCommit: "abc1234",
   });
   const assignment = await db.transaction((tx) =>
-    mintAssignment(tx as unknown as Db, {
+    mintAssignment(tx, {
       runId,
       hostId: host.id,
       reason: "launch",
@@ -239,8 +222,8 @@ async function seedProtectedCreate(
     },
     target: {
       hostKey: host.hostKey,
-      storeId: originalStoreId,
-      bootId,
+      storeId: STUB_STORE_ID,
+      bootId: STUB_BOOT_ID,
       capabilityDigest,
       workspace: { id: handle, generation: 1 },
     },
@@ -301,10 +284,7 @@ async function seedProtectedCreate(
       })
       .returning();
 
-    const bindingId = await persistSessionIsolation(
-      tx as unknown as Db,
-      command,
-    );
+    const bindingId = await persistSessionIsolation(tx, command);
 
     if (!bindingId) throw new Error("Expected a protected create reservation");
 
@@ -320,28 +300,19 @@ export type ProtectedInspectorSeedCase = {
 };
 
 export type ProtectedInspectorSeedState = {
-  previousAdmissionState: "prepare" | "active" | "drain";
-  boardTaskId: string;
-  projectRestore: {
-    id: string;
-    executionHostAutoPlacement: boolean;
-  };
-  hostRestore:
-    | {
-        kind: "restore";
-        id: string;
-        lastBootId: string | null;
-        capabilities: (typeof executionHosts.$inferInsert)["capabilities"];
-      }
-    | { kind: "delete"; id: string };
+  projectSlug: string;
   cases: ProtectedInspectorSeedCase[];
 };
 
 async function seedProtectedRunInspectorHistory(
-  projectId: string,
+  namespace: string,
   userId: string,
 ): Promise<ProtectedInspectorSeedState> {
   const { applyCreateAck } = await import("@/lib/execution-host/create-ack");
+  const { ensureLocalExecutionHost } =
+    await import("@/lib/execution-host/registrar");
+  const { createLocalDirectTransport } =
+    await import("@/lib/execution-host/transports/local-direct");
 
   return withE2EDb(async (pool) => {
     if (
@@ -352,7 +323,25 @@ async function seedProtectedRunInspectorHistory(
         "Protected inspector fixture requires the disposable maister_e2e database",
       );
 
-    const root = drizzle(pool, { schema }) as unknown as Db;
+    const root = drizzle(pool, { schema });
+
+    const { projectId, projectSlug } = await seedProtectedInspectorProject(
+      pool,
+      userId,
+      namespace,
+    );
+    const registration = await ensureLocalExecutionHost({
+      db: root,
+      transport: createLocalDirectTransport({
+        endpoint: { hostKey: STUB_HOST_KEY, url: STUB_SUPERVISOR_URL },
+      }),
+    });
+
+    if (registration.status !== "registered") {
+      throw new Error(
+        `Inspector supervisor registration failed: ${registration.status}`,
+      );
+    }
 
     return root.transaction(async (db) => {
       await db.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
@@ -364,11 +353,14 @@ async function seedProtectedRunInspectorHistory(
         .select({
           isolationAdmissionState:
             platformRuntimeSettings.isolationAdmissionState,
+          isolationRevision: platformRuntimeSettings.isolationRevision,
         })
         .from(platformRuntimeSettings)
         .where(eq(platformRuntimeSettings.id, "singleton"));
-      const previousAdmissionState =
-        currentSettings?.isolationAdmissionState ?? "prepare";
+
+      if (!currentSettings)
+        throw new Error("Missing inspector platform settings");
+      const previousAdmissionState = currentSettings.isolationAdmissionState;
 
       if (previousAdmissionState === "prepare") {
         await db
@@ -381,54 +373,38 @@ async function seedProtectedRunInspectorHistory(
         );
       }
 
-      const [existingHost] = await db
-        .select({
-          id: executionHosts.id,
-          lastBootId: executionHosts.lastBootId,
-          capabilities: executionHosts.capabilities,
-        })
+      // Keep the registrar's store identity across concurrent health refreshes.
+      // Only the historical ACKs see the temporary protected capability.
+      const [host] = await db
+        .select()
         .from(executionHosts)
-        .where(
-          sql`${executionHosts.kind} = 'local_direct' AND ${executionHosts.retiredAt} IS NULL`,
+        .where(eq(executionHosts.id, registration.host.id))
+        .for("update");
+
+      if (
+        host?.hostKey !== STUB_HOST_KEY ||
+        host.lastBootId !== STUB_BOOT_ID ||
+        parseCapabilityEvidenceEnvelope(host.capabilities.capabilityEvidence)
+          ?.storeId !== STUB_STORE_ID
+      ) {
+        throw new Error(
+          "The inspector must use the invocation's supervisor store",
         );
-      const seededHost = existingHost
-        ? null
-        : await seedLocalHost(
-            db as unknown as Parameters<typeof seedLocalHost>[0],
-          );
-      const hostId = existingHost?.id ?? seededHost!.id;
-      const hostRestore: ProtectedInspectorSeedState["hostRestore"] =
-        existingHost
-          ? {
-              kind: "restore",
-              id: existingHost.id,
-              lastBootId: existingHost.lastBootId,
-              capabilities: existingHost.capabilities,
-            }
-          : { kind: "delete", id: hostId };
+      }
+      await db
+        .update(executionHosts)
+        .set({ capabilities: { ...host.capabilities, isolation: capability } })
+        .where(eq(executionHosts.id, host.id));
       const [projectRow] = await db
         .select({
           id: projects.id,
-          executionHostAutoPlacement: projects.executionHostAutoPlacement,
+          isolationRevision: projects.isolationRevision,
           defaultRunnerId: projects.defaultRunnerId,
         })
         .from(projects)
         .where(eq(projects.id, projectId));
 
-      if (!projectRow) {
-        throw new Error(`Protected inspector project ${projectId} not found`);
-      }
-      const projectRestore = {
-        id: projectRow.id,
-        executionHostAutoPlacement: projectRow.executionHostAutoPlacement,
-      };
-
-      if (!projectRow.executionHostAutoPlacement) {
-        await db
-          .update(projects)
-          .set({ executionHostAutoPlacement: true })
-          .where(eq(projects.id, projectId));
-      }
+      if (!projectRow) throw new Error("Missing protected inspector project");
       const boardTaskId = randomUUID();
 
       await db.execute(sql`
@@ -444,7 +420,6 @@ async function seedProtectedRunInspectorHistory(
           'Backlog'
         )
       `);
-      const storeId = randomUUID();
       const cases: ProtectedInspectorSeedCase[] = [];
 
       for (const status of [
@@ -453,13 +428,12 @@ async function seedProtectedRunInspectorHistory(
         "unavailable",
         "held",
       ] as const) {
-        const created = await seedProtectedCreate(
-          db,
-          projectId,
+        const created = await seedProtectedCreate(db, {
+          host,
+          project: projectRow,
+          platformRevision: currentSettings.isolationRevision,
           userId,
-          hostId,
-          storeId,
-        );
+        });
         const { bindingId, runId, commandId, assignmentId, isolationIntent } =
           created;
 
@@ -530,9 +504,13 @@ async function seedProtectedRunInspectorHistory(
         cases.push({ status, runId });
       }
 
-      // R4-18: restore `isolation_admission_state` BEFORE COMMIT inside this
-      // single seed transaction so no concurrent reader or parallel E2E spec
-      // ever observes `'active'` (and an aborted test can never leak it).
+      await db
+        .update(executionHosts)
+        .set({ capabilities: host.capabilities })
+        .where(eq(executionHosts.id, host.id));
+
+      // The writer floor is irreversible in production. Restore the original
+      // mode inside this disposable seed transaction before any reader sees it.
       if (previousAdmissionState !== "active") {
         await db.execute(sql`SET LOCAL session_replication_role = 'replica'`);
         await db
@@ -541,118 +519,22 @@ async function seedProtectedRunInspectorHistory(
           .where(eq(platformRuntimeSettings.id, "singleton"));
       }
 
-      return {
-        previousAdmissionState,
-        boardTaskId,
-        projectRestore,
-        hostRestore,
-        cases,
-      };
-    });
-  });
-}
-
-async function cleanupProtectedRunInspectorHistory(
-  state: ProtectedInspectorSeedState,
-): Promise<void> {
-  await withE2EDb(async (pool) => {
-    if (
-      (await pool.query("SELECT current_database() AS name")).rows[0].name !==
-      "maister_e2e"
-    )
-      throw new Error(
-        "Protected inspector cleanup requires the disposable maister_e2e database",
-      );
-
-    const runIds = state.cases.map((entry) => entry.runId);
-    const root = drizzle(pool, { schema }) as unknown as Db;
-
-    await root.transaction(async (db) => {
-      await db.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
-      await db.execute(sql`SET LOCAL session_replication_role = 'replica'`);
-
-      if (runIds.length > 0) {
-        await db
-          .delete(executionIsolationBindings)
-          .where(inArray(executionIsolationBindings.runId, runIds));
-        await db
-          .delete(executionCommands)
-          .where(inArray(executionCommands.runId, runIds));
-        await db.delete(workspaces).where(inArray(workspaces.runId, runIds));
-        await db
-          .update(runs)
-          .set({ executionAssignmentId: null })
-          .where(inArray(runs.id, runIds));
-        await db
-          .delete(executionAssignments)
-          .where(inArray(executionAssignments.runId, runIds));
-        await db.delete(scratchRuns).where(inArray(scratchRuns.runId, runIds));
-        await db
-          .delete(schema.runSessionIncarnations)
-          .where(inArray(schema.runSessionIncarnations.runId, runIds));
-        await db
-          .delete(schema.runSessions)
-          .where(inArray(schema.runSessions.runId, runIds));
-        await db
-          .delete(schema.executionEvents)
-          .where(inArray(schema.executionEvents.runId, runIds));
-        await db.delete(runs).where(inArray(runs.id, runIds));
-      }
-
-      if (state.hostRestore.kind === "restore") {
-        await db
-          .update(executionHosts)
-          .set({
-            lastBootId: state.hostRestore.lastBootId,
-            capabilities: state.hostRestore.capabilities,
-          })
-          .where(eq(executionHosts.id, state.hostRestore.id));
-      } else {
-        await db
-          .delete(executionHosts)
-          .where(eq(executionHosts.id, state.hostRestore.id));
-      }
-
-      await db.delete(tasks).where(eq(tasks.id, state.boardTaskId));
-
-      await db
-        .update(projects)
-        .set({
-          executionHostAutoPlacement:
-            state.projectRestore.executionHostAutoPlacement,
-        })
-        .where(eq(projects.id, state.projectRestore.id));
-
-      await db
-        .update(platformRuntimeSettings)
-        .set({ isolationAdmissionState: state.previousAdmissionState })
-        .where(eq(platformRuntimeSettings.id, "singleton"));
+      return { projectSlug, cases };
     });
   });
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [arg1, arg2] = process.argv.slice(2);
+  const [namespace, userId] = process.argv.slice(2);
 
-  if (arg1 === "--cleanup") {
-    if (!arg2) {
-      throw new Error("Protected inspector cleanup requires serialized state");
-    }
-    const state = JSON.parse(arg2) as ProtectedInspectorSeedState;
-
-    await cleanupProtectedRunInspectorHistory(state);
-  } else {
-    const [projectId, userId] = [arg1, arg2];
-
-    if (!projectId || !userId) {
-      throw new Error(
-        "Protected inspector history requires <projectId> and <userId>",
-      );
-    }
-    const state = await seedProtectedRunInspectorHistory(projectId, userId);
-
-    process.stdout.write(
-      `protected-inspector-state=${JSON.stringify(state)}\n`,
+  if (!namespace || !/^[a-f0-9]{20}$/.test(namespace) || !userId) {
+    throw new Error(
+      "Protected inspector history requires <case namespace> and <userId>",
     );
   }
+
+  // Protected commands retain their history until the wrapper drops this DB.
+  const state = await seedProtectedRunInspectorHistory(namespace, userId);
+
+  process.stdout.write(`protected-inspector-state=${JSON.stringify(state)}\n`);
 }

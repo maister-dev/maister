@@ -111,12 +111,11 @@ export default defineConfig({
       testMatch: AUTHED_SPEC,
       testIgnore: /librarian-(acceptance|live)\.spec\.ts$/,
     },
-    // Serialized after `authed` so shared host capability evidence mutated for
-    // protected retry-verification cannot race parallel launch fixtures (R4-18).
+    // This project owns its board and Run history and needs only the login.
     {
       name: "authed-isolation-inspector",
       use: { ...devices["Desktop Chrome"], storageState: AUTH_FILE },
-      dependencies: ["authed"],
+      dependencies: ["setup"],
       fullyParallel: false,
       testMatch: /protected-run-inspector\.spec\.ts$/,
     },

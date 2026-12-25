@@ -15,17 +15,16 @@ import { randomUUID } from "node:crypto";
 
 import { test, expect, type Page } from "@playwright/test";
 
+import { activeMemberForCase } from "./_seed/account";
 import { retireFixtureRuns, singleValue, withE2EDb } from "./_seed/db";
 import { withSystemSweep } from "./_seed/system-sweep";
-import { loadExecutionProject } from "./_seed/fixtures";
+import { loadExecutionProject, loadReviewBoard } from "./_seed/fixtures";
 import {
   readTaskLaunchReceipt,
   waitForTaskLaunchRun,
 } from "./_seed/task-launch";
 import { STUB_HOST_KEY } from "./_seed/stub-supervisor";
 import { pressBoardActionDuringCheckout } from "./helpers/board-checkout";
-
-test.describe.configure({ mode: "serial" });
 
 function visibleMain(page: Page) {
   return page.locator("main:visible").first();
@@ -415,12 +414,10 @@ test("E2E-ISO-11 Run inspector reloads and refreshes retained isolation evidence
   browser,
   baseURL,
 }) => {
-  const fixture = loadFixtures();
+  const fixture = loadReviewBoard();
   const runId = randomUUID();
   const memberGrantId = randomUUID();
-  const member = fixture.users.memberCandidate;
-  const observerId = randomUUID();
-  const observerEmail = `${observerId}@example.test`;
+  const member = await activeMemberForCase(test.info());
   const secretSession = "/private/test-isolation-host-session";
   const runPath = `/runs/${runId}?inspector=open`;
   const evidencePath = `/api/runs/${runId}/isolation`;
@@ -548,18 +545,10 @@ test("E2E-ISO-11 Run inspector reloads and refreshes retained isolation evidence
          FROM generate_series(1, 70) n`,
         [randomUUID(), runId],
       );
-      const user = await pool.query(
-        `INSERT INTO users (id, email, name, password_hash, role, account_status, must_change_password)
-         SELECT $1, $2, 'Isolation evidence viewer', password_hash, 'member', 'active', false
-         FROM users WHERE id = $3`,
-        [observerId, observerEmail, member.id],
-      );
-
-      expect(user.rowCount).toBe(1);
       const grant = await pool.query(
         `INSERT INTO project_members (id, project_id, user_id, role)
          SELECT $1, project_id, $2, 'member' FROM runs WHERE id = $3`,
-        [memberGrantId, observerId, runId],
+        [memberGrantId, member.id, runId],
       );
 
       expect(grant.rowCount).toBe(1);
@@ -589,7 +578,7 @@ test("E2E-ISO-11 Run inspector reloads and refreshes retained isolation evidence
       const viewer = await observer.newPage();
 
       await viewer.goto("/login");
-      await viewer.locator('input[name="email"]').fill(observerEmail);
+      await viewer.locator('input[name="email"]').fill(member.email);
       await viewer.locator('input[name="password"]').fill(member.password);
       await viewer.locator('form button[type="submit"]').click();
       await viewer.waitForURL((url) => !url.pathname.startsWith("/login"));
@@ -640,15 +629,17 @@ test("E2E-ISO-11 Run inspector reloads and refreshes retained isolation evidence
       await anonymous.close();
     }
   } finally {
-    await page.close();
-    await withE2EDb((pool) =>
-      pool.query("DELETE FROM users WHERE id = $1", [observerId]),
-    );
-    await retireFixtureRuns([runId], (description) =>
-      test.info().annotations.push({
-        type: "retry",
-        description,
-      }),
-    );
+    try {
+      await page.close();
+    } finally {
+      await withE2EDb((pool) =>
+        pool.query("DELETE FROM project_members WHERE id = $1", [
+          memberGrantId,
+        ]),
+      );
+      await retireFixtureRuns([runId], (description) =>
+        test.info().annotations.push({ type: "retry", description }),
+      );
+    }
   }
 });

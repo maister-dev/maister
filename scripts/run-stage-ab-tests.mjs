@@ -51,6 +51,7 @@ export const laneSuites = {
     "lib/execution-host/__tests__/isolation-follow-up.integration.test.ts",
     "lib/execution-host/__tests__/isolation-interruption-matrix.integration.test.ts",
     "lib/execution-host/__tests__/isolation-mcp-postgres.integration.test.ts",
+    "lib/execution-host/transports/__tests__/isolation-delivery-matrix.integration.test.ts",
     "lib/execution-host/transports/__tests__/local-direct-isolation.integration.test.ts",
     "lib/execution-isolation/__tests__/activation-and-compaction.integration.test.ts",
     "lib/execution-isolation/__tests__/agent-authority.integration.test.ts",
@@ -116,7 +117,6 @@ export const laneSuites = {
     "lib/db/__tests__/scratch-input-delivery-upgrade.integration.test.ts",
     "lib/db/__tests__/remote-project-execution-upgrade.integration.test.ts",
     "lib/execution-host/transports/__tests__/wss-read-relay.integration.test.ts",
-    "lib/execution-host/transports/__tests__/isolation-delivery-matrix.integration.test.ts",
     "lib/tasks/__tests__/launch-intent.integration.test.ts",
     "app/api/projects/[slug]/settings/execution-host/__tests__/route.integration.test.ts",
     // Remote project controls must run without the optional integration label.

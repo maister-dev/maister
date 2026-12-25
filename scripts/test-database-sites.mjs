@@ -197,7 +197,7 @@ export function fixtureWriterImports(file, source, idPattern, writers) {
     const specifier = statement.moduleSpecifier.text;
     if (!specifier.startsWith("@/") && !specifier.startsWith(".")) continue;
     const path = specifier.startsWith("@/") ? "web/" + specifier.slice(2) : posix.join(posix.dirname(file), specifier);
-    const owner = path.endsWith(".ts") ? path : path + ".ts";
+    const owner = /\.m?[jt]sx?$/.test(path) ? path : path + ".ts";
     const names = writers.get(owner);
     if (!names) continue;
     for (const binding of bindings.elements) {
@@ -396,11 +396,13 @@ export function databaseRetention(owner) {
     if (site.poolMax !== "default") reasons.add("connection-policy");
   }
   if (owner.independentContainers?.length) reasons.add("independent-container");
+  if (owner.templateClones?.length) reasons.add("existing-template");
   if (owner.databaseChild) reasons.add("child-owned");
   if (owner.databaseWrappers?.length) reasons.add("wrapper-owned");
   if (!reasons.size) return undefined;
   if (owner.project === "qualification") reasons.add("qualification");
-  if (owner.owners?.some(name => name === "isolation" || name === "preflight"))
+  if (owner.project === "darwin-isolation" ||
+      owner.owners?.some(name => name === "isolation" || name === "preflight"))
     reasons.add("physical-isolation");
   for (const field of ["serverDdl", "restart", "pool", "transaction", "process"]) {
     if (owner.sites[field].length) reasons.add(field);
@@ -416,6 +418,12 @@ const wrappers = new Map([
   ["startLinuxLifecycleFixture", "web/test-support/linux-lifecycle-fixture.ts"],
   ["startProductionFaultSuite", "web/test-support/production-fault-fixture.ts"],
   ["withSelectedHostCase", "web/test-support/selected-host-case.ts"],
+  ["withNativeBoardHost", "web/test-support/darwin-isolation/board-host.mts"],
+  ["startIsolationDatabaseCase", "web/test-support/isolation-case.ts"],
+  ["startRemoteHostCase", "web/test-support/remote-agent-case.ts"],
+  ["startRemoteAgentCase", "web/test-support/remote-agent-case.ts"],
+  ["startDelegationCase", "web/test-support/delegation-seed.ts"],
+  ["startGitDelegationCase", "web/test-support/delegation-seed.ts"],
 ]);
 
 export function databaseWrapperCalls(file, source) {

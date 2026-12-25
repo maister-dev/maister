@@ -4,52 +4,69 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 
-import { test, expect, type Page } from "@playwright/test";
+import { test as base, expect, type Page } from "@playwright/test";
+import { z } from "zod";
 
 import { singleValue, withE2EDb } from "./_seed/db";
-import { loadFixtures } from "./_seed/fixtures";
+import { loadBrowserBase } from "./_seed/fixtures";
+import { scenarioNamespace } from "./_seed/scenario-namespace";
+import { withSystemSweep } from "./_seed/system-sweep";
 
-test.describe.configure({ mode: "serial" });
+const seedResult = z.object({
+  projectSlug: z.string().min(1),
+  cases: z.array(
+    z.object({
+      status: z.enum(["requested", "verified", "unavailable", "held"]),
+      runId: z.string().uuid(),
+    }),
+  ),
+});
+
+const test = base.extend<{ history: ProtectedInspectorSeedState }>({
+  history: async ({}, use, info) => {
+    // A real scheduler sweep must not claim the held owner during this journey.
+    await withSystemSweep(async () => {
+      const { stdout } = await promisify(execFile)(process.execPath, [
+        "--import",
+        "tsx",
+        "e2e/_seed/protected-run-inspector.ts",
+        scenarioNamespace(info),
+        loadBrowserBase().users.admin.id,
+      ]);
+      const prefix = "protected-inspector-state=";
+      const result = stdout.split("\n").find((line) => line.startsWith(prefix));
+
+      if (!result)
+        throw new Error("Protected inspector fixture returned no state");
+      await use(seedResult.parse(JSON.parse(result.slice(prefix.length))));
+    });
+  },
+});
 
 function visibleMain(page: Page) {
   return page.locator("main:visible").first();
 }
 
-// Isolated into its own serial post-`authed` Playwright project (`authed-isolation-inspector`)
-// because the seed temporarily stamps capability evidence onto the shared active
-// `local_direct` host row for `POST /api/runs/:runId/isolation/retry-verification`.
 test("E2E-ISO-11 protected history isolated invocation", async ({
   page,
   baseURL,
+  history: seedState,
 }) => {
   test.setTimeout(120_000);
-  const fixture = loadFixtures();
-  const fx = fixture.byKey.executionHost;
-
-  const { stdout } = await promisify(execFile)(process.execPath, [
-    "--import",
-    "tsx",
-    "e2e/_seed/protected-run-inspector.ts",
-    fx.projectId,
-    fixture.users.admin.id,
-  ]);
-  const prefix = "protected-inspector-state=";
-  const result = stdout.split("\n").find((line) => line.startsWith(prefix));
-
-  if (!result) throw new Error("Protected inspector fixture returned no state");
-  const seedState = JSON.parse(
-    result.slice(prefix.length),
-  ) as ProtectedInspectorSeedState;
-
   try {
-    expect(seedState.cases).toHaveLength(4);
+    expect(seedState.cases.map(({ status }) => status)).toEqual([
+      "requested",
+      "verified",
+      "unavailable",
+      "held",
+    ]);
 
     await page
       .context()
       .addCookies([{ name: "NEXT_LOCALE", value: "en", url: baseURL! }]);
 
     // Verify Project Board visible <main> and the Launch dialog's isolation preview.
-    await page.goto(`/projects/${fx.projectSlug}`);
+    await page.goto(`/projects/${seedState.projectSlug}`);
     const boardMain = visibleMain(page);
 
     await expect(boardMain).toBeVisible();
@@ -229,8 +246,10 @@ test("E2E-ISO-11 protected history isolated invocation", async ({
 
         const retryRoute = `**/api/runs/${runId}/isolation/retry-verification`;
 
+        const releaseRequest = Promise.withResolvers<void>();
+
         await page.route(retryRoute, async (route) => {
-          await new Promise((resolve) => setTimeout(resolve, 150));
+          await releaseRequest.promise;
           await route.continue();
         });
         try {
@@ -248,6 +267,7 @@ test("E2E-ISO-11 protected history isolated invocation", async ({
           });
 
           await expect(busyButton).toBeDisabled();
+          releaseRequest.resolve();
 
           const retryResponse = await retryResponsePromise;
 
@@ -277,6 +297,7 @@ test("E2E-ISO-11 protected history isolated invocation", async ({
 
           expect(scheduledRetryAt).toBeTruthy();
         } finally {
+          releaseRequest.resolve();
           await page.unroute(retryRoute);
         }
       }
@@ -392,12 +413,5 @@ test("E2E-ISO-11 protected history isolated invocation", async ({
     }
   } finally {
     await page.close();
-    await promisify(execFile)(process.execPath, [
-      "--import",
-      "tsx",
-      "e2e/_seed/protected-run-inspector.ts",
-      "--cleanup",
-      JSON.stringify(seedState),
-    ]);
   }
 });

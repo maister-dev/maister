@@ -6810,6 +6810,27 @@ async function seedDelegatedFlowForProject(
   );
 }
 
+export async function seedProtectedInspectorProject(
+  pool: Pool,
+  userId: string,
+  namespace: string,
+): Promise<Pick<ProjectFixture, "projectId" | "projectSlug">> {
+  const slug = `e2e-protected-inspector-${namespace}`;
+  const { projectId, projectSlug } = await seedLaunchableProjectFixture(pool, {
+    slug,
+    projectName: "E2E Protected inspector",
+    userId,
+    repoPath: path.join(RUNTIME_ROOT, "repos", slug),
+  });
+
+  await pool.query(
+    "UPDATE projects SET execution_host_auto_placement = true WHERE id = $1",
+    [projectId],
+  );
+
+  return { projectId, projectSlug };
+}
+
 export async function seedExecutionHostFixture(
   pool: Pool,
   adminId: string,

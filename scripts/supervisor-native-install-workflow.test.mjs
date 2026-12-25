@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -11,7 +13,7 @@ const workflow = YAML.parse(
 );
 const qualification = workflow.jobs["execution-supervisor-native-install"];
 
-test("IT-ISO-05 only the GitHub-hosted Darwin ARM64 installer requests mandatory installed scope qualification", () => {
+test("IT-ISO-05 only the GitHub-hosted Darwin ARM64 installer requests mandatory installed scope qualification", (t) => {
   assert.equal(qualification["runs-on"], "${{ matrix.runner }}");
   assert.deepEqual(
     qualification.strategy.matrix.include.filter(
@@ -43,26 +45,34 @@ test("IT-ISO-05 only the GitHub-hosted Darwin ARM64 installer requests mandatory
   );
   assert.equal(artifact.with.path, "${{ runner.temp }}/native-install.jsonl");
 
+  // Keep the observer, shell forwarding, pipefail and artifact path real.
+  // The child shell uses exec, so a parent-shell function cannot intercept pnpm.
+  const runner = mkdtempSync(join(tmpdir(), "maister native workflow-"));
+  t.after(() => rmSync(runner, { recursive: true, force: true }));
+  writeFileSync(join(runner, "pnpm"), '#!/bin/sh\nprintf "%s\\n" "$@"\nexit 17\n', { mode: 0o700 });
+  const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   for (const { target, qualification_mode: mode } of qualification.strategy
     .matrix.include) {
-    const revision = "a".repeat(40);
     const command = step.run.replaceAll("${{ matrix.target }}", target);
-    const isolatedCommand = `
-      pnpm() { printf '%s\\n' "$@"; return 17; }
-      tee() { [[ "$1" == "$RUNNER_TEMP/native-install.jsonl" ]] || return 18; cat; }
-      ${command}
-    `;
-    const result = spawnSync("bash", ["-c", isolatedCommand], {
+    const result = spawnSync("bash", ["-c", command], {
       encoding: "utf8",
       env: {
-        PATH: process.env.PATH,
+        PATH: runner + delimiter + process.env.PATH,
+        GITHUB_JOB: "execution-supervisor-native-install",
+        GITHUB_RUN_ID: "1",
+        GITHUB_RUN_ATTEMPT: "1",
         GITHUB_SHA: revision,
         MAISTER_NATIVE_QUALIFICATION_MODE: mode ?? "",
-        RUNNER_TEMP: "/fixture/runner temp",
+        RUNNER_TEMP: runner,
       },
     });
 
+    assert.ifError(result.error);
     assert.equal(result.status, 17, result.stderr);
+    const observation = JSON.parse(readFileSync(join(runner, "maister-qualification", `native-${target}.json`), "utf8"));
+    assert.equal(observation.complete, true);
+    assert.equal(observation.exitCode, 17);
+    assert.equal(readFileSync(join(runner, "native-install.jsonl"), "utf8"), result.stdout);
     assert.deepEqual(result.stdout.trim().split("\n"), [
       "qualify:supervisor:native-install",
       revision,
