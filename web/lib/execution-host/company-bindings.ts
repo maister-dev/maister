@@ -43,6 +43,10 @@ import { isMaisterError, MaisterError } from "@/lib/errors";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { databaseNow } from "./enrollment/invitations";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
+import {
+  personalHostGrantActiveSql,
+  personalHostGrantInactiveSql,
+} from "./grant-eligibility-sql";
 
 export function companyBindingDigest(args: Readonly<{
   hostId: string;
@@ -283,14 +287,12 @@ export async function pendingCompanyBindings(
           latest.revoked_at IS NOT NULL
           OR eh.retired_at IS NOT NULL
           OR e.credential_revoked_at IS NOT NULL
-          OR (
-            e.owner_user_id IS NOT NULL
-            AND (
-              owner.account_status IS DISTINCT FROM 'active'
-              OR latest.offer_revision IS NULL
-              OR offer.withdrawn_at IS NOT NULL
-            )
-          )
+          OR ${personalHostGrantInactiveSql({
+            ownerUserId: sql`e.owner_user_id`,
+            ownerAccountStatus: sql`owner.account_status`,
+            offerRevision: sql`latest.offer_revision`,
+            offerWithdrawnAt: sql`offer.withdrawn_at`,
+          })}
         )
       )
     ORDER BY
@@ -346,14 +348,12 @@ export async function pendingCompanyRunnerReadiness(
         AND g.revoked_at IS NULL
         AND g.binding_ack_action = 'install'
         AND g.binding_ack_generation = ${lease.generation.toString()}::bigint
-        AND (
-          e.owner_user_id IS NULL
-          OR (
-            owner.account_status = 'active'
-            AND g.offer_revision IS NOT NULL
-            AND offer.withdrawn_at IS NULL
-          )
-        )
+        AND ${personalHostGrantActiveSql({
+          ownerUserId: sql`e.owner_user_id`,
+          ownerAccountStatus: sql`owner.account_status`,
+          offerRevision: sql`g.offer_revision`,
+          offerWithdrawnAt: sql`offer.withdrawn_at`,
+        })}
       ORDER BY g.company_id, g.revision DESC
     ),
     demand AS (
