@@ -83,7 +83,10 @@ export async function stopThenArchive(
   );
 
   const stop = await stopRunByKind(runId, ctx, deps);
-  const parkedCtx = await deps.loadContext(runId);
+  const parkedCtx = {
+    ...(await deps.loadContext(runId)),
+    viewerUserId: sessionUser.id,
+  };
   const archive = await archiveWorkbenchForCtx(runId, parkedCtx, deps);
 
   return { ...archive, supervisorStopped: stop.supervisorStopped };
@@ -122,7 +125,10 @@ export async function stopThenDrop(
   );
 
   const stop = await stopRunByKind(runId, ctx, deps);
-  const parkedCtx = await deps.loadContext(runId);
+  const parkedCtx = {
+    ...(await deps.loadContext(runId)),
+    viewerUserId: sessionUser.id,
+  };
   const drop = await removeWorkbenchForCtx(runId, parkedCtx, deps, "drop");
 
   return { ...drop, supervisorStopped: stop.supervisorStopped };

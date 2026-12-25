@@ -1254,6 +1254,7 @@ export async function sendScratchUserMessage(args: {
       messageId: appended.messageId,
       hostSessionId: appended.hostSessionId,
       isLocalPackageAssistant: appended.isLocalPackageAssistant,
+      executionHosts: args.executionHosts,
       err,
     });
 

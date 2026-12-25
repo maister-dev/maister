@@ -984,16 +984,6 @@ export async function handlePlanReviewParentResponse(
       (child: { respondedAt: Date | null }) => child.respondedAt === null,
     );
 
-    if (parent.respondedAt) {
-      return { kind: "already-delivered" as const, parent };
-    }
-    if (planDecision === "approve" && openChildren.length > 0) {
-      throw new MaisterError(
-        "PRECONDITION",
-        "all blocking plan decisions must be answered before approval",
-      );
-    }
-
     const answers = new Map<string, string>();
 
     for (const child of siblings) {
@@ -1022,6 +1012,30 @@ export async function handlePlanReviewParentResponse(
       answers: orderedAnswers,
       assumptions: lockedState.assumptions,
     });
+
+    if (parent.respondedAt) {
+      if (
+        (parent.decision !== null &&
+          parent.decision !== undefined &&
+          parent.decision !== planDecision) ||
+        (parent.response !== null &&
+          parent.response !== undefined &&
+          !payloadsEqual(parent.response, parentResponse))
+      ) {
+        throw new MaisterError(
+          "CONFLICT",
+          "plan-review parent was already answered with a different decision",
+        );
+      }
+
+      return { kind: "already-delivered" as const, parent };
+    }
+    if (planDecision === "approve" && openChildren.length > 0) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "all blocking plan decisions must be answered before approval",
+      );
+    }
 
     if (parent.response !== null && parent.response !== undefined) {
       if (!payloadsEqual(parent.response, parentResponse)) {

@@ -93,7 +93,9 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
     log,
     now,
   });
-  const hostKey = resolveOrMintHostKey(db, opts.pinnedKey, now);
+
+  try {
+    const hostKey = resolveOrMintHostKey(db, opts.pinnedKey, now);
 
   runStartupAudits(db, limits, auditRuntimeEventState, auditRuntimeFileBudget);
   const storage = createSqliteStorage({
@@ -187,7 +189,6 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
         write: storage.write,
       });
     } catch (error) {
-      db.close();
       throw new HostRuntimeEventError(
         "runtime_storage_unavailable",
         "runtime file startup inventory failed; preserve files and repair storage before restarting",
@@ -197,4 +198,8 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
   }
 
   return state;
+  } catch (error) {
+    if (db.isOpen) db.close();
+    throw error;
+  }
 }

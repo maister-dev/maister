@@ -25,6 +25,7 @@ import {
   claimLifecycleOperation,
   finalizeLifecycleOperation,
   recordDrop,
+  renewLifecycleOperationLease,
 } from "./claims";
 import { requireWorkspace } from "./context";
 import { db } from "./db";
@@ -675,6 +676,11 @@ async function settlePreservationAndInsertRelease(
         "CONFLICT",
         "The archive claim changed before release",
       );
+    await renewLifecycleOperationLease({
+      database: tx,
+      workspaceId: candidate.id,
+      attemptId: reserved.attemptId,
+    });
     const actions = await tx
       .select()
       .from(executionCommands)
@@ -769,6 +775,12 @@ async function settleReleaseAndRecordDrop(
       ? "Abandoned"
       : null;
 
+  await renewLifecycleOperationLease({
+    database: client,
+    workspaceId: candidate.id,
+    attemptId: reserved.attemptId,
+  });
+
   await recordDrop({
     database: client,
     runId,
@@ -815,6 +827,9 @@ export async function disposeAddressedWorkbench(
   const reserved = await reserveAddressedDisposalInTx(client, candidate, owner);
 
   if (reserved.completed) return reserved.completed;
+  if (owner.kind === "drop" || owner.kind === "discard") {
+    await cascadeOrchestratorIfNeeded(reserved.run);
+  }
   const settled = await settlePreservationAndInsertRelease(
     client,
     candidate,
@@ -836,11 +851,6 @@ export async function removeAddressedWorkbench(
     actorUserId,
   } satisfies AddressedDisposalOwner;
 
-  if (!workspace.removedAt) {
-    const run = await lockAddressedDisposalRun(client, workspace, owner);
-
-    await cascadeOrchestratorIfNeeded(run);
-  }
   const receipt = await disposeAddressedWorkbench(client, workspace, owner);
 
   return {

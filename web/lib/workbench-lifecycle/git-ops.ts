@@ -212,10 +212,11 @@ export async function snapshotWorkbenchCommit(
       snapshotCreated,
     };
   } catch (err) {
-    await deps.finalizeLifecycleOperation({
+    await markLifecycleClaimFailed({
+      deps,
       workspaceId: workspace.id,
       attemptId: claim.attemptId,
-      state: "failed",
+      err,
     });
 
     throw err;

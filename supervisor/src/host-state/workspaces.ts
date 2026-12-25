@@ -661,17 +661,19 @@ export function createWorkspacesStore(ctx: HostStateContext): WorkspacesStore {
       );
     },
     insertWorkspaceWait(witness) {
-      db.prepare(
-        `INSERT INTO workspace_wait_witnesses (wait_id, workspace_id, run_id, assignment_id,generation,head_sha)
+      storage.write(() => {
+        db.prepare(
+          `INSERT INTO workspace_wait_witnesses (wait_id, workspace_id, run_id, assignment_id,generation,head_sha)
         VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(wait_id) DO NOTHING`,
-      ).run(
-        witness.waitId,
-        witness.workspaceId,
-        witness.runId,
-        witness.assignmentId,
-        witness.generation,
-        witness.headSha,
-      );
+        ).run(
+          witness.waitId,
+          witness.workspaceId,
+          witness.runId,
+          witness.assignmentId,
+          witness.generation,
+          witness.headSha,
+        );
+      });
     },
     insertWorkspace(row) {
       return storage.write(() => insertWorkspaceInDb(db, row));

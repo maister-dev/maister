@@ -53,6 +53,13 @@ export async function handleInfraRecoveryResponse(args: {
   }
 
   const outcome = await db.transaction(async (tx) => {
+    // Canonical lock order: runs -> hitl_requests (matches permission, review,
+    // budget, and node_interrupt handlers).
+    const lockedRunRows = await tx
+      .select({ status: runs.status })
+      .from(runs)
+      .where(eq(runs.id, runId))
+      .for("update");
     const locked = await lockHitlRow(tx, hitlRequestId);
 
     if (!locked) {
@@ -62,20 +69,25 @@ export async function handleInfraRecoveryResponse(args: {
       );
     }
     if (locked.respondedAt) {
-      const [r] = await tx
-        .select({ status: runs.status })
-        .from(runs)
-        .where(eq(runs.id, runId));
+      const stored = (locked.response ?? {}) as { optionId?: string };
+
+      if (stored.optionId !== undefined && stored.optionId !== decision) {
+        throw new MaisterError(
+          "CONFLICT",
+          `infra_recovery request ${hitlRequestId} was already answered with a different decision`,
+        );
+      }
 
       return {
         transition: "already-delivered",
-        runStatus: (r?.status as string | undefined) ?? runRow.status,
+        runStatus:
+          (lockedRunRows[0]?.status as string | undefined) ?? runRow.status,
       } as const;
     }
 
     await tx
       .update(hitlRequests)
-      .set({ respondedAt: new Date() })
+      .set({ respondedAt: new Date(), response: { optionId: decision } })
       .where(eq(hitlRequests.id, hitlRequestId));
 
     if (decision === "abandon") {

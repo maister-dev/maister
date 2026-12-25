@@ -91,6 +91,7 @@ import {
   assertAssistantCapacityAvailable,
   assertAssistantCapacityAvailableInTransaction,
 } from "@/lib/scheduler";
+import { assertLocalPackageAssistantActor } from "@/lib/scratch-runs/authorization";
 import {
   scratchPromptContentBlocks,
   type uploadedFileMetadata,
@@ -827,6 +828,7 @@ async function createLocalPackageAssistantSession(args: {
 
 async function handleLocalPackageAssistantError(args: {
   db: ExecutionDb;
+  hosts: ExecutionHosts;
   runId: string;
   name: string;
   baseBranch: string;
@@ -837,6 +839,7 @@ async function handleLocalPackageAssistantError(args: {
 }): Promise<ScratchRunResponse> {
   const {
     db,
+    hosts,
     runId,
     name,
     baseBranch,
@@ -901,7 +904,7 @@ async function handleLocalPackageAssistantError(args: {
     await deleteScratchSupervisorSessionIfLive(
       createdSessionId,
       runId,
-      undefined,
+      hosts,
       db,
     ).catch((delErr) =>
       log.error(
@@ -913,7 +916,8 @@ async function handleLocalPackageAssistantError(args: {
       ),
     );
   }
-  await markScratchCrashed({ db, runId, err }).catch((markErr) =>
+  await markScratchCrashed({ db, runId, executionHosts: hosts, err }).catch(
+    (markErr) =>
     log.error(
       {
         runId,
@@ -1116,6 +1120,7 @@ export async function* launchLocalPackageAssistantStaged(
   } catch (err) {
     return handleLocalPackageAssistantError({
       db,
+      hosts,
       runId,
       name,
       baseBranch,
@@ -1147,14 +1152,22 @@ export async function sendLocalPackageAssistantMessage(args: {
   uploadedFiles?: readonly ScratchUploadedFileInput[];
   executionHosts?: ExecutionHosts;
 }): Promise<ScratchMessageResponse> {
+  const ambientUserId = (await requireActiveSession()).id;
   const db = getDb();
-  const pkg = await loadActiveLocalPackage(db, args.body.localPackageId);
   const runRows = await db.select().from(runs).where(eq(runs.id, args.runId));
   const run = runRows[0];
 
   if (!run || run.runKind !== "scratch") {
     throw new MaisterError("PRECONDITION", `run not found: ${args.runId}`);
   }
+  await assertLocalPackageAssistantActor(
+    run,
+    ambientUserId,
+    { requireLock: false },
+    db,
+  );
+  const pkg = await loadActiveLocalPackage(db, args.body.localPackageId);
+
   if (run.localPackageId !== pkg.id) {
     throw new MaisterError(
       "PRECONDITION",
@@ -1171,7 +1184,6 @@ export async function sendLocalPackageAssistantMessage(args: {
   });
   const postprocessActionId = randomUUID();
   const messageId = randomUUID();
-  const ambientUserId = (await requireActiveSession()).id;
   const ambientBundle = await assembleScratchAmbientContext({
     db,
     runId: args.runId,
@@ -1294,6 +1306,7 @@ export async function sendLocalPackageAssistantMessage(args: {
       messageId: null,
       hostSessionId: appended.hostSessionId,
       isLocalPackageAssistant: true,
+      executionHosts: args.executionHosts,
       err,
     });
     throw err;

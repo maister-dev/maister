@@ -493,6 +493,7 @@ export async function failScratchMessageTurn(args: {
   messageId: string | null;
   hostSessionId: string;
   isLocalPackageAssistant: boolean;
+  executionHosts?: ExecutionHosts;
   err: unknown;
   // No prompt command exists yet (see `markScratchPromptRetryable`).
   nothingIssued?: boolean;
@@ -548,7 +549,7 @@ export async function failScratchMessageTurn(args: {
     await deleteScratchSupervisorSessionIfLive(
       args.hostSessionId,
       runId,
-      undefined,
+      args.executionHosts,
       db,
     ).catch((delErr) =>
       log.error(
@@ -560,7 +561,12 @@ export async function failScratchMessageTurn(args: {
       ),
     );
   }
-  await markScratchCrashed({ db, runId, err }).catch((markErr) =>
+  await markScratchCrashed({
+    db,
+    runId,
+    executionHosts: args.executionHosts,
+    err,
+  }).catch((markErr) =>
     log.error(
       {
         runId,

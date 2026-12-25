@@ -652,6 +652,10 @@ export async function runAsyncPromptCommand(
     run: async () => {
       try {
         return await args.execute();
+      } catch (error) {
+        if (error instanceof HostRuntimeEventError)
+          throw runtimeEventSupervisorError(error);
+        throw error;
       } finally {
         if (
           entry.record.outputTeardownStarted ||

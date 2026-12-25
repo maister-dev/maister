@@ -174,7 +174,6 @@ export type RuntimeFilesAndObjectsStore = Pick<
 function failRuntimeObjectInStore(
   ctx: HostStateContext,
   getRuntimeObject: HostState["getRuntimeObject"],
-  updateRuntimeObject: HostState["updateRuntimeObject"],
   id: string,
   nextState: "missing" | "corrupt",
 ): HostRuntimeObjectRow {
@@ -200,7 +199,7 @@ function failRuntimeObjectInStore(
           nextState === "missing"
             ? "runtime_object_missing"
             : "runtime_object_integrity_mismatch";
-        const updated = updateRuntimeObject(id, {
+        const updated = applyRuntimeObjectUpdate(db, id, {
           ...object,
           state: nextState,
           lastError: { reason },
@@ -244,6 +243,12 @@ function failRuntimeObjectInStore(
       }
     });
   } catch (error) {
+    if (
+      error instanceof HostRuntimeEventError &&
+      error.reason === "stream_corrupt"
+    ) {
+      throw error;
+    }
     const failure = new HostRuntimeEventError(
       "runtime_storage_unavailable",
       "runtime object failure evidence could not be persisted",
@@ -420,13 +425,7 @@ export function createRuntimeFilesAndObjectsStore(
     },
     updateRuntimeObject,
     failRuntimeObject(id, nextState) {
-      return failRuntimeObjectInStore(
-        ctx,
-        getRuntimeObject,
-        updateRuntimeObject,
-        id,
-        nextState,
-      );
+      return failRuntimeObjectInStore(ctx, getRuntimeObject, id, nextState);
     },
   };
 }

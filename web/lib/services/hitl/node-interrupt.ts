@@ -336,6 +336,14 @@ async function handleNodeInterruptStop(params: {
       );
     }
     if (locked.respondedAt) {
+      const stored = (locked.response ?? {}) as { optionId?: string };
+
+      if (stored.optionId !== undefined && stored.optionId !== optionId) {
+        throw new MaisterError(
+          "CONFLICT",
+          `node_interrupt request ${hitlRequestId} was already answered with a different decision`,
+        );
+      }
       const [r] = await tx
         .select({ status: runs.status })
         .from(runs)
@@ -349,7 +357,7 @@ async function handleNodeInterruptStop(params: {
 
     await tx
       .update(hitlRequests)
-      .set({ respondedAt: new Date() })
+      .set({ respondedAt: new Date(), response: { optionId } })
       .where(eq(hitlRequests.id, hitlRequestId));
     await systemCloseActiveAssignmentsForRun({
       db: tx,

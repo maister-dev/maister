@@ -981,6 +981,7 @@ export async function dispatchQueuedScratchMessages(
       messageId: message.id,
       hostSessionId: claim.hostSessionId,
       isLocalPackageAssistant: claim.isLocalPackageAssistant,
+      executionHosts,
       err,
     });
     throw err;
