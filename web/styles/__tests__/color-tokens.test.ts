@@ -16,7 +16,10 @@ const CODE_EXTENSIONS = new Set([".ts", ".tsx"]);
 
 const ALLOWED_FILE_RULES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["app/layout.tsx", new Set(["#f8f7f5", "#0c120d"])],
-  ["components/flows/node-form/node-side-form.tsx", new Set(["#000000"])],
+  [
+    "components/flows/node-form/node-presentation-section.tsx",
+    new Set(["#000000"]),
+  ],
   ["components/scratch/scratch-launcher.tsx", new Set(["#f27f4c"])],
 ]);
 
