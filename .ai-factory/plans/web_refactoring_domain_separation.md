@@ -682,8 +682,8 @@ Split into **Phase 6a** (`HitlDecisionControls`, pure stateless presentation & s
   - `sessionEnded` (`errorReasons.session_ended*`) hides Retry Delivery; `isStaleViewErrorCode` triggers `startTransition(() => router.refresh())`.
   - Zero server-side HITL business rules duplicated in presentation; UI stays strictly aligned with `web/lib/services/hitl/*`.
 - **Explicit implementation tasks:**
-  - [ ] **Task 6.3:** Extract `buildHitlDecisionLabels` (`L826-1025`), `HitlStoredAnswerCard` (`L91-128, L1117-1223`), and `HitlConfirmationDialogs` (`L1239-1461`) into `web/components/board/hitl/*` (keeping direct `useTranslations("run")` / `useTranslations("structuredAsk")` calls per `i18n-client-namespaces.test.ts`). *Logging:* None.
-  - [ ] **Task 6.4:** Extract `useHitlResponseController` (`L244-824`) into `web/components/board/hitl/use-hitl-response-controller.ts` and compose thin `RunHitlResponse` + `LegacyRunHitlResponse` in `run-hitl-response.tsx`; update `MIGRATED_B_SCOPE_FILES` in `b-scope-compliance.test.ts`. *Logging:* Preserve `feedback?.error` / localized diagnostic code surfacing without leaking secrets.
+  - [x] **Task 6.3:** Extract `buildHitlDecisionLabels` (`L826-1025`), `HitlStoredAnswerCard` (`L91-128, L1117-1223`), and `HitlConfirmationDialogs` (`L1239-1461`) into `web/components/board/hitl/*` (keeping direct `useTranslations("run")` / `useTranslations("structuredAsk")` calls per `i18n-client-namespaces.test.ts`). *Logging:* None.
+  - [x] **Task 6.4:** Extract `useHitlResponseController` (`L244-824`) into `web/components/board/hitl/use-hitl-response-controller.ts` and compose thin `RunHitlResponse` + `LegacyRunHitlResponse` in `run-hitl-response.tsx`; update `MIGRATED_B_SCOPE_FILES` in `b-scope-compliance.test.ts`. *Logging:* Preserve `feedback?.error` / localized diagnostic code surfacing without leaking secrets.
 - **Exact validation commands:**
   - `pnpm --filter maister-web typecheck`
   - `pnpm --filter maister-web exec eslint --quiet components/board/run-hitl-response.tsx components/board/hitl/`
