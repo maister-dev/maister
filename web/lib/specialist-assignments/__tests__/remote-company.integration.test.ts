@@ -1,10 +1,9 @@
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
-import { access, lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { access, lstat, mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import {
   afterAll,
   beforeAll,
@@ -19,6 +18,8 @@ import {
 import {
   reserveCompanyAgentRun,
 } from "@/lib/agents/company-agent-launch";
+import { companyAgentExecutionSnapshotSchema } from "@/lib/agents/company-agent-execution-types";
+import { resolveInstalledAgentDefinition } from "@/lib/agents/effective";
 import { reserveCompanyFlowRun } from "@/lib/agents/company-flow-launch";
 import { materializeCompanyFlowNodeCapabilities } from "@/lib/agents/company-flow-materialization";
 import { prepareCompanyFlowWorkspace } from "@/lib/agents/company-flow-workspace";
@@ -56,7 +57,10 @@ import {
   executionHostInstances,
   executionHostObservations,
   executionHostProjectGrants,
+  executionHostProjectReadiness,
   executionHosts,
+  flowRevisions,
+  flows,
   hitlRequests,
   nodeAttempts,
   operationalIntegrityObservations,
@@ -64,19 +68,14 @@ import {
   platformAcpRunners,
   platformRuntimeSettings,
   projects,
-  projectTokens,
   runSessionIncarnations,
   runSessions,
   runs,
   standComponents,
-  standOperations,
-  standOperationObservations,
-  standResourceClaims,
-  standRestartApprovals,
   standTargetRevisions,
   standTargets,
+  taskLaunchIntents,
   users,
-  workspaceInputCaptures,
   workspaces,
 } from "@/lib/db/schema";
 import type { SqlTransaction } from "@/lib/db/sql-types";
@@ -92,8 +91,6 @@ import {
   companyBindingControl,
   companyFacadeProbeControl,
   companyRunnerCheckControl,
-  pendingCompanyRunnerReadiness,
-  refreshCompanyRunnerReadiness,
   pendingCompanyBindings,
   pendingCompanyRunnerReadiness,
   refreshCompanyRunnerReadiness,
@@ -101,7 +98,6 @@ import {
 } from "@/lib/execution-host/company-bindings";
 import { selectCompanyExecutionHost } from "@/lib/execution-host/company-placement";
 import { assertRetainedProjectDemand } from "@/lib/execution-host/project-admission";
-import { applicationLifecycle } from "@/lib/server-lifecycle";
 import { getCommand } from "@/lib/execution-host/commands";
 import { holdOutboundCommandForReceipt } from "@/lib/execution-host/outbound-command-continuity";
 import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
@@ -126,7 +122,6 @@ import {
 } from "@/lib/execution-host/company-preference";
 import {
   companyRunHostGrantStillApplies,
-  stampCompanyRunHostGrant,
 } from "@/lib/execution-host/company-run-credentials";
 import type { Db } from "@/lib/execution-host/db";
 import { seedProject } from "@/test-support/execution-host-seed";
@@ -142,7 +137,7 @@ import {
   type RemoteOperationalHostPairOptions,
   REMOTE_OPERATIONAL_TRANSPORT_MODES,
   startRemoteOperationalHostPair,
-  type RemoteOperationalHostPair,
+  registerMultiHostOperationalLifecycle,
 } from "@/test-support/remote-operational";
 import {
   defaultTransport,
@@ -212,10 +207,25 @@ import { enrollmentProofBytes, parseEnrollmentInvitation } from "../../../../run
 import { verifyStandHealth } from "@/lib/stand-operations/verify";
 import { TokenAuthError, verifyToken } from "@/lib/tokens/verify";
 import {
+  declareCurrentTestDatabaseWriter,
   startMainAndBrainPostgresTestDbTemplate,
   type PostgresTestDbTemplate,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
+import { flowYamlV1Schema } from "@/lib/config.schema";
+import { bindingDigest as projectBindingDigest, projectSource } from "@/lib/execution-host/project-bindings";
+import { projectRunnerSmokeDigest } from "@/lib/execution-host/project-readiness-predicate";
+import { manifestDigest } from "@/lib/flows/digest";
+import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
+import { dispatchTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
+import { acceptVersionedInteractiveTaskLaunch, taskLaunchV2Preview } from "@/lib/tasks/launch-v2";
+import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
+import { insertExistingTask } from "@/test-support/existing-task";
+import { addProjectMember } from "@/test-support/librarian-seed";
+import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
+import { insertActivePrincipal } from "@/test-support/active-principal";
+import { withParkedPrompt } from "@/test-support/remote-agent-case";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
@@ -270,23 +280,6 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
   let memberWithGrantId: string;
   let personalOwnerId: string;
   let outsiderId: string;
-
-  async function seedUser(args: {
-    role: "admin" | "member";
-    label: string;
-  }): Promise<{ id: string; email: string; name: string; role: string }> {
-    const id = randomUUID();
-    const email = `${args.label}-${id.slice(0, 8)}@example.test`;
-    await db.insert(users).values({
-      id,
-      email,
-      name: args.label,
-      role: args.role,
-      accountStatus: "active",
-      mustChangePassword: false,
-    });
-    return { id, email, name: args.label, role: args.role };
-  }
 
   async function seedEnrolledHost(args: {
     ownerUserId?: string | null;
@@ -444,7 +437,8 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
     options: Omit<
       RemoteOperationalHostPairOptions,
       "db" | "pool" | "databaseUrl" | "actorId"
-    >,
+    > & { actorId?: string },
+    owners: AsyncDisposableStack = pairs,
   ): Promise<RemoteOperationalHostPair> {
     const pair = await startRemoteOperationalHostPair({
       db,
@@ -454,7 +448,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       ...options,
     });
 
-    pairs.defer(() => pair.close());
+    owners.defer(() => pair.close());
 
     return pair;
   }
@@ -476,6 +470,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       mockedAuthState.db = null;
       mockedAuthState.actor = null;
       resetResolverForTests();
+      setDefaultTransportForTests(null);
       vi.unstubAllEnvs();
     });
     vi.stubEnv("AUTH_URL", "https://maister.example.test");
@@ -498,11 +493,11 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       await db.insert(companies).values({ id: companyId });
     }
 
-    const uAdminGrant = await seedUser({ role: "admin", label: "co-admin-grant" });
-    const uAdminNoGrant = await seedUser({ role: "admin", label: "co-admin-nogrant" });
-    const uMemberGrant = await seedUser({ role: "member", label: "co-member-grant" });
-    const uPersonalOwner = await seedUser({ role: "member", label: "co-personal-owner" });
-    const uOutsider = await seedUser({ role: "member", label: "co-outsider" });
+    const uAdminGrant = await insertActivePrincipal(database.db, { role: "admin", name: "co-admin-grant" });
+    const uAdminNoGrant = await insertActivePrincipal(database.db, { role: "admin", name: "co-admin-nogrant" });
+    const uMemberGrant = await insertActivePrincipal(database.db, { role: "member", name: "co-member-grant" });
+    const uPersonalOwner = await insertActivePrincipal(database.db, { role: "member", name: "co-personal-owner" });
+    const uOutsider = await insertActivePrincipal(database.db, { role: "member", name: "co-outsider" });
 
     adminWithGrantId = uAdminGrant.id;
     adminWithoutGrantId = uAdminNoGrant.id;
@@ -4775,102 +4770,46 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
   }, 90_000);
 
   it("T36 validates emptyDirectory specialist & Flow isolation snapshots, personal host offer lifecycle, scoped answer media visibility/refusal, Intake retry, and stand-connector boundary under protected settings", async () => {
-    const prevActor = mockedAuthState.actor;
-    const prevDb = mockedAuthState.db;
-    const prevOrigin = process.env.AUTH_URL;
-    const isoDatabase = await startMainAndBrainPostgresTestDb({
-      databaseName: "t36_remote_company_iso",
-      lane: "integration",
-    });
-    const isoPairs: RemoteOperationalHostPair[] = [];
-    const isoCleanupDirs: string[] = [];
-
     try {
-      await declareCurrentTestDatabaseWriter(isoDatabase);
-      const isoDb = isoDatabase.db as unknown as Db;
-      mockedAuthState.db = isoDb;
-
       const webOrigin = "https://maister.example.test";
       vi.stubEnv("AUTH_URL", webOrigin);
       vi.stubEnv("MAISTER_API_BASE_URL", webOrigin);
       vi.stubEnv("MAISTER_R3_SPECIALIST_FILE_QUESTIONS", "1");
 
-      await isoDb.insert(companies).values({}).onConflictDoNothing();
-      const [companyRow] = await isoDb.select().from(companies).limit(1);
-      const isoCompanyId = companyRow!.id;
-
-      const isoAdminId = randomUUID();
-      const isoPersonalOwnerId = randomUUID();
-      const isoOutsiderId = randomUUID();
-      await isoDb.insert(users).values([
-        {
-          id: isoAdminId,
-          email: `t36-rc-admin-${isoAdminId.slice(0, 8)}@test.local`,
-          name: "T36 RC Admin",
-          role: "admin",
-          accountStatus: "active",
-          mustChangePassword: false,
-        },
-        {
-          id: isoPersonalOwnerId,
-          email: `t36-rc-owner-${isoPersonalOwnerId.slice(0, 8)}@test.local`,
-          name: "T36 RC Personal Owner",
-          role: "member",
-          accountStatus: "active",
-          mustChangePassword: false,
-        },
-        {
-          id: isoOutsiderId,
-          email: `t36-rc-outsider-${isoOutsiderId.slice(0, 8)}@test.local`,
-          name: "T36 RC Outsider",
-          role: "member",
-          accountStatus: "active",
-          mustChangePassword: false,
-        },
-      ]);
       for (const action of COMPANY_ACTIONS) {
-        await isoDb
+        await db
           .insert(companyGrants)
           .values({
             id: randomUUID(),
-            companyId: isoCompanyId,
+            companyId,
             principalType: "user",
-            principalId: isoAdminId,
+            principalId: adminWithGrantId,
             action,
-            createdBy: isoAdminId,
+            createdBy: adminWithGrantId,
           })
           .onConflictDoNothing();
       }
-      await isoDb.insert(companyGrants).values({
-        id: randomUUID(),
-        companyId: isoCompanyId,
-        principalType: "user",
-        principalId: isoPersonalOwnerId,
-        action: "knowledge:read",
-        createdBy: isoAdminId,
-      });
 
       const coPkg = await seedCompanySpecialistPackage({
-        db: isoDb as never,
-        companyId: isoCompanyId,
-        actorId: isoAdminId,
+        db,
+        companyId,
+        actorId: adminWithGrantId,
         includeFlow: true,
       });
-      isoCleanupDirs.push(coPkg.tmpDir);
 
       // Initialize platformRuntimeSettings in prepare state first
-      await isoDb
+      await db
         .insert(platformRuntimeSettings)
         .values({ id: "singleton", defaultRunnerId: coPkg.runnerId })
         .onConflictDoNothing();
 
       // 1. Personal host owner offer & withdrawal
-      const [existingInst] = await isoDb
+      const [existingInst] = await db
         .select({ instanceId: executionHostInstances.instanceId })
         .from(executionHostInstances)
         .limit(1);
       const instId = existingInst?.instanceId ?? randomUUID();
-      await isoDb
+      await db
         .insert(executionHostInstances)
         .values({
           id: "singleton",
@@ -4884,9 +4823,9 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         });
       const {
         body: { invitation, instanceOrigin },
-      } = await issueInvitation(isoDb, isoAdminId, {
+      } = await issueInvitation(db, adminWithGrantId, {
         label: "T36 RC Personal Host",
-        owner: { kind: "personal", userId: isoPersonalOwnerId },
+        owner: { kind: "personal", userId: personalOwnerId },
         ttlSeconds: 300,
       });
       const parsedInvite = parseEnrollmentInvitation(invitation);
@@ -4896,7 +4835,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         .export({ type: "spki", format: "der" })
         .toString("base64url");
       const enrollAttemptId = randomUUID();
-      const challenge = await issueEnrollmentChallenge(isoDb, {
+      const challenge = await issueEnrollmentChallenge(db, {
         instanceId: parsedInvite.instanceId,
         attemptId: enrollAttemptId,
         action: "enroll",
@@ -4909,7 +4848,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         storeId: randomUUID(),
         publicKey: publicKeyB64,
       };
-      const { body: personalHost } = await redeemInvitation(isoDb, {
+      const { body: personalHost } = await redeemInvitation(db, {
         ...regPayload,
         invitation,
         signature: sign(
@@ -4925,60 +4864,55 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       });
 
       await expect(
-        offerPersonalHostToCompany(isoDb, {
+        offerPersonalHostToCompany(db, {
           hostId: personalHost.hostId,
-          companyId: isoCompanyId,
-          actorId: isoOutsiderId,
+          companyId,
+          actorId: outsiderId,
           expectedRevision: 0n,
         }),
       ).rejects.toMatchObject({
         code: "UNAUTHORIZED",
         details: { reason: "host_owner_required" },
       });
-      const offered = await offerPersonalHostToCompany(isoDb, {
+      const offered = await offerPersonalHostToCompany(db, {
         hostId: personalHost.hostId,
-        companyId: isoCompanyId,
-        actorId: isoPersonalOwnerId,
+        companyId,
+        actorId: personalOwnerId,
         expectedRevision: 0n,
       });
       expect(offered.revision).toBe(1);
-      await upsertCompanyHostGrant(isoDb, {
+      await upsertCompanyHostGrant(db, {
         hostId: personalHost.hostId,
-        companyId: isoCompanyId,
-        actorId: isoAdminId,
+        companyId,
+        actorId: adminWithGrantId,
         expectedRevision: 0n,
       });
       expect(
-        await isHostGrantedToCompany(isoDb, isoCompanyId, personalHost.hostId),
+        await isHostGrantedToCompany(db, companyId, personalHost.hostId),
       ).toBe(true);
-      await withdrawPersonalHostCompanyOffer(isoDb, {
+      await withdrawPersonalHostCompanyOffer(db, {
         hostId: personalHost.hostId,
-        companyId: isoCompanyId,
-        actorId: isoPersonalOwnerId,
+        companyId,
+        actorId: personalOwnerId,
         expectedRevision: BigInt(offered.revision),
       });
       expect(
-        await isHostGrantedToCompany(isoDb, isoCompanyId, personalHost.hostId),
+        await isHostGrantedToCompany(db, companyId, personalHost.hostId),
       ).toBe(false);
 
       // 2. Stand-connector boundary on local_direct BEFORE remote WSS host
-      const standPair = await startRemoteOperationalHostPair({
-        db: isoDb as never,
-        pool: isoDatabase.pool,
-        databaseUrl: isoDatabase.databaseUrl,
-        actorId: isoAdminId,
+      const standPair = await startCompanyPair({
         mode: "direct",
         ownerSlots: 2,
       });
-      isoPairs.push(standPair);
       vi.stubEnv("MAISTER_SUPERVISOR_URL", standPair.supervisor.url);
 
       const localHost = await ensureLocalExecutionHost();
       expect(localHost.host?.id).toBe(standPair.hostId);
-      const companyOwner = { kind: "company" as const, companyId: isoCompanyId };
-      const adminPrincipal = { kind: "user" as const, userId: isoAdminId };
+      const companyOwner = { kind: "company" as const, companyId };
+      const adminPrincipal = { kind: "user" as const, userId: adminWithGrantId };
       const runbookSource = await captureKnowledgeSource(
-        isoDb as never,
+        db as never,
         adminPrincipal,
         {
           owner: companyOwner,
@@ -4987,7 +4921,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
           idempotencyKey: `t36-rc-src-${randomUUID().slice(0, 12)}`,
         },
       );
-      const runbookProposal = await createKnowledgeProposal(isoDb as never, {
+      const runbookProposal = await createKnowledgeProposal(db as never, {
         owner: companyOwner,
         principal: adminPrincipal,
         kind: "knowledge_add",
@@ -5012,7 +4946,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
           limitations: [],
         },
       });
-      const acceptedRunbook = await reviewKnowledgeProposal(isoDb as never, {
+      const acceptedRunbook = await reviewKnowledgeProposal(db as never, {
         principal: adminPrincipal,
         proposalId: runbookProposal.id,
         expectedRevision: 1,
@@ -5021,8 +4955,8 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         idempotencyKey: `t36-rc-acc-${randomUUID().slice(0, 12)}`,
       });
       const standTarget = await saveStandTarget(
-        isoDb,
-        isoAdminId,
+        db,
+        adminWithGrantId,
         `stand-t36-rc-${randomUUID().slice(0, 8)}`,
         {
           owner: companyOwner,
@@ -5058,19 +4992,16 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         },
       );
       const standTargetId = standTarget.target.id;
-      const resolvedStand = await resolveStandTargetTransport(isoDb, standTargetId);
+      const resolvedStand = await resolveStandTargetTransport(db, standTargetId);
       expect(resolvedStand.host?.kind).toBe("local_direct");
       expect(resolvedStand.host?.id).toBe(localHost.host?.id);
       await expect(
-        assertCompanyStandTargetsRoutable(isoDb, isoCompanyId, [standTargetId]),
+        assertCompanyStandTargetsRoutable(db, companyId, [standTargetId]),
       ).resolves.toBeUndefined();
 
       // 3. Remote WSS company host: Flow projection under prepare -> active refuses Flow -> emptyDirectory specialist succeeds
-      const pair = await startRemoteOperationalHostPair({
-        db: isoDb as never,
-        pool: isoDatabase.pool,
-        databaseUrl: isoDatabase.databaseUrl,
-        actorId: isoAdminId,
+      const wssHost = pairs.use(new AsyncDisposableStack());
+      const pair = await startCompanyPair({
         mode: "wss",
         webOrigin,
         ownerSlots: 4,
@@ -5080,22 +5011,21 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
           MAISTER_MCP_FACADE_COMMAND: process.execPath,
           MAISTER_MCP_FACADE_ARGS: "--version",
         },
-      });
-      isoPairs.push(pair);
+      }, wssHost);
       setDefaultTransportForTests(pair.transport);
-      await grantAndBindCompanyHost(isoDb as never, pair, {
-        companyId: isoCompanyId,
-        actorId: isoAdminId,
+      await grantAndBindCompanyHost(db as never, pair, {
+        companyId,
+        actorId: adminWithGrantId,
         runnerIds: [coPkg.runnerId],
       });
-      const hosts = createExecutionHosts({ db: isoDb, transport: pair.transport });
+      const hosts = createExecutionHosts({ db, transport: pair.transport });
 
       const flowAssign = await coPkg.createFlowAssignment!();
       const flowReserved = await reserveCompanyFlowRun(
-        isoDb as never,
-        isoAdminId,
+        db as never,
+        adminWithGrantId,
         {
-          companyId: isoCompanyId,
+          companyId,
           assignmentId: flowAssign.assignmentId,
           assignmentRevision: 1,
           inputRevision: 1,
@@ -5109,17 +5039,17 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       );
       const flowRunId = flowReserved.runId;
 
-      await isoDb
+      await db
         .update(platformRuntimeSettings)
         .set({ isolationAdmissionState: "active" })
         .where(eq(platformRuntimeSettings.id, "singleton"));
 
       const activeFlowAssign = await coPkg.createFlowAssignment!();
       const activeFlowReserved = await reserveCompanyFlowRun(
-        isoDb as never,
-        isoAdminId,
+        db as never,
+        adminWithGrantId,
         {
-          companyId: isoCompanyId,
+          companyId,
           assignmentId: activeFlowAssign.assignmentId,
           assignmentRevision: 1,
           inputRevision: 1,
@@ -5131,7 +5061,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         },
         hosts,
       );
-      const [activeFlowRun] = await isoDb
+      const [activeFlowRun] = await db
         .select({
           isolationCaptureVersion: runs.isolationCaptureVersion,
           isolationDecisions: runs.isolationDecisions,
@@ -5145,22 +5075,22 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       ).toBe(true);
 
       // Required isolation still refuses unsupported company Flow launches preflight.
-      const [flowRunnerBefore] = await isoDb
+      const [flowRunnerBefore] = await db
         .select({ isolationRevision: platformAcpRunners.isolationRevision })
         .from(platformAcpRunners)
         .where(eq(platformAcpRunners.id, coPkg.runnerId));
       const reqRev = (flowRunnerBefore?.isolationRevision ?? 0n) + 1n;
-      await isoDb
+      await db
         .update(platformAcpRunners)
         .set({ isolationRevision: reqRev, isolationPolicy: { required: true } })
         .where(eq(platformAcpRunners.id, coPkg.runnerId));
       const blockedFlowAssign = await coPkg.createFlowAssignment!();
       await expect(
         reserveCompanyFlowRun(
-          isoDb as never,
-          isoAdminId,
+          db as never,
+          adminWithGrantId,
           {
-            companyId: isoCompanyId,
+            companyId,
             assignmentId: blockedFlowAssign.assignmentId,
             assignmentRevision: 1,
             inputRevision: 1,
@@ -5176,16 +5106,16 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         code: "PRECONDITION",
         details: { reason: "launch_isolation_unavailable" },
       });
-      await isoDb
+      await db
         .update(platformAcpRunners)
         .set({ isolationRevision: reqRev + 1n, isolationPolicy: null })
         .where(eq(platformAcpRunners.id, coPkg.runnerId));
 
       const specIntake = await reserveCompanyManualAssignment(
-        isoDb,
-        isoAdminId,
+        db,
+        adminWithGrantId,
         {
-          owner: { kind: "company", companyId: isoCompanyId },
+          owner: { kind: "company", companyId },
           specialistBindingId: coPkg.bindingId,
           objective: "T36 RC emptyDirectory specialist",
           expectedOutcome: "Valid operational_v1",
@@ -5199,7 +5129,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         hosts,
       );
       const specRunId = specIntake.assignment.runIds[0]!;
-      const [specWs] = await isoDb
+      const [specWs] = await db
         .select()
         .from(workspaces)
         .where(eq(workspaces.runId, specRunId));
@@ -5209,10 +5139,10 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         worktreePath: null,
       });
       await expect(
-        lstat(companyAgentWorkdirPath(isoCompanyId, specRunId)),
+        lstat(companyAgentWorkdirPath(companyId, specRunId)),
       ).rejects.toMatchObject({ code: "ENOENT" });
 
-      const [specRunRow] = await isoDb
+      const [specRunRow] = await db
         .select({
           isolationCaptureVersion: runs.isolationCaptureVersion,
           isolationDecisions: runs.isolationDecisions,
@@ -5230,7 +5160,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
 
       // Run isolation UI snapshot: 200 for authorized company admin, 404 for foreign outsider
       mockedAuthState.actor = {
-        id: isoAdminId,
+        id: adminWithGrantId,
         email: "t36-rc-admin@test.local",
         name: "T36 RC Admin",
         role: "admin",
@@ -5256,7 +5186,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       });
 
       mockedAuthState.actor = {
-        id: isoOutsiderId,
+        id: outsiderId,
         email: "t36-rc-outsider@test.local",
         name: "T36 RC Outsider",
         role: "member",
@@ -5270,23 +5200,19 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       }
 
       // 4. Scoped Structured Ask v2 answer media visibility & foreign-owner refusal via direct company host transport
-      await pair.close().catch(() => {});
-      await revokeCompanyHostGrant(isoDb, {
+      await wssHost.disposeAsync();
+      await revokeCompanyHostGrant(db, {
         hostId: pair.hostId,
-        companyId: isoCompanyId,
-        actorId: isoAdminId,
+        companyId,
+        actorId: adminWithGrantId,
         expectedRevision: 1n,
-      }).catch(() => {});
+      });
       resetResolverForTests();
       const directCompanyRoot = path.dirname(
-        path.dirname(companyAgentWorkdirPath(isoCompanyId, "probe")),
+        path.dirname(companyAgentWorkdirPath(companyId, "probe")),
       );
       await mkdir(directCompanyRoot, { recursive: true });
-      const directPair = await startRemoteOperationalHostPair({
-        db: isoDb as never,
-        pool: isoDatabase.pool,
-        databaseUrl: isoDatabase.databaseUrl,
-        actorId: isoAdminId,
+      const directPair = await startCompanyPair({
         mode: "direct",
         webOrigin,
         ownerSlots: 4,
@@ -5298,23 +5224,22 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
           MAISTER_MCP_FACADE_ARGS: "--version",
         },
       });
-      isoPairs.push(directPair);
       setDefaultTransportForTests(directPair.transport);
-      await grantAndBindCompanyHost(isoDb as never, directPair, {
-        companyId: isoCompanyId,
-        actorId: isoAdminId,
+      await grantAndBindCompanyHost(db as never, directPair, {
+        companyId,
+        actorId: adminWithGrantId,
         runnerIds: [coPkg.runnerId],
       });
       const directHosts = createExecutionHosts({
-        db: isoDb,
+        db,
         transport: directPair.transport,
       });
 
       const mediaIntake = await reserveCompanyManualAssignment(
-        isoDb,
-        isoAdminId,
+        db,
+        adminWithGrantId,
         {
-          owner: { kind: "company", companyId: isoCompanyId },
+          owner: { kind: "company", companyId },
           specialistBindingId: coPkg.bindingId,
           objective: "T36 RC media probe",
           expectedOutcome: "Valid operational_v1",
@@ -5328,7 +5253,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         directHosts,
       );
       const mediaRunId = mediaIntake.assignment.runIds[0]!;
-      await isoDb
+      await db
         .update(runs)
         .set({ status: "NeedsInputIdle" })
         .where(
@@ -5337,59 +5262,30 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
             sql`${runs.status} IN ('Pending', 'Running')`,
           ),
         );
-      const promoted = await promoteNextPending({
-        db: isoDb as never,
+      const promoted = await scheduler.promoteNextPending({
+        db: db as never,
         pool: "agent",
         startAgentRun: async () => {},
       });
       expect(promoted.promotedRunId).toBe(mediaRunId);
-      const [promotedRow] = await isoDb
+      const [promotedRow] = await db
         .select({ executionAssignmentId: runs.executionAssignmentId })
         .from(runs)
         .where(eq(runs.id, mediaRunId));
 
-      const stopMediaPump = new AbortController();
-      const mediaPump = (async () => {
-        while (!stopMediaPump.signal.aborted) {
-          await directPair.drainEvents(mediaRunId).catch(() => {});
-          await new Promise((r) => setTimeout(r, 40));
-        }
-      })();
-      const mediaSessionPromise = startAgentSession(mediaRunId, {
-        db: isoDb as never,
-        assignmentId: promotedRow!.executionAssignmentId!,
+      const questionId = await withParkedPrompt({
+        pair: directPair,
+        db,
+        runId: mediaRunId,
+        assignmentId: promotedRow!.executionAssignmentId,
         executionHosts: directHosts,
-      });
-      let questionId: string;
-      try {
-        let activePromptReady = false;
-        for (let i = 0; i < 100; i++) {
-          const [inc] = await isoDb
-            .select()
-            .from(runSessionIncarnations)
-            .where(eq(runSessionIncarnations.runId, mediaRunId));
-          const [cmd] = await isoDb
-            .select()
-            .from(executionCommands)
-            .where(
-              and(
-                eq(executionCommands.runId, mediaRunId),
-                eq(executionCommands.kind, "session.prompt"),
-              ),
-            );
-          if (inc?.acpSessionId && cmd) {
-            activePromptReady = true;
-            break;
-          }
-          await new Promise((r) => setTimeout(r, 100));
-        }
-        expect(activePromptReady).toBe(true);
+      }, async () => {
         const specToken = await issueCompanyAgentRunToken({
-          db: isoDb as never,
+          db: db as never,
           runId: mediaRunId,
         });
         const v2Question = await createOrActivateAssignmentQuestion(
-          isoDb as never,
+          db as never,
           { kind: "token", tokenId: specToken.tokenId },
           mediaIntake.assignment.id,
           {
@@ -5412,15 +5308,9 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
           },
           { executionHosts: directHosts },
         );
-        questionId = v2Question.hitlRequestId;
-        await Promise.race([
-          mediaSessionPromise.catch(() => {}),
-          new Promise((r) => setTimeout(r, 10_000)),
-        ]);
-      } finally {
-        stopMediaPump.abort();
-        await mediaPump;
-      }
+        expect(v2Question.activationState).toBe("active");
+        return v2Question.hitlRequestId;
+      });
 
       const fileBytes = Buffer.from("t36-rc-diag-ok\n");
       const fileSha256 = createHash("sha256").update(fileBytes).digest("hex");
@@ -5433,15 +5323,15 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         declaredMediaType: "text/plain",
       };
       const reservedUpload = await reserveStructuredAskUpload(
-        isoDb as never,
-        { runId: mediaRunId, requestId: questionId, fieldId: "evidence", userId: isoAdminId },
+        db as never,
+        { runId: mediaRunId, requestId: questionId, fieldId: "evidence", userId: adminWithGrantId },
         uploadDecl,
       );
       expect(reservedUpload.receipt.state).toBe("reserved");
       await withCompanyEventDrain(directPair, mediaRunId, () =>
         uploadStructuredAskMedia(
-          isoDb as never,
-          { runId: mediaRunId, requestId: questionId, fieldId: "evidence", userId: isoAdminId },
+          db as never,
+          { runId: mediaRunId, requestId: questionId, fieldId: "evidence", userId: adminWithGrantId },
           reservedUpload.receipt.uploadId!,
           new Request("https://maister.example.test/upload", {
             method: "PUT",
@@ -5454,41 +5344,41 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
           directHosts,
         ),
       );
-      const visibleDraft = await readStructuredAskUpload(isoDb as never, {
+      const visibleDraft = await readStructuredAskUpload(db as never, {
         runId: mediaRunId,
         requestId: questionId,
         fieldId: "evidence",
-        userId: isoAdminId,
+        userId: adminWithGrantId,
       });
       expect(visibleDraft.uploadId).toBe(reservedUpload.receipt.uploadId);
 
       // Foreign owner refused on read, reserve, upload, and cross-run author media pinning
       await expect(
-        readStructuredAskUpload(isoDb as never, {
+        readStructuredAskUpload(db as never, {
           runId: mediaRunId,
           requestId: questionId,
           fieldId: "evidence",
-          userId: isoOutsiderId,
+          userId: outsiderId,
         }),
       ).rejects.toMatchObject({ code: "PRECONDITION" });
       await expect(
         reserveStructuredAskUpload(
-          isoDb as never,
-          { runId: mediaRunId, requestId: questionId, fieldId: "evidence", userId: isoOutsiderId },
+          db as never,
+          { runId: mediaRunId, requestId: questionId, fieldId: "evidence", userId: outsiderId },
           uploadDecl,
         ),
       ).rejects.toMatchObject({ code: "PRECONDITION" });
       await expect(
         uploadStructuredAskMedia(
-          isoDb as never,
-          { runId: mediaRunId, requestId: questionId, fieldId: "evidence", userId: isoOutsiderId },
+          db as never,
+          { runId: mediaRunId, requestId: questionId, fieldId: "evidence", userId: outsiderId },
           reservedUpload.receipt.uploadId!,
           new Request("http://localhost/upload", { method: "PUT", body: fileBytes }),
           directHosts,
         ),
       ).rejects.toMatchObject({ code: "PRECONDITION" });
       await expect(
-        pinStructuredAskAuthorMedia(isoDb as never, flowRunId, questionId, {
+        pinStructuredAskAuthorMedia(db as never, flowRunId, questionId, {
           kind: "structured_ask",
           version: 2,
           sections: [
@@ -5513,10 +5403,10 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
 
       // 5. Intake retry under active isolation settings + hardLimits guard
       const retryProbe = await reserveCompanyManualAssignment(
-        isoDb,
-        isoAdminId,
+        db,
+        adminWithGrantId,
         {
-          owner: { kind: "company", companyId: isoCompanyId },
+          owner: { kind: "company", companyId },
           specialistBindingId: coPkg.bindingId,
           objective: "T36 RC retry probe",
           expectedOutcome: "Valid operational_v1",
@@ -5530,23 +5420,24 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         directHosts,
       );
       const retryProbeRunId = retryProbe.assignment.runIds[0]!;
-      await isoDb.transaction((tx) =>
+      await db.transaction((tx) =>
         settlePendingOperationalFailureInTx(tx as never, {
           runId: retryProbeRunId,
           status: "Failed",
           reason: "t36_rc_retry",
         }),
       );
-      const retryOpts = await getAgentRetryOptions(isoDb as never, retryProbeRunId, isoAdminId);
+      const retryOpts = await getAgentRetryOptions(db as never, retryProbeRunId, adminWithGrantId);
       expect(retryOpts.eligible).toBe(true);
-      const retried = await acceptAgentRetry(isoDb as never, retryProbeRunId, isoAdminId, {
+      const retried = await acceptAgentRetry(db as never, retryProbeRunId, adminWithGrantId, {
         requestKey: randomUUID(),
         previewFingerprint: retryOpts.previewFingerprint,
         runnerId: coPkg.runnerId,
       });
       expect(retried.intentState).toBe("launched");
-      const [retriedRun] = await isoDb
+      const [retriedRun] = await db
         .select({
+          companyExecutionSnapshot: runs.companyExecutionSnapshot,
           isolationCaptureVersion: runs.isolationCaptureVersion,
           isolationDecisions: runs.isolationDecisions,
         })
@@ -5555,54 +5446,33 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       expect(retriedRun?.isolationCaptureVersion).toBe(1);
       expect(retriedRun?.isolationDecisions?.slots[0]?.required).toBe(false);
 
-      const [curRunner] = await isoDb
-        .select({ isolationRevision: platformAcpRunners.isolationRevision })
+      const [curRunner] = await db
+        .select({
+          id: platformAcpRunners.id,
+          capabilityAgent: platformAcpRunners.capabilityAgent,
+          isolationRevision: platformAcpRunners.isolationRevision,
+        })
         .from(platformAcpRunners)
         .where(eq(platformAcpRunners.id, coPkg.runnerId));
-      const nextRev = (curRunner?.isolationRevision ?? 0n) + 1n;
-      await isoDb
+      const nextRev = curRunner!.isolationRevision + 1n;
+      await db
         .update(platformAcpRunners)
         .set({ isolationRevision: nextRev, isolationPolicy: { hardLimits: ["memoryBytes"] } })
         .where(eq(platformAcpRunners.id, coPkg.runnerId));
-      await expect(
-        preflightCompanyAgentIsolation(isoDb, coPkg.runnerId),
-      ).rejects.toMatchObject({
-        code: "PRECONDITION",
-        details: { reason: "launch_isolation_unavailable" },
+      // Optional policy creates no placement demand. Locked capture must
+      // still refuse unsupported hard limits on the retained company slot.
+      await expect(preflightCompanyAgentIsolation(db, coPkg.runnerId)).resolves.toBeUndefined();
+      const definition = await resolveInstalledAgentDefinition(db, {
+        agentId: coPkg.agentId,
+        packageInstallId: coPkg.packageInstallId,
       });
+      const snapshot = companyAgentExecutionSnapshotSchema.parse(retriedRun!.companyExecutionSnapshot);
       await expect(
-        isoDb.transaction((tx) =>
-          captureCompanyAgentIsolation(tx as never, {
-            runner: {
-              id: coPkg.runnerId,
-              adapter: "claude",
-              model: "claude-sonnet-4-5",
-              isolationRevision: nextRev,
-              isolationPolicy: { hardLimits: ["memoryBytes"] },
-            } as never,
-            snapshot: {
-              schemaVersion: 1,
-              owner: { kind: "company", companyId: isoCompanyId },
-              assignmentRevision: 1,
-              assignment: { id: randomUUID(), inputRevision: 1, inputSha256: "a".repeat(64) },
-              specialistBinding: { id: coPkg.bindingId, revision: 1, snapshotSha256: "b".repeat(64) },
-              authority: {
-                actor: { kind: "user", id: isoAdminId, runId: null, attemptId: null },
-                witness: {
-                  kind: "company_grant",
-                  owner: { kind: "company", companyId: isoCompanyId },
-                  authorityId: randomUUID(),
-                  revision: 1,
-                  action: "assignments:update",
-                },
-              },
-            },
-            definition: {
-              kind: "operational",
-              workspace: "emptyDirectory",
-              mode: "session",
-              riskTier: "read_only",
-            } as never,
+        db.transaction((tx) =>
+          captureCompanyAgentIsolation(tx, {
+            runner: curRunner!,
+            snapshot,
+            definition: definition.parsed,
             installationGrant: false,
           }),
         ),
@@ -5611,96 +5481,26 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         details: { reason: "launch_isolation_unavailable" },
       });
     } finally {
-      mockedAuthState.actor = prevActor;
-      mockedAuthState.db = prevDb;
-      if (prevOrigin !== undefined) process.env.AUTH_URL = prevOrigin;
-      vi.unstubAllEnvs();
-      setDefaultTransportForTests(null);
-      resetResolverForTests();
-      while (isoPairs.length > 0) {
-        await isoPairs.pop()!.close().catch(() => {});
-      }
-      for (const dir of isoCleanupDirs) {
-        await rm(dir, { recursive: true, force: true }).catch(() => {});
-      }
-      await declareCurrentTestDatabaseWriter(database);
-      await isoDatabase.stop();
+      await pairs.disposeAsync();
     }
   }, 180_000);
 
   it("IT-EDGE-ISO-23 enforces separate company and project grants, independent Triager and downstream Flow placement, isolation policy non-borrowing, stale ACK refusal, and revoked company grant refusal", async () => {
-    const prevActor = mockedAuthState.actor;
-    const prevDb = mockedAuthState.db;
-    const prevOrigin = process.env.AUTH_URL;
-    const isoDatabase = await startMainAndBrainPostgresTestDb({
-      databaseName: "edge_iso_23_triager_flow",
-      lane: "integration",
-    });
-    const isoPairs: RemoteOperationalHostPair[] = [];
-    const isoCleanupDirs: string[] = [];
-
     try {
-      await declareCurrentTestDatabaseWriter(isoDatabase);
-      const isoDb = isoDatabase.db as unknown as Db;
-
-      mockedAuthState.db = isoDb;
       const webOrigin = "https://maister.example.test";
 
       vi.stubEnv("AUTH_URL", webOrigin);
       vi.stubEnv("MAISTER_API_BASE_URL", webOrigin);
 
-      const {
-        bindingDigest: projectBindingDigest,
-        projectSource,
-      } = await import("@/lib/execution-host/project-bindings");
-      const { seedTaskLaunchFixture } = await import(
-        "@/test-support/task-launch-admission"
-      );
-      const {
-        acceptVersionedInteractiveTaskLaunch,
-        taskLaunchV2Preview,
-      } = await import("@/lib/tasks/launch-v2");
-      const { interactiveTaskLaunchPrincipal } = await import(
-        "@/lib/tasks/admission-types"
-      );
-      const { reconcilePendingTaskLaunchSources } = await import(
-        "@/lib/tasks/launch-v2-source"
-      );
-      const { dispatchTaskLaunchIntent } = await import(
-        "@/lib/tasks/launch-dispatch"
-      );
-      const {
-        executionHostInstances,
-        executionHostProjectReadiness,
-        flowRevisions,
-        flows,
-        projectMembers,
-        taskLaunchIntents,
-        tasks,
-      } = await import("@/lib/db/schema");
-      const { projectRunnerRevision } = await import(
-        "@/lib/acp-runners/readiness"
-      );
-      const { projectRunnerSmokeDigest } = await import(
-        "@/lib/execution-host/project-readiness-predicate"
-      );
-
-      await isoDb.insert(companies).values({}).onConflictDoNothing();
-      const [companyRow] = await isoDb.select().from(companies).limit(1);
-      const isoCompanyId = companyRow!.id;
-
-      const workRoot = await mkdtemp(path.join(tmpdir(), "edge-iso-23-"));
-
-      isoCleanupDirs.push(workRoot);
+      const workRoot = await mkdtempReal("edge-iso-23-");
+      pairs.defer(() => rm(workRoot, { recursive: true, force: true }));
       const taskFixture = await seedTaskLaunchFixture(
-        isoDatabase as never,
+        database,
         workRoot,
         "true",
         "https://example.test/remote/edge-iso-23.git",
       );
-      const { manifestDigest } = await import("@/lib/flows/digest");
-      const { flowYamlV1Schema } = await import("@/lib/config.schema");
-      const [flowRow] = await isoDb
+      const [flowRow] = await db
         .select()
         .from(flows)
         .where(eq(flows.id, taskFixture.flowId));
@@ -5731,51 +5531,36 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       );
       const aiFlowDigest = manifestDigest(aiFlowManifest);
 
-      await isoDb
+      await db
         .update(flows)
         .set({ manifest: aiFlowManifest })
         .where(eq(flows.id, taskFixture.flowId));
-      await isoDb
+      await db
         .update(flowRevisions)
         .set({ manifest: aiFlowManifest, manifestDigest: aiFlowDigest })
         .where(eq(flowRevisions.flowRefId, taskFixture.flowId));
 
-      isoCleanupDirs.push(taskFixture.repo);
-      const isoAdminId = taskFixture.userId;
+      const taskAdminId = taskFixture.userId;
 
-      await isoDb
-        .update(users)
-        .set({ role: "admin", accountStatus: "active", mustChangePassword: false })
-        .where(eq(users.id, isoAdminId));
-      await isoDb
-        .insert(projectMembers)
-        .values({
-          projectId: taskFixture.projectId,
-          userId: isoAdminId,
-          role: "admin",
-        })
-        .onConflictDoNothing();
+      await addProjectMember(database.db, {
+        projectId: taskFixture.projectId,
+        userId: taskAdminId,
+        role: "admin",
+      });
       for (const action of COMPANY_ACTIONS) {
-        await isoDb
+        await db
           .insert(companyGrants)
           .values({
             id: randomUUID(),
-            companyId: isoCompanyId,
+            companyId,
             principalType: "user",
-            principalId: isoAdminId,
+            principalId: taskAdminId,
             action,
-            createdBy: isoAdminId,
+            createdBy: taskAdminId,
           })
           .onConflictDoNothing();
       }
-      await isoDb
-        .insert(platformRuntimeSettings)
-        .values({ id: "singleton", defaultRunnerId: taskFixture.runnerId })
-        .onConflictDoUpdate({
-          target: platformRuntimeSettings.id,
-          set: { defaultRunnerId: taskFixture.runnerId },
-        });
-      await isoDb
+      await db
         .insert(executionHostInstances)
         .values({
           id: "singleton",
@@ -5786,20 +5571,16 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         .onConflictDoNothing();
 
       const coPkg = await seedCompanySpecialistPackage({
-        db: isoDb as never,
-        companyId: isoCompanyId,
-        actorId: isoAdminId,
+        db: db as never,
+        companyId,
+        actorId: taskAdminId,
         runnerId: taskFixture.runnerId,
       });
 
-      isoCleanupDirs.push(coPkg.tmpDir);
 
       // Host A: company-only WSS host (no project grant).
-      const pairA = await startRemoteOperationalHostPair({
-        db: isoDb as never,
-        pool: isoDatabase.pool,
-        databaseUrl: isoDatabase.databaseUrl,
-        actorId: isoAdminId,
+      const pairA = await startCompanyPair({
+        actorId: taskAdminId,
         mode: "wss",
         webOrigin,
         ownerSlots: 4,
@@ -5810,14 +5591,10 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         },
       });
 
-      isoPairs.push(pairA);
 
       // Host B: project-only WSS host (no company grant).
-      const pairB = await startRemoteOperationalHostPair({
-        db: isoDb as never,
-        pool: isoDatabase.pool,
-        databaseUrl: isoDatabase.databaseUrl,
-        actorId: isoAdminId,
+      const pairB = await startCompanyPair({
+        actorId: taskAdminId,
         mode: "wss",
         webOrigin,
         ownerSlots: 4,
@@ -5829,27 +5606,22 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         },
       });
 
-      isoPairs.push(pairB);
-      const { registerMultiHostOperationalLifecycle } = await import(
-        "@/test-support/remote-operational"
-      );
-
       await registerMultiHostOperationalLifecycle([pairA, pairB]);
 
-      const [runnerRow] = await isoDb
+      const [runnerRow] = await db
         .select()
         .from(platformAcpRunners)
         .where(eq(platformAcpRunners.id, taskFixture.runnerId));
       const runnerRev = projectRunnerRevision(runnerRow!);
 
       // Grant Host B ONLY to the project (no company grant).
-      const [projectRow] = await isoDb
+      const [projectRow] = await db
         .select()
         .from(projects)
         .where(eq(projects.id, taskFixture.projectId));
       const source = projectSource(projectRow!);
 
-      await isoDb.transaction(async (tx) => {
+      await db.transaction(async (tx) => {
         await declareStageDHostRegistryWriter(tx);
         await tx
           .update(executionHosts)
@@ -5864,11 +5636,11 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
           })
           .where(eq(executionHosts.id, pairB.hostId));
       });
-      await isoDb.insert(executionHostProjectGrants).values({
+      await db.insert(executionHostProjectGrants).values({
         hostId: pairB.hostId,
         projectId: taskFixture.projectId,
         revision: 1n,
-        approvedByUserId: isoAdminId,
+        approvedByUserId: taskAdminId,
         repositoryId: source.repositoryId,
         sourceRevision: source.sourceRevision,
         bindingDigest: projectBindingDigest(projectRow!, pairB.hostId, null),
@@ -5876,9 +5648,9 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         bindingAckAction: "install",
         appliedAt: new Date(),
       });
-      const leaseB = await readActiveDeliveryLease(isoDb, pairB.hostId);
+      const leaseB = await readActiveDeliveryLease(db, pairB.hostId);
 
-      await isoDb.insert(executionHostProjectReadiness).values({
+      await db.insert(executionHostProjectReadiness).values({
         hostId: pairB.hostId,
         projectId: taskFixture.projectId,
         runnerId: taskFixture.runnerId,
@@ -5898,11 +5670,11 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
 
       // 1a. Refuses project-only authority for company Triager placement.
       expect(
-        await isHostGrantedToCompany(isoDb, isoCompanyId, pairB.hostId),
+        await isHostGrantedToCompany(db, companyId, pairB.hostId),
       ).toBe(false);
       expect(
-        await selectCompanyExecutionHost(isoDb, {
-          companyId: isoCompanyId,
+        await selectCompanyExecutionHost(db, {
+          companyId,
           placement: { kind: "pinned", executionHostId: pairB.hostId },
           runnerIds: [taskFixture.runnerId],
         }),
@@ -5912,22 +5684,22 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       });
 
       // 1b. Revoked company grant refuses company placement.
-      const tempGrant = await upsertCompanyHostGrant(isoDb, {
+      const tempGrant = await upsertCompanyHostGrant(db, {
         hostId: pairB.hostId,
-        companyId: isoCompanyId,
-        actorId: isoAdminId,
+        companyId,
+        actorId: taskAdminId,
         expectedRevision: 0n,
       });
 
-      await revokeCompanyHostGrant(isoDb, {
+      await revokeCompanyHostGrant(db, {
         hostId: pairB.hostId,
-        companyId: isoCompanyId,
-        actorId: isoAdminId,
+        companyId,
+        actorId: taskAdminId,
         expectedRevision: BigInt(tempGrant.revision),
       });
       expect(
-        await selectCompanyExecutionHost(isoDb, {
-          companyId: isoCompanyId,
+        await selectCompanyExecutionHost(db, {
+          companyId,
           placement: { kind: "pinned", executionHostId: pairB.hostId },
           runnerIds: [taskFixture.runnerId],
         }),
@@ -5937,25 +5709,25 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       });
 
       // 1c. Stale company binding ACK on Host A is rejected before binding succeeds.
-      await grantAndBindCompanyHost(isoDb as never, pairA, {
-        companyId: isoCompanyId,
-        actorId: isoAdminId,
+      await grantAndBindCompanyHost(db as never, pairA, {
+        companyId,
+        actorId: taskAdminId,
         runnerIds: [taskFixture.runnerId],
       });
-      const [grantOnA] = await isoDb
+      const [grantOnA] = await db
         .select()
         .from(executionHostCompanyGrants)
         .where(eq(executionHostCompanyGrants.hostId, pairA.hostId));
-      const leaseA = await readActiveDeliveryLease(isoDb, pairA.hostId);
+      const leaseA = await readActiveDeliveryLease(db, pairA.hostId);
 
       expect(leaseA).toBeTruthy();
       await expect(
         acknowledgeCompanyBinding(
-          isoDb,
+          db,
           leaseA!,
           {
             operation: "applyCompanyBinding",
-            arguments: [isoCompanyId, Number(grantOnA!.revision)],
+            arguments: [companyId, Number(grantOnA!.revision)],
           },
           {
             status: 200,
@@ -5972,11 +5744,11 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         details: { reason: "company_binding_required" },
       });
       await expect(
-        requireAppliedCompanyBinding(isoDb, pairA.hostId, isoCompanyId),
-      ).resolves.toMatchObject({ companyId: isoCompanyId });
+        requireAppliedCompanyBinding(db, pairA.hostId, companyId),
+      ).resolves.toMatchObject({ companyId });
 
       // Activate isolation admission in prepare -> active before reserving Triager Run so isolation capture runs.
-      await isoDb.transaction(async (tx) => {
+      await db.transaction(async (tx) => {
         await tx.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
         await tx
           .insert(platformRuntimeSettings)
@@ -5990,15 +5762,15 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
 
       // 2. Place Triager on Host A with company authority and verify emptyDirectory isolation snapshot.
       const hostsA = createExecutionHosts({
-        db: isoDb,
+        db,
         transport: pairA.transport,
       });
       const triagerAssign = await coPkg.createAssignment();
       const triagerRun = await reserveCompanyAgentRun(
-        isoDb as never,
-        isoAdminId,
+        db as never,
+        taskAdminId,
         {
-          companyId: isoCompanyId,
+          companyId,
           assignmentId: triagerAssign.assignmentId,
           assignmentRevision: 1,
           inputRevision: 1,
@@ -6008,13 +5780,13 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         },
         hostsA,
       );
-      const [triagerAssignRow] = await isoDb
+      const [triagerAssignRow] = await db
         .select({ executionHostId: executionAssignments.executionHostId })
         .from(executionAssignments)
         .where(eq(executionAssignments.runId, triagerRun.runId));
 
       expect(triagerAssignRow?.executionHostId).toBe(pairA.hostId);
-      const [triagerRunRow] = await isoDb
+      const [triagerRunRow] = await db
         .select({
           isolationCaptureVersion: runs.isolationCaptureVersion,
           isolationDecisions: runs.isolationDecisions,
@@ -6030,7 +5802,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
 
       // 3. Downstream Flow cannot borrow Host A's company grant; it places independently onto Host B with project authority.
       mockedAuthState.actor = {
-        id: isoAdminId,
+        id: taskAdminId,
         email: "edge-iso-23-admin@example.test",
         name: "EDGE-ISO-23 Admin",
         role: "admin",
@@ -6038,8 +5810,9 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       const principal = await interactiveTaskLaunchPrincipal();
       const taskId = randomUUID();
 
-      await isoDb.insert(tasks).values({
+      await insertExistingTask(database.db, {
         id: taskId,
+        attemptNumber: 1,
         projectId: taskFixture.projectId,
         number: 1,
         title: "EDGE-ISO-23 downstream flow",
@@ -6051,7 +5824,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
 
       // Pinning the project Flow to company-only Host A must fail (no company grant borrowing).
       await expect(
-        taskLaunchV2Preview(isoDb, taskId, {
+        taskLaunchV2Preview(db, taskId, {
           flowId: taskFixture.flowId,
           runnerId: taskFixture.runnerId,
           placement: { kind: "pinned", executionHostId: pairA.hostId },
@@ -6059,13 +5832,13 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       ).rejects.toMatchObject({ code: "PRECONDITION" });
 
       // Pinning to project-only Host B admits and places downstream Flow onto Host B independently.
-      const hostBPreview = await taskLaunchV2Preview(isoDb, taskId, {
+      const hostBPreview = await taskLaunchV2Preview(db, taskId, {
         flowId: taskFixture.flowId,
         runnerId: taskFixture.runnerId,
         placement: { kind: "pinned", executionHostId: pairB.hostId },
       });
       const acceptedFlow = await acceptVersionedInteractiveTaskLaunch(
-        isoDb,
+        db,
         principal,
         {
           taskId,
@@ -6078,27 +5851,27 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         randomUUID(),
       );
 
-      await reconcilePendingTaskLaunchSources(isoDb);
-      await dispatchTaskLaunchIntent(isoDb, acceptedFlow.requestId);
-      const [flowIntent] = await isoDb
+      await reconcilePendingTaskLaunchSources(db);
+      await dispatchTaskLaunchIntent(db, acceptedFlow.requestId);
+      const [flowIntent] = await db
         .select({ runId: taskLaunchIntents.runId })
         .from(taskLaunchIntents)
         .where(eq(taskLaunchIntents.id, acceptedFlow.requestId));
 
       expect(flowIntent?.runId).toBeTruthy();
-      const [flowAssignRow] = await isoDb
+      const [flowAssignRow] = await db
         .select({ executionHostId: executionAssignments.executionHostId })
         .from(executionAssignments)
         .where(eq(executionAssignments.runId, flowIntent!.runId!));
 
       expect(flowAssignRow?.executionHostId).toBe(pairB.hostId);
       expect(
-        await isHostGrantedToCompany(isoDb, isoCompanyId, pairB.hostId),
+        await isHostGrantedToCompany(db, companyId, pairB.hostId),
       ).toBe(false);
 
       // 4. Under active required project isolation policy, downstream Flow on unisolated Host B refuses
       //    without borrowing company Host A, while optional emptyDirectory company Triager still admits on Host A.
-      await isoDb.transaction(async (tx) => {
+      await db.transaction(async (tx) => {
         await tx.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
         await tx
           .update(projects)
@@ -6111,8 +5884,9 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
 
       const task2Id = randomUUID();
 
-      await isoDb.insert(tasks).values({
+      await insertExistingTask(database.db, {
         id: task2Id,
+        attemptNumber: 1,
         projectId: taskFixture.projectId,
         number: 2,
         title: "EDGE-ISO-23 required downstream flow",
@@ -6121,7 +5895,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         runnerId: taskFixture.runnerId,
         qualificationMode: "required",
       });
-      const requiredPreview = await taskLaunchV2Preview(isoDb, task2Id, {
+      const requiredPreview = await taskLaunchV2Preview(db, task2Id, {
         flowId: taskFixture.flowId,
         runnerId: taskFixture.runnerId,
         placement: { kind: "pinned", executionHostId: pairB.hostId },
@@ -6133,7 +5907,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       });
       await expect(
         acceptVersionedInteractiveTaskLaunch(
-          isoDb,
+          db,
           principal,
           {
             taskId: task2Id,
@@ -6152,10 +5926,10 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
 
       const triagerAssign2 = await coPkg.createAssignment();
       const triagerRun2 = await reserveCompanyAgentRun(
-        isoDb as never,
-        isoAdminId,
+        db as never,
+        taskAdminId,
         {
-          companyId: isoCompanyId,
+          companyId,
           assignmentId: triagerAssign2.assignmentId,
           assignmentRevision: 1,
           inputRevision: 1,
@@ -6168,20 +5942,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
 
       expect(triagerRun2.runId).toBeTruthy();
     } finally {
-      mockedAuthState.actor = prevActor;
-      mockedAuthState.db = prevDb;
-      if (prevOrigin !== undefined) process.env.AUTH_URL = prevOrigin;
-      vi.unstubAllEnvs();
-      setDefaultTransportForTests(null);
-      resetResolverForTests();
-      while (isoPairs.length > 0) {
-        await isoPairs.pop()!.close().catch(() => {});
-      }
-      for (const dir of isoCleanupDirs) {
-        await rm(dir, { recursive: true, force: true }).catch(() => {});
-      }
-      await declareCurrentTestDatabaseWriter(database);
-      await isoDatabase.stop();
+      await pairs.disposeAsync();
     }
   }, 180_000);
 });

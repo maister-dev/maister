@@ -3,11 +3,11 @@ import type { DomainEventRow } from "@/lib/db/schema";
 
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { cp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import {
   afterAll,
   beforeAll,
@@ -19,7 +19,6 @@ import {
 } from "vitest";
 
 import { PROTECTED_WORKSPACE_INPUTS } from "../../../../runtime/execution-host-control";
-import { WORKSPACE_INTEGRITY } from "../../../../runtime/execution-host-profile";
 import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
@@ -51,15 +50,11 @@ import {
   domainEvents,
   executionAssignments,
   executionCommands,
-  executionHostCompanyGrants,
   executionHostCompanyReadiness,
   executionHostDelivery,
-  executionHostEnrollments,
   executionHostInstances,
-  executionHostObservations,
   executionHostProjectGrants,
   executionHostProjectReadiness,
-  executionHosts,
   flowRevisions,
   flows,
   hitlRequests,
@@ -108,16 +103,12 @@ import {
 } from "@/lib/execution-host/project-binding-authority";
 import { createTaskInTransaction } from "@/lib/services/tasks";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
-import { recoverWorkspacePreparation } from "@/lib/execution-host/workspace-prepare-delivery";
-import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-preparation";
 import { projectRunnerSmokeDigest } from "@/lib/execution-host/project-readiness-predicate";
-import { recoverWorkspaceInputCaptures } from "@/lib/execution-host/workspace-input-recovery";
 import { disposeOperationalRun } from "@/lib/gc/operational-disposition";
 import { promoteNextPending } from "@/lib/scheduler";
 import { runAutoLaunchTriagedJob } from "@/lib/scheduler/handlers/auto-launch-triaged";
 import { createOrActivateAgentQuestion } from "@/lib/services/agent-question";
 import { claimAgentResumeSlot, respondToHitl } from "@/lib/services/hitl";
-import { markAbandoned } from "@/lib/runs/state-transitions";
 import { evaluateSpaceReferenceAccess } from "@/lib/spaces/access";
 import {
   listSpaceRepositoryTree,
@@ -129,13 +120,14 @@ import { reconcileTaskLaunchIntents } from "@/lib/tasks/launch-dispatch";
 import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
 import { prepareTaskQualification } from "@/lib/tasks/qualification";
 import { getTaskQualificationSummaries } from "@/lib/tasks/qualification-queries";
+import { insertActivePrincipal } from "@/test-support/active-principal";
+import { addProjectMember } from "@/test-support/librarian-seed";
 import { initRepo } from "@/test-support/git-fixture";
 import {
   latestAssignment,
   observeAssignmentAdvance,
 } from "@/test-support/assignment-progress";
 import {
-  grantAndBindCompanyHost,
   seedCompanySpecialistPackage,
 } from "@/test-support/remote-company";
 import { qualificationFixture } from "@/test-support/task-qualification";
@@ -2739,7 +2731,7 @@ Hold slot briefly.
         MAISTER_MCP_FACADE_ARGS: "--version",
       },
     });
-    activePairs.push(pairA);
+    caseResources.defer(() => pairA.close());
     const pairB = await startRemoteOperationalHostPair({
       db,
       pool: database.pool,
@@ -2759,7 +2751,7 @@ Hold slot briefly.
         MAISTER_MCP_FACADE_ARGS: "--version",
       },
     });
-    activePairs.push(pairB);
+    caseResources.defer(() => pairB.close());
     await registerMultiHostOperationalLifecycle([pairA, pairB]);
 
     await db.insert(companies).values({}).onConflictDoNothing();
@@ -2792,7 +2784,7 @@ Hold slot briefly.
       repoPath: null,
       defaultExecutionHostId: pairB.hostId,
     });
-    await db.insert(projectMembers).values({
+    await addProjectMember(database.db, {
       projectId: downstreamProj.id,
       userId: adminId,
       role: "owner",
@@ -2803,35 +2795,18 @@ Hold slot briefly.
       sourceKind: "local",
       repoPath: workPath,
     });
-    await db.insert(projectMembers).values({
+    await addProjectMember(database.db, {
       projectId: spaceProj.id,
       userId: adminId,
       role: "owner",
     });
 
-    const viewerId = randomUUID();
-    await db.insert(users).values({
-      id: viewerId,
-      email: `triager-viewer-${viewerId.slice(0, 8)}@test.local`,
-      role: "member",
-      accountStatus: "active",
-      mustChangePassword: false,
-    });
-    await db.insert(projectMembers).values([
-      {
-        projectId: downstreamProj.id,
-        userId: viewerId,
-        role: "viewer",
-      },
-      {
-        projectId: spaceProj.id,
-        userId: viewerId,
-        role: "viewer",
-      },
-    ]);
+    const { id: viewerId } = await insertActivePrincipal(database.db, { role: "member" });
+    for (const projectId of [downstreamProj.id, spaceProj.id]) {
+      await addProjectMember(database.db, { projectId, userId: viewerId, role: "viewer" });
+    }
 
     const hostsA = createExecutionHosts({ db, transport: pairA.transport });
-    const hostsB = createExecutionHosts({ db, transport: pairB.transport });
 
     try {
       // 1. Project-only grant (Host B) is refused for company placement & reservation
@@ -3082,7 +3057,7 @@ Hold slot briefly.
           MAISTER_MCP_FACADE_ARGS: "--version",
         },
       });
-      activePairs.push(pairDirectB);
+      caseResources.defer(() => pairDirectB.close());
       setDefaultTransportForTests(pairDirectB.transport);
       vi.stubEnv("MAISTER_SUPERVISOR_URL", pairDirectB.supervisor.url);
       vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", pairDirectB.hostKey);
@@ -3125,8 +3100,8 @@ Hold slot briefly.
       const siblingLaunch = {
         runId: "runId" in siblingLaunchRes ? siblingLaunchRes.runId : "",
       };
-      const readyTarget = await drivePendingPreparationToGen1(db, pairDirectB, targetLaunch.runId);
-      const readySibling = await drivePendingPreparationToGen1(db, pairDirectB, siblingLaunch.runId);
+      const readyTarget = await driveRemotePreparation(db, pairDirectB, targetLaunch.runId, 25_000);
+      const readySibling = await driveRemotePreparation(db, pairDirectB, siblingLaunch.runId, 25_000);
       expect(readyTarget?.id).toBe(targetLaunch.runId);
       expect(readySibling?.id).toBe(siblingLaunch.runId);
 
@@ -3291,24 +3266,13 @@ Hold slot briefly.
           reason: "t36_targeted_disposal",
         }),
       );
-      let disposeOutcome: string | undefined;
-      const stopDisposePump = new AbortController();
-      const disposePump = (async () => {
-        while (!stopDisposePump.signal.aborted) {
-          await pairDirectB.drainEvents(targetLaunch.runId).catch(() => {});
-          await new Promise((r) => setTimeout(r, 40));
-        }
-      })();
-      try {
-        disposeOutcome = await disposeOperationalRun(targetLaunch.runId, {
+      const disposeOutcome = await withEventPump(pairDirectB, targetLaunch.runId, () =>
+        disposeOperationalRun(targetLaunch.runId, {
           db,
           hosts: hostsDirectB,
           transport: pairDirectB.transport,
-        });
-      } finally {
-        stopDisposePump.abort();
-        await disposePump.catch(() => {});
-      }
+        }),
+      );
       expect(disposeOutcome).toBe("released");
 
       const [targetWsAfter] = await db
@@ -3324,9 +3288,6 @@ Hold slot briefly.
     } finally {
       setDefaultTransportForTests(null);
       resetResolverForTests();
-      await rm(workPath, { recursive: true, force: true }).catch(() => {});
-      await rm(barePath, { recursive: true, force: true }).catch(() => {});
-      await rm(coPkg.tmpDir, { recursive: true, force: true }).catch(() => {});
     }
   }, 180_000);
 });

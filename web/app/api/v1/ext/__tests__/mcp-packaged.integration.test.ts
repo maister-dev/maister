@@ -46,6 +46,7 @@ import { issueOrchestratorRunToken } from "@/lib/agents/tokens";
 import { poll } from "@/test-support/durable-workers-ledger";
 import { readAcrossWriters } from "@/test-support/fault-barriers";
 import { seedRun, seedProject } from "@/test-support/execution-host-seed";
+import { insertExistingTask } from "@/test-support/existing-task";
 import { createTask } from "@/lib/services/tasks";
 import { createExecutionHosts } from "@/lib/execution-host";
 import { scratchQuestionFacade } from "@/lib/scratch-runs/question-facade";
@@ -1860,7 +1861,8 @@ describe.each(["stdio", "http"] as const)("packaged %s", (transport) => {
     const body = "Retain a single comment across REST and MCP.";
     const service = await credential("S", ["comments:create"], projectId);
 
-    await stack.database.db.insert(tasks).values({
+    await insertExistingTask(stack.database.db, {
+      attemptNumber: 1,
       id: taskId,
       projectId,
       number: 9871,
@@ -2361,7 +2363,9 @@ describe.each(["stdio", "http"] as const)(
       }),
     );
 
-    await publishScratchQuestion(runId);
+    const [prompt] = await fixturePrompts(runId, 1);
+
+    await publishScratchQuestion(runId, prompt);
 
     const ownerScratch = await call(reader, "scratch_get", { slug, runId });
     const ownerMessages = await call(reader, "scratch_messages", {
@@ -2384,7 +2388,8 @@ describe.each(["stdio", "http"] as const)(
       .toBe(1);
     const activityTaskId = randomUUID();
 
-    await db.insert(tasks).values({
+    await insertExistingTask(db, {
+      attemptNumber: 1,
       id: activityTaskId,
       projectId,
       number: 50100,
@@ -3134,7 +3139,8 @@ describe.each(["stdio", "http"] as const)(
         const interactivePrincipal = await interactiveTaskLaunchPrincipal();
         const protectedTaskId = randomUUID();
 
-        await nativeDb.insert(schema.tasks).values({
+        await insertExistingTask(nativeDb, {
+          attemptNumber: 1,
           id: protectedTaskId,
           projectId: isoProjectId,
           number: 1,
@@ -3394,7 +3400,8 @@ describe.each(["stdio", "http"] as const)(
       manifest,
       schemaVersion: 1,
     });
-    await db.insert(schema.tasks).values({
+    await insertExistingTask(db, {
+      attemptNumber: 1,
       id: taskId,
       number: Number.parseInt(randomUUID().slice(0, 6), 16),
       projectId: hitlProjectId,
