@@ -8,9 +8,17 @@ import type { EffectiveIsolationPolicy } from "../../../../runtime/isolation-acc
 
 import { randomUUID } from "node:crypto";
 
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { isolationCapabilityDigest } from "../../../../runtime/execution-isolation";
+import { isolationPolicyDigest } from "../../../../runtime/isolation-access-policy";
+import {
+  WORKSPACE_RUN_OPERATION,
+  workspaceCommandRequestDigest,
+  workspaceEvidenceDigest,
+} from "../../../../runtime/workspace-prepare";
 
 import {
   executionAssignments,
@@ -18,7 +26,6 @@ import {
   executionHosts,
   executionIsolationBindings,
   platformRuntimeSettings,
-  projectMembers,
   projects,
   runs,
   users,
@@ -42,21 +49,16 @@ import { readRunIsolationProjection } from "@/lib/execution-isolation/run-projec
 import { applyWorkspaceEvidence } from "@/lib/execution-host/events/workspace-prepare-projector";
 import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
 import { claimAddressedRunStop } from "@/lib/execution-host/workspace-stop";
+import { activePrincipal } from "@/test-support/active-principal";
+import { addProjectMember } from "@/test-support/librarian-seed";
 import { seedLocalHost, seedProjectRow } from "@/test-support/execution-host-seed";
 import { createFakeExecutionHost } from "@/test-support/fake-execution-host";
+import { startIsolationDatabaseCase } from "@/test-support/isolation-case";
 import {
-  declareCurrentTestDatabaseWriter,
-  startMainPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
-import { isolationCapabilityDigest } from "../../../../runtime/execution-isolation";
-import { isolationPolicyDigest } from "../../../../runtime/isolation-access-policy";
-import {
-  WORKSPACE_RUN_OPERATION,
-  workspaceCommandRequestDigest,
-  workspaceEvidenceDigest,
-} from "../../../../runtime/workspace-prepare";
-import { commandRequestDigest } from "../../../../supervisor/src/command-receipts";
 
 const origin = "http://localhost:3999";
 
@@ -65,10 +67,8 @@ const sessionRef = vi.hoisted((): { value: { user: { id: string; role: string } 
 }));
 const transportRef = vi.hoisted((): {
   getCommandReceipt: ((id: string) => Promise<CommandReceipt | null>) | null;
-  getWorkspaceCommandReceipt: ((id: string) => Promise<any>) | null;
 } => ({
   getCommandReceipt: null,
-  getWorkspaceCommandReceipt: null,
 }));
 
 vi.mock("@/auth", () => ({
@@ -78,6 +78,7 @@ vi.mock("@/auth", () => ({
   handlers: {},
 }));
 
+let template: PostgresTestDbTemplate;
 let database: StartedPostgresTestDb;
 vi.mock("@/lib/db/client", () => ({ getDb: () => database.db }));
 
@@ -92,14 +93,12 @@ vi.mock("@/lib/execution-host/default-transport", async (importOriginal) => {
 
       return {
         ...base,
-        getCommandReceipt: async (commandId: string) =>
-          transportRef.getCommandReceipt
-            ? transportRef.getCommandReceipt(commandId)
-            : base.getCommandReceipt(commandId),
-        getWorkspaceCommandReceipt: async (commandId: string) =>
-          transportRef.getWorkspaceCommandReceipt
-            ? transportRef.getWorkspaceCommandReceipt(commandId)
-            : base.getWorkspaceCommandReceipt?.(commandId) ?? null,
+        getCommandReceipt: async (commandId: string) => {
+          if (!transportRef.getCommandReceipt)
+            throw new Error("Unexpected supervisor receipt read");
+
+          return transportRef.getCommandReceipt(commandId);
+        },
       };
     },
   };
@@ -111,31 +110,21 @@ const outsiderUserId = randomUUID();
 
 beforeAll(async () => {
   vi.stubEnv("AUTH_URL", origin);
-  database = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "retry_verification_route",
     poolMax: 4,
   });
-  await declareCurrentTestDatabaseWriter(database);
+}, 120_000);
+
+beforeEach(async () => {
+  const current = await startIsolationDatabaseCase(template);
+
+  database = current.database;
 
   await database.db.insert(users).values([
-    {
-      id: memberUserId,
-      email: "member@retry.test",
-      role: "member",
-      accountStatus: "active",
-    },
-    {
-      id: viewerUserId,
-      email: "viewer@retry.test",
-      role: "member",
-      accountStatus: "active",
-    },
-    {
-      id: outsiderUserId,
-      email: "outsider@retry.test",
-      role: "member",
-      accountStatus: "active",
-    },
+    activePrincipal({ id: memberUserId, email: "member@retry.test", role: "member", name: "Member" }),
+    activePrincipal({ id: viewerUserId, email: "viewer@retry.test", role: "member", name: "Viewer" }),
+    activePrincipal({ id: outsiderUserId, email: "outsider@retry.test", role: "member", name: "Outsider" }),
   ]);
 
   await database.db
@@ -145,17 +134,14 @@ beforeAll(async () => {
   await database.db
     .update(platformRuntimeSettings)
     .set({ isolationAdmissionState: "active" });
-}, 120_000);
+
+  sessionRef.value = { user: { id: memberUserId, role: "member" } };
+  transportRef.getCommandReceipt = null;
+});
 
 afterAll(async () => {
   vi.unstubAllEnvs();
-  await database?.stop();
-});
-
-beforeEach(() => {
-  sessionRef.value = { user: { id: memberUserId, role: "member" } };
-  transportRef.getCommandReceipt = null;
-  transportRef.getWorkspaceCommandReceipt = null;
+  await template?.stop();
 });
 
 function postRetry(runId: string, requestOrigin: string | null = origin): NextRequest {
@@ -171,32 +157,24 @@ function postRetry(runId: string, requestOrigin: string | null = origin): NextRe
 }
 
 async function seedHeldRunFixture() {
-  const db = database.db as unknown as Db;
+  const db: Db = database.db;
   const project = await seedProjectRow(database.db);
   const storeId = randomUUID();
   const bootId = randomUUID();
 
-  await db
-    .update(executionHosts)
-    .set({ retiredAt: new Date() })
-    .where(and(eq(executionHosts.kind, "local_direct"), isNull(executionHosts.retiredAt)));
   const host = await seedLocalHost(database.db, { bootId });
   const createdAt = new Date("2026-12-23T12:00:00.000Z");
 
-  await db.insert(projectMembers).values([
-    {
-      id: randomUUID(),
-      projectId: project.id,
-      userId: memberUserId,
-      role: "member",
-    },
-    {
-      id: randomUUID(),
-      projectId: project.id,
-      userId: viewerUserId,
-      role: "viewer",
-    },
-  ]);
+  await addProjectMember(database.db, {
+    projectId: project.id,
+    userId: memberUserId,
+    role: "member",
+  });
+  await addProjectMember(database.db, {
+    projectId: project.id,
+    userId: viewerUserId,
+    role: "viewer",
+  });
   await db
     .update(projects)
     .set({ isolationRevision: 1n, isolationPolicy: { required: true } })
@@ -988,7 +966,7 @@ describe("POST /api/runs/[runId]/isolation/retry-verification & bounded recovery
 
     await fixture.db.transaction(async (tx) => {
       await applyWorkspaceEvidence(
-        tx as unknown as Db,
+        tx,
         {
           id: indeterminateEventId,
           runId: fixture.runId,

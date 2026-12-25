@@ -2,10 +2,10 @@ import type { Db } from "@/lib/execution-host/db";
 import type { CommandReceipt } from "@/lib/execution-host/contracts";
 
 import { randomUUID } from "node:crypto";
-import { rm, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 
 import { and, eq, sql } from "drizzle-orm";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 
 import {
   agentTurns,
@@ -34,20 +34,33 @@ import { createFakeExecutionHost } from "@/test-support/fake-execution-host";
 import {
   declareCurrentTestDatabaseWriter,
   startMainPostgresTestDb,
+  type TestDatabaseOptions,
 } from "@/test-support/pg-container";
-import { mkdtempReal } from "@/test-support/worktree-test-root";
+import { ownedTempDirectory } from "@/test-support/worktree-test-root";
 import { seedOwnedCreate } from "@/test-support/owned-offline-agent";
 
+// The overlapping transactions in each scenario require their original pool budget.
+async function startRaceCase(options: TestDatabaseOptions) {
+  const resources = new AsyncDisposableStack();
+
+  onTestFinished(() => resources.disposeAsync());
+  const database = await startMainPostgresTestDb(options);
+
+  resources.defer(() => database.stop());
+  await declareCurrentTestDatabaseWriter(database);
+  const root = await ownedTempDirectory(resources, `${options.databaseName}-`);
+  const db: Db = database.db;
+
+  return { database, db, root };
+}
+
 it("IT-ISO-04 serializes concurrent protected creates and refuses changed input or missing authority", async () => {
-  const database = await startMainPostgresTestDb({
+  const { database, db, root } = await startRaceCase({
     databaseName: "isolation_create_race",
     poolMax: 6,
   });
-  const root = await mkdtempReal("isolation-create-race-");
 
   try {
-    await declareCurrentTestDatabaseWriter(database);
-    const db = database.db as unknown as Db;
     const { fixture, host, bootId, storeId, assignment, owner, payload } =
       await seedOwnedCreate(database, root);
     const fake = createFakeExecutionHost({
@@ -256,21 +269,16 @@ it("IT-ISO-04 serializes concurrent protected creates and refuses changed input 
     ]);
   } finally {
     resetResolverForTests();
-    await database.stop();
-    await rm(root, { recursive: true, force: true });
   }
 }, 180_000);
 
 it("P1-02: a stale pre-claim caller cannot retire or fail another caller's in-flight protected session.create", async () => {
-  const database = await startMainPostgresTestDb({
+  const { database, db, root } = await startRaceCase({
     databaseName: "isolation_create_inflight_race",
     poolMax: 6,
   });
-  const root = await mkdtempReal("isolation-inflight-race-");
 
   try {
-    await declareCurrentTestDatabaseWriter(database);
-    const db = database.db as unknown as Db;
     const { fixture, host, bootId, storeId, assignment, owner, payload } =
       await seedOwnedCreate(database, root);
     const fake = createFakeExecutionHost({
@@ -398,21 +406,16 @@ it("P1-02: a stale pre-claim caller cannot retire or fail another caller's in-fl
     expect(createSession).toHaveBeenCalledTimes(1);
   } finally {
     resetResolverForTests();
-    await database.stop();
-    await rm(root, { recursive: true, force: true });
   }
 }, 180_000);
 
 it("P1-03 uncertainty control: Attempt 2 SessionInventoryPending after Attempt 1 unknown_outcome keeps Stop blocked", async () => {
-  const database = await startMainPostgresTestDb({
+  const { database, db, root } = await startRaceCase({
     databaseName: "isolation_inventory_uncertainty",
     poolMax: 4,
   });
-  const root = await mkdtempReal("isolation-inventory-uncertainty-");
 
   try {
-    await declareCurrentTestDatabaseWriter(database);
-    const db = database.db as unknown as Db;
     const { fixture, host, bootId, storeId, assignment, owner, payload } =
       await seedOwnedCreate(database, root);
     const fake = createFakeExecutionHost({
@@ -505,21 +508,16 @@ it("P1-03 uncertainty control: Attempt 2 SessionInventoryPending after Attempt 1
     });
   } finally {
     resetResolverForTests();
-    await database.stop();
-    await rm(root, { recursive: true, force: true });
   }
 }, 180_000);
 
 it("IT-EDGE-ISO-19 defers the next protected create until the original slot has verified retirement", async () => {
-  const database = await startMainPostgresTestDb({
+  const { database, db, root } = await startRaceCase({
     databaseName: "isolation_predecessor",
   });
-  const root = await mkdtempReal("isolation-predecessor-");
 
   try {
-    await declareCurrentTestDatabaseWriter(database);
-    const db = database.db as unknown as Db;
-    const { fixture, host, bootId, storeId, assignment, owner, payload } =
+    const { host, bootId, storeId, assignment, owner, payload } =
       await seedOwnedCreate(database, root);
     const fake = createFakeExecutionHost({
       hostKey: host.hostKey,
@@ -737,21 +735,16 @@ it("IT-EDGE-ISO-19 defers the next protected create until the original slot has 
     ).toBe(true);
   } finally {
     resetResolverForTests();
-    await database.stop();
-    await rm(root, { recursive: true, force: true });
   }
 }, 180_000);
 
 it("R3-07: foldSessionIsolationRetirement retires a terminal fenced unsent command to no_start when receipt is absent", async () => {
-  const database = await startMainPostgresTestDb({
+  const { database, db, root } = await startRaceCase({
     databaseName: "isolation_r307_unsent_fenced",
     poolMax: 4,
   });
-  const root = await mkdtempReal("isolation-r307-");
 
   try {
-    await declareCurrentTestDatabaseWriter(database);
-    const db = database.db as unknown as Db;
     const { host, bootId, storeId, assignment, owner, payload } =
       await seedOwnedCreate(database, root);
     const fake = createFakeExecutionHost({
@@ -950,7 +943,5 @@ it("R3-07: foldSessionIsolationRetirement retires a terminal fenced unsent comma
     });
   } finally {
     resetResolverForTests();
-    await database.stop();
-    await rm(root, { recursive: true, force: true });
   }
 }, 180_000);

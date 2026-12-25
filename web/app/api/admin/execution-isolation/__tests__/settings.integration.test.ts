@@ -1,27 +1,39 @@
-import { randomUUID } from "node:crypto";
-
-import { NextRequest } from "next/server";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-
-import { MaisterError } from "@/lib/errors";
-import { seedProjectRow } from "@/test-support/execution-host-seed";
-import {
-  declareCurrentTestDatabaseWriter,
-  startMainPostgresTestDb,
-  type StartedPostgresTestDb,
-} from "@/test-support/pg-container";
-
 import type { SessionUser } from "@/lib/authz";
 import type { GlobalRole } from "@/lib/db/schema";
 
-const actor = vi.hoisted(
-  (): SessionUser => ({
-    id: "isolation-admin",
-    role: "admin",
-    accountStatus: "active",
-    mustChangePassword: false,
-  }),
-);
+import { randomUUID } from "node:crypto";
+
+import { NextRequest } from "next/server";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+
+import { MaisterError } from "@/lib/errors";
+import { users } from "@/lib/db/schema";
+import {
+  activePrincipal,
+  insertActivePrincipal,
+} from "@/test-support/active-principal";
+import { seedProjectRow } from "@/test-support/execution-host-seed";
+import { startIsolationDatabaseCase } from "@/test-support/isolation-case";
+import {
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
+  type StartedPostgresTestDb,
+} from "@/test-support/pg-container";
+
+const actor = vi.hoisted((): SessionUser => ({
+  id: "isolation-admin",
+  role: "admin",
+  accountStatus: "active",
+  mustChangePassword: false,
+}));
 const sessionRef = vi.hoisted((): { userId: string | null } => ({
   userId: actor.id,
 }));
@@ -45,6 +57,7 @@ vi.mock("@/lib/authz", async (load) => ({
   requireProjectAction: async () => actor,
 }));
 
+let template: PostgresTestDbTemplate;
 let database: StartedPostgresTestDb;
 const origin = "http://localhost:3999";
 
@@ -61,20 +74,29 @@ function edit(body: unknown, source: string | null = origin): NextRequest {
 
 beforeAll(async () => {
   vi.stubEnv("AUTH_URL", origin);
-  database = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "isolation_settings",
     poolMax: 4,
   });
-  await declareCurrentTestDatabaseWriter(database);
-  await database.pool.query(
-    "INSERT INTO users (id,email,role,account_status) VALUES ($1, 'isolation@example.test', 'admin', 'active')",
-    [actor.id],
-  );
 }, 120_000);
+
+beforeEach(async () => {
+  const current = await startIsolationDatabaseCase(template);
+
+  database = current.database;
+  await database.db.insert(users).values(
+    activePrincipal({
+      id: actor.id,
+      name: "Isolation administrator",
+      email: "isolation@example.test",
+      role: "admin",
+    }),
+  );
+});
 
 afterAll(async () => {
   vi.unstubAllEnvs();
-  await database?.stop();
+  await template?.stop();
 });
 
 describe("IT-EDGE-ISO-14 isolation settings", () => {
@@ -82,25 +104,21 @@ describe("IT-EDGE-ISO-14 isolation settings", () => {
     const actualAuthz =
       await vi.importActual<typeof import("@/lib/authz")>("@/lib/authz");
     const { GET, PATCH } = await import("../route");
-    const memberId = randomUUID();
-    const viewerId = randomUUID();
+    const { id: memberId } = await insertActivePrincipal(database.db, {
+      role: "member",
+    });
+    const { id: viewerId } = await insertActivePrincipal(database.db, {
+      role: "viewer",
+    });
     const disabledId = randomUUID();
 
-    await database.pool.query(
-      `INSERT INTO users (id, email, role, account_status, must_change_password)
-       VALUES ($1, $2, 'member', 'active', false),
-              ($3, $4, 'viewer', 'active', false),
-              ($5, $6, 'admin', 'disabled', false)`,
-      [
-        memberId,
-        `member-${memberId.slice(0, 8)}@example.test`,
-        viewerId,
-        `viewer-${viewerId.slice(0, 8)}@example.test`,
-        disabledId,
-        `disabled-${disabledId.slice(0, 8)}@example.test`,
-      ],
-    );
-
+    await database.db.insert(users).values({
+      id: disabledId,
+      email: "disabled-admin@example.test",
+      role: "admin",
+      accountStatus: "disabled",
+      mustChangePassword: false,
+    });
     const prevSession = sessionRef.userId;
 
     requireAdmin.mockImplementation((minRole: GlobalRole) =>
@@ -116,7 +134,10 @@ describe("IT-EDGE-ISO-14 isolation settings", () => {
           code: userId === disabledId ? "ACCOUNT_INACTIVE" : "UNAUTHORIZED",
         });
 
-        const patchReq = edit({ expectedRevision: 0, value: { network: "none" } });
+        const patchReq = edit({
+          expectedRevision: 0,
+          value: { network: "none" },
+        });
         const patchRes = await PATCH(patchReq);
 
         expect(patchRes.status).toBe(403);
@@ -367,21 +388,15 @@ describe("IT-EDGE-ISO-14 isolation settings", () => {
     await database.pool.query("UPDATE users SET role='viewer' WHERE id=$1", [
       actor.id,
     ]);
-    try {
-      const refused = await PATCH(
-        edit({
-          isolation: { expectedRevision: 1, value: null },
-          syncStrategyDefault: "merge",
-        }),
-        params,
-      );
+    const refused = await PATCH(
+      edit({
+        isolation: { expectedRevision: 1, value: null },
+        syncStrategyDefault: "merge",
+      }),
+      params,
+    );
 
-      expect(refused.status).toBe(403);
-    } finally {
-      await database.pool.query("UPDATE users SET role='admin' WHERE id=$1", [
-        actor.id,
-      ]);
-    }
+    expect(refused.status).toBe(403);
     const { rows } = await database.pool.query(
       "SELECT isolation_revision, isolation_policy, sync_strategy_default FROM projects WHERE id=$1",
       [id],

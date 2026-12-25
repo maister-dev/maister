@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { afterEach, expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 
 import {
   projectLookup,
@@ -38,7 +38,6 @@ import {
   removeProtectedSessionHomeSchema,
 } from "./_fixtures/legacy-host-state";
 
-const roots: string[] = [];
 const stamp = "2026-12-21T12:00:00.000Z";
 const workspaceId = "ws_" + "1".repeat(32);
 const commandId = "22eb2cf1-2301-4d31-b286-374809bd8639";
@@ -48,7 +47,7 @@ const assignmentId = "42eb2cf1-2301-4d31-b286-374809bd8639";
 function fixtureRoot(): string {
   const root = mkdtempSync(join(tmpdir(), "maister-isolation-upgrade-"));
 
-  roots.push(root);
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
 
   return root;
 }
@@ -118,11 +117,6 @@ const proof = {
   policyDigest: "c".repeat(64),
   requestDigest: "a".repeat(64),
 };
-
-afterEach(() => {
-  for (const root of roots.splice(0))
-    rmSync(root, { recursive: true, force: true });
-});
 
 it("IT-ISO-03 reopens a populated v31 SQLite store as v34 with the original ownership", () => {
   const root = fixtureRoot();

@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { eq, sql } from "drizzle-orm";
@@ -458,7 +458,7 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
       await database.stop();
     }
   }, 120_000);
-  describe("IT-EDGE-ISO-24 fences applied evidence, expired session commands and interrupted compaction through drain", () => {
+  it("IT-EDGE-ISO-24 fences applied evidence, expired session commands and interrupted compaction through drain", async () => {
     let database!: Awaited<ReturnType<typeof startMainPostgresTestDb>>;
     let project!: Awaited<ReturnType<typeof seedProjectRow>>;
     let boot!: string;
@@ -533,10 +533,11 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
     let result!: Extract<WorkspaceWorkloadReceipt, { phase: "completed" }>["result"];
     let receipt!: Extract<WorkspaceWorkloadReceipt, { phase: "completed" }>;
 
-    beforeAll(async () => {
+    async function preparePlatform(): Promise<void> {
       database = await startMainPostgresTestDb({
         databaseName: "execution_isolation_clean",
       });
+      onTestFinished(() => database.stop());
       await declareCurrentTestDatabaseWriter(database);
       project = await seedProjectRow(database.db);
       boot = randomUUID();
@@ -591,14 +592,9 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
       issuedAt = new Date().toISOString();
       workloadDb = drizzle(database.pool, { schema: dbSchema });
       workloadExecutionId = randomUUID();
-    }, 120_000);
+    }
 
-    afterAll(async () => {
-      await database.stop();
-    }, 120_000);
-
-    it("fences platform admission modes and unsent workspace retirement before dispatch", async () => {
-
+    async function verifyAdmissionAndUnsentRetirement(): Promise<void> {
       await database.pool.query(
         "UPDATE execution_hosts SET capabilities=capabilities || jsonb_build_object('capabilityEvidence',jsonb_build_object('storeId',$2::text,'bootId',$3::text)) WHERE id=$1",
         [host.id, store, boot],
@@ -896,9 +892,9 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
           throw rollback;
         }),
       ).rejects.toBe(rollback);
-    });
+    }
 
-    it("fences execution-host read ownership, stale-boot retirement rejections, and settlement", async () => {
+    async function verifyReadOwnershipAndStaleBoot(): Promise<void> {
       await database.pool.query(
         "UPDATE execution_commands SET state='delivering', attempts=1, delivering_since=now() WHERE id=$1",
         [workloadCommandId],
@@ -1189,9 +1185,9 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
           }),
         ).rejects.toBeInstanceOf(WorkspaceIsolationSettlementError);
       });
-    });
+    }
 
-    it("fences session isolation bindings, expired session commands, interrupted compaction, and drain", async () => {
+    async function verifySessionExpiryCompactionAndDrain(): Promise<void> {
       const owner = {
         kind: "acp_session",
         commandId: command,
@@ -1573,8 +1569,13 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
           )
         ).rows,
       ).toEqual([{ isolation_admission_state: "drain" }]);
-    }, 120_000);
-  });
+    }
+
+    await preparePlatform();
+    await verifyAdmissionAndUnsentRetirement();
+    await verifyReadOwnershipAndStaleBoot();
+    await verifySessionExpiryCompactionAndDrain();
+  }, 120_000);
 
   describe("0545 negative capture immutability and check constraints", () => {
     it("enforces isolation_capture_immutable across runs, task_launch_requests, and task_launch_intents", async () => {
@@ -3833,7 +3834,7 @@ describe("T38 mixed-deployment upgrade orders, data retention, and drain rollbac
     }
   }, 120_000);
 
-  describe("Supervisor upgrading to v34 first, interrupted rollback, and active -> drain rollback", () => {
+  it("upgrades Supervisor to v34 first, rolls back interrupted 0545, fences drain and compacts protected obligations", async () => {
     let supervisorRoot!: string;
     let database!: Awaited<ReturnType<typeof startBarePostgresTestDb>>;
     let seeded!: Awaited<ReturnType<typeof seedT38PredecessorDatabase>>;
@@ -3861,21 +3862,18 @@ describe("T38 mixed-deployment upgrade orders, data retention, and drain rollbac
     let protectedScopeId!: string;
     let protectedIncarnationId!: string;
 
-    beforeAll(async () => {
+    async function preparePredecessor(): Promise<void> {
       supervisorRoot = mkdtempSync(
         join(tmpdir(), "maister-t38-supervisor-v34-"),
       );
+      onTestFinished(() => rmSync(supervisorRoot, { recursive: true, force: true }));
       database = await startBarePostgresTestDb({
         databaseName: "t38_supervisor_first_drain_rollback",
       });
-    }, 120_000);
+      onTestFinished(() => database.stop());
+    }
 
-    afterAll(async () => {
-      rmSync(supervisorRoot, { recursive: true, force: true });
-      await database.stop();
-    }, 120_000);
-
-    it("upgrades Supervisor to v34 first, rolls back interrupted 0545 migration, and admits protected Run in active", async () => {
+    async function verifyUpgradeAndProtectedAdmission(): Promise<void> {
       // Order 2 step 1: Supervisor upgrades v31 -> v34 first while Web is still on 0544 -> prepare.
       const supV31 = seedSupervisorStoreAtV31(supervisorRoot);
       const upgradedSup = openHostState({ stateDir: supervisorRoot });
@@ -4287,9 +4285,9 @@ describe("T38 mixed-deployment upgrade orders, data retention, and drain rollbac
           conn.release();
         }
       }
-    }, 120_000);
+    }
 
-    it("fences interrupted drain, enforces writer floor across drain, and settles/compacts protected obligations", async () => {
+    async function verifyDrainAndCompaction(): Promise<void> {
       // Simulate an interrupted drain transition that rolls back cleanly before executing the real active -> drain rollback.
       const interruptedDrain = await database.pool.connect();
 
@@ -4483,8 +4481,12 @@ describe("T38 mixed-deployment upgrade orders, data retention, and drain rollbac
           )
         ).rows,
       ).toEqual([{ state: "retired", isolation_intent: null }]);
-    }, 120_000);
-  });
+    }
+
+    await preparePredecessor();
+    await verifyUpgradeAndProtectedAdmission();
+    await verifyDrainAndCompaction();
+  }, 120_000);
 });
 
 describe("M3A mixed-isolation compaction and hot query index plans", () => {

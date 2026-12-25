@@ -725,7 +725,6 @@ describe("workload project runner, model, env-ref, and MCP probes", () => {
     const runtimeRoot = join(root, "runtime");
     const stateDir = join(root, "host");
 
-    cleanupDirs.push(root);
     vi.stubEnv("MAISTER_ADAPTER_BINARY_CLAUDE", binaryPath);
     vi.stubEnv("MAISTER_WORKLOAD_CREDENTIAL_ROOT", runtimeRoot);
     vi.stubEnv("ANTHROPIC_API_KEY", undefined);

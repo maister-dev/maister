@@ -4,7 +4,7 @@ import type {
 } from "../../../runtime/execution-isolation";
 import type { ProjectMcpProbe } from "../../../runtime/execution-host-project-operation";
 import type { EffectiveIsolationPolicy } from "../../../runtime/isolation-access-policy";
-import type { CommandReceiptRow, HostState } from "../host-state";
+import type { CommandReceiptRow, HostState, OpenHostStateOptions } from "../host-state";
 import type { OfflineIsolationDriver } from "../offline-session-launch";
 import type { ProtectedMcpProbeDriver } from "../protected-mcp-probe";
 import type { ProtectedProjectSetupDriver } from "../protected-project-setup";
@@ -17,20 +17,17 @@ import { existsSync } from "node:fs";
 import {
   access,
   mkdir,
-  mkdtemp,
   realpath,
-  rm,
   stat,
   writeFile,
 } from "node:fs/promises";
 import { Socket } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import Fastify, { type FastifyInstance } from "fastify";
 import pino from "pino";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 
 import {
   EXECUTION_HOST_KEY_HEADER,
@@ -76,36 +73,38 @@ import {
   fixtureSupervisorRelease,
   waitFor,
 } from "./_fixtures/boot-host";
+import { createRuntimeRoot } from "./_fixtures/owned-runtime";
 
 const silentLogger = pino({ level: "silent" });
-const cleanupDirs: string[] = [];
-const cleanupApps: FastifyInstance[] = [];
-const cleanupStates: HostState[] = [];
-
-afterEach(async () => {
-  while (cleanupApps.length > 0) {
-    const app = cleanupApps.pop();
-
-    if (app) await app.close().catch(() => {});
-  }
-  while (cleanupStates.length > 0) {
-    const state = cleanupStates.pop();
-
-    if (state) state.close();
-  }
-  while (cleanupDirs.length > 0) {
-    const dir = cleanupDirs.pop();
-
-    if (dir) await rm(dir, { recursive: true, force: true });
-  }
-});
 
 async function makeTempDir(prefix: string): Promise<string> {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), prefix)));
+  return realpath(await createRuntimeRoot(prefix));
+}
 
-  cleanupDirs.push(dir);
+function openTestState(options: OpenHostStateOptions): Readonly<{
+  state: HostState;
+  close: () => void;
+}> {
+  const state = openHostState(options);
+  let closed = false;
 
-  return dir;
+  function close(): void {
+    if (closed) return;
+    state.close();
+    closed = true;
+  }
+
+  onTestFinished(close);
+
+  return { state, close };
+}
+
+function openTestApp(): FastifyInstance {
+  const app = Fastify({ logger: false });
+
+  onTestFinished(() => app.close());
+
+  return app;
 }
 
 function sha256Hex(value: string | Buffer): string {
@@ -144,7 +143,7 @@ function createProtectedApp(opts: {
   protectedMcpProbe?: ProtectedMcpProbeDriver;
 }) {
   const log = opts.logger ?? silentLogger;
-  const app = Fastify({ logger: false });
+  const app = openTestApp();
   const registry = opts.registry ?? new SessionRegistry(log);
   const runnerChecks = registerProjectRunnerCheck(
     app,
@@ -174,7 +173,6 @@ function createProtectedApp(opts: {
     verifiedIsolation: opts.capability ? () => opts.capability! : undefined,
     offlineIsolation: opts.offlineIsolation,
   });
-  cleanupApps.push(app);
 
   return { app, registry, runnerChecks };
 }
@@ -218,6 +216,7 @@ function seedProtectedLiveSession(input: {
     contextMounts: null,
   });
 
+  const workerPid = nextFixturePid++;
   const record: SessionRecord = {
     sessionId: hostSessionId,
     runId: input.runId,
@@ -233,7 +232,7 @@ function seedProtectedLiveSession(input: {
     projectSlug: "fixture",
     stepId: "step-1",
     status: input.status ?? "live",
-    pid: nextFixturePid,
+    pid: workerPid,
     startedAt: at,
     logPath: join(input.workspaceDir, "session.log"),
     worktreePath: input.workspaceDir,
@@ -273,7 +272,6 @@ function seedProtectedLiveSession(input: {
     class: "isolated",
     appliedAt: at,
   };
-  const workerPid = nextFixturePid++;
   const registered: DarwinOwnedScopeRegistration = {
     reservation: {
       ...proof,
@@ -462,9 +460,8 @@ function seedProtectedLiveSession(input: {
 describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
   it("POST /sessions/:id/checkpoint enforces isolationBinding on live sessions while preserving teardown, idempotency, and higher-epoch successor checkpoints", async () => {
     const root = await makeTempDir("p2-checkpoint-");
-    const state = openHostState({ stateDir: join(root, "db") });
+    const { state } = openTestState({ stateDir: join(root, "db") });
 
-    cleanupStates.push(state);
     const wsDir = join(root, "ws");
 
     await mkdir(wsDir, { mode: 0o700 });
@@ -684,9 +681,8 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
 
   it("DELETE /sessions/:id on pending protected creates supports higher-epoch Stop, outbox events, replay after cleanup, and evictLowerEpochSessions", async () => {
     const root = await makeTempDir("p2-pending-del-");
-    const state = openHostState({ stateDir: join(root, "db") });
+    const { state } = openTestState({ stateDir: join(root, "db") });
 
-    cleanupStates.push(state);
     const homeDir = join(root, "homes");
     const wsDir = join(root, "ws");
 
@@ -1179,9 +1175,8 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
       eventSoftBytes: 2048,
       eventHardBytes: 4096,
     });
-    const state = openHostState({ stateDir: join(root, "db"), limits });
+    const { state } = openTestState({ stateDir: join(root, "db"), limits });
 
-    cleanupStates.push(state);
     const receipts = new CommandReceipts(state, silentLogger);
     const runId = `run-pressure-${randomUUID().slice(0, 8)}`;
     const assignmentId = randomUUID();
@@ -1281,7 +1276,7 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
     const wsDir = join(root, "ws");
 
     await mkdir(wsDir, { mode: 0o700 });
-    const firstState = openHostState({ stateDir: dbDir });
+    const { state: firstState, close: closeFirstState } = openTestState({ stateDir: dbDir });
     const runId = `run-ws-${randomUUID().slice(0, 8)}`;
     const assignmentId = randomUUID();
     const commandId = randomUUID();
@@ -1351,14 +1346,13 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
       },
     );
     expect(firstState.outstandingWorkspaceWorkloads()).toBe(true);
-    firstState.close();
+    closeFirstState();
 
     // Restart supervisor on the SAME OS boot (new bootId only): a crash between
     // native bootstrap and registration cannot be proven no_start. Scope MUST
     // move to held (scope_unverified) and keep workspace/quiescence held.
-    const reopened = openHostState({ stateDir: dbDir });
+    const { state: reopened } = openTestState({ stateDir: dbDir });
 
-    cleanupStates.push(reopened);
     expect(reopened.recoverAcceptedPromptReceipts()).toBe(0);
     expect(reopened.isolation.getCommand(commandId)).toMatchObject({
       phase: "held",
@@ -1420,9 +1414,8 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
     const wsDir = join(root, "ws");
 
     await mkdir(wsDir, { mode: 0o700 });
-    const state = openHostState({ stateDir: join(root, "db") });
+    const { state } = openTestState({ stateDir: join(root, "db") });
 
-    cleanupStates.push(state);
     const runId = `run-f12-${randomUUID().slice(0, 8)}`;
     const assignmentId = randomUUID();
     const wsCmdId = randomUUID();
@@ -1599,9 +1592,8 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
   it("project-dependency-setup keeps complete marker and SQLite commit atomic on DB failure and cleans up on reject", async () => {
     const root = await makeTempDir("p2-setup-atomic-");
     const dbDir = join(root, "db");
-    const state = openHostState({ stateDir: dbDir });
+    const { state } = openTestState({ stateDir: dbDir });
 
-    cleanupStates.push(state);
     const projectId = "proj-atomic";
     const revision = "1";
     const sourceRevision = "2";
@@ -1720,11 +1712,14 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
     // Trigger DB abort right when completing the receipt to verify complete marker is unlinked
     const db = new DatabaseSync(join(dbDir, HOST_STATE_FILE));
 
-    db.exec(`CREATE TRIGGER abort_setup_complete
+    try {
+      db.exec(`CREATE TRIGGER abort_setup_complete
       BEFORE UPDATE ON non_run_command_receipts
       WHEN NEW.purpose = 'dependency_setup' AND NEW.phase = 'completed'
       BEGIN SELECT RAISE(ABORT, 'injected complete abort'); END;`);
-    db.close();
+    } finally {
+      db.close();
+    }
 
     const driver: ProtectedProjectSetupDriver = {
       readCurrentCapability: () => capability,
@@ -1763,9 +1758,8 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
 
   it("wires protectedMcpProbe through registerWorkloadProjectBindings for POST /v1/projects/:id/mcp-probe", async () => {
     const root = await makeTempDir("p2-wire-mcp-probe-");
-    const state = openHostState({ stateDir: join(root, "db") });
+    const { state } = openTestState({ stateDir: join(root, "db") });
 
-    cleanupStates.push(state);
     const projectId = "proj-probe";
     const revision = "1";
     const sourceRevision = "2";
@@ -1828,9 +1822,8 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
       },
     };
 
-    const app = Fastify({ logger: false });
+    const app = openTestApp();
 
-    cleanupApps.push(app);
     registerWorkloadProjectBindings(
       app,
       state,
@@ -1924,9 +1917,8 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
   it("P1-08: concurrent identical replay of protected MCP probe joins live owner without holding or invalidating it", async () => {
     const root = await makeTempDir("p2-mcp-probe-race-");
     const dbDir = join(root, "db");
-    const state = openHostState({ stateDir: dbDir });
+    const { state } = openTestState({ stateDir: dbDir });
 
-    cleanupStates.push(state);
     const projectId = "proj-mcp-race";
     const revision = "1";
     const sourceRevision = "1";
@@ -2013,9 +2005,8 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
       },
     };
 
-    const app = Fastify({ logger: false });
+    const app = openTestApp();
 
-    cleanupApps.push(app);
     registerWorkloadProjectBindings(
       app,
       state,
@@ -2141,18 +2132,16 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
     );
 
     const root = await makeTempDir("r2-01-ws-race-");
-    const state = openHostState({ stateDir: join(root, "db") });
+    const { state } = openTestState({ stateDir: join(root, "db") });
 
-    cleanupStates.push(state);
     const wsDir = join(root, "ws");
 
     await mkdir(wsDir, { mode: 0o700 });
     const wsRoot = await assertCanonicalDirectoryNoFollow(wsDir);
     const execLog = join(root, "executions.log");
     const startedMarker = join(root, "started.marker");
-    const app = Fastify({ logger: false });
+    const app = openTestApp();
 
-    cleanupApps.push(app);
     const events = new RuntimeEventPublisher(state, silentLogger);
     const objects = new RuntimeObjectRegistry(
       state,
@@ -2500,7 +2489,7 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
     const ws1Root = await assertCanonicalDirectoryNoFollow(ws1Dir);
     const ws2Root = await assertCanonicalDirectoryNoFollow(ws2Dir);
 
-    const first = openHostState({ stateDir: dbDir });
+    const { state: first, close: closeFirst } = openTestState({ stateDir: dbDir });
     const runWs = `run-ws-${randomUUID().slice(0, 8)}`;
     const assignWs = randomUUID();
     const wsHandle = `ws_${randomUUID().replaceAll("-", "")}`;
@@ -2677,16 +2666,16 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
         },
       },
     });
-    first.close();
+    closeFirst();
 
     // Step 1: Same-OS supervisor restart places pending workspace.run into `held`.
-    const sameOsBoot = openHostState({ stateDir: dbDir });
+    const { state: sameOsBoot, close: closeSameOsBoot } = openTestState({ stateDir: dbDir });
 
     sameOsBoot.recoverAcceptedPromptReceipts();
     expect(sameOsBoot.isolation.get(wsExecId)?.phase).toBe("held");
     expect(sameOsBoot.isolation.hasWorkspaceHold(wsKey)).toBe(true);
     expect(sameOsBoot.isolation.hasWorkspaceHold(acpKey)).toBe(true);
-    sameOsBoot.close();
+    closeSameOsBoot();
 
     // Step 2: Simulate authoritative OS reboot by backdating os_boot_identity in SQLite.
     // openHostState immediately re-creates isolation_scope_update_guard on boot.
@@ -2716,9 +2705,8 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
     }
 
     // Step 3: Fresh supervisor boot after OS reboot recovers everything automatically.
-    const rebooted = openHostState({ stateDir: dbDir });
+    const { state: rebooted } = openTestState({ stateDir: dbDir });
 
-    cleanupStates.push(rebooted);
     const { app } = createProtectedApp({ state: rebooted, runtimeRoot: root });
 
     await app.ready();
@@ -2753,9 +2741,8 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
 
   it("R2-13: receipt prevalidation rejects mutated higher-epoch replay of an accepted receipt before advancing run_fences or evicting live sessions", async () => {
     const root = await makeTempDir("r2-13-accepted-preval-");
-    const state = openHostState({ stateDir: join(root, "db") });
+    const { state } = openTestState({ stateDir: join(root, "db") });
 
-    cleanupStates.push(state);
     const wsDir = join(root, "ws");
 
     await mkdir(wsDir, { mode: 0o700 });
@@ -2874,9 +2861,8 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
 
   it("R3-04: cross-schema commandId reuse and cross-epoch cancelled workloadId reuse fail 409 before advancing run_fences or evicting live sessions", async () => {
     const root = await makeTempDir("r3-04-cross-schema-fence-");
-    const state = openHostState({ stateDir: join(root, "db") });
+    const { state } = openTestState({ stateDir: join(root, "db") });
 
-    cleanupStates.push(state);
     const wsDir = join(root, "ws");
 
     await mkdir(wsDir, { mode: 0o700 });
@@ -3028,7 +3014,7 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
     const wsDir = join(root, "ws");
 
     await mkdir(wsDir, { mode: 0o700 });
-    const first = openHostState({ stateDir: dbDir });
+    const { state: first, close: closeFirst } = openTestState({ stateDir: dbDir });
     const runId = `run-r3-05-${randomUUID().slice(0, 8)}`;
     const assignId = randomUUID();
     const cmdId = randomUUID();
@@ -3239,15 +3225,15 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
       physical: { key: protectedPhysicalKey, generation: 1 },
       nextRetryAt: nowIso,
     });
-    first.close();
+    closeFirst();
 
     // Same-OS-boot supervisor restart:
     // - unregistered pending acp_session & project_setup scopes move to held
     // - ordinary dependency_setup stays accepted (never auto-rejected on restart)
     // - protected dependency_setup with held scope stays accepted until retired
-    const second = openHostState({ stateDir: dbDir });
+    const { state: second, close: closeSecond } = openTestState({ stateDir: dbDir });
 
-    const { registry } = createProtectedApp({ state: second, runtimeRoot: root });
+    const registry = new SessionRegistry(silentLogger);
     const { CommandReceipts } = await import("../command-receipts");
     const { reconcileRunSessionProcesses } = await import(
       "../session-process-ownership"
@@ -3284,7 +3270,7 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
     // After OS reboot retires the protected project_setup scope via os_boot_changed,
     // rejectInterruptedProjectSetups rejects ONLY the retired protected setup,
     // while the ordinary dependency_setup remains untouched.
-    second.close();
+    closeSecond();
     const priorOsBoot = randomUUID();
     const raw = new DatabaseSync(join(dbDir, HOST_STATE_FILE));
 
@@ -3307,7 +3293,7 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
       raw.close();
     }
 
-    const rebooted = openHostState({ stateDir: dbDir });
+    const { state: rebooted, close: closeRebooted } = openTestState({ stateDir: dbDir });
 
     expect(rebooted.retireIsolationScopesFromPriorOsBoot()).toBeGreaterThanOrEqual(1);
     const rejectedAfterReboot =
@@ -3396,7 +3382,7 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
     await writeFile(join(runningDir, "running"), JSON.stringify(startedClaim), {
       mode: 0o600,
     });
-    rebooted.close();
+    closeRebooted();
     const raw2 = new DatabaseSync(join(dbDir, HOST_STATE_FILE));
 
     try {
@@ -3417,9 +3403,8 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
     } finally {
       raw2.close();
     }
-    const rebootedAgain = openHostState({ stateDir: dbDir });
+    const { state: rebootedAgain } = openTestState({ stateDir: dbDir });
 
-    cleanupStates.push(rebootedAgain);
     expect(
       rebootedAgain.retireIsolationScopesFromPriorOsBoot(),
     ).toBeGreaterThanOrEqual(1);
@@ -3433,9 +3418,8 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
 
   it("R3-07: pre-launch 409 FENCED protected session.create writes durable no_start refusal receipt without advancing run_fences", async () => {
     const root = await makeTempDir("r3-07-prelaunch-fenced-");
-    const state = openHostState({ stateDir: join(root, "db") });
+    const { state } = openTestState({ stateDir: join(root, "db") });
 
-    cleanupStates.push(state);
     const wsDir = join(root, "ws");
 
     await mkdir(wsDir, { mode: 0o700 });
@@ -3610,9 +3594,8 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
 
   it("R4-09: enforces reciprocal SQLite mutual exclusion between ordinary and isolated workspace owners in both orderings", async () => {
     const root = await makeTempDir("r4-09-reciprocal-exclusion-");
-    const state = openHostState({ stateDir: join(root, "db") });
+    const { state } = openTestState({ stateDir: join(root, "db") });
 
-    cleanupStates.push(state);
     const wsDir = join(root, "ws");
 
     await mkdir(wsDir, { mode: 0o700 });
@@ -4092,9 +4075,8 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
 
   it("R4-10(c): retires protected workspace.run via POST /v1/commands/:id/retirement, compacts scope witness, and projects tombstone retirement on retry read", async () => {
     const root = await makeTempDir("r4-10-workspace-retire-");
-    const state = openHostState({ stateDir: join(root, "db") });
+    const { state } = openTestState({ stateDir: join(root, "db") });
 
-    cleanupStates.push(state);
     const wsDir = join(root, "ws");
 
     await mkdir(wsDir, { mode: 0o700 });

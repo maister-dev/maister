@@ -2,7 +2,7 @@ import type { Db } from "@/lib/execution-host/db";
 import type { TaskLaunchSettingsV2Snapshot } from "@/lib/tasks/launch-types";
 
 import { randomUUID } from "node:crypto";
-import { rm, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { eq } from "drizzle-orm";
@@ -33,23 +33,16 @@ import {
 import { manifestDigest } from "@/lib/flows/digest";
 import { captureTaskLaunchFlowAssetsFromRevision } from "@/lib/tasks/launch-flow-assets";
 import { taskIsolationWitness } from "@/lib/tasks/launch-isolation-capture";
+import { insertExistingTask } from "@/test-support/existing-task";
 import { seedLocalHost } from "@/test-support/execution-host-seed";
-import {
-  declareCurrentTestDatabaseWriter,
-  startMainPostgresTestDb,
-} from "@/test-support/pg-container";
+import { declareCurrentTestDatabaseWriter } from "@/test-support/pg-container";
+import { withSelectedHostCase } from "@/test-support/selected-host-case";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
-import { mkdtempReal } from "@/test-support/worktree-test-root";
 
 it("IT-EDGE-ISO-19 reopens the pinned no-helper Flow and rejects changed assets, runner and policy", async () => {
-  const database = await startMainPostgresTestDb({
-    databaseName: "offline_flow_authority",
-  });
-  const root = await mkdtempReal("offline-flow-authority-");
-
-  try {
+  await withSelectedHostCase("offline_flow_authority", async ({ database, root }) => {
     await declareCurrentTestDatabaseWriter(database);
-    const db = database.db as unknown as Db;
+    const db: Db = database.db;
     const fixture = await seedTaskLaunchFixture(database, root);
     const host = await seedLocalHost(database.db);
     const [flow] = await db
@@ -146,16 +139,19 @@ it("IT-EDGE-ISO-19 reopens the pinned no-helper Flow and rejects changed assets,
 
     if (!slot?.required)
       throw new Error("Fixture requires isolated Flow authority");
-    const [task] = await db
-      .insert(tasks)
-      .values({
-        id: randomUUID(),
-        projectId: project.id,
-        number: 1,
-        title: "Repair",
-        prompt: "Write the requested edit.",
-      })
-      .returning();
+    const taskId = randomUUID();
+
+    await insertExistingTask(database.db, {
+      id: taskId,
+      projectId: project.id,
+      number: 1,
+      attemptNumber: 1,
+      title: "Repair",
+      prompt: "Write the requested edit.",
+    });
+    const [task] = await db.select().from(tasks).where(eq(tasks.id, taskId));
+
+    if (!task) throw new Error("Missing prior repair task");
     const owner = {
       id: randomUUID(),
       projectId: project.id,
@@ -313,8 +309,5 @@ it("IT-EDGE-ISO-19 reopens the pinned no-helper Flow and rejects changed assets,
       .set({ isolationRevision: 2n })
       .where(eq(projects.id, project.id));
     expect(await read()).toBeNull();
-  } finally {
-    await database.stop();
-    await rm(root, { recursive: true, force: true });
-  }
+  });
 }, 120_000);

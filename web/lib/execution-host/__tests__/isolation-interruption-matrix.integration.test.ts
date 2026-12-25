@@ -10,12 +10,11 @@ import type { WorkspaceCommandReceipt } from "../../../../runtime/workspace-prep
 
 import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
-import { rm, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import {
   afterAll,
-  afterEach,
   beforeAll,
   beforeEach,
   describe,
@@ -62,7 +61,6 @@ import {
   taskLaunchHostReservations,
   taskLaunchIntents,
   taskLaunchRequests,
-  tasks,
   workspaceInputCaptures,
   workspaces,
 } from "@/lib/db/schema";
@@ -103,91 +101,46 @@ import { taskIsolationWitness } from "@/lib/tasks/launch-isolation-capture";
 import { taskLaunchPolicyNeutralPreview } from "@/lib/tasks/launch-resolution";
 import { createFakeExecutionHost } from "@/test-support/fake-execution-host";
 import { seedOwnedCreate } from "@/test-support/owned-offline-agent";
+import { insertExistingTask } from "@/test-support/existing-task";
+import { startIsolationDatabaseCase } from "@/test-support/isolation-case";
 import {
-  declareCurrentTestDatabaseWriter,
-  startMainPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
-import { mkdtempReal } from "@/test-support/worktree-test-root";
+import { ownedTempDirectory } from "@/test-support/worktree-test-root";
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
+let template: PostgresTestDbTemplate;
 let database: StartedPostgresTestDb;
 let db: Db;
-const cleanupDirs: string[] = [];
+let resources: AsyncDisposableStack;
 
 beforeAll(async () => {
-  database = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "isolation_interruption_matrix",
     poolMax: 8,
   });
-  await declareCurrentTestDatabaseWriter(database);
-  db = database.db as unknown as Db;
 }, 180_000);
 
+afterAll(() => template?.stop());
+
 beforeEach(async () => {
-  await db.execute(sql`
-    TRUNCATE
-      operational_cleanup_progress,
-      execution_host_slot_reservations,
-      task_launch_host_reservations,
-      task_launch_intents,
-      task_launch_requests,
-      execution_host_project_readiness,
-      execution_host_project_grants,
-      execution_isolation_bindings,
-      execution_event_consumers,
-      execution_events,
-      execution_event_streams,
-      execution_commands,
-      operational_workspace_resources,
-      run_session_incarnations,
-      run_sessions,
-      execution_assignments,
-      workspace_input_captures,
-      workspaces,
-      execution_hosts,
-      agent_turns,
-      agent_project_links,
-      agents,
-      project_package_attachments,
-      package_installs,
-      node_attempts,
-      tasks,
-      runs,
-      flows,
-      flow_revisions,
-      platform_acp_runners,
-      projects,
-      users,
-      platform_runtime_settings
-    RESTART IDENTITY CASCADE
-  `);
+  const current = await startIsolationDatabaseCase(template);
+
+  database = current.database;
+  db = database.db;
+  resources = current.resources;
+  resources.defer(() => {
+    resetRuntimeEventConsumersForTests();
+    resetResolverForTests();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+  resources.defer(stopRuntimeEventConsumers);
 });
-
-afterEach(async () => {
-  await stopRuntimeEventConsumers();
-  resetRuntimeEventConsumersForTests();
-  resetResolverForTests();
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-  while (cleanupDirs.length > 0) {
-    await rm(cleanupDirs.pop()!, { recursive: true, force: true });
-  }
-});
-
-afterAll(async () => {
-  await database?.stop();
-});
-
-async function newTempDir(prefix: string): Promise<string> {
-  const dir = await mkdtempReal(prefix);
-
-  cleanupDirs.push(dir);
-
-  return dir;
-}
 
 function makeIsolationApplied(
   envelope: Parameters<ExecutionHostTransport["createSession"]>[0],
@@ -284,7 +237,7 @@ function makeV2CreateReceipt(input: {
 
 describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () => {
   it("interrupts before durable acceptance leaving 0 reservations, 0 host effects, and 0 unretired bindings", async () => {
-    const root = await newTempDir("iso-matrix-preaccept-");
+    const root = await ownedTempDirectory(resources, "iso-matrix-preaccept-");
     const { host, bootId, storeId, assignment, owner, payload } =
       await seedOwnedCreate(database, root);
     const fake = createFakeExecutionHost({
@@ -411,7 +364,7 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
   });
 
   it("interrupts after launch before OS acknowledgement: 2nd recovery worker holds when ambiguous and reconciles once when receipt settles", async () => {
-    const root = await newTempDir("iso-matrix-os-ack-");
+    const root = await ownedTempDirectory(resources, "iso-matrix-os-ack-");
     const { host, bootId, storeId, assignment, owner, payload } =
       await seedOwnedCreate(database, root);
     const fake = createFakeExecutionHost({
@@ -559,7 +512,10 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
   it.each(["receipt_first", "event_first"] as const)(
     "interrupts before Web binding (%s): 2nd Web replica folds receipt and session.created into 1 incarnation with 0 duplicate creates/prompts",
     async (order) => {
-      const root = await newTempDir(`iso-matrix-web-bind-${order}-`);
+      const root = await ownedTempDirectory(
+        resources,
+        `iso-matrix-web-bind-${order}-`,
+      );
       const { host, bootId, storeId, assignment, owner, payload } =
         await seedOwnedCreate(database, root);
       const fake = createFakeExecutionHost({
@@ -771,7 +727,7 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
   );
 
   it("interrupts at checkpoint: 2nd worker waits for verified scope_empty retirement before launching successor", async () => {
-    const root = await newTempDir("iso-matrix-checkpoint-");
+    const root = await ownedTempDirectory(resources, "iso-matrix-checkpoint-");
     const { host, bootId, storeId, assignment, owner, payload } =
       await seedOwnedCreate(database, root);
     const fake = createFakeExecutionHost({
@@ -931,7 +887,7 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
 
   describe("interrupts during cleanup (workspace.preserve / workspace.release) with single effect and no premature release", () => {
     async function seedCleanupFixture() {
-      const root = await newTempDir("iso-matrix-cleanup-");
+      const root = await ownedTempDirectory(resources, "iso-matrix-cleanup-");
       const {
         fixture,
         host,
@@ -1329,6 +1285,12 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
       await new Promise<void>((resolve) =>
         receiptServer.listen(0, "127.0.0.1", resolve),
       );
+      resources.defer(
+        () =>
+          new Promise<void>((resolve, reject) =>
+            receiptServer.close((error) => (error ? reject(error) : resolve())),
+          ),
+      );
       const receiptAddr = receiptServer.address();
       const receiptPort =
         typeof receiptAddr === "object" && receiptAddr ? receiptAddr.port : 0;
@@ -1592,14 +1554,14 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
 
       primeResolverForTests(wsHostUpdated);
 
-      const prevHostKey = process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY;
-      const prevSupervisorUrl = process.env.MAISTER_SUPERVISOR_URL;
-      process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY = host.hostKey;
-      process.env.MAISTER_SUPERVISOR_URL = `http://127.0.0.1:${receiptPort}`;
+      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
+      vi.stubEnv("MAISTER_SUPERVISOR_URL", `http://127.0.0.1:${receiptPort}`);
       const projectionWorker = startProjectionWorker({
         db,
         projectors: canonicalProjectors,
       });
+
+      resources.defer(() => projectionWorker.stop());
 
       return {
         runId,
@@ -1610,18 +1572,6 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
         replica2Hosts,
         getPreserveSendCount: () => preserveSendCount,
         getReleaseSendCount: () => releaseSendCount,
-        async dispose() {
-          await projectionWorker.stop();
-          await new Promise<void>((resolve) =>
-            receiptServer.close(() => resolve()),
-          );
-          if (prevHostKey === undefined)
-            delete process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY;
-          else process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY = prevHostKey;
-          if (prevSupervisorUrl === undefined)
-            delete process.env.MAISTER_SUPERVISOR_URL;
-          else process.env.MAISTER_SUPERVISOR_URL = prevSupervisorUrl;
-        },
       };
     }
 
@@ -1687,102 +1637,96 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
 
     it("defers interrupted workspace.preserve without emitting release and reconciles the preserved receipt", async () => {
       const h = await createCleanupHarness();
-      try {
-        await runInterruptedPreservePhase(h);
-      } finally {
-        await h.dispose();
-      }
+
+      await runInterruptedPreservePhase(h);
     }, 120_000);
 
     it("reuses settled preserve receipt, defers interrupted workspace.release, and settles Pass 3 cleanly", async () => {
       const h = await createCleanupHarness();
-      try {
-        const pass2Due = await runInterruptedPreservePhase(h);
 
-        // Pass 2 (replica 2): reuses settled preserve receipt without re-sending preserve, then interrupted on release
-        await expect(
-          disposeOperationalRun(h.runId, {
-            db,
-            hosts: h.replica2Hosts,
-            transport: h.cleanupTransport,
-            now: pass2Due,
-          }),
-        ).resolves.toBe("deferred");
+      const pass2Due = await runInterruptedPreservePhase(h);
 
-        expect(h.getPreserveSendCount()).toBe(1);
-        expect(h.getReleaseSendCount()).toBe(1);
-        const [wsAfterReleaseDrop] = await db
-          .select()
-          .from(workspaces)
-          .where(eq(workspaces.id, h.wsId));
-
-        expect(wsAfterReleaseDrop.removedAt).toBeNull();
-
-        // Replica 2 expires lease, reconciles orphaned release receipt, and settles Pass 3 cleanly
-        await db
-          .update(workspaces)
-          .set({
-            lifecycleOperationLeaseExpiresAt: new Date(h.now.getTime() - 1_000),
-          })
-          .where(eq(workspaces.id, h.wsId));
-        const [runAfterPass2] = await db
-          .select({ cleanup: runs.operationalCleanup })
-          .from(runs)
-          .where(eq(runs.id, h.runId));
-        const pass3Due = new Date(runAfterPass2.cleanup!.dueAt!);
-        const pass3RecoveryAt = new Date(pass3Due.getTime() + 60_000);
-        const rec2 = await recoverExecutionCommands({
+      // Pass 2 (replica 2): reuses settled preserve receipt without re-sending preserve, then interrupted on release
+      await expect(
+        disposeOperationalRun(h.runId, {
           db,
+          hosts: h.replica2Hosts,
           transport: h.cleanupTransport,
-          graceMs: 0,
-          now: () => pass3RecoveryAt,
-        });
+          now: pass2Due,
+        }),
+      ).resolves.toBe("deferred");
 
-        expect(rec2.errors).toEqual([]);
-        expect(h.getReleaseSendCount()).toBe(1);
+      expect(h.getPreserveSendCount()).toBe(1);
+      expect(h.getReleaseSendCount()).toBe(1);
+      const [wsAfterReleaseDrop] = await db
+        .select()
+        .from(workspaces)
+        .where(eq(workspaces.id, h.wsId));
 
-        await expect(
-          disposeOperationalRun(h.runId, {
-            db,
-            hosts: h.replica2Hosts,
-            transport: h.cleanupTransport,
-            now: pass3Due,
-          }),
-        ).resolves.toBe("released");
+      expect(wsAfterReleaseDrop.removedAt).toBeNull();
 
-        expect(h.getPreserveSendCount()).toBe(1);
-        expect(h.getReleaseSendCount()).toBe(1);
-        const cleanupCmds = await db
-          .select()
-          .from(executionCommands)
-          .where(eq(executionCommands.runId, h.runId));
+      // Replica 2 expires lease, reconciles orphaned release receipt, and settles Pass 3 cleanly
+      await db
+        .update(workspaces)
+        .set({
+          lifecycleOperationLeaseExpiresAt: new Date(h.now.getTime() - 1_000),
+        })
+        .where(eq(workspaces.id, h.wsId));
+      const [runAfterPass2] = await db
+        .select({ cleanup: runs.operationalCleanup })
+        .from(runs)
+        .where(eq(runs.id, h.runId));
+      const pass3Due = new Date(runAfterPass2.cleanup!.dueAt!);
+      const pass3RecoveryAt = new Date(pass3Due.getTime() + 60_000);
+      const rec2 = await recoverExecutionCommands({
+        db,
+        transport: h.cleanupTransport,
+        graceMs: 0,
+        now: () => pass3RecoveryAt,
+      });
 
-        expect(
-          cleanupCmds.filter(({ kind }) => kind === "workspace.preserve"),
-        ).toHaveLength(1);
-        expect(
-          cleanupCmds.filter(({ kind }) => kind === "workspace.release"),
-        ).toHaveLength(1);
-        const [wsFinal] = await db
-          .select()
-          .from(workspaces)
-          .where(eq(workspaces.id, h.wsId));
-        const [resourceFinal] = await db
-          .select()
-          .from(operationalWorkspaceResources)
-          .where(eq(operationalWorkspaceResources.runId, h.runId));
+      expect(rec2.errors).toEqual([]);
+      expect(h.getReleaseSendCount()).toBe(1);
 
-        expect(wsFinal.removedAt).toBeInstanceOf(Date);
-        expect(resourceFinal.removedAt).toBeInstanceOf(Date);
-      } finally {
-        await h.dispose();
-      }
+      await expect(
+        disposeOperationalRun(h.runId, {
+          db,
+          hosts: h.replica2Hosts,
+          transport: h.cleanupTransport,
+          now: pass3Due,
+        }),
+      ).resolves.toBe("released");
+
+      expect(h.getPreserveSendCount()).toBe(1);
+      expect(h.getReleaseSendCount()).toBe(1);
+      const cleanupCmds = await db
+        .select()
+        .from(executionCommands)
+        .where(eq(executionCommands.runId, h.runId));
+
+      expect(
+        cleanupCmds.filter(({ kind }) => kind === "workspace.preserve"),
+      ).toHaveLength(1);
+      expect(
+        cleanupCmds.filter(({ kind }) => kind === "workspace.release"),
+      ).toHaveLength(1);
+      const [wsFinal] = await db
+        .select()
+        .from(workspaces)
+        .where(eq(workspaces.id, h.wsId));
+      const [resourceFinal] = await db
+        .select()
+        .from(operationalWorkspaceResources)
+        .where(eq(operationalWorkspaceResources.runId, h.runId));
+
+      expect(wsFinal.removedAt).toBeInstanceOf(Date);
+      expect(resourceFinal.removedAt).toBeInstanceOf(Date);
     }, 120_000);
   });
 
   it("handles outbox event pressure and watermark backpressure under mid-batch stream interruption without gaps or duplicate transitions", async () => {
     vi.stubEnv("MAISTER_EVENT_INGEST_BATCH_ROWS", "25");
-    const root = await newTempDir("iso-matrix-outbox-");
+    const root = await ownedTempDirectory(resources, "iso-matrix-outbox-");
     const { host, bootId, storeId, assignment, owner, payload } =
       await seedOwnedCreate(database, root);
     const fake = createFakeExecutionHost({
@@ -1979,17 +1923,17 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
   });
 
   describe("DB lock contention, cancel-vs-retry race, mid-flight authority revocation, and recovery-worker loss", () => {
-    let raceNum = 2;
     const seedSiblingRunFor = async (
       primarySeed: Awaited<ReturnType<typeof seedOwnedCreate>>,
+      num: number,
     ) => {
       const siblingTaskId = randomUUID();
-      const num = raceNum++;
 
-      await db.insert(tasks).values({
+      await insertExistingTask(database.db, {
         id: siblingTaskId,
         projectId: primarySeed.fixture.projectId,
         number: num,
+        attemptNumber: 1,
         title: `Sibling task ${num}`,
         prompt: "Edit the assigned file.",
         qualificationMode: "required",
@@ -2310,238 +2254,245 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
 
     it("survives DB lock contention and recovery-worker loss with zero duplicate effects", async () => {
       // 7a + 7d. DB lock contention (SKIP LOCKED / lock_timeout) + recovery-worker loss (stale claim expiry)
-      const root = await newTempDir("iso-matrix-races-");
+      const root = await ownedTempDirectory(resources, "iso-matrix-races-");
       const primarySeed = await seedOwnedCreate(database, root);
       const seeded = [
         primarySeed,
-        await seedSiblingRunFor(primarySeed),
-        await seedSiblingRunFor(primarySeed),
+        await seedSiblingRunFor(primarySeed, 2),
+        await seedSiblingRunFor(primarySeed, 3),
       ];
-      const now = new Date();
       const receipts = new Map<string, CommandReceipt>();
       const receiptLookups: string[] = [];
       const retirementCalls: string[] = [];
 
       for (const item of seeded) {
-      const fake = createFakeExecutionHost({
-        hostKey: item.host.hostKey,
-        bootId: item.bootId,
-        storeId: item.storeId,
-      });
-      const sid = randomUUID();
-      const eid = randomUUID();
-      const streamId = randomUUID();
-      let env: Parameters<ExecutionHostTransport["createSession"]>[0] | null =
-        null;
-      const client = await createExecutionHosts({
-        db,
-        transport: {
-          ...fake.transport,
-          createSession: async (envelope) => {
-            env = envelope;
-
-            return {
-              sessionId: sid,
-              acpSessionId: `acp-${item.assignment.runId.slice(0, 6)}`,
-              steeringSupported: true,
-              isolationApplied: makeIsolationApplied(envelope, sid, eid),
-            };
-          },
-        },
-      }).forAssignment(item.assignment);
-
-      await client.createOwnedSession(item.owner, async () => item.payload);
-      receipts.set(
-        env!.command.id,
-        makeV2CreateReceipt({
-          envelope: env!,
+        const fake = createFakeExecutionHost({
           hostKey: item.host.hostKey,
-          sessionId: sid,
-          acpSessionId: `acp-${item.assignment.runId.slice(0, 6)}`,
-          executionId: eid,
-          streamId,
-          sequence: "0",
-          retired: {
-            reason: "scope_empty",
-            observedAt: new Date(now.getTime() + 1_000).toISOString(),
+          bootId: item.bootId,
+          storeId: item.storeId,
+        });
+        const sid = randomUUID();
+        const eid = randomUUID();
+        const streamId = randomUUID();
+        let env: Parameters<ExecutionHostTransport["createSession"]>[0] | null =
+          null;
+        const client = await createExecutionHosts({
+          db,
+          transport: {
+            ...fake.transport,
+            createSession: async (envelope) => {
+              env = envelope;
+
+              return {
+                sessionId: sid,
+                acpSessionId: `acp-${item.assignment.runId.slice(0, 6)}`,
+                steeringSupported: true,
+                isolationApplied: makeIsolationApplied(envelope, sid, eid),
+              };
+            },
           },
-        }),
+        }).forAssignment(item.assignment);
+
+        await client.createOwnedSession(item.owner, async () => item.payload);
+        // Each owner can retire only after its own create. Other launches can take arbitrarily long.
+        const retiredAt = new Date();
+
+        receipts.set(
+          env!.command.id,
+          makeV2CreateReceipt({
+            envelope: env!,
+            hostKey: item.host.hostKey,
+            sessionId: sid,
+            acpSessionId: `acp-${item.assignment.runId.slice(0, 6)}`,
+            executionId: eid,
+            streamId,
+            sequence: "0",
+            retired: {
+              reason: "scope_empty",
+              observedAt: retiredAt.toISOString(),
+            },
+          }),
+        );
+        await db
+          .update(runs)
+          .set({ status: "Done", endedAt: retiredAt })
+          .where(eq(runs.id, item.assignment.runId));
+        await db
+          .update(executionIsolationBindings)
+          .set({ nextRetryAt: retiredAt })
+          .where(eq(executionIsolationBindings.runId, item.assignment.runId));
+      }
+
+      const now = new Date();
+      const bindings = await db
+        .select()
+        .from(executionIsolationBindings)
+        .where(
+          inArray(
+            executionIsolationBindings.runId,
+            seeded.map((s) => s.assignment.runId),
+          ),
+        )
+        .orderBy(asc(executionIsolationBindings.runId));
+
+      expect(bindings).toHaveLength(3);
+      const contendedTransport: ExecutionHostTransport = {
+        ...createFakeExecutionHost({ hostKey: seeded[0].host.hostKey })
+          .transport,
+        async getCommandReceipt(commandId) {
+          receiptLookups.push(commandId);
+
+          return receipts.get(commandId) ?? null;
+        },
+        async retireCommand(commandId, req) {
+          retirementCalls.push(commandId);
+
+          return {
+            commandId,
+            requestSha256: req.expectedRequestSha256,
+            phase: req.expectedPhase,
+            compacted: true,
+            retiredAt: new Date().toISOString(),
+          };
+        },
+      };
+
+      // Hold row lock on binding[0] while two competing recovery workers run concurrently
+      const locked = Promise.withResolvers<void>();
+      const releaseLock = Promise.withResolvers<void>();
+      const locker = db.transaction(async (tx) => {
+        await tx
+          .select({ id: executionIsolationBindings.id })
+          .from(executionIsolationBindings)
+          .where(eq(executionIsolationBindings.id, bindings[0].id))
+          .for("update");
+        locked.resolve();
+        await releaseLock.promise;
+      });
+
+      try {
+        await locked.promise;
+        const recoveries = await Promise.all([
+          recoverExecutionCommands({
+            db,
+            now: () => now,
+            graceMs: 0,
+            transport: contendedTransport,
+          }),
+          recoverExecutionCommands({
+            db,
+            now: () => now,
+            graceMs: 0,
+            transport: contendedTransport,
+          }),
+        ]);
+
+        expect(recoveries.flatMap((result) => result.errors)).toEqual([]);
+        expect(recoveries[0].folded + recoveries[1].folded).toBe(2);
+      } finally {
+        releaseLock.resolve();
+        await locker;
+      }
+
+      // Bindings 1 and 2 retired exactly once each despite concurrent workers; binding 0 skipped cleanly while locked
+      expect(receiptLookups.sort()).toEqual(
+        [bindings[1].commandId!, bindings[2].commandId!].sort(),
       );
-      await db
-        .update(runs)
-        .set({ status: "Done", endedAt: now })
-        .where(eq(runs.id, item.assignment.runId));
+      const afterContention = await db
+        .select()
+        .from(executionIsolationBindings)
+        .where(
+          inArray(
+            executionIsolationBindings.id,
+            bindings.map((b) => b.id),
+          ),
+        );
+
+      expect(afterContention.find((b) => b.id === bindings[0].id)?.state).toBe(
+        "applied",
+      );
+      expect(afterContention.find((b) => b.id === bindings[1].id)?.state).toBe(
+        "retired",
+      );
+      expect(afterContention.find((b) => b.id === bindings[2].id)?.state).toBe(
+        "retired",
+      );
+
+      // Simulate recovery-worker 1 claiming binding[0] and dying before settling it
+      const worker1Claim = await claimTerminalIsolationRetirements(db, now);
+
+      expect(worker1Claim.receiptClaims.map((c) => c.bindingId)).toEqual([
+        bindings[0].id,
+      ]);
+      // Worker 2 running before lease expires steals nothing
+      const worker2TooEarly = await claimTerminalIsolationRetirements(
+        db,
+        new Date(now.getTime() + 10_000),
+      );
+
+      expect(worker2TooEarly.receiptClaims).toEqual([]);
+      expect(worker2TooEarly.unavailableClaims).toEqual([]);
+
+      // Once claim lease expires (> 60s), worker 2 reclaims and settles binding[0]
       await db
         .update(executionIsolationBindings)
-        .set({ nextRetryAt: now })
-        .where(eq(executionIsolationBindings.runId, item.assignment.runId));
-    }
+        .set({ claimExpiresAt: new Date(Date.now() - 1_000) })
+        .where(eq(executionIsolationBindings.id, bindings[0].id));
+      await expect(
+        recoverExecutionCommands({
+          db,
+          now: () => new Date(now.getTime() + 65_000),
+          graceMs: 0,
+          transport: contendedTransport,
+        }),
+      ).resolves.toMatchObject({ folded: 1, errors: [] });
 
-    const bindings = await db
-      .select()
-      .from(executionIsolationBindings)
-      .where(
-        inArray(
-          executionIsolationBindings.runId,
-          seeded.map((s) => s.assignment.runId),
-        ),
-      )
-      .orderBy(asc(executionIsolationBindings.runId));
-
-    expect(bindings).toHaveLength(3);
-    const contendedTransport: ExecutionHostTransport = {
-      ...createFakeExecutionHost({ hostKey: seeded[0].host.hostKey }).transport,
-      async getCommandReceipt(commandId) {
-        receiptLookups.push(commandId);
-
-        return receipts.get(commandId) ?? null;
-      },
-      async retireCommand(commandId, req) {
-        retirementCalls.push(commandId);
-
-        return {
-          commandId,
-          requestSha256: req.expectedRequestSha256,
-          phase: req.expectedPhase,
-          compacted: true,
-          retiredAt: new Date().toISOString(),
-        };
-      },
-    };
-
-    // Hold row lock on binding[0] while two competing recovery workers run concurrently
-    const locked = Promise.withResolvers<void>();
-    const releaseLock = Promise.withResolvers<void>();
-    const locker = db.transaction(async (tx) => {
-      await tx
-        .select({ id: executionIsolationBindings.id })
+      const [settled0] = await db
+        .select()
         .from(executionIsolationBindings)
-        .where(eq(executionIsolationBindings.id, bindings[0].id))
-        .for("update");
-      locked.resolve();
-      await releaseLock.promise;
-    });
+        .where(eq(executionIsolationBindings.id, bindings[0].id));
 
-    try {
-      await locked.promise;
-      await Promise.all([
-        recoverExecutionCommands({
-          db,
-          now: () => now,
-          graceMs: 0,
-          transport: contendedTransport,
-        }),
-        recoverExecutionCommands({
-          db,
-          now: () => now,
-          graceMs: 0,
-          transport: contendedTransport,
-        }),
-      ]);
-    } finally {
-      releaseLock.resolve();
-      await locker;
-    }
+      expect(settled0).toMatchObject({
+        state: "retired",
+        retirementKind: "scope_empty",
+      });
 
-    // Bindings 1 and 2 retired exactly once each despite concurrent workers; binding 0 skipped cleanly while locked
-    expect(receiptLookups.sort()).toEqual(
-      [bindings[1].commandId!, bindings[2].commandId!].sort(),
-    );
-    const afterContention = await db
-      .select()
-      .from(executionIsolationBindings)
-      .where(
-        inArray(
-          executionIsolationBindings.id,
-          bindings.map((b) => b.id),
-        ),
+      // Concurrent retireEligibleCommands from two workers compacts each command at most once
+      const pastGrace = new Date(
+        now.getTime() + (COMMAND_REPLAY_GRACE_DAYS + 1) * DAY_MS,
       );
 
-    expect(afterContention.find((b) => b.id === bindings[0].id)?.state).toBe(
-      "applied",
-    );
-    expect(afterContention.find((b) => b.id === bindings[1].id)?.state).toBe(
-      "retired",
-    );
-    expect(afterContention.find((b) => b.id === bindings[2].id)?.state).toBe(
-      "retired",
-    );
+      for (const s of seeded) {
+        await db
+          .update(executionCommands)
+          .set({ completedAt: now })
+          .where(eq(executionCommands.runId, s.assignment.runId));
+        // Clear hostStoreId check match by refreshing capabilityEvidence to original storeId
+        const [h] = await db
+          .select()
+          .from(executionHosts)
+          .where(eq(executionHosts.id, s.host.id));
 
-    // Simulate recovery-worker 1 claiming binding[0] and dying before settling it
-    const worker1Claim = await claimTerminalIsolationRetirements(db, now);
-
-    expect(worker1Claim.receiptClaims.map((c) => c.bindingId)).toEqual([
-      bindings[0].id,
-    ]);
-    // Worker 2 running before lease expires steals nothing
-    const worker2TooEarly = await claimTerminalIsolationRetirements(
-      db,
-      new Date(now.getTime() + 10_000),
-    );
-
-    expect(worker2TooEarly.receiptClaims).toEqual([]);
-    expect(worker2TooEarly.unavailableClaims).toEqual([]);
-
-    // Once claim lease expires (> 60s), worker 2 reclaims and settles binding[0]
-    await db
-      .update(executionIsolationBindings)
-      .set({ claimExpiresAt: new Date(Date.now() - 1_000) })
-      .where(eq(executionIsolationBindings.id, bindings[0].id));
-    await expect(
-      recoverExecutionCommands({
+        primeResolverForTests(h);
+      }
+      const hostsReplicaA = createExecutionHosts({
         db,
-        now: () => new Date(now.getTime() + 65_000),
-        graceMs: 0,
         transport: contendedTransport,
-      }),
-    ).resolves.toMatchObject({ folded: 1, errors: [] });
+      });
+      const hostsReplicaB = createExecutionHosts({
+        db,
+        transport: contendedTransport,
+      });
 
-    const [settled0] = await db
-      .select()
-      .from(executionIsolationBindings)
-      .where(eq(executionIsolationBindings.id, bindings[0].id));
-
-    expect(settled0).toMatchObject({
-      state: "retired",
-      retirementKind: "scope_empty",
-    });
-
-    // Concurrent retireEligibleCommands from two workers compacts each command at most once
-    const pastGrace = new Date(
-      now.getTime() + (COMMAND_REPLAY_GRACE_DAYS + 1) * DAY_MS,
-    );
-
-    for (const s of seeded) {
-      await db
-        .update(executionCommands)
-        .set({ completedAt: now })
-        .where(eq(executionCommands.runId, s.assignment.runId));
-      // Clear hostStoreId check match by refreshing capabilityEvidence to original storeId
-      const [h] = await db
-        .select()
-        .from(executionHosts)
-        .where(eq(executionHosts.id, s.host.id));
-
-      primeResolverForTests(h);
-    }
-    const hostsReplicaA = createExecutionHosts({
-      db,
-      transport: contendedTransport,
-    });
-    const hostsReplicaB = createExecutionHosts({
-      db,
-      transport: contendedTransport,
-    });
-
-    await Promise.all([
-      retireEligibleCommands({ db, hosts: hostsReplicaA, now: pastGrace }),
-      retireEligibleCommands({ db, hosts: hostsReplicaB, now: pastGrace }),
-    ]);
-    for (const cmdId of bindings.map((b) => b.commandId!)) {
-      const [row] = await db
-        .select()
-        .from(executionCommands)
-        .where(eq(executionCommands.id, cmdId));
+      await Promise.all([
+        retireEligibleCommands({ db, hosts: hostsReplicaA, now: pastGrace }),
+        retireEligibleCommands({ db, hosts: hostsReplicaB, now: pastGrace }),
+      ]);
+      for (const cmdId of bindings.map((b) => b.commandId!)) {
+        const [row] = await db
+          .select()
+          .from(executionCommands)
+          .where(eq(executionCommands.id, cmdId));
 
         expect(row.retiredAt).toEqual(pastGrace);
       }
@@ -2549,9 +2500,9 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
 
     it("survives mid-flight authority revocation and cancel-vs-retry race with locked bindings", async () => {
       // 7b + 7c. Cancel-vs-retry race & mid-flight authority revocation
-      const root = await newTempDir("iso-matrix-cancel-race-");
+      const root = await ownedTempDirectory(resources, "iso-matrix-cancel-race-");
       const primarySeed = await seedOwnedCreate(database, root);
-      const cancelRace = await seedSiblingRunFor(primarySeed);
+      const cancelRace = await seedSiblingRunFor(primarySeed, 2);
       const cancelFake = createFakeExecutionHost({
         hostKey: cancelRace.host.hostKey,
         bootId: cancelRace.bootId,

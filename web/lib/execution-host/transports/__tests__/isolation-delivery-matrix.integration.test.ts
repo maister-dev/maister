@@ -14,22 +14,13 @@ import type { ActiveDeliveryLease } from "../../enrollment/session-lease";
 import type { RealSupervisor } from "@/test-support/real-supervisor";
 
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
-import { mkdir, lstat, rm, writeFile } from "node:fs/promises";
+import { mkdir, lstat, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { buffer } from "node:stream/consumers";
 
-import { eq, sql } from "drizzle-orm";
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
+import { eq } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 
 import { CAPABILITY_PROFILE_V2 } from "../../../../../runtime/execution-host-address";
@@ -93,7 +84,10 @@ import { createOutboundExecutionHostTransport } from "../outbound";
 import { acceptHttpsFrames, receiveHttpsFrames } from "../https-poll";
 import { createExecutionHostWssGateway } from "../wss-gateway";
 
-import { registerApplicationLifecycle } from "@/lib/server-lifecycle";
+import {
+  registerApplicationLifecycle,
+  resetApplicationLifecycleForTests,
+} from "@/lib/server-lifecycle";
 import { resolveBaseCommit } from "@/lib/worktree";
 import { taskIsolationWitness } from "@/lib/tasks/launch-isolation-capture";
 import { resolveAgentTaskLaunchSettings } from "@/lib/tasks/launch-agent-resolution";
@@ -139,9 +133,10 @@ import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
 import { seedOfflineAgentProject } from "@/test-support/offline-agent-admission";
+import { startIsolationDatabaseCase } from "@/test-support/isolation-case";
 import {
-  declareCurrentTestDatabaseWriter,
-  startMainPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 import {
@@ -150,75 +145,79 @@ import {
 } from "@/test-support/real-supervisor";
 import { addProjectMember } from "@/test-support/librarian-seed";
 import { git } from "@/test-support/git-fixture";
-import { mkdtempReal } from "@/test-support/worktree-test-root";
+import { ownedTempDirectory } from "@/test-support/worktree-test-root";
 
-let sharedDatabase: StartedPostgresTestDb;
+let template: PostgresTestDbTemplate;
 
 beforeAll(async () => {
-  sharedDatabase = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "isolation_delivery_matrix",
   });
-  await declareCurrentTestDatabaseWriter(sharedDatabase);
 }, 180_000);
 
-afterAll(async () => {
-  await closeDb();
-  await sharedDatabase?.stop();
-});
+afterAll(() => template?.stop());
 
-beforeEach(async () => {
-  await sharedDatabase.db.execute(sql`
-    TRUNCATE
-      execution_host_slot_reservations,
-      task_launch_host_reservations,
-      task_launch_intents,
-      task_launch_requests,
-      execution_host_project_readiness,
-      execution_host_project_grants,
-      execution_host_delivery_nonces,
-      execution_host_read_relays,
-      execution_host_session_offers,
-      execution_host_delivery,
-      execution_host_observations,
-      execution_host_credentials,
-      execution_host_enrollments,
-      execution_isolation_bindings,
-      execution_commands,
-      execution_runtime_objects,
-      run_session_incarnations,
-      run_sessions,
-      execution_assignments,
-      workspace_input_captures,
-      workspaces,
-      execution_hosts,
-      agent_turns,
-      agent_project_links,
-      agents,
-      project_package_attachments,
-      package_installs,
-      node_attempts,
-      tasks,
-      runs,
-      flows,
-      flow_revisions,
-      projects,
-      users,
-      platform_runtime_settings
-    RESTART IDENTITY CASCADE
-  `);
-});
+async function startDeliveryCase(prefix: string) {
+  const { database, resources } = await startIsolationDatabaseCase(template);
+  const root = await ownedTempDirectory(resources, prefix);
+  const db: Db = database.db;
 
-afterEach(async () => {
-  await stopRuntimeEventConsumers();
-  resetRegistrarStateForTests();
-  resetResolverForTests();
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-  delete (globalThis as Record<symbol, unknown>)[
-    Symbol.for("maister.application-lifecycle.v1")
-  ];
-});
+  resources.defer(() => {
+    resetApplicationLifecycleForTests();
+    resetRegistrarStateForTests();
+    resetResolverForTests();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+  vi.stubEnv("DB_URL", database.databaseUrl);
+  vi.stubEnv("AUTH_URL", "https://maister.example.test");
+  resources.defer(closeDb);
+  const supervisors = resources.use(new AsyncDisposableStack());
+
+  return { database, db, root, resources, supervisors };
+}
+
+function closeListener(server: Server): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (!server.listening) return resolve();
+    server.close((error) => (error ? reject(error) : resolve()));
+  });
+}
+
+async function startReplicaSupervisors(
+  supervisors: AsyncDisposableStack,
+  repositories: readonly [string, string, string],
+): Promise<readonly [RealSupervisor, RealSupervisor, RealSupervisor]> {
+  // Wait for all starts, including siblings still booting after a failed launch.
+  const results = await Promise.allSettled(
+    repositories.map(async (value) => {
+      const supervisor = await startRealSupervisor({
+        env: { MAISTER_WORKSPACE_REPOSITORIES: value },
+        fixtureAdapters: ["codex", "claude"],
+      });
+
+      supervisors.defer(() => supervisor.kill());
+
+      return supervisor;
+    }),
+  );
+  const [a, b, c] = results;
+
+  if (
+    a.status === "rejected" ||
+    b.status === "rejected" ||
+    c.status === "rejected"
+  )
+    throw new AggregateError(
+      results.flatMap((entry) =>
+        entry.status === "rejected" ? [entry.reason] : [],
+      ),
+      "Failed to start isolation delivery replicas",
+    );
+
+  return [a.value, b.value, c.value];
+}
 
 function sha256Hex(buf: Uint8Array | string): string {
   return createHash("sha256").update(buf).digest("hex");
@@ -681,7 +680,7 @@ async function seedOfflineAgentRunOnHost(
   if (!captured.isolationCapture) {
     throw new Error("Expected an admitted isolation preview");
   }
-  const db = database.db as unknown as Db;
+  const db: Db = database.db;
   const { agentId, projectId, taskId, selection, repo, userId } = fixture;
   const settings = await resolveAgentTaskLaunchSettings(
     db,
@@ -1184,9 +1183,8 @@ async function runDirectDeliveryVariationCase(
   transport: "local_direct" | "addressed_direct",
   variation: "boot" | "driver" | "method_token" | "lease",
 ) {
-  const db = sharedDatabase.db as unknown as Db;
-  const root = await mkdtempReal(`iso16-${transport}-${variation}-`);
-  const supervisors: RealSupervisor[] = [];
+  const { database, db, root, resources, supervisors } =
+    await startDeliveryCase(`iso16-${transport}-${variation}-`);
   let forwarder:
     | Awaited<ReturnType<typeof startCapabilityForwarder>>
     | undefined;
@@ -1194,11 +1192,11 @@ async function runDirectDeliveryVariationCase(
     | Awaited<ReturnType<typeof startCapabilityForwarder>>
     | undefined;
 
-  try {
-    vi.stubEnv("DB_URL", sharedDatabase.databaseUrl);
-    vi.stubEnv("AUTH_URL", "https://maister.example.test");
+  resources.defer(async () => primaryForwarder?.close());
+  resources.defer(async () => forwarder?.close());
 
-    const fixture = await seedOfflineAgentProject(sharedDatabase, root);
+  try {
+    const fixture = await seedOfflineAgentProject(database, root);
     const { projectId, runnerId, userId, repo } = fixture;
 
     await writeFile(join(repo, "README.md"), "matrix fixture\n");
@@ -1218,7 +1216,7 @@ async function runDirectDeliveryVariationCase(
       fixtureAdapters: ["codex", "claude"],
     });
 
-    supervisors.push(targetSup);
+    supervisors.defer(() => targetSup.kill());
     const targetId = await readSupervisorIdentity(targetSup.url);
     const initialIsolation = makeDirectIsolationCapability(targetId);
 
@@ -1240,7 +1238,7 @@ async function runDirectDeliveryVariationCase(
         fixtureAdapters: ["codex"],
       });
 
-      supervisors.push(primarySup);
+      supervisors.defer(() => primarySup.kill());
       const primaryId = await readSupervisorIdentity(primarySup.url);
 
       primaryForwarder = await startCapabilityForwarder(primarySup.url, {
@@ -1333,7 +1331,7 @@ async function runDirectDeliveryVariationCase(
       intentId,
       baseCommit,
     } = await seedOfflineAgentRunOnHost(
-      sharedDatabase,
+      database,
       fixture,
       captured,
       hostRow.id,
@@ -1771,11 +1769,7 @@ async function runDirectDeliveryVariationCase(
       await directTarget.listSessionsForRun(legacy.runId),
     ).toHaveLength(1);
   } finally {
-    await stopRuntimeEventConsumers().catch(() => undefined);
-    await forwarder?.close();
-    await primaryForwarder?.close();
-    await Promise.all(supervisors.map((s) => s.kill()));
-    await rm(root, { recursive: true, force: true });
+    await stopRuntimeEventConsumers();
   }
 }
 
@@ -1783,21 +1777,25 @@ async function runOutboundDeliveryVariationCase(
   transport: "wss" | "https_poll",
   variation: "boot" | "driver" | "method_token" | "lease",
 ) {
-  const db = sharedDatabase.db as unknown as Db;
-  const root = await mkdtempReal(`iso16-${transport}-${variation}-`);
-  const supervisors: RealSupervisor[] = [];
+  const { database, db, root, resources, supervisors } =
+    await startDeliveryCase(`iso16-${transport}-${variation}-`);
   let gateway: ReturnType<typeof createExecutionHostWssGateway> | undefined;
   let socket: WebSocket | undefined;
   const httpServer = createServer((_req, res) => res.writeHead(404).end());
-  const pollAbort = new AbortController();
+  let pollAbort = new AbortController();
   let pollTask: Promise<void> | undefined;
 
-  try {
-    vi.stubEnv("DB_URL", sharedDatabase.databaseUrl);
-    vi.stubEnv("AUTH_URL", "https://maister.example.test");
+  resources.defer(() => closeListener(httpServer));
+  resources.defer(async () => gateway?.shutdown());
+  resources.defer(() => socket?.terminate());
+  resources.defer(async () => {
+    pollAbort.abort();
+    await pollTask;
+  });
 
+  try {
     const mode = transport === "wss" ? "wss" : "httpsPoll";
-    const fixture = await seedOfflineAgentProject(sharedDatabase, root);
+    const fixture = await seedOfflineAgentProject(database, root);
     const { projectId, runnerId, userId, repo } = fixture;
 
     await writeFile(join(repo, "README.md"), "outbound matrix fixture\n");
@@ -1813,7 +1811,7 @@ async function runOutboundDeliveryVariationCase(
       fixtureAdapters: ["codex", "claude"],
     });
 
-    supervisors.push(supB);
+    supervisors.defer(() => supB.kill());
     const idB = await readSupervisorIdentity(supB.url);
     const directB = createLocalDirectTransport({
       endpoint: { url: supB.url, hostKey: idB.hostKey },
@@ -2233,12 +2231,12 @@ async function runOutboundDeliveryVariationCase(
       } else {
         pollAbort.abort();
         await pollTask;
-        const supPollAbort = new AbortController();
+        pollAbort = new AbortController();
 
         pollTask = (async () => {
           let prevNonce: string | undefined;
 
-          while (!supPollAbort.signal.aborted) {
+          while (!pollAbort.signal.aborted) {
             const pollNonce = randomUUID();
             const pollBody = {
               sessionId: supersededSessionId,
@@ -2258,7 +2256,7 @@ async function runOutboundDeliveryVariationCase(
                   seeded.privateKey,
                 ),
                 pollBody,
-                supPollAbort.signal,
+                pollAbort.signal,
               );
 
               prevNonce = pollNonce;
@@ -2300,14 +2298,11 @@ async function runOutboundDeliveryVariationCase(
                 }
               }
             } catch {
-              if (supPollAbort.signal.aborted) break;
+              if (pollAbort.signal.aborted) break;
               await new Promise((r) => setTimeout(r, 25));
             }
           }
         })();
-        vi.spyOn(pollAbort, "abort").mockImplementation(() =>
-          supPollAbort.abort(),
-        );
       }
 
       await expect(
@@ -2365,16 +2360,7 @@ async function runOutboundDeliveryVariationCase(
     expect(legacyCreated.sessionId).toBeTruthy();
     expect(await directB.listSessionsForRun(legacy.runId)).toHaveLength(1);
   } finally {
-    await stopRuntimeEventConsumers().catch(() => undefined);
-    pollAbort.abort();
-    await pollTask?.catch(() => undefined);
-    socket?.terminate();
-    await gateway?.shutdown();
-    if (httpServer.listening) {
-      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
-    }
-    await Promise.all(supervisors.map((s) => s.kill()));
-    await rm(root, { recursive: true, force: true });
+    await stopRuntimeEventConsumers();
   }
 }
 
@@ -2417,9 +2403,8 @@ describe("IT-EDGE-ISO-16 4-transport × 4-variation delivery matrix", () => {
 async function runSecondReplicaRecoveryCase(
   transport: "local_direct" | "addressed_direct" | "wss" | "https_poll",
 ) {
-  const db = sharedDatabase.db as unknown as Db;
-  const root = await mkdtempReal(`iso16-recovery-${transport}-`);
-  const supervisors: RealSupervisor[] = [];
+  const { database, db, root, resources, supervisors } =
+    await startDeliveryCase(`iso16-recovery-${transport}-`);
   let forwarderB:
     | Awaited<ReturnType<typeof startCapabilityForwarder>>
     | undefined;
@@ -2432,17 +2417,30 @@ async function runSecondReplicaRecoveryCase(
   let gateway1: ReturnType<typeof createExecutionHostWssGateway> | undefined;
   let gateway2: ReturnType<typeof createExecutionHostWssGateway> | undefined;
   let socket: WebSocket | undefined;
-      const httpServer = createServer((_req, res) => res.writeHead(404).end());
-      const pollAbort1 = new AbortController();
-      const pollAbort2 = new AbortController();
-      let pollTask1: Promise<void> | undefined;
-      let pollTask2: Promise<void> | undefined;
+  const httpServer = createServer((_req, res) => res.writeHead(404).end());
+  const pollAbort1 = new AbortController();
+  const pollAbort2 = new AbortController();
+  let pollTask1: Promise<void> | undefined;
+  let pollTask2: Promise<void> | undefined;
+
+  resources.defer(async () => forwarderC?.close());
+  resources.defer(async () => forwarderB?.close());
+  resources.defer(async () => forwarderA?.close());
+  resources.defer(() => closeListener(httpServer));
+  resources.defer(async () => gateway2?.shutdown());
+  resources.defer(async () => gateway1?.shutdown());
+  resources.defer(() => socket?.terminate());
+  resources.defer(async () => {
+    pollAbort2.abort();
+    await pollTask2;
+  });
+  resources.defer(async () => {
+    pollAbort1.abort();
+    await pollTask1;
+  });
 
       try {
-        vi.stubEnv("DB_URL", sharedDatabase.databaseUrl);
-        vi.stubEnv("AUTH_URL", "https://maister.example.test");
-
-        const fixture = await seedOfflineAgentProject(sharedDatabase, root);
+        const fixture = await seedOfflineAgentProject(database, root);
         const { projectId, runnerId, userId, repo } = fixture;
         const [flowRow] = await db
           .select({ id: flows.id, flowRefId: flows.flowRefId })
@@ -2452,7 +2450,7 @@ async function runSecondReplicaRecoveryCase(
         if (!flowRow) throw new Error("Missing seeded flow");
         const flowId = flowRow.id;
 
-        await addProjectMember(sharedDatabase.db, {
+        await addProjectMember(database.db, {
           projectId,
           userId,
           role: "owner",
@@ -2481,36 +2479,14 @@ async function runSecondReplicaRecoveryCase(
         });
 
         // Boot 3 independent real supervisors: A (no repo), B (authorized), C (no repo & ineligible).
-        const [supA, supB, supC] = await Promise.all([
-          startRealSupervisor({
-            env: {
-              MAISTER_WORKSPACE_REPOSITORIES:
-                transport === "local_direct"
-                  ? JSON.stringify({ [`unrelated-${randomUUID()}`]: repo })
-                  : "{}",
-            },
-            fixtureAdapters: ["codex", "claude"],
-          }),
-          startRealSupervisor({
-            env: {
-              MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({
-                [projectId]: repo,
-              }),
-            },
-            fixtureAdapters: ["codex", "claude"],
-          }),
-          startRealSupervisor({
-            env: {
-              MAISTER_WORKSPACE_REPOSITORIES:
-                transport === "local_direct"
-                  ? JSON.stringify({ [`unrelated-${randomUUID()}`]: repo })
-                  : "{}",
-            },
-            fixtureAdapters: ["codex", "claude"],
-          }),
+        const unrelated = () => transport === "local_direct"
+          ? JSON.stringify({ [`unrelated-${randomUUID()}`]: repo })
+          : "{}";
+        const [supA, supB, supC] = await startReplicaSupervisors(supervisors, [
+          unrelated(),
+          JSON.stringify({ [projectId]: repo }),
+          unrelated(),
         ]);
-
-        supervisors.push(supA, supB, supC);
 
         const [idA, idB, idC] = await Promise.all([
           readSupervisorIdentity(supA.url),
@@ -3571,7 +3547,7 @@ async function runSecondReplicaRecoveryCase(
             await closed;
           }
           pollAbort2.abort();
-          await pollTask2?.catch(() => undefined);
+          await pollTask2;
           await gateway2!.shutdown();
           await expect(sealAttempt).rejects.toMatchObject({
             code: "EXECUTOR_UNAVAILABLE",
@@ -3683,7 +3659,7 @@ async function runSecondReplicaRecoveryCase(
             ).resolves.toEqual({ ...verifiedReplies[0], replayed: true });
           } finally {
             pollAbort3.abort();
-            await pollTask3?.catch(() => undefined);
+            await pollTask3;
             await gateway3.shutdown();
           }
         }
@@ -3841,22 +3817,7 @@ async function runSecondReplicaRecoveryCase(
           },
         });
       } finally {
-        await stopRuntimeEventConsumers().catch(() => undefined);
-        pollAbort1.abort();
-        pollAbort2.abort();
-        await Promise.allSettled([pollTask1, pollTask2]);
-        socket?.terminate();
-        await Promise.allSettled([gateway1?.shutdown(), gateway2?.shutdown()]);
-        if (httpServer.listening) {
-          await new Promise<void>((resolve) =>
-            httpServer.close(() => resolve()),
-          );
-        }
-        await forwarderA?.close();
-        await forwarderB?.close();
-        await forwarderC?.close();
-        await Promise.all(supervisors.map((s) => s.kill()));
-        await rm(root, { recursive: true, force: true });
+        await stopRuntimeEventConsumers();
       }
 }
 

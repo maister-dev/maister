@@ -9,7 +9,14 @@ import { createHash, randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 
 import { and, eq, sql } from "drizzle-orm";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+
+import { isolationCapabilityDigest } from "../../../../runtime/execution-isolation";
+import { isolationPolicyDigest } from "../../../../runtime/isolation-access-policy";
+import {
+  WORKSPACE_RUN_OPERATION,
+  workspaceCommandRequestDigest,
+} from "../../../../runtime/workspace-prepare";
 
 import {
   companies,
@@ -26,7 +33,6 @@ import {
   runSessionIncarnations,
   runSessions,
   runs,
-  users,
   workspaces,
 } from "@/lib/db/schema";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
@@ -48,18 +54,14 @@ import {
   seedProjectRow,
   seedRun,
 } from "@/test-support/execution-host-seed";
+import { startIsolationDatabaseCase } from "@/test-support/isolation-case";
 import {
-  declareCurrentTestDatabaseWriter,
-  startMainPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { insertActivePrincipal } from "@/test-support/active-principal";
 import { seedCompanySpecialistPackage } from "@/test-support/remote-company";
-import { isolationCapabilityDigest } from "../../../../runtime/execution-isolation";
-import { isolationPolicyDigest } from "../../../../runtime/isolation-access-policy";
-import {
-  WORKSPACE_RUN_OPERATION,
-  workspaceCommandRequestDigest,
-} from "../../../../runtime/workspace-prepare";
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => database.db }));
 
@@ -71,18 +73,22 @@ function slotAlias(runId: string, internalSlotKey: string): string {
   return `slot-${alias}`;
 }
 
+let template: PostgresTestDbTemplate;
 let database: StartedPostgresTestDb;
 
 beforeAll(async () => {
-  database = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "run_isolation_projection",
   });
-  await declareCurrentTestDatabaseWriter(database);
 }, 180_000);
 
-afterAll(async () => {
-  await database?.stop();
+beforeEach(async () => {
+  const current = await startIsolationDatabaseCase(template);
+
+  database = current.database;
 });
+
+afterAll(() => template?.stop());
 
 it("retains legacy Run slots as unverified without exposing host session names", async () => {
   const { db } = database;
@@ -112,11 +118,11 @@ it("retains legacy Run slots as unverified without exposing host session names",
 }, 60_000);
 
 it("projects workspace_command bindings onto the workspace_command slot and never lets newer retired bindings mask unretired scopes", async () => {
-  const { db } = database;
-    const { id: projectId } = await seedProjectRow(db);
+  const db: Db = database.db;
+    const { id: projectId } = await seedProjectRow(database.db);
     const storeId = randomUUID();
     const bootId = randomUUID();
-    const host = await seedLocalHost(db, { bootId });
+    const host = await seedLocalHost(database.db, { bootId });
     const createdAt = new Date("2026-12-23T10:00:00.000Z");
 
     const wsPolicy: EffectiveIsolationPolicy = {
@@ -250,7 +256,7 @@ it("projects workspace_command bindings onto the workspace_command slot and neve
     );
 
     const firstAssignment = await db.transaction((tx) =>
-      mintAssignment(tx as unknown as Db, {
+      mintAssignment(tx, {
         runId,
         hostId: host.id,
         reason: "launch",
@@ -544,7 +550,7 @@ it("projects workspace_command bindings onto the workspace_command slot and neve
 
     // Supersede with a newer assignment and verify prior-assignment held workspace_command + same-assignment held default session both surface cleanly.
     const secondAssignment = await db.transaction((tx) =>
-      mintAssignment(tx as unknown as Db, {
+      mintAssignment(tx, {
         runId,
         hostId: host.id,
         reason: "launch",
@@ -635,7 +641,7 @@ it("projects workspace_command bindings onto the workspace_command slot and neve
           .returning();
 
         const bindingId = await persistSessionIsolation(
-          tx as unknown as Db,
+          tx,
           command,
         );
 
@@ -701,44 +707,16 @@ it("projects workspace_command bindings onto the workspace_command slot and neve
 }, 120_000);
 
 it("R2-17 authorizes and projects real projectless company specialist and company Flow Runs through the specialist assignment UI loader", async () => {
-  const db = database.db as unknown as Db;
+  const db: Db = database.db;
   const existingCompanies = await db.select().from(companies).limit(1);
   const company =
     existingCompanies[0] ??
     (await db.insert(companies).values({}).returning())[0]!;
 
-  const [adminUser] = await db
-    .insert(users)
-    .values({
-      email: `r217-admin-${randomUUID()}@example.test`,
-      role: "admin",
-      accountStatus: "active",
-    })
-    .returning();
-  const [operatorUser] = await db
-    .insert(users)
-    .values({
-      email: `r217-op-${randomUUID()}@example.test`,
-      role: "member",
-      accountStatus: "active",
-    })
-    .returning();
-  const [viewerUser] = await db
-    .insert(users)
-    .values({
-      email: `r217-viewer-${randomUUID()}@example.test`,
-      role: "member",
-      accountStatus: "active",
-    })
-    .returning();
-  const [outsiderUser] = await db
-    .insert(users)
-    .values({
-      email: `r217-outsider-${randomUUID()}@example.test`,
-      role: "member",
-      accountStatus: "active",
-    })
-    .returning();
+  const adminUser = await insertActivePrincipal(db, { role: "admin" });
+  const operatorUser = await insertActivePrincipal(db, { role: "member" });
+  const viewerUser = await insertActivePrincipal(db, { role: "member" });
+  const outsiderUser = await insertActivePrincipal(db, { role: "member" });
 
   for (const action of [
     "assignments:read",
@@ -748,30 +726,24 @@ it("R2-17 authorizes and projects real projectless company specialist and compan
     await db.insert(companyGrants).values({
       companyId: company.id,
       principalType: "user",
-      principalId: operatorUser!.id,
+      principalId: operatorUser.id,
       action,
-      createdBy: adminUser!.id,
+      createdBy: adminUser.id,
     });
   }
   for (const action of ["assignments:read", "knowledge:read"] as const) {
     await db.insert(companyGrants).values({
       companyId: company.id,
       principalType: "user",
-      principalId: viewerUser!.id,
+      principalId: viewerUser.id,
       action,
-      createdBy: adminUser!.id,
+      createdBy: adminUser.id,
     });
   }
 
   const storeId = randomUUID();
   const bootId = randomUUID();
-  const existingHosts = await db
-    .select()
-    .from(executionHosts)
-    .where(eq(executionHosts.kind, "local_direct"))
-    .limit(1);
-  const hostId =
-    existingHosts[0]?.id ?? (await seedLocalHost(database.db, { bootId })).id;
+  const { id: hostId } = await seedLocalHost(database.db, { bootId });
   const [host] = await db
     .select()
     .from(executionHosts)
@@ -870,6 +842,9 @@ it("R2-17 authorizes and projects real projectless company specialist and compan
     .where(eq(executionHosts.id, host!.id))
     .returning();
 
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
   vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host!.hostKey);
   vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:4311");
   vi.stubEnv("MAISTER_API_BASE_URL", "https://maister.invalid");
@@ -877,7 +852,7 @@ it("R2-17 authorizes and projects real projectless company specialist and compan
   const pkg = await seedCompanySpecialistPackage({
     db,
     companyId: company.id,
-    actorId: adminUser!.id,
+    actorId: adminUser.id,
     runnerId,
     includeFlow: true,
   });
@@ -893,7 +868,7 @@ it("R2-17 authorizes and projects real projectless company specialist and compan
 
     const flowProjectionForViewer = await readRunIsolationProjectionForViewer(
       db,
-      viewerUser!.id,
+      viewerUser.id,
       flowReserved.runId,
     );
 
@@ -1170,7 +1145,7 @@ it("R2-17 authorizes and projects real projectless company specialist and compan
         .returning();
 
       const persisted = await persistSessionIsolation(
-        tx as unknown as Db,
+        tx,
         command!,
       );
 
@@ -1219,7 +1194,7 @@ it("R2-17 authorizes and projects real projectless company specialist and compan
     // Verified isolated projection for company specialist Run (workspace: "none").
     const verifiedSpec = await readRunIsolationProjectionForViewer(
       db,
-      operatorUser!.id,
+      operatorUser.id,
       specReserved.runId,
     );
 
@@ -1254,7 +1229,7 @@ it("R2-17 authorizes and projects real projectless company specialist and compan
 
     const operatorViews = await readAssignmentRunsIsolation(
       db,
-      operatorUser!.id,
+      operatorUser.id,
       ownerStub,
       runIds,
       false,
@@ -1285,7 +1260,7 @@ it("R2-17 authorizes and projects real projectless company specialist and compan
 
     const viewerViews = await readAssignmentRunsIsolation(
       db,
-      viewerUser!.id,
+      viewerUser.id,
       ownerStub,
       runIds,
       false,
@@ -1301,14 +1276,14 @@ it("R2-17 authorizes and projects real projectless company specialist and compan
     await expect(
       readRunIsolationProjectionForViewer(
         db,
-        outsiderUser!.id,
+        outsiderUser.id,
         specReserved.runId,
       ),
     ).rejects.toMatchObject({ details: { reason: "run_unavailable" } });
     expect(
       await readAssignmentRunsIsolation(
         db,
-        outsiderUser!.id,
+        outsiderUser.id,
         ownerStub,
         runIds,
         false,
@@ -1369,13 +1344,13 @@ it("R2-17 authorizes and projects real projectless company specialist and compan
     await expect(
       readRunIsolationProjectionForViewer(
         db,
-        viewerUser!.id,
+        viewerUser.id,
         specReserved.runId,
       ),
     ).rejects.toMatchObject({ details: { reason: "run_unavailable" } });
     const revokedViewerViews = await readAssignmentRunsIsolation(
       db,
-      viewerUser!.id,
+      viewerUser.id,
       ownerStub,
       [specReserved.runId],
       false,
@@ -1383,7 +1358,6 @@ it("R2-17 authorizes and projects real projectless company specialist and compan
 
     expect(revokedViewerViews[specReserved.runId]).toBeUndefined();
   } finally {
-    vi.unstubAllEnvs();
     await rm(pkg.tmpDir, { recursive: true, force: true });
   }
 }, 120_000);

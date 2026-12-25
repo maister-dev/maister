@@ -10,7 +10,7 @@ import type { CommandReceiptV2 } from "../../../../runtime/command-evidence";
 import { randomUUID } from "node:crypto";
 
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
 import { commandRequestDigest } from "../../../../supervisor/src/command-receipts";
 import {
@@ -44,7 +44,6 @@ import {
   runSessions,
   runTranscriptStates,
   scratchRuns,
-  users,
   workspaces,
 } from "@/lib/db/schema";
 import { readRunIsolationProjection } from "@/lib/execution-isolation/run-projection";
@@ -85,30 +84,35 @@ import {
   seedProjectRow,
 } from "@/test-support/execution-host-seed";
 import { createFakeExecutionHost } from "@/test-support/fake-execution-host";
+import { insertActivePrincipal } from "@/test-support/active-principal";
+import { startIsolationDatabaseCase } from "@/test-support/isolation-case";
 import {
-  declareCurrentTestDatabaseWriter,
-  startMainPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 
+let template: PostgresTestDbTemplate;
 let database: StartedPostgresTestDb;
 let db: Db;
 let hostId: string;
 const streamId = randomUUID();
 const storeId = randomUUID();
-let sequence = 0;
 
 beforeAll(async () => {
-  database = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "isolation_create_ack",
   });
-  await declareCurrentTestDatabaseWriter(database);
-  db = database.db as unknown as Db;
-  hostId = (await seedLocalHost(database.db)).id;
 }, 180_000);
 
-afterAll(async () => {
-  await database?.stop();
+afterAll(() => template?.stop());
+
+beforeEach(async () => {
+  const current = await startIsolationDatabaseCase(template);
+
+  database = current.database;
+  db = database.db;
+  hostId = (await seedLocalHost(database.db)).id;
 });
 
 async function incarnation(hostSessionId: string) {
@@ -163,7 +167,6 @@ async function seedProtectedCreate(
   options?: { workspacePolicy?: EffectiveIsolationPolicy },
 ) {
   const runId = randomUUID();
-  const userId = randomUUID();
   const commandId = asCommandId(randomUUID());
   const workspaceId = randomUUID();
   const handle = asExecutionWorkspaceId(
@@ -254,9 +257,8 @@ async function seedProtectedCreate(
       },
     })
     .where(eq(executionHosts.id, host.id));
-  await db
-    .insert(users)
-    .values({ id: userId, email: `${userId}@fixture.test` });
+  const { id: userId } = await insertActivePrincipal(db, { role: "member" });
+
   await db.insert(runs).values({
     id: runId,
     projectId: project.id,
@@ -479,6 +481,12 @@ it("IT-EDGE-ISO-15 leaves host and cursor tables untouched when no isolation bin
       receiptClaims: [],
       unavailableClaims: [],
     });
+    // Roles are cluster-wide and outlive the writable clone.
+    await tx.execute(sql`RESET ROLE`);
+    await tx.execute(
+      sql`REVOKE SELECT ON execution_isolation_bindings FROM test_legacy_isolation_sampler`,
+    );
+    await tx.execute(sql`DROP ROLE test_legacy_isolation_sampler`);
   });
 });
 
@@ -777,6 +785,7 @@ it.each([
 ])(
   "IT-EDGE-ISO-15 only grants a current protected incarnation through %s",
   async (first) => {
+    let sequence = 0;
     const {
       runId,
       commandId,
@@ -2362,7 +2371,7 @@ it("M7 allows delayed session.created projection to advance an already-applied b
         hostKey: host.hostKey,
         hostBootId: bootId,
         streamId,
-        sequence: String(sequence++),
+        sequence: "0",
         runId,
         assignmentId,
         assignmentEpoch: assignment.epoch,

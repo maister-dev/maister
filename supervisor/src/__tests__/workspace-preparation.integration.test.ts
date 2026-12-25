@@ -15,7 +15,6 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -38,18 +37,14 @@ import { SESSION_PROCESS_GATE_PATH, sessionGateEnvironment } from "../session-pr
 import { workspaceSessionMcpServers } from "../workspace-session-inputs";
 
 import {
-  bootHost,
   completePrompt,
-  cleanupRuntimeRoot,
   createBody,
   envelope,
   postJson,
   type BootedHost,
 } from "./_fixtures/boot-host";
 import { removeIsolationStoreSchema } from "./_fixtures/legacy-host-state";
-
-const roots: string[] = [];
-const hosts: BootedHost[] = [];
+import { bootTestHost, createRuntimeRoot } from "./_fixtures/owned-runtime";
 
 async function sealInput(
   host: BootedHost,
@@ -108,8 +103,7 @@ it("IT-RPW-05 IT-EDGE-RPW-03 IT-EDGE-RPC-02 C-07/C-08 materializes sealed inputs
   const verifyNativeWrites =
     process.platform === "darwin" ||
     process.env.MAISTER_TEST_ADDRESSED_READ_ONLY === "1";
-  const root = await mkdtemp(join(tmpdir(), "stage-c-workspace-inputs-"));
-  roots.push(root);
+  const root = await createRuntimeRoot("stage-c-workspace-inputs-");
   const contextSource = join(root, "context-source");
   git(root, "init", "-b", "main", contextSource);
   await writeFile(join(contextSource, "context.md"), "# pinned context");
@@ -120,11 +114,10 @@ it("IT-RPW-05 IT-EDGE-RPW-03 IT-EDGE-RPC-02 C-07/C-08 materializes sealed inputs
     "MAISTER_WORKSPACE_REPOSITORIES",
     JSON.stringify({ "sibling-id": contextSource }),
   );
-  const host = await bootHost({
+  const host = await bootTestHost({
     runtimeRoot: root,
     fixture: "mock-acp-record-newsession.mjs",
   });
-  hosts.push(host);
   const inputDigest = "8".repeat(64);
   const prepared = await prepareAndRead(host, {
     mode: "emptyDirectory",
@@ -1019,9 +1012,7 @@ it("IT-RPW-05 IT-EDGE-RPW-03 IT-EDGE-RPC-02 C-07/C-08 materializes sealed inputs
     details: { reason: "assignment_fenced" },
   });
   await host.stop();
-  hosts.pop();
-  const rebooted = await bootHost({ runtimeRoot: root });
-  hosts.push(rebooted);
+  const rebooted = await bootTestHost({ runtimeRoot: root });
   expect(rebooted.hostState.bootId).not.toBe(host.hostState.bootId);
   const replayedLateWork = await addressedRequest(rebooted, `/v1/workspaces/${handle}/commands`, lateWorkRequest);
   expect(replayedLateWork.status).toBe(409);
@@ -1029,10 +1020,8 @@ it("IT-RPW-05 IT-EDGE-RPW-03 IT-EDGE-RPC-02 C-07/C-08 materializes sealed inputs
   expect(rebooted.hostState.getReceipt(staleCommandId)).toBeNull();
 }, 30_000);
 
-afterEach(async () => {
+afterEach(() => {
   vi.unstubAllEnvs();
-  for (const host of hosts.splice(0)) await host.stop();
-  for (const root of roots.splice(0)) await cleanupRuntimeRoot(root);
 });
 
 function git(cwd: string, ...args: string[]): string {
@@ -1052,8 +1041,7 @@ function git(cwd: string, ...args: string[]): string {
 }
 
 it("IT-EDGE-RPC-04 C-09 restores a retained Git checkpoint once without replacing later work on replay", async () => {
-  const root = await mkdtemp(join(tmpdir(), "stage-c-git-checkpoint-"));
-  roots.push(root);
+  const root = await createRuntimeRoot("stage-c-git-checkpoint-");
   const repository = join(root, "sources");
   git(root, "init", "-b", "main", repository);
   await writeFile(join(repository, "input.txt"), "base\n");
@@ -1061,8 +1049,7 @@ it("IT-EDGE-RPC-04 C-09 restores a retained Git checkpoint once without replacin
   git(repository, "commit", "-m", "base");
   const commit = git(repository, "rev-parse", "HEAD");
   vi.stubEnv("MAISTER_WORKSPACE_REPOSITORIES", JSON.stringify({ fixture: repository }));
-  let host = await bootHost({ runtimeRoot: root });
-  hosts.push(host);
+  let host = await bootTestHost({ runtimeRoot: root });
   const prepared = await prepareAndRead(host, {
     mode: "ownWorktree", repositoryId: "fixture", commit, inputDigest: "b".repeat(64),
   });
@@ -1133,11 +1120,9 @@ it("IT-EDGE-RPC-04 C-09 restores a retained Git checkpoint once without replacin
   });
   expect(host.hostState.getWorkspaceExecutionState(handle)?.operationClaimId).toBe(restoreId);
   await host.stop();
-  hosts.splice(hosts.indexOf(host), 1);
   expect(await readFile(file, "utf8")).toBe("changed after checkpoint\n");
   await rm(lock);
-  host = await bootHost({ runtimeRoot: root });
-  hosts.push(host);
+  host = await bootTestHost({ runtimeRoot: root });
   const interrupted = await addressedRequest(host, `/v1/commands/${restoreId}`);
   expect(await interrupted.json()).toMatchObject({ phase: "accepted" });
   expect((await addressedRequest(host, restorePath, restore)).status).toBe(202);
@@ -1151,9 +1136,7 @@ it("IT-EDGE-RPC-04 C-09 restores a retained Git checkpoint once without replacin
   expect(git(checkout.realPath, "ls-files", "--", "untracked.txt")).toBe("");
   await writeFile(file, "later work after restore\n");
   await host.stop();
-  hosts.splice(hosts.indexOf(host), 1);
-  const restarted = await bootHost({ runtimeRoot: root });
-  hosts.push(restarted);
+  const restarted = await bootTestHost({ runtimeRoot: root });
   expect(restarted.hostState.hostKey).toBe(host.hostState.hostKey);
   expect((await addressedRequest(restarted, restorePath, restore)).status).toBe(202);
   const replay = await addressedRequest(restarted, `/v1/commands/${restoreId}`);
@@ -1192,8 +1175,7 @@ it("IT-EDGE-RPC-04 C-09 restores a retained Git checkpoint once without replacin
 }, 30_000);
 
 it("IT-RPW-08 IT-EDGE-RPW-05 resumes after a pinned restart rescue without overwriting ignored or later files", async () => {
-  const root = await mkdtemp(join(tmpdir(), "stage-c-recovery-"));
-  roots.push(root);
+  const root = await createRuntimeRoot("stage-c-recovery-");
   const repository = join(root, "source");
   git(root, "init", "-b", "main", repository);
   await writeFile(join(repository, "input.txt"), "base\n");
@@ -1201,8 +1183,7 @@ it("IT-RPW-08 IT-EDGE-RPW-05 resumes after a pinned restart rescue without overw
   git(repository, "commit", "-m", "base");
   const commit = git(repository, "rev-parse", "HEAD");
   vi.stubEnv("MAISTER_WORKSPACE_REPOSITORIES", JSON.stringify({ fixture: repository }));
-  const host = await bootHost({ runtimeRoot: root });
-  hosts.push(host);
+  const host = await bootTestHost({ runtimeRoot: root });
   const prepared = await prepareAndRead(host, {
     mode: "ownWorktree", repositoryId: "fixture", commit, inputDigest: "b".repeat(64),
   });
@@ -1257,12 +1238,10 @@ it("IT-RPW-08 IT-EDGE-RPW-05 resumes after a pinned restart rescue without overw
     expect(git(checkout.realPath, "show", ref + ":notes.txt")).toBe("untracked notes");
   }, { timeout: 5000 });
   await host.stop();
-  hosts.splice(hosts.indexOf(host), 1);
   const rescue = git(checkout.realPath, "rev-parse", ref);
   expect(await readFile(file, "utf8")).toBe("failed work");
   await rm(lock);
-  const rebooted = await bootHost({ runtimeRoot: root });
-  hosts.push(rebooted);
+  const rebooted = await bootTestHost({ runtimeRoot: root });
   expect((await addressedRequest(rebooted, base + "/restore", restore)).status).toBe(202);
   expect(await waitForWorkspaceReceipt(rebooted, id)).toMatchObject({ phase: "completed", result: { checkpointId } });
   expect(git(checkout.realPath, "rev-parse", ref)).toBe(rescue);
@@ -1288,8 +1267,7 @@ function addressedRequest(
 }
 
 it("IT-MP-01 C-06 observes an approved Git ref and replays pinned workspace preparation across a host restart", async () => {
-  const root = await mkdtemp(join(tmpdir(), "stage-c-workspace-host-"));
-  roots.push(root);
+  const root = await createRuntimeRoot("stage-c-workspace-host-");
   const repository = join(root, "source");
   git(root, "init", "-b", "main", repository);
   await writeFile(join(repository, "input.txt"), "first\n");
@@ -1300,8 +1278,7 @@ it("IT-MP-01 C-06 observes an approved Git ref and replays pinned workspace prep
     "MAISTER_WORKSPACE_REPOSITORIES",
     JSON.stringify({ "fixture-repo": repository, "other-repo": repository }),
   );
-  const host = await bootHost({ runtimeRoot: root });
-  hosts.push(host);
+  const host = await bootTestHost({ runtimeRoot: root });
   const observed = await addressedRequest(
     host,
     "/v1/repositories/resolve-revision",
@@ -1445,7 +1422,6 @@ it("IT-MP-01 C-06 observes an approved Git ref and replays pinned workspace prep
   await writeFile(path, "dirty first workspace\n");
 
   await host.stop();
-  hosts.pop();
   const priorStore = new DatabaseSync(join(host.stateDir, HOST_STATE_FILE));
   try {
     removeIsolationStoreSchema(priorStore);
@@ -1458,8 +1434,7 @@ it("IT-MP-01 C-06 observes an approved Git ref and replays pinned workspace prep
   } finally {
     priorStore.close();
   }
-  let rebooted = await bootHost({ runtimeRoot: root });
-  hosts.push(rebooted);
+  let rebooted = await bootTestHost({ runtimeRoot: root });
   expect(rebooted.hostState.bootId).not.toBe(host.hostState.bootId);
   const replay = await addressedRequest(
     rebooted,
@@ -1649,9 +1624,7 @@ it("IT-MP-01 C-06 observes an approved Git ref and replays pinned workspace prep
   });
   expect(refusedPath.status).toBe(400);
   await rebooted.stop();
-  hosts.pop();
-  rebooted = await bootHost({ runtimeRoot: root });
-  hosts.push(rebooted);
+  rebooted = await bootTestHost({ runtimeRoot: root });
   const replayedCapture = await addressedRequest(rebooted, capturePath, captureCommand);
   expect(replayedCapture.status).toBe(200);
   expect(await replayedCapture.json()).toEqual(captureReceipt);
@@ -1903,15 +1876,13 @@ it("IT-MP-01 C-06 observes an approved Git ref and replays pinned workspace prep
 }, 30_000);
 
 it("IT-RPC-11 stops the exact checkout before delivery and recovers an existing checkout after lost terminal evidence", async () => {
-  const root = await mkdtemp(join(tmpdir(), "stage-c-stop-"));
-  roots.push(root);
+  const root = await createRuntimeRoot("stage-c-stop-");
   const source = join(root, "source");
   git(root, "init", "-b", "main", source);
   git(source, "commit", "--allow-empty", "-m", "base");
   const commit = git(source, "rev-parse", "HEAD");
   vi.stubEnv("MAISTER_WORKSPACE_REPOSITORIES", JSON.stringify({ source }));
-  const host = await bootHost({ runtimeRoot: root });
-  hosts.push(host);
+  const host = await bootTestHost({ runtimeRoot: root });
   const request = () => ({
     workspaceProtocol: 1,
     command: { id: randomUUID(), kind: "workspace.prepare", issuedAt: new Date().toISOString() },
@@ -1935,9 +1906,7 @@ it("IT-RPC-11 stops the exact checkout before delivery and recovers an existing 
   await vi.waitFor(() => expect(lost).toHaveBeenCalledOnce(), { timeout: 10_000 });
   expect(host.hostState.getReceipt(accepted.command.id)?.phase).toBe("accepted");
   await host.stop();
-  hosts.splice(hosts.indexOf(host), 1);
-  const restarted = await bootHost({ runtimeRoot: root });
-  hosts.push(restarted);
+  const restarted = await bootTestHost({ runtimeRoot: root });
   const wrongOwnerStop = await addressedRequest(restarted, route + "/stop", {
     ...accepted, owner: before.owner,
   });
@@ -2000,10 +1969,8 @@ async function waitForWorkspaceReceipt(host: BootedHost, id: string): Promise<un
 }
 
 it("rejects an oversized addressed body before command admission", async () => {
-  const root = await mkdtemp(join(tmpdir(), "stage-c-request-limit-"));
-  roots.push(root);
-  const host = await bootHost({ runtimeRoot: root });
-  hosts.push(host);
+  const root = await createRuntimeRoot("stage-c-request-limit-");
+  const host = await bootTestHost({ runtimeRoot: root });
   const id = randomUUID();
   const response = await host.app.inject({
     method: "POST", url: "/v1/workspaces/prepare",
@@ -2039,16 +2006,14 @@ it("retires the authorized workload group when its supervisor disconnects", asyn
 });
 
 it("applies native read-only protection to an addressed workload", async () => {
-  const root = await mkdtemp(join(tmpdir(), "stage-c-read-only-workload-"));
-  roots.push(root);
+  const root = await createRuntimeRoot("stage-c-read-only-workload-");
   const repository = join(root, "source");
   git(root, "init", "-b", "main", repository);
   await writeFile(join(repository, "input.txt"), "approved\n");
   git(repository, "add", "input.txt");
   git(repository, "commit", "-m", "fixture");
   vi.stubEnv("MAISTER_WORKSPACE_REPOSITORIES", JSON.stringify({ fixture: repository }));
-  const host = await bootHost({ runtimeRoot: root });
-  hosts.push(host);
+  const host = await bootTestHost({ runtimeRoot: root });
   const inputDigest = "b".repeat(64);
   const prepared = await prepareAndRead(host, {
     mode: "readOnlyCheckout",
@@ -2098,8 +2063,7 @@ it("applies native read-only protection to an addressed workload", async () => {
 
 it.each(["push", "merge", "rebase", "remote rejection"] as const)("IT-RPW-06 IT-EDGE-RPW-04 C-10 publishes one retained ref and reconciles its exact receipt after restart (%s)", async (scenario) => {
   const integration = scenario === "merge" || scenario === "rebase" ? scenario : undefined;
-  const root = await mkdtemp(join(tmpdir(), "stage-c-retained-publish-"));
-  roots.push(root);
+  const root = await createRuntimeRoot("stage-c-retained-publish-");
   const remote = join(root, "approved.git");
   const source = join(root, "source");
   git(root, "init", "--bare", "-b", "main", remote);
@@ -2111,8 +2075,7 @@ it.each(["push", "merge", "rebase", "remote rejection"] as const)("IT-RPW-06 IT-
   const base = git(source, "rev-parse", "HEAD");
   git(source, "push", "--", remote, "HEAD:refs/heads/main");
   vi.stubEnv("MAISTER_WORKSPACE_REPOSITORIES", JSON.stringify({ fixture: remote }));
-  const host = await bootHost({ runtimeRoot: root });
-  hosts.push(host);
+  const host = await bootTestHost({ runtimeRoot: root });
   const prepared = await prepareAndRead(host, { mode: "ownWorktree", repositoryId: "fixture", commit: base, inputDigest: "a".repeat(64) });
   if (prepared.phase !== "completed") throw new Error("publication fixture did not prepare");
   const { handle, generation } = prepared.result.workspace;
@@ -2222,9 +2185,7 @@ it.each(["push", "merge", "rebase", "remote rejection"] as const)("IT-RPW-06 IT-
   } finally {
     persisted.close();
   }
-  hosts.splice(hosts.indexOf(host), 1);
-  const restarted = await bootHost({ runtimeRoot: root });
-  hosts.push(restarted);
+  const restarted = await bootTestHost({ runtimeRoot: root });
   expect((await addressedRequest(restarted, route, command)).status).toBe(202);
   await vi.waitFor(async () => {
     const response = await addressedRequest(restarted, `/v1/commands/${command.command.id}`);
@@ -2247,8 +2208,7 @@ it.each(["push", "merge", "rebase", "remote rejection"] as const)("IT-RPW-06 IT-
 }, 30_000);
 
 it("C-10 opens one provider PR from the approved retained checkout after a lost receipt", async () => {
-  const root = await mkdtemp(join(tmpdir(), "stage-c-retained-pr-"));
-  roots.push(root);
+  const root = await createRuntimeRoot("stage-c-retained-pr-");
   const repository = join(root, "upstream.git");
   const seed = join(root, "seed");
   git(root, "init", "--bare", "-b", "main", repository);
@@ -2261,8 +2221,7 @@ it("C-10 opens one provider PR from the approved retained checkout after a lost 
   const { source, path, created: providerRecord } = await installLocalPullRequestProvider(root, repository);
   vi.stubEnv("PATH", path);
   vi.stubEnv("MAISTER_WORKSPACE_REPOSITORIES", JSON.stringify({ fixture: source }));
-  const host = await bootHost({ runtimeRoot: root });
-  hosts.push(host);
+  const host = await bootTestHost({ runtimeRoot: root });
   const prepared = await prepareAndRead(host, { mode: "ownWorktree", repositoryId: "fixture", commit: base, inputDigest: "a".repeat(64) });
   if (prepared.phase !== "completed") throw new Error("PR fixture did not prepare");
   const { handle, generation } = prepared.result.workspace;
@@ -2294,12 +2253,10 @@ it("C-10 opens one provider PR from the approved retained checkout after a lost 
     throw new Error(`Provider creation was not observed. Command receipt: ${await receipt.text()}`, { cause });
   });
   await host.stop();
-  hosts.splice(hosts.indexOf(host), 1);
   await writeFile(join(seed, "feature.txt"), "new base while offline\n");
   git(seed, "commit", "-am", "advance upstream after PR creation");
   git(seed, "push", "--", repository, "HEAD:refs/heads/main");
-  const restarted = await bootHost({ runtimeRoot: root });
-  hosts.push(restarted);
+  const restarted = await bootTestHost({ runtimeRoot: root });
   expect((await addressedRequest(restarted, route, request)).status).toBe(202);
   expect(await waitForWorkspaceReceipt(restarted, request.command.id)).toMatchObject({
     phase: "completed",
@@ -2314,8 +2271,7 @@ it("C-10 opens one provider PR from the approved retained checkout after a lost 
 }, 30_000);
 
 it.each(["lost", "indeterminate"])("C-10 settles an exact retained sync after a %s receipt", async (initial) => {
-  const root = await mkdtemp(join(tmpdir(), "stage-c-retained-sync-"));
-  roots.push(root);
+  const root = await createRuntimeRoot("stage-c-retained-sync-");
   const repo = join(root, "source");
   git(root, "init", "-b", "main", repo);
   await writeFile(join(repo, "input.txt"), "base\n");
@@ -2324,8 +2280,7 @@ it.each(["lost", "indeterminate"])("C-10 settles an exact retained sync after a 
   const head = git(repo, "rev-parse", "HEAD");
   git(repo, "branch", "feature", head);
   vi.stubEnv("MAISTER_WORKSPACE_REPOSITORIES", JSON.stringify({ fixture: repo }));
-  const host = await bootHost({ runtimeRoot: root });
-  hosts.push(host);
+  const host = await bootTestHost({ runtimeRoot: root });
   const prepared = await prepareAndRead(host, {
     mode: "ownWorktree", repositoryId: "fixture", commit: head, inputDigest: "a".repeat(64),
   });
@@ -2388,9 +2343,7 @@ it.each(["lost", "indeterminate"])("C-10 settles an exact retained sync after a 
   expect((await addressedRequest(host, route, command)).status).toBe(202);
   await vi.waitFor(() => expect(git(checkout.realPath, "rev-parse", "HEAD")).toBe(target), { timeout: 5_000 });
   await host.stop();
-  hosts.splice(hosts.indexOf(host), 1);
-  const restarted = await bootHost({ runtimeRoot: root });
-  hosts.push(restarted);
+  const restarted = await bootTestHost({ runtimeRoot: root });
   const receiptUrl = `/v1/commands/${command.command.id}`;
   const original = await (await addressedRequest(restarted, receiptUrl)).json() as {
     phase: string; eventId?: string; outcomeSha256?: string;
@@ -2420,8 +2373,7 @@ it.each(["lost", "indeterminate"])("C-10 settles an exact retained sync after a 
 }, 30_000);
 
 it("C-10 prepares one retained resolver conflict across an interrupted host receipt", async () => {
-  const root = await mkdtemp(join(tmpdir(), "stage-c-resolver-"));
-  roots.push(root);
+  const root = await createRuntimeRoot("stage-c-resolver-");
   const repo = join(root, "source");
   git(root, "init", "-b", "main", repo);
   await writeFile(join(repo, "input.txt"), "base\n");
@@ -2430,8 +2382,7 @@ it("C-10 prepares one retained resolver conflict across an interrupted host rece
   const base = git(repo, "rev-parse", "HEAD");
   git(repo, "branch", "resolution", base);
   vi.stubEnv("MAISTER_WORKSPACE_REPOSITORIES", JSON.stringify({ fixture: repo }));
-  const host = await bootHost({ runtimeRoot: root });
-  hosts.push(host);
+  const host = await bootTestHost({ runtimeRoot: root });
   const prepared = await prepareAndRead(host, {
     mode: "ownWorktree", repositoryId: "fixture", commit: base, inputDigest: "a".repeat(64),
   });
@@ -2463,9 +2414,7 @@ it("C-10 prepares one retained resolver conflict across an interrupted host rece
   const conflicted = await readFile(join(checkout.realPath, "input.txt"), "utf8");
   expect(conflicted).toMatch(/<<<<<<<[\s\S]*reviewed local[\s\S]*approved upstream[\s\S]*>>>>>>>/u);
   await host.stop();
-  hosts.splice(hosts.indexOf(host), 1);
-  const restarted = await bootHost({ runtimeRoot: root });
-  hosts.push(restarted);
+  const restarted = await bootTestHost({ runtimeRoot: root });
   expect((await addressedRequest(restarted, route, command)).status).toBe(202);
   expect(await waitForWorkspaceReceipt(restarted, command.command.id)).toMatchObject({
     phase: "completed", result: { generation, head: local, observedTarget: target,
@@ -2491,9 +2440,7 @@ it("C-10 prepares one retained resolver conflict across an interrupted host rece
   expect((await addressedRequest(restarted, route, verification)).status).toBe(202);
   await vi.waitFor(() => expect(git(repo, "rev-parse", "refs/heads/resolution")).toBe(resolution), { timeout: 5_000 });
   await restarted.stop();
-  hosts.splice(hosts.indexOf(restarted), 1);
-  const finalHost = await bootHost({ runtimeRoot: root });
-  hosts.push(finalHost);
+  const finalHost = await bootTestHost({ runtimeRoot: root });
   expect((await addressedRequest(finalHost, route, verification)).status).toBe(202);
   expect(await waitForWorkspaceReceipt(finalHost, verification.command.id)).toMatchObject({
     phase: "completed",
@@ -2504,8 +2451,7 @@ it("C-10 prepares one retained resolver conflict across an interrupted host rece
 
 it.each(["ownWorktree", "readOnlyCheckout", "emptyDirectory"] as const)(
   "IT-RPC-12 IT-EDGE-RPC-08 requires positive disposition and verified removal for %s", async (mode) => {
-    const root = await mkdtemp(join(tmpdir(), "retained-removal-"));
-    roots.push(root);
+    const root = await createRuntimeRoot("retained-removal-");
     const repository = join(root, "source");
     git(root, "init", "-b", "main", repository);
     await writeFile(join(repository, "tracked.txt"), "base\n");
@@ -2513,8 +2459,7 @@ it.each(["ownWorktree", "readOnlyCheckout", "emptyDirectory"] as const)(
     git(repository, "commit", "-m", "base");
     const commit = git(repository, "rev-parse", "HEAD");
     vi.stubEnv("MAISTER_WORKSPACE_REPOSITORIES", JSON.stringify({ fixture: repository }));
-    const host = await bootHost({ runtimeRoot: root });
-    hosts.push(host);
+    const host = await bootTestHost({ runtimeRoot: root });
     const inputDigest = "a".repeat(64);
     const prepared = await prepareAndRead(host, mode === "emptyDirectory"
       ? { mode, inputDigest }
@@ -2592,8 +2537,7 @@ it.each(["ownWorktree", "readOnlyCheckout", "emptyDirectory"] as const)(
   }, 30_000);
 
 it("IT-EDGE-RPC-08 marks ownWorktree release indeterminate when checkout disappeared without removal proof", async () => {
-  const root = await mkdtemp(join(tmpdir(), "stage-c-missing-own-wt-"));
-  roots.push(root);
+  const root = await createRuntimeRoot("stage-c-missing-own-wt-");
   const repository = join(root, "source");
   git(root, "init", "-b", "main", repository);
   await writeFile(join(repository, "tracked.txt"), "base\n");
@@ -2601,8 +2545,7 @@ it("IT-EDGE-RPC-08 marks ownWorktree release indeterminate when checkout disappe
   git(repository, "commit", "-m", "base");
   const commit = git(repository, "rev-parse", "HEAD");
   vi.stubEnv("MAISTER_WORKSPACE_REPOSITORIES", JSON.stringify({ fixture: repository }));
-  const host = await bootHost({ runtimeRoot: root });
-  hosts.push(host);
+  const host = await bootTestHost({ runtimeRoot: root });
   const prepared = await prepareAndRead(host, {
     mode: "ownWorktree", repositoryId: "fixture", commit, inputDigest: "a".repeat(64),
   });
@@ -2641,8 +2584,7 @@ it("IT-EDGE-RPC-08 marks ownWorktree release indeterminate when checkout disappe
 }, 30_000);
 
 it.each(["restart", "interrupted-removal", "missing", "concurrent-ref-advance"] as const)("C-10 preserves dirty tracked and untracked files before releasing a retained address (%s)", async (boundary) => {
-  const root = await mkdtemp(join(tmpdir(), "stage-c-retained-archive-"));
-  roots.push(root);
+  const root = await createRuntimeRoot("stage-c-retained-archive-");
   const repository = join(root, "source");
   git(root, "init", "-b", "main", repository);
   await writeFile(join(repository, "tracked.txt"), "base\n");
@@ -2650,8 +2592,7 @@ it.each(["restart", "interrupted-removal", "missing", "concurrent-ref-advance"] 
   git(repository, "commit", "-m", "base");
   const commit = git(repository, "rev-parse", "HEAD");
   vi.stubEnv("MAISTER_WORKSPACE_REPOSITORIES", JSON.stringify({ fixture: repository }));
-  const host = await bootHost({ runtimeRoot: root });
-  hosts.push(host);
+  const host = await bootTestHost({ runtimeRoot: root });
   const runId = randomUUID();
   const branchRef = `refs/heads/maister-op/${runId}`;
   const prepared = await prepareAndRead(host, {
@@ -2756,9 +2697,7 @@ it.each(["restart", "interrupted-removal", "missing", "concurrent-ref-advance"] 
   await vi.waitFor(async () => await expect(stat(checkout.realPath)).rejects.toMatchObject({ code: "ENOENT" }));
   if (concurrentTip) expect(git(checkout.repoPath, "rev-parse", branchRef)).toBe(concurrentTip);
   await host.stop();
-  hosts.splice(hosts.indexOf(host), 1);
-  const restarted = await bootHost({ runtimeRoot: root });
-  hosts.push(restarted);
+  const restarted = await bootTestHost({ runtimeRoot: root });
   expect(restarted.hostState.getReceipt(releaseId)).toMatchObject({ phase: "accepted" });
   if (concurrentTip) {
     const response = await release(restarted);
@@ -2766,7 +2705,6 @@ it.each(["restart", "interrupted-removal", "missing", "concurrent-ref-advance"] 
     expect(response.status).toBe(202);
     await response.body?.cancel();
     await restarted.stop();
-    hosts.splice(hosts.indexOf(restarted), 1);
     expect(git(checkout.repoPath, "for-each-ref", "--format=%(objectname)", branchRef)).toBe(concurrentTip);
     const persisted = new DatabaseSync(join(restarted.stateDir, HOST_STATE_FILE), { readOnly: true });
 
@@ -2781,15 +2719,13 @@ it.each(["restart", "interrupted-removal", "missing", "concurrent-ref-advance"] 
     const danglingTarget = "refs/heads/missing-operational-target";
 
     git(checkout.repoPath, "symbolic-ref", branchRef, danglingTarget);
-    const dangling = await bootHost({ runtimeRoot: root });
+    const dangling = await bootTestHost({ runtimeRoot: root });
 
-    hosts.push(dangling);
     const retried = await release(dangling);
 
     expect(retried.status).toBe(202);
     await retried.body?.cancel();
     await dangling.stop();
-    hosts.splice(hosts.indexOf(dangling), 1);
     expect(git(checkout.repoPath, "symbolic-ref", "--quiet", branchRef)).toBe(danglingTarget);
     const unresolved = new DatabaseSync(join(dangling.stateDir, HOST_STATE_FILE), { readOnly: true });
 
@@ -2801,9 +2737,8 @@ it.each(["restart", "interrupted-removal", "missing", "concurrent-ref-advance"] 
     }
 
     git(checkout.repoPath, "update-ref", "--no-deref", branchRef, commit);
-    const recovered = await bootHost({ runtimeRoot: root });
+    const recovered = await bootTestHost({ runtimeRoot: root });
 
-    hosts.push(recovered);
     const resumed = await release(recovered);
 
     expect(resumed.status).toBe(202);
@@ -2832,9 +2767,8 @@ it.each(["restart", "interrupted-removal", "missing", "concurrent-ref-advance"] 
 }, 30_000);
 
 it("C-06 creates the declared workspace modes and refuses a stale root, missing commit and escaped directory alias", async () => {
-  const root = await mkdtemp(join(tmpdir(), "stage-c-workspace-modes-"));
-  const outside = await mkdtemp(join(tmpdir(), "stage-c-workspace-outside-"));
-  roots.push(root, outside);
+  const root = await createRuntimeRoot("stage-c-workspace-modes-");
+  const outside = await createRuntimeRoot("stage-c-workspace-outside-");
   const source = join(root, "source");
   const directory = join(root, "approved-directory");
   const alias = join(root, "escaped-directory");
@@ -2849,8 +2783,7 @@ it("C-06 creates the declared workspace modes and refuses a stale root, missing 
     "MAISTER_WORKSPACE_DIRECTORIES",
     JSON.stringify({ directory, alias }),
   );
-  const host = await bootHost({ runtimeRoot: root });
-  hosts.push(host);
+  const host = await bootTestHost({ runtimeRoot: root });
   const own = await prepareAndRead(host, {
     mode: "ownWorktree",
     repositoryId: "source",

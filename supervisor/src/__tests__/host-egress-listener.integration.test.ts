@@ -1,140 +1,26 @@
 import type { Socket } from "node:net";
-import type {
-  HostEgressLeaseInput,
-  HostEgressOwner,
-} from "../host-egress-lease";
 
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { createConnection, createServer } from "node:net";
+import { createConnection } from "node:net";
 
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 
-import { parseIsolationIntent } from "../../../runtime/execution-isolation";
-import {
-  isolationPolicyDigest,
-  parseEffectiveIsolationPolicy,
-} from "../../../runtime/isolation-access-policy";
 import { openDarwinOwnedEgress } from "../darwin-owned-egress";
 import { captureDarwinExecutableIdentity } from "../darwin-executable-identity";
 import { openHostEgressListener } from "../host-egress-listener";
 
-const cleanup: (() => Promise<void>)[] = [];
-const approvedAuthority = "approved.lease.example:443";
-
-function deferred<T>(): Readonly<{
-  promise: Promise<T>;
-  resolve: (value: T) => void;
-}> {
-  let resolve: (value: T) => void = () => {};
-  const promise = new Promise<T>((complete) => {
-    resolve = complete;
-  });
-
-  return { promise, resolve };
-}
-
-afterEach(async () => {
-  for (const close of cleanup.splice(0).reverse()) await close();
-});
-
-async function listenLocal(accept: (socket: Socket) => void): Promise<number> {
-  const sockets = new Set<Socket>();
-  const server = createServer({ pauseOnConnect: true }, (socket) => {
-    sockets.add(socket);
-    socket.once("close", () => sockets.delete(socket));
-    accept(socket);
-  });
-
-  cleanup.push(async () => {
-    for (const socket of sockets) socket.destroy();
-    if (server.listening)
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-      });
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-
-  if (!address || typeof address === "string")
-    throw new Error("Expected a local TCP listener");
-
-  return address.port;
-}
-
-function listenerInput(
-  ownerSignal: AbortSignal,
-  port: number,
-  overrides: Partial<Pick<HostEgressLeaseInput, "resolve" | "isCurrent">> = {},
-  expiresInMs = 10_000,
-) {
-  const policy = parseEffectiveIsolationPolicy({
-    version: 1,
-    workspace: "worktree",
-    network: "allowlist",
-    destinationIds: ["approved"],
-    serviceIds: ["model"],
-    toolIds: [],
-    mcpIds: [],
-    readOnlyRootIds: [],
-    writableRootIds: [],
-    hardLimits: [],
-    limits: {
-      timeoutMs: 60_000,
-      memoryBytes: 1_073_741_824,
-      processes: 16,
-      cpuMillicores: 1_000,
-    },
-  });
-  const owner = {
-    executionId: randomUUID(),
-    intent: parseIsolationIntent({
-      version: 1,
-      owner: {
-        kind: "acp_session",
-        commandId: randomUUID(),
-        runId: randomUUID(),
-        assignmentId: randomUUID(),
-        assignmentEpoch: 1,
-        slot: "default",
-      },
-      target: {
-        hostKey: "eh_" + "a".repeat(32),
-        storeId: randomUUID(),
-        bootId: randomUUID(),
-        capabilityDigest: "b".repeat(64),
-        workspace: { id: "ws_" + "c".repeat(32), generation: 1 },
-      },
-      policy,
-      policyDigest: isolationPolicyDigest(policy),
-      authorityDigest: "d".repeat(64),
-      expiresAt: new Date(Date.now() + expiresInMs).toISOString(),
-    }),
-  } satisfies HostEgressOwner;
-  const authority = "model.lease.invalid:" + port;
-  return {
-    owner,
-    ownerSignal,
-    isCurrent: () => true,
-    catalogue: {
-      destinations: [{ id: "approved", authority: approvedAuthority }],
-      services: [{ id: "model", authority, address: "127.0.0.1" }],
-      protectedEndpoints: [{ address: "127.0.0.1", port: 1 }],
-      protectedAuthorities: ["manager.lease.invalid:443"],
-      reservedLocalPorts: [1],
-    },
-    async resolve() {
-      throw new Error("Unexpected lookup");
-    },
-    ...overrides,
-  } satisfies HostEgressLeaseInput;
-}
+import {
+  approvedAuthority,
+  deferred,
+  egressInput,
+  listenLocal,
+} from "./_fixtures/host-egress";
 
 async function openClient(port: number): Promise<Socket> {
   const socket = createConnection({ host: "127.0.0.1", port });
 
-  cleanup.push(async () => {
+  onTestFinished(() => {
     socket.destroy();
   });
   socket.on("error", () => socket.destroy());
@@ -146,11 +32,11 @@ async function openClient(port: number): Promise<Socket> {
 it("refuses an unproved peer before any destination lookup", async () => {
   const resolve = vi.fn(async () => ["127.0.0.1"]);
   const listener = await openHostEgressListener({
-    ...listenerInput(new AbortController().signal, 1, { resolve }),
+    ...egressInput(new AbortController().signal, 1, { resolve }),
     provePeer: async () => false,
   });
 
-  cleanup.push(listener.close);
+  onTestFinished(listener.close);
   const client = await openClient(listener.port);
   const closed = new Promise<void>((done) => client.once("close", done));
   client.write(
@@ -170,11 +56,11 @@ it("forwards one proved CONNECT and retires its stream when the owner leaves", a
     socket.once("close", () => originClosed.resolve());
     socket.resume();
   });
-  const input = listenerInput(owner.signal, originPort);
+  const input = egressInput(owner.signal, originPort);
   const provePeer = vi.fn(async () => true);
   const listener = await openHostEgressListener({ ...input, provePeer });
 
-  cleanup.push(listener.close);
+  onTestFinished(listener.close);
   const client = await openClient(listener.port);
   const authority = `model.lease.invalid:${originPort}`;
   const acknowledged = once(client, "data");
@@ -206,7 +92,7 @@ it("forwards one proved CONNECT and retires its stream when the owner leaves", a
 it("retires an incomplete handshake at its absolute expiry", async () => {
   const owner = new AbortController();
   const proofStarted = deferred<void>();
-  const input = listenerInput(owner.signal, 1, {}, 300);
+  const input = egressInput(owner.signal, 1, {}, 300);
   const listener = await openHostEgressListener({
     ...input,
     async provePeer() {
@@ -215,7 +101,7 @@ it("retires an incomplete handshake at its absolute expiry", async () => {
     },
   });
 
-  cleanup.push(listener.close);
+  onTestFinished(listener.close);
   const client = await openClient(listener.port);
   const closed = new Promise<void>((done) => client.once("close", done));
 
@@ -232,14 +118,14 @@ it("cannot resume a pending proof after owner retirement", async () => {
   const proof = deferred<boolean>();
   const resolve = vi.fn(async () => ["127.0.0.1"]);
   const listener = await openHostEgressListener({
-    ...listenerInput(owner.signal, 1, { resolve }),
+    ...egressInput(owner.signal, 1, { resolve }),
     provePeer(_socket, _owner, signal) {
       proofStarted.resolve(signal);
       return proof.promise;
     },
   });
 
-  cleanup.push(listener.close);
+  onTestFinished(listener.close);
   const client = await openClient(listener.port);
   const closed = new Promise<void>((done) => client.once("close", done));
 
@@ -268,11 +154,11 @@ it.each([
   async (header) => {
     const resolve = vi.fn(async () => ["127.0.0.1"]);
     const listener = await openHostEgressListener({
-      ...listenerInput(new AbortController().signal, 1, { resolve }),
+      ...egressInput(new AbortController().signal, 1, { resolve }),
       provePeer: async () => true,
     });
 
-    cleanup.push(listener.close);
+    onTestFinished(listener.close);
     const client = await openClient(listener.port);
     const closed = new Promise<void>((done) => client.once("close", done));
 
@@ -293,13 +179,13 @@ it("retires both idle tunnel sockets when current ownership is lost", async () =
   });
   let current = true;
   const listener = await openHostEgressListener({
-    ...listenerInput(new AbortController().signal, originPort, {
+    ...egressInput(new AbortController().signal, originPort, {
       isCurrent: () => current,
     }),
     provePeer: async () => true,
   });
 
-  cleanup.push(listener.close);
+  onTestFinished(listener.close);
   const client = await openClient(listener.port);
   const clientClosed = new Promise<void>((done) => client.once("close", done));
   const authority = `model.lease.invalid:${originPort}`;
@@ -321,10 +207,10 @@ it("retires both idle tunnel sockets when current ownership is lost", async () =
   expect(listener.signal.aborted).toBe(true);
 });
 
-it("keeps an owned Darwin route closed until its exact native scope is registered", async () => {
+it("grants only IPv4 localhost in Seatbelt and keeps the Darwin route closed until its exact native scope is registered", async () => {
   const ownerSignal = new AbortController();
   const resolve = vi.fn(async () => ["127.0.0.1"]);
-  const input = listenerInput(ownerSignal.signal, 1, { resolve });
+  const input = egressInput(ownerSignal.signal, 1, { resolve });
   const { intent, executionId } = input.owner;
 
   if (intent.owner.kind !== "acp_session" || !intent.target.workspace)
@@ -360,7 +246,10 @@ it("keeps an owned Darwin route closed until its exact native scope is registere
     verifier: await captureDarwinExecutableIdentity(process.execPath),
   });
 
-  cleanup.push(route.close);
+  onTestFinished(route.close);
+  expect(route.seatbeltRule).toBe(
+    `(allow network-outbound (remote tcp4 "localhost:${route.port}"))`,
+  );
   const client = await openClient(route.port);
   const closed = new Promise<void>((done) => client.once("close", done));
 

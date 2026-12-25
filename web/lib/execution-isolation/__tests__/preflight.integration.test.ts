@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 
 import { eq } from "drizzle-orm";
-import { expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it } from "vitest";
 
 import { isolationPolicyDigest } from "../../../../runtime/isolation-access-policy";
 
@@ -39,22 +39,37 @@ import {
 } from "@/test-support/execution-host-seed";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { seedOfflineAgentProject } from "@/test-support/offline-agent-admission";
+import { startIsolationDatabaseCase } from "@/test-support/isolation-case";
 import {
-  declareCurrentTestDatabaseWriter,
-  startMainPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
+  type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 
 const execute = promisify(execFile);
+let template: PostgresTestDbTemplate;
+
+beforeAll(async () => {
+  template = await startMainPostgresTestDbTemplate({
+    databaseName: "protected_preflight",
+  });
+}, 120_000);
+
+afterAll(() => template?.stop());
+
+async function withPreflightCase(
+  run: (input: Readonly<{ database: StartedPostgresTestDb; root: string }>) => Promise<void>,
+): Promise<void> {
+  const { database, resources } = await startIsolationDatabaseCase(template);
+  const root = await mkdtempReal("protected-preflight-");
+
+  resources.defer(() => rm(root, { recursive: true, force: true }));
+  await run({ database, root });
+}
 
 it("blocks uncaptured active and draining launches before host diagnostics", async () => {
-  const database = await startMainPostgresTestDb({
-    databaseName: "protected_new_admission",
-  });
-  const root = await mkdtempReal("protected-new-admission-");
-
-  try {
-    await declareCurrentTestDatabaseWriter(database);
+  await withPreflightCase(async ({ database, root }) => {
     const { db } = database;
     const fixture = await seedOfflineAgentProject(database, root);
     const preview = await fixture.preview();
@@ -154,20 +169,11 @@ it("blocks uncaptured active and draining launches before host diagnostics", asy
     } finally {
       unhook();
     }
-  } finally {
-    await database.stop();
-    await rm(root, { recursive: true, force: true });
-  }
+  });
 });
 
 it("IT-EDGE-ISO-17 blocks required unqualified setup before reserving or starting a workspace effect", async () => {
-  const database = await startMainPostgresTestDb({
-    databaseName: "protected_first_effect",
-  });
-  const root = await mkdtempReal("protected-first-effect-");
-
-  try {
-    await declareCurrentTestDatabaseWriter(database);
+  await withPreflightCase(async ({ database, root }) => {
     const db: Db = database.db;
     const project = await seedProjectRow(database.db);
     const identity = await seedLocalHost(database.db);
@@ -382,8 +388,5 @@ it("IT-EDGE-ISO-17 blocks required unqualified setup before reserving or startin
       code: "PRECONDITION",
       details: { reason: "isolation_unavailable", companion: "runner_smoke" },
     });
-  } finally {
-    await database.stop();
-    await rm(root, { recursive: true, force: true });
-  }
+  });
 }, 180_000);

@@ -4,7 +4,19 @@ import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 
 import { eq, sql } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  isolationPolicyDigest,
+  parseIsolationRestriction,
+  resolveIsolationPolicy,
+} from "../../../../runtime/isolation-access-policy";
+import {
+  projectMcpProbeDigest,
+  setupMaterialKey,
+  setupOperationDigest,
+  setupResourceKey,
+} from "../../../../runtime/execution-host-project-operation";
 
 import * as authz from "@/lib/authz";
 import { reserveCompanyAgentRun } from "@/lib/agents/company-agent-launch";
@@ -59,29 +71,21 @@ import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source"
 import { prepareTaskQualification } from "@/lib/tasks/qualification";
 import { issueToken } from "@/lib/tokens/issue";
 import { createFakeExecutionHost } from "@/test-support/fake-execution-host";
+import { activePrincipal } from "@/test-support/active-principal";
+import { insertExistingTask } from "@/test-support/existing-task";
 import { seedLocalHost } from "@/test-support/execution-host-seed";
 import { seedCompanySpecialistPackage } from "@/test-support/remote-company";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
 import { qualificationFixture } from "@/test-support/task-qualification";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
+import { startIsolationDatabaseCase } from "@/test-support/isolation-case";
 import {
-  isolationPolicyDigest,
-  parseIsolationRestriction,
-  resolveIsolationPolicy,
-} from "../../../../runtime/isolation-access-policy";
-import {
-  projectMcpProbeDigest,
-  setupMaterialKey,
-  setupOperationDigest,
-  setupResourceKey,
-} from "../../../../runtime/execution-host-project-operation";
-import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
-import {
-  declareCurrentTestDatabaseWriter,
-  startMainPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 
+let template: PostgresTestDbTemplate;
 let database: StartedPostgresTestDb;
 let db: Db;
 const userId = randomUUID();
@@ -94,18 +98,24 @@ const bootId = randomUUID();
 const capabilityDigest = "c".repeat(64);
 
 beforeAll(async () => {
-  database = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "isolation_activation_compaction",
   });
-  db = database.db as unknown as Db;
-  await declareCurrentTestDatabaseWriter(database);
+}, 120_000);
 
-  await db.insert(users).values({
-    id: userId,
-    email: "activation-admin@example.test",
-    role: "admin",
-    accountStatus: "active",
-  });
+beforeEach(async () => {
+  const current = await startIsolationDatabaseCase(template);
+
+  database = current.database;
+  db = database.db;
+  await db.insert(users).values(
+    activePrincipal({
+      id: userId,
+      email: "activation-admin@example.test",
+      name: "Activation administrator",
+      role: "admin",
+    }),
+  );
   await db.insert(platformAcpRunners).values({
     id: runnerId,
     adapter: "codex",
@@ -169,11 +179,9 @@ beforeAll(async () => {
       bindingAckAction: "install",
     });
   });
-}, 120_000);
-
-afterAll(async () => {
-  await database?.stop();
 });
+
+afterAll(() => template?.stop());
 
 async function setAdmissionState(state: "prepare" | "active" | "drain") {
   await database.pool.query(
@@ -756,7 +764,7 @@ describe("P1-06 activation/drain optional capture & Spec-Retention protected ope
         .where(eq(projectHostOperations.id, cancelOpId))
         .returning();
 
-      await retireUnsentProtectedSetup(tx as unknown as Db, cancelled!, now);
+      await retireUnsentProtectedSetup(tx, cancelled!, now);
     });
 
     const [cancelledOp] = await db
@@ -797,8 +805,10 @@ describe("P1-06 activation/drain optional capture & Spec-Retention protected ope
   });
 
   it("R2-08 admits optional (required:false) external V2 token tasks, board tasks in drain, and company intake/coordinator/specialist across active and drain", async () => {
+    await using resources = new AsyncDisposableStack();
     const tmpRoot = await mkdtempReal("r208-optional-admission-");
-    let companyPkgDir: string | undefined;
+
+    resources.defer(() => rm(tmpRoot, { recursive: true, force: true }));
 
     try {
       const taskFixture = await seedTaskLaunchFixture(database, tmpRoot);
@@ -858,8 +868,9 @@ describe("P1-06 activation/drain optional capture & Spec-Retention protected ope
 
       const createQualifiedTask = async (num: number) => {
         const taskId = randomUUID();
-        await db.insert(tasks).values({
+        await insertExistingTask(database.db, {
           id: taskId,
+          attemptNumber: 1,
           projectId: taskFixture.projectId,
           number: num,
           title: `R2-08 optional task ${num}`,
@@ -902,7 +913,7 @@ describe("P1-06 activation/drain optional capture & Spec-Retention protected ope
         runnerId,
         includeFlow: true,
       });
-      companyPkgDir = companyPkg.tmpDir;
+      resources.defer(() => rm(companyPkg.tmpDir, { recursive: true, force: true }));
 
       const fake = createFakeExecutionHost({
         hostKey: localDirectHost.hostKey,
@@ -1280,12 +1291,6 @@ describe("P1-06 activation/drain optional capture & Spec-Retention protected ope
       resetResolverForTests();
       vi.unstubAllEnvs();
       vi.restoreAllMocks();
-      await rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
-      if (companyPkgDir) {
-        await rm(companyPkgDir, { recursive: true, force: true }).catch(
-          () => {},
-        );
-      }
     }
   }, 120_000);
 });

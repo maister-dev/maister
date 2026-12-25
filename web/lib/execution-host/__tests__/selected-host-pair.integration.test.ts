@@ -126,7 +126,7 @@ import { MaisterError } from "@/lib/errors";
 import { seedRun } from "@/test-support/execution-host-seed";
 import { git } from "@/test-support/git-fixture";
 import { withSelectedHostCase } from "@/test-support/selected-host-case";
-import { declareCurrentTestDatabaseWriter, startMainPostgresTestDb } from "@/test-support/pg-container";
+import { declareCurrentTestDatabaseWriter } from "@/test-support/pg-container";
 import { withEnrolledSupervisor, withEnrolledSupervisors } from "@/test-support/enrolled-supervisor";
 import { closeWssAttachment, readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { startRealSupervisor } from "@/test-support/real-supervisor";
@@ -777,17 +777,15 @@ async function retainFixtureIsolationEvidence(
 it.each(["wss", "httpsPoll"] as const)(
   "IT-ISO-04 refuses protected admission on a signed enrolled lease with fixture evidence and admits the ordinary direct-HTTP control (%s)",
   async (mode) => {
-    const database = await startMainPostgresTestDb({
-      databaseName: "enrolled_isolation_admission",
-    });
-    const setupDb: Db = database.db;
-    const root = await mkdtemp(join(tmpdir(), "enrolled-isolation-source-"));
-    const lifecycle = applicationLifecycle();
+    await withSelectedHostCase("enrolled_isolation_admission", async ({ database, root, resources }) => {
+      const setupDb: Db = database.db;
 
-    vi.stubEnv("AUTH_URL", "https://maister.example.test");
-    vi.stubEnv("DB_URL", database.databaseUrl);
-
-    try {
+      retainApplicationLifecycle(resources);
+      resources.defer(() => { session.userId = ""; });
+      vi.stubEnv("AUTH_URL", "https://maister.example.test");
+      vi.stubEnv("DB_URL", database.databaseUrl);
+      resources.defer(closeDb);
+      await declareCurrentTestDatabaseWriter(database);
       const fixture = await seedTaskLaunchFixture(
         database,
         root,
@@ -1002,18 +1000,7 @@ it.each(["wss", "httpsPoll"] as const)(
           expect(selectTransport).toHaveBeenCalled();
         },
       );
-    } finally {
-      if (lifecycle) registerApplicationLifecycle(lifecycle);
-      else
-        Reflect.deleteProperty(
-          globalThis,
-          Symbol.for("maister.application-lifecycle.v1"),
-        );
-      await closeDb();
-      vi.unstubAllEnvs();
-      await database.stop();
-      await rm(root, { recursive: true, force: true });
-    }
+    });
   },
   90_000,
 );
@@ -2230,12 +2217,13 @@ it("C-13/C-14 isolate transport and retain a slot through partition, restart and
 }, 120_000);
 
 it("IT-ISO-10 protects a project setup receipt before any Run and reopens a lost response", async () => {
-  const database = await startMainPostgresTestDb({ databaseName: "protected_project_setup" });
-  const db: Db = database.db;
-  const root = await mkdtemp(join(tmpdir(), "protected-project-setup-"));
-  vi.stubEnv("AUTH_URL", "https://maister.example.test");
-  vi.stubEnv("DB_URL", database.databaseUrl);
-  try {
+  await withSelectedHostCase("protected_project_setup", async ({ database, root, resources }) => {
+    const db: Db = database.db;
+
+    retainApplicationLifecycle(resources);
+    vi.stubEnv("AUTH_URL", "https://maister.example.test");
+    vi.stubEnv("DB_URL", database.databaseUrl);
+    resources.defer(closeDb);
     await declareCurrentTestDatabaseWriter(database);
     const fixture = await seedTaskLaunchFixture(database, root, "true", "https://example.test/remote/git.git");
     await withEnrolledSupervisors(database, fixture, async ({ target, second }) => {
@@ -2543,10 +2531,5 @@ it("IT-ISO-10 protects a project setup receipt before any Run and reopens a lost
         .toEqual([{ id: operationId }]);
       expect(await db.select().from(runs)).toEqual([]);
     });
-  } finally {
-    await closeDb();
-    vi.unstubAllEnvs();
-    await database.stop();
-    await rm(root, { recursive: true, force: true });
-  }
+  });
 }, 90_000);

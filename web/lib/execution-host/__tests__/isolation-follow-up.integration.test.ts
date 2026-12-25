@@ -2,10 +2,10 @@ import type { Db } from "@/lib/execution-host/db";
 import type { IsolationApplied } from "../../../../runtime/execution-isolation";
 
 import { randomUUID } from "node:crypto";
-import { rm, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 
 import { eq } from "drizzle-orm";
-import { expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { commandRequestDigest } from "../../../../supervisor/src/command-receipts";
 
@@ -32,21 +32,29 @@ import { resetResolverForTests } from "@/lib/execution-host/resolver";
 import { asExecutionWorkspaceId } from "@/lib/execution-host/types";
 import { createFakeExecutionHost } from "@/test-support/fake-execution-host";
 import { seedOwnedCreate } from "@/test-support/owned-offline-agent";
+import { startIsolationDatabaseCase } from "@/test-support/isolation-case";
 import {
-  declareCurrentTestDatabaseWriter,
-  startMainPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
 } from "@/test-support/pg-container";
-import { mkdtempReal } from "@/test-support/worktree-test-root";
+import { ownedTempDirectory } from "@/test-support/worktree-test-root";
 
-it("IT-EDGE-ISO-15 rechecks the retained authority and host before each protected follow-up", async () => {
-  const database = await startMainPostgresTestDb({
+let template: PostgresTestDbTemplate;
+
+beforeAll(async () => {
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "isolation_follow_up",
   });
-  const root = await mkdtempReal("isolation-follow-up-");
+}, 180_000);
+
+afterAll(() => template?.stop());
+
+it("IT-EDGE-ISO-15 rechecks the retained authority and host before each protected follow-up", async () => {
+  const { database, resources } = await startIsolationDatabaseCase(template);
+  const root = await ownedTempDirectory(resources, "isolation-follow-up-");
+  const db: Db = database.db;
 
   try {
-    await declareCurrentTestDatabaseWriter(database);
-    const db = database.db as unknown as Db;
     const { fixture, host, bootId, storeId, assignment, owner, payload } =
       await seedOwnedCreate(database, root);
     const assignmentId = assignment.id;
@@ -475,20 +483,15 @@ it("IT-EDGE-ISO-15 rechecks the retained authority and host before each protecte
     });
   } finally {
     resetResolverForTests();
-    await database.stop();
-    await rm(root, { recursive: true, force: true });
   }
 }, 180_000);
 
 it("IT-EDGE-ISO-15 binds, validates, and retries session.checkpoint isolationBinding including retained teardown and higher-epoch idempotency", async () => {
-  const database = await startMainPostgresTestDb({
-    databaseName: "isolation_checkpoint_follow_up",
-  });
-  const root = await mkdtempReal("isolation-checkpoint-");
+  const { database, resources } = await startIsolationDatabaseCase(template);
+  const root = await ownedTempDirectory(resources, "isolation-checkpoint-");
+  const db: Db = database.db;
 
   try {
-    await declareCurrentTestDatabaseWriter(database);
-    const db = database.db as unknown as Db;
     const { fixture, host, bootId, storeId, assignment, owner, payload } =
       await seedOwnedCreate(database, root);
     const fake = createFakeExecutionHost({
@@ -762,7 +765,5 @@ it("IT-EDGE-ISO-15 binds, validates, and retries session.checkpoint isolationBin
     void fixture;
   } finally {
     resetResolverForTests();
-    await database.stop();
-    await rm(root, { recursive: true, force: true });
   }
 }, 180_000);

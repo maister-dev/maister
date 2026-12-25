@@ -3,11 +3,11 @@ import type { CreateSessionPayload } from "@/lib/execution-host/contracts";
 import type { TaskLaunchSettingsV2Snapshot } from "@/lib/tasks/launch-types";
 
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { eq } from "drizzle-orm";
-import { expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { runnerCatalogEntry } from "@/lib/acp-runners/catalog";
 import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
@@ -55,8 +55,6 @@ import {
   taskLaunchIntents,
   taskLaunchRequests,
   tasks,
-  users,
-  workspaceInputCaptures,
   workspaces,
 } from "@/lib/db/schema";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
@@ -106,9 +104,12 @@ import {
 import { taskIsolationWitness } from "@/lib/tasks/launch-isolation-capture";
 import { seedLocalHost } from "@/test-support/execution-host-seed";
 import { seedProjectFacadeAgentProject } from "@/test-support/offline-agent-admission";
+import { insertActivePrincipal } from "@/test-support/active-principal";
+import { ownedTempDirectory } from "@/test-support/worktree-test-root";
+import { startIsolationDatabaseCase } from "@/test-support/isolation-case";
 import {
-  declareCurrentTestDatabaseWriter,
-  startMainPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
 } from "@/test-support/pg-container";
 import { seedCompanySpecialistPackage } from "@/test-support/remote-company";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
@@ -119,16 +120,34 @@ import {
   parseEffectiveIsolationPolicy,
 } from "../../../../runtime/isolation-access-policy";
 
-it("IT-ISO-08 enforces flow-node Ask v2 scoped MCP across checkpoint and refuses project-run credential borrowing", async () => {
-  const database = await startMainPostgresTestDb({
-    databaseName: "iso08_flow_node_ask_v2",
+let template: PostgresTestDbTemplate;
+
+beforeAll(async () => {
+  template = await startMainPostgresTestDbTemplate({
+    databaseName: "isolation_mcp_postgres",
   });
-  const root = await realpath(await mkdtemp("/tmp/ms-iso08-flow."));
+}, 180_000);
+
+afterAll(() => template?.stop());
+
+async function startMcpCase(prefix: string) {
+  const { database, resources } = await startIsolationDatabaseCase(template);
+  const root = await ownedTempDirectory(resources, prefix);
+  const db: Db = database.db;
+
+  resources.defer(() => {
+    vi.unstubAllEnvs();
+  });
+  vi.stubEnv("DB_URL", database.databaseUrl);
+  resources.defer(closeDb);
+
+  return { database, db, root };
+}
+
+it("IT-ISO-08 enforces flow-node Ask v2 scoped MCP across checkpoint and refuses project-run credential borrowing", async () => {
+  const { database, db, root } = await startMcpCase("ms-iso08-flow.");
 
   try {
-    await declareCurrentTestDatabaseWriter(database);
-    const db = database.db as unknown as Db;
-
     vi.stubEnv("MAISTER_RUNTIME_ROOT", join(root, "runtime"));
     const fixture = await seedProjectFacadeAgentProject(database, root);
     const storeId = randomUUID();
@@ -935,37 +954,20 @@ it("IT-ISO-08 enforces flow-node Ask v2 scoped MCP across checkpoint and refuses
     });
   } finally {
     resetResolverForTests();
-    vi.unstubAllEnvs();
-    await closeDb().catch(() => {});
-    await database.stop();
-    await rm(root, { recursive: true, force: true });
   }
 }, 120_000);
 
 it("IT-ISO-08 enforces company specialist scoped MCP, refuses foreign-owner media, and gates HTTP MCP boundary", async () => {
-  const database = await startMainPostgresTestDb({
-    databaseName: "iso08_company_http_mcp",
-  });
-  const root = await realpath(await mkdtemp("/tmp/ms-iso08-company."));
-  let companyPkgDir: string | undefined;
+  const { database, db, root } = await startMcpCase("ms-iso08-company.");
 
   try {
-    await declareCurrentTestDatabaseWriter(database);
-    const db = database.db as unknown as Db;
-
     vi.stubEnv("MAISTER_RUNTIME_ROOT", join(root, "runtime"));
     const homeDir = join(root, "home");
 
     await mkdir(homeDir, { mode: 0o700 });
     vi.stubEnv("HOME", homeDir);
 
-    const [user] = await db
-      .insert(users)
-      .values({
-        email: `iso08-co-${randomUUID()}@example.test`,
-        accountStatus: "active",
-      })
-      .returning();
+    const user = await insertActivePrincipal(db, { role: "member" });
     const existingCompanies = await db.select().from(companies).limit(1);
     const company =
       existingCompanies[0] ?? (await db.insert(companies).values({}).returning())[0]!;
@@ -1018,7 +1020,6 @@ it("IT-ISO-08 enforces company specialist scoped MCP, refuses foreign-owner medi
       runnerId: runner.id,
     });
 
-    companyPkgDir = pkg.tmpDir;
     const assignment = await pkg.createAssignment();
     const { runId } = await assignment.reserveOnHost(updatedHost);
 
@@ -1314,24 +1315,13 @@ it("IT-ISO-08 enforces company specialist scoped MCP, refuses foreign-owner medi
     expect(allowlistIntent.policy.serviceIds).toEqual(["http-mcp"]);
   } finally {
     resetResolverForTests();
-    vi.unstubAllEnvs();
-    await closeDb().catch(() => {});
-    await database.stop();
-    await rm(root, { recursive: true, force: true });
-    if (companyPkgDir) await rm(companyPkgDir, { recursive: true, force: true });
   }
 }, 120_000);
 
 it("P1-09 uses one project-pinned agent authority across admission, workspace commands, and session dispatch even after global catalog sync", async () => {
-  const database = await startMainPostgresTestDb({
-    databaseName: "p109_flow_authority_pinned",
-  });
-  const root = await realpath(await mkdtemp("/tmp/ms-p109-flow."));
+  const { database, db, root } = await startMcpCase("ms-p109-flow.");
 
   try {
-    await declareCurrentTestDatabaseWriter(database);
-    const db = database.db as unknown as Db;
-
     vi.stubEnv("MAISTER_RUNTIME_ROOT", join(root, "runtime"));
     vi.stubEnv("MAISTER_API_BASE_URL", "https://maister.invalid");
     const fixture = await seedProjectFacadeAgentProject(database, root);
@@ -2113,24 +2103,13 @@ Work without platform MCP.
     });
   } finally {
     resetResolverForTests();
-    vi.unstubAllEnvs();
-    await closeDb().catch(() => {});
-    await database.stop();
-    await rm(root, { recursive: true, force: true });
   }
 }, 120_000);
 
 it("P1-07 launches protected company specialist with platform_mcp via transactional bindCredentials, safe concurrent replay, and credential verification", async () => {
-  const database = await startMainPostgresTestDb({
-    databaseName: "p107_protected_company_mcp",
-  });
-  const root = await realpath(await mkdtemp("/tmp/ms-p107-company."));
-  let companyPkgDir: string | undefined;
+  const { database, db, root } = await startMcpCase("ms-p107-company.");
 
   try {
-    await declareCurrentTestDatabaseWriter(database);
-    const db = database.db as unknown as Db;
-
     vi.stubEnv("MAISTER_RUNTIME_ROOT", join(root, "runtime"));
     vi.stubEnv("MAISTER_API_BASE_URL", "https://maister.invalid");
     const homeDir = join(root, "home");
@@ -2138,13 +2117,7 @@ it("P1-07 launches protected company specialist with platform_mcp via transactio
     await mkdir(homeDir, { mode: 0o700 });
     vi.stubEnv("HOME", homeDir);
 
-    const [user] = await db
-      .insert(users)
-      .values({
-        email: `p107-co-${randomUUID()}@example.test`,
-        accountStatus: "active",
-      })
-      .returning();
+    const user = await insertActivePrincipal(db, { role: "member" });
     const existingCompanies = await db.select().from(companies).limit(1);
     const company =
       existingCompanies[0] ??
@@ -2265,7 +2238,6 @@ it("P1-07 launches protected company specialist with platform_mcp via transactio
       runnerId: runner.id,
     });
 
-    companyPkgDir = pkg.tmpDir;
     const specAssignment = await pkg.createAssignment();
     const fake = createFakeExecutionHost({
       hostKey,
@@ -2689,10 +2661,5 @@ it("P1-07 launches protected company specialist with platform_mcp via transactio
     });
   } finally {
     resetResolverForTests();
-    vi.unstubAllEnvs();
-    await closeDb().catch(() => {});
-    await database.stop();
-    await rm(root, { recursive: true, force: true });
-    if (companyPkgDir) await rm(companyPkgDir, { recursive: true, force: true });
   }
 }, 120_000);

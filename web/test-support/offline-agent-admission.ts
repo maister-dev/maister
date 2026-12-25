@@ -8,17 +8,13 @@ import { eq } from "drizzle-orm";
 
 import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
-import {
-  runs,
-  taskLaunchIntents,
-  taskLaunchRequests,
-  tasks,
-} from "@/lib/db/schema";
+import { runs, taskLaunchIntents, taskLaunchRequests } from "@/lib/db/schema";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { resolveAgentTaskLaunchSettings } from "@/lib/tasks/launch-agent-resolution";
 import { taskIsolationWitness } from "@/lib/tasks/launch-isolation-capture";
 import { taskLaunchPolicyNeutralPreview } from "@/lib/tasks/launch-resolution";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
+import { insertExistingTask } from "@/test-support/existing-task";
 import { seedLocalHost } from "@/test-support/execution-host-seed";
 import { resolveBaseCommit } from "@/lib/worktree";
 
@@ -58,10 +54,11 @@ export async function seedOfflineAgentProject(
     "INSERT INTO agent_project_links(id,agent_id,project_id) VALUES($1,$2,$3)",
     [randomUUID(), agentId, projectId],
   );
-  await db.insert(tasks).values({
+  await insertExistingTask(db, {
     id: taskId,
     projectId,
     number: 1,
+    attemptNumber: 1,
     title: "Offline edit",
     prompt: "Edit the assigned file.",
     qualificationMode: "required",
@@ -83,10 +80,18 @@ export async function seedOfflineAgentProject(
   };
 }
 
-export async function seedProjectFacadeAgentProject(database: StartedPostgresTestDb, root: string) {
+export async function seedProjectFacadeAgentProject(
+  database: StartedPostgresTestDb,
+  root: string,
+) {
   const fixture = await seedOfflineAgentProject(database, root);
-  const definition = fixture.definition.replace("platform_mcp: false", "platform_mcp: true");
+  const definition = fixture.definition.replace(
+    "platform_mcp: false",
+    "platform_mcp: true",
+  );
+
   await writeFile(fixture.source, definition);
+
   return { ...fixture, definition };
 }
 

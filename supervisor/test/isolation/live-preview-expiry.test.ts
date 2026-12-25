@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { lstat } from "node:fs/promises";
 import { connect, type Socket } from "node:net";
 import { dirname } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 
@@ -18,7 +18,7 @@ import {
   stopLivePreviewContainer,
 } from "../../src/live-preview-container";
 
-const docker = promisify(execFile);
+const runProcess = promisify(execFile);
 const port = 3181;
 const loopback = [
   'require("node:net").createServer(s => s.pipe(s))',
@@ -45,7 +45,7 @@ async function echo(socketPath: string): Promise<Socket> {
 
 async function assertNoProcessTcpListeners(): Promise<void> {
   try {
-    const { stdout } = await docker("lsof", [
+    const { stdout } = await runProcess("lsof", [
       "-nP",
       "-a",
       "-p",
@@ -56,83 +56,93 @@ async function assertNoProcessTcpListeners(): Promise<void> {
 
     assert.equal(stdout.trim(), "", `Unexpected listening TCP sockets:\n${stdout}`);
   } catch (error) {
-    // lsof exits 1 when no matching files/sockets exist.
-    if (error && typeof error === "object" && "code" in error && error.code === 1)
-      return;
+    // lsof exits 1 with empty output when no files match.
+    if (
+      error instanceof Error &&
+      "code" in error && error.code === 1 &&
+      "stdout" in error && error.stdout === "" &&
+      "stderr" in error && error.stderr === ""
+    ) return;
+    throw error;
   }
 }
 
-async function assertNoDockerExecForContainer(containerId: string): Promise<void> {
-  try {
-    const { stdout } = await docker("ps", ["-ww", "-o", "pid=,command="]);
-    const matches = stdout
-      .split("\n")
-      .filter((line) => line.includes("docker") && line.includes(containerId));
+async function relayProcesses(containerId: string): Promise<readonly string[]> {
+  const { stdout } = await runProcess("ps", ["-A", "-ww", "-o", "ppid=,pid=,command="]);
 
-    assert.deepEqual(matches, [], `Expected SIGKILL cleanup of docker exec:\n${matches.join("\n")}`);
-  } catch {
-    // Ignore if ps is unavailable
+  return stdout.split("\n").filter((line) =>
+    line.trimStart().startsWith(`${process.pid} `) &&
+    line.includes("docker exec") &&
+    line.includes(containerId),
+  );
+}
+
+async function startEchoContainer(
+  t: TestContext,
+  durationMs: number,
+): Promise<Readonly<{ id: string; lease: string; expires: number }>> {
+  const image = process.env.MAISTER_R3_LIVE_TEST_IMAGE;
+
+  assert.ok(
+    image,
+    "Set MAISTER_R3_LIVE_TEST_IMAGE to a local image containing /usr/bin/node",
+  );
+  const lease = randomUUID();
+  const expires = Date.now() + durationMs;
+  const { stdout } = await runProcess("docker", [
+    "run",
+    "--pull=never",
+    "--rm",
+    "-d",
+    "--network",
+    "none",
+    "--read-only",
+    "--cap-drop",
+    "ALL",
+    "--security-opt",
+    "no-new-privileges",
+    "--user",
+    "65532:65532",
+    "--name",
+    `maister-preview-${lease}`,
+    "--label",
+    `${LIVE_PREVIEW_LABEL}=${lease}`,
+    "--label",
+    `${LIVE_PREVIEW_LABEL}.port=${port}`,
+    "--label",
+    `${LIVE_PREVIEW_LABEL}.expires=${expires}`,
+    "--entrypoint",
+    "/usr/bin/node",
+    image,
+    "-e",
+    loopback,
+    String(port),
+  ]);
+  const id = stdout.trim();
+
+  assert.match(id, /^[a-f0-9]{64}$/u);
+  t.after(async () => {
+    const remaining = await runProcess("docker", [
+      "container", "ls", "--all", "--quiet", "--no-trunc", "--filter", `id=${id}`,
+    ]);
+
+    if (remaining.stdout.trim() === id)
+      await runProcess("docker", ["container", "rm", "--force", id]);
+  });
+  while (!(await runProcess("docker", ["logs", id])).stdout.includes("READY")) {
+    assert.ok(Date.now() < expires, "Echo server must be ready within the lease");
+    await delay(50);
   }
+
+  return { id, lease, expires };
 }
 
 test(
   "a private preview relay ends on abort or lease expiry even before Docker cleanup",
   { timeout: 30_000 },
   async (t) => {
-    const image = process.env.MAISTER_R3_LIVE_TEST_IMAGE;
+    const { id, lease, expires } = await startEchoContainer(t, 8_000);
 
-    assert.ok(
-      image,
-      "Set MAISTER_R3_LIVE_TEST_IMAGE to a local image containing /usr/bin/node",
-    );
-    const lease = randomUUID();
-    const expires = Date.now() + 8_000;
-    const { stdout } = await docker("docker", [
-      "run",
-      "--pull=never",
-      "--rm",
-      "-d",
-      "--network",
-      "none",
-      "--read-only",
-      "--cap-drop",
-      "ALL",
-      "--security-opt",
-      "no-new-privileges",
-      "--user",
-      "65532:65532",
-      "--name",
-      `maister-preview-${lease}`,
-      "--label",
-      `${LIVE_PREVIEW_LABEL}=${lease}`,
-      "--label",
-      `${LIVE_PREVIEW_LABEL}.port=${port}`,
-      "--label",
-      `${LIVE_PREVIEW_LABEL}.expires=${expires}`,
-      "--entrypoint",
-      "/usr/bin/node",
-      image,
-      "-e",
-      loopback,
-      String(port),
-    ]);
-    const id = stdout.trim();
-
-    assert.match(id, /^[a-f0-9]{64}$/u);
-    t.after(async () => {
-      await docker("docker", ["container", "stop", "--time", "1", id]);
-    });
-    while (!(await docker("docker", ["logs", id])).stdout.includes("READY")) {
-      assert.ok(
-        Date.now() < expires,
-        "Echo server must be ready within the lease",
-      );
-      await delay(50);
-    }
-    await assert.rejects(
-      openLivePreviewRelay(randomUUID(), id, port),
-      /registration/,
-    );
     await assert.rejects(
       openLivePreviewRelay(lease, id, port + 1),
       /registration/,
@@ -165,6 +175,7 @@ test(
     const idle = await openLivePreviewRelay(lease, id, port);
 
     t.after(idle.close);
+    assert.equal((await relayProcesses(id)).length, 1);
     assert.ok(Date.now() < expires && !second.destroyed);
     if (!second.destroyed) {
       await once(second, "close", {
@@ -172,7 +183,7 @@ test(
       });
     }
     assert.ok(second.destroyed, "An established relay must close at expiry");
-    await assertNoDockerExecForContainer(id);
+    assert.deepEqual(await relayProcesses(id), []);
     await assert.rejects(once(connect(idle.socketPath), "connect"), (err: NodeJS.ErrnoException) =>
       err.code === "ENOENT" || err.code === "ECONNREFUSED",
     );
@@ -184,13 +195,6 @@ test(
   "preview relay refuses pre-aborted signals, overlong leases, sibling leases, and retired containers",
   { timeout: 30_000 },
   async (t) => {
-    const image = process.env.MAISTER_R3_LIVE_TEST_IMAGE;
-
-    assert.ok(
-      image,
-      "Set MAISTER_R3_LIVE_TEST_IMAGE to a local image containing /usr/bin/node",
-    );
-
     // 1. Pre-aborted signal refuses immediately before Docker inspection.
     await assert.rejects(
       openLivePreviewRelay(
@@ -203,45 +207,11 @@ test(
     );
 
     // 2. Lease exceeding LIVE_PREVIEW_MAX_DURATION_MS is refused.
-    const overlongLease = randomUUID();
-    const overlongExpires = Date.now() + LIVE_PREVIEW_MAX_DURATION_MS + 60_000;
-    const overlongOut = await docker("docker", [
-      "run",
-      "--pull=never",
-      "--rm",
-      "-d",
-      "--network",
-      "none",
-      "--read-only",
-      "--cap-drop",
-      "ALL",
-      "--security-opt",
-      "no-new-privileges",
-      "--user",
-      "65532:65532",
-      "--name",
-      `maister-preview-${overlongLease}`,
-      "--label",
-      `${LIVE_PREVIEW_LABEL}=${overlongLease}`,
-      "--label",
-      `${LIVE_PREVIEW_LABEL}.port=${port}`,
-      "--label",
-      `${LIVE_PREVIEW_LABEL}.expires=${overlongExpires}`,
-      "--entrypoint",
-      "/usr/bin/node",
-      image,
-      "-e",
-      loopback,
-      String(port),
-    ]);
-    const overlongId = overlongOut.stdout.trim();
+    const { lease: overlongLease, id: overlongId } = await startEchoContainer(
+      t,
+      LIVE_PREVIEW_MAX_DURATION_MS + 60_000,
+    );
 
-    assert.match(overlongId, /^[a-f0-9]{64}$/u);
-    t.after(async () => {
-      await docker("docker", ["container", "rm", "--force", overlongId]).catch(
-        () => {},
-      );
-    });
     await assert.rejects(
       openLivePreviewRelay(overlongLease, overlongId, port),
       /expired or invalid/,
@@ -249,52 +219,8 @@ test(
     await stopLivePreviewContainer(overlongLease, overlongId);
 
     // 3. Valid container rejects sibling lease and refuses relays after stopLivePreviewContainer retirement.
-    const lease = randomUUID();
-    const expires = Date.now() + 10_000;
-    const { stdout } = await docker("docker", [
-      "run",
-      "--pull=never",
-      "--rm",
-      "-d",
-      "--network",
-      "none",
-      "--read-only",
-      "--cap-drop",
-      "ALL",
-      "--security-opt",
-      "no-new-privileges",
-      "--user",
-      "65532:65532",
-      "--name",
-      `maister-preview-${lease}`,
-      "--label",
-      `${LIVE_PREVIEW_LABEL}=${lease}`,
-      "--label",
-      `${LIVE_PREVIEW_LABEL}.port=${port}`,
-      "--label",
-      `${LIVE_PREVIEW_LABEL}.expires=${expires}`,
-      "--entrypoint",
-      "/usr/bin/node",
-      image,
-      "-e",
-      loopback,
-      String(port),
-    ]);
-    const id = stdout.trim();
+    const { id, lease } = await startEchoContainer(t, 10_000);
 
-    assert.match(id, /^[a-f0-9]{64}$/u);
-    t.after(async () => {
-      await docker("docker", ["container", "rm", "--force", id]).catch(
-        () => {},
-      );
-    });
-    while (!(await docker("docker", ["logs", id])).stdout.includes("READY")) {
-      assert.ok(
-        Date.now() < expires,
-        "Echo server must be ready within the lease",
-      );
-      await delay(50);
-    }
     await assert.rejects(
       openLivePreviewRelay(randomUUID(), id, port),
       /registration/,

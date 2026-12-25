@@ -1,4 +1,4 @@
-import { rm, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 
 import { eq } from "drizzle-orm";
 import { expect, it } from "vitest";
@@ -13,19 +13,11 @@ import {
   seedOfflineAgentProject,
   seedOfflineAgentRun,
 } from "@/test-support/offline-agent-admission";
-import {
-  declareCurrentTestDatabaseWriter,
-  startMainPostgresTestDb,
-} from "@/test-support/pg-container";
-import { mkdtempReal } from "@/test-support/worktree-test-root";
+import { declareCurrentTestDatabaseWriter } from "@/test-support/pg-container";
+import { withSelectedHostCase } from "@/test-support/selected-host-case";
 
 it("captures the current trusted offline agent and refuses authority after a companion change", async () => {
-  const database = await startMainPostgresTestDb({
-    databaseName: "offline_agent_authority",
-  });
-  const root = await mkdtempReal("offline-agent-authority-");
-
-  try {
+  await withSelectedHostCase("offline_agent_authority", async ({ database, root }) => {
     await declareCurrentTestDatabaseWriter(database);
     const { db } = database;
     const fixture = await seedOfflineAgentProject(database, root);
@@ -40,46 +32,37 @@ it("captures the current trusted offline agent and refuses authority after a com
       preview,
     } = fixture;
 
+    const previewSlots = async (result: Awaited<ReturnType<typeof preview>>) =>
+      (await previewTaskIsolation(db, {
+        projectId,
+        slots: result.isolationSlots,
+        placement: null,
+        agentId,
+      })).slots;
+    const legacySlot = {
+      slotKey: "default", class: "legacy", eligible: true,
+      limitingLayer: null, reason: null, action: null,
+    };
+    const optionalCapture = {
+      workspace: null,
+      slots: [{ version: 1, slot: "default", runnerId, required: false }],
+    };
     const preparing = await preview();
 
     expect(preparing.isolationCapture).toBeNull();
-    expect(
-      (
-        await previewTaskIsolation(db, {
-          projectId,
-          slots: preparing.isolationSlots,
-          placement: null,
-          agentId,
-        })
-      ).slots[0],
-    ).toMatchObject({ class: "legacy", eligible: true, reason: null });
+    expect(await previewSlots(preparing)).toEqual([legacySlot]);
     await db
       .update(platformRuntimeSettings)
       .set({ isolationAdmissionState: "active" })
       .where(eq(platformRuntimeSettings.id, "singleton"));
     const optional = await preview();
 
-    expect(optional.isolationCapture?.slots[0]).toMatchObject({
-      required: false,
-    });
+    expect(optional.isolationCapture).toMatchObject(optionalCapture);
     await writeFile(source, definition.replace("platform_mcp: false\n", ""));
     const unsupported = await preview();
 
-    expect(unsupported.isolationCapture).toBeNull();
-    expect(
-      (
-        await previewTaskIsolation(db, {
-          projectId,
-          slots: unsupported.isolationSlots,
-          placement: null,
-          agentId,
-        })
-      ).slots[0],
-    ).toMatchObject({
-      class: "legacy",
-      eligible: false,
-      reason: "launch_isolation_unavailable",
-    });
+    expect(unsupported.isolationCapture).toMatchObject(optionalCapture);
+    expect(await previewSlots(unsupported)).toEqual([legacySlot]);
     await writeFile(source, definition);
     await db
       .update(projects)
@@ -114,16 +97,7 @@ it("captures the current trusted offline agent and refuses authority after a com
       await taskLaunchPolicyRawMetadataToken(db, taskId, selection),
     );
     expect(captured.metadataToken).not.toBe(optional.metadataToken);
-    expect(
-      (
-        await previewTaskIsolation(db, {
-          projectId,
-          slots: captured.isolationSlots,
-          placement: null,
-          agentId,
-        })
-      ).slots,
-    ).toEqual([
+    expect(await previewSlots(captured)).toEqual([
       {
         slotKey: "default",
         class: "isolated",
@@ -169,7 +143,19 @@ it("captures the current trusted offline agent and refuses authority after a com
     );
     await writeFile(source, definition.replace("platform_mcp: false\n", ""));
 
-    expect((await preview()).isolationCapture).toBeNull();
+    const requiredUnsupported = await preview();
+
+    expect(requiredUnsupported.isolationCapture).toBeNull();
+    expect(await previewSlots(requiredUnsupported)).toEqual([
+      {
+        slotKey: "default",
+        class: "isolated",
+        eligible: false,
+        limitingLayer: "project",
+        reason: "launch_isolation_unavailable",
+        action: null,
+      },
+    ]);
     expect(await read()).toBeNull();
     const facadeSource = definition.replace("platform_mcp: false", "platform_mcp: true");
     await writeFile(source, facadeSource);
@@ -198,23 +184,7 @@ it("captures the current trusted offline agent and refuses authority after a com
     await writeFile(source, definition);
     const draining = await preview();
 
-    expect(draining.isolationCapture).toBeNull();
-    expect(
-      (
-        await previewTaskIsolation(db, {
-          projectId,
-          slots: draining.isolationSlots,
-          placement: null,
-          agentId,
-        })
-      ).slots[0],
-    ).toMatchObject({
-      class: "legacy",
-      eligible: false,
-      reason: "launch_isolation_unavailable",
-    });
-  } finally {
-    await database.stop();
-    await rm(root, { recursive: true, force: true });
-  }
+    expect(draining.isolationCapture).toMatchObject(optionalCapture);
+    expect(await previewSlots(draining)).toEqual([legacySlot]);
+  });
 }, 180_000);
