@@ -35,7 +35,7 @@ import { KNOWLEDGE_KINDS } from "./record-types";
 // Untyped pgvector column (D4): the SQL type is bare `vector` (no dimension) so
 // a runtime model/dimension switch never needs a schema migration — HNSW rides
 // per-generation expression indexes created by `ensureEmbeddingIndex`. Pattern
-// mirrors the `xid8` customType in `web/lib/db/schema.ts`. `dataType()` is
+// mirrors the `xid8` customType in `web/lib/db/schema/shared.ts`. `dataType()` is
 // cosmetic (no generation); `toDriver`/`fromDriver` carry pgvector's text form
 // `[a,b,c]`.
 export const vector = customType<{ data: number[]; driverData: string }>({

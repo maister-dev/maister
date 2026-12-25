@@ -12,7 +12,7 @@ These rules apply to the Web control plane's PostgreSQL storage. The [database r
 
 ## Schema and migrations
 
-- For the main lineage, edit [schema.ts](../../web/lib/db/schema.ts) and use `pnpm --filter maister-web db:generate`. Review the new SQL, journal and snapshot together. Append a forward migration for changes to already published schema.
+- For the main lineage, edit the owning domain module under [web/lib/db/schema/](../../web/lib/db/schema/) (re-exported via [schema.ts](../../web/lib/db/schema.ts)) and use `pnpm --filter maister-web db:generate`. Review the new SQL, journal and snapshot together. Append a forward migration for changes to already published schema.
 - When testing an upgrade, seed historical rows under the predecessor's writer contract. Before exercising current writers, declare the [current capability](../../web/lib/db/writer-capability.ts) on each independent fixture connection that requires it. Exercise admission and authorization through their normal guards.
 - For a migration CLI that changes PostgreSQL session settings, inspect the settings on the connection executing the DDL. Distinguish a lock wait or statement timeout from the whole upgrade deadline. For transaction-local settings, check restoration on the pooled connection after commit and rollback. [Migration qualification](../../docs/system-analytics/company-brain-specialists-qualification.md)
 - The [Brain lineage](../../web/lib/db/brain-migrations/) owns hand-authored SQL and a separate ledger. Update [its Drizzle mirror](../../web/lib/brain/schema.ts) with schema changes. Apply `db:migrate` before `db:migrate:brain` against the intended PostgreSQL database with pgvector. `db:check` verifies the deployment's migration state.

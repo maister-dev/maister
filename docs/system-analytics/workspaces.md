@@ -953,7 +953,8 @@ See [the governing contract](waits.md).
   `web/lib/auto-promotion/deps-check.ts` (manifest + lockfile content check),
   `web/lib/auto-promotion/evaluate.ts` (the ONE shared `evaluateAutoPromotion`),
   `web/lib/scheduler/handlers/auto-promote.ts` (the sweep), plus the
-  attribution delta in `web/lib/runs/promote.ts`.
+  attribution delta in `web/lib/runs/promote.ts` (facade) +
+  `web/lib/runs/promote/*`.
 - DB: migration `0089_auto_promotion_lanes` (four columns —
   `projects.auto_promotion`, `runs.promotion_hold`, `runs.review_entered_at`,
   `workspaces.promotion_lane`) — [`../db/runs-domain.md`](../db/runs-domain.md).

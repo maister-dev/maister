@@ -182,7 +182,7 @@ keeps a single call with a single error path (the project's "one aggregating
 endpoint over a client saga" convention).
 
 Composition is race-free because the stop step is synchronous and commits first:
-`stopFlowWorkbench` lands a flow run in `Review` (`service.ts`), the shared
+`stopFlowWorkbench` lands a flow run in `Review` (`stop.ts`, re-exported via `service.ts`), the shared
 scratch-stop primitive lands a live scratch run in `Review` when it has a
 worktree (`scratch-runs/state.ts` `dialogStatusAfterSupervisorStop`), and
 `Review` already satisfies `requireActionAllowed(ctx, "archive" | "drop")`. The

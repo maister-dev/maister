@@ -511,7 +511,7 @@ a missing/stale file is regenerated on the next node, and **correctness never
 depends on it** — a fresh, cleared, or resumed session reconstructs identical
 state from the ledger + worktree. `brain` is the ONE exception to the
 byte-identical-regeneration claim: it is a live-recall projection computed in
-`runner-graph.ts` and passed into `writeRunContext` as plain data (so
+`runner/attempt-lifecycle.ts` (via `runner-graph.ts`) and passed into `writeRunContext` as plain data (so
 `buildRunContext` stays pure), and its content can change with decay and new
 retains between rewrites; the terminal (post-loop) rewrite preserves the last ambient
 projection, so `run.json` does not drop `brain` at run end. The runner appends a
@@ -1055,4 +1055,3 @@ before card creation.
   `web/lib/flows/graph/ledger.ts`, `web/lib/flows/graph/gate-store.ts`,
   `web/lib/flows/graph/gates-exec.ts`, `web/lib/db/schema.ts` +
   `web/lib/db/schema/run-attempts-outcomes.ts` (`node_attempts`, `gate_results`).
-```

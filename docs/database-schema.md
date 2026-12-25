@@ -26,7 +26,7 @@ unshimmed `drizzle-kit` CLI commands (`db:generate`, `drizzle-kit check`) and
 
 ## Remote project execution
 
-[ADR-246](decisions/adr-246.md) separates assignment commands, discovery and project operations. Migrations [0508](../web/lib/db/migrations/0508_execution_command_requests.sql) through [0525](../web/lib/db/migrations/0525_remote_project_guard_parity.sql) implement private request storage, retained workspace fences/disposal, remote project source/registration, transfer windows, repository read authority, ticket renewal, remote flow projections, host dependency setup, workspace Git/review/Gate Chat recovery, and guard/index parity on the reviewed Scratch lineage (`0506`, `0507`, `0509`, `0520`, `0523`). The Brain lineage is unchanged; the supervisor private SQLite store is at version 29 (adding `non_run_command_receipts`, `managed_project_checkouts`, and `workspaces.file_roots`). See the [source](system-analytics/remote-project-source.md), [channel](system-analytics/remote-project-channel-parity.md) and [workload](system-analytics/remote-project-workloads.md) owners. Allocate each subsequent migration against the current journal and regenerate the ERD on application.
+[ADR-246](decisions/adr-246.md) separates assignment commands, discovery and project operations. Migrations [0508](../web/lib/db/migrations/0508_execution_command_requests.sql) through [0525](../web/lib/db/migrations/0525_remote_project_guard_parity.sql) implement private request storage, retained workspace fences/disposal, remote project source/registration, transfer windows, repository read authority, ticket renewal, remote flow projections, host dependency setup, workspace Git/review/Gate Chat recovery, and guard/index parity on the reviewed Scratch lineage (`0506`, `0507`, `0509`, `0520`, `0523`). The Brain lineage is unchanged; the supervisor private SQLite store is currently at version 31 (version 29 added `non_run_command_receipts`, `managed_project_checkouts`, and `workspaces.file_roots`). See the [source](system-analytics/remote-project-source.md), [channel](system-analytics/remote-project-channel-parity.md) and [workload](system-analytics/remote-project-workloads.md) owners. Allocate each subsequent migration against the current journal and regenerate the ERD on application.
 
 ### RPE-M1. Private requests and retained actions
 
@@ -339,7 +339,7 @@ For `gate_chat_baseline` (`0524` and `web/lib/execution-host/gate-chat-workspace
 
 ### Workload store
 
-**Implemented in SQLite schema version 29** (`HOST_STATE_SCHEMA_VERSION = 29` in `supervisor/src/host-state.ts`). In one forward transaction it installs `non_run_command_receipts` and `managed_project_checkouts` alongside `workspaces.file_roots` (upgrading both v28 lineages forward to v29). Keep the store ID and WAL recovery. Reject unknown shapes and future versions before modifying the store.
+**Implemented in SQLite schema version 29** (current `HOST_STATE_SCHEMA_VERSION = 31` in `supervisor/src/host-state/types.ts`, re-exported by `supervisor/src/host-state.ts`). In one forward transaction it installs `non_run_command_receipts` and `managed_project_checkouts` alongside `workspaces.file_roots` (upgrading both v28 lineages forward to v29). Keep the store ID and WAL recovery. Reject unknown shapes and future versions before modifying the store.
 
 ```sqlite
 CREATE TABLE non_run_command_receipts (
