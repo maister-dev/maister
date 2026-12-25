@@ -186,7 +186,10 @@ Composition is race-free because the stop step is synchronous and commits first:
 scratch-stop primitive lands a live scratch run in `Review` when it has a
 worktree (`scratch-runs/state.ts` `dialogStatusAfterSupervisorStop`), and
 `Review` already satisfies `requireActionAllowed(ctx, "archive" | "drop")`. The
-combined op then runs the worktree op and returns that op's result.
+combined op reloads the parked context while preserving the authenticated
+`viewerUserId` (so the subsequent lifecycle claim records `actorUserId`
+consistently with standalone `Archive` / `Drop`), then runs the worktree op and
+returns that op's result.
 
 - `Stop & archive` (`POST /api/runs/{runId}/stop-archive`, flow + scratch):
   stop, then `archiveWorkbench` — worktree preserved on disk.
@@ -274,7 +277,13 @@ known free it locks the `runs` row (workspace row first, then run — the sync
 claim's order) and refuses `CONFLICT` `details.reason: busy` unless
 `runs.status` still equals it, so a recover that flipped `Crashed → Running`
 after the admission wins; the recovers in turn refuse while a claim is live
-([`workbench-git.md`](workbench-git.md)).
+([`workbench-git.md`](workbench-git.md)). Addressed orchestrator removals
+(`removeAddressedWorkbench`) follow the same discipline: a short `workspaces` →
+`runs` transaction acquires the durable lifecycle claim before cascading
+descendants outside the transaction (finalizing the claim as `failed` on a
+non-transient cascade failure) and replays that claim ID into
+`workspace.preserve` / `workspace.release` disposal settlement so concurrent
+recovers cannot race descendant abandonment.
 
 **(Implemented, ADR-141)** Branch **sync** adds a sixth `lifecycle_operation_name`
 value `"sync"` (TS-only — `lifecycle_operation_name` is plain `text` with no
