@@ -16,7 +16,7 @@ import {
   type WorkspacePreviewReason,
 } from "../../../runtime/workspace-change-preview";
 
-import { cLocaleGitEnv, withTempIndexCopy } from "./git-exec";
+import { cLocaleGitEnv, gitErrorFields, withTempIndexCopy } from "./git-exec";
 import { absolutePathSchema, branchNameSchema, validate } from "./schemas";
 
 import { isMaisterError, MaisterError } from "@/lib/errors";
@@ -116,7 +116,7 @@ async function withLocalWorkspacePreview<T>(
     return result;
   } catch (error) {
     if (isMaisterError(error)) throw error;
-    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+    if (gitErrorFields(error)?.code === "ENOENT")
       return fail("workspace_released");
 
     return fail("stale_source");

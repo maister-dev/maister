@@ -2,7 +2,7 @@ import "server-only";
 
 import type { DiffNameStatusArgs } from "./diff";
 
-import { asError, errorText, log, runGit } from "./git-exec";
+import { asError, errorText, gitErrorFields, log, runGit } from "./git-exec";
 import {
   absolutePathSchema,
   branchNameSchema,
@@ -358,7 +358,7 @@ export async function verifyDeliveredCommitReversal(input: {
   } catch (error: unknown) {
     log.warn(
       {
-        code: (error as NodeJS.ErrnoException).code,
+        code: gitErrorFields(error)?.code,
         deliveredCommit: input.deliveredCommit,
         revertCommit: input.revertCommit,
       },

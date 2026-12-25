@@ -564,6 +564,9 @@ async function capturePlanReviewNodeArtifacts(
       failureSite: "plan_review_capture_failed",
       patch: { errorCode: error.code, stdout: error.message },
       errorReason: refusalReason(error),
+      ...(args.aiFilesPromoted
+        ? { retainFailedOutputs: () => args.recorder.recordFiles("failed") }
+        : {}),
       log: log2,
     });
   }
@@ -665,6 +668,9 @@ async function captureFileDeclaredArtifact(
       acpSessionId: result.acpSessionId,
       failureSite: "declared_file_missing",
       patch: { errorCode: "PRECONDITION", stdout: msg },
+      ...(args.aiFilesPromoted
+        ? { retainFailedOutputs: () => args.recorder.recordFiles("failed") }
+        : {}),
       log: log2,
     });
   }
@@ -1003,6 +1009,9 @@ async function verifyProducedArtifactsPresent(
     acpSessionId: result.acpSessionId,
     failureSite: "declared_artifact_not_produced",
     patch: { errorCode: "PRECONDITION", stdout: msg },
+    ...(args.aiFilesPromoted
+      ? { retainFailedOutputs: () => args.recorder.recordFiles("failed") }
+      : {}),
     log: log2,
   });
 

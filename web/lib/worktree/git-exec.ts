@@ -112,7 +112,16 @@ export function errorText(err: unknown): string {
     return err === null || err === undefined ? "" : String(err).trim();
   }
 
-  return (fields.stderr ?? fields.message ?? "").toString().trim();
+  const stderr =
+    fields.stderr !== null && fields.stderr !== undefined
+      ? String(fields.stderr).trim()
+      : "";
+
+  if (stderr.length > 0) return stderr;
+
+  return fields.message !== null && fields.message !== undefined
+    ? String(fields.message).trim()
+    : "";
 }
 
 export function isGitMissingRef(err: unknown): boolean {

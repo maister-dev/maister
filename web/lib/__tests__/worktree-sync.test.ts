@@ -382,7 +382,7 @@ describe("branch-sync worktree helpers", () => {
     expect(await branchHasUpstream(repo, "main")).toBe(false);
   });
 
-  it("fastForwardWorktreeToRef preserves diverged counts from revListLeftRightCounts(wt, remoteSha, localSha)", async () => {
+  it("fastForwardWorktreeToRef reports accurate aheadBy (local-only) and behindBy (remote-only) counts when diverged", async () => {
     const wt = join(root, "ff-diverged-wt");
 
     await addWorktree({
@@ -408,8 +408,8 @@ describe("branch-sync worktree helpers", () => {
       command: `git -C ${wt} merge --ff-only main`,
       localSha,
       remoteSha,
-      aheadBy: 2,
-      behindBy: 1,
+      aheadBy: 1,
+      behindBy: 2,
     });
   });
 });

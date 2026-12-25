@@ -681,6 +681,18 @@ export async function handleRepairExhausted(
  * workspaces for AI produces[].path (zero Web fs reads), and capture the
  * host-authoritative baseline strictly BEFORE turn 0 starts.
  */
+export function isWorkspaceVerificationFenced(error: unknown): boolean {
+  if (isFlowDriverClaimLost(error) || isFencedError(error)) return true;
+  if (!isMaisterError(error)) return false;
+  const reason = refusalReason(error);
+
+  return (
+    reason === "stale_assignment_epoch" ||
+    reason === "stale_workspace_claim" ||
+    reason === "workspace_generation_mismatch"
+  );
+}
+
 export async function captureAiWorkspaceBaselineIfNeeded(
   ctx: RepairLoopContext,
 ): Promise<OutputRepairLoopOutcome | null> {
@@ -774,9 +786,15 @@ export async function captureAiWorkspaceBaselineIfNeeded(
 
     return null;
   } catch (error) {
-    if (isFlowDriverClaimLost(error) || isFencedError(error)) {
+    if (isProjectionTransactionUnavailable(error)) throw error;
+    if (isWorkspaceVerificationFenced(error)) {
       log2.warn(
-        { runId: ctx.runId, nodeId: node.id, nodeAttemptId },
+        {
+          runId: ctx.runId,
+          nodeId: node.id,
+          nodeAttemptId,
+          reason: isMaisterError(error) ? refusalReason(error) : undefined,
+        },
         "baseline verification fenced — yielding",
       );
 

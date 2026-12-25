@@ -116,7 +116,7 @@ async function inspectWaitContinuation(
   return { waitAssignmentId, recoveredConflict, waitContinuation };
 }
 
-async function claimNeedsInputResume(
+export async function claimNeedsInputResume(
   db: Db,
   loaded: LoadedRun,
   resumeNodeId: string,
@@ -135,7 +135,7 @@ async function claimNeedsInputResume(
     if (!fresh || fresh.status !== "NeedsInput") return false;
     if (fresh.currentStepId !== resumeNodeId) return false;
 
-    await tx
+    const updated = await tx
       .update(runs)
       .set({ status: "Running" })
       .where(
@@ -144,9 +144,10 @@ async function claimNeedsInputResume(
           eq(runs.status, "NeedsInput"),
           eq(runs.currentStepId, resumeNodeId),
         ),
-      );
+      )
+      .returning({ id: runs.id });
 
-    return true;
+    return updated.length > 0;
   });
 
   if (!acquired) {

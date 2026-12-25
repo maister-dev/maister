@@ -49,6 +49,7 @@ import {
   dropKeptSession,
   handlePreAcceptSessionLossPromotion,
   handleRepairExhausted,
+  isWorkspaceVerificationFenced,
   nextFallbackModeFor,
 } from "./output-repair-state";
 import { refusalReason } from "./types";
@@ -764,19 +765,15 @@ async function verifyDeclaredAiFilesAfterTurn(
       preserved: reconciled.preservedOutputs,
     };
   } catch (error) {
+    if (isProjectionTransactionUnavailable(error)) throw error;
     const reason = isMaisterError(error)
       ? refusalReason(error)
       : "verification_failed";
-    const fenced =
-      isFencedError(error) ||
-      reason === "stale_assignment_epoch" ||
-      reason === "stale_workspace_claim" ||
-      reason === "workspace_generation_mismatch";
 
     // ADR-166 E-EH-11: a fenced driver MUST yield immediately with
     // zero Run/attempt/repair writes so it cannot corrupt the newer
     // driver generation.
-    if (isFlowDriverClaimLost(error) || fenced) {
+    if (isWorkspaceVerificationFenced(error)) {
       ctx.state.keptSession = null;
       const currentExec = getExecution();
 

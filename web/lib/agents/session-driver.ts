@@ -1765,7 +1765,20 @@ async function driveAgentSession(
       originalError,
     });
   } finally {
-    await dispatchState.packageCapture.current?.release();
+    await releaseDriverSessionResources(
+      dispatchState.packageCapture.current,
+      preparation,
+    );
+  }
+}
+
+export async function releaseDriverSessionResources(
+  packageCapture: { release: () => Promise<void> } | null,
+  preparation: { release: () => Promise<void> } | null,
+): Promise<void> {
+  try {
+    await packageCapture?.release();
+  } finally {
     await preparation?.release();
   }
 }

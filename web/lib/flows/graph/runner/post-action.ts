@@ -1092,12 +1092,12 @@ export async function runPostActionValidationAndOnMismatch(
     await setSessionFallback(nodeAttemptId, db);
   }
 
-  if (!result.ok) {
-    return handleNonOkNodeResult(args);
-  }
-
   if (repairFailure) {
     return handleOutputRepairFailure(args, repairFailure);
+  }
+
+  if (!result.ok) {
+    return handleNonOkNodeResult(args);
   }
 
   // M26 P1 (ADR-063): structured-output validate seam — post-action,

@@ -9,6 +9,12 @@ describe("worktree git-exec error helpers", () => {
     expect(errorText("  fatal: bad ref  ")).toBe("fatal: bad ref");
     expect(errorText(128)).toBe("128");
     expect(errorText({ stderr: "  stderr msg\n" })).toBe("stderr msg");
+    expect(errorText({ stderr: "", message: "fallback msg" })).toBe(
+      "fallback msg",
+    );
+    expect(errorText({ stderr: "   \n", message: "fallback msg" })).toBe(
+      "fallback msg",
+    );
     expect(errorText(new Error("fallback message"))).toBe("fallback message");
   });
 

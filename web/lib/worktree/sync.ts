@@ -93,7 +93,8 @@ export async function fastForwardWorktreeToRef(
   }
 
   if (!(await isAncestor(wt, localSha, remoteSha))) {
-    const [aheadBy, behindBy] = await revListLeftRightCounts(
+    // revListLeftRightCounts(wt, remoteSha, localSha) returns [onlyInRemote, onlyInLocal].
+    const [behindBy, aheadBy] = await revListLeftRightCounts(
       wt,
       remoteSha,
       localSha,

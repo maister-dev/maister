@@ -1249,6 +1249,16 @@ async function preflightHostReadinessAndSource(
   };
 }
 
+export async function allocateAndPersistAdmittedRun(
+  connection: ExecutionDb,
+  preflight: AdmissionPreflightContext,
+): Promise<{ inserted: boolean; initialAssignmentId: string | null }> {
+  const built = await buildAdmittedRunRow(connection, preflight);
+  const alloc = await allocateLocalWorktreeIfNeeded(connection, preflight);
+
+  return persistAdmittedAgentRunTx(connection, preflight, alloc, built);
+}
+
 /**
  * Coordinate stages (c) worktree allocation and (d) atomic persistence under
  * event/materialization locks when required.
@@ -1270,14 +1280,7 @@ async function runAdmissionAllocation(
   let initialAssignmentId: string | null = null;
 
   const allocateAndPersist = async (connection: ExecutionDb) => {
-    const alloc = await allocateLocalWorktreeIfNeeded(connection, preflight);
-    const built = await buildAdmittedRunRow(connection, preflight);
-    const result = await persistAdmittedAgentRunTx(
-      connection,
-      preflight,
-      alloc,
-      built,
-    );
+    const result = await allocateAndPersistAdmittedRun(connection, preflight);
 
     initialAssignmentId = result.initialAssignmentId;
 
