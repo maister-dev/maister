@@ -987,8 +987,8 @@ Split into **Phase 10a** (`wss-gateway.ts` + `wss-read-relay.ts`) and **Phase 10
   ```
 - **Transaction & side-effect invariants:** Preserve exact PostgreSQL `FOR UPDATE` lock order in `hasActiveWssAckLease` (`owner` → `enrollment` → `delivery` → `credential`), `pg_notify` wake channel sequencing, WSS frame ordering, buffer/window limits (`25 MiB` multi-window transfers), and clean teardown/cancellation propagation. Remove the 3 `!` assertions in `wss-gateway.ts`.
 - **Explicit implementation tasks:**
-  - [ ] **Task 10.1:** Decompose `wss-gateway.ts` into `web/lib/execution-host/transports/wss-gateway/{types,connection-monitor,ledger-dispatch,object-transfer,domain-operations}.ts`, preserving `createExecutionHostWssGateway` signature and removing the 3 `!` assertions. *Logging:* Preserve all existing structured `pino` gateway connection, lease, upload, and reconciliation logs verbatim.
-  - [ ] **Task 10.2:** Decompose `wss-read-relay.ts` into `web/lib/execution-host/transports/wss-read-relay/{lease-and-ack,relay-dispatcher,multi-window}.ts`, preserving all 8 public exports and exact DB lock/transaction boundaries. *Logging:* Preserve all structured relay/ack/window diagnostics.
+  - [x] **Task 10.1:** Decompose `wss-gateway.ts` into `web/lib/execution-host/transports/wss-gateway/{types,connection-monitor,ledger-dispatch,object-transfer,domain-operations}.ts`, preserving `createExecutionHostWssGateway` signature and removing the 3 `!` assertions. *Logging:* Preserve all existing structured `pino` gateway connection, lease, upload, and reconciliation logs verbatim.
+  - [x] **Task 10.2:** Decompose `wss-read-relay.ts` into `web/lib/execution-host/transports/wss-read-relay/{lease-and-ack,relay-dispatcher,multi-window}.ts`, preserving all 8 public exports and exact DB lock/transaction boundaries. *Logging:* Preserve all structured relay/ack/window diagnostics.
 - **Exact validation commands:**
   - `pnpm --filter maister-web typecheck`
   - `pnpm --filter maister-web exec eslint --quiet lib/execution-host/transports/`
