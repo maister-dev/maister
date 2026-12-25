@@ -138,6 +138,8 @@ export default defineConfig([
       "src/managed-remote.ts",
       "src/prepare-owned-workspace.ts",
       "src/workspace-source.ts",
+      "src/workspace-prepare-api.ts",
+      "src/workspace-prepare/**",
       "src/git-policy.ts",
       "src/workspace-paths.ts",
     ],

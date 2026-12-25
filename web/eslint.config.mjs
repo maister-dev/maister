@@ -547,6 +547,8 @@ export default defineConfig([
       "lib/execution-host/transports/wss-gateway/types.ts",
       "lib/execution-host/transports/wss-gateway/ledger-dispatch.ts",
       "lib/execution-host/transports/wss-gateway/object-transfer.ts",
+      "lib/execution-host/client/types.ts",
+      "lib/execution-host/client/host-admin.ts",
       "lib/execution-host/workspace-prep-predicates.ts",
       "lib/supervisor-client.ts",
       "lib/scheduler/lock.ts",
