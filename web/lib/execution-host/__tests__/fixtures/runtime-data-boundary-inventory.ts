@@ -1965,12 +1965,12 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
-      "lib/services/runs.ts",
+      "lib/services/runs/flow-launch-workspace.ts",
       "manager-flow-state",
       "Read the retained revision installation resolved by admission for bounded workspace input capture.",
       [
         [
-          "executeFlowLaunch",
+          "materializeFlowWorkspaceAndCaptureInputs",
           "lib/execution-host/workspace-input-capture.ts#captureWorkspaceFlowAssets",
           "wrapper",
         ],
@@ -3061,7 +3061,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       [["handleFormHumanResponse", "lib/atomic.ts#atomicWriteJson", "wrapper"]],
     ),
     ...classified(
-      "lib/services/runs.ts",
+      "lib/services/runs/flow-launch-workspace.ts",
       "manager-flow-state",
       "form/HITL input artifacts (input-<step>.json) written for the runner under the web's runtime root",
       [
@@ -3996,9 +3996,8 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["assertTaskLaunchMaterializationReceipt", false],
     ["assertTaskLaunchBoundWorkspace", false],
   ]),
-  ...wrappers("lib/services/runs.ts", "repository-worktree", [
-    ["launchTasklessAgentCarrierRun", false],
-    ["launchAcceptedTaskRun", false],
+  ...wrappers("lib/services/runs/flow-launch-workspace.ts", "manager-flow-state", [
+    ["materializeFlowWorkspaceAndCaptureInputs", false],
   ]),
   ...wrappers("lib/agents/retry-allocation.ts", "repository-worktree", [
     ["allocateAgentRetryWorktree", false],

@@ -1,20 +1,26 @@
 import "server-only";
 
+import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { RunKind } from "@/lib/db/schema";
 import type { Db } from "@/lib/execution-host/db";
 import type { HostCapacityWaitReason } from "@/lib/execution-host/host-capacity";
+import type { SQL } from "drizzle-orm";
 
-import { and, count, inArray, isNull, sql } from "drizzle-orm";
+import { and, count, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { getDb } from "@/lib/db/client";
 import { runs } from "@/lib/db/schema";
+import { MaisterError } from "@/lib/errors";
 import {
   HOST_PRESSURED_REASON,
   localHostPressuredSince,
 } from "@/lib/execution-host/host-pressure";
 import { configuredAdditionalExecutionEndpoints } from "@/lib/execution-host/selected-endpoint";
 import { librarianConfig } from "@/lib/librarian/config";
+import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence";
 import { SLOT_HOLDING_RUN_STATUSES } from "@/lib/runs/run-status-sets";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { countTaskLaunchPreparationSlots } from "@/lib/tasks/launch-capacity";
 
 const log = pino({
@@ -78,6 +84,18 @@ export function assistantCapFromEnv(): number {
     process.env.MAISTER_MAX_CONCURRENT_ASSISTANTS,
     DEFAULT_ASSISTANT_CAP,
   );
+}
+
+export function maxConcurrentRunsCap(): number {
+  return capFromEnv();
+}
+
+export function maxConcurrentAgentRunsCap(): number {
+  return agentCapFromEnv();
+}
+
+export function maxConcurrentAssistantRunsCap(): number {
+  return assistantCapFromEnv();
 }
 
 export function capForPool(pool: SchedulerPool): number {
@@ -160,4 +178,153 @@ export async function countLiveRuns(
       ? await countTaskLaunchPreparationSlots(dbOrTx, pool)
       : 0)
   );
+}
+
+export type ScratchCapacityDecision = {
+  allowed: boolean;
+  cap: number;
+  liveCount: number;
+};
+
+export function scratchCapacityDecision(
+  liveCount: number,
+  cap: number,
+): ScratchCapacityDecision {
+  return {
+    allowed: liveCount < cap,
+    cap,
+    liveCount,
+  };
+}
+
+export type CapacityTx = {
+  execute: (query: SQL) => Promise<unknown>;
+  select: (fields: { count: SQL<number> }) => {
+    from: (table: typeof runs) => {
+      where: (
+        predicate: SQL | undefined,
+      ) => PromiseLike<Array<{ count: number }>>;
+    };
+  };
+};
+
+export type CapacityDb = {
+  transaction: <T>(fn: (tx: CapacityTx) => Promise<T>) => Promise<T>;
+};
+
+export async function assertScratchCapacityAvailable(
+  opts: { db?: Db | NodePgDatabase<Record<string, never>> | CapacityDb } = {},
+): Promise<ScratchCapacityDecision> {
+  const db = opts.db ?? getDb();
+
+  return db.transaction((tx) => assertScratchCapacityAvailableInTransaction(tx));
+}
+
+export async function assertScratchCapacityAvailableInTransaction(
+  tx: Pick<Db, "select" | "execute"> | CapacityTx,
+): Promise<ScratchCapacityDecision> {
+  assertUpgradeMaintenanceAllows("run_admission");
+  const cap = capFromEnv();
+  const dbTx = tx as Pick<Db, "select" | "execute">;
+
+  await takeSchedulerLock(dbTx);
+
+  const liveRows = await dbTx
+    .select({ count: count() })
+    .from(runs)
+    .where(
+      and(
+        // Assistant runs are on their own budget — keep them out of the
+        // flow/scratch capacity so they cannot exhaust delivery slots.
+        isNull(runs.localPackageId),
+        sql`(
+          (${inArray(runs.status, ["Running", "NeedsInput"])} AND ${inArray(runs.runKind, POOL_RUN_KINDS.flow)})
+          OR (
+            ${eq(runs.runKind, "scratch")}
+            AND ${eq(runs.status, "Pending")}
+            AND NOT EXISTS (
+              SELECT 1 FROM scratch_runs sr
+              WHERE sr.run_id = ${runs.id}
+                AND sr.pre_create_stage = 'blocked'
+            )
+          )
+        )`,
+      ),
+    );
+
+  const liveCount =
+    Number(liveRows[0]?.count ?? 0) +
+    (await countTaskLaunchPreparationSlots(dbTx, "flow"));
+  const decision = scratchCapacityDecision(liveCount, cap);
+
+  log.debug(
+    { liveCount: decision.liveCount, cap: decision.cap },
+    "scratch capacity cap-check",
+  );
+
+  if (!decision.allowed) {
+    throw new MaisterError(
+      "CONFLICT",
+      `scratch run capacity is full: liveCount=${liveCount}, cap=${cap}`,
+    );
+  }
+
+  return decision;
+}
+
+// The Studio AI assistant pool: project-less local-package assistant runs
+// (local_package_id set) counted against MAISTER_MAX_CONCURRENT_ASSISTANTS,
+// independent of the flow/scratch and agent budgets.
+export async function assertAssistantCapacityAvailable(
+  opts: { db?: Db | NodePgDatabase<Record<string, never>> | CapacityDb } = {},
+): Promise<ScratchCapacityDecision> {
+  const db = opts.db ?? getDb();
+
+  return db.transaction((tx) =>
+    assertAssistantCapacityAvailableInTransaction(tx),
+  );
+}
+
+/** Live Studio assistant runs (the separate assistant budget). The caller
+ * holds the scheduler lock. */
+export async function countLiveAssistantRuns(
+  tx: Pick<Db, "select"> | Pick<CapacityTx, "select">,
+): Promise<number> {
+  const liveRows = await (tx as Pick<Db, "select">)
+    .select({ count: count() })
+    .from(runs)
+    .where(
+      and(
+        inArray(runs.status, ["Running", "NeedsInput"]),
+        isNotNull(runs.localPackageId),
+      ),
+    );
+
+  return Number(liveRows[0]?.count ?? 0);
+}
+
+export async function assertAssistantCapacityAvailableInTransaction(
+  tx: Pick<Db, "select" | "execute"> | CapacityTx,
+): Promise<ScratchCapacityDecision> {
+  assertUpgradeMaintenanceAllows("run_admission");
+  const cap = assistantCapFromEnv();
+
+  await takeSchedulerLock(tx as Pick<Db, "execute">);
+
+  const liveCount = await countLiveAssistantRuns(tx);
+  const decision = scratchCapacityDecision(liveCount, cap);
+
+  log.debug(
+    { liveCount: decision.liveCount, cap: decision.cap },
+    "assistant capacity cap-check",
+  );
+
+  if (!decision.allowed) {
+    throw new MaisterError(
+      "CONFLICT",
+      `assistant run capacity is full: liveCount=${liveCount}, cap=${cap}`,
+    );
+  }
+
+  return decision;
 }

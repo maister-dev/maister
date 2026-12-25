@@ -1,0 +1,325 @@
+import "server-only";
+
+import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import type { Db as HostDb } from "@/lib/execution-host/db";
+import type { ClaimedScratchIdleResume } from "@/lib/scratch-runs/idle-resume";
+import type { SchedulerPool } from "@/lib/scheduler/capacity";
+
+import pino from "pino";
+
+import { getDb } from "@/lib/db/client";
+import { isMaisterError } from "@/lib/errors";
+import { upgradeMaintenanceEngaged } from "@/lib/maintenance/upgrade-fence";
+import {
+  clearC2Claim,
+  giveUpC2Task,
+  isTerminalLaunchRefusal,
+} from "@/lib/scheduler/c2-eligibility";
+
+import { taskLaunchPromotionOutcome } from "./promotion-candidates";
+import { claimNextPromotionInTx } from "./promotion-claim";
+
+const log = pino({
+  name: "scheduler",
+  level: process.env.LOG_LEVEL ?? "info",
+});
+
+// A dispatch callback MAY hand back its promise: `promoteNextPending` attaches
+// the only catch (see `dispatch` below), so an override must RETURN what it
+// starts rather than discard it with `void`.
+export type DispatchFn = (runId: string) => void | Promise<void>;
+
+export type PromoteNextPendingOptions = {
+  db?: HostDb | NodePgDatabase<Record<string, never>> | Pick<HostDb, "select" | "transaction">;
+  runFlow?: DispatchFn;
+  resumeRun?: DispatchFn;
+  // M34: which budget pool to promote within (default flow).
+  pool?: SchedulerPool;
+  startAgentRun?: DispatchFn;
+  // The respawn half of a scratch idle resume the C3 gate claimed.
+  resumeScratchRun?: (
+    runId: string,
+    claim: ClaimedScratchIdleResume,
+  ) => void | Promise<void>;
+  // Initial owned session create for a prepared host-owned Scratch Run promoted
+  // from Pending -> Running by C1.
+  createScratchRun?: (
+    runId: string,
+    leaseToken: string,
+  ) => void | Promise<void>;
+  // ADR-121 (T13, C2): the heavy fresh-Backlog-task launcher, dispatched OUTSIDE
+  // the scheduler lock (worktree-first).
+  launchRun?: (taskId: string) => Promise<{ runId: string; status: string }>;
+};
+
+export async function promoteNextPending(
+  opts: PromoteNextPendingOptions = {},
+): Promise<{ promotedRunId: string | null; taskLaunchProgress?: boolean }> {
+  const db = (opts.db ?? getDb()) as HostDb;
+  const pool: SchedulerPool = opts.pool ?? "flow";
+
+  if (pool === "librarian") {
+    const { promoteNextLibrarianTurn } = await import("@/lib/librarian/pool");
+
+    return promoteNextLibrarianTurn({ db });
+  }
+
+  if (upgradeMaintenanceEngaged()) {
+    log.info(
+      { pool, reason: "upgrade_maintenance_fence" },
+      "promoteNextPending → no promotion while the upgrade maintenance fence is engaged",
+    );
+
+    return { promotedRunId: null };
+  }
+
+  const runFlowFn: DispatchFn =
+    opts.runFlow ??
+    (async (id: string) => {
+      const m = await import("@/lib/flows/runner");
+
+      await m.runFlow(id);
+    });
+  const resumeFn: DispatchFn =
+    opts.resumeRun ??
+    (async (id: string) => {
+      const m = await import("@/lib/runs/recover");
+
+      await m.driveResume(id);
+    });
+  const startAgentFn: DispatchFn =
+    opts.startAgentRun ??
+    (async (id: string) => {
+      const m = await import("@/lib/agents/launch");
+
+      await m.startAgentSession(id, { db });
+    });
+  const resumeScratchFn =
+    opts.resumeScratchRun ??
+    (async (id: string, claim: ClaimedScratchIdleResume) => {
+      const [{ driveScratchIdleResume }, { createExecutionHosts }] =
+        await Promise.all([
+          import("@/lib/scratch-runs/idle-resume"),
+          import("@/lib/execution-host"),
+        ]);
+
+      await driveScratchIdleResume({
+        db,
+        hosts: createExecutionHosts({ db }),
+        runId: id,
+        assignmentId: claim.assignmentId,
+        observed: claim.observed,
+      });
+    });
+  const createScratchFn =
+    opts.createScratchRun ??
+    (async (id: string, leaseToken: string) => {
+      const m = await import("@/lib/scratch-runs/owned-create-dispatch");
+
+      await m.dispatchOwnedScratchCreate(id, { db, leaseToken });
+    });
+  const launchC2Fn = opts.launchRun;
+
+  const { decision, revokedAgentResumes } = await claimNextPromotionInTx(
+    db,
+    pool,
+  );
+
+  if (revokedAgentResumes.length > 0) {
+    const { finalizeRevokedIdleAgentRun } =
+      await import("@/lib/agents/finalization");
+
+    for (const revoked of revokedAgentResumes) {
+      await finalizeRevokedIdleAgentRun(revoked.runId, {
+        db,
+        reason: revoked.reason,
+      }).catch((err: unknown) => {
+        log.warn(
+          {
+            runId: revoked.runId,
+            hostId: revoked.hostId,
+            reason: revoked.reason,
+            errorType: err instanceof Error ? err.name : "unknown",
+          },
+          "failed to finalize agent run after resume authorization revocation",
+        );
+      });
+    }
+  }
+
+  if (!decision) {
+    log.debug({ pool }, "promoteNextPending → nothing to promote");
+
+    return { promotedRunId: null };
+  }
+
+  if (decision.kind === "task_intent") {
+    const { driveClaimedTaskLaunchIntent } =
+      await import("@/lib/tasks/launch-dispatch");
+
+    await driveClaimedTaskLaunchIntent(db, decision.claim);
+
+    return taskLaunchPromotionOutcome(db, decision.claim.intentId);
+  }
+  if (decision.kind === "task_bound") {
+    const { dispatchBoundTaskLaunchIntent } =
+      await import("@/lib/tasks/launch-dispatch");
+
+    await dispatchBoundTaskLaunchIntent(db, decision.intentId);
+
+    return taskLaunchPromotionOutcome(db, decision.intentId);
+  }
+
+  if (decision.kind === "c2") {
+    const candidate = decision.candidate;
+
+    if (!launchC2Fn) {
+      try {
+        const { enqueueQualifiedAutomaticTaskLaunch } =
+          await import("@/lib/tasks/launch-automatic-enqueue");
+        const intent = await enqueueQualifiedAutomaticTaskLaunch(
+          db,
+          candidate.taskId,
+        );
+
+        log.info(
+          {
+            taskId: candidate.taskId,
+            intentId: intent?.intentId ?? null,
+            basis: intent?.basis ?? null,
+            state: intent?.state ?? null,
+          },
+          "automatic task acceptance reconciled",
+        );
+      } catch (error) {
+        log.warn(
+          {
+            taskId: candidate.taskId,
+            code: isMaisterError(error) ? error.code : "UNKNOWN",
+            reason: isMaisterError(error)
+              ? error.details?.reason
+              : "automatic_acceptance_failed",
+          },
+          "automatic task acceptance deferred",
+        );
+        await clearC2Claim(db, candidate.taskId);
+
+        return { promotedRunId: null };
+      }
+      await clearC2Claim(db, candidate.taskId);
+
+      return promoteNextPending({ ...opts, db });
+    }
+    const doLaunch = async (): Promise<string | null> => {
+      try {
+        const res = await launchC2Fn(candidate.taskId);
+
+        await clearC2Claim(db, candidate.taskId);
+        log.info(
+          { taskId: candidate.taskId, runId: res.runId, status: res.status },
+          "promoteNextPending → C2 launched fresh Backlog run",
+        );
+
+        return res.runId;
+      } catch (err) {
+        await clearC2Claim(db, candidate.taskId);
+
+        if (isTerminalLaunchRefusal(err)) {
+          await giveUpC2Task(db, candidate, {
+            reason: "auto_launch_stale_flow",
+            detail: err instanceof Error ? err.message : String(err),
+          });
+        } else {
+          log.warn(
+            {
+              taskId: candidate.taskId,
+              err: err instanceof Error ? err.message : String(err),
+            },
+            "promoteNextPending → C2 launch refused (transient) — claim cleared, re-eligible next tick",
+          );
+        }
+
+        return null;
+      }
+    };
+
+    const runId = await doLaunch();
+
+    return { promotedRunId: runId };
+  }
+
+  // Single fire-and-forget dispatch wrapper attaching the unhandled-rejection
+  // catch for both sync throws and async rejections in one microtask.
+  const dispatch = (fn: DispatchFn, runId: string, message: string) => {
+    const onFailure = (err: unknown) => {
+      log.error(
+        {
+          err: err instanceof Error ? err.message : String(err),
+          promotedRunId: runId,
+        },
+        message,
+      );
+    };
+
+    queueMicrotask(() => {
+      try {
+        void Promise.resolve(fn(runId)).catch(onFailure);
+      } catch (err) {
+        onFailure(err);
+      }
+    });
+  };
+
+  if (decision.kind === "scratch_create") {
+    log.info(
+      { runId: decision.id },
+      "[scheduler] promoting ready scratch run to owned session create",
+    );
+    const { leaseToken } = decision;
+
+    dispatch(
+      (id) => createScratchFn(id, leaseToken),
+      decision.id,
+      "promoteNextPending createScratchRun dispatch failed",
+    );
+
+    return { promotedRunId: decision.id };
+  }
+
+  if (decision.isScratchResume) {
+    log.info(
+      { runId: decision.id },
+      "[scheduler] promoting queued scratch resume",
+    );
+    const { scratchClaim } = decision;
+
+    dispatch(
+      (id) => resumeScratchFn(id, scratchClaim),
+      decision.id,
+      "promoteNextPending scratch idle resume dispatch failed",
+    );
+  } else if (decision.isAgent) {
+    log.info({ runId: decision.id }, "[scheduler] promoting queued agent run");
+    dispatch(
+      startAgentFn,
+      decision.id,
+      "promoteNextPending startAgentRun dispatch failed",
+    );
+  } else if (decision.isResume) {
+    log.info({ runId: decision.id }, "[scheduler] promoting queued resume");
+    dispatch(
+      resumeFn,
+      decision.id,
+      "promoteNextPending resumeRun dispatch failed",
+    );
+  } else {
+    log.info({ promotedRunId: decision.id }, "promoteNextPending → promoting");
+    dispatch(
+      runFlowFn,
+      decision.id,
+      "promoteNextPending runFlow dispatch failed",
+    );
+  }
+
+  return { promotedRunId: decision.id };
+}

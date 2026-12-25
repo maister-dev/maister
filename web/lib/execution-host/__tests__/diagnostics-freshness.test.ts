@@ -40,7 +40,7 @@ const FRESHNESS_CLASSES: Record<string, FreshnessClass> = {
   "lib/execution-host/owned-session-create.ts": "fresh",
   "lib/execution-host/registrar.ts": "fresh",
   "lib/flows/graph/runner/capabilities.ts": "fresh",
-  "lib/services/runs.ts": "fresh",
+  "lib/services/runs/flow-launch-resolve.ts": "fresh",
 };
 
 // Calls that forward a caller's options instead of choosing a class themselves.

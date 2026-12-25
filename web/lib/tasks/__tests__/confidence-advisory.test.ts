@@ -39,10 +39,18 @@ describe("INV-5: triage_confidence is advisory (never read by admission/launch)"
   it("no admission/launch/scheduler module references triage_confidence", () => {
     const scanned: string[] = [];
     const hitlFiles = collectTsFiles("lib/services/hitl");
+    const schedulerFiles = collectTsFiles("lib/scheduler").filter(
+      (rel) => !rel.includes("/__tests__/") && !rel.endsWith(".test.ts"),
+    );
 
     expect(hitlFiles.length).toBeGreaterThan(0);
+    expect(schedulerFiles.length).toBeGreaterThan(0);
 
-    for (const rel of [...ADMISSION_PATHS, ...hitlFiles]) {
+    const uniquePaths = Array.from(
+      new Set([...ADMISSION_PATHS, ...hitlFiles, ...schedulerFiles]),
+    );
+
+    for (const rel of uniquePaths) {
       const path = resolve(process.cwd(), rel);
 
       if (!existsSync(path)) continue;
