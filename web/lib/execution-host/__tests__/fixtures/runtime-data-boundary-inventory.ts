@@ -374,7 +374,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       [["inspectProcessGroup", "node:child_process.execFile", "spawn", "ps"]],
     ),
     ...classified(
-      "lib/agents/finalization.ts",
+      "lib/agents/finalization/post-commit-cleanup.ts",
       "repository-worktree",
       "Accepted terminal cleanup uses the same physical preparation owner before removing its plain runtime overlay",
       [
@@ -1481,7 +1481,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       [["resolveFacadeLaunch", "node:fs.existsSync", "stat"]],
     ),
     ...classified(
-      "lib/agents/finalization.ts",
+      "lib/agents/finalization/context-and-evidence.ts",
       "repository-worktree",
       "worktree, repository, package and capability materialization on the shared checkout — Stage C repository cut",
       [["pathIsDirectory", "node:fs/promises.stat", "stat"]],
@@ -4169,13 +4169,11 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
   ...wrappers("../runtime/facade-launch.ts", "repository-worktree", [
     ["resolveFacadeLaunch", false],
   ]),
-  ...wrappers("lib/agents/finalization.ts", "repository-worktree", [
-    ["finalizeAgentRun", false],
-    ["finalizeRevokedIdleAgentRun", false],
-    ["prepareAgentRunFinalization", false],
-    ["prepareCheckpointedAgentFailure", false],
-    ["prepareUndispatchedAgentFailure", false],
-  ]),
+  ...wrappers(
+    "lib/agents/finalization/context-and-evidence.ts",
+    "repository-worktree",
+    [["prepareFinalizationEvidence", false]],
+  ),
   ...wrappers("lib/agents/flow-binding.ts", "repository-worktree", [
     ["resolveFlowBoundAgent", false],
   ]),
