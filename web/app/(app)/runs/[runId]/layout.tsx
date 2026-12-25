@@ -1,12 +1,7 @@
-import { requireLocalProjectPath } from "@/lib/project-source";
 import type { EnforcementSnapshotEntry } from "@/lib/db/schema";
-import type { FlowResultDegradationCode } from "@/lib/runs/flow-result-dto";
 import type { ResultStatus } from "@/lib/run-results/types";
 import type { ReactElement, ReactNode } from "react";
-import type { NativeInputInspection } from "@/lib/orchestrator/native-input-read";
-import type { ReviewedPromotionSource } from "@/lib/runs/promotion-operation";
 
-import { and, eq, inArray } from "drizzle-orm";
 import Link from "next/link";
 import { getLocale, getTranslations } from "next-intl/server";
 import { notFound, redirect } from "next/navigation";
@@ -14,23 +9,14 @@ import {
   ArrowRightIcon,
   ExclamationTriangleIcon,
 } from "@heroicons/react/24/outline";
-import pino from "pino";
 
 import { ResultWorkspace } from "@/components/product-workspace/result-workspace";
-import { loadProductTaskHandoff } from "@/lib/product-workspace/task-material";
-import { listProductArtifactLinks } from "@/lib/product-workspace/artifact-read";
-import { getWorkspaceMode } from "@/lib/product-workspace/preferences";
-import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import { RunTranscriptHistory } from "@/components/runs/run-transcript-history";
-import { loadTaskLaunchIntegrityLimit } from "@/lib/tasks/launch-events";
 import { RunFindingsPanel } from "@/components/runs/run-findings-panel";
 import { NativeInputInspectionPanel } from "@/components/runs/native-input-inspection";
-import { loadNativeInputForUser } from "@/lib/orchestrator/native-input-read";
-import { loadRunScheduledRequest } from "@/lib/agents/activity-queries";
 import { ScheduledRequestEvidence } from "@/components/agents/scheduled-request-evidence";
 import { AgentRetryControl } from "@/components/agents/agent-retry-control";
 import { RunOutcome, type RunNextAction } from "@/components/runs/run-outcome";
-import { loadOperationalOutcome } from "@/lib/run-results/operational-projection";
 import { WorkspaceIntegrityNotice } from "@/components/runs/workspace-integrity-notice";
 import { OperationalRunResult } from "@/components/runs/operational-run-result";
 import {
@@ -41,11 +27,6 @@ import {
   REVIEW_REWORK_CLAIM_DECISION,
   TURN_LOST_DECISION,
 } from "@/lib/flows/graph/attempt-decisions";
-import { readServerClockMs } from "@/lib/server-clock";
-import { getDb } from "@/lib/db/client";
-import { readPersonalReviewAnswer } from "@/lib/services/personal-hitl-review";
-import { loadRunTimings } from "@/lib/queries/run-timing";
-import { loadRunPublicResult } from "@/lib/runs/run-result-dto";
 import {
   RunPublicResultPanel,
   type RunPublicResultLabels,
@@ -59,7 +40,6 @@ import { type FlowGraphViewLabels } from "@/components/board/flow-graph-view";
 import { FlowGraphViewSection } from "@/components/board/flow-graph-view-section";
 import {
   CapabilityProfilePanel,
-  type CapabilityProfileNodeView,
   type CapabilityProfilePanelLabels,
 } from "@/components/board/panels/capability-profile-panel";
 import {
@@ -76,7 +56,6 @@ import {
   type TimelineLabels,
 } from "@/components/board/run-timeline";
 import { RunRecoverActions } from "@/components/runs/run-recover-actions";
-import { loadFailedNodeRestartTarget } from "@/lib/runs/failed-node-restart";
 import {
   TerminalCauseNotice,
   type TerminalCauseLabels,
@@ -87,7 +66,7 @@ import {
   shouldRenderAgentRunCenter,
 } from "@/components/runs/agent-run-center";
 import { AgentRunTranscript } from "@/components/runs/agent-run-transcript";
-import { isLiveRunStatus } from "@/lib/runs/live-inspector";
+import { formatRunDuration, isLiveRunStatus } from "@/lib/runs/live-inspector";
 import {
   FlowRunCenter,
   type FlowRunCenterLabels,
@@ -95,14 +74,9 @@ import {
 import { LiveRunInspector } from "@/components/runs/live-run-inspector";
 import { RunWaitCard } from "@/components/runs/run-wait-card";
 import { RunAutonomousDecisions } from "@/components/runs/run-autonomous-decisions";
-import { latestRunWaitId } from "@/lib/waits/session";
 import { RunLiveRefresh } from "@/components/runs/run-live-refresh";
 import { RunPeekController } from "@/components/runs/run-peek-controller";
 import { AttentionPageScope } from "@/components/attention/attention-page-scope";
-import {
-  readRunAttentionProjects,
-  readRunPeekChildren,
-} from "@/lib/runs/peek-read-model";
 import {
   type RunInspectorAction,
   type RunInspectorChangeSummary,
@@ -124,7 +98,6 @@ import { RunShell, type RunShellLabels } from "@/components/runs/run-shell";
 import { ExecutionPolicyBadge } from "@/components/runs/execution-policy-badge";
 import {
   ReviewPanel,
-  type ReviewPanelDiff,
   type ReviewPanelLabels,
 } from "@/components/runs/review-panel";
 import FileTree, {
@@ -144,107 +117,27 @@ import { WorkbenchPanel } from "@/components/workbench/workbench-panel";
 import { type WorkbenchTabsLabels } from "@/components/workbench/workbench-tabs";
 import {
   hasActiveGlobalRole,
-  getProjectRole,
   getSessionUser,
   projectRolesForActions,
 } from "@/lib/authz";
-import { lockProjectReadGrant, lockProjectRepositoryReadGrant } from "@/lib/project-action-authority";
 import { RunKnowledgeNavigation } from "@/components/brain/run-knowledge-navigation";
 import { LessonExtraction } from "@/components/brain/lesson-extraction";
 import { isSettledRunStatus } from "@/lib/runs/run-status-sets";
-import { hitlRequests, workspaces } from "@/lib/db/schema";
-import { projectSessionRunStructuredAsk } from "@/lib/services/structured-ask-references";
-import { structuredAskDeclaration } from "@/lib/structured-ask";
-import { isMaisterError, MaisterError } from "@/lib/errors";
-import {
-  readAddressedWorkspacePublicationTarget,
-  readAddressedWorkspaceStatus,
-} from "@/lib/execution-host/workspace-preparation";
-import {
-  assertRunKnowledgeDisclosure,
-  isRunKnowledgeUnavailable,
-} from "@/lib/brain/knowledge-run-disclosure";
-import { loadRunInjectedMemoryForViewer } from "@/lib/brain/injected-memory-read";
-import {
-  authorizeProjectScratchRun,
-  isRunUnavailableError,
-} from "@/lib/scratch-runs/visibility";
 import { RunSourceUnavailable } from "@/components/runs/run-source-unavailable";
-import {
-  buildPreparedDiffCacheEntry,
-  getCachedPreparedDiff,
-  setCachedPreparedDiff,
-} from "@/lib/diff/cache";
-import { prepareDiff, prepareDiffSummary } from "@/lib/diff/prepare";
-import { readAddressedReviewSource } from "@/lib/runs/review-source";
 import { reposRoot, worktreesRoot } from "@/lib/instance-config";
 import {
   formatProjectRepoPath,
   formatRunWorktreePath,
 } from "@/lib/project-path-display";
-import { compileManifest } from "@/lib/flows/graph/compile";
-import { buildFlowNodeTooltipsFromManifest } from "@/lib/flows/graph/node-tooltips";
-import { isFlowReviewGate } from "@/lib/flows/review-gate";
-import { nextPendingTask } from "@/lib/inbox/next-pending-task";
 import {
   planReviewDecisionFromSchema,
   planReviewParentFromSchema,
 } from "@/lib/flows/plan-review-view";
-import {
-  getReviewGateThreadCounts,
-  type ReviewThreadCounts,
-} from "@/lib/review-comments/run-diff-source";
 import { PENDING_HITL_RUN_STATUS } from "@/lib/services/hitl";
-import { presentationLayout } from "@/lib/flows/graph/presentation-layout";
-import { buildGraphTopology } from "@/lib/queries/flow-graph-view";
-import {
-  getRunNodeStatusesFromTimeline,
-  type RunNodeStatuses,
-} from "@/lib/queries/run-node-status";
-import { loadRunManifest } from "@/lib/queries/run-manifest";
-import {
-  getFlowRunVerification,
-  getRunReadiness,
-} from "@/lib/queries/readiness";
-import {
-  getRunCapabilityProfiles,
-  getRunDetail,
-  lifecycleActionsForViewer,
-  getRunResolvedCapabilitySet,
-  getRunSettings,
-  getRunTimelineAndCostSummary,
-} from "@/lib/queries/run";
-import { getRunPackageProvenance } from "@/lib/local-packages/versions";
+import { loadRunDetailLayoutData } from "@/lib/queries/run-detail/run-detail-loader";
 import { buildCostSummaryFacts } from "@/lib/runs/cost-summary-facts";
-import {
-  diffNameStatus,
-  diffRange,
-  resolveBaseCommit,
-  resolveBaseRef,
-  resolveRefSha,
-  statusPorcelain,
-} from "@/lib/worktree";
 import { RunSyncAttempt } from "@/components/runs/run-sync-attempt";
-import {
-  buildRunSyncPanelData,
-  loadLatestRunSyncAttempt,
-} from "@/lib/runs/sync-panel-data";
-import { loadAddressedRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { gitPanelHref } from "@/lib/workbench-git/panel-link";
-import {
-  deliveryPolicyFromLegacyPromotionMode,
-  type DeliveryPolicy,
-  type DeliveryPolicyStrategy,
-} from "@/lib/runs/delivery-policy";
-import {
-  computeDirtySummary,
-  type DirtySummary,
-} from "@/lib/runs/dirty-resolution";
-import {
-  buildFlowRunResultReadModel,
-  readOptionalRunEvidence,
-} from "@/lib/runs/flow-result-read-model";
-import { getRunChangeSummary } from "@/lib/runs/change-summary";
 import {
   deriveInspectorActions,
   type InspectorActionId,
@@ -258,250 +151,10 @@ import { GateChatPanel } from "@/components/runs/gate-chat-panel";
 import { AutoPromotionPanel } from "@/components/runs/auto-promotion-panel";
 import { CutoverFailureBanner } from "@/components/runs/cutover-failure-banner";
 
-const log = pino({
-  name: "run-detail-layout",
-  level: process.env.LOG_LEVEL ?? "info",
-});
-
 type LayoutProps = {
   children: ReactNode;
   params: Promise<{ runId: string }>;
 };
-
-type RunDetailForReview = Awaited<ReturnType<typeof getRunDetail>> & object;
-
-// Resolve the ReviewPanel props for a workspace-backed run at `Review`. Legacy-row safe
-// (§3.6): null branch metadata is filled from project defaults / merge-base;
-// when no safe diff base can be derived the panel renders the relaunch state.
-const EMPTY_DIFF: ReviewPanelDiff = {
-  files: [],
-  perFile: [],
-  truncated: false,
-};
-
-type ReviewPanelData = {
-  baseBranch: string | null;
-  baseCommit: string | null;
-  targetBranch: string | null;
-  reviewedTargetCommit: string | null;
-  promotionMode: DeliveryPolicyStrategy;
-  deliveryPolicy: DeliveryPolicy;
-  diff: ReviewPanelDiff;
-  driftDetected: boolean;
-  legacyNeedsRelaunch: boolean;
-  reviewedSource?: ReviewedPromotionSource;
-  addressedReviewUnavailable?: boolean;
-  addressedDirty?: boolean;
-};
-
-async function buildAddressedReviewPanelData(
-  detail: RunDetailForReview,
-): Promise<ReviewPanelData> {
-  const targetBranch = detail.targetBranch ?? detail.projectMainBranch;
-  const deliveryPolicy =
-    detail.deliveryPolicySnapshot ??
-    deliveryPolicyFromLegacyPromotionMode({
-      projectPromotionMode: detail.promotionMode,
-      projectMainBranch: targetBranch,
-    });
-  const db = getDb();
-  const [workspace] = await db
-    .select()
-    .from(workspaces)
-    .where(eq(workspaces.runId, detail.runId));
-
-  if (
-    !workspace ||
-    workspace.executionWorkspaceId !== detail.addressedCheckout?.handle
-  )
-    throw new MaisterError(
-      "CONFLICT",
-      "The selected workspace changed during Review",
-    );
-  const { workspace: before } = await readAddressedWorkspaceStatus(
-    db,
-    workspace,
-  );
-  const [source, target] = await Promise.all([
-    readAddressedReviewSource({
-      db,
-      workspace,
-      signal: AbortSignal.timeout(8_000),
-    }),
-    deliveryPolicy.strategy === "publish_branch" || !workspace.projectId
-      ? null
-      : readAddressedWorkspacePublicationTarget(db, workspace, {
-          remoteId: workspace.projectId,
-          targetRef: `refs/heads/${targetBranch}`,
-        }),
-  ]);
-  const { workspace: after, workingTree } = await readAddressedWorkspaceStatus(
-    db,
-    workspace,
-  );
-
-  if (!before.observedCommit || before.observedCommit !== after.observedCommit)
-    throw new MaisterError(
-      "CONFLICT",
-      "The selected workspace HEAD changed during Review",
-    );
-
-  return {
-    baseBranch: detail.baseBranch,
-    baseCommit: source.baseCommit,
-    targetBranch,
-    reviewedTargetCommit: target?.priorTarget ?? null,
-    addressedDirty: workingTree !== "clean",
-    promotionMode: deliveryPolicy.strategy,
-    deliveryPolicy,
-    diff: await prepareDiff(source.diff, source.truncated),
-    driftDetected: false,
-    legacyNeedsRelaunch: false,
-    reviewedSource: {
-      head: before.observedCommit,
-      fingerprint: source.fingerprint,
-    },
-  };
-}
-
-async function buildReviewPanelData(
-  detail: RunDetailForReview,
-): Promise<ReviewPanelData> {
-  const targetBranch = detail.targetBranch ?? detail.projectMainBranch;
-  const deliveryPolicy =
-    detail.deliveryPolicySnapshot ??
-    deliveryPolicyFromLegacyPromotionMode({
-      projectPromotionMode: detail.promotionMode,
-      projectMainBranch: targetBranch,
-    });
-  const promotionMode = deliveryPolicy.strategy;
-
-  const worktreePath = requireLocalProjectPath(detail.worktreePath, "app/(app)/runs/[runId]/layout");
-  // The diff base: the EXACT commit the run forked from (a stable point — the
-  // target branch may have advanced since), else the recorded base branch, else
-  // the merge-base of the run branch against the project main branch (M11b).
-  let diffBaseRef: string;
-
-  if (detail.baseCommit) {
-    diffBaseRef = detail.baseCommit;
-  } else if (detail.baseBranch) {
-    diffBaseRef = detail.baseBranch;
-  } else {
-    try {
-      diffBaseRef = await resolveBaseRef({
-        worktreePath,
-        branch: detail.branch,
-        mainBranch: detail.projectMainBranch,
-      });
-    } catch {
-      // A pre-M18 run whose diff base cannot be derived → relaunch to promote.
-      return {
-        baseBranch: detail.baseBranch,
-        baseCommit: detail.baseCommit,
-        targetBranch: null,
-        reviewedTargetCommit: null,
-        promotionMode,
-        deliveryPolicy,
-        diff: EMPTY_DIFF,
-        driftDetected: false,
-        legacyNeedsRelaunch: true,
-      };
-    }
-  }
-
-  const [baseSha, headSha] = await Promise.all([
-    detail.baseCommit
-      ? Promise.resolve(detail.baseCommit)
-      : resolveRefSha(worktreePath, diffBaseRef).catch(() => null),
-    resolveRefSha(worktreePath, detail.branch).catch(() => null),
-  ]);
-  const cacheKey =
-    baseSha && headSha
-      ? `sha:${detail.worktreePath}:${baseSha}:${headSha}`
-      : null;
-  const cached = cacheKey ? getCachedPreparedDiff(cacheKey) : undefined;
-  let diff: ReviewPanelDiff;
-
-  if (cached) {
-    diff = cached.prepared;
-  } else {
-    const effectiveBase = baseSha ?? diffBaseRef;
-    const effectiveHead = headSha ?? detail.branch;
-    const [{ text: rawDiff, truncated }, nameStatus] = await Promise.all([
-      diffRange({
-        worktreePath,
-        baseRef: effectiveBase,
-        branch: effectiveHead,
-      }),
-      baseSha && headSha
-        ? diffNameStatus({
-            worktreePath,
-            baseRef: baseSha,
-            branch: headSha,
-          }).catch(() => null)
-        : Promise.resolve(null),
-    ]);
-
-    try {
-      const prepared = await prepareDiff(rawDiff, truncated);
-
-      diff = prepared;
-      if (cacheKey && nameStatus) {
-        setCachedPreparedDiff(
-          cacheKey,
-          buildPreparedDiffCacheEntry({ nameStatus, prepared }),
-        );
-      }
-    } catch (err) {
-      if (isMaisterError(err)) throw err;
-
-      const summary = prepareDiffSummary(rawDiff, truncated);
-
-      log.warn(
-        {
-          runId: detail.runId,
-          err: err instanceof Error ? err.message : String(err),
-          fileCount: summary.files.length,
-        },
-        "review panel diff preparation failed — degrading to summary without rich bundles",
-      );
-      diff = {
-        files: summary.files,
-        perFile: [],
-        truncated: summary.truncated,
-      };
-    }
-  }
-
-  // The live target HEAD this surface is reviewed against — carried into the
-  // promote payload as the optimistic-concurrency drift token (§3.7). Drift is
-  // detected SERVER-SIDE at promote time (live HEAD ≠ this token), then the
-  // panel flips to the drift state — it is never pre-computed at render.
-  let reviewedTargetCommit: string | null = null;
-
-  if (promotionMode !== "publish_branch") {
-    try {
-      reviewedTargetCommit = await resolveBaseCommit({
-        projectRepoPath: requireLocalProjectPath(detail.projectRepoPath, "app/(app)/runs/[runId]/layout"),
-        baseRef: targetBranch,
-      });
-    } catch {
-      reviewedTargetCommit = null;
-    }
-  }
-
-  return {
-    baseBranch: detail.baseBranch ?? diffBaseRef,
-    baseCommit: detail.baseCommit,
-    targetBranch,
-    reviewedTargetCommit,
-    promotionMode,
-    deliveryPolicy,
-    diff,
-    driftDetected: false,
-    legacyNeedsRelaunch: false,
-  };
-}
 
 function offersTakeover(schema: unknown): boolean {
   if (!schema || typeof schema !== "object") return false;
@@ -525,18 +178,6 @@ function staleSummaryText(
 
 function formatTokens(locale: string, value: number): string {
   return new Intl.NumberFormat(locale).format(value);
-}
-
-function formatDuration(durationMs: number | null): string {
-  if (durationMs === null) return "-";
-  const seconds = Math.round(durationMs / 1000);
-
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.round(seconds / 60);
-
-  if (minutes < 60) return `${minutes}m`;
-
-  return `${Math.round(minutes / 60)}h`;
 }
 
 function workbenchRunStatus(status: string): WorkbenchRunStatus {
@@ -586,117 +227,93 @@ export default async function RunDetailLayout({
 
   if (!user) redirect("/login");
 
-  const detail = await getRunDetail(runId);
+  const loaded = await loadRunDetailLayoutData(user, runId);
 
-  if (!detail) notFound();
+  if (loaded.kind === "not_found") notFound();
+  if (loaded.kind === "source_unavailable") return RunSourceUnavailable();
 
-  try {
-    await authorizeProjectScratchRun(getDb(), runId, user.id, "readBoard", {
-      allowMissingScratchRowForNonScratch: true,
-      authMode: "session",
-    });
-  } catch (error) {
-    if (
-      isRunUnavailableError(error) ||
-      (isMaisterError(error) && error.code === "UNAUTHORIZED")
-    ) {
-      notFound();
-    }
-    throw error;
-  }
-
-  const role =
-    user.role === "admin"
-      ? "owner"
-      : await getProjectRole(user.id, detail.projectId);
-
-  // Hide existence from non-members (mirrors the project board page).
-  if (!role) notFound();
-  try {
-    await assertRunKnowledgeDisclosure(
-      getDb(),
-      { kind: "user", userId: user.id },
-      runId,
-    );
-  } catch (error) {
-    if (isRunKnowledgeUnavailable(error)) return RunSourceUnavailable();
-    throw error;
-  }
-  const structuredAskIds = detail.pendingHitls
-    .filter(({ schema }) => structuredAskDeclaration(schema) !== undefined)
-    .map(({ hitlRequestId }) => hitlRequestId);
-  const structuredAsks = new Map<string, NonNullable<Awaited<ReturnType<typeof projectSessionRunStructuredAsk>>>>();
-  if (structuredAskIds.length) {
-    const db = getDb();
-    const rows = await db.select({ id: hitlRequests.id, schema: hitlRequests.schema, response: hitlRequests.response })
-      .from(hitlRequests).where(and(eq(hitlRequests.runId, runId), inArray(hitlRequests.id, structuredAskIds)));
-    await Promise.all(rows.map(async ({ id, schema, response }) => {
-      const definition = await projectSessionRunStructuredAsk(db, user.id, { runId, projectId: detail.projectId }, schema, response);
-
-      if (definition) structuredAsks.set(id, definition);
-    }));
-  }
-  const waitId =
-    detail.runKind === "flow" ? await latestRunWaitId(detail.runId) : null;
-
-  const canAct = role === "owner" || role === "admin" || role === "member";
-  // The consensus draft download serves agent output that can quote repository
-  // files; its payload route requires `readRepoFiles`, so the link follows it.
-  const canReadRepoFiles = projectRolesForActions(["readRepoFiles"]).includes(
+  const {
+    detail,
     role,
-  );
-  const [t, locale, mode, tAsk, personalReview] = await Promise.all([
+    canAct,
+    canReadRepoFiles,
+    structuredAsks,
+    waitId,
+    personalReview,
+    productPresentation,
+    productRunner,
+    nativeInput,
+    artifactLinks,
+    handoff,
+    scheduledRequest,
+    timeline,
+    costSummary,
+    settings,
+    capabilityProfiles,
+    capabilityNodes,
+    resolvedSet,
+    evidence,
+    verification,
+    packageProvenance,
+    initialChildPage,
+    publicResult,
+    isOperational,
+    operational,
+    admissionLimit,
+    flowGraph,
+    hasReviewGate,
+    dirtySummary,
+    reviewGateCounts,
+    showReview,
+    reviewData,
+    reviewReadiness,
+    syncAttempt,
+    syncPanel,
+    runTiming,
+    nowMs,
+    flowResultDto,
+    inspectorChangeScope,
+    changeSummary: loadedChangeSummary,
+    changeSummaryUnavailable,
+    isCutoverHistory,
+    nextPending,
+    restartTarget,
+    attentionProjects,
+    initialMemoryContext,
+    viewerLifecycleActions,
+  } = loaded;
+
+  const [
+    t,
+    locale,
+    tAsk,
+    productText,
+    tRunStatus,
+    tActivity,
+    tOperational,
+    tEvidence,
+    tReadiness,
+    tWorkbench,
+    tLifecycle,
+    tCommon,
+    tTiming,
+  ] = await Promise.all([
     getTranslations("run"),
     getLocale(),
-    getWorkspaceMode(user.id),
     getTranslations("structuredAsk"),
-    canReadRepoFiles && detail.runKind === "flow" ? readPersonalReviewAnswer(getDb(), runId) : null,
+    productPresentation ? getTranslations("productWorkspace") : null,
+    getTranslations("run.runStatus"),
+    getTranslations("agentActivity"),
+    getTranslations("operationalAgents"),
+    getTranslations("evidence"),
+    getTranslations("readiness"),
+    getTranslations("workbench"),
+    getTranslations("workbenchLifecycle"),
+    getTranslations("common"),
+    getTranslations("runTiming"),
   ]);
-  const productPresentation = mode === "product" && canReadRepoFiles;
-  const productText = productPresentation
-    ? await getTranslations("productWorkspace")
-    : null;
-  const productRunner = productPresentation
-    ? (await loadActiveRunSession(getDb(), detail.runId))?.runnerSnapshot
-    : null;
 
-  let nativeInput: NativeInputInspection | null = null;
-
-  if (canReadRepoFiles) {
-    try {
-      nativeInput = await loadNativeInputForUser(getDb(), user.id, runId);
-    } catch (error) {
-      if (isRunKnowledgeUnavailable(error)) return RunSourceUnavailable();
-      throw error;
-    }
-  }
-
-  const artifactLinks = productPresentation
-    ? await listProductArtifactLinks(detail.runId)
-    : [];
-  const handoff =
-    productPresentation && canAct && detail.projectId
-      ? await loadProductTaskHandoff(detail.projectSlug, detail.runId)
-      : undefined;
-  const scheduledRequest = canReadRepoFiles
-    ? await loadRunScheduledRequest(getDb(), runId, detail.projectId)
-    : null;
-  const { timeline, costSummary } = await getRunTimelineAndCostSummary(runId);
-  const settings = await getRunSettings(runId);
-  const capabilityProfiles = await getRunCapabilityProfiles(runId);
-  const resolvedSet = await getRunResolvedCapabilitySet(runId);
-  const evidence = canReadRepoFiles ? await readOptionalRunEvidence(runId, detail.projectId) : null;
-  const verification =
-    canReadRepoFiles && detail.runKind === "flow"
-      ? await getFlowRunVerification(runId, detail.projectId)
-      : null;
-  // M39 Stream B (ADR-107): provenance for a flow that came from a centralized
-  // local-package cut — "from <package> @ <version>". Null otherwise.
-  const packageProvenance = await getRunPackageProvenance(runId);
-  // Seed the inspector's live, paginated child-run list.
-  const initialChildPage = await readRunPeekChildren(user.id, runId, {});
   const childRuns = initialChildPage.items;
-  const tRunStatus = await getTranslations("run.runStatus");
   const runStatusLabels = Object.fromEntries(
     RUN_STATUS_KEYS.map((key) => [key, tRunStatus(key)]),
   ) as Record<RunStatusKey, string>;
@@ -709,40 +326,6 @@ export default async function RunDetailLayout({
     // renders no glyph at all.
     resultStatus: child.resultStatus,
   }));
-  // ADR-165 (T8.1/T8.2): the run's own public result, and the labels the panel
-  // and the child glyphs share. `null` means "render no panel".
-  const tActivity = await getTranslations("agentActivity");
-  const publicResult = await loadRunPublicResult(getDb(), runId, {
-    kind: "user",
-    userId: user.id,
-  });
-  const isOperational =
-    detail.agentKind === "operational" ||
-    publicResult?.operationalOutcome != null;
-  const rawOperational = isOperational
-    ? (publicResult?.operationalOutcome ??
-      (await loadOperationalOutcome(
-        getDb(),
-        runId,
-        {
-          kind: "user",
-          userId: user.id,
-        },
-        { includeEvidence: canReadRepoFiles },
-      )))
-    : null;
-  const operational =
-    rawOperational && !canReadRepoFiles && rawOperational.cleanup
-      ? {
-          ...rawOperational,
-          cleanup: { ...rawOperational.cleanup, evidenceIds: [] },
-        }
-      : rawOperational;
-  const tOperational = await getTranslations("operationalAgents");
-  const admissionLimit =
-    detail.status === "Pending" && detail.taskNumber !== null
-      ? await loadTaskLaunchIntegrityLimit(getDb(), runId)
-      : undefined;
   const runIntegrityLimit =
     admissionLimit ??
     (!isOperational ? detail.terminalCause?.integrityLimit : undefined);
@@ -772,19 +355,11 @@ export default async function RunDetailLayout({
     status: resultStatusLabels,
   };
   const inspectorChildRunsLabels: RunInspectorChildRunsLabels = {
-    // Render the title string server-side (same RSC→Client serialization
-    // reason): the inspector renders `inspectorChildRuns` (length ===
-    // childRuns.length).
     title: t("spawnedRunsTitle", { count: initialChildPage.totalCount }),
     asRun: t("subtreeAsRun"),
     status: runStatusLabels,
     resultStatus: resultStatusLabels,
   };
-  const tEvidence = await getTranslations("evidence");
-  const tReadiness = await getTranslations("readiness");
-  const tWorkbench = await getTranslations("workbench");
-  const tLifecycle = await getTranslations("workbenchLifecycle");
-  const tCommon = await getTranslations("common");
 
   const evidenceLabels: EvidenceGraphLabels = {
     title: tEvidence("title"),
@@ -892,41 +467,15 @@ export default async function RunDetailLayout({
     },
   };
 
-  // M22 (ADR-064): the flow-graph view for a flow run — compiled topology +
-  // authored layout from the manifest presentation section + initial node
-  // statuses, all server-state. Scratch runs have no flow graph and skip it.
-  let flowGraphData: {
-    topology: ReturnType<typeof buildGraphTopology>;
-    layout: Record<string, { x: number; y: number }>;
-    statuses: RunNodeStatuses;
-    nodeTooltips: Record<string, string>;
-    labels: FlowGraphViewLabels;
-    tabLabels: WorkbenchTabsLabels;
-    filesLabels: FileTreeLabels;
-    diffLabels: RunDiffLabels;
-  } | null = null;
-
-  if (detail.runKind === "flow") {
-    const loadedM = await loadRunManifest(runId);
-
-    if (loadedM?.compatible) {
-      const compiled = compileManifest(loadedM.manifest);
-      const topology = buildGraphTopology(compiled);
-      const graphLayout = presentationLayout(loadedM.manifest);
-      const nodeStatuses = await getRunNodeStatusesFromTimeline(runId, timeline);
-
-      flowGraphData = {
-        topology,
-        layout: graphLayout,
-        statuses: nodeStatuses,
-        nodeTooltips: buildFlowNodeTooltipsFromManifest(loadedM.manifest),
+  const flowGraphData = flowGraph
+    ? {
+        ...flowGraph,
         labels: flowGraphLabels,
         tabLabels: workbenchTabLabels,
         filesLabels: workbenchFilesLabels,
         diffLabels: workbenchDiffLabels,
-      };
-    }
-  }
+      }
+    : null;
 
   const settingsClassLabel: Record<EnforcementSnapshotEntry["class"], string> =
     {
@@ -992,23 +541,6 @@ export default async function RunDetailLayout({
     },
   };
 
-  const capabilityNodes: CapabilityProfileNodeView[] =
-    capabilityProfiles?.nodes.map((n) => ({
-      nodeId: n.nodeId,
-      nodeType: n.nodeType,
-      profileDigest: n.plan.profileDigest,
-      resolvedRevisions: n.plan.resolvedRevisions.map((rev) => ({
-        refId: rev.refId,
-        kind: rev.kind,
-        sha: rev.sha,
-        trustStatus: rev.trustStatus,
-      })),
-      enforcedClasses: n.plan.enforcedClasses,
-      instructedClasses: n.plan.instructedClasses,
-      refusedClasses: n.plan.refusedClasses,
-      cleanupFailed: n.plan.cleanup.status === "failed",
-    })) ?? [];
-
   const canClaim =
     detail.status === "NeedsInput" &&
     (!detail.addressedCheckout || canReadRepoFiles) &&
@@ -1021,11 +553,6 @@ export default async function RunDetailLayout({
     detail.runKind === "flow" &&
     detail.currentStepId !== null;
 
-  // ADR-071 Task 13: review-gate panel data — thread counts + the RunDiff
-  // review context. Computed ONLY when the pending gate is a human review
-  // gate (one threads query + at most one diff prep, per the D5 perf rule);
-  // every other run pays nothing.
-  const hasReviewGate = isFlowReviewGate(detail.runKind, detail.pendingHitl);
   // ADR-137: the Plan-review parent leads the pending list; its children are
   // shown in the parent's decision order and numbered against it.
   const planReviewParent = detail.pendingHitl
@@ -1083,192 +610,34 @@ export default async function RunDetailLayout({
         left.position - right.position,
     )
     .map(({ pendingHitl }) => pendingHitl);
-  let reviewGateCounts: ReviewThreadCounts | null = null;
-  let gateDiffReview: RunDiffReviewContext | undefined;
-  const flowResultDegradations: FlowResultDegradationCode[] = [];
 
-  // M30 (ADR-082): pre-review dirty detection — no auto-commit, the gate is
-  // never blocked. Best-effort: a gone/non-git worktree simply hides the
-  // banner.
-  let dirtySummary: DirtySummary | null = null;
-
-  if (
-    hasReviewGate &&
-    (detail.status === "NeedsInput" || detail.status === "NeedsInputIdle")
-  ) {
-    if (detail.worktreePath !== null && !detail.addressedCheckout) {
-      try {
-        const porcelain = await statusPorcelain({
-          worktreePath: detail.worktreePath,
-        });
-        const summary = computeDirtySummary(porcelain);
-
-        dirtySummary = summary.total > 0 ? summary : null;
-      } catch {
-        dirtySummary = null;
-        flowResultDegradations.push("dirty-summary-unavailable");
+  const gateDiffReview: RunDiffReviewContext | undefined = hasReviewGate
+    ? {
+        currentUserId: user.id,
+        // Composing requires answerHitl (member+, same predicate the routes
+        // enforce) AND an actually-open gate: HumanWorking parks the pending
+        // hitl row but closes the write window (service guard allow-list).
+        canComment: canAct && PENDING_HITL_RUN_STATUS.has(detail.status),
+        labels: {
+          composerPlaceholder: tWorkbench("diff.review.composerPlaceholder"),
+          composerSubmit: tWorkbench("diff.review.submit"),
+          composerCancel: tWorkbench("diff.review.cancel"),
+          reply: tWorkbench("diff.review.reply"),
+          edit: tWorkbench("diff.review.edit"),
+          delete: tWorkbench("diff.review.delete"),
+          resolve: tWorkbench("diff.review.resolve"),
+          unresolve: tWorkbench("diff.review.unresolve"),
+          resolved: tWorkbench("diff.review.resolved"),
+          iteration: tWorkbench("diff.review.iteration"),
+          expand: tWorkbench("diff.review.expand"),
+          collapse: tWorkbench("diff.review.collapse"),
+          outdatedTitle: tWorkbench("diff.review.outdatedTitle"),
+          sideOld: tWorkbench("diff.review.sideOld"),
+          sideNew: tWorkbench("diff.review.sideNew"),
+          error: tWorkbench("diff.review.error"),
+        },
       }
-    } else if (detail.addressedCheckout && canReadRepoFiles) {
-      try {
-        const uncommitted = await getRunChangeSummary({
-          runId: detail.runId,
-          scope: "uncommitted",
-        });
-
-        if (uncommitted && uncommitted.files.length > 0) {
-          const files = uncommitted.files.map((entry) => ({
-            path: entry.path,
-            states: [
-              entry.status === "added" ? "untracked" : "unstaged",
-            ] as DirtySummary["files"][number]["states"],
-          }));
-          const untracked = files.filter((file) =>
-            file.states.includes("untracked"),
-          ).length;
-
-          dirtySummary = {
-            files,
-            staged: 0,
-            unstaged: files.length - untracked,
-            untracked,
-            total: files.length,
-          };
-        }
-      } catch {
-        dirtySummary = null;
-        flowResultDegradations.push("dirty-summary-unavailable");
-      }
-    }
-  }
-
-  if (hasReviewGate) {
-    reviewGateCounts = await getReviewGateThreadCounts(
-      detail.runId,
-      detail.projectId,
-      "review",
-    );
-
-    gateDiffReview = {
-      currentUserId: user.id,
-      // Composing requires answerHitl (member+, same predicate the routes
-      // enforce) AND an actually-open gate: HumanWorking parks the pending
-      // hitl row but closes the write window (service guard allow-list).
-      canComment: canAct && PENDING_HITL_RUN_STATUS.has(detail.status),
-      labels: {
-        composerPlaceholder: tWorkbench("diff.review.composerPlaceholder"),
-        composerSubmit: tWorkbench("diff.review.submit"),
-        composerCancel: tWorkbench("diff.review.cancel"),
-        reply: tWorkbench("diff.review.reply"),
-        edit: tWorkbench("diff.review.edit"),
-        delete: tWorkbench("diff.review.delete"),
-        resolve: tWorkbench("diff.review.resolve"),
-        unresolve: tWorkbench("diff.review.unresolve"),
-        resolved: tWorkbench("diff.review.resolved"),
-        iteration: tWorkbench("diff.review.iteration"),
-        expand: tWorkbench("diff.review.expand"),
-        collapse: tWorkbench("diff.review.collapse"),
-        outdatedTitle: tWorkbench("diff.review.outdatedTitle"),
-        sideOld: tWorkbench("diff.review.sideOld"),
-        sideNew: tWorkbench("diff.review.sideNew"),
-        error: tWorkbench("diff.review.error"),
-      },
-    };
-  }
-
-  // M18/M34: the base→run→target review surface for workspace-backed runs at
-  // `Review`. Scratch keeps its conversation-specific promote affordance.
-  const showReview =
-    detail.status === "Review" &&
-    (detail.runKind === "flow" || detail.runKind === "agent") &&
-    (!detail.addressedCheckout || canReadRepoFiles);
-  let reviewData: Awaited<ReturnType<typeof buildReviewPanelData>> | null =
-    null;
-  let reviewReadiness = null;
-  let syncPanel: Awaited<ReturnType<typeof buildRunSyncPanelData>> | null =
-    null;
-  const syncAttempt =
-    !isOperational && (detail.runKind === "flow" || detail.runKind === "agent")
-      ? await loadLatestRunSyncAttempt(detail.runId)
-      : null;
-
-  if (showReview) {
-    try {
-      reviewData = detail.addressedCheckout
-        ? await buildAddressedReviewPanelData(detail)
-        : await buildReviewPanelData(detail);
-    } catch (err) {
-      // A derivation failure that is not a clean legacy-relaunch case (e.g. the
-      // worktree is gone): fall back to the relaunch state rather than crash.
-      if (isMaisterError(err)) {
-        const fallbackPolicy =
-          detail.deliveryPolicySnapshot ??
-          deliveryPolicyFromLegacyPromotionMode({
-            projectPromotionMode: detail.promotionMode,
-            projectMainBranch: detail.targetBranch ?? detail.projectMainBranch,
-          });
-
-        reviewData = {
-          baseBranch: detail.baseBranch,
-          baseCommit: detail.baseCommit,
-          targetBranch: null,
-          reviewedTargetCommit: null,
-          promotionMode: fallbackPolicy.strategy,
-          deliveryPolicy: fallbackPolicy,
-          diff: EMPTY_DIFF,
-          driftDetected: false,
-          legacyNeedsRelaunch: !detail.addressedCheckout,
-          addressedReviewUnavailable: Boolean(detail.addressedCheckout),
-        };
-        flowResultDegradations.push("review-diff-fallback");
-      } else {
-        throw err;
-      }
-    }
-
-    reviewReadiness =
-      verification?.rollup ??
-      (await getRunReadiness(detail.runId, detail.projectId));
-
-    // ADR-141: behind/ahead + branch-sync dialog seed. Only when a
-    // real target + worktree are known (never for the legacy-relaunch fallback).
-    if (
-      reviewData &&
-      reviewData.promotionMode !== "publish_branch" &&
-      !reviewData.legacyNeedsRelaunch &&
-      reviewData.targetBranch
-    ) {
-      const inProgress =
-        syncAttempt && !syncAttempt.settled
-          ? { phase: syncAttempt.phase }
-          : null;
-
-      if (!detail.addressedCheckout && detail.parentRepoPath !== null) {
-        syncPanel = await buildRunSyncPanelData({
-          parentRepoPath: detail.parentRepoPath,
-          branch: detail.branch,
-          targetBranch: reviewData.targetBranch,
-          syncRunnerId: detail.syncRunnerId,
-          inProgress,
-        });
-      } else if (detail.addressedCheckout) {
-        const catalog = await loadAddressedRunnerCatalog(getDb()).catch(
-          () => [],
-        );
-
-        syncPanel = {
-          aheadBehind: null,
-          sync: {
-            runnerOptions: catalog.map((entry) => ({
-              id: entry.id,
-              label: `${entry.adapter} · ${entry.model}`,
-            })),
-            defaultRunnerId: detail.syncRunnerId,
-            inProgress,
-          },
-        };
-      }
-    }
-  }
+    : undefined;
 
   const reviewLabels: ReviewPanelLabels = {
     promoteTo: t("promoteTo"),
@@ -1416,76 +785,6 @@ export default async function RunDetailLayout({
       toolCount: "{name} ×{count}",
     },
   };
-  // ADR-208: union-based execution replaces the summed attempt durations.
-  const [runTiming, tTiming] = await Promise.all([
-    loadRunTimings(getDb(), [detail.runId]).then((m) => m.get(detail.runId)),
-    getTranslations("runTiming"),
-  ]);
-
-  const nowMs = readServerClockMs();
-  const flowResultDto = buildFlowRunResultReadModel({
-    run: {
-      runId: detail.runId,
-      projectId: detail.projectId,
-      projectSlug: detail.projectSlug,
-      taskNumber: detail.taskNumber,
-      taskRef: detail.taskRef,
-      status: detail.status,
-      startedAt: detail.startedAt,
-      endedAt: detail.endedAt,
-      currentStepId: detail.currentStepId,
-      branch: detail.branch,
-      agent: detail.agent,
-      runKind: detail.runKind,
-      recoverable: detail.recoverable,
-      takeoverOwnerUserId: detail.takeoverOwnerUserId,
-      ttlState: detail.ttlState,
-      effectiveRemovalAt: detail.effectiveRemovalAt,
-      archived: detail.archived,
-      pruned: detail.pruned,
-      baseBranch: detail.baseBranch,
-      baseCommit: detail.baseCommit,
-      targetBranch: detail.targetBranch,
-      prUrl: detail.prUrl,
-      prNumber: detail.prNumber,
-    },
-    graph: flowGraphData
-      ? {
-          topology: flowGraphData.topology,
-          layout: flowGraphData.layout,
-          statuses: flowGraphData.statuses,
-        }
-      : null,
-    timeline,
-    evidence: evidence?.graph ?? { nodes: [], edges: [] },
-    readiness: verification?.rollup ?? null,
-    cost: costSummary,
-    settings,
-    pendingHitl: detail.pendingHitl,
-    dirtySummary,
-    review: reviewData
-      ? {
-          baseBranch: reviewData.baseBranch,
-          baseCommit: reviewData.baseCommit,
-          targetBranch: reviewData.targetBranch,
-          reviewedTargetCommit: reviewData.reviewedTargetCommit,
-          promotionMode: reviewData.promotionMode,
-          deliveryPolicy: reviewData.deliveryPolicy,
-          diff: reviewData.diff,
-          driftDetected: reviewData.driftDetected,
-          legacyNeedsRelaunch: reviewData.legacyNeedsRelaunch,
-        }
-      : null,
-    reviewGate: {
-      active: hasReviewGate,
-      canComment: canAct && PENDING_HITL_RUN_STATUS.has(detail.status),
-      threadCounts: reviewGateCounts,
-    },
-    capabilityNodes,
-    resolvedCapabilitySet: resolvedSet,
-    degradations: flowResultDegradations,
-    nowMs,
-  });
   const showAgentCenter =
     isOperational || shouldRenderAgentRunCenter(flowResultDto);
 
@@ -1502,23 +801,10 @@ export default async function RunDetailLayout({
     reposRoot(),
   );
   const reviewDiffHref = runReviewHref(detail.runId);
-  const inspectorChangeScope = hasReviewGate
-    ? "review"
-    : dirtySummary
-      ? "uncommitted"
-      : "run";
-  let changeSummary: RunInspectorChangeSummary | null = null;
-
-  try {
-    changeSummary = await getRunChangeSummary({
-      runId: detail.runId,
-      scope: inspectorChangeScope,
-    });
-  } catch (err) {
-    if (!isMaisterError(err)) throw err;
-
-    changeSummary = unavailableChangeSummary(t("inspectorUnavailable"));
-  }
+  const changeSummary: RunInspectorChangeSummary | null =
+    changeSummaryUnavailable
+      ? unavailableChangeSummary(t("inspectorUnavailable"))
+      : loadedChangeSummary;
 
   const shellLabels: RunShellLabels = {
     runStatus: t("headerRunStatus"),
@@ -1609,7 +895,7 @@ export default async function RunDetailLayout({
         ]
       : []),
     ...costFacts,
-    { label: wallClockLabel, value: formatDuration(wallDurationMs) },
+    { label: wallClockLabel, value: formatRunDuration(wallDurationMs) },
     {
       label: t("deliveryPolicyTitle"),
       value:
@@ -1659,7 +945,7 @@ export default async function RunDetailLayout({
               label: node.displayLabel,
               status: node.runtimeStatus,
               current: node.current,
-              durationLabel: entry ? formatDuration(entry.durationMs) : null,
+              durationLabel: entry ? formatRunDuration(entry.durationMs) : null,
               tokenLabel:
                 tokenTotal > 0
                   ? `${formatTokens(locale, tokenTotal)} ${t("flowCenterTokens")}`
@@ -1676,7 +962,7 @@ export default async function RunDetailLayout({
               label: entry.nodeId,
               status: entry.status,
               current: false,
-              durationLabel: formatDuration(entry.durationMs),
+              durationLabel: formatRunDuration(entry.durationMs),
               tokenLabel:
                 entry.tokens.total > 0
                   ? `${formatTokens(locale, entry.tokens.total)} ${t("flowCenterTokens")}`
@@ -1709,21 +995,11 @@ export default async function RunDetailLayout({
         : showReview
           ? "local"
           : null;
-  const isCutoverHistory = detail.cutoverFailure !== null;
-  // Once nothing here waits for an answer (the last decision, an approval), a
-  // reviewer goes straight on to the next task in this project's inbox.
-  const nextPending =
-    !detail.pendingHitl && !isCutoverHistory && canAct && detail.projectId
-      ? await nextPendingTask(detail.projectId, user.id, detail.runId)
-      : null;
   const hasWorkbench = !!flowGraphData || showAgentCenter || isCutoverHistory;
   const deliveryHref =
     hasWorkbench && !isOperational
       ? runChangesHref(`/runs/${detail.runId}`)
       : "#review-panel";
-  // ADR-181 D2: the viewer's own set — the claim owner of an open rework claim
-  // gets the git set; `detail.lifecycleActions` is the viewer-less projection.
-  const viewerLifecycleActions = lifecycleActionsForViewer(detail, user.id);
   const policyActions = deriveInspectorActions({
     runId: detail.runId,
     runKind: detail.runKind,
@@ -1905,16 +1181,6 @@ export default async function RunDetailLayout({
       </>
     ) : null;
 
-  const restartTarget =
-    canAct &&
-    detail.status === "Failed" &&
-    flowGraphData &&
-    !isOperational &&
-    !isCutoverHistory &&
-    !detail.pruned &&
-    !detail.archived
-      ? await loadFailedNodeRestartTarget(getDb(), runId)
-      : null;
   const interruptControl = canInterruptNode ? (
     <NodeInterruptTrigger canAct={canAct} runId={runId} />
   ) : null;
@@ -2215,80 +1481,6 @@ export default async function RunDetailLayout({
             ? "outcomeRunning"
             : "outcomeNoStructuredResult",
         );
-
-  const attentionProjects =
-    mode === "engineering" &&
-    detail.runKind !== "scratch" &&
-    isLiveRunStatus(detail.status) &&
-    !isOperational &&
-    !nativeInput &&
-    !personalReview &&
-    !scheduledRequest &&
-    structuredAskIds.length === 0
-      ? await readRunAttentionProjects(user, initialChildPage)
-      : null;
-
-  try {
-    await assertRunKnowledgeDisclosure(
-      getDb(),
-      { kind: "user", userId: user.id },
-      runId,
-    );
-  } catch (error) {
-    if (isRunKnowledgeUnavailable(error)) return RunSourceUnavailable();
-    throw error;
-  }
-
-  const grant = canReadRepoFiles ? lockProjectRepositoryReadGrant : lockProjectReadGrant;
-  if (!(await getDb().transaction((tx) => grant(tx, detail.projectId, user.id)))) notFound();
-
-  let initialMemoryContext: Awaited<
-    ReturnType<typeof loadRunInjectedMemoryForViewer>
-  > | null = null;
-
-  try {
-    initialMemoryContext = await loadRunInjectedMemoryForViewer(
-      getDb(),
-      user.id,
-      detail.runId,
-    );
-    const totalFacts = initialMemoryContext.blocks.reduce(
-      (sum, block) => sum + block.totalFacts,
-      0,
-    );
-    const maskedCount = initialMemoryContext.blocks.reduce(
-      (sum, block) => sum + block.items.filter((item) => item.masked).length,
-      0,
-    );
-
-    log.debug(
-      {
-        runId: detail.runId,
-        blockCount: initialMemoryContext.blocks.length,
-        totalFacts,
-        maskedCount,
-      },
-      "[RunLayout.memorySummary] loaded run memory summary",
-    );
-  } catch (error) {
-    if (
-      isMaisterError(error) &&
-      (error.code === "PRECONDITION" ||
-        error.code === "UNAUTHORIZED" ||
-        error.code === "UNAUTHENTICATED")
-    ) {
-      log.debug(
-        {
-          runId: detail.runId,
-          code: error.code,
-          reason: error.details?.reason,
-        },
-        "[RunLayout.memorySummary] memory summary unavailable",
-      );
-    } else {
-      throw error;
-    }
-  }
 
   const runDiff = (
     <RunDiff
