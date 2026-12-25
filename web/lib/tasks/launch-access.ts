@@ -6,7 +6,7 @@ import type { TokenTaskLaunchPrincipal } from "./launch-token";
 import { eq } from "drizzle-orm";
 
 import { assertTaskLaunchReadAuthority } from "./launch-authority";
-import { launchRefusal } from "./launch-resolution";
+import { launchRefusal } from "@/lib/tasks/launch-refusal";
 import {
   assertTaskLaunchTokenAuthentication,
   assertTaskLaunchTokenReadAuthority,

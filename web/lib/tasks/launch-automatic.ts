@@ -9,7 +9,7 @@ import type {
 import { and, eq } from "drizzle-orm";
 
 import { loadTaskQualificationInput } from "./qualification";
-import { launchRefusal } from "./launch-resolution";
+import { launchRefusal } from "@/lib/tasks/launch-refusal";
 
 import { taskQualifications, tasks } from "@/lib/db/schema";
 

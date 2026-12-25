@@ -14,7 +14,7 @@ import { isReferenceEvent } from "./taxonomy";
 
 import { MaisterError } from "@/lib/errors";
 import { webhookEvents } from "@/lib/db/schema";
-import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility";
+import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility-sql";
 import { projectWebhookDataSql } from "@/lib/webhooks/knowledge-policy";
 
 const log = pino({

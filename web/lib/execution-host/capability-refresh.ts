@@ -23,7 +23,7 @@ import {
   users,
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
-import { takeSchedulerLock } from "@/lib/scheduler";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 
 import {
   evidenceMatchesActiveLease,

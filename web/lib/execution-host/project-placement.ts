@@ -36,7 +36,7 @@ import {
   assertProjectExecutionHost,
   isPinnedHostInProjectScope,
 } from "./project-preference";
-import { usesHostWorkspacePreparation } from "./workspace-preparation";
+import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
 
 type Intent = typeof taskLaunchIntents.$inferSelect;
 type Request = typeof taskLaunchRequests.$inferSelect;

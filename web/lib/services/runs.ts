@@ -1,6 +1,6 @@
 import "server-only";
 
-import type { PoolCapFence } from "@/lib/scheduler";
+import type { PoolCapFence } from "@/lib/scheduler/capacity";
 import type { TasklessAgentFlowCarrierAdmission } from "@/lib/agents/carrier-launch-authority";
 import type { ScheduledAgentRequestSnapshot } from "@/lib/agents/scheduled-request";
 import type { AgentTriggerReservation } from "@/lib/agents/scheduled-request-store";
@@ -70,7 +70,7 @@ import {
 import { prepareTaskDeliveryAdmission } from "@/lib/tasks/qualification-admission";
 import { assertAcceptedTaskLaunchExecution } from "@/lib/tasks/launch-execution";
 import { listVisibleProjectBranches } from "@/lib/scratch-runs/project-git-visibility";
-import { retryDigest } from "@/lib/agents/retry-guards";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import {
   capabilityRefIdSetsFromRecords,
   firstUnknownCapabilityRef,
@@ -196,11 +196,8 @@ import {
   addressedFlowUsesPackageAssets,
   captureAddressedFlowWorkloads,
 } from "@/lib/flows/addressed-workload-input";
-import {
-  observeSelectedWorkspaceRevision,
-  reserveHostWorkspace,
-  usesHostWorkspacePreparation,
-} from "@/lib/execution-host/workspace-preparation";
+import { observeSelectedWorkspaceRevision, reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation";
+import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
 import { fetchProjectRemote, listProjectRemotes } from "@/lib/git-remotes";
 import {
   addWorktree,

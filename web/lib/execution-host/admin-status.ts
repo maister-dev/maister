@@ -31,10 +31,8 @@ import { parseExecutionObservability } from "@/lib/execution-host/events/lag-obs
 import { getPlatformStatus } from "@/lib/execution-host/platform-status";
 import { loadRunTimings } from "@/lib/queries/run-timing";
 import { getSchedulerClockStatus } from "@/lib/queries/scheduler";
-import {
-  isRunUnavailableError,
-  scratchRunVisibleSql,
-} from "@/lib/scratch-runs/visibility";
+import { isRunUnavailableError } from "@/lib/scratch-runs/visibility";
+import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility-sql";
 import {
   DEFAULT_SYSTEM_SWEEP_JOB_ID,
   TERMINAL_SCHEDULER_JOB_RUN_STATUSES,

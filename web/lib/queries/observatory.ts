@@ -39,10 +39,7 @@ import {
 } from "@/lib/queries/autonomous-completion";
 import { isDeliveryRunKind } from "@/lib/observatory/run-kind";
 import { requireRunProjectId } from "@/lib/runs/run-kind-invariants";
-import {
-  runIdVisibleToViewerSql,
-  scratchRunVisibleSql,
-} from "@/lib/scratch-runs/visibility";
+import { runIdVisibleToViewerSql, scratchRunVisibleSql } from "@/lib/scratch-runs/visibility-sql";
 import {
   buildCoverageMap,
   declaredGatesFromManifests,

@@ -14,11 +14,8 @@ import {
 import { getHostById } from "@/lib/execution-host/hosts";
 import { mintPlacement } from "@/lib/execution-host/placement";
 import { upgradeMaintenanceEngaged } from "@/lib/maintenance/upgrade-fence";
-import {
-  countLiveRuns,
-  effectivePoolCap,
-  takeSchedulerLock,
-} from "@/lib/scheduler";
+import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 
 const log = pino({
   name: "librarian.park",

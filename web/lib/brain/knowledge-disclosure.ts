@@ -24,7 +24,7 @@ import { MaisterError } from "@/lib/errors";
 import { pgErrorOf } from "@/lib/db/pg-error";
 import { captureInstallationProjects } from "@/lib/agents/installation-source-capture";
 import { lockLibrarianKnowledgeContext } from "@/lib/librarian/knowledge-authority";
-import { parseBoundRunId } from "@/lib/tokens/verify";
+import { parseBoundRunId } from "@/lib/tokens/bound-run-id";
 
 const log = pino({
   name: "brain:knowledge-disclosure",

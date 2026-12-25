@@ -12,7 +12,7 @@ import { canReadScratchBranchGit } from "./branch-git-disclosure";
 
 import { runs, scratchRuns, workspaces } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
-import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility";
+import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility-sql";
 import {
   hasTagContainingCommit,
   listBranches,

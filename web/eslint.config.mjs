@@ -348,33 +348,97 @@ export default defineConfig([
     },
   },
   {
-    // R4 presentation-to-persistence boundary guard (expanded per phase):
-    // Presentation pages, layouts, components and route actions call typed
-    // query/domain modules rather than constructing Drizzle/SQL queries or
-    // importing the database client directly. Type-only schema imports stay allowed.
+    // R4 Tier 1 presentation-to-persistence guard (global, zero exemptions):
+    // Presentation pages, layouts, components and route actions must never import
+    // Drizzle query builders or runtime table definitions directly. Type-only
+    // schema imports (`import type ... from "@/lib/db/schema"`) remain allowed.
     files: [
-      "app/(app)/agents/page.tsx",
-      "app/(app)/mcps/page.tsx",
-      "app/(app)/settings/page.tsx",
-      "app/(app)/settings/specialists/page.tsx",
-      "app/(app)/specialist-assignments/*/page.tsx",
-      "app/(app)/account/actions.ts",
-      "app/(app)/projects/*/tasks/*/page.tsx",
-      "app/(app)/projects/*/brain/proposals/*/draft/page.tsx",
-      "app/(app)/product/discussions/*/page.tsx",
-      "app/(app)/product/projects/*/new/page.tsx",
-      "app/(app)/knowledge/results/*/*/page.tsx",
-      "app/(app)/spaces/*/initiatives/*/page.tsx",
-      "app/(app)/work/scratch-runs/*/lesson-sources/*/page.tsx",
-      "app/(app)/runs/*/layout.tsx",
-      "app/(app)/scratch-runs/*/layout.tsx",
-      "components/agents/project-agents-panel.tsx",
-      "components/board/panels/settings-panel.tsx",
-      "components/board/panels/repo-files-panel.tsx",
-      "components/runs/run-file-pane.tsx",
-      "components/brain/knowledge-view.tsx",
-      "components/brain/run-knowledge-navigation.tsx",
-      "components/runs/run-autonomous-decisions.tsx",
+      "app/(app)/**/*.ts",
+      "app/(app)/**/*.tsx",
+      "components/**/*.ts",
+      "components/**/*.tsx",
+    ],
+    ignores: ["**/__tests__/**"],
+    rules: {
+      "@typescript-eslint/no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "drizzle-orm",
+              message:
+                "R4 boundary: move Drizzle queries into a server-only module under lib/queries/ or the owning domain under lib/.",
+            },
+            {
+              name: "@/lib/db/schema",
+              allowTypeImports: true,
+              message:
+                "R4 boundary: only `import type` from @/lib/db/schema is permitted in presentation modules; move table queries into lib/queries/ or lib/<domain>/.",
+            },
+          ],
+          patterns: [
+            {
+              group: ["drizzle-orm/*"],
+              message:
+                "R4 boundary: move Drizzle queries into a server-only module under lib/queries/ or the owning domain under lib/.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    // R4 Tier 2 presentation-to-persistence guard:
+    // Forbids `@/lib/db/client` across all `components/**` and all migrated
+    // `app/(app)/**` routes. Only the frozen, shrink-only allow-list of 39 pure
+    // `getDb()`-forwarding App Router files below is exempt (zero new entries).
+    files: [
+      "app/(app)/**/*.ts",
+      "app/(app)/**/*.tsx",
+      "components/**/*.ts",
+      "components/**/*.tsx",
+    ],
+    ignores: [
+      "**/__tests__/**",
+      "app/(app)/activity/page.tsx",
+      "app/(app)/admin/execution-host/page.tsx",
+      "app/(app)/connect-computer/page.tsx",
+      "app/(app)/inbox/page.tsx",
+      "app/(app)/knowledge/*/correct/page.tsx",
+      "app/(app)/knowledge/*/page.tsx",
+      "app/(app)/knowledge/memory/page.tsx",
+      "app/(app)/knowledge/memory/personal/*/page.tsx",
+      "app/(app)/knowledge/memory/personal/page.tsx",
+      "app/(app)/knowledge/memory/personal/review/*/*/page.tsx",
+      "app/(app)/knowledge/page.tsx",
+      "app/(app)/knowledge/proposals/*/page.tsx",
+      "app/(app)/knowledge/proposals/new/page.tsx",
+      "app/(app)/knowledge/reviews/page.tsx",
+      "app/(app)/knowledge/witnesses/*/page.tsx",
+      "app/(app)/layout.tsx",
+      "app/(app)/page.tsx",
+      "app/(app)/product/page.tsx",
+      "app/(app)/product/projects/*/page.tsx",
+      "app/(app)/product/projects/*/requests/*/page.tsx",
+      "app/(app)/product/shared/*/page.tsx",
+      "app/(app)/product/spaces/*/initiatives/*/page.tsx",
+      "app/(app)/product/spaces/*/page.tsx",
+      "app/(app)/projects/*/page.tsx",
+      "app/(app)/projects/new/consent/*/page.tsx",
+      "app/(app)/projects/new/page.tsx",
+      "app/(app)/projects/page.tsx",
+      "app/(app)/runs/*/page.tsx",
+      "app/(app)/runs/page.tsx",
+      "app/(app)/scratch-runs/*/page.tsx",
+      "app/(app)/settings/company-grants/new/page.tsx",
+      "app/(app)/settings/company-grants/page.tsx",
+      "app/(app)/settings/specialists/actions.ts",
+      "app/(app)/spaces/*/page.tsx",
+      "app/(app)/specialist-assignments/actions.ts",
+      "app/(app)/specialist-assignments/page.tsx",
+      "app/(app)/work/runs/*/asks/*/context/page.tsx",
+      "app/(app)/work/runs/*/decisions/*/page.tsx",
+      "app/(app)/work/runs/*/decisions/page.tsx",
     ],
     rules: {
       "@typescript-eslint/no-restricted-imports": [
@@ -464,6 +528,35 @@ export default defineConfig([
       "lib/spaces/conversations.ts",
       "lib/spaces/proposals.ts",
       "lib/brain/injected-memory-read.ts",
+      "lib/execution-host/receipt-primitives.ts",
+      "lib/execution-host/agent-pause-source.ts",
+      "lib/execution-host/agent-permission-handoff.ts",
+      "lib/execution-host/command-receipt.ts",
+      "lib/execution-host/deliverer-policy.ts",
+      "lib/execution-host/events/ingest.ts",
+      "lib/execution-host/events/outbound-delivery.ts",
+      "lib/execution-host/permission-handoff-evidence.ts",
+      "lib/execution-host/permission-handoff-source.ts",
+      "lib/execution-host/prompt-host-span.ts",
+      "lib/execution-host/prompt-owners.ts",
+      "lib/execution-host/prompt-span-pages.ts",
+      "lib/execution-host/shared-media-locations.ts",
+      "lib/execution-host/transports/local-direct.ts",
+      "lib/execution-host/workspace-prep-predicates.ts",
+      "lib/supervisor-client.ts",
+      "lib/scheduler/lock.ts",
+      "lib/scheduler/capacity.ts",
+      "lib/agents/retry-digest.ts",
+      "lib/agents/installation-limits.ts",
+      "lib/tasks/launch-refusal.ts",
+      "lib/runs/keepalive-limits.ts",
+      "lib/runs/cost-sql.ts",
+      "lib/flows/graph/cli-output-path.ts",
+      "lib/tokens/bound-run-id.ts",
+      "lib/scratch-runs/visibility-sql.ts",
+      "lib/brain/knowledge-principal.ts",
+      "lib/company/authority.ts",
+      "lib/product-workspace/scratch-source-access.ts",
     ],
 
     rules: {
@@ -512,6 +605,7 @@ export default defineConfig([
     // intentional outer dynamic `await import(...)` dispatchers (e.g.
     // scheduler/recovery/gc/sync-target/runs-stop/runner), tracked for R3.
     files: [
+      "lib/agents/installation-run-authority.ts",
       "lib/agents/launch.ts",
       "lib/agents/workspace-ref-local.ts",
       "lib/agents/admission.ts",
@@ -573,6 +667,12 @@ export default defineConfig([
       "lib/workbench-lifecycle/stop.ts",
       "lib/workbench-lifecycle/stop-dispose.ts",
       "lib/workbench-git/publication.ts",
+      "lib/execution-host/create-intent.ts",
+      "lib/execution-host/default-transport.ts",
+      "lib/execution-host/events/session-content.ts",
+      "lib/execution-host/prompt-evidence.ts",
+      "lib/execution-host/prompt-output.ts",
+      "lib/execution-host/runtime-objects.ts",
       "lib/flows/graph/prompt-owner.ts",
       "lib/flows/graph/prompt-permission.ts",
       "lib/flows/graph/runner-graph.ts",

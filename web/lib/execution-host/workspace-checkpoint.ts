@@ -10,7 +10,7 @@ import { WORKSPACE_GIT_CHECKPOINT_PREFIX, workspaceEvidenceDigest } from "../../
 
 import { workloadVariants } from "../../../runtime/execution-host-profile";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
-import { COMMAND_POLICY } from "./deliverer";
+import { COMMAND_POLICY } from "@/lib/execution-host/deliverer-policy";
 import { issueCommand } from "./ledger";
 import { deterministicRuntimeObjectId } from "./runtime-objects";
 import { assertWorkspaceRunAuthority } from "./workspace-input-authority";

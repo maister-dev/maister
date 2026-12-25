@@ -7,7 +7,7 @@ import type { SqlTransaction } from "@/lib/db/sql-types";
 import { sql } from "drizzle-orm";
 
 import { MaisterError } from "@/lib/errors";
-import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility";
+import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility-sql";
 
 /** Automation has a project audience, and private-at-emission facts stay private to it. */
 export function projectAutomationEventVisibleSql(

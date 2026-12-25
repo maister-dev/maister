@@ -17,7 +17,7 @@ import {
 } from "./budget-shared";
 import { lockHitlRow, log } from "./shared";
 
-import { retryDigest } from "@/lib/agents/retry-guards";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { requireProjectAction } from "@/lib/authz";
 import {
   executionAssignments,
@@ -37,7 +37,7 @@ import {
   classifyManualTaskLaunchability,
   getLatestFlowRun,
 } from "@/lib/runs/launchability";
-import { takeSchedulerLock } from "@/lib/scheduler";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { getOpenRelationBlockers } from "@/lib/social/relations";
 import { assertInteractiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import { countOpenBlockingClarifications } from "@/lib/tasks/clarification-gate";

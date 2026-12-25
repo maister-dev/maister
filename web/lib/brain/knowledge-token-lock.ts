@@ -7,7 +7,7 @@ import { sql } from "drizzle-orm";
 import pino from "pino";
 
 import { MaisterError } from "@/lib/errors";
-import { parseBoundRunId } from "@/lib/tokens/verify";
+import { parseBoundRunId } from "@/lib/tokens/bound-run-id";
 
 type NativeKnowledgeToken = Pick<
   typeof projectTokens.$inferSelect,

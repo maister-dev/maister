@@ -16,7 +16,7 @@ import {
   isTerminalLaunchRefusal,
   loadC2CandidateRows,
 } from "@/lib/scheduler/c2-eligibility";
-import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler";
+import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
 import { launchRun } from "@/lib/services/runs";
 import { enqueueQualifiedAutomaticTaskLaunch } from "@/lib/tasks/launch-automatic-enqueue";
 import { reconcileTaskLaunchIntents } from "@/lib/tasks/launch-dispatch";

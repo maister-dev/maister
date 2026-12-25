@@ -15,7 +15,7 @@ import { buildAgentFlowLaunchOverlay } from "./flow-agent-launch";
 import { loadAgentContext } from "./launch-runtime";
 import { assertScheduledRequestMatches } from "./scheduled-request-store";
 import { resolveScheduledRequestFlowRevision } from "./scheduled-request-flow";
-import { retryDigest } from "./retry-guards";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import {
   loadTaskAgentTriggerReservation,
   assertTaskAgentTriggerReservation,
@@ -35,7 +35,7 @@ import {
 } from "@/lib/flows/delegatable-flow";
 import { createTaskLaunchServerSource } from "@/lib/tasks/launch-server-source";
 import { projectCommentCarrierMatchesSource } from "@/lib/specialist-assignments/project-source-handoff";
-import { launchRefusal } from "@/lib/tasks/launch-resolution";
+import { launchRefusal } from "@/lib/tasks/launch-refusal";
 import { agentTargetMetadataToken } from "@/lib/tasks/launch-agent-resolution";
 import { taskExecutionChildAdmissionProof } from "@/lib/tasks/qualification-admission";
 

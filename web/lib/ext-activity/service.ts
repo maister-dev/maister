@@ -53,10 +53,7 @@ import {
   getWholeRunTranscriptMessages,
   projectRunTranscript,
 } from "@/lib/runs/run-transcript-projector";
-import {
-  runIdVisibleToViewerSql,
-  scratchRunVisibleSql,
-} from "@/lib/scratch-runs/visibility";
+import { runIdVisibleToViewerSql, scratchRunVisibleSql } from "@/lib/scratch-runs/visibility-sql";
 
 const {
   domainEvents,

@@ -7,7 +7,7 @@ import { sql } from "drizzle-orm";
 
 /** A bound Pending intent retains its slot until the Running transition takes it over. */
 export async function countTaskLaunchPreparationSlots(
-  db: Db,
+  db: Pick<Db, "execute">,
   pool: "flow" | "agent",
 ): Promise<number> {
   const rows = await db.execute<{

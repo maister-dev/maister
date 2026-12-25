@@ -7,7 +7,7 @@ import type { TaskLaunchReceipt } from "./launch-types";
 
 import { and, eq } from "drizzle-orm";
 
-import { launchRefusal } from "./launch-resolution";
+import { launchRefusal } from "@/lib/tasks/launch-refusal";
 import { taskLaunchReceipt } from "./launch-receipt";
 
 import { taskLaunchIntents } from "@/lib/db/schema";

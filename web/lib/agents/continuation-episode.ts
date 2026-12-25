@@ -28,7 +28,7 @@ import {
   lockCurrentSessionAssignment,
   staleSessionBinding,
 } from "@/lib/execution-host/session-binding";
-import { isFencedError } from "@/lib/execution-host/deliverer";
+import { isFencedError } from "@/lib/execution-host/deliverer-policy";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { recordAgentIncident } from "@/lib/runs/agent-incidents";
 import { notifyContinuationAttentionChanged } from "@/lib/runs/peek-wake";

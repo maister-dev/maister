@@ -24,7 +24,7 @@ import {
   ABANDONABLE_STATUSES,
   abandonRunInTransaction,
 } from "@/lib/runs/state-transitions";
-import { takeSchedulerLock } from "@/lib/scheduler";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { emitTaskLaunchChanged } from "@/lib/tasks/launch-events";
 import { declareExecutionHostRegistryWriter, lockHostByKey } from "./hosts";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";

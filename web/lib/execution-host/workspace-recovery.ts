@@ -24,7 +24,7 @@ import { loadNodeRestartCheckpointPreview } from "@/lib/runs/node-restart-checkp
 import { loadFailedNodeRestartTarget } from "@/lib/runs/failed-node-restart";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { getCommand, isTerminalCommandState } from "./commands";
-import { COMMAND_POLICY } from "./deliverer";
+import { COMMAND_POLICY } from "@/lib/execution-host/deliverer-policy";
 import { issueCommand } from "./ledger";
 import {
   admitsRecovery,

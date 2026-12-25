@@ -90,13 +90,8 @@ import {
   isTerminalCommandState,
   requeueDelivering,
 } from "./commands";
-import {
-  COMMAND_POLICY,
-  deliverCommand,
-  startAsyncPrompt,
-  waitForPromptCompletion,
-  waitForPromptOwnerApplication,
-} from "./deliverer";
+import { COMMAND_POLICY } from "@/lib/execution-host/deliverer-policy";
+import { deliverCommand, startAsyncPrompt, waitForPromptCompletion, waitForPromptOwnerApplication } from "./deliverer";
 import {
   issueCommand,
   buildEnvelope,

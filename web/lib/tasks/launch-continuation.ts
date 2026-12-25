@@ -9,7 +9,7 @@ import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import pino from "pino";
 
-import { launchRefusal } from "./launch-resolution";
+import { launchRefusal } from "@/lib/tasks/launch-refusal";
 import { assertInteractiveTaskLaunchPrincipal } from "./admission-types";
 import { assertTaskLaunchUserAuthority } from "./launch-authority";
 import {
@@ -30,7 +30,7 @@ import {
   tasks,
   taskLaunchIntents,
 } from "@/lib/db/schema";
-import { retryDigest } from "@/lib/agents/retry-guards";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import {
   loadFlowScheduledRequestSource,
   loadAgentBudgetRestartRequest,

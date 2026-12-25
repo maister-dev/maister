@@ -21,11 +21,8 @@ import { isMaisterError, MaisterError } from "@/lib/errors";
 import { isFencedError } from "@/lib/execution-host";
 import { resolveRunPlacementHost } from "@/lib/execution-host/resolver";
 import { claimAgentIdleResumeInTransaction } from "@/lib/runs/state-transitions";
-import {
-  countLiveRuns,
-  effectivePoolCap,
-  takeSchedulerLock,
-} from "@/lib/scheduler";
+import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { assertParkedAssistantAnswerable } from "@/lib/scratch-runs/authorization";
 
 // ADR-180 D14: ONE resume path, two callers. The race-window branch

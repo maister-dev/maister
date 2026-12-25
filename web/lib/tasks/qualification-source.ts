@@ -10,10 +10,8 @@ import pino from "pino";
 import { executionHosts } from "@/lib/db/schema";
 import { transportForSelectedHostId } from "@/lib/execution-host/default-transport";
 import { observeRemoteRepositoryRevision } from "@/lib/execution-host/project-repository-view";
-import {
-  resolveAddressedWorkspaceRevision,
-  usesHostWorkspacePreparation,
-} from "@/lib/execution-host/workspace-preparation";
+import { resolveAddressedWorkspaceRevision } from "@/lib/execution-host/workspace-preparation";
+import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
 import { assertAddressedScratchBaseVisible } from "@/lib/scratch-runs/project-git-visibility";
 import { resolveBaseCommit } from "@/lib/worktree";
 

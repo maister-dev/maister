@@ -24,10 +24,7 @@ import {
 } from "@/lib/webhooks/backoff";
 import { matchSubscriptions } from "@/lib/webhooks/match";
 import { projectWebhookDataSql } from "@/lib/webhooks/knowledge-policy";
-import {
-  runIdVisibleToViewerSql,
-  scratchRunVisibleSql,
-} from "@/lib/scratch-runs/visibility";
+import { runIdVisibleToViewerSql, scratchRunVisibleSql } from "@/lib/scratch-runs/visibility-sql";
 import {
   claimPersonalSend,
   finishPersonalSend,

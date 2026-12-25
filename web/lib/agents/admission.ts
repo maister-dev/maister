@@ -110,10 +110,8 @@ import {
   configuredSelectedExecutionEndpoint,
   selectedEndpointAllowsProject,
 } from "@/lib/execution-host/selected-endpoint";
-import {
-  readAddressedSharedRoot,
-  usesHostWorkspacePreparation,
-} from "@/lib/execution-host/workspace-preparation";
+import { readAddressedSharedRoot } from "@/lib/execution-host/workspace-preparation";
+import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
 import {
   assertConsensusDraftAdmission,
   assertPreparedConsensusDraftAdmission,

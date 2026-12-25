@@ -98,8 +98,31 @@ import {
 import { SCRATCH_PRE_CREATE_LEASE_MS } from "@/lib/scratch-runs/launch-commit";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
 import { admitConditionWaitResume } from "@/lib/waits/lifecycle";
+import {
+  agentCapFromEnv,
+  assistantCapFromEnv,
+  capForPool,
+  capFromEnv,
+  countLiveRuns,
+  effectivePoolCap,
+  POOL_RUN_KINDS,
+  poolForRunKind,
+  type EffectivePoolCap,
+  type PoolCapFence,
+  type SchedulerPool,
+} from "@/lib/scheduler/capacity";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 
+export {
+  capForPool,
+  countLiveRuns,
+  effectivePoolCap,
+  POOL_RUN_KINDS,
+  poolForRunKind,
+  type EffectivePoolCap,
+  type PoolCapFence,
+  type SchedulerPool,
+} from "@/lib/scheduler/capacity";
 export { takeSchedulerLock } from "@/lib/scheduler/lock";
 
 const pendingWaitColumn = (column: "id" | "queued_at") =>
@@ -144,66 +167,6 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-// M34: owner-requested default bump 3 → 6 (env semantics unchanged).
-const DEFAULT_CAP = 6;
-// M34 (ADR-089): separate budget for platform-agent runs (run_kind='agent').
-const DEFAULT_AGENT_CAP = 3;
-// Studio local-package AI assistant runs (run_kind='scratch', project_id NULL,
-// local_package_id set) get their own dev-time budget so they never compete with
-// delivery + user scratch runs for the flow pool. Discriminator: local_package_id.
-const DEFAULT_ASSISTANT_CAP = 5;
-
-export type SchedulerPool = "flow" | "agent" | "librarian";
-
-// The flow pool covers delivery + scratch runs; agent runs never consume it.
-// ADR-185: librarian turns hold their own budget
-// (`MAISTER_MAX_CONCURRENT_LIBRARIAN_TURNS`), so a chatty user never starves
-// delivery and a full delivery pool never silences the librarian.
-export const POOL_RUN_KINDS: Readonly<Record<SchedulerPool, readonly RunKind[]>> = {
-  flow: ["flow", "scratch"],
-  agent: ["agent"],
-  librarian: ["librarian", "space_librarian"],
-};
-
-const POOL_BY_RUN_KIND = {
-  flow: "flow",
-  scratch: "flow",
-  agent: "agent",
-  librarian: "librarian",
-  space_librarian: "librarian",
-} as const satisfies Record<RunKind, SchedulerPool>;
-
-export function poolForRunKind(runKind: string): SchedulerPool {
-  return POOL_BY_RUN_KIND[runKind as RunKind] ?? "flow";
-}
-
-function parseCapEnv(raw: string | undefined, fallback: number): number {
-  if (!raw) return fallback;
-  const parsed = Number.parseInt(raw, 10);
-
-  if (!Number.isFinite(parsed) || parsed < 1) return fallback;
-
-  return parsed;
-}
-
-function capFromEnv(): number {
-  return parseCapEnv(process.env.MAISTER_MAX_CONCURRENT_RUNS, DEFAULT_CAP);
-}
-
-function agentCapFromEnv(): number {
-  return parseCapEnv(
-    process.env.MAISTER_MAX_CONCURRENT_AGENTS,
-    DEFAULT_AGENT_CAP,
-  );
-}
-
-function assistantCapFromEnv(): number {
-  return parseCapEnv(
-    process.env.MAISTER_MAX_CONCURRENT_ASSISTANTS,
-    DEFAULT_ASSISTANT_CAP,
-  );
-}
-
 export function maxConcurrentRunsCap(): number {
   return capFromEnv();
 }
@@ -214,91 +177,6 @@ export function maxConcurrentAgentRunsCap(): number {
 
 export function maxConcurrentAssistantRunsCap(): number {
   return assistantCapFromEnv();
-}
-
-export function capForPool(pool: SchedulerPool): number {
-  if (pool === "librarian") return librarianConfig().maxConcurrentTurns;
-
-  return pool === "agent" ? agentCapFromEnv() : capFromEnv();
-}
-
-export type PoolCapFence = typeof HOST_PRESSURED_REASON | HostCapacityWaitReason;
-
-export type EffectivePoolCap = {
-  cap: number;
-  fence: PoolCapFence | null;
-  pressuredSince: Date | null;
-};
-
-// ADR-183 D-M4: the ONE cap every admission reads. A host whose outbox is
-// behind admits no new work — each admission would only deepen the backlog —
-// so its pools read as full until the pressure record clears. Callers read it
-// under the scheduler lock they already hold.
-export async function effectivePoolCap(
-  tx: Db,
-  pool: SchedulerPool,
-): Promise<EffectivePoolCap> {
-  const pressuredSince = configuredAdditionalExecutionEndpoints().length
-    ? null
-    : await localHostPressuredSince(tx);
-
-  if (pressuredSince) {
-    if (pool === "flow" || pool === "agent") {
-      const { rows: [available] } = await tx.execute(sql`
-        SELECT EXISTS (SELECT 1 FROM execution_host_delivery delivery
-          JOIN execution_host_enrollments enrollment ON enrollment.host_id = delivery.host_id
-          WHERE delivery.closed_at IS NULL AND delivery.expires_at > statement_timestamp()
-            AND enrollment.credential_revoked_at IS NULL) AS present
-      `) as { rows: Array<{ present: boolean }> };
-      if (available.present) return { cap: capForPool(pool), fence: null, pressuredSince: null };
-    }
-    log.debug(
-      {
-        pool,
-        reason: HOST_PRESSURED_REASON,
-        pressuredForMs: Math.max(0, Date.now() - pressuredSince.getTime()),
-      },
-      "pool admission fenced by host pressure",
-    );
-
-    return { cap: 0, fence: HOST_PRESSURED_REASON, pressuredSince };
-  }
-
-  return { cap: capForPool(pool), fence: null, pressuredSince: null };
-}
-
-// The one cap predicate: a run holds a scheduler slot while it is in any of
-// these statuses. Counted per pool (M34): flow/scratch and agent runs hold
-// independent budgets. Takes the caller's db/tx handle so tryStartRun /
-// promoteNextPending keep counting INSIDE their advisory-lock transactions.
-export async function countLiveRuns(
-  dbOrTx: Db,
-  pool: SchedulerPool = "flow",
-): Promise<number> {
-  const liveRows: Array<{ count: number }> = await dbOrTx
-    .select({ count: count() })
-    .from(runs)
-    .where(
-      and(
-        // M37 (ADR-098 §3): WaitingOnChildren is intentionally EXCLUDED — a
-        // parked orchestrator is checkpointed (its agent-pool slot already
-        // released via releaseSlotOnIdle), so like NeedsInputIdle it must NOT
-        // count against the concurrency cap. Adding it would starve the pool.
-        inArray(runs.status, [...SLOT_HOLDING_RUN_STATUSES]),
-        inArray(runs.runKind, POOL_RUN_KINDS[pool]),
-        // Studio AI assistant runs (local_package_id set) hold the SEPARATE
-        // assistant budget (assertAssistantCapacity*), never the flow/agent
-        // pool — exclude them so a dev-time assistant never starves delivery.
-        isNull(runs.localPackageId),
-      ),
-    );
-
-  return (
-    Number(liveRows[0]?.count ?? 0) +
-    (pool === "flow" || pool === "agent"
-      ? await countTaskLaunchPreparationSlots(dbOrTx, pool)
-      : 0)
-  );
 }
 
 // M37 Phase 10 (ADR-099): one active WRITER per shared worktree. A shared-mode

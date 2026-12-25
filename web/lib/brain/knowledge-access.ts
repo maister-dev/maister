@@ -1,6 +1,6 @@
 import "server-only";
 
-import type { InstallationRunAuthority } from "@/lib/agents/installation-authority";
+import type { InstallationRunAuthority } from "@/lib/agents/installation-run-authority";
 import type { SqlDatabase, SqlTransaction } from "@/lib/db/sql-types";
 import type { CompanyExecutionSnapshot } from "@/lib/agents/company-execution-types";
 import type { CompanyAction, Owner } from "@/lib/company/types";
@@ -10,21 +10,25 @@ import type { SessionUser } from "@/lib/authz";
 
 import { sql } from "drizzle-orm";
 
+import {
+  knowledgeOwner,
+  resolveCurrentKnowledgeUser as currentKnowledgeUser,
+} from "./knowledge-principal";
 import { resolveKnowledgeRunIdentity } from "./knowledge-run-identity";
 import { lockCurrentNativeKnowledgeToken } from "./knowledge-token-lock";
 import { lockScratchKnowledgeContext } from "@/lib/scratch-runs/knowledge-credential";
+import { requireInstallationCredential } from "@/lib/agents/installation-authority";
 import {
   installationProjectAccess,
-  requireInstallationCredential,
   requireInstallationRunAuthority,
-} from "@/lib/agents/installation-authority";
+} from "@/lib/agents/installation-run-authority";
 import { requireCompanyRunCredentialOwner } from "@/lib/agents/company-run-credential-owner";
 import { lockLibrarianKnowledgeContext } from "@/lib/librarian/knowledge-authority";
 import { projectRolesForActions } from "@/lib/authz";
 import { MaisterError } from "@/lib/errors";
 import { lockPersonalKnowledgeCredential } from "@/lib/tokens/personal-knowledge-credential";
 import { tokenHasExactScope } from "@/lib/tokens/scopes";
-import { parseBoundRunId } from "@/lib/tokens/verify";
+import { parseBoundRunId } from "@/lib/tokens/bound-run-id";
 
 export type KnowledgeTransaction = SqlTransaction;
 export type KnowledgeDatabase = SqlDatabase;
@@ -109,47 +113,7 @@ function installationKnowledgeIdentity(
   };
 }
 
-export function knowledgeOwner(row: Readonly<Record<string, unknown>>): Owner {
-  if (typeof row.company_id === "string" && row.project_id === null)
-    return { kind: "company", companyId: row.company_id };
-  if (typeof row.project_id === "string" && row.company_id === null)
-    return { kind: "project", projectId: row.project_id };
-  throw new MaisterError("CONFIG", "Knowledge ownership is invalid");
-}
-
-async function currentKnowledgeUser(
-  tx: KnowledgeTransaction,
-  userId: string,
-): Promise<Extract<KnowledgePrincipalIdentity, { kind: "user" }>> {
-  const user = (
-    await tx.execute(
-      sql`SELECT id,role,account_status AS "accountStatus",must_change_password AS "mustChangePassword" FROM users WHERE id=${userId} FOR SHARE`,
-    )
-  ).rows[0] as unknown as SessionUser | undefined;
-
-  if (!user)
-    throw new MaisterError(
-      "UNAUTHENTICATED",
-      "Current knowledge principal is unavailable",
-    );
-  if (user.accountStatus !== "active")
-    throw new MaisterError(
-      "ACCOUNT_INACTIVE",
-      "Current knowledge principal is inactive",
-    );
-  if (user.mustChangePassword)
-    throw new MaisterError(
-      "PASSWORD_CHANGE_REQUIRED",
-      "Change the password before using knowledge",
-    );
-
-  return {
-    kind: "user",
-    user,
-    boundProjectId: null,
-    actor: { kind: "user", id: user.id, runId: null, attemptId: null },
-  };
-}
+export { knowledgeOwner };
 
 /** Identity, token scope and immutable package binding come only from current server state. */
 export async function resolveKnowledgePrincipal(

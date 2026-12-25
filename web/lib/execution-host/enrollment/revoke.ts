@@ -15,7 +15,7 @@ import {
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { stripStaleCapabilityEvidenceSql } from "../capability-evidence";
 import { MaisterError } from "@/lib/errors";
-import { takeSchedulerLock } from "@/lib/scheduler";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 
 import { databaseNow, lockInvitationPrincipals } from "./invitations";

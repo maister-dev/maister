@@ -27,12 +27,8 @@ import {
   MaisterError,
   type MaisterErrorCode,
 } from "@/lib/errors";
-import {
-  countLiveRuns,
-  effectivePoolCap,
-  takeSchedulerLock,
-  type PoolCapFence,
-} from "@/lib/scheduler";
+import { countLiveRuns, effectivePoolCap, type PoolCapFence } from "@/lib/scheduler/capacity";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import {
   createExecutionHosts,
   getLatestAssignment,

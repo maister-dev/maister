@@ -8,10 +8,10 @@ import type { TaskClarificationContext } from "./clarifications";
 import { and, eq } from "drizzle-orm";
 
 import { taskLaunchEffectivePrompt } from "./launch-input";
-import { launchRefusal } from "./launch-resolution";
+import { launchRefusal } from "@/lib/tasks/launch-refusal";
 
 import { taskLaunchIntents, runs } from "@/lib/db/schema";
-import { retryDigest } from "@/lib/agents/retry-guards";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { getTaskClarificationProjection } from "@/lib/queries/task-clarifications";
 
 type ExecutionInputRun = Pick<

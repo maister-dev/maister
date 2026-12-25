@@ -6,7 +6,7 @@ import type { KnowledgePrincipalIdentity } from "./knowledge-access";
 import { sql } from "drizzle-orm";
 
 import { projectRolesForActions } from "@/lib/authz";
-import { installationProjectAccess } from "@/lib/agents/installation-authority";
+import { installationProjectAccess } from "@/lib/agents/installation-run-authority";
 
 /** Execution inputs use repository/context authority independently of the Brain enablement axis. */
 export function projectContextReadPolicy(

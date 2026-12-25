@@ -9,7 +9,7 @@ import { executionHostEnrollments } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { MaisterError } from "@/lib/errors";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
-import { takeSchedulerLock } from "@/lib/scheduler";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { databaseNow, lockInvitationPrincipals } from "./invitations";
 
 const log = pino({ name: "execution-host-administration" });

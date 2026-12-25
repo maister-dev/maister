@@ -30,7 +30,7 @@ import {
   lockTaskLaunchReservation,
   lockTaskLaunchBoundRun,
 } from "./launch-locks";
-import { launchRefusal } from "./launch-resolution";
+import { launchRefusal } from "@/lib/tasks/launch-refusal";
 import { isTaskLaunchAdmissionWait, isTaskLaunchContention } from "./launch-contention";
 
 import {
@@ -39,11 +39,12 @@ import {
 } from "@/lib/agents/launch";
 import { runs, taskLaunchIntents, workspaces } from "@/lib/db/schema";
 import { advanceAddressedWorkspaceAdmission } from "@/lib/execution-host/workspace-dispatch";
-import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-preparation";
+import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-prep-predicates";
 import { acquireRepositoryMutationFence } from "@/lib/project-config-persistence/repository-lock";
 import { withoutGitOwnership } from "@/lib/project-config-persistence/git-process";
 import { launchAcceptedTaskRun } from "@/lib/services/runs";
-import { takeSchedulerLock, tryStartRun } from "@/lib/scheduler";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
+import { tryStartRun } from "@/lib/scheduler";
 import { runFlow } from "@/lib/flows/runner";
 import { isMaisterError } from "@/lib/errors";
 import {

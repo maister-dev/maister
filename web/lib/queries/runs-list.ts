@@ -21,7 +21,7 @@ import {
 } from "@/lib/runs/outcome-bucket";
 import { dateStart, nextDateStart } from "@/lib/utc-day";
 import { parsePageParam } from "@/lib/numbered-page";
-import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility";
+import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility-sql";
 
 const log = pino({
   name: "queries-runs-list",

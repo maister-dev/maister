@@ -34,12 +34,8 @@ import {
   productScratchPrompt,
   readProductScratchInitialSource,
 } from "@/lib/product-workspace/scratch-source";
-import {
-  countLiveAssistantRuns,
-  countLiveRuns,
-  effectivePoolCap,
-  maxConcurrentAssistantRunsCap,
-} from "@/lib/scheduler";
+import { countLiveAssistantRuns, maxConcurrentAssistantRunsCap } from "@/lib/scheduler";
+import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
 import {
   promptAttachmentOrder,
   scratchPromptContentBlocks,

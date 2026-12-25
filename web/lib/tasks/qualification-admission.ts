@@ -23,9 +23,9 @@ import {
   requireTaskRequalification,
 } from "@/lib/tasks/qualification";
 import { MaisterError } from "@/lib/errors";
-import { retryDigest } from "@/lib/agents/retry-guards";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { AGENT_EXECUTION_STATUS } from "@/lib/agents/activity-status";
-import { takeSchedulerLock } from "@/lib/scheduler";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { lockDelegationParent } from "@/lib/orchestrator/admission";
 
 const log = pino({

@@ -46,10 +46,8 @@ import { requireCompanyExecutionHost } from "@/lib/execution-host/company-placem
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
-import {
-  reserveHostWorkspace,
-  usesHostWorkspacePreparation,
-} from "@/lib/execution-host/workspace-preparation";
+import { reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation";
+import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
 
 import {
   assertRemoteOperationalHostCapable,

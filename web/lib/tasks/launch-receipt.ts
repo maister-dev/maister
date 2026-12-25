@@ -10,7 +10,7 @@ import type { Db } from "@/lib/execution-host/db";
 
 import { and, eq } from "drizzle-orm";
 
-import { retryDigest } from "@/lib/agents/retry-guards";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { executionAssignments, executionHosts, runs } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 

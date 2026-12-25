@@ -23,7 +23,7 @@ import { projectHostPageLimit, readProjectHostCursor, signProjectHostCursor } fr
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { requiresLaunchUnattended } from "@/lib/runs/execution-policy";
 import { assertScheduledTaskLaunchClaim, scheduledTaskLaunchWitness } from "@/lib/scheduled-launches/launch-authority";
-import { takeSchedulerLock } from "@/lib/scheduler";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { assertInteractiveTaskLaunchPrincipal } from "./admission-types";
 import { assertTaskLaunchReadAuthority, assertTaskLaunchUserAuthority } from "./launch-authority";
@@ -33,11 +33,8 @@ import {
   assertTaskLaunchTokenAuthentication, assertTaskLaunchTokenAuthority, assertTaskLaunchTokenReadAuthority,
 } from "./launch-token";
 import { assertNoPendingSourceReservation, lockTaskLaunchBoundRun, lockTaskLaunchReservation } from "./launch-locks";
-import {
-  launchRefusal,
-  taskLaunchPolicyNeutralPreview,
-  taskLaunchSettingsMetadataToken,
-} from "./launch-resolution";
+import { launchRefusal } from "@/lib/tasks/launch-refusal";
+import { taskLaunchPolicyNeutralPreview, taskLaunchSettingsMetadataToken } from "./launch-resolution";
 import { interactiveTaskLaunchV2BodySchema, taskLaunchPlacementSchema } from "./launch-schema";
 import {
   assertStoredTaskLaunchServerSource,

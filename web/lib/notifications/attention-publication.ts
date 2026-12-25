@@ -13,10 +13,7 @@ import { computeDecisionsQueue } from "@/lib/queries/decisions";
 import { ACTIVE_RUN_STATUSES } from "@/lib/queries/portfolio";
 import { getActionableProjectIds } from "@/lib/queries/visible-projects";
 import { episodeReadCte } from "@/lib/runs/agent-incident-projection";
-import {
-  runIdVisibleToViewerSql,
-  scratchRunVisibleSql,
-} from "@/lib/scratch-runs/visibility";
+import { runIdVisibleToViewerSql, scratchRunVisibleSql } from "@/lib/scratch-runs/visibility-sql";
 
 const log = pino({
   name: "notifications-attention-publication",

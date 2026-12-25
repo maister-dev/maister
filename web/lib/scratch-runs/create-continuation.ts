@@ -27,7 +27,7 @@ import { assertCurrentSessionBinding } from "@/lib/execution-host/session-bindin
 import { assertRuntimeObjectsReferenceable } from "@/lib/execution-host/runtime-object-holds";
 import { readOwnedCreateContinuation } from "@/lib/execution-host/owned-session-create";
 import { projectPrivateCreateFailure } from "@/lib/execution-host/private-create-failure";
-import { isFencedError } from "@/lib/execution-host/deliverer";
+import { isFencedError } from "@/lib/execution-host/deliverer-policy";
 
 /** A known-created session retains its assignment while the private first-turn handoff is uncertain. */
 export class ScratchCreateHandoffPending extends MaisterError {

@@ -19,10 +19,8 @@ import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
 import { causeReason } from "@/lib/domain-events/taxonomy";
-import {
-  createExecutionHosts,
-  releaseAssignmentForRun,
-} from "@/lib/execution-host";
+import { releaseAssignmentForRun } from "@/lib/execution-host/assignments";
+import { createExecutionHosts } from "@/lib/execution-host/client";
 import { runs as executionRuns, workspaces as executionWorkspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import {
@@ -31,7 +29,8 @@ import {
   getUnlaunchedAutoChildTaskIds,
 } from "@/lib/queries/run";
 import { gcAgeDays } from "@/lib/instance-config";
-import { poolForRunKind, promoteNextPending } from "@/lib/scheduler";
+import { poolForRunKind } from "@/lib/scheduler/capacity";
+import { promoteNextPending } from "@/lib/scheduler";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const { runs, workspaces } = schemaModule as unknown as Record<string, any>;

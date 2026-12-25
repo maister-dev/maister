@@ -6,7 +6,7 @@ import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 
 import { runs, taskLaunchIntents, taskLaunchRequests, executionAssignments } from "@/lib/db/schema";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
-import { launchRefusal } from "./launch-resolution";
+import { launchRefusal } from "@/lib/tasks/launch-refusal";
 
 /** Capacity lock, when needed, precedes this reservation lock; run/intent/task row locks follow it. */
 export async function lockTaskLaunchReservation(

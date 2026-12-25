@@ -62,7 +62,7 @@ import {
   type BudgetBreachClaimStage,
   type BudgetBreachRunStatus,
 } from "@/lib/runs/budget-breach-fork";
-import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility";
+import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility-sql";
 
 const log = pino({
   name: "queries-hitl",

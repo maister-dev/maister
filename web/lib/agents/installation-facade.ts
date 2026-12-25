@@ -22,7 +22,7 @@ import { recordNativeRunSourcesInTransaction } from "@/lib/brain/knowledge-execu
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
 import { parseCursorPayload, signCursorPayload } from "@/lib/keyset-cursor";
-import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility";
+import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility-sql";
 
 export const installationResourceScope = {
   projects: "projects:read",

@@ -2063,7 +2063,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       [
         [
           "persistLocalActionCompletion",
-          "lib/flows/graph/node-output.ts#readCliOutputFile",
+          "lib/flows/graph/cli-output-path.ts#readCliOutputFile",
           "wrapper",
         ],
       ],
@@ -2136,12 +2136,29 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
-      "lib/flows/graph/node-output.ts",
+      "lib/flows/graph/cli-output-path.ts",
       "manager-flow-state",
       "flow-engine state the manager owns: installed package content, authored packages, run inputs/outputs under .maister/<slug>/runs",
       [
         ["readCliOutputFile", "node:fs/promises.stat", "stat"],
         ["readCliOutputFile", "node:fs/promises.readFile", "read"],
+      ],
+    ),
+    ...classified(
+      "lib/flows/graph/node-output.ts",
+      "manager-flow-state",
+      "flow-engine state the manager owns: installed package content, authored packages, run inputs/outputs under .maister/<slug>/runs",
+      [
+        [
+          "<module>",
+          "lib/flows/graph/cli-output-path.ts#readCliOutputFile",
+          "unresolved",
+        ],
+        [
+          "validateNodeStructuredOutput",
+          "lib/flows/graph/cli-output-path.ts#readCliOutputFile",
+          "wrapper",
+        ],
         [
           "validateNodeStructuredOutput",
           "lib/config.ts#resolveOutputResultSchemaWithIdentity",
@@ -4361,9 +4378,8 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["readNodeStartHead", true],
     ["touchedPaths", false],
   ]),
-  ...wrappers("lib/flows/graph/node-output.ts", "manager-flow-state", [
+  ...wrappers("lib/flows/graph/cli-output-path.ts", "manager-flow-state", [
     ["readCliOutputFile", true],
-    ["validateNodeStructuredOutput", false],
   ]),
   ...wrappers("lib/flows/graph/run-context.ts", "manager-flow-state", [
     ["ensureRunContextExcluded", false],

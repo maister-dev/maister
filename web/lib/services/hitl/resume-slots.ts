@@ -28,11 +28,8 @@ import {
   claimAgentIdleResumeInTransaction,
   markResumed,
 } from "@/lib/runs/state-transitions";
-import {
-  countLiveRuns,
-  effectivePoolCap,
-  takeSchedulerLock,
-} from "@/lib/scheduler";
+import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 
 // Schedule a runner wake-up for a delivered HITL row. Called from both
 // the first-success path and the same-payload retry path so a process

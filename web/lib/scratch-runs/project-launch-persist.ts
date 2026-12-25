@@ -74,11 +74,8 @@ import {
 } from "@/lib/execution-host/project-preference";
 import { hostForSelection } from "@/lib/execution-host/resolver";
 import { configuredSelectedExecutionEndpoint } from "@/lib/execution-host/selected-endpoint";
-import {
-  observeSelectedWorkspaceRevision,
-  reserveHostWorkspace,
-  usesHostWorkspacePreparation,
-} from "@/lib/execution-host/workspace-preparation";
+import { observeSelectedWorkspaceRevision, reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation";
+import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
 import { worktreesRoot } from "@/lib/instance-config";
 import { readProductArtifactTarget } from "@/lib/product-workspace/artifact-target";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";

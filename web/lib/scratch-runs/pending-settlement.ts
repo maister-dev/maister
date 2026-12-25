@@ -13,7 +13,8 @@ import {
   scratchTurnInputItems,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { createExecutionHosts, releaseAssignmentForRun } from "@/lib/execution-host";
+import { releaseAssignmentForRun } from "@/lib/execution-host/assignments";
+import { createExecutionHosts } from "@/lib/execution-host/client";
 import { closeOpenScratchPermissions } from "@/lib/scratch-runs/open-permissions";
 
 const log = pino({

@@ -33,7 +33,7 @@ import { randomUUID } from "node:crypto";
 import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
 import pino from "pino";
 
-import { COMMAND_POLICY } from "./deliverer";
+import { COMMAND_POLICY } from "./deliverer-policy";
 import { GIT_OBJECT_ID as revisionPattern } from "../../../runtime/wait-head";
 import { defaultTransport, transportForExecutionHost } from "./default-transport";
 import { issueCommand } from "./ledger";
@@ -41,6 +41,12 @@ import { configuredExecutionEndpointForHost, configuredSelectedExecutionEndpoint
 import { encodeWorkspaceInputCapture } from "./workspace-input-capture";
 import { hostForAssignment } from "./resolver";
 import { lockCurrentSessionAssignment } from "./session-binding";
+import {
+  nextWorkspaceRequirementProbeSql,
+  usesHostWorkspacePreparation,
+  workspacePreparationReadySql,
+  workspaceSetupPendingSql,
+} from "./workspace-prep-predicates";
 import { MAX_LOGICAL_OBJECT_BYTES } from "../../../runtime/object-integrity";
 import { WORKSPACE_MEDIA_OBJECT_NAME } from "../../../runtime/workspace-change-preview";
 import { readWorkspaceEvidence } from "./workspace-evidence-content";
@@ -80,17 +86,12 @@ export async function readAddressedSharedRoot(
   return root ?? null;
 }
 
-export function usesHostWorkspacePreparation(host: ExecutionHost): boolean {
-  if (host.kind === "outbound") return true;
-  const protocol = host.capabilities.workspaceProtocol;
-
-  return (
-    configuredExecutionEndpointForHost(host.hostKey) !== null &&
-    Array.isArray(protocol) &&
-    protocol.length === 1 &&
-    protocol[0] === 1
-  );
-}
+export {
+  nextWorkspaceRequirementProbeSql,
+  usesHostWorkspacePreparation,
+  workspacePreparationReadySql,
+  workspaceSetupPendingSql,
+};
 
 export async function observeSelectedWorkspaceRevision(
   repositoryId: string,
@@ -722,42 +723,4 @@ export async function reserveHostWorkspace(
     maxAttempts: COMMAND_POLICY["workspace.prepare"].maxAttempts,
   });
   return workspaceId;
-}
-
-export function workspacePreparationReadySql(runId: SQL): SQL {
-  return sql`NOT EXISTS (
-    SELECT 1 FROM ${runs} preparing_run
-    JOIN ${executionAssignments} owner ON owner.id=preparing_run.execution_assignment_id
-    WHERE preparing_run.id=${runId} AND owner.state='active' AND owner.addressed_stop_requested_at IS NOT NULL
-  ) AND NOT EXISTS (
-    SELECT 1 FROM ${workspaces} preparation
-    JOIN ${runs} preparing_run ON preparing_run.id = preparation.run_id
-    LEFT JOIN ${workspaceInputCaptures} capture ON capture.workspace_id = preparation.id
-    WHERE preparation.run_id = ${runId}
-      AND preparation.ownership_kind = 'host_owned'
-      AND preparation.removed_at IS NULL
-      AND (preparation.workspace_materialization_generation IS NULL OR
-        workspace_dependency_setup_pending(preparation.id) OR
-        ${workspaceSetupPendingSql(sql`preparation.preparation_assignment_id`, sql`capture.flow_setup_revision_id`)} OR
-        ${nextWorkspaceRequirementProbeSql(sql`preparation.preparation_assignment_id`, sql`capture.requirement_probe_count`)} IS NOT NULL OR
-        (
-          (preparing_run.agent_kind = 'operational' OR (preparing_run.run_kind = 'flow' AND preparing_run.company_id IS NOT NULL))
-          AND (
-            preparing_run.operational_integrity_baseline->'version' = '3'::jsonb
-            AND jsonb_typeof(preparing_run.operational_integrity_baseline->'generation') = 'number'
-            AND (preparing_run.operational_integrity_baseline->>'generation')::bigint >= 1
-          ) IS NOT TRUE
-        ))
-  )`;
-}
-
-export function workspaceSetupPendingSql(assignmentId: SQL, revisionId: SQL): SQL {
-  return sql`workspace_flow_setup_pending(${assignmentId}, ${revisionId})`;
-}
-
-export function nextWorkspaceRequirementProbeSql(
-  assignmentId: SQL,
-  count: SQL,
-): SQL {
-  return sql`next_workspace_requirement_probe(${assignmentId}, ${count})`;
 }

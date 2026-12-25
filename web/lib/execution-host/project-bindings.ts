@@ -23,7 +23,7 @@ import {
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { MaisterError } from "@/lib/errors";
-import { takeSchedulerLock } from "@/lib/scheduler";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";

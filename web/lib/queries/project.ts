@@ -55,10 +55,7 @@ import {
 } from "@/lib/queries/portfolio";
 import { runnerAgentFromFields } from "@/lib/queries/runner-agent";
 import { operationalActiveWorkspacePredicate } from "@/lib/run-results/operational-visibility";
-import {
-  runIdVisibleToViewerSql,
-  scratchRunVisibleSql,
-} from "@/lib/scratch-runs/visibility";
+import { runIdVisibleToViewerSql, scratchRunVisibleSql } from "@/lib/scratch-runs/visibility-sql";
 
 const log = pino({
   name: "queries-project",

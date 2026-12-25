@@ -10,7 +10,7 @@ import { and, inArray } from "drizzle-orm";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { getHitlInbox } from "@/lib/queries/hitl";
-import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility";
+import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility-sql";
 
 const { runs } = schema;
 

@@ -30,7 +30,8 @@ import {
 } from "@/lib/db/schema";
 import { redactQueryError } from "@/lib/db/pg-error";
 import { isMaisterError, MaisterError } from "@/lib/errors";
-import { COMMAND_POLICY, deliverCommand } from "@/lib/execution-host/deliverer";
+import { COMMAND_POLICY } from "@/lib/execution-host/deliverer-policy";
+import { deliverCommand } from "@/lib/execution-host/deliverer";
 import { issueCommand } from "@/lib/execution-host/ledger";
 import {
   resolveStandTargetOwnerHost,

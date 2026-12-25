@@ -7,7 +7,7 @@ import type { TaskLaunchServerSourceSnapshot } from "@/lib/tasks/launch-server-s
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 
 import { parseScheduledRequestSnapshot } from "./scheduled-request";
-import { retryDigest } from "./retry-guards";
+import { retryDigest } from "@/lib/agents/retry-digest";
 
 import {
   agentTriggerAttempts,
@@ -16,7 +16,7 @@ import {
   runs,
 } from "@/lib/db/schema";
 import { hasQueuedProjectSourceHandoff } from "@/lib/specialist-assignments/project-source-handoff";
-import { launchRefusal } from "@/lib/tasks/launch-resolution";
+import { launchRefusal } from "@/lib/tasks/launch-refusal";
 
 type Intent = typeof taskLaunchIntents.$inferSelect;
 type Attempt = typeof agentTriggerAttempts.$inferSelect;

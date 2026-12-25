@@ -26,7 +26,7 @@ import {
   lockTaskLaunchBoundRun,
 } from "./launch-locks";
 import { emitTaskLaunchChanged } from "./launch-events";
-import { launchRefusal } from "./launch-resolution";
+import { launchRefusal } from "@/lib/tasks/launch-refusal";
 import { isManualTriageHold } from "./manual-launch-hold";
 
 import { isMaisterError } from "@/lib/errors";
@@ -48,11 +48,8 @@ import {
 import { findSharedTreeWorkspace } from "@/lib/runs/shared-tree";
 import { runtimeRoot } from "@/lib/runtime-root";
 import { worktreesRoot } from "@/lib/instance-config";
-import {
-  countLiveRuns,
-  effectivePoolCap,
-  takeSchedulerLock,
-} from "@/lib/scheduler";
+import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import {
   countLiveAutoFlowRuns,
   countOutstandingC2Claims,

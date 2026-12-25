@@ -63,11 +63,8 @@ import {
   CRASH_RECOVER_BUDGET_RESET,
 } from "@/lib/runs/crash-recover";
 import { crashRunningRun } from "@/lib/runs/state-transitions";
-import {
-  maxConcurrentRunsCap,
-  releaseSlotOnIdle,
-  takeSchedulerLock,
-} from "@/lib/scheduler";
+import { maxConcurrentRunsCap, releaseSlotOnIdle } from "@/lib/scheduler";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import {
   createExecutionHosts,
   isFencedError,

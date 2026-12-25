@@ -16,7 +16,7 @@ import {
 } from "@/lib/queries/observatory-agentization-core";
 import { observatoryPeriodBounds } from "@/lib/observatory/period";
 import { isDeliveryRunKind } from "@/lib/observatory/run-kind";
-import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility";
+import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility-sql";
 
 export interface ProjectAgentizationSummary {
   agentization: AgentizationSummary;

@@ -31,7 +31,7 @@ import {
 } from "@/lib/queries/updates";
 import { getVisibleProjectIds } from "@/lib/queries/visible-projects";
 import { queryTokensSpentSince } from "@/lib/runs/cost-rollups";
-import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility";
+import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility-sql";
 import * as schema from "@/lib/db/schema";
 
 const { domainEvents, workspaces } = schema;

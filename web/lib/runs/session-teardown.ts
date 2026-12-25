@@ -7,7 +7,7 @@ import pino from "pino";
 import {
   createExecutionHosts,
   type ExecutionHosts,
-} from "@/lib/execution-host";
+} from "@/lib/execution-host/client";
 
 const log = pino({
   name: "session-teardown",

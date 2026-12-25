@@ -26,7 +26,7 @@ import {
   users,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility";
+import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility-sql";
 
 const log = pino({
   name: "product-conversations",

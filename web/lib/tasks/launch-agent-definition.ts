@@ -15,7 +15,7 @@ import {
   taskAgentPackageContentDigest,
   taskAgentPackageChanged,
 } from "./launch-agent-resolution";
-import { launchRefusal } from "./launch-resolution";
+import { launchRefusal } from "@/lib/tasks/launch-refusal";
 import {
   assertCapturedProjectionSymlinks,
   captureAcceptedDirectory,
@@ -26,7 +26,7 @@ import { reportPreparationCleanupFailure } from "@/lib/agents/preparation-trace"
 import { packageInstalls, taskLaunchIntents } from "@/lib/db/schema";
 import { splitQualifiedAgentId } from "@/lib/agents/effective";
 import { parseAgentDefinition } from "@/lib/agents/definition";
-import { retryDigest } from "@/lib/agents/retry-guards";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { MaisterError } from "@/lib/errors";
 import { runtimeRoot } from "@/lib/runtime-root";
 import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";

@@ -5,7 +5,7 @@ import type { SqlTransaction } from "@/lib/db/sql-types";
 
 import { sql } from "drizzle-orm";
 
-import { resolveKnowledgePrincipal } from "@/lib/brain/knowledge-access";
+import { resolveCurrentKnowledgeUser } from "@/lib/brain/knowledge-principal";
 import { MaisterError } from "@/lib/errors";
 
 export type CompanyUserAuthority = Readonly<{
@@ -20,17 +20,7 @@ export async function authorizeCompanyUserAction(
   companyId: string,
   action: CompanyAction,
 ): Promise<CompanyUserAuthority> {
-  const identity = await resolveKnowledgePrincipal(
-    tx,
-    { kind: "user", userId },
-    "knowledge:read",
-  );
-
-  if (identity.kind !== "user")
-    throw new MaisterError(
-      "UNAUTHORIZED",
-      "A current user identity is required for company authority",
-    );
+  const identity = await resolveCurrentKnowledgeUser(tx, userId);
   const grant = (
     await tx.execute(
       sql`SELECT id,revision FROM company_grants WHERE company_id=${companyId} AND principal_type='user' AND principal_id=${identity.user.id} AND action=${action} AND revoked_at IS NULL FOR SHARE`,

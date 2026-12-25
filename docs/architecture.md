@@ -347,9 +347,19 @@ Enforced by review today; a CI gate is Phase 2. The current rules:
 7. **Presentation modules stay free of direct database queries.** Next.js
    pages, layouts, Server Components, and route actions delegate queries and
    mutations to typed `server-only` modules in `web/lib/queries/` or the
-   owning domain under `web/lib/`. Type-only imports from `@/lib/db/schema`
-   remain permitted; enforced via `@typescript-eslint/no-restricted-imports`
-   in `web/eslint.config.mjs`.
+   owning domain under `web/lib/`. `web/eslint.config.mjs` enforces this in two
+   tiers: Tier 1 bans `drizzle-orm`, `drizzle-orm/*`, and non-type
+   `@/lib/db/schema` imports globally across `app/(app)/**` and `components/**`
+   (allowing `import type` from `@/lib/db/schema`); Tier 2 additionally bans
+   `@/lib/db/client` across all `components/**` and migrated `app/(app)/**`
+   routes, with a frozen shrink-only allow-list for the 39 remaining thin
+   `getDb()`-forwarding App Router files.
+8. **Acyclic module boundaries.** `runtime/`, `supervisor/src/`,
+   `web/lib/queries/`, execution-host transport/receipt/policy leaves, and
+   acyclic domain modules carry strict `import-x/no-cycle` guards in
+   `web/eslint.config.mjs` and `supervisor/eslint.config.mjs`. Outer dynamic
+   dispatch paths (`allowUnsafeDynamicCyclicDependency: true`) still enforce
+   zero static import cycles.
 
 ## Data flow — Launch to Review (Implemented)
 

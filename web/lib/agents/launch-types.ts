@@ -23,7 +23,7 @@ import type {
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type { NativeDelegationInput } from "@/lib/orchestrator/native-input-types";
 import type { RunResultContract } from "@/lib/run-results/types";
-import type { PoolCapFence } from "@/lib/scheduler";
+import type { PoolCapFence } from "@/lib/scheduler/capacity";
 import type { DelegatedWorkRequest } from "@/lib/specialist-assignments/delegated-intake";
 import type { ProjectAssignmentAdmission } from "@/lib/specialist-assignments/project-admission";
 import type {

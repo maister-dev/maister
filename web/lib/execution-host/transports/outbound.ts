@@ -2,7 +2,7 @@ import type { ExecutionHostRead } from "../../../../runtime/execution-host-reads
 import type { ExecutionHostTransport } from "../contracts";
 import type { createExecutionHostWssGateway } from "./wss-gateway";
 
-import { readTransportCommandReceipt } from "../command-receipt";
+import { readTransportCommandReceipt } from "../receipt-primitives";
 import { verifyRuntimeObjectResponse } from "../runtime-object-response";
 import {
   WorkspaceAttachmentSealSchema,

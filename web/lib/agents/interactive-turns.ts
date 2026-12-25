@@ -39,11 +39,8 @@ import {
 import { requireDelegatedChildInput } from "@/lib/orchestrator/native-child-input";
 import { resolveSharedTreeWorkspaceForUpdate } from "@/lib/runs/shared-tree";
 import { markReworkFromReview } from "@/lib/runs/state-transitions";
-import {
-  countLiveRuns,
-  effectivePoolCap,
-  takeSchedulerLock,
-} from "@/lib/scheduler";
+import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 
 const log = pino({
   name: "agents-launch",

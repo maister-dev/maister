@@ -28,12 +28,8 @@ import {
   readCreateIntent,
   storeCreateIntent,
 } from "./create-intent";
-import {
-  COMMAND_POLICY,
-  deliverCommand,
-  isFencedError,
-  isUnknownOutcome,
-} from "./deliverer";
+import { COMMAND_POLICY, isFencedError, isUnknownOutcome } from "@/lib/execution-host/deliverer-policy";
+import { deliverCommand } from "./deliverer";
 import { applyCreateAck, OwnedCreateResultSchema, settleOwnedCreateReceipt } from "./create-ack";
 import { hostPressuredError, isHostPressureRefusal } from "./host-pressure";
 import { buildEnvelope, issueCommand } from "./ledger";

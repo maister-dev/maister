@@ -14,7 +14,7 @@ import { wasProvenUnsent } from "./outbound-command-continuity";
 import { markFailed } from "./commands";
 import { defaultTransport } from "./default-transport";
 import { recoverWorkspacePreparation } from "./workspace-prepare-delivery";
-import { COMMAND_POLICY } from "./deliverer";
+import { COMMAND_POLICY } from "@/lib/execution-host/deliverer-policy";
 import { issueCommand } from "./ledger";
 import { deterministicRuntimeObjectId } from "./runtime-objects";
 import { dispatchQueuedWorkspaceCommand } from "./workspace-dispatch";

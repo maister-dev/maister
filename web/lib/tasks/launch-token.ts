@@ -11,7 +11,8 @@ import {
   assertTaskLaunchUserAuthority,
 } from "./launch-authority";
 
-import { verifyToken, parseBoundRunId } from "@/lib/tokens/verify";
+import { verifyToken } from "@/lib/tokens/verify";
+import { parseBoundRunId } from "@/lib/tokens/bound-run-id";
 import { tokenHasScope } from "@/lib/tokens/scopes";
 import { MaisterError } from "@/lib/errors";
 import {
@@ -24,7 +25,7 @@ import {
   taskLaunchIntents,
   taskLaunchRequests,
 } from "@/lib/db/schema";
-import { retryDigest } from "@/lib/agents/retry-guards";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { ACTIVE_AGENT_RUN_STATUSES } from "@/lib/agents/activity-status";
 import { storedTaskLaunchTokenOriginSchema } from "./launch-schema";
 

@@ -88,7 +88,7 @@ import {
   recordRunMemoryAuthoringDelivery,
 } from "@/lib/memory-authoring/run-context";
 import { isProjectionTransactionUnavailable } from "@/lib/execution-host/events/projection-transaction";
-import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-preparation";
+import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
 import { requireFlowWorktree } from "@/lib/execution-host/legacy-workspace";
 import {
   assertMemorySessionSources,

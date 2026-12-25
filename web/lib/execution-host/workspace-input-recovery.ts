@@ -14,7 +14,7 @@ import { hasAddressedStop } from "./command-authority";
 import { createExecutionHosts } from "./client";
 import { assertWorkspaceRunAuthority } from "./workspace-input-authority";
 import { queueWorkspaceInputs } from "./workspace-inputs";
-import { nextWorkspaceRequirementProbeSql, workspaceSetupPendingSql } from "./workspace-preparation";
+import { nextWorkspaceRequirementProbeSql, workspaceSetupPendingSql } from "@/lib/execution-host/workspace-prep-predicates";
 import { reserveWorkspaceWorkload } from "./workspace-workloads";
 
 import {

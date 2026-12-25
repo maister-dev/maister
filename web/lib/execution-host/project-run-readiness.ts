@@ -39,7 +39,7 @@ import {
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { resolveAndAssertRequiredOperationalMcps } from "@/lib/mcp/materialization-gate";
-import { takeSchedulerLock } from "@/lib/scheduler";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { SupervisorDiagnosticsSchema } from "@/lib/supervisor-client";
 import { databaseNow } from "./enrollment/invitations";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";

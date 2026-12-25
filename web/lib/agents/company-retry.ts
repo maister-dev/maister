@@ -27,12 +27,8 @@ import { buildOperationalContract } from "./launch-contract";
 import { parseAgentRetryRecipe } from "./retry-snapshot";
 import { RETRY_PREVIEW_WINDOW_MS } from "./retry-preparation";
 import { runnerCatalogEntry } from "./runner-catalog";
-import {
-  preDispatchRetrySafetyReason,
-  retryQuiescenceReason,
-  retryDigest,
-  retryRefusal,
-} from "./retry-guards";
+import { preDispatchRetrySafetyReason, retryQuiescenceReason, retryRefusal } from "./retry-guards";
+import { retryDigest } from "@/lib/agents/retry-digest";
 
 import { authorizeCompanyUserAction } from "@/lib/company/authority";
 import {

@@ -44,7 +44,7 @@ import {
 } from "@/lib/context-mounts/addressed-capture";
 import { casTransition, getCommand, markFailed, markSucceeded } from "./commands";
 import type { ExecutionHostTransport } from "./contracts";
-import { COMMAND_POLICY } from "./deliverer";
+import { COMMAND_POLICY } from "@/lib/execution-host/deliverer-policy";
 import { ExecutionEventProjectionError } from "./events/projector";
 import { runEventWakeBus } from "./events/run-wake";
 import { redactPayload } from "./redact";

@@ -34,7 +34,7 @@ import { humanActivityEventPredicate } from "@/lib/queries/human-activity";
 import { getDb } from "@/lib/db/client";
 import { visibleProjectPredicate } from "@/lib/queries/visible-projects";
 import { openRelationBlockerEdges } from "@/lib/social/relations";
-import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility";
+import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility-sql";
 
 const log = pino({
   name: "queries-updates",

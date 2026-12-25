@@ -37,7 +37,7 @@ import {
   users,
 } from "@/lib/db/schema";
 import { buildFlightProgress } from "@/lib/queries/board-progress";
-import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility";
+import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility-sql";
 import { assertTaskLaunchReadAuthority } from "@/lib/tasks/launch-authority";
 
 const log = pino({

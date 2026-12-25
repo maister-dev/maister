@@ -19,7 +19,7 @@ import {
 import { MaisterError } from "@/lib/errors";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import { getCommand } from "./commands";
-import { COMMAND_POLICY } from "./deliverer";
+import { COMMAND_POLICY } from "@/lib/execution-host/deliverer-policy";
 import { issueCommand } from "./ledger";
 import { readAddressedWorkspaceChangeSummary } from "./workspace-preparation";
 import {

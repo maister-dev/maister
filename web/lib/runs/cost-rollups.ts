@@ -15,6 +15,8 @@ import {
 } from "drizzle-orm";
 import pino from "pino";
 
+import { baseTokenSumExpr } from "./cost-sql";
+
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -24,7 +26,7 @@ import {
 } from "@/lib/execution-host/events/projector";
 import { projectionTransaction } from "@/lib/execution-host/events/projection-transaction";
 import { CANONICAL_PROJECTION_CONSUMERS } from "@/lib/execution-host/events/projection-consumers";
-import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility";
+import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility-sql";
 
 const {
   nodeAttemptCostRollups,
@@ -656,18 +658,7 @@ export const canonicalCostProjector: ExecutionEventProjector = {
     projectCostBatch(tx as unknown as DbClient, events, onProgress),
 };
 
-// Cost-budget governance: the budget token total is the SUM of the four BASE
-// token columns (the resume* columns are a subset already folded into the base
-// by addRecord, so they are NOT added here — adding them would double-count the
-// resume tax). COALESCE(..., 0) covers the no-rows case (missing run / empty
-// task / empty tree). Returned as a JS number (token counts are well within
-// Number.MAX_SAFE_INTEGER for any realistic spend).
-export const baseTokenSumExpr = sql<number>`coalesce(sum(
-  ${runCostRollups.inputTokens}::bigint
-  + ${runCostRollups.outputTokens}
-  + ${runCostRollups.cacheReadTokens}
-  + ${runCostRollups.cacheCreationTokens}
-), 0)`;
+export { baseTokenSumExpr };
 
 // PG returns bigint sums as a string; coerce to a JS number at the boundary.
 function asTokenNumber(value: number | string | null): number {

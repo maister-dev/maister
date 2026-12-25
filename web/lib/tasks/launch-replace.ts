@@ -13,7 +13,7 @@ import type {
 import { eq, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { launchRefusal } from "./launch-resolution";
+import { launchRefusal } from "@/lib/tasks/launch-refusal";
 import { taskLaunchReplaceBodySchema } from "./launch-schema";
 import {
   interactiveTaskLaunchAuthority,

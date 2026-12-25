@@ -4,7 +4,7 @@ import "server-only";
 import type { UnsupportedAcpMessage } from "../../../runtime/unsupported-acp-message";
 import type { ExecutionHosts } from "@/lib/execution-host";
 import type { AgentPreparationOwner } from "@/lib/agents/preparation-workspace";
-import type { RawNodeOutputPayload } from "@/lib/flows/graph/node-output";
+import type { RawNodeOutputPayload } from "@/lib/flows/graph/cli-output-path";
 import {
   readWorkspaceIntegrityLimit,
   type OperationalFailureDiagnostic,

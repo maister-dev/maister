@@ -28,10 +28,10 @@ import {
 import { tokenTaskLaunchPrincipal } from "./launch-token";
 import { taskLaunchForTokenWrite } from "./launch-access";
 import { taskLaunchReceipt } from "./launch-receipt";
-import { launchRefusal } from "./launch-resolution";
+import { launchRefusal } from "@/lib/tasks/launch-refusal";
 
 import { tasks, taskLaunchRequests, librarianOperations } from "@/lib/db/schema";
-import { retryDigest } from "@/lib/agents/retry-guards";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { MaisterError } from "@/lib/errors";
 import { tokenAuditIdentity } from "@/lib/tokens/audit";
 import { recordRequiredTokenAudit } from "@/lib/tokens/ext-handler";

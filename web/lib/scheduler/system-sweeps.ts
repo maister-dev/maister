@@ -47,12 +47,8 @@ import {
   recordHostPressureSample,
   type HostPressureObservation,
 } from "@/lib/execution-host/host-pressure";
-import {
-  effectivePoolCap,
-  promoteNextPending,
-  type PromoteNextPendingOptions,
-  type SchedulerPool,
-} from "@/lib/scheduler";
+import { effectivePoolCap, type SchedulerPool } from "@/lib/scheduler/capacity";
+import { promoteNextPending, type PromoteNextPendingOptions } from "@/lib/scheduler";
 import {
   createExecutionObservability,
   createUnavailableExecutionObservability,

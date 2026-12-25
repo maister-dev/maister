@@ -9,7 +9,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { and, eq, isNull, lte, or, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { retryDigest } from "./retry-guards";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { lockAgentEventClaim } from "./event-claims";
 
 import { captureTriggerBindingSnapshot } from "@/lib/agents/trigger-binding-snapshot";

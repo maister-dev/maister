@@ -88,10 +88,7 @@ import {
   taskOpenSql,
   type ActiveAttentionReason,
 } from "@/lib/runs/active-attention";
-import {
-  runIdVisibleToViewerSql,
-  scratchRunVisibleSql,
-} from "@/lib/scratch-runs/visibility";
+import { runIdVisibleToViewerSql, scratchRunVisibleSql } from "@/lib/scratch-runs/visibility-sql";
 
 const log = pino({
   name: "queries-portfolio",
