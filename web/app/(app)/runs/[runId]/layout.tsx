@@ -1,222 +1,54 @@
-import type { EnforcementSnapshotEntry } from "@/lib/db/schema";
-import type { ResultStatus } from "@/lib/run-results/types";
 import type { ReactElement, ReactNode } from "react";
 
-import Link from "next/link";
-import { getLocale, getTranslations } from "next-intl/server";
 import { notFound, redirect } from "next/navigation";
-import {
-  ArrowRightIcon,
-  ExclamationTriangleIcon,
-} from "@heroicons/react/24/outline";
 
-import { ResultWorkspace } from "@/components/product-workspace/result-workspace";
-import { RunTranscriptHistory } from "@/components/runs/run-transcript-history";
-import { RunFindingsPanel } from "@/components/runs/run-findings-panel";
-import { NativeInputInspectionPanel } from "@/components/runs/native-input-inspection";
-import { ScheduledRequestEvidence } from "@/components/agents/scheduled-request-evidence";
-import { AgentRetryControl } from "@/components/agents/agent-retry-control";
-import { RunOutcome, type RunNextAction } from "@/components/runs/run-outcome";
-import { WorkspaceIntegrityNotice } from "@/components/runs/workspace-integrity-notice";
-import { OperationalRunResult } from "@/components/runs/operational-run-result";
-import {
-  CRASH_RECOVER_DECISION,
-  CRASHED_REWORK_CLAIM_DECISION,
-  FAILED_REWORK_CLAIM_DECISION,
-  OPERATOR_INTERRUPT_DECISION,
-  REVIEW_REWORK_CLAIM_DECISION,
-  TURN_LOST_DECISION,
-} from "@/lib/flows/graph/attempt-decisions";
-import {
-  RunPublicResultPanel,
-  type RunPublicResultLabels,
-} from "@/components/runs/run-public-result-panel";
-import { AssignmentActions } from "@/components/board/assignment-actions";
-import { PendingHitlFocusRestorer } from "@/components/board/pending-hitl-focus-restorer";
-import { buttonRecipe } from "@/components/ui/primitives";
-import { RunResultsAndChecksView } from "@/components/workbench/run-results-and-checks";
-import { type EvidenceGraphLabels } from "@/components/board/evidence-graph";
-import { type FlowGraphViewLabels } from "@/components/board/flow-graph-view";
-import { FlowGraphViewSection } from "@/components/board/flow-graph-view-section";
-import {
-  CapabilityProfilePanel,
-  type CapabilityProfilePanelLabels,
-} from "@/components/board/panels/capability-profile-panel";
-import {
-  FlowSettingsPanel,
-  type FlowSettingsPanelLabels,
-} from "@/components/board/panels/flow-settings-panel";
-import { RunHitlResponse } from "@/components/board/run-hitl-response";
-import { RunTakeoverActions } from "@/components/board/run-takeover-actions";
-import { NodeInterruptTrigger } from "@/components/runs/node-interrupt-trigger";
-import { RunContinuationActions } from "@/components/runs/run-continuation-actions";
-import {
-  RunTimeline,
-  type TimelineEntry,
-  type TimelineLabels,
-} from "@/components/board/run-timeline";
-import { RunRecoverActions } from "@/components/runs/run-recover-actions";
-import {
-  TerminalCauseNotice,
-  type TerminalCauseLabels,
-} from "@/components/runs/terminal-cause-notice";
-import {
-  AgentRunCenter,
-  type AgentRunCenterLabels,
-  shouldRenderAgentRunCenter,
-} from "@/components/runs/agent-run-center";
-import { AgentRunTranscript } from "@/components/runs/agent-run-transcript";
-import { formatRunDuration, isLiveRunStatus } from "@/lib/runs/live-inspector";
-import {
-  FlowRunCenter,
-  type FlowRunCenterLabels,
-} from "@/components/runs/flow-run-center";
-import { LiveRunInspector } from "@/components/runs/live-run-inspector";
-import { RunWaitCard } from "@/components/runs/run-wait-card";
-import { RunAutonomousDecisions } from "@/components/runs/run-autonomous-decisions";
-import { RunLiveRefresh } from "@/components/runs/run-live-refresh";
-import { RunPeekController } from "@/components/runs/run-peek-controller";
 import { AttentionPageScope } from "@/components/attention/attention-page-scope";
+import { shouldRenderAgentRunCenter } from "@/components/runs/agent-run-center";
 import {
-  type RunInspectorAction,
-  type RunInspectorChangeSummary,
-  type RunInspectorChildRun,
-  type RunInspectorChildRunsLabels,
-  type RunInspectorFlowSummary,
-  type RunInspectorLabels,
-} from "@/components/runs/run-inspector";
+  buildRunChecksAndOutcome,
+  buildRunShellHeaderMeta,
+  RunDetailPrimaryResult,
+  RunDetailTerminalAndCrash,
+  RunDetailTopBanners,
+} from "@/components/runs/detail/run-detail-center";
 import {
-  FlowChecksLink,
-  InspectorFlowChecks,
-} from "@/components/runs/flow-checks-link";
-import { ReadinessSummary } from "@/components/run/readiness-summary";
+  RunDetailHandoffSection,
+  RunDetailPendingHitlCards,
+} from "@/components/runs/detail/run-detail-hitl-section";
 import {
-  ResolvedCapabilitySetPanel,
-  type ResolvedCapabilitySetLabels,
-} from "@/components/runs/resolved-capability-set-panel";
-import { RunShell, type RunShellLabels } from "@/components/runs/run-shell";
-import { ExecutionPolicyBadge } from "@/components/runs/execution-policy-badge";
+  buildInspectorModel,
+  RunDetailInspector,
+} from "@/components/runs/detail/run-detail-inspector";
 import {
-  ReviewPanel,
-  type ReviewPanelLabels,
-} from "@/components/runs/review-panel";
-import FileTree, {
-  type FileTreeLabels,
-} from "@/components/workbench/file-tree";
-import { WorkbenchLifecycleActions } from "@/components/workbench/lifecycle-actions";
-import RunDiff, {
-  type RunDiffLabels,
-  type RunDiffReviewContext,
-  type RunDiffScopeLabels,
-} from "@/components/workbench/run-diff";
-import {
-  ReviewWorkspace,
-  ReviewWorkspaceUnavailable,
-} from "@/components/workbench/review-workspace";
-import { WorkbenchPanel } from "@/components/workbench/workbench-panel";
-import { type WorkbenchTabsLabels } from "@/components/workbench/workbench-tabs";
-import {
-  hasActiveGlobalRole,
-  getSessionUser,
-  projectRolesForActions,
-} from "@/lib/authz";
-import { RunKnowledgeNavigation } from "@/components/brain/run-knowledge-navigation";
-import { LessonExtraction } from "@/components/brain/lesson-extraction";
-import { isSettledRunStatus } from "@/lib/runs/run-status-sets";
+  buildRunDetailTranslations,
+  unavailableChangeSummary,
+} from "@/components/runs/detail/run-detail-labels";
+import { RunDetailWorkbench } from "@/components/runs/detail/run-detail-workbench";
+import { RunLiveRefresh } from "@/components/runs/run-live-refresh";
+import { RunOutcome } from "@/components/runs/run-outcome";
+import { RunPeekController } from "@/components/runs/run-peek-controller";
+import { RunShell } from "@/components/runs/run-shell";
 import { RunSourceUnavailable } from "@/components/runs/run-source-unavailable";
+import { getSessionUser } from "@/lib/authz";
 import { reposRoot, worktreesRoot } from "@/lib/instance-config";
 import {
   formatProjectRepoPath,
   formatRunWorktreePath,
 } from "@/lib/project-path-display";
-import {
-  planReviewDecisionFromSchema,
-  planReviewParentFromSchema,
-} from "@/lib/flows/plan-review-view";
-import { PENDING_HITL_RUN_STATUS } from "@/lib/services/hitl";
 import { loadRunDetailLayoutData } from "@/lib/queries/run-detail/run-detail-loader";
-import { buildCostSummaryFacts } from "@/lib/runs/cost-summary-facts";
-import { RunSyncAttempt } from "@/components/runs/run-sync-attempt";
-import { gitPanelHref } from "@/lib/workbench-git/panel-link";
-import {
-  deriveInspectorActions,
-  type InspectorActionId,
-} from "@/lib/runs/inspector-actions";
-import { type WorkbenchRunStatus } from "@/lib/workbench-lifecycle/policy";
-import { RUN_STATUS_KEYS, type RunStatusKey } from "@/lib/runs/run-status-tone";
+import { isLiveRunStatus } from "@/lib/runs/live-inspector";
 import { runChangesHref, runReviewHref } from "@/lib/runs/run-query-state";
-import { DirtyResolutionBanner } from "@/components/runs/dirty-resolution-banner";
-import { DeliveryPolicyCancelButton } from "@/components/runs/delivery-policy-cancel-button";
-import { GateChatPanel } from "@/components/runs/gate-chat-panel";
-import { AutoPromotionPanel } from "@/components/runs/auto-promotion-panel";
-import { CutoverFailureBanner } from "@/components/runs/cutover-failure-banner";
 
 type LayoutProps = {
   children: ReactNode;
   params: Promise<{ runId: string }>;
 };
 
-function offersTakeover(schema: unknown): boolean {
-  if (!schema || typeof schema !== "object") return false;
-  const s = schema as { review?: boolean; allowedDecisions?: string[] };
-
-  return Boolean(s.review) && (s.allowedDecisions ?? []).includes("takeover");
-}
-
-function staleSummaryText(
-  summary: Record<string, unknown> | null,
-): string | null {
-  if (summary === null) return null;
-  const count = summary.count;
-
-  if (typeof count === "number" && count > 0) {
-    return String(count);
-  }
-
-  return "!";
-}
-
-function formatTokens(locale: string, value: number): string {
-  return new Intl.NumberFormat(locale).format(value);
-}
-
-function workbenchRunStatus(status: string): WorkbenchRunStatus {
-  const statuses: readonly WorkbenchRunStatus[] = [
-    "Pending",
-    "Running",
-    "NeedsInput",
-    "NeedsInputIdle",
-    "HumanWorking",
-    "Review",
-    "Crashed",
-    "Done",
-    "Abandoned",
-    "Failed",
-  ];
-
-  return statuses.includes(status as WorkbenchRunStatus)
-    ? (status as WorkbenchRunStatus)
-    : "Failed";
-}
-
-function unavailableChangeSummary(reason: string): RunInspectorChangeSummary {
-  return {
-    fileCount: 0,
-    additions: 0,
-    deletions: 0,
-    unavailable: true,
-    unavailableReason: reason,
-    files: [],
-  };
-}
-
 // The persistent run-detail boundary (ADR-066 / FINDING A): a nested layout
 // receives `params` but NOT `searchParams`, and Next preserves it across child
 // soft-navigations that only change the query string. ALL runId-scoped heavy
-// loads (flow-graph compile + graph statuses + buildReviewPanelData + the
-// timeline/evidence/readiness/settings/capability reads) live here so a
-// `?file=`/`?wb=`/`?diffview=` change re-renders ONLY the child page — never
-// these loaders. The `?file=`-driven blob read + <CodeView> are the `children`.
+// loads live here via `loadRunDetailLayoutData` so a `?file=`/`?wb=`/`?diffview=`
+// change re-renders ONLY the child page — never these loaders.
 export default async function RunDetailLayout({
   children,
   params,
@@ -232,566 +64,31 @@ export default async function RunDetailLayout({
   if (loaded.kind === "not_found") notFound();
   if (loaded.kind === "source_unavailable") return RunSourceUnavailable();
 
+  const translations = await buildRunDetailTranslations(loaded);
   const {
     detail,
-    role,
     canAct,
-    canReadRepoFiles,
-    structuredAsks,
-    waitId,
-    personalReview,
     productPresentation,
-    productRunner,
-    nativeInput,
-    artifactLinks,
-    handoff,
-    scheduledRequest,
-    timeline,
-    costSummary,
-    settings,
-    capabilityProfiles,
-    capabilityNodes,
-    resolvedSet,
-    evidence,
-    verification,
-    packageProvenance,
     initialChildPage,
-    publicResult,
     isOperational,
     operational,
-    admissionLimit,
     flowGraph,
-    hasReviewGate,
-    dirtySummary,
-    reviewGateCounts,
-    showReview,
-    reviewData,
-    reviewReadiness,
-    syncAttempt,
-    syncPanel,
-    runTiming,
     nowMs,
     flowResultDto,
     inspectorChangeScope,
     changeSummary: loadedChangeSummary,
     changeSummaryUnavailable,
     isCutoverHistory,
-    nextPending,
-    restartTarget,
     attentionProjects,
-    initialMemoryContext,
-    viewerLifecycleActions,
   } = loaded;
+  const { t, productText, tActivity, shellLabels } = translations;
 
-  const [
-    t,
-    locale,
-    tAsk,
-    productText,
-    tRunStatus,
-    tActivity,
-    tOperational,
-    tEvidence,
-    tReadiness,
-    tWorkbench,
-    tLifecycle,
-    tCommon,
-    tTiming,
-  ] = await Promise.all([
-    getTranslations("run"),
-    getLocale(),
-    getTranslations("structuredAsk"),
-    productPresentation ? getTranslations("productWorkspace") : null,
-    getTranslations("run.runStatus"),
-    getTranslations("agentActivity"),
-    getTranslations("operationalAgents"),
-    getTranslations("evidence"),
-    getTranslations("readiness"),
-    getTranslations("workbench"),
-    getTranslations("workbenchLifecycle"),
-    getTranslations("common"),
-    getTranslations("runTiming"),
-  ]);
-
-  const childRuns = initialChildPage.items;
-  const runStatusLabels = Object.fromEntries(
-    RUN_STATUS_KEYS.map((key) => [key, tRunStatus(key)]),
-  ) as Record<RunStatusKey, string>;
-  const inspectorChildRuns: RunInspectorChildRun[] = childRuns.map((child) => ({
-    runId: child.runId,
-    status: child.status,
-    taskRef: child.taskRef,
-    label: child.label,
-    // ADR-165: null for a child that publishes no public result — the row then
-    // renders no glyph at all.
-    resultStatus: child.resultStatus,
-  }));
-  const runIntegrityLimit =
-    admissionLimit ??
-    (!isOperational ? detail.terminalCause?.integrityLimit : undefined);
-
-  const hasOperationalResult =
-    operational?.state === "terminal" || isLiveRunStatus(detail.status);
-  const resultStatusLabels: Record<ResultStatus, string> = {
-    pending: t("publicResultStatusPending"),
-    valid: t("publicResultStatusValid"),
-    absent: t("publicResultStatusAbsent"),
-    missing: t("publicResultStatusMissing"),
-    stale: t("publicResultStatusStale"),
-    invalid: t("publicResultStatusInvalid"),
-    unavailable: t("publicResultStatusUnavailable"),
-  };
-  const publicResultLabels: RunPublicResultLabels = {
-    title: t("publicResultTitle"),
-    schemaRef: t("publicResultSchemaRef"),
-    revision: t("publicResultRevision"),
-    superseded: t("publicResultSuperseded"),
-    collected: t("publicResultCollected"),
-    notCollected: t("publicResultNotCollected"),
-    value: t("publicResultValue"),
-    noValue: t("publicResultNoValue"),
-    completedWithoutPromotion: t("publicResultNoPromotion"),
-    failureReason: t("publicResultFailureReason"),
-    status: resultStatusLabels,
-  };
-  const inspectorChildRunsLabels: RunInspectorChildRunsLabels = {
-    title: t("spawnedRunsTitle", { count: initialChildPage.totalCount }),
-    asRun: t("subtreeAsRun"),
-    status: runStatusLabels,
-    resultStatus: resultStatusLabels,
-  };
-
-  const evidenceLabels: EvidenceGraphLabels = {
-    title: tEvidence("title"),
-    empty: tEvidence("empty"),
-    noMatches: tEvidence("noMatches"),
-    clearFilters: tEvidence("clearFilters"),
-    openPayload: tEvidence("openPayload"),
-    close: tEvidence("close"),
-    filterNode: tEvidence("filterNode"),
-    filterKind: tEvidence("filterKind"),
-    filterState: tEvidence("filterState"),
-    filterAny: tEvidence("filterAny"),
-    filterItem: tEvidence("filterItem"),
-    stateCurrent: tEvidence("stateCurrent"),
-    stateStale: tEvidence("stateStale"),
-    stateSuperseded: tEvidence("stateSuperseded"),
-    stateFailed: tEvidence("stateFailed"),
-    stateSkipped: tEvidence("stateSkipped"),
-    kindTaskInput: tEvidence("kindTaskInput"),
-    kindNodeAttempt: tEvidence("kindNodeAttempt"),
-    kindArtifact: tEvidence("kindArtifact"),
-    kindGate: tEvidence("kindGate"),
-    kindDecision: tEvidence("kindDecision"),
-    artifactKindMutationReport: tEvidence("artifactKindMutationReport"),
-    artifactKindPlan: tEvidence("artifactKindPlan"),
-  };
-  const workbenchTabLabels: WorkbenchTabsLabels = {
-    files: tWorkbench("tab.files"),
-    diff: tWorkbench("tab.diff"),
-    evidence: tWorkbench("tab.evidence"),
-    timeline: tWorkbench("tab.timeline"),
-  };
-  const workbenchFilesLabels: FileTreeLabels = {
-    empty: tWorkbench("files.empty"),
-    loadError: tWorkbench("files.loadError"),
-    treeLabel: tWorkbench("files.treeLabel"),
-    retry: tCommon("retry"),
-  };
-  const workbenchDiffLabels: RunDiffLabels = {
-    title: tWorkbench("diff.title"),
-    empty: tWorkbench("diff.empty"),
-    error: tWorkbench("diff.error"),
-    changedFiles: tWorkbench("diff.changedFiles"),
-    bodyUnavailable: tWorkbench("diff.bodyUnavailable"),
-    added: tWorkbench("diff.added"),
-    removed: tWorkbench("diff.removed"),
-    displayMode: tWorkbench("diff.displayMode"),
-    rich: tWorkbench("diff.rich"),
-    raw: tWorkbench("diff.raw"),
-    filterFiles: tWorkbench("diff.filterFiles"),
-    filterFilesPlaceholder: tWorkbench("diff.filterFilesPlaceholder"),
-    filterNoMatches: tWorkbench("diff.filterNoMatches"),
-    showFiles: tWorkbench("diff.showFiles"),
-    hideFiles: tWorkbench("diff.hideFiles"),
-    refresh: tWorkbench("diff.refresh"),
-    viewMode: tWorkbench("diff.viewMode"),
-    split: tWorkbench("diff.split"),
-    unified: tWorkbench("diff.unified"),
-    truncated: tWorkbench("diff.truncated"),
-  };
-  const workbenchDiffScopeLabels: RunDiffScopeLabels = {
-    label: tWorkbench("diff.scope.label"),
-    run: tWorkbench("diff.scope.run"),
-    review: tWorkbench("diff.scope.review"),
-    sinceLastReview: tWorkbench("diff.scope.sinceLastReview"),
-    lastNode: tWorkbench("diff.scope.lastNode"),
-    uncommitted: tWorkbench("diff.scope.uncommitted"),
-  };
-  const flowGraphLabels: FlowGraphViewLabels = {
-    title: tWorkbench("graph.title"),
-    empty: tWorkbench("graph.empty"),
-    currentNode: tWorkbench("graph.currentNode"),
-    declaredGateSummary: tWorkbench("graph.declaredGateSummary"),
-    gateSummary: tWorkbench("graph.gateSummary"),
-    blockingGateSummary: tWorkbench("graph.blockingGateSummary"),
-    node: {
-      Pending: tWorkbench("graph.node.Pending"),
-      Running: tWorkbench("graph.node.Running"),
-      Waiting: t("nodeStatus.Waiting"),
-      Succeeded: tWorkbench("graph.node.Succeeded"),
-      Failed: tWorkbench("graph.node.Failed"),
-      NeedsInput: tWorkbench("graph.node.NeedsInput"),
-      Reworked: tWorkbench("graph.node.Reworked"),
-      Stale: tWorkbench("graph.node.Stale"),
-    },
-    restricted: tWorkbench("graph.restricted"),
-    role: {
-      agent: tWorkbench("graph.role.agent"),
-      command: tWorkbench("graph.role.command"),
-      check: tWorkbench("graph.role.check"),
-      judge: tWorkbench("graph.role.judge"),
-      human: tWorkbench("graph.role.human"),
-      form: tWorkbench("graph.role.form"),
-      terminal: tWorkbench("graph.role.terminal"),
-      other: tWorkbench("graph.role.other"),
-    },
-    edge: {
-      success: tWorkbench("graph.edge.success"),
-      default: tWorkbench("graph.edge.default"),
-      rework: tWorkbench("graph.edge.rework"),
-      reject: tWorkbench("graph.edge.reject"),
-      takeover: tWorkbench("graph.edge.takeover"),
-      approve: tWorkbench("graph.edge.approve"),
-      other: tWorkbench("graph.edge.other"),
-    },
-  };
-
-  const flowGraphData = flowGraph
-    ? {
-        ...flowGraph,
-        labels: flowGraphLabels,
-        tabLabels: workbenchTabLabels,
-        filesLabels: workbenchFilesLabels,
-        diffLabels: workbenchDiffLabels,
-      }
-    : null;
-
-  const settingsClassLabel: Record<EnforcementSnapshotEntry["class"], string> =
-    {
-      mcps: t("settingsClassMcps"),
-      tools: t("settingsClassTools"),
-      skills: t("settingsClassSkills"),
-      restrictions: t("settingsClassRestrictions"),
-      permissionMode: t("settingsClassPermissionMode"),
-      workspaceAccess: t("settingsClassWorkspaceAccess"),
-      hooks: t("settingsClassHooks"),
-    };
-
-  const settingsLabels: FlowSettingsPanelLabels = {
-    title: t("settingsTitle"),
-    declaredIntentNote: t("settingsDeclaredIntentNote"),
-    verdictEnforced: t("settingsVerdictEnforced"),
-    verdictInstructed: t("settingsVerdictInstructed"),
-    verdictRefused: t("settingsVerdictRefused"),
-    noConstraints: t("settingsNoConstraints"),
-    refusalReason: t("settingsRefusalReason"),
-    classLabel: (cls) => settingsClassLabel[cls],
-  };
-
-  const capabilityLabels: CapabilityProfilePanelLabels = {
-    title: t("capabilityTitle"),
-    subtitle: t("capabilitySubtitle"),
-    digestLabel: t("capabilityDigest"),
-    revisionLabel: t("capabilityRevision"),
-    enforcedLabel: t("capabilityEnforced"),
-    instructedLabel: t("capabilityInstructed"),
-    refusedLabel: t("capabilityRefused"),
-    cleanupFailedLabel: t("capabilityCleanupFailed"),
-    trustThirdParty: t("capabilityThirdParty"),
-    noProfiles: t("capabilityNoProfiles"),
-    // Capability classes are already human-readable ref ids — identity label.
-    classLabel: (c) => c,
-  };
-
-  const resolvedSetLabels: ResolvedCapabilitySetLabels = {
-    title: t("resolvedSet.title"),
-    flowRevision: t("resolvedSet.flowRevision"),
-    flowOrigin: t("resolvedSet.flowOrigin"),
-    capabilities: t("resolvedSet.capabilities"),
-    mcps: t("resolvedSet.mcps"),
-    empty: t("resolvedSet.empty"),
-    origin: {
-      authored: t("resolvedSet.origin.authored"),
-      git: t("resolvedSet.origin.git"),
-    },
-    withheld: t("resolvedSet.withheld"),
-    provenance: {
-      binding: t("resolvedSet.provenance.binding"),
-      precedence: t("resolvedSet.provenance.precedence"),
-    },
-    withheldReason: {
-      "platform-untrusted": t("resolvedSet.withheldReason.platformUntrusted"),
-      "exec-untrusted-stdio": t(
-        "resolvedSet.withheldReason.execUntrustedStdio",
-      ),
-      "agent-unsupported-transport": t(
-        "resolvedSet.withheldReason.agentUnsupportedTransport",
-      ),
-    },
-  };
-
-  const canClaim =
-    detail.status === "NeedsInput" &&
-    (!detail.addressedCheckout || canReadRepoFiles) &&
-    offersTakeover(detail.pendingHitl?.schema);
-  const isHumanWorking = detail.status === "HumanWorking";
-  // ADR-161: an interrupt is only offered on a live flow run. The route
-  // re-derives every admission term server-side, so this is presentation only.
-  const canInterruptNode =
-    detail.status === "Running" &&
-    detail.runKind === "flow" &&
-    detail.currentStepId !== null;
-
-  // ADR-137: the Plan-review parent leads the pending list; its children are
-  // shown in the parent's decision order and numbered against it.
-  const planReviewParent = detail.pendingHitl
-    ? planReviewParentFromSchema(detail.pendingHitl.schema)
-    : null;
-  const planDecisionOrder = new Map(
-    (planReviewParent?.decisions ?? []).map((decision, index) => [
-      decision.id,
-      index,
-    ]),
-  );
-  const planDecisionIdOf = (
-    pendingHitl: (typeof detail.pendingHitls)[number],
-  ): string | null =>
-    pendingHitl.kind === "decision_request"
-      ? (planReviewDecisionFromSchema(pendingHitl.schema)?.decisionId ?? null)
-      : null;
-  const pendingPlanDecisionIds = detail.pendingHitls.flatMap((pendingHitl) => {
-    const decisionId = planDecisionIdOf(pendingHitl);
-
-    return decisionId ? [decisionId] : [];
-  });
-  const planDecisionOrdinal = (
-    pendingHitl: (typeof detail.pendingHitls)[number],
-  ): number | null => {
-    const decisionId = planDecisionIdOf(pendingHitl);
-
-    return decisionId === null
-      ? null
-      : (planDecisionOrder.get(decisionId) ?? null);
-  };
-  const planDecisionPositionOf = (
-    pendingHitl: (typeof detail.pendingHitls)[number],
-  ): { index: number; total: number } | null => {
-    const ordinal = planDecisionOrdinal(pendingHitl);
-
-    return ordinal === null || !planReviewParent
-      ? null
-      : { index: ordinal + 1, total: planReviewParent.decisionCount };
-  };
-  // A Plan decision card leads with its own question, so the row prompt
-  // ("Plan decision required: …") is not repeated above it.
-  const isPlanDecisionCard = (
-    pendingHitl: (typeof detail.pendingHitls)[number],
-  ): boolean =>
-    pendingHitl.kind === "decision_request" &&
-    planReviewDecisionFromSchema(pendingHitl.schema) !== null;
-  const secondaryPendingHitls = detail.pendingHitls
-    .slice(1)
-    .map((pendingHitl, position) => ({ pendingHitl, position }))
-    .sort(
-      (left, right) =>
-        (planDecisionOrdinal(left.pendingHitl) ?? -1) -
-          (planDecisionOrdinal(right.pendingHitl) ?? -1) ||
-        left.position - right.position,
-    )
-    .map(({ pendingHitl }) => pendingHitl);
-
-  const gateDiffReview: RunDiffReviewContext | undefined = hasReviewGate
-    ? {
-        currentUserId: user.id,
-        // Composing requires answerHitl (member+, same predicate the routes
-        // enforce) AND an actually-open gate: HumanWorking parks the pending
-        // hitl row but closes the write window (service guard allow-list).
-        canComment: canAct && PENDING_HITL_RUN_STATUS.has(detail.status),
-        labels: {
-          composerPlaceholder: tWorkbench("diff.review.composerPlaceholder"),
-          composerSubmit: tWorkbench("diff.review.submit"),
-          composerCancel: tWorkbench("diff.review.cancel"),
-          reply: tWorkbench("diff.review.reply"),
-          edit: tWorkbench("diff.review.edit"),
-          delete: tWorkbench("diff.review.delete"),
-          resolve: tWorkbench("diff.review.resolve"),
-          unresolve: tWorkbench("diff.review.unresolve"),
-          resolved: tWorkbench("diff.review.resolved"),
-          iteration: tWorkbench("diff.review.iteration"),
-          expand: tWorkbench("diff.review.expand"),
-          collapse: tWorkbench("diff.review.collapse"),
-          outdatedTitle: tWorkbench("diff.review.outdatedTitle"),
-          sideOld: tWorkbench("diff.review.sideOld"),
-          sideNew: tWorkbench("diff.review.sideNew"),
-          error: tWorkbench("diff.review.error"),
-        },
-      }
-    : undefined;
-
-  const reviewLabels: ReviewPanelLabels = {
-    promoteTo: t("promoteTo"),
-    promotionMode: t("promotionMode"),
-    readinessReady: t("readinessReady"),
-    readinessBlocked: t("readinessBlocked"),
-    prLink: t("prLink"),
-    targetDrift: t("targetDrift"),
-    promoteAnyway: t("promoteAnyway"),
-    diffTruncated: t("diffTruncated"),
-    promoteTruncated: t("promoteTruncated"),
-    promotionMerge: t("promotionMerge"),
-    promotionRebaseMerge: t("promotionRebaseMerge"),
-    promotionPullRequest: t("promotionPullRequest"),
-    promotionAiRebaseMerge: t("promotionAiRebaseMerge"),
-    // Pre-resolved server-side: ReviewPanel is a client component, and RSC
-    // cannot serialize a function across the boundary.
-    behindAhead: syncPanel?.aheadBehind
-      ? t("behindAhead", {
-          behind: syncPanel.aheadBehind.behind,
-          ahead: syncPanel.aheadBehind.ahead,
-        })
-      : "",
-    syncBranch: t("syncBranch"),
-    syncInProgress: syncPanel?.sync.inProgress
-      ? t("syncInProgress", { phase: syncPanel.sync.inProgress.phase })
-      : "",
-    promotionInProgress: t("promotionInProgress"),
-    promotionInProgressHint: t("promotionInProgressHint"),
-    operationTakingLonger: t("operationTakingLonger"),
-    resolveWithAgent: t("resolveWithAgent"),
-    autoFinalize: t("autoFinalize"),
-    autoFinalizeHint: t("autoFinalizeHint"),
-  };
-
-  const terminalCauseCopy = t.raw("terminalCause") as Omit<
-    TerminalCauseLabels,
-    "codes"
-  >;
-  const terminalCauseLabels: TerminalCauseLabels = {
-    ...terminalCauseCopy,
-    codes: (t.raw("failure") as Pick<TerminalCauseLabels, "codes">).codes,
-  };
-
-  const timelineLabels: TimelineLabels = {
-    failure: t.raw("failure"),
-    title: t("timelineTitle"),
-    staleGate: t("staleGate"),
-    currentGate: t("currentGate"),
-    rerunRequired: t("rerunRequired"),
-    handoff: t("handoff"),
-    claimedBy: t("claimedBy"),
-    elapsed: t("elapsed"),
-    returnedCommits: t("returnedCommits"),
-    returnedDiff: t("returnedDiff"),
-    assignmentLedger: t("assignmentLedger"),
-    assignmentActor: t("assignmentActor"),
-    assignmentSystemActor: t("assignmentSystemActor"),
-    duration: t("duration"),
-    tokenTotal: t("tokenTotal"),
-    empty: t("timelineEmpty"),
-    // A decision this map does not know renders as its RAW snake_case token, so
-    // every provenance decision needs an arm here AND a key in both catalogs.
-    // Covers ADR-160/161/175/177/228 provenance markers.
-    decisionLabel: (d) =>
-      d === "approve"
-        ? t("decisionApprove")
-        : d === "rework"
-          ? t("decisionRework")
-          : d === "takeover"
-            ? t("takeOver")
-            : d === CRASH_RECOVER_DECISION
-              ? t("decisionCrashRecover")
-              : d === TURN_LOST_DECISION
-                ? t("decisionTurnLost")
-                : d === REVIEW_REWORK_CLAIM_DECISION
-                  ? t("decisionReviewReworkClaim")
-                  : d === FAILED_REWORK_CLAIM_DECISION
-                    ? t("decisionFailedReworkClaim")
-                    : d === CRASHED_REWORK_CLAIM_DECISION
-                      ? t("decisionCrashedReworkClaim")
-                      : d === OPERATOR_INTERRUPT_DECISION
-                        ? t("decisionOperatorInterrupt")
-                        : d,
-  };
-  const agentRunCenterLabels: AgentRunCenterLabels = {
-    failure: t.raw("failure"),
-    title: t("agentCenterTitle"),
-    subtitle: t("agentCenterSubtitle"),
-    status: t("agentCenterStatus"),
-    runner: t("agentCenterRunner"),
-    latestActivity: t("agentCenterLatestActivity"),
-    noActivity: t("agentCenterNoActivity"),
-    evidence: t("agentCenterEvidence"),
-    terminal: t("agentCenterTerminal"),
-    reviewChanges: t("agentCenterReviewChanges"),
-    openDiff: t("agentCenterOpenDiff"),
-  };
-  const flowRunCenterLabels: FlowRunCenterLabels = {
-    failure: t.raw("failure"),
-    title: t("flowCenterTitle"),
-    fullscreen: t("flowCenterFullscreen"),
-    closeFullscreen: t("flowCenterCloseFullscreen"),
-    reviewChanges: t("flowCenterReviewChanges"),
-    nodes: t("flowCenterNodes"),
-    selectedNode: t("flowCenterSelectedNode"),
-    currentNode: t("flowCenterCurrentNode"),
-    status: t("flowCenterStatus"),
-    attempt: t("flowCenterAttempt"),
-    attempts: t("flowCenterAttempts"),
-    gates: t("flowCenterGates"),
-    artifacts: t("flowCenterArtifacts"),
-    hitl: t("flowCenterHitl"),
-    review: t("flowCenterReview"),
-    readiness: t("flowCenterReadiness"),
-    failed: t("flowCenterFailed"),
-    reworked: t("flowCenterReworked"),
-    openThreads: t("flowCenterOpenThreads"),
-    outdatedThreads: t("flowCenterOutdatedThreads"),
-    options: t("flowCenterOptions"),
-    tokens: t("flowCenterTokens"),
-    prompt: t("flowCenterPrompt"),
-    promptCopy: t("flowCenterPromptCopy"),
-    noGraph: t("flowCenterNoGraph"),
-    noNode: t("flowCenterNoNode"),
-    nodeStatus: {
-      Pending: t("nodeStatus.Pending"),
-      Running: t("nodeStatus.Running"),
-      Succeeded: t("nodeStatus.Succeeded"),
-      Failed: t("nodeStatus.Failed"),
-      NeedsInput: t("nodeStatus.NeedsInput"),
-      Reworked: t("nodeStatus.Reworked"),
-      Stale: t("nodeStatus.Stale"),
-      Skipped: t("nodeStatus.Skipped"),
-    },
-    transcript: {
-      title: t("transcript.title"),
-      empty: t("transcript.empty"),
-      thinking: t("transcript.thinking"),
-      rawEvent: t("transcript.rawEvent"),
-      input: t("transcript.input"),
-      result: t("transcript.result"),
-      copy: t("transcript.copy"),
-      copied: t("transcript.copied"),
-      toolCount: "{name} ×{count}",
-    },
-  };
   const showAgentCenter =
     isOperational || shouldRenderAgentRunCenter(flowResultDto);
-
+  const hasWorkbench = !!flowGraph || showAgentCenter || isCutoverHistory;
   const wallDurationMs = detail.endedAt
     ? Math.max(0, detail.endedAt.getTime() - detail.startedAt.getTime())
     : Math.max(0, nowMs - detail.startedAt.getTime());
-  const policy = detail.deliveryPolicySnapshot;
   const displayWorktreePath = formatRunWorktreePath(
     detail.worktreePath,
     worktreesRoot(),
@@ -801,750 +98,74 @@ export default async function RunDetailLayout({
     reposRoot(),
   );
   const reviewDiffHref = runReviewHref(detail.runId);
-  const changeSummary: RunInspectorChangeSummary | null =
-    changeSummaryUnavailable
-      ? unavailableChangeSummary(t("inspectorUnavailable"))
-      : loadedChangeSummary;
-
-  const shellLabels: RunShellLabels = {
-    runStatus: t("headerRunStatus"),
-    branch: t("headerBranch"),
-    changes: t("headerChanges"),
-    changesUnavailable: t("headerChangesUnavailable"),
-    changedFiles: t("headerChangedFilesUnit"),
-    openInspector: t("headerOpenInspector"),
-    closeInspector: t("headerCloseInspector"),
-    task: t("headerTask"),
-    budgetWarn: t("headerBudgetWarn"),
-    ...(detail.queueReason
-      ? { queueReason: t(`queueReason.${detail.queueReason}`) }
-      : {}),
-    review: t("flowCenterReviewChanges"),
-    promote: t("inspectorActionPromote"),
-    promotionStarted: t("promotionStarted"),
-    targetDrift: t("targetDrift"),
-    prChip: {
-      open: t("prOpen"),
-      merged: t("prMerged"),
-      closed: t("prClosed"),
-      conflicts: t("prConflicts"),
-      reopen: t("prReopen"),
-    },
-  };
-  const inspectorLabels: RunInspectorLabels = {
-    overview: t("inspectorOverview"),
-    changes: t("inspectorChanges"),
-    flow: t("inspectorFlow"),
-    actions: t("inspectorActions"),
-    noChanges: t("inspectorNoChanges"),
-    unavailable: t("inspectorUnavailable"),
-    viewDiff: t("inspectorViewDiff"),
-    viewSource: t("inspectorViewSource"),
-    binary: t("inspectorBinary"),
-    disabled: t("inspectorDisabled"),
-    stale: t("inspectorStale"),
-  };
-  const costLabels = {
-    tokenTotal: t("tokenTotal"),
-    inputTokens: t("inputTokens"),
-    outputTokens: t("outputTokens"),
-    cacheReadTokens: t("cacheReadTokens"),
-    cacheCreationTokens: t("cacheCreationTokens"),
-    resumeTax: t("resumeTax"),
-  };
-  const costFacts = buildCostSummaryFacts(costSummary, costLabels, locale);
-  const wallClockLabel = tTiming("duration");
-  const inspectorFacts = [
-    { label: t("flowCenterStatus"), value: detail.status },
-    ...(detail.cutoverFailure
-      ? [
-          {
-            label: t("cutoverFailureReasonFact"),
-            value: detail.cutoverFailure.reason,
-          },
-          {
-            label: t("cutoverFailureTimeFact"),
-            value: detail.cutoverFailure.occurredAt.toISOString(),
-          },
-        ]
-      : []),
-    { label: t("agentCenterRunner"), value: detail.agent ?? "-" },
-    { label: t("inspectorRunKind"), value: detail.runKind },
-    { label: t("headerBranch"), value: detail.branch },
-    { label: t("baseBranch"), value: detail.baseBranch ?? "-" },
-    ...(policy?.strategy === "publish_branch"
-      ? []
-      : [{ label: t("targetBranch"), value: detail.targetBranch ?? "-" }]),
-    {
-      label: t("inspectorWorktree"),
-      value: detail.pruned
-        ? `${displayWorktreePath} (${t("inspectorWorktreeRemoved")})`
-        : detail.archived
-          ? `${displayWorktreePath} (${t("inspectorWorktreeArchived")})`
-          : displayWorktreePath,
-    },
-    ...(detail.prNumber !== null || detail.prUrl
-      ? [
-          {
-            label: t("prLink"),
-            value:
-              detail.prNumber !== null
-                ? `#${detail.prNumber}`
-                : (detail.prUrl ?? "-"),
-          },
-        ]
-      : []),
-    ...costFacts,
-    { label: wallClockLabel, value: formatRunDuration(wallDurationMs) },
-    {
-      label: t("deliveryPolicyTitle"),
-      value:
-        policy?.strategy === "publish_branch"
-          ? t("promotionPublishBranch")
-          : policy
-            ? `${policy.strategy} / ${policy.push} / ${policy.trigger}`
-            : t("policyLegacy"),
-    },
-    {
-      label: t("executionPolicyTitle"),
-      value: detail.executionPolicy
-        ? `${detail.executionPolicy.preset}${detail.executionPolicy.overrides ? " *" : ""}`
-        : "supervised",
-    },
-    {
-      label: t("settingsTitle"),
-      value: settings ? String(settings.nodes.length) : "-",
-    },
-    {
-      label: t("capabilityTitle"),
-      value: capabilityNodes.length > 0 ? String(capabilityNodes.length) : "-",
-    },
-    {
-      label: t("resolvedSet.title"),
-      value: resolvedSet ? String(resolvedSet.capabilities.length) : "-",
-    },
-  ];
-  const timelineByNode = new Map(
-    timeline.entries.map((entry) => [entry.nodeId, entry]),
-  );
-  const flowSummary: RunInspectorFlowSummary | null =
-    flowResultDto.graph.kind === "ready"
-      ? {
-          title: t("flowCenterTitle"),
-          subtitle: t("inspectorFlowSubtitle", {
-            count: flowResultDto.graph.nodeCount,
-          }),
-          nodes: flowResultDto.graph.nodes.map((node) => {
-            const entry = timelineByNode.get(node.id);
-            const tokenTotal = timeline.entries
-              .filter((candidate) => candidate.nodeId === node.id)
-              .reduce((sum, candidate) => sum + candidate.tokens.total, 0);
-
-            return {
-              id: node.id,
-              label: node.displayLabel,
-              status: node.runtimeStatus,
-              current: node.current,
-              durationLabel: entry ? formatRunDuration(entry.durationMs) : null,
-              tokenLabel:
-                tokenTotal > 0
-                  ? `${formatTokens(locale, tokenTotal)} ${t("flowCenterTokens")}`
-                  : null,
-            };
-          }),
-        }
-      : showAgentCenter
-        ? {
-            title: t("agentCenterTitle"),
-            subtitle: t("agentCenterSubtitle"),
-            nodes: flowResultDto.timeline.entries.slice(-5).map((entry) => ({
-              id: entry.nodeAttemptId,
-              label: entry.nodeId,
-              status: entry.status,
-              current: false,
-              durationLabel: formatRunDuration(entry.durationMs),
-              tokenLabel:
-                entry.tokens.total > 0
-                  ? `${formatTokens(locale, entry.tokens.total)} ${t("flowCenterTokens")}`
-                  : null,
-            })),
-          }
-        : null;
-  const inspectorActionLabels: Record<InspectorActionId, string> = {
-    stop: t("inspectorActionStop"),
-    recover: t("inspectorActionRecover"),
-    snapshotCommit: t("inspectorActionSnapshotCommit"),
-    exportBranch: t("inspectorActionExportBranch"),
-    handoffBranch: t("inspectorActionHandoffBranch"),
-    // ADR-181 D16: the git panel's ids share the ONE lifecycle label set.
-    discardChanges: tLifecycle("action.discardChanges"),
-    update: tLifecycle("action.update"),
-    openPr: tLifecycle("action.openPr"),
-    finalizePr: tLifecycle("action.finalizePr"),
-    reattach: tLifecycle("action.reattach"),
-    promote: t("inspectorActionPromote"),
-    promotePullRequest: t("inspectorActionPromotePullRequest"),
-    archive: t("inspectorActionArchive"),
-    drop: t("inspectorActionDrop"),
-  };
-  const deliveryMode =
-    reviewData?.deliveryPolicy.strategy === "publish_branch"
-      ? null
-      : reviewData?.deliveryPolicy.strategy === "pull_request"
-        ? "pull_request"
-        : showReview
-          ? "local"
-          : null;
-  const hasWorkbench = !!flowGraphData || showAgentCenter || isCutoverHistory;
   const deliveryHref =
     hasWorkbench && !isOperational
       ? runChangesHref(`/runs/${detail.runId}`)
       : "#review-panel";
-  const policyActions = deriveInspectorActions({
-    runId: detail.runId,
-    runKind: detail.runKind,
-    runStatus: workbenchRunStatus(detail.status),
-    scratchDialogStatus: null,
-    // ADR-181 D2: the ROW decides, not the display path (which falls back to
-    // the project repo when there is no workspace).
-    hasWorkspace: detail.lifecycleFacts.hasWorkspace,
-    workspaceRemoved: detail.pruned,
-    workspaceArchived: detail.archived,
-    addressedWorkspace: Boolean(
-      detail.addressedCheckout || detail.lifecycleFacts.addressedWorkspace,
+  const changeSummary = changeSummaryUnavailable
+    ? unavailableChangeSummary(t("inspectorUnavailable"))
+    : loadedChangeSummary;
+
+  const inspectorModel = buildInspectorModel({
+    loaded,
+    translations,
+    userId: user.id,
+    showAgentCenter,
+    displayWorktreePath,
+    wallDurationMs,
+    reviewDiffHref,
+    deliveryHref,
+  });
+
+  const {
+    checksSummary,
+    attention,
+    requestCheck,
+    reviewOwnsChecks,
+    nextAction,
+    outcomeSummary,
+    hasOperationalResult,
+  } = buildRunChecksAndOutcome({
+    loaded,
+    translations,
+    hasWorkbench,
+    deliveryHref,
+    hasHeaderPromotionOperation: Boolean(
+      inspectorModel.headerPromotionOperation,
     ),
-    recoverable: detail.recoverable,
-    canPromote: canAct && showReview,
-    reviewReady: reviewReadiness?.readiness === "ready",
-    targetDriftDetected: reviewData?.driftDetected ?? false,
-    diffTruncated: reviewData?.diff.truncated ?? false,
-    reviewedTargetCommit: reviewData?.reviewedTargetCommit ?? null,
-    deliveryMode,
-    reworkClaimOwnerUserId: detail.claimOwnerUserId,
-    viewerUserId: user.id,
-  }).map<RunInspectorAction>((action) => ({
-    id: action.id,
-    label: inspectorActionLabels[action.id],
-    // ADR-181 C34: the deep link into the git panel; the inspector lists only
-    // href-bearing items.
-    href: action.href,
-    disabled: !action.enabled,
-    disabledReason: action.enabled ? null : t("inspectorDisabled"),
-  }));
-  const visiblePolicyActions = isOperational
-    ? []
-    : policyActions.filter((action) =>
-        isCutoverHistory
-          ? action.id === "archive" || action.id === "drop"
-          : !action.disabled ||
-            (detail.status === "Crashed" && action.id === "recover"),
-      );
-  const headerPromotionPolicy = policyActions.find(
-    (action) => action.id === "promote" || action.id === "promotePullRequest",
-  );
-  const headerPromotionOperation =
-    showReview && reviewData && headerPromotionPolicy?.disabled === false
-      ? {
-          runId: detail.runId,
-          targetBranch: reviewData.targetBranch,
-          deliveryPolicy: reviewData.deliveryPolicy,
-          mode: reviewData.promotionMode,
-          reviewedTargetCommit: reviewData.reviewedTargetCommit,
-          canPromote: canAct,
-          reviewReady: reviewReadiness?.readiness === "ready",
-          diffTruncated: reviewData.diff.truncated,
-          legacyNeedsRelaunch: reviewData.legacyNeedsRelaunch,
-        }
-      : null;
-  const pendingInputActions: RunInspectorAction[] =
-    detail.pendingHitl && !isCutoverHistory
-      ? [
-          {
-            id: "openPendingInput",
-            label: t("inspectorActionOpenPendingInput"),
-            href: "#pending-input",
-          },
-        ]
-      : [];
-  const gateChatActions: RunInspectorAction[] =
-    !isCutoverHistory &&
-    detail.pendingHitl &&
-    (detail.pendingHitl.kind === "human" || detail.pendingHitl.kind === "form")
-      ? [
-          {
-            id: "openAgentChat",
-            label: t("inspectorActionOpenAgentChat"),
-            href: "#agent-chat",
-          },
-        ]
-      : [];
-  const dirtyGateActions: RunInspectorAction[] = dirtySummary
-    ? [
-        {
-          id: "viewUncommittedDiff",
-          label: t("inspectorActionViewUncommittedDiff"),
-          href: reviewDiffHref,
-        },
-      ]
-    : [];
-  const reviewGateActions: RunInspectorAction[] = hasReviewGate
-    ? [
-        {
-          id: "reviewChanges",
-          label: t("flowCenterReviewChanges"),
-          href: reviewDiffHref,
-        },
-      ]
-    : [];
-  const inspectorActions: RunInspectorAction[] = [
-    ...(isOperational ? [] : dirtyGateActions),
-    ...(isOperational ? [] : reviewGateActions),
-    ...pendingInputActions,
-    ...gateChatActions,
-    ...(showReview && !hasReviewGate
-      ? [
-          {
-            id: "reviewChanges",
-            label: t("flowCenterReviewChanges"),
-            href: deliveryHref,
-          },
-        ]
-      : []),
-    ...visiblePolicyActions,
-  ];
-  const currentNodeLabel =
-    flowGraphData?.topology.nodes.find((n) => n.id === detail.currentStepId)
-      ?.displayLabel ?? null;
-  const shellTitle =
-    detail.taskTitle ??
-    detail.taskRef ??
-    detail.sourceAgentDisplayName ??
-    detail.sourceAgentId ??
-    (isOperational ? tOperational("title") : detail.branch);
-  const provenanceSuffix = packageProvenance
-    ? ` · ${t("fromPackage", {
-        name:
-          packageProvenance.localPackageName ?? packageProvenance.packageName,
-        version: packageProvenance.versionLabel,
-      })}`
-    : "";
-  const shellSubtitle = detail.flowRef
-    ? `${detail.flowRef}${currentNodeLabel ? ` › ${currentNodeLabel}` : ""}${provenanceSuffix}`
-    : `${t("eyebrow")} / ${detail.projectSlug}`;
+  });
 
-  // T-C1: the node-settings, capability-profile, and resolved-capability-set
-  // blocks moved out of the run-detail center into the inspector Flow tab to
-  // keep the center focused on the agent transcript. Panels are reused as-is.
-  const flowInspectorExtras =
-    settings || capabilityProfiles || resolvedSet ? (
-      <>
-        {settings ? (
-          <details className="rounded-[8px] border border-line bg-paper p-3">
-            <summary className="cursor-pointer text-[12px] font-semibold text-ink">
-              {t("settingsTitle")}
-            </summary>
-            <div className="mt-2">
-              <FlowSettingsPanel
-                labels={settingsLabels}
-                nodes={settings.nodes}
-                refusalReason={settings.refusalReason}
-              />
-            </div>
-          </details>
-        ) : null}
-        {capabilityProfiles ? (
-          <details className="rounded-[8px] border border-line bg-paper p-3">
-            <summary className="cursor-pointer text-[12px] font-semibold text-ink">
-              {t("capabilityTitle")}
-            </summary>
-            <div className="mt-2">
-              <CapabilityProfilePanel
-                labels={capabilityLabels}
-                nodes={capabilityNodes}
-              />
-            </div>
-          </details>
-        ) : null}
-        {resolvedSet ? (
-          <details className="rounded-[8px] border border-line bg-paper p-3">
-            <summary className="cursor-pointer text-[12px] font-semibold text-ink">
-              {t("resolvedSet.title")}
-            </summary>
-            <div className="mt-2">
-              <ResolvedCapabilitySetPanel
-                labels={resolvedSetLabels}
-                resolved={resolvedSet}
-              />
-            </div>
-          </details>
-        ) : null}
-      </>
-    ) : null;
+  const {
+    interruptControl,
+    hasFlowHeading,
+    currentStepHasHeader,
+    projectFlow,
+    policyBadge,
+    detailActions,
+    headerStop,
+    shellTitle,
+    shellSubtitle,
+  } = buildRunShellHeaderMeta({ loaded, translations, runId });
 
-  const interruptControl = canInterruptNode ? (
-    <NodeInterruptTrigger canAct={canAct} runId={runId} />
-  ) : null;
-  const currentStepHasHeader =
-    !!flowGraphData &&
-    !isOperational &&
-    flowResultDto.graph.kind === "ready" &&
-    flowResultDto.graph.nodes.some((node) => node.id === detail.currentStepId);
-  const projectFlow = detail.runKind === "flow";
-  const policyBadge = (
-    <ExecutionPolicyBadge
-      labels={{
-        supervised: t("execPolicySupervised"),
-        assisted: t("execPolicyAssisted"),
-        unattended: t("execPolicyUnattended"),
-        custom: t("execPolicyCustom"),
-      }}
-      policy={detail.executionPolicy}
+  const primaryResult = (
+    <RunDetailPrimaryResult
+      attention={attention}
+      hasOperationalResult={hasOperationalResult}
+      interruptControl={interruptControl}
+      loaded={loaded}
+      reviewOwnsChecks={reviewOwnsChecks}
+      showAgentCenter={showAgentCenter}
+      translations={translations}
+      user={user}
     />
   );
-  const detailActions = projectFlow
-    ? viewerLifecycleActions.filter((action) => action !== "stop")
-    : viewerLifecycleActions;
-  const headerStop =
-    projectFlow &&
-    viewerLifecycleActions.includes("stop") &&
-    projectRolesForActions(["recoverRun"]).includes(role) ? (
-      <WorkbenchLifecycleActions
-        actions={["stop"]}
-        runId={runId}
-        runKind="flow"
-        stopLabel={t("headerStopRun")}
-        variant="detail"
-      />
-    ) : null;
-  const gateRows = new Set(
-    [
-      ...(evidence?.results.checks ?? []),
-      ...(evidence?.results.previous ?? []),
-    ].map((row) => row.id),
-  );
-  const checksSummary = verification ? (
-    <ReadinessSummary
-      labels={{
-        state: {
-          ready: tReadiness("recordedClear"),
-          none: tReadiness("noChecks"),
-          excluded: tReadiness("policyExcluded"),
-          unevaluated: tReadiness("unevaluated"),
-          unknown: tReadiness("verificationUnknown"),
-          blocked: tReadiness("blocked"),
-          stale: tReadiness("stale"),
-          failed: tReadiness("failed"),
-          waiting: tReadiness("waiting"),
-          overridden: tReadiness("overridden"),
-        },
-        summary: tReadiness("flowVerification"),
-        reasons: tReadiness("reasons"),
-      }}
-      reasons={verification.reasons.map((reason) => {
-        if (reason.kind === "artifact")
-          return {
-            id: `artifact:${reason.id}`,
-            explanation: tReadiness("missingEvidence", {
-              id: reason.id,
-            }),
-            nextAction: tReadiness("produceEvidence"),
-          };
-
-        const { status } = reason;
-
-        return {
-          id: `gate:${reason.rowId}`,
-          explanation: tReadiness(`gateDetails.${status}.reason`, {
-            id: reason.id,
-          }),
-          nextAction: tReadiness(`gateDetails.${status}.nextAction`),
-          evidence:
-            hasWorkbench &&
-            status !== "pending" &&
-            status !== "running" &&
-            gateRows.has(`gate:${reason.rowId}`) ? (
-              <FlowChecksLink
-                workbench
-                label={tReadiness("viewGateEvidence", { id: reason.id })}
-                rowId={reason.rowId}
-              />
-            ) : null,
-        };
-      })}
-      state={verification.state}
-    />
-  ) : null;
-  const reviewOwnsChecks = !!(showReview && reviewData && reviewReadiness);
-  const hasFlowHeading =
-    !!flowGraphData && !isOperational && flowResultDto.graph.kind === "ready";
-  const attention =
-    verification &&
-    (verification.state === "failed" ||
-      verification.state === "stale" ||
-      verification.state === "blocked") ? (
-      <FlowChecksLink
-        label={`${tReadiness("flowVerification")} · ${tReadiness(verification.state)}`}
-        workbench={hasWorkbench}
-      />
-    ) : null;
-
-  function requestCheck(rowId?: string): ReactNode {
-    if (!rowId) return null;
-    const reachable = hasWorkbench
-      ? gateRows.has(`gate:${rowId}`)
-      : verification?.reasons.some(
-          (r) => r.kind === "gate" && r.rowId === rowId,
-        );
-
-    return reachable ? (
-      <FlowChecksLink
-        label={tReadiness("requestCheck")}
-        rowId={rowId}
-        workbench={hasWorkbench}
-      />
-    ) : null;
-  }
-  const primaryResult =
-    flowGraphData || showAgentCenter ? (
-      <section className="min-w-0 max-w-full" data-testid="run-primary-result">
-        {flowGraphData && !isOperational ? (
-          <FlowRunCenter
-            askViewer={{ id: user.id, canAct }}
-            checksLink={reviewOwnsChecks ? null : attention}
-            graphView={
-              <FlowGraphViewSection
-                heightClassName="h-[var(--flow-canvas-height,420px)]"
-                labels={flowGraphData.labels}
-                layout={flowGraphData.layout}
-                nodeTooltips={flowGraphData.nodeTooltips}
-                runContext={{
-                  runId: detail.runId,
-                  initialStatuses: flowGraphData.statuses.nodes,
-                  currentStepId: flowGraphData.statuses.currentStepId,
-                  runStatus: detail.status,
-                  restrictedNodeIds: settings
-                    ? settings.nodes
-                        .filter((n) => n.classes.length > 0)
-                        .map((n) => n.nodeId)
-                    : [],
-                }}
-                topology={flowGraphData.topology}
-              />
-            }
-            interruptControl={interruptControl}
-            labels={flowRunCenterLabels}
-            locale={locale}
-            restartTarget={
-              restartTarget && {
-                id: restartTarget.id,
-                nodeId: restartTarget.nodeId,
-                checkpointAvailable: Boolean(restartTarget.checkpointRef),
-              }
-            }
-            result={flowResultDto}
-          />
-        ) : (
-          <>
-            <div
-              className="mb-4 flex flex-wrap items-center gap-3"
-              data-testid="agent-run-actions"
-            >
-              {detail.retryOfRunId ? (
-                <p className="text-xs text-mute">
-                  {tActivity("retryOf")}{" "}
-                  <Link
-                    className="underline"
-                    href={`/runs/${detail.retryOfRunId}`}
-                  >
-                    {detail.retryOfRunId.slice(0, 8)}
-                  </Link>
-                </p>
-              ) : null}
-              {canAct &&
-              detail.runKind === "agent" &&
-              ["Failed", "Crashed"].includes(detail.status) &&
-              (detail.agentKind === "operational" ||
-                detail.agentWorkspace === "none" ||
-                detail.agentWorkspace === "repo_read") ? (
-                <AgentRetryControl runId={detail.runId} />
-              ) : null}
-            </div>
-            {isOperational ? (
-              <section id="operation-result" tabIndex={-1}>
-                {operational && hasOperationalResult ? (
-                  <OperationalRunResult
-                    canAct={canAct}
-                    canReadEvidence={canReadRepoFiles}
-                    isGlobalAdmin={hasActiveGlobalRole(user, "admin")}
-                    outcome={operational}
-                    runId={detail.runId}
-                  />
-                ) : (
-                  <p className="text-sm text-mute">{t("outcomeUnknown")}</p>
-                )}
-              </section>
-            ) : (
-              <AgentRunCenter
-                labels={agentRunCenterLabels}
-                result={flowResultDto}
-              />
-            )}
-            <AgentRunTranscript
-              defaultOpen
-              canAnswerStructuredAsk={canAct}
-              labels={flowRunCenterLabels.transcript}
-              live={isLiveRunStatus(detail.status)}
-              readerId={user.id}
-              runId={detail.runId}
-            />
-          </>
-        )}
-      </section>
-    ) : null;
-
-  let nextAction: RunNextAction | undefined;
-
-  if (detail.pendingHitl && !isCutoverHistory) {
-    nextAction = {
-      label: t(
-        canAct ? "inspectorActionOpenPendingInput" : "outcomeInspectDecision",
-      ),
-      href: "#pending-input",
-      reason: t(canAct ? "outcomeDecisionRequired" : "outcomeReadOnly"),
-    };
-  } else if (detail.continuation.claim || isHumanWorking) {
-    nextAction = {
-      label: t("handoff"),
-      href: "#run-handoff",
-      reason: t(canAct ? "outcomeHandoffAvailable" : "outcomeReadOnly"),
-    };
-  } else if (
-    detail.status === "Crashed" &&
-    !isOperational &&
-    detail.recoverable
-  ) {
-    nextAction = {
-      label: t("crashTitle"),
-      href: "#run-recovery",
-      reason: t(canAct ? "crashRecoverableHint" : "outcomeReadOnly"),
-    };
-  } else if (
-    isOperational &&
-    operational?.state === "terminal" &&
-    (!operational.successful || operational.cleanup?.state === "exhausted")
-  ) {
-    nextAction = {
-      label: tOperational("title"),
-      href: "#operation-result",
-      reason: t(canAct ? "outcomeOperationAttention" : "outcomeReadOnly"),
-    };
-  } else if (showReview && reviewData) {
-    nextAction = {
-      label: t("flowCenterReviewChanges"),
-      href: deliveryHref,
-      reason: t(
-        reviewData.addressedDirty
-          ? "addressedDirty"
-          : !canAct
-            ? "outcomeReadOnly"
-            : headerPromotionOperation
-              ? "outcomeDeliveryAvailable"
-              : "outcomeReviewRequired",
-      ),
-    };
-  } else if (canAct && detail.continuation.reworkClaimAvailable) {
-    nextAction = {
-      label: t("handoff"),
-      href: "#run-handoff",
-      reason: t("outcomeReworkClaimAvailable"),
-    };
-  } else if (detail.status === "Crashed" && !isOperational) {
-    nextAction = {
-      label: t("crashTitle"),
-      href: "#run-recovery",
-      reason: t(canAct ? "notRecoverable" : "outcomeReadOnly"),
-    };
-  }
-
-  const outcomeSummary = isOperational
-    ? hasOperationalResult && operational
-      ? tOperational(
-          operational.continuationAttention
-            ? "continuationAttention"
-            : (operational.effectiveOutcome ?? "pending"),
-        )
-      : t("outcomeUnknown")
-    : publicResult
-      ? resultStatusLabels[publicResult.resultStatus]
-      : t(
-          isLiveRunStatus(detail.status)
-            ? "outcomeRunning"
-            : "outcomeNoStructuredResult",
-        );
-
-  const runDiff = (
-    <RunDiff
-      labels={flowGraphData?.diffLabels ?? workbenchDiffLabels}
-      runId={detail.runId}
-      runSnapshot={reviewData?.diff}
-      scopeSwitcher={workbenchDiffScopeLabels}
-    />
-  );
-  const deliveryPanel = showReview && reviewData ? (
-    <ReviewPanel
-      addressedDirty={reviewData.addressedDirty}
-      addressedReviewUnavailable={reviewData.addressedReviewUnavailable}
-      aheadBehind={syncPanel?.aheadBehind ?? null}
-      baseBranch={reviewData.baseBranch}
-      baseCommit={reviewData.baseCommit}
-      branchDeliveryAttempted={detail.branchDelivery?.attempted}
-      branchDeliveryError={detail.branchDelivery?.error}
-      canPromote={
-        canAct &&
-        (!detail.addressedCheckout ||
-          (!!reviewData.reviewedSource &&
-            (reviewData.promotionMode === "publish_branch" ||
-              !!reviewData.reviewedTargetCommit)))
-      }
-      checksLink={reviewOwnsChecks ? attention : null}
-      deliveryPolicy={reviewData.deliveryPolicy}
-      diff={reviewData.diff}
-      diffContent={hasWorkbench && !isOperational ? runDiff : undefined}
-      displayParentRepoPath={displayParentRepoPath}
-      driftDetected={reviewData.driftDetected}
-      id="review-panel"
-      labels={reviewLabels}
-      legacyNeedsRelaunch={reviewData.legacyNeedsRelaunch}
-      parentRepoPath={detail.parentRepoPath}
-      prNumber={detail.prNumber}
-      promotionMode={reviewData.promotionMode}
-      prUrl={detail.prUrl}
-      readiness={reviewReadiness}
-      reviewedSource={reviewData.reviewedSource}
-      reviewedTargetCommit={reviewData.reviewedTargetCommit}
-      runBranch={detail.branch}
-      runId={detail.runId}
-      sync={syncPanel?.sync ?? null}
-      targetBranch={reviewData.targetBranch}
-      taskResolutionEditable={
-        detail.taskNumber !== null &&
-        detail.prNumber === null &&
-        !detail.prUrl
-      }
-      updateHref={gitPanelHref({
-        runId: detail.runId,
-        runKind: detail.runKind,
-        actionId: "update",
-      })}
-    />
-  ) : null;
 
   return (
     <RunPeekController
       key={detail.runId}
       anchorRunId={detail.runId}
       initialChildPage={initialChildPage}
-      liveGraph={!!flowGraphData && !isOperational && isLiveRunStatus(detail.status)}
+      liveGraph={!!flowGraph && !isOperational && isLiveRunStatus(detail.status)}
     >
       {attentionProjects && (
         <AttentionPageScope
@@ -1574,91 +195,19 @@ export default async function RunDetailLayout({
         hasFullscreenGraph={hasFlowHeading}
         hideChangeSummary={isOperational}
         inspector={
-          <>
-            {canAct &&
-            canReadRepoFiles &&
-            detail.taskNumber !== null &&
-            detail.runKind !== "scratch" &&
-            isSettledRunStatus(detail.status) ? (
-              <LessonExtraction runId={runId} />
-            ) : null}
-            {detail.projectId && canReadRepoFiles && (
-              <RunKnowledgeNavigation
-                projectId={detail.projectId}
-                runId={runId}
-                userId={user.id}
-              />
-            )}
-            {!hasWorkbench && checksSummary ? (
-              <InspectorFlowChecks>{checksSummary}</InspectorFlowChecks>
-            ) : null}
-            {waitId ? (
-              <RunWaitCard key={waitId} runId={detail.runId} waitId={waitId} />
-            ) : null}
-            {detail.projectId && canReadRepoFiles ? (
-              <Link
-                className="text-sm font-medium text-accent underline underline-offset-2"
-                href={`/work/runs/${encodeURIComponent(runId)}/decisions`}
-                prefetch={false}
-              >
-                {t("humanDecisionHistory.title")}
-              </Link>
-            ) : null}
-            {detail.projectId ? (
-              <RunAutonomousDecisions
-                canAct={canAct}
-                projectId={detail.projectId}
-                runId={detail.runId}
-              />
-            ) : null}
-            {nativeInput ? (
-              <NativeInputInspectionPanel input={nativeInput} />
-            ) : null}
-            {scheduledRequest ? (
-              <ScheduledRequestEvidence
-                snapshot={scheduledRequest}
-                state={scheduledRequest.requestAtLaunch ? "present" : "empty"}
-              />
-            ) : null}
-            {/* ADR-165 (T8.1): renders nothing at all for a run with no public
-                result contract and no rows — most runs. */}
-            {publicResult?.findings ? (
-              <RunFindingsPanel
-                findings={publicResult.findings}
-                resultHref={`/knowledge/results/${encodeURIComponent(runId)}/${publicResult.revision}`}
-              />
-            ) : null}
-            <RunPublicResultPanel
-              labels={publicResultLabels}
-              result={isOperational ? null : publicResult}
-            />
-            <LiveRunInspector
-              actions={inspectorActions}
-              changeScope={inspectorChangeScope}
-              changeSummary={changeSummary}
-              childRuns={inspectorChildRuns}
-              childRunsLabels={inspectorChildRunsLabels}
-              facts={inspectorFacts}
-              flowExtras={flowInspectorExtras}
-              flowSummary={flowSummary}
-              initialMemoryContext={initialMemoryContext}
-              labels={inspectorLabels}
-              liveCost={{ initial: costSummary, labels: costLabels, locale }}
-              liveWallClock={{
-                startedAtMs: detail.startedAt.getTime(),
-                endedAtMs: detail.endedAt ? detail.endedAt.getTime() : null,
-                label: wallClockLabel,
-              }}
-              runId={detail.runId}
-              runStatus={detail.status}
-              search={changeSummary?.dirty ? "scope=uncommitted" : ""}
-              timing={
-                runTiming
-                  ? { label: tTiming("execution"), value: runTiming }
-                  : null
-              }
-            />
-          </>
+          <RunDetailInspector
+            changeSummary={changeSummary}
+            checksSummary={checksSummary}
+            flowSummary={inspectorModel.flowSummary}
+            hasWorkbench={hasWorkbench}
+            inspectorActions={inspectorModel.inspectorActions}
+            inspectorChildRuns={inspectorModel.inspectorChildRuns}
+            inspectorFacts={inspectorModel.inspectorFacts}
+            loaded={loaded}
+            translations={translations}
+            userId={user.id}
+            wallClockLabel={inspectorModel.wallClockLabel}
+          />
         }
         keyRef={detail.taskRef}
         labels={shellLabels}
@@ -1671,7 +220,7 @@ export default async function RunDetailLayout({
               reconnect: t("streamReconnect"),
               reconnecting: t("headerUpdatesConnecting"),
             }}
-            outputRepairKey={flowGraphData?.statuses.outputRepairKey ?? null}
+            outputRepairKey={flowGraph?.statuses.outputRepairKey ?? null}
             preparationStage={operational?.preparationStage ?? null}
             runId={detail.runId}
             runStatus={detail.status}
@@ -1695,14 +244,12 @@ export default async function RunDetailLayout({
           productText ? productText("projectWork") : t("backToBoard")
         }
         promotionOperation={
-          detail.addressedCheckout ? null : headerPromotionOperation
+          detail.addressedCheckout
+            ? null
+            : inspectorModel.headerPromotionOperation
         }
         prState={detail.prState}
-        reviewHref={
-          nextAction?.href === deliveryHref
-            ? deliveryHref
-            : null
-        }
+        reviewHref={nextAction?.href === deliveryHref ? deliveryHref : null}
         runId={detail.runId}
         status={detail.status}
         stopControl={headerStop}
@@ -1717,736 +264,53 @@ export default async function RunDetailLayout({
         title={shellTitle}
       >
         <div className="grid min-w-0 max-w-full gap-5">
-          {productText ? (
-            <section
-              className="min-w-0 rounded-lg border border-line bg-paper p-3"
-              data-testid="product-run-transcript"
-            >
-              {productRunner ? (
-                <p className="mb-2 text-xs text-mute">
-                  {productRunner.id} · {productRunner.model}
-                </p>
-              ) : null}
-              {handoff && detail.taskNumber != null ? (
-                <Link
-                  className="mb-2 inline-block text-xs font-semibold text-ink underline"
-                  href={`/product/projects/${detail.projectSlug}/new?task=${detail.taskNumber}`}
-                  prefetch={false}
-                >
-                  {productText("discussTask")}
-                </Link>
-              ) : null}
-              <ResultWorkspace
-                canShare={productPresentation}
-                followupProjectSlug={handoff?.projectSlug}
-                handoff={handoff}
-                links={artifactLinks}
-                runId={detail.runId}
-              >
-                <RunTranscriptHistory
-                  defaultMode="compact"
-                  canAnswerStructuredAsk={canAct}
-                  nodeId={null}
-                  readerId={user.id}
-                  runId={detail.runId}
-                  scope="run"
-                />
-              </ResultWorkspace>
-            </section>
-          ) : null}
-          {detail.runnerResolutionWarnings.length > 0 ? (
-            <section
-              className="flex gap-2 rounded-[10px] border border-amber-line bg-amber-soft px-3 py-2 text-[12px] text-amber"
-              data-testid="run-runner-resolution-warnings"
-            >
-              <ExclamationTriangleIcon
-                aria-hidden="true"
-                className="mt-[1px] size-4 shrink-0"
-              />
-              <div className="min-w-0">
-                <h2 className="text-[12px] font-semibold">
-                  {t("runnerResolutionWarningTitle")}
-                </h2>
-                <ul className="mt-1 flex list-disc flex-col gap-1 pl-4 font-mono text-[10px] leading-snug">
-                  {detail.runnerResolutionWarnings.map((item) => (
-                    <li key={item.warning.slotKey}>
-                      {item.warning.sessionName
-                        ? `${item.warning.sessionName}: ${item.warning.message}`
-                        : `${item.sessionName}: ${item.warning.message}`}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            </section>
-          ) : null}
-
-          {projectFlow ? null : policyBadge}
-
-          {detail.cutoverFailure ? (
-            <CutoverFailureBanner
-              labels={{
-                title: t("cutoverFailureTitle"),
-                reason: t("cutoverFailureReason"),
-                history: t("cutoverFailureHistory"),
-                evidence: t("cutoverFailureEvidence"),
-                worktree: t("cutoverFailureWorktree"),
-              }}
-              locale={locale}
-              occurredAt={detail.cutoverFailure.occurredAt}
-              runId={detail.runId}
-            />
-          ) : null}
-
-          {detailActions.length > 0 || (canAct && syncAttempt) ? (
-            <WorkbenchLifecycleActions
-              actions={detailActions}
-              runId={detail.runId}
-              runKind={detail.runKind}
-              syncAttempt={
-                canAct && syncAttempt ? (
-                  <RunSyncAttempt attempt={syncAttempt} />
-                ) : null
-              }
-              syncDefaults={{
-                strategy: detail.syncStrategyDefault,
-                runnerOptions: syncPanel?.sync.runnerOptions ?? [],
-                defaultRunnerId: syncPanel?.sync.defaultRunnerId ?? null,
-                latestAttemptId: syncAttempt?.id,
-              }}
-              variant="detail"
-              workspaceAvailable={
-                Boolean(detail.worktreePath || detail.addressedCheckout) &&
-                !detail.pruned
-              }
-            />
-          ) : null}
-
-          {policy?.trigger === "auto_on_ready" && detail.status === "Review" ? (
-            <section
-              className="rounded-[10px] border border-amber-line bg-amber-soft p-4"
-              data-testid="run-delivery-policy-auto"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <p className="m-0 font-mono text-[11px] text-amber">
-                  {t("policyAutoBanner")}
-                </p>
-                <DeliveryPolicyCancelButton
-                  labels={{
-                    cancel: t("policyCancelAuto"),
-                    cancelling: t("policyCancelling"),
-                    error: t("policyCancelError"),
-                  }}
-                  runId={detail.runId}
-                />
-              </div>
-            </section>
-          ) : null}
-
-          {detail.branchDelivery?.publication ? (
-            <p
-              className="rounded-md border border-line-soft bg-paper p-3 font-mono text-sm"
-              data-testid="run-branch-delivery-published"
-            >
-              {t("branchDeliveryPublished", detail.branchDelivery.publication)}
-            </p>
-          ) : null}
+          <RunDetailTopBanners
+            detailActions={detailActions}
+            loaded={loaded}
+            policyBadge={policyBadge}
+            projectFlow={projectFlow}
+            translations={translations}
+            userId={user.id}
+          />
 
           {!detail.pendingHitl || isCutoverHistory ? primaryResult : null}
 
-          {runIntegrityLimit ? (
-            <WorkspaceIntegrityNotice
-              isGlobalAdmin={hasActiveGlobalRole(user, "admin")}
-              limit={runIntegrityLimit}
-              runId={runId}
-            />
-          ) : null}
-
-          {detail.status === "Failed" || detail.status === "Abandoned" ? (
-            <TerminalCauseNotice
-              cause={detail.terminalCause}
-              labels={terminalCauseLabels}
-              status={detail.status}
-            />
-          ) : null}
-
-          {detail.status === "Crashed" ? (
-            <section
-              className="mb-6 rounded-[14px] border border-red-300 bg-red-50/60 p-5 dark:border-red-900/60 dark:bg-red-950/30"
-              data-testid="run-crashed-section"
-              id="run-recovery"
-              tabIndex={-1}
-            >
-              <h2 className="mb-1 inline-flex items-center gap-2 font-sans text-[14px] font-bold tracking-[-0.01em] text-ink before:h-[7px] before:w-[7px] before:rounded-full before:bg-red-500 before:content-['']">
-                {t("crashTitle")}
-              </h2>
-              <TerminalCauseNotice
-                cause={detail.terminalCause}
-                labels={terminalCauseLabels}
-                showTitle={false}
-                status={detail.status}
-              />
-              {detail.recoverable ? (
-                <p className="mb-4 text-[13px] leading-[1.4] text-body">
-                  {t("crashRecoverableHint")}
-                </p>
-              ) : (
-                <p
-                  className="mb-4 text-[13px] leading-[1.4] text-body"
-                  data-testid="run-not-recoverable"
-                >
-                  {t("notRecoverable")}
-                </p>
-              )}
-              {/* Discard is available for EVERY Crashed run (it is the only path
-              into the GC countdown); Recover is hidden when there is no
-              resumable session. */}
-              {canAct && !isOperational ? (
-                <RunRecoverActions
-                  canRecover={detail.recoverable}
-                  runId={detail.runId}
-                />
-              ) : null}
-            </section>
-          ) : null}
-
-          <PendingHitlFocusRestorer
-            pendingHitlIds={detail.pendingHitls.map(
-              (pendingHitl) => pendingHitl.hitlRequestId,
-            )}
-            runId={detail.runId}
+          <RunDetailTerminalAndCrash
+            loaded={loaded}
+            translations={translations}
+            user={user}
           />
 
-          {detail.pendingHitl && !isCutoverHistory ? (
-            (() => {
-              const staleText = staleSummaryText(
-                detail.pendingHitl.assignmentStaleEvidenceSummary,
-              );
-
-              return (
-                <section
-                  className="rounded-[14px] border border-amber-line bg-[color-mix(in_oklab,var(--amber-soft)_45%,var(--paper))] p-5"
-                  data-pending-hitl-card="true"
-                  data-testid="pending-input-card"
-                  id="pending-input"
-                  tabIndex={-1}
-                >
-                  <h2 className="mb-1 inline-flex items-center gap-2 font-sans text-[14px] font-bold tracking-[-0.01em] text-ink before:h-[7px] before:w-[7px] before:rounded-full before:bg-amber before:content-['']">
-                    {t("pendingTitle")}
-                    {detail.pendingHitls.length > 1 ? (
-                      <span className="font-mono text-[10.5px] font-semibold tracking-[0.04em] text-mute">
-                        {t("pendingCount", {
-                          count: detail.pendingHitls.length,
-                        })}
-                      </span>
-                    ) : null}
-                  </h2>
-                  <p className="mb-4 text-[14px] leading-[1.4] text-ink">
-                    {planReviewParent
-                      ? t("planReviewPrompt")
-                      : detail.pendingHitl.prompt}
-                  </p>
-                  {requestCheck(detail.pendingHitl.verificationGateRowId)}
-                  <div className="mb-4 flex flex-wrap gap-2 font-mono text-[10.5px] tracking-[0.02em] text-mute">
-                    {detail.pendingHitl.assignmentActionKind ? (
-                      <span className="rounded-md border border-amber-line bg-paper px-2 py-1 font-semibold text-ink-2">
-                        {t("assignmentAction", {
-                          action: detail.pendingHitl.assignmentActionKind,
-                        })}
-                      </span>
-                    ) : null}
-                    {detail.pendingHitl.assignmentRoleRefs.length > 0 ? (
-                      <span className="rounded-md border border-amber-line bg-paper px-2 py-1 font-semibold text-ink-2">
-                        {t("assignmentRoles", {
-                          roles:
-                            detail.pendingHitl.assignmentRoleRefs.join(", "),
-                        })}
-                      </span>
-                    ) : null}
-                    {staleText ? (
-                      <span className="rounded-md border border-amber-line bg-paper px-2 py-1 font-semibold text-amber">
-                        {t("assignmentStaleEvidence", {
-                          count: staleText,
-                        })}
-                      </span>
-                    ) : null}
-                    <span className="rounded-md border border-amber-line bg-paper px-2 py-1 font-semibold text-ink-2">
-                      {detail.pendingHitl.assigneeLabel
-                        ? t("assignmentClaimedBy", {
-                            actor: detail.pendingHitl.assigneeLabel,
-                          })
-                        : t("assignmentUnclaimed")}
-                    </span>
-                  </div>
-                  <div className="mb-4 flex flex-wrap gap-2">
-                    <AssignmentActions
-                      assigneeUserId={detail.pendingHitl.assigneeUserId}
-                      assignmentId={detail.pendingHitl.assignmentId}
-                      canAct={canAct}
-                      currentUserId={user.id}
-                      labels={{
-                        claim: t("assignmentClaim"),
-                        release: t("assignmentRelease"),
-                        takeOver: t("assignmentTakeOver"),
-                      }}
-                      status={detail.pendingHitl.assignmentStatus}
-                    />
-                  </div>
-                  {detail.pendingHitl &&
-                  (detail.pendingHitl.kind === "human" ||
-                    detail.pendingHitl.kind === "form") ? (
-                    <div id="agent-chat">
-                      <GateChatPanel
-                        canAct={canAct}
-                        hitlRequestId={detail.pendingHitl.hitlRequestId}
-                        labels={{
-                          title: t("chatTitle"),
-                          placeholder: t("chatPlaceholder"),
-                          send: t("chatSend"),
-                          sending: t("chatSending"),
-                          unavailable: t("chatUnavailable"),
-                          idleCostWarning: t("chatIdleCostWarning"),
-                          revertNotice: t("chatRevertNotice"),
-                          agentLabel: t("chatAgentLabel"),
-                          error: t("chatError"),
-                          transcript: {
-                            thinking: t("chatThinking"),
-                            rawEvent: t("chatRawEvent"),
-                            input: t("chatToolInput"),
-                            result: t("chatToolResult"),
-                            copy: t("chatCopy"),
-                            copied: t("chatCopied"),
-                            toolCount: "{name} ×{count}",
-                          },
-                        }}
-                        runId={detail.runId}
-                      />
-                    </div>
-                  ) : null}
-                  {detail.pendingHitl &&
-                  hasReviewGate &&
-                  (dirtySummary || detail.pendingHitl.dirtyResolution) ? (
-                    <DirtyResolutionBanner
-                      canAct={canAct}
-                      diffHref={reviewDiffHref}
-                      dirty={
-                        dirtySummary ?? {
-                          files: [],
-                          staged: 0,
-                          unstaged: 0,
-                          untracked: 0,
-                          total: 0,
-                        }
-                      }
-                      dirtyResolution={detail.pendingHitl.dirtyResolution}
-                      hitlRequestId={detail.pendingHitl.hitlRequestId}
-                      labels={{
-                        title: t("dirtyTitle"),
-                        summary: t("dirtySummary", {
-                          staged: dirtySummary?.staged ?? 0,
-                          unstaged: dirtySummary?.unstaged ?? 0,
-                          untracked: dirtySummary?.untracked ?? 0,
-                        }),
-                        viewDiff: t("dirtyViewDiff"),
-                        commit: t("dirtyCommit"),
-                        discard: t("dirtyDiscard"),
-                        discardConfirm: t("dirtyDiscardConfirm"),
-                        proceed: t("dirtyProceed"),
-                        recordedBadge: t("dirtyProceedBadge"),
-                        error: t("dirtyError"),
-                      }}
-                      runId={detail.runId}
-                    />
-                  ) : null}
-                  {hasReviewGate && gateDiffReview ? (
-                    <ReviewWorkspace
-                      decision={
-                        <RunHitlResponse
-                          restoreFocusAfterResponse
-                          additionalNote={detail.pendingHitl.additionalNote}
-                          answerAttribution={
-                            detail.pendingHitl.answerAttribution
-                          }
-                          answerState={detail.pendingHitl.answerState}
-                          availableOptions={detail.pendingHitl.availableOptions}
-                          budgetProgress={detail.pendingHitl.budgetProgress}
-                          canAct={canAct}
-                          canReadRepoFiles={canReadRepoFiles}
-                          canRetryDelivery={detail.pendingHitl.canRetryDelivery}
-                          lookupLabels={structuredAsks.get(detail.pendingHitl.hitlRequestId)?.lookupLabels}
-                          displayedAskResponse={
-                            structuredAsks.get(detail.pendingHitl.hitlRequestId)?.displayedAskResponse ?? detail.pendingHitl.displayedAskResponse
-                          }
-                          claimStage={detail.pendingHitl.claimStage}
-                          criticality={detail.pendingHitl.criticality}
-                          currentUserId={user.id}
-                          hitlRequestId={detail.pendingHitl.hitlRequestId}
-                          kind={detail.pendingHitl.kind}
-                          nodeInterrupt={detail.pendingHitl.nodeInterrupt}
-                          options={detail.pendingHitl.options}
-                          pendingPlanDecisionIds={pendingPlanDecisionIds}
-                          prompt={detail.pendingHitl.prompt}
-                          reviewCounts={reviewGateCounts}
-                          runId={detail.runId}
-                          declarationFingerprint={structuredAsks.get(detail.pendingHitl.hitlRequestId)?.declarationFingerprint}
-                          schema={structuredAsks.get(detail.pendingHitl.hitlRequestId)?.schema ?? detail.pendingHitl.schema}
-                          storedResponse={detail.pendingHitl.storedResponse}
-                        />
-                      }
-                      diffLabels={
-                        flowGraphData?.diffLabels ?? workbenchDiffLabels
-                      }
-                      labels={{
-                        title: t("reviewWorkspaceTitle"),
-                        source: t("reviewWorkspaceSource"),
-                        decision: t("reviewWorkspaceDecision"),
-                      }}
-                      review={gateDiffReview}
-                      runId={detail.runId}
-                    />
-                  ) : (
-                    <RunHitlResponse
-                      restoreFocusAfterResponse
-                      additionalNote={detail.pendingHitl.additionalNote}
-                      answerAttribution={detail.pendingHitl.answerAttribution}
-                      answerState={detail.pendingHitl.answerState}
-                      availableOptions={detail.pendingHitl.availableOptions}
-                      budgetProgress={detail.pendingHitl.budgetProgress}
-                      canAct={canAct}
-                      canReadRepoFiles={canReadRepoFiles}
-                      canRetryDelivery={detail.pendingHitl.canRetryDelivery}
-                          lookupLabels={structuredAsks.get(detail.pendingHitl.hitlRequestId)?.lookupLabels}
-                      displayedAskResponse={
-                        structuredAsks.get(detail.pendingHitl.hitlRequestId)?.displayedAskResponse ?? detail.pendingHitl.displayedAskResponse
-                      }
-                      claimStage={detail.pendingHitl.claimStage}
-                      criticality={detail.pendingHitl.criticality}
-                      currentUserId={user.id}
-                      hitlRequestId={detail.pendingHitl.hitlRequestId}
-                      kind={detail.pendingHitl.kind}
-                      nodeInterrupt={detail.pendingHitl.nodeInterrupt}
-                      options={detail.pendingHitl.options}
-                      pendingPlanDecisionIds={pendingPlanDecisionIds}
-                      prompt={detail.pendingHitl.prompt}
-                      reviewCounts={reviewGateCounts}
-                      runId={detail.runId}
-                      declarationFingerprint={structuredAsks.get(detail.pendingHitl.hitlRequestId)?.declarationFingerprint}
-                      schema={structuredAsks.get(detail.pendingHitl.hitlRequestId)?.schema ?? detail.pendingHitl.schema}
-                      storedResponse={detail.pendingHitl.storedResponse}
-                    />
-                  )}
-                  {canClaim ? (
-                    <div className="mt-4 border-t border-dashed border-amber-line pt-4">
-                      <RunTakeoverActions
-                        branch={detail.branch}
-                        canAct={canAct}
-                        displayWorktreePath={displayWorktreePath}
-                        isOwner={false}
-                        mode="claimable"
-                        runId={detail.runId}
-                        worktreePath={detail.worktreePath}
-                      />
-                    </div>
-                  ) : null}
-                </section>
-              );
-            })()
-          ) : nextPending ? (
-            <section
-              aria-labelledby="next-pending-title"
-              className="rounded-[14px] border border-amber-line bg-[color-mix(in_oklab,var(--amber-soft)_25%,var(--paper))] p-5"
-              data-testid="next-pending-task"
-            >
-              <p className="font-mono text-[12px] text-mute">
-                {t("noPending")}
-              </p>
-              <h2
-                className="mt-2 text-[14px] font-semibold text-ink"
-                id="next-pending-title"
-              >
-                {t("nextPending.title")}
-              </h2>
-              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
-                <span className="min-w-0 text-[13.5px] text-ink-2">
-                  {nextPending.taskRef ? (
-                    <span className="font-mono text-[12px] font-semibold text-ink">
-                      {nextPending.taskRef} ·{" "}
-                    </span>
-                  ) : null}
-                  {nextPending.title}
-                </span>
-                <span className="font-mono text-[11px] text-mute">
-                  {t("nextPending.requests", {
-                    count: nextPending.requestCount,
-                  })}
-                </span>
-                <Link
-                  className={buttonRecipe({ variant: "primary", size: "sm" })}
-                  data-testid="next-pending-link"
-                  href={nextPending.href}
-                >
-                  {t("nextPending.go")}
-                  <ArrowRightIcon aria-hidden="true" className="h-3.5 w-3.5" />
-                </Link>
-              </div>
-            </section>
-          ) : (
-            <p className="rounded-[14px] border border-dashed border-line p-6 text-center font-mono text-[12px] text-mute">
-              {t("noPending")}
-            </p>
-          )}
-
-          {secondaryPendingHitls.map((pendingHitl) => (
-            <section
-              key={pendingHitl.hitlRequestId}
-              className="mt-4 rounded-[14px] border border-amber-line bg-[color-mix(in_oklab,var(--amber-soft)_25%,var(--paper))] p-5"
-              data-pending-hitl-card="true"
-              data-plan-decision={
-                isPlanDecisionCard(pendingHitl) ? "true" : undefined
-              }
-              data-testid="pending-input-card"
-              tabIndex={-1}
-            >
-              {isPlanDecisionCard(pendingHitl) ? null : (
-                <p className="mb-3 text-[14px] leading-[1.4] text-ink">
-                  {pendingHitl.prompt}
-                </p>
-              )}
-              {requestCheck(pendingHitl.verificationGateRowId)}
-              <div className="mb-4 flex flex-wrap gap-2 font-mono text-[10.5px] tracking-[0.02em] text-mute">
-                {pendingHitl.assignmentActionKind ? (
-                  <span className="rounded-md border border-amber-line bg-paper px-2 py-1 font-semibold text-ink-2">
-                    {t("assignmentAction", {
-                      action: pendingHitl.assignmentActionKind,
-                    })}
-                  </span>
-                ) : null}
-                <span className="rounded-md border border-amber-line bg-paper px-2 py-1 font-semibold text-ink-2">
-                  {pendingHitl.assigneeLabel
-                    ? t("assignmentClaimedBy", {
-                        actor: pendingHitl.assigneeLabel,
-                      })
-                    : t("assignmentUnclaimed")}
-                </span>
-              </div>
-              <RunHitlResponse
-                restoreFocusAfterResponse
-                additionalNote={pendingHitl.additionalNote}
-                answerAttribution={pendingHitl.answerAttribution}
-                answerState={pendingHitl.answerState}
-                availableOptions={pendingHitl.availableOptions}
-                budgetProgress={pendingHitl.budgetProgress}
-                canAct={canAct}
-                canReadRepoFiles={canReadRepoFiles}
-                canRetryDelivery={pendingHitl.canRetryDelivery}
-                displayedAskResponse={structuredAsks.get(pendingHitl.hitlRequestId)?.displayedAskResponse ?? pendingHitl.displayedAskResponse}
-                lookupLabels={structuredAsks.get(pendingHitl.hitlRequestId)?.lookupLabels}
-                claimStage={pendingHitl.claimStage}
-                criticality={pendingHitl.criticality}
-                currentUserId={user.id}
-                hitlRequestId={pendingHitl.hitlRequestId}
-                kind={pendingHitl.kind}
-                nodeInterrupt={pendingHitl.nodeInterrupt}
-                options={pendingHitl.options}
-                planDecisionPosition={planDecisionPositionOf(pendingHitl)}
-                prompt={pendingHitl.prompt}
-                reviewCounts={
-                  pendingHitl.kind === "human" ? reviewGateCounts : null
-                }
-                runId={detail.runId}
-                declarationFingerprint={structuredAsks.get(pendingHitl.hitlRequestId)?.declarationFingerprint}
-                schema={structuredAsks.get(pendingHitl.hitlRequestId)?.schema ?? pendingHitl.schema}
-                storedResponse={pendingHitl.storedResponse}
-              />
-            </section>
-          ))}
+          <RunDetailPendingHitlCards
+            displayWorktreePath={displayWorktreePath}
+            loaded={loaded}
+            requestCheck={requestCheck}
+            reviewDiffHref={reviewDiffHref}
+            translations={translations}
+            userId={user.id}
+          />
 
           {detail.pendingHitl && !isCutoverHistory ? primaryResult : null}
 
-          {personalReview?.deliveredAt ? (
-            <details className="mt-4 rounded-lg border border-line bg-paper p-3" data-testid="personal-review-answer">
-              <summary className="cursor-pointer text-sm font-semibold text-ink">
-                {tAsk("answered")} · {personalReview.decision}
-                <span className="ml-2 rounded border border-line px-2" title={personalReview.attribution.tokenLabel}>
-                  {tAsk("viaToken")}
-                </span>
-              </summary>
-              <p className="mt-2 text-sm text-mute">
-                {tAsk("responder", { name: personalReview.attribution.ownerUserId })}
-              </p>
-              {personalReview.note ? <p className="mt-2 whitespace-pre-wrap text-sm text-ink-2">{personalReview.note}</p> : null}
-            </details>
-          ) : null}
-
-          {!hasReviewGate && !isOperational ? (
-            <ReviewWorkspaceUnavailable
-              message={t("reviewWorkspaceUnavailable")}
-            />
-          ) : null}
-
-          {/* ADR-160: a rework claim renders its OWN handoff panel (FF ingest,
-              release-to-Review, non-fast-forward remediation). The M11b panel
-              stays for a takeover claim — they are told apart by
-              `continuation.claim`, which is non-null only for the ADR-160
-              provenance. */}
-          {isHumanWorking && detail.continuation.claim === null ? (
-            <section
-              className="mt-6 rounded-[14px] border border-[color-mix(in_oklab,var(--accent-4)_30%,var(--line))] bg-accent-4-soft/30 p-5"
-              id="run-handoff"
-              tabIndex={-1}
-            >
-              <h2 className="mb-3 inline-flex items-center gap-2 font-sans text-[14px] font-bold tracking-[-0.01em] text-ink before:h-[7px] before:w-[7px] before:rounded-full before:bg-accent-4 before:content-['']">
-                {t("handoff")}
-              </h2>
-              <RunTakeoverActions
-                addressedCheckout={detail.addressedCheckout}
-                branch={detail.branch}
-                canAct={
-                  canAct && (!detail.addressedCheckout || canReadRepoFiles)
-                }
-                displayWorktreePath={displayWorktreePath}
-                isOwner={detail.takeoverOwnerUserId === user.id}
-                mode="working"
-                runId={detail.runId}
-                worktreePath={detail.worktreePath}
-              />
-            </section>
-          ) : null}
-
-          {detail.continuation.claim !== null ||
-          detail.continuation.reworkClaimAvailable ||
-          ((detail.status === "Review" ||
-            detail.status === "Failed" ||
-            detail.status === "Crashed") &&
-            detail.continuation.disabledReason !== null) ? (
-            <section
-              className="mt-6 rounded-[14px] border border-[color-mix(in_oklab,var(--accent-4)_30%,var(--line))] bg-accent-4-soft/30 p-5"
-              id="run-handoff"
-              tabIndex={-1}
-            >
-              <h2 className="mb-3 inline-flex items-center gap-2 font-sans text-[14px] font-bold tracking-[-0.01em] text-ink before:h-[7px] before:w-[7px] before:rounded-full before:bg-accent-4 before:content-['']">
-                {t("handoff")}
-              </h2>
-              <RunContinuationActions
-                allowedReturnModes={detail.continuation.allowedReturnModes}
-                anchorNodeId={detail.continuation.anchorNodeId}
-                anchorNodeType={detail.continuation.anchorNodeType}
-                branch={detail.branch}
-                canAct={canAct}
-                claimOwnerUserId={
-                  detail.continuation.claim?.ownerUserId ?? null
-                }
-                completeNodeDisabledReason={
-                  detail.continuation.completeNodeDisabledReason
-                }
-                defaultReturnMode={detail.continuation.defaultReturnMode}
-                disabledReason={detail.continuation.disabledReason}
-                disabledReasonCode={detail.continuation.disabledReasonCode}
-                displayWorktreePath={
-                  canAct &&
-                  canReadRepoFiles &&
-                  detail.continuation.claim?.ownerUserId === user.id
-                    ? displayWorktreePath
-                    : undefined
-                }
-                gitPanelPublishHref={gitPanelHref({
-                  runId: detail.runId,
-                  runKind: detail.runKind,
-                  actionId: "exportBranch",
-                })}
-                gitPanelTreeHref={gitPanelHref({
-                  runId: detail.runId,
-                  runKind: detail.runKind,
-                  actionId: "snapshotCommit",
-                })}
-                handoffSource={detail.continuation.handoffSource}
-                originStatus={detail.continuation.originStatus}
-                publishedSource={detail.continuation.publishedSource}
-                reentryNodeId={detail.continuation.reentryNodeId}
-                reworkClaimAvailable={detail.continuation.reworkClaimAvailable}
-                runId={detail.runId}
-                viewerUserId={user.id}
-                worktreePath={
-                  canAct &&
-                  canReadRepoFiles &&
-                  detail.continuation.claim?.ownerUserId === user.id && detail.worktreePath !== null
-                    ? detail.worktreePath
-                    : ""
-                }
-              />
-            </section>
-          ) : null}
-
-          {hasWorkbench ? (
-            <section className="min-w-0 max-w-full" data-testid="run-workbench">
-              <WorkbenchPanel
-                diff={deliveryPanel ?? runDiff}
-                reviewLabel={deliveryPanel ? t("flowCenterReviewChanges") : undefined}
-                evidence={
-                  <>
-                    {checksSummary}
-                    {evidence ? (
-                      <RunResultsAndChecksView
-                        canReviewMedia={canAct && canReadRepoFiles && hasReviewGate && PENDING_HITL_RUN_STATUS.has(detail.status)}
-                        graph={evidence.graph}
-                        graphLabels={evidenceLabels}
-                        outcome={outcomeSummary}
-                        results={evidence.results}
-                        runId={detail.runId}
-                      />
-                    ) : (
-                      <p className="p-3 text-sm text-mute" role="status">
-                        {tEvidence("results.unavailable")}
-                      </p>
-                    )}
-                  </>
-                }
-                filesPane={children}
-                filesTree={
-                  !detail.addressedCheckout && detail.worktreePath !== null ? (
-                    <FileTree
-                      filesApiBase={`/api/runs/${detail.runId}/files`}
-                      labels={flowGraphData?.filesLabels ?? workbenchFilesLabels}
-                    />
-                  ) : (
-                    <p
-                      className="rounded-[10px] border border-line bg-paper p-4 text-center font-mono text-[11px] text-mute"
-                      data-testid="file-tree-unavailable"
-                      role="status"
-                    >
-                      {tWorkbench("files.remoteUnavailable")}
-                    </p>
-                  )
-                }
-                runId={detail.runId}
-                tabLabels={flowGraphData?.tabLabels ?? workbenchTabLabels}
-                tabs={isOperational ? ["timeline", "evidence"] : undefined}
-                timeline={
-                  <>
-                    {syncAttempt ? (
-                      <RunSyncAttempt timeline attempt={syncAttempt} />
-                    ) : null}
-                    <RunTimeline
-                      assignmentEvents={timeline.assignmentEvents}
-                      entries={timeline.entries as TimelineEntry[]}
-                      labels={timelineLabels}
-                      locale={locale}
-                    />
-                  </>
-                }
-              />
-            </section>
-          ) : null}
-
-          {!hasWorkbench || isOperational ? deliveryPanel : null}
-
-          {/* ADR-126: auto-promotion verdict + Hold/Release (Review flow runs) or
-              the "promoted automatically via lane X" note (Done runs). Self-hides
-              when neither applies. */}
-          <AutoPromotionPanel
-            canHold={canAct}
-            panel={detail.autoPromotion}
-            runId={detail.runId}
+          <RunDetailHandoffSection
+            displayWorktreePath={displayWorktreePath}
+            loaded={loaded}
+            translations={translations}
+            userId={user.id}
           />
+
+          <RunDetailWorkbench
+            attention={attention}
+            checksSummary={checksSummary}
+            displayParentRepoPath={displayParentRepoPath}
+            hasWorkbench={hasWorkbench}
+            loaded={loaded}
+            outcomeSummary={outcomeSummary}
+            reviewOwnsChecks={reviewOwnsChecks}
+            translations={translations}
+          >
+            {children}
+          </RunDetailWorkbench>
         </div>
       </RunShell>
     </RunPeekController>
