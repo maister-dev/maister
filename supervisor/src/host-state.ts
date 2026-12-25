@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 
 import { EXECUTION_HOST_KEY_PATTERN } from "../../runtime/execution-host-address";
+import { parseIsolationRetirement } from "../../runtime/execution-isolation";
 import {
   WORKSPACE_COMMAND_SCHEMA,
   WORKSPACE_RUN_OPERATION, isWorkspaceCancelTarget, isWorkspaceGenerationTarget,
@@ -221,6 +222,7 @@ export type RegisterSessionProcess = Readonly<{
   hostSessionId: string;
   processGroup: number;
   processOwnerToken?: string;
+  workspaceId?: string;
   isolation?: IsolationRegistration;
 }>;
 const MAX_HOST_EVENT_SEQUENCE = (1n << 63n) - 1n;
@@ -761,7 +763,18 @@ export type HostState = {
     ownerToken?: string,
     isolation?: IsolationRegistration,
   ): boolean;
-  hasActiveWorkspaceWorkload(physicalKey: string): boolean;
+  hasActiveWorkspaceWorkload(
+    physicalKey: string,
+    options?: Readonly<{ realPath?: string; excludeCommandId?: string }>,
+  ): boolean;
+  hasActiveSessionProcessForWorkspace(
+    realPath: string,
+    excludeCommandId?: string,
+  ): boolean;
+  hasActiveWorkspaceGitOperation(
+    realPath: string,
+    excludeCommandId?: string,
+  ): boolean;
   recordWorkspacePreparationStop(commandId: string, requestDigest: string): void;
   recordWorkspaceWorkloadRetirement(commandId: string, group: number): void;
   pinCheckpointCommit(commandId: string, snapshot: string): boolean;
@@ -3033,6 +3046,48 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
             );
           if (!input.isolation && isolation.hasCommandHold(input.commandId))
             throw new HostRuntimeEventError("command_invariant_conflict", "Protected ACP registration requires its native isolation proof");
+          const workspacePaths = (
+            input.workspaceId
+              ? (db
+                  .prepare(
+                    "SELECT DISTINCT real_path FROM workspaces WHERE id = ? AND released_at IS NULL",
+                  )
+                  .all(input.workspaceId) as Array<{ real_path: string }>)
+              : (db
+                  .prepare(
+                    "SELECT DISTINCT real_path FROM workspaces WHERE run_id = ? AND released_at IS NULL",
+                  )
+                  .all(input.runId) as Array<{ real_path: string }>)
+          ).map((row) => row.real_path);
+
+          for (const realPath of workspacePaths) {
+            const physicalKey = workspaceIsolationKey(realPath);
+
+            if (!input.isolation) {
+              if (isolation.hasWorkspaceHold(physicalKey))
+                throw new SupervisorError(
+                  "CONFLICT",
+                  "An isolated scope still owns the workspace",
+                  { details: { reason: "workspace_in_use" } },
+                );
+            } else {
+              if (
+                state.hasActiveSessionProcessForWorkspace(
+                  realPath,
+                  input.commandId,
+                ) ||
+                state.hasActiveWorkspaceWorkload(physicalKey, {
+                  realPath,
+                  excludeCommandId: input.commandId,
+                })
+              )
+                throw new SupervisorError(
+                  "CONFLICT",
+                  "Another session or workspace workload already owns this physical workspace",
+                  { details: { reason: "workspace_in_use" } },
+                );
+            }
+          }
           const existing = db
             .prepare(
               `SELECT ${SESSION_PROCESS_COLUMNS} FROM session_process_obligations WHERE command_id=?`,
@@ -3366,6 +3421,68 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
                 "The retained cancellation forbids admitting this workload",
                 { details: { reason: "workspace_workload_cancelled" } },
               );
+            }
+            if (
+              !existingRow &&
+              row.kind === "workspace.run" &&
+              !protectedReservation
+            ) {
+              const target = (
+                row.body as { workspaceTarget?: { handle?: unknown } }
+              )?.workspaceTarget;
+              if (typeof target?.handle === "string") {
+                const ws = db
+                  .prepare(
+                    "SELECT real_path FROM workspaces WHERE id = ? AND released_at IS NULL",
+                  )
+                  .get(target.handle) as { real_path: string } | undefined;
+                if (
+                  ws &&
+                  isolation.hasWorkspaceHold(
+                    workspaceIsolationKey(ws.real_path),
+                  )
+                ) {
+                  throw new SupervisorError(
+                    "CONFLICT",
+                    "An isolated scope still owns the workspace",
+                    { details: { reason: "workspace_in_use" } },
+                  );
+                }
+              }
+            }
+            if (
+              !existingRow &&
+              row.kind === "session.create" &&
+              !protectedReservation
+            ) {
+              const workspaceId = (
+                row.body as { _executionWorkspaceId?: unknown }
+              )?._executionWorkspaceId;
+              const wsRows = (
+                typeof workspaceId === "string"
+                  ? (db
+                      .prepare(
+                        "SELECT DISTINCT real_path FROM workspaces WHERE id = ? AND released_at IS NULL",
+                      )
+                      .all(workspaceId) as Array<{ real_path: string }>)
+                  : (db
+                      .prepare(
+                        "SELECT DISTINCT real_path FROM workspaces WHERE run_id = ? AND released_at IS NULL",
+                      )
+                      .all(row.runId) as Array<{ real_path: string }>)
+              ).map((entry) => entry.real_path);
+
+              for (const realPath of wsRows) {
+                if (
+                  isolation.hasWorkspaceHold(workspaceIsolationKey(realPath))
+                ) {
+                  throw new SupervisorError(
+                    "CONFLICT",
+                    "An isolated scope still owns the workspace",
+                    { details: { reason: "workspace_in_use" } },
+                  );
+                }
+              }
             }
           }
           const dispositionId = (row.body as { archiveDispositionId?: unknown }).archiveDispositionId;
@@ -3974,7 +4091,11 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
           const row = db
             .prepare(
               `SELECT command_id, kind, phase, http_status, request_digest, request_version,
-              epoch, terminal_sequence, retired_at
+              request_schema, epoch, terminal_sequence, retired_at,
+              json_extract(body_json, '$.workspacePhase') AS workspace_phase,
+              json_type(body_json, '$.workspaceProcess') AS has_ws_process,
+              json_extract(body_json, '$.workspaceProcessRetired') AS ws_process_retired,
+              json_extract(body_json, '$.result.quiescence') AS ws_quiescence
             FROM command_receipts WHERE command_id = ?`,
             )
             .get(commandId) as
@@ -3985,9 +4106,14 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
                 http_status: number;
                 request_digest: string | null;
                 request_version: number;
+                request_schema: string | null;
                 epoch: number;
                 terminal_sequence: string | null;
                 retired_at: string | null;
+                workspace_phase: string | null;
+                has_ws_process: string | null;
+                ws_process_retired: number | null;
+                ws_quiescence: string | null;
               }
             | undefined;
 
@@ -3999,6 +4125,12 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
 
           if (!row) return refuse("missing");
           if (row.phase === "accepted") return refuse("not_terminal");
+          if (
+            row.request_schema === WORKSPACE_COMMAND_SCHEMA &&
+            row.workspace_phase === "indeterminate"
+          ) {
+            return refuse("not_terminal");
+          }
           // A null digest is "not asserted", not "matches anything": the
           // manager only records a request digest for owned prompts, and the
           // command id, epoch and phase are compared either way. A digest the
@@ -4027,9 +4159,25 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
           const workspaceWriter = db.prepare(
             "SELECT 1 FROM workspace_execution_state WHERE operation_claim_id=?",
           ).get(commandId);
-          if (openProducer || pendingProcess || workspaceWriter || isolation.hasCommandHold(commandId)) return refuse("producer_open");
+          const unretiredWorkspaceProcess =
+            row.request_schema === WORKSPACE_COMMAND_SCHEMA &&
+            row.kind === "workspace.run" &&
+            row.has_ws_process !== null &&
+            row.ws_process_retired !== 1 &&
+            row.ws_quiescence !== "proved";
+          if (
+            openProducer ||
+            pendingProcess ||
+            workspaceWriter ||
+            unretiredWorkspaceProcess ||
+            isolation.hasCommandHold(commandId)
+          )
+            return refuse("producer_open");
 
-          if (row.request_version === 2) {
+          if (
+            row.request_version === 2 ||
+            row.request_schema === WORKSPACE_COMMAND_SCHEMA
+          ) {
             if (row.terminal_sequence === null)
               return refuse("terminal_event_unacked");
             const stream = ensureRuntimeEventStream(db, now);
@@ -4047,20 +4195,68 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
           const retiredAt = row.retired_at ?? now().toISOString();
 
           if (!alreadyRetired) {
-            // Keep the original rejection classification after removing the private failure details.
-            const protectedRejection =
-              row.request_version === 2 && row.phase === "rejected" &&
-              row.kind === "session.create" && isolation.getCommand(commandId) !== null;
+            // Keep the original rejection classification (and pre-launch no-start
+            // retirement witness, if present) after removing private details.
             let tombstone = RETIRED_RECEIPT_BODY;
 
-            if (protectedRejection) {
-              const code = db.prepare(
-                "SELECT json_extract(body_json, '$.code') AS code FROM command_receipts WHERE command_id = ?",
-              ).get(commandId)?.code;
+            if (row.request_version === 2 && row.phase === "rejected") {
+              const rejectionFields = db
+                .prepare(
+                  `SELECT
+                    json_extract(body_json, '$.code') AS code,
+                    json_type(body_json, '$._preLaunchNoStartRetirement') AS pre_launch_type,
+                    json_extract(body_json, '$._preLaunchNoStartRetirement') AS pre_launch_json
+                  FROM command_receipts WHERE command_id = ?`,
+                )
+                .get(commandId) as
+                | {
+                    code: unknown;
+                    pre_launch_type: string | null;
+                    pre_launch_json: string | null;
+                  }
+                | undefined;
+              const hasPreLaunchProof =
+                rejectionFields?.pre_launch_type === "object" &&
+                typeof rejectionFields.pre_launch_json === "string";
+              const protectedRejection =
+                row.kind === "session.create" &&
+                (isolation.getCommand(commandId) !== null || hasPreLaunchProof);
 
-              if (typeof code !== "string" || !code || code.length > 128)
-                return refuse("identity_mismatch");
-              tombstone = JSON.stringify({ code, message: "The protected session rejection has been retired" });
+              if (protectedRejection) {
+                const code = rejectionFields?.code;
+
+                if (typeof code !== "string" || !code || code.length > 128)
+                  return refuse("identity_mismatch");
+                let preLaunchProof:
+                  | ReturnType<typeof parseIsolationRetirement>
+                  | undefined;
+
+                if (hasPreLaunchProof) {
+                  try {
+                    preLaunchProof = parseIsolationRetirement(
+                      JSON.parse(rejectionFields.pre_launch_json!),
+                    );
+                  } catch {
+                    return refuse("identity_mismatch");
+                  }
+                }
+                tombstone = JSON.stringify({
+                  code,
+                  message: "The protected session rejection has been retired",
+                  ...(preLaunchProof
+                    ? { _preLaunchNoStartRetirement: preLaunchProof }
+                    : {}),
+                });
+              } else if (
+                typeof rejectionFields?.code === "string" &&
+                rejectionFields.code.length > 0 &&
+                rejectionFields.code.length <= 128
+              ) {
+                tombstone = JSON.stringify({
+                  code: rejectionFields.code,
+                  message: "The command rejection has been retired",
+                });
+              }
             }
             db.prepare(
               "UPDATE command_receipts SET body_json = ?, retired_at = ? WHERE command_id = ?",
@@ -4307,6 +4503,7 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
           throw new HostRuntimeEventError("command_invariant_conflict", "Workload process witness is invalid");
         db.exec("BEGIN IMMEDIATE");
         try {
+          const ownExecutionId = isolationRegistration?.executionId ?? null;
           const updated = db.prepare(`
             UPDATE command_receipts SET body_json=json_set(body_json, '$.workspaceProcess', json(?))
             WHERE command_id=? AND kind='workspace.run' AND phase='accepted'
@@ -4320,6 +4517,11 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
                   AND run_fences.assignment_id=command_receipts.assignment_id
                   AND run_fences.epoch=command_receipts.epoch)
               AND NOT EXISTS (
+                SELECT 1 FROM isolation_process_scopes s
+                WHERE s.store_id=? AND s.physical_key=? AND s.phase<>'retired'
+                  AND (? IS NULL OR s.execution_id<>?)
+              )
+              AND NOT EXISTS (
                 SELECT 1 FROM command_receipts active
                 WHERE active.command_id <> command_receipts.command_id AND active.kind='workspace.run'
                   AND json_extract(active.body_json, '$.workspaceProcess.physicalKey')=?
@@ -4332,7 +4534,24 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
                 WHERE owned.id=json_extract(command_receipts.body_json, '$.workspaceTarget.handle')
                   AND operation.operation_claim_id IS NOT NULL
               )
-          `).run(JSON.stringify(witness.data), commandId, physicalKey);
+              AND (? IS NULL OR NOT EXISTS (
+                SELECT 1 FROM workspaces owned
+                JOIN workspaces physical ON physical.real_path=owned.real_path
+                JOIN session_process_obligations p ON p.run_id=physical.run_id
+                WHERE owned.id=json_extract(command_receipts.body_json, '$.workspaceTarget.handle')
+                  AND physical.released_at IS NULL
+                  AND p.phase<>'released'
+              ))
+          `).run(
+            JSON.stringify(witness.data),
+            commandId,
+            storeId,
+            physicalKey,
+            ownExecutionId,
+            ownExecutionId,
+            physicalKey,
+            ownExecutionId,
+          );
 
           if (updated.changes !== 1) {
             db.exec("ROLLBACK");
@@ -4350,18 +4569,96 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
         }
       });
     },
-    hasActiveWorkspaceWorkload(physicalKey) {
+    hasActiveWorkspaceWorkload(physicalKey, options) {
+      const excludeCommandId = options?.excludeCommandId ?? null;
+      const realPath = options?.realPath ?? null;
+
       return Boolean(
         db
           .prepare(
             `SELECT 1 FROM command_receipts workload
              WHERE workload.kind = 'workspace.run'
-               AND json_extract(workload.body_json, '$.workspaceProcess.physicalKey') = ?
-               AND json_extract(workload.body_json, '$.workspaceProcessRetired') IS NOT 1
-               AND json_extract(workload.body_json, '$.result.quiescence') IS NOT 'proved'
+               AND (? IS NULL OR workload.command_id <> ?)
+               AND (
+                 (json_extract(workload.body_json, '$.workspaceProcess.physicalKey') = ?
+                   AND json_extract(workload.body_json, '$.workspaceProcessRetired') IS NOT 1
+                   AND json_extract(workload.body_json, '$.result.quiescence') IS NOT 'proved')
+                 OR (? IS NOT NULL AND workload.phase = 'accepted'
+                   AND EXISTS (
+                     SELECT 1 FROM workspaces physical
+                     WHERE physical.id = json_extract(workload.body_json, '$.workspaceTarget.handle')
+                       AND physical.real_path = ?
+                       AND physical.released_at IS NULL
+                   ))
+               )
              LIMIT 1`,
           )
-          .get(physicalKey),
+          .get(
+            excludeCommandId,
+            excludeCommandId,
+            physicalKey,
+            realPath,
+            realPath,
+          ),
+      );
+    },
+    hasActiveSessionProcessForWorkspace(realPath, excludeCommandId) {
+      const excluded = excludeCommandId ?? null;
+
+      return Boolean(
+        db
+          .prepare(
+            `SELECT 1 FROM workspaces physical
+             JOIN session_process_obligations p ON p.run_id = physical.run_id
+             WHERE physical.real_path = ?
+               AND physical.released_at IS NULL
+               AND p.phase <> 'released'
+               AND (? IS NULL OR p.command_id <> ?)
+             LIMIT 1`,
+          )
+          .get(realPath, excluded, excluded) ||
+          db
+            .prepare(
+              `SELECT 1 FROM command_receipts session_create
+               WHERE session_create.kind = 'session.create'
+                 AND session_create.phase = 'accepted'
+                 AND (? IS NULL OR session_create.command_id <> ?)
+                 AND NOT EXISTS (
+                   SELECT 1 FROM isolation_process_scopes s
+                   WHERE s.command_id = session_create.command_id
+                 )
+                 AND EXISTS (
+                   SELECT 1 FROM workspaces physical
+                   WHERE physical.real_path = ?
+                     AND physical.released_at IS NULL
+                     AND (
+                       physical.id = json_extract(session_create.body_json, '$._executionWorkspaceId')
+                       OR (
+                         json_extract(session_create.body_json, '$._executionWorkspaceId') IS NULL
+                         AND physical.run_id = session_create.run_id
+                       )
+                     )
+                 )
+               LIMIT 1`,
+            )
+            .get(excluded, excluded, realPath),
+      );
+    },
+    hasActiveWorkspaceGitOperation(realPath, excludeCommandId) {
+      const excluded = excludeCommandId ?? null;
+
+      return Boolean(
+        db
+          .prepare(
+            `SELECT 1 FROM workspaces physical
+             JOIN workspace_execution_state operation ON operation.workspace_id = physical.id
+             WHERE physical.real_path = ?
+               AND physical.released_at IS NULL
+               AND operation.operation_claim_id IS NOT NULL
+               AND (? IS NULL OR operation.operation_claim_id <> ?)
+             LIMIT 1`,
+          )
+          .get(realPath, excluded, excluded),
       );
     },
     recordWorkspacePreparationStop(commandId, requestDigest) {
@@ -4442,9 +4739,41 @@ export function openHostState(opts: OpenHostStateOptions = {}): HostState {
           )
           AND NOT EXISTS (
             SELECT 1 FROM command_receipts workload WHERE workload.kind='workspace.run'
-              AND json_extract(workload.body_json, '$.workspaceProcess.physicalKey')=?
-              AND json_extract(workload.body_json, '$.workspaceProcessRetired') IS NOT 1
-              AND json_extract(workload.body_json, '$.result.quiescence') IS NOT 'proved'
+              AND (
+                (json_extract(workload.body_json, '$.workspaceProcess.physicalKey')=?
+                  AND json_extract(workload.body_json, '$.workspaceProcessRetired') IS NOT 1
+                  AND json_extract(workload.body_json, '$.result.quiescence') IS NOT 'proved')
+                OR (workload.phase = 'accepted'
+                  AND EXISTS (
+                    SELECT 1 FROM workspaces owned
+                    JOIN workspaces physical ON physical.real_path = owned.real_path
+                    WHERE owned.id = workspace_execution_state.workspace_id
+                      AND physical.id = json_extract(workload.body_json, '$.workspaceTarget.handle')
+                      AND physical.released_at IS NULL
+                  ))
+              )
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM command_receipts session_create
+            WHERE session_create.kind = 'session.create'
+              AND session_create.phase = 'accepted'
+              AND NOT EXISTS (
+                SELECT 1 FROM isolation_process_scopes s
+                WHERE s.command_id = session_create.command_id
+              )
+              AND EXISTS (
+                SELECT 1 FROM workspaces owned
+                JOIN workspaces physical ON physical.real_path = owned.real_path
+                WHERE owned.id = workspace_execution_state.workspace_id
+                  AND physical.released_at IS NULL
+                  AND (
+                    physical.id = json_extract(session_create.body_json, '$._executionWorkspaceId')
+                    OR (
+                      json_extract(session_create.body_json, '$._executionWorkspaceId') IS NULL
+                      AND physical.run_id = session_create.run_id
+                    )
+                  )
+              )
           )
           AND NOT EXISTS (
             SELECT 1 FROM isolation_process_scopes s WHERE s.store_id=? AND s.physical_key=? AND s.phase<>'retired'

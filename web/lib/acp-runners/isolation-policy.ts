@@ -81,6 +81,7 @@ export function projectRunnerIsolation(
   slot: string,
   context: RunnerIsolationContext | undefined,
   assignedWorkspace?: IsolationWorkspace,
+  options?: Readonly<{ allowDrain?: boolean }>,
 ): Readonly<{ isolationDecision?: StoredIsolationDecision }> {
   if (context === undefined) return {};
 
@@ -165,7 +166,11 @@ export function projectRunnerIsolation(
         },
       );
     }
-    if (decision.required && settings.admissionState !== "active") {
+    if (
+      decision.required &&
+      settings.admissionState !== "active" &&
+      !(options?.allowDrain && settings.admissionState === "drain")
+    ) {
       throw unavailableIsolation(
         "Protected execution admission is unavailable",
       );

@@ -2,7 +2,8 @@ import type { LivePreviewContainer, LivePreviewProfile } from "../../runtime/liv
 
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmod, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { chmod, mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -318,9 +319,21 @@ export async function startLivePreviewContainer(input: {
   if (!await livePreviewExecutorReady()) throw serviceError("Live preview requires Docker network isolation");
   if (worktree.includes(",") || expiresAt <= Date.now()) throw serviceError("Live preview workspace or lease is invalid");
   if (process.platform === "linux") {
-    const info = await stat(worktree).catch(() => null);
-    if (!info?.isDirectory() || !isLivePreviewStatReadableByContainer(info)) {
+    let handle;
+    try {
+      handle = await open(
+        worktree,
+        constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      );
+      const info = await handle.stat();
+      if (!info.isDirectory() || !isLivePreviewStatReadableByContainer(info)) {
+        throw serviceError("Live preview workspace is not readable by the preview container user");
+      }
+    } catch (error) {
+      if (error instanceof SupervisorError) throw error;
       throw serviceError("Live preview workspace is not readable by the preview container user");
+    } finally {
+      if (handle) await handle.close().catch(() => {});
     }
   }
   let container = await inspect(leaseId, undefined, signal);

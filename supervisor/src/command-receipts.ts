@@ -479,10 +479,15 @@ export class CommandReceipts {
     };
 
     args.beforeAdmission?.();
+    const acceptedBody =
+      envelope.command.kind === "session.create" &&
+      typeof envelope.payload.executionWorkspaceId === "string"
+        ? { _executionWorkspaceId: envelope.payload.executionWorkspaceId }
+        : {};
     this.writeReceipt(
       envelope,
       "accepted",
-      { status: 202, body: {} },
+      { status: 202, body: acceptedBody },
       receivedAt,
       args,
     );
@@ -622,7 +627,8 @@ export class CommandReceipts {
       }
       callbacks.afterReceipt?.(transition);
     } catch (err) {
-      if (err instanceof HostRuntimeEventError) throw err;
+      if (err instanceof HostRuntimeEventError || isSupervisorError(err))
+        throw err;
       const safeMessage =
         err instanceof Error ? redactEvidenceText(err.message).text : String(err);
       this.logger.error(
@@ -669,8 +675,16 @@ type LegacyCommandReceipt = {
 function publicReceiptBody(
   body: Record<string, unknown>,
 ): Record<string, unknown> {
-  if (!Object.hasOwn(body, "_preLaunchNoStartRetirement")) return body;
-  const { _preLaunchNoStartRetirement: _ignored, ...rest } = body;
+  if (
+    !Object.hasOwn(body, "_preLaunchNoStartRetirement") &&
+    !Object.hasOwn(body, "_executionWorkspaceId")
+  )
+    return body;
+  const {
+    _preLaunchNoStartRetirement: _ignoredRetirement,
+    _executionWorkspaceId: _ignoredWorkspaceId,
+    ...rest
+  } = body;
 
   return rest;
 }

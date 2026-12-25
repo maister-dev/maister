@@ -31,7 +31,6 @@ import {
 import { retainedClaimPredicate } from "../command-authority";
 import { defaultTransport } from "../default-transport";
 import {
-  assertLegacyWorkspaceCancellation,
   assertWorkspaceIsolationReceiptPeer,
   assertWorkspaceReceipt,
   matchingCommandKind,
@@ -47,7 +46,10 @@ import {
   projectWorkspaceIntegrityObservation,
 } from "../operational-integrity";
 import { deterministicRuntimeObjectId } from "../runtime-objects";
-import { foldWorkspaceIsolationRetirement } from "../workspace-isolation-retirement";
+import {
+  foldWorkspaceIsolationRetirement,
+  holdWorkspaceIsolationBindingInTx,
+} from "../workspace-isolation-retirement";
 import { WorkspaceCommandReceiptSchema } from "../workspace-prepare-schema";
 import { isOperationalHostBaselineV3 } from "@/lib/agents/operational-baseline";
 import {
@@ -401,8 +403,6 @@ export async function applyWorkspaceEvidence(
     if (!host) throw inconsistent();
     await assertWorkspaceIsolationReceiptPeer(tx, command, host);
     assertWorkspaceReceipt(command, host.hostKey, receipt);
-    if (receipt.operationId === "stageCCancelWorkload")
-      await assertLegacyWorkspaceCancellation(tx, receipt.target.commandId);
   }
   if (command.state === "succeeded" || command.state === "failed") {
     if (
@@ -717,6 +717,17 @@ export async function applyWorkspaceEvidence(
       transportState: "reconciliation_required",
       lastError: { reason: receipt.condition, eventId: event.id },
     });
+    if (
+      receipt.operationId === "stageCRunWorkload" &&
+      command.payload.isolationIntent !== undefined
+    ) {
+      await holdWorkspaceIsolationBindingInTx(tx, {
+        commandId: command.id,
+        holdReason: "scope_unverified",
+        now: new Date(event.occurredAt),
+        runLocked: true,
+      });
+    }
     return;
   }
 
@@ -778,6 +789,17 @@ export async function applyWorkspaceEvidence(
         transportState: "reconciliation_required",
         lastError: { reason: "quiescence_unconfirmed", eventId: event.id },
       });
+      if (
+        receipt.operationId === "stageCRunWorkload" &&
+        command.payload.isolationIntent !== undefined
+      ) {
+        await holdWorkspaceIsolationBindingInTx(tx, {
+          commandId: command.id,
+          holdReason: "scope_unverified",
+          now: new Date(event.occurredAt),
+          runLocked: true,
+        });
+      }
 
       return;
     }

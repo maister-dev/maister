@@ -605,6 +605,13 @@ export function createIsolationStore(context: IsolationStoreContext) {
       hasOtherWorkspaceHold(request.physical.key, request.executionId)
     )
       conflict("A protected process already holds this physical workspace");
+    if (request.workspace && request.physical) {
+      assertNoOrdinaryWorkspaceOwner(
+        request.workspace.handle,
+        request.physical.key,
+        "commandId" in owner ? owner.commandId : null,
+      );
+    }
     db.prepare(
       `INSERT INTO isolation_process_scopes (${immutableColumns.join(",")},next_retry_at,acp_slot)
       VALUES (${immutableColumns.map(() => "?").join(",")},?,?)`,
@@ -615,6 +622,102 @@ export function createIsolationStore(context: IsolationStoreContext) {
     );
 
     return "created";
+  }
+
+  function assertNoOrdinaryWorkspaceOwner(
+    workspaceHandle: string,
+    physicalKey: string,
+    ownCommandId: string | null,
+  ): void {
+    const targetWorkspace = db
+      .prepare(
+        "SELECT real_path FROM workspaces WHERE id = ? AND released_at IS NULL",
+      )
+      .get(workspaceHandle) as { real_path: string } | undefined;
+
+    if (!targetWorkspace) return;
+    const conflictingGitOp = db
+      .prepare(
+        `SELECT 1 FROM workspaces physical
+         JOIN workspace_execution_state operation ON operation.workspace_id = physical.id
+         WHERE physical.real_path = ?
+           AND physical.released_at IS NULL
+           AND operation.operation_claim_id IS NOT NULL
+           AND (? IS NULL OR operation.operation_claim_id <> ?)
+         LIMIT 1`,
+      )
+      .get(targetWorkspace.real_path, ownCommandId, ownCommandId);
+    const conflictingSession = db
+      .prepare(
+        `SELECT 1 FROM workspaces physical
+         JOIN session_process_obligations p ON p.run_id = physical.run_id
+         WHERE physical.real_path = ?
+           AND physical.released_at IS NULL
+           AND p.phase <> 'released'
+           AND (? IS NULL OR p.command_id <> ?)
+         LIMIT 1`,
+      )
+      .get(targetWorkspace.real_path, ownCommandId, ownCommandId);
+    const conflictingAcceptedCreate = db
+      .prepare(
+        `SELECT 1 FROM command_receipts session_create
+         WHERE session_create.kind = 'session.create'
+           AND session_create.phase = 'accepted'
+           AND (? IS NULL OR session_create.command_id <> ?)
+           AND NOT EXISTS (
+             SELECT 1 FROM isolation_process_scopes s
+             WHERE s.command_id = session_create.command_id
+           )
+           AND EXISTS (
+             SELECT 1 FROM workspaces physical
+             WHERE physical.real_path = ?
+               AND physical.released_at IS NULL
+               AND (
+                 physical.id = json_extract(session_create.body_json, '$._executionWorkspaceId')
+                 OR (
+                   json_extract(session_create.body_json, '$._executionWorkspaceId') IS NULL
+                   AND physical.run_id = session_create.run_id
+                 )
+               )
+           )
+         LIMIT 1`,
+      )
+      .get(ownCommandId, ownCommandId, targetWorkspace.real_path);
+    const conflictingWorkload = db
+      .prepare(
+        `SELECT 1 FROM command_receipts workload
+         WHERE workload.kind = 'workspace.run'
+           AND (? IS NULL OR workload.command_id <> ?)
+           AND (
+             (json_extract(workload.body_json, '$.workspaceProcess.physicalKey') = ?
+               AND json_extract(workload.body_json, '$.workspaceProcessRetired') IS NOT 1
+               AND json_extract(workload.body_json, '$.result.quiescence') IS NOT 'proved')
+             OR (workload.phase = 'accepted'
+               AND EXISTS (
+                 SELECT 1 FROM workspaces physical
+                 WHERE physical.id = json_extract(workload.body_json, '$.workspaceTarget.handle')
+                   AND physical.real_path = ?
+                   AND physical.released_at IS NULL
+               ))
+           )
+         LIMIT 1`,
+      )
+      .get(
+        ownCommandId,
+        ownCommandId,
+        physicalKey,
+        targetWorkspace.real_path,
+      );
+
+    if (
+      conflictingGitOp ||
+      conflictingSession ||
+      conflictingAcceptedCreate ||
+      conflictingWorkload
+    )
+      conflict(
+        "An ordinary session, Git operation, or workspace workload already owns this physical workspace",
+      );
   }
 
   function registerInTransaction(
@@ -646,6 +749,13 @@ export function createIsolationStore(context: IsolationStoreContext) {
       hasOtherWorkspaceHold(scope.physical_key, scope.execution_id)
     )
       conflict("A protected process already holds this physical workspace");
+    if (scope.workspace_handle && scope.physical_key) {
+      assertNoOrdinaryWorkspaceOwner(
+        scope.workspace_handle,
+        scope.physical_key,
+        scope.command_id,
+      );
+    }
     const command = scope.command_id;
 
     if (

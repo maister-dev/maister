@@ -267,6 +267,8 @@ export function TaskAgentLaunchControl({
     hostPageRequestRef.current?.abort();
     hostPageRequestRef.current = null;
     setExtraHosts(null);
+    setExecutionHostChoice("");
+    setHostChoiceTouched(false);
     setLoadingHosts(false);
     setHostPageError(false);
 
@@ -324,6 +326,8 @@ export function TaskAgentLaunchControl({
             hostPageRequestRef.current = null;
             setPreview(null);
             setExtraHosts(null);
+            setExecutionHostChoice("");
+            setHostChoiceTouched(false);
             setLoadingHosts(false);
             setHostPageError(false);
           }
@@ -510,6 +514,8 @@ export function TaskAgentLaunchControl({
           !controller.signal.aborted
         ) {
           setExtraHosts(null);
+          setExecutionHostChoice("");
+          setHostChoiceTouched(false);
           setPreview(null);
           setPreviewFailed(true);
         }

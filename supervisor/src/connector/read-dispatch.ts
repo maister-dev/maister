@@ -287,27 +287,28 @@ export async function executeWorkloadControl(
         executionHostControlTimeoutMs(request.operation) - 1_000,
       ),
     ]);
-    result = await new Promise<ExecutionHostReadResult>((resolve, reject) => {
-      const query = httpRequest(
-        {
-          socketPath,
-          path,
-          agent: false,
-          signal,
-          method,
-          headers: {
-            ...(request.operation === "getProjectOperationReceipt" ? {
-              "x-maister-project-host": request.arguments[0].hostId,
-              "x-maister-project-store": request.arguments[0].storeId,
-              "x-maister-project-request": request.arguments[0].requestDigest,
-            } : {}),
-            ...(epoch ? { [RUNNER_EPOCH_HEADER]: epoch } : {}),
-            ...(request.operation === "capabilities" && effectiveOperations.includes(CAPABILITY_PROFILE_V2)
-              ? {
-                  [CAPABILITY_PROFILE_HEADER]: "2",
-                  ...(negotiatedExecutionIsolation(effectiveOperations)
-                    ? { [EXECUTION_ISOLATION_HEADER]: "1" }
-                    : {}),
+    const sendLocalRequest = (targetPath: string) =>
+      new Promise<ExecutionHostReadResult>((resolve, reject) => {
+        const query = httpRequest(
+          {
+            socketPath,
+            path: targetPath,
+            agent: false,
+            signal,
+            method,
+            headers: {
+              ...(request.operation === "getProjectOperationReceipt" ? {
+                "x-maister-project-host": request.arguments[0].hostId,
+                "x-maister-project-store": request.arguments[0].storeId,
+                "x-maister-project-request": request.arguments[0].requestDigest,
+              } : {}),
+              ...(epoch ? { [RUNNER_EPOCH_HEADER]: epoch } : {}),
+              ...(request.operation === "capabilities" && effectiveOperations.includes(CAPABILITY_PROFILE_V2)
+                ? {
+                    [CAPABILITY_PROFILE_HEADER]: "2",
+                    ...(negotiatedExecutionIsolation(effectiveOperations)
+                      ? { [EXECUTION_ISOLATION_HEADER]: "1" }
+                      : {}),
                   ...(effectiveOperations.includes(WORKSPACE_GIT_RECOVERY)
                     ? { [WORKSPACE_GIT_RECOVERY_HEADER]: "1" }
                     : {}),
@@ -410,6 +411,20 @@ export async function executeWorkloadControl(
       query.once("error", reject);
       query.end(body);
     });
+    result = await sendLocalRequest(path);
+    if (
+      request.operation === "retireCommand" &&
+      result.status === 409 &&
+      result.body &&
+      typeof result.body === "object" &&
+      "details" in result.body &&
+      (result.body as { details?: { reason?: unknown } }).details?.reason ===
+        "identity_mismatch"
+    ) {
+      result = await sendLocalRequest(
+        `/v1/commands/${encodeURIComponent(request.arguments[0])}/retirement`,
+      );
+    }
   } catch (error) {
     if (settle && !connection.aborted) {
       await settle({ status: 503, body: null }, settleMissing).catch(

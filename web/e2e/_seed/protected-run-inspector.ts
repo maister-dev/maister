@@ -530,6 +530,17 @@ async function seedProtectedRunInspectorHistory(
         cases.push({ status, runId });
       }
 
+      // R4-18: restore `isolation_admission_state` BEFORE COMMIT inside this
+      // single seed transaction so no concurrent reader or parallel E2E spec
+      // ever observes `'active'` (and an aborted test can never leak it).
+      if (previousAdmissionState !== "active") {
+        await db.execute(sql`SET LOCAL session_replication_role = 'replica'`);
+        await db
+          .update(platformRuntimeSettings)
+          .set({ isolationAdmissionState: previousAdmissionState })
+          .where(eq(platformRuntimeSettings.id, "singleton"));
+      }
+
       return {
         previousAdmissionState,
         boardTaskId,

@@ -28,6 +28,7 @@ import {
   permissionCheckpointOrder,
   isRejectedPermissionInputReceipt,
 } from "./permission-handoff-evidence";
+import { matchesStoredFollowUpPayload } from "./follow-up-isolation";
 import { PromptOwnerInvariantError } from "./prompt-owners";
 import { TERMINAL_COMMAND_STATES } from "./types";
 
@@ -131,7 +132,7 @@ export function checkInput(
     input.assignmentEpoch !== command.assignmentEpoch ||
     input.executionHostId !== command.executionHostId ||
     input.targetSessionId !== command.targetSessionId ||
-    canonicalCommandJson(input.payload) !== canonicalCommandJson(payload) ||
+    !matchesStoredFollowUpPayload(input.payload, payload) ||
     canonicalCommandJson(response._delivery) !==
       canonicalCommandJson({
         commandId: input.id,

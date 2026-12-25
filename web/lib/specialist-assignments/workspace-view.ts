@@ -23,12 +23,14 @@ import {
 import { listCompanySpecialists } from "@/lib/agents/company-binding-list";
 import { currentCleanupIntegrityLimit } from "@/lib/agents/operational-diagnostics";
 import {
+  assertCompanyRunReadAccessInTransaction,
   authorizeCompanyRunUserActionInTransaction,
   companyRunOwnershipReadPolicy,
 } from "@/lib/agents/company-run-read-access";
 import {
   authorizeRunKnowledgeDisclosure,
   isRunKnowledgeUnavailable,
+  runDisclosureGovernedSql,
 } from "@/lib/brain/knowledge-run-disclosure";
 import {
   requireActiveUserById,
@@ -571,7 +573,7 @@ export async function readAssignmentRunsIsolation(
 
     let candidateRows: Array<{
       id: string;
-      knowledgeAccess: typeof runs.$inferSelect.knowledgeAccess;
+      governed: boolean;
     }> = [];
     let canRetryVerification = false;
 
@@ -603,8 +605,8 @@ export async function readAssignmentRunsIsolation(
         },
       );
 
-      candidateRows = await tx
-        .select({ id: runs.id, knowledgeAccess: runs.knowledgeAccess })
+      const companyRows = await tx
+        .select({ id: runs.id })
         .from(runs)
         .where(
           and(
@@ -613,6 +615,8 @@ export async function readAssignmentRunsIsolation(
             companyRunOwnershipReadPolicy(),
           ),
         );
+
+      candidateRows = companyRows.map((row) => ({ id: row.id, governed: true }));
     } else {
       const projectId = assignment.owner.projectId;
 
@@ -625,7 +629,14 @@ export async function readAssignmentRunsIsolation(
 
       canRetryVerification = canRecoverProjectRun;
       candidateRows = await tx
-        .select({ id: runs.id, knowledgeAccess: runs.knowledgeAccess })
+        .select({
+          id: runs.id,
+          governed: runDisclosureGovernedSql({
+            id: runs.id,
+            knowledgeAccess: runs.knowledgeAccess,
+            resultContract: runs.resultContract,
+          }),
+        })
         .from(runs)
         .where(
           and(inArray(runs.id, uniqueIds), eq(runs.projectId, projectId)),
@@ -635,16 +646,15 @@ export async function readAssignmentRunsIsolation(
     const authorizedRunIds: string[] = [];
 
     for (const row of candidateRows) {
-      const needsDisclosureCheck =
-        assignment.owner.kind === "company"
-          ? Boolean(
-              row.knowledgeAccess?.restrictions.some(
-                (r) => r.kind !== "assignment_input",
-              ),
-            )
-          : row.knowledgeAccess !== null;
-
-      if (needsDisclosureCheck) {
+      if (assignment.owner.kind === "company") {
+        try {
+          await assertCompanyRunReadAccessInTransaction(tx, userId, row.id);
+        } catch (error) {
+          if (accessRefused(error) || isRunKnowledgeUnavailable(error))
+            continue;
+          throw error;
+        }
+      } else if (row.governed) {
         try {
           await authorizeRunKnowledgeDisclosure(
             tx,

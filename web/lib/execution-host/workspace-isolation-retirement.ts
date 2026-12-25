@@ -4,11 +4,12 @@ import type {
   IsolationIntent,
   IsolationRetirement,
 } from "../../../runtime/execution-isolation";
-import type { ExecutionCommand } from "@/lib/db/schema";
+import type { ExecutionCommand, ExecutionHost } from "@/lib/db/schema";
 import type { Db } from "./db";
 
 import { eq, sql } from "drizzle-orm";
 
+import { CommandJsonError } from "../../../runtime/command-json";
 import {
   WORKSPACE_RUN_OPERATION,
   workspaceCommandRequestDigest,
@@ -17,8 +18,12 @@ import {
 } from "../../../runtime/workspace-prepare";
 import { parseIsolationRetirement } from "../../../runtime/execution-isolation";
 
-import { casTransition, markFailed } from "./commands";
-import { matchesStoredIsolationRetirement } from "./isolation-retirement";
+import { casTransition, markFailed, markSucceeded } from "./commands";
+import {
+  boundClaimedIsolationRetirementLocks,
+  matchesStoredIsolationRetirement,
+  retirementRetryAt,
+} from "./isolation-retirement";
 import { OUTBOUND_RECEIPT_UNPROVEN, wasProvenUnsent } from "./outbound-command-continuity";
 import {
   assertWorkspaceIsolationReceiptPeer,
@@ -27,7 +32,9 @@ import {
 } from "./workspace-prepare-delivery";
 
 import { executionCommands, executionHosts, executionIsolationBindings as bindings, runs } from "@/lib/db/schema";
+import { isMaisterError } from "@/lib/errors";
 import { publishRunIsolationChanged } from "@/lib/execution-isolation/run-projection-events";
+import { notifyRunIsolationChanged } from "@/lib/runs/peek-wake";
 
 type TerminalWorkloadReceipt = Extract<
   WorkspaceWorkloadReceipt,
@@ -63,11 +70,12 @@ function matchesWorkspaceIsolationBinding(
   command: ExecutionCommand,
   intent: IsolationIntent,
   requestDigest: string,
+  expectedClaimToken: string | null = null,
 ): boolean {
   return (
     !command.retiredAt &&
     !binding.compactedAt &&
-    !binding.claimToken &&
+    binding.claimToken === expectedClaimToken &&
     binding.ownerKind === "workspace_command" &&
     binding.executionHostId === command.executionHostId &&
     binding.hostKey === intent.target.hostKey &&
@@ -148,6 +156,7 @@ export async function foldWorkspaceIsolationRetirement(
   command: ExecutionCommand,
   hostKey: string,
   receipt: TerminalWorkloadReceipt,
+  options?: Readonly<{ claimToken?: string | null }>,
 ): Promise<void> {
   assertWorkspaceReceipt(command, hostKey, receipt);
   const { isolationIntent: intent } = retainedWorkspaceWorkloadRequest(
@@ -157,6 +166,14 @@ export async function foldWorkspaceIsolationRetirement(
   const binding = await lockWorkspaceIsolationBinding(tx, command.id);
 
   if (!binding && !intent) return;
+  const expectedClaim = options?.claimToken ?? null;
+  if (expectedClaim !== null && binding?.claimExpiresAt) {
+    const { rows: [clock] } = await tx.execute<{ now: Date | string }>(
+      sql`SELECT clock_timestamp() AS now`,
+    );
+    if (binding.claimExpiresAt <= new Date(clock.now))
+      throw new WorkspaceIsolationSettlementError(command.id);
+  }
   const proof = receipt.isolationRetirement;
   const applied =
     receipt.phase === "completed" ? receipt.result.isolationApplied : undefined;
@@ -172,6 +189,7 @@ export async function foldWorkspaceIsolationRetirement(
       command,
       intent,
       receipt.requestSha256,
+      expectedClaim,
     ) ||
     (binding.executionId !== null &&
       binding.executionId !== proof.executionId) ||
@@ -333,4 +351,357 @@ export async function foldUnsentWorkspaceIsolationRetirement(
   await storeWorkspaceIsolationRetirement(tx, command, binding, proof);
 
   return proof;
+}
+
+export type WorkspaceHoldReason =
+  | "scope_unverified"
+  | "receipt_unavailable"
+  | "proof_mismatch"
+  | "owner_conflict";
+
+/** Transition an uncertain workspace isolation binding to `held` and publish the inspector update. */
+export async function holdWorkspaceIsolationBindingInTx(
+  tx: Db,
+  input: Readonly<{
+    commandId: string;
+    holdReason: WorkspaceHoldReason;
+    now?: Date;
+    claimToken?: string | null;
+    onlyIfDeadlineElapsed?: boolean;
+    runLocked?: boolean;
+  }>,
+): Promise<"held" | "pending" | "unowned" | "superseded"> {
+  const binding = await lockWorkspaceIsolationBinding(tx, input.commandId);
+
+  if (
+    !binding ||
+    binding.ownerKind !== "workspace_command" ||
+    !binding.runId ||
+    binding.compactedAt
+  )
+    return "unowned";
+  const runId = binding.runId;
+  if (binding.state === "retired") return "superseded";
+
+  const { rows: [clock] } = await tx.execute<{ now: Date | string }>(
+    sql`SELECT clock_timestamp() AS now`,
+  );
+  const dbNow = new Date(clock.now);
+  const expectedClaim = input.claimToken ?? null;
+
+  if (binding.claimToken !== expectedClaim) return "superseded";
+  if (
+    expectedClaim !== null &&
+    binding.claimExpiresAt &&
+    binding.claimExpiresAt <= dbNow
+  )
+    return "superseded";
+
+  const at = input.now ?? dbNow;
+
+  if (
+    input.onlyIfDeadlineElapsed &&
+    binding.retryDeadlineAt &&
+    binding.retryDeadlineAt > at
+  )
+    return "pending";
+
+  await tx
+    .update(bindings)
+    .set({
+      state: "held",
+      holdReason: input.holdReason,
+      nextRetryAt: retirementRetryAt(at),
+      claimToken: null,
+      claimExpiresAt: null,
+    })
+    .where(eq(bindings.id, binding.id));
+
+  if (input.runLocked) {
+    await publishRunIsolationChanged(tx, runId, binding.id, "held");
+  } else {
+    const [lockedRun] = await tx
+      .select({ id: runs.id })
+      .from(runs)
+      .where(eq(runs.id, runId))
+      .for("update", { skipLocked: true });
+
+    if (lockedRun) {
+      await publishRunIsolationChanged(tx, runId, binding.id, "held");
+    } else {
+      await notifyRunIsolationChanged(tx, runId);
+    }
+  }
+
+  return "held";
+}
+
+export async function holdWorkspaceIsolationBinding(
+  db: Db,
+  input: Readonly<{
+    commandId: string;
+    holdReason: WorkspaceHoldReason;
+    now?: Date;
+    claimToken?: string | null;
+    onlyIfDeadlineElapsed?: boolean;
+  }>,
+): Promise<"held" | "pending" | "unowned" | "superseded"> {
+  return db.transaction(async (tx) => {
+    await boundClaimedIsolationRetirementLocks(tx);
+
+    return holdWorkspaceIsolationBindingInTx(tx, input);
+  });
+}
+
+/** Shared transactional settlement for a protected `workspace.run` receipt under the caller's Run lock. */
+export async function settleWorkspaceWorkloadReceiptInTx(
+  tx: Db,
+  input: Readonly<{
+    command: ExecutionCommand;
+    binding: Binding;
+    host: ExecutionHost;
+    receipt: TerminalWorkloadReceipt | null;
+    now: Date;
+    claimToken?: string | null;
+    clearExpiredClaim?: boolean;
+  }>,
+): Promise<"retired" | "pending" | "superseded"> {
+  const { command, host, receipt, now } = input;
+  let binding = input.binding;
+
+  if (binding.state === "retired") {
+    if (!receipt?.isolationRetirement) return "retired";
+    const proof = parseIsolationRetirement(receipt.isolationRetirement);
+
+    return matchesStoredIsolationRetirement(binding, proof)
+      ? "retired"
+      : "superseded";
+  }
+
+  const { rows: [clock] } = await tx.execute<{ now: Date | string }>(
+    sql`SELECT clock_timestamp() AS now`,
+  );
+  const dbNow = new Date(clock.now);
+  let effectiveClaimToken: string | null = input.claimToken ?? null;
+
+  if (input.clearExpiredClaim) {
+    if (
+      binding.claimToken &&
+      binding.claimExpiresAt &&
+      binding.claimExpiresAt > dbNow
+    )
+      return "pending";
+    if (binding.claimToken) {
+      await tx
+        .update(bindings)
+        .set({ claimToken: null, claimExpiresAt: null })
+        .where(eq(bindings.id, binding.id));
+      binding = { ...binding, claimToken: null, claimExpiresAt: null };
+    }
+    effectiveClaimToken = null;
+  } else {
+    if (binding.claimToken !== effectiveClaimToken) return "superseded";
+    if (
+      effectiveClaimToken !== null &&
+      binding.claimExpiresAt &&
+      binding.claimExpiresAt <= dbNow
+    )
+      return "superseded";
+  }
+
+  // Manager-proven unsent terminal command (crash between markFailed/fenced and binding retire).
+  if (
+    receipt === null &&
+    (command.state === "failed" || command.state === "fenced") &&
+    command.transportState === "not_sent" &&
+    !command.acceptedAt &&
+    !command.terminalEventId &&
+    wasProvenUnsent(command) &&
+    (binding.state === "pending" || binding.state === "held") &&
+    !binding.executionId &&
+    !binding.appliedAt &&
+    !binding.stopRequestedAt
+  ) {
+    const request = retainedWorkspaceWorkloadRequest(command, host.hostKey);
+    const { generation, isolationIntent: intent } = request.payload;
+    const handle = command.targetSessionId;
+
+    if (!handle || !intent) return "pending";
+    const requestDigest = workspaceCommandRequestDigest(request, {
+      operationId: WORKSPACE_RUN_OPERATION,
+      target: { kind: "workspace", handle, generation },
+    });
+
+    if (
+      !matchesWorkspaceIsolationBinding(
+        binding,
+        command,
+        intent,
+        requestDigest,
+        effectiveClaimToken,
+      )
+    )
+      return "pending";
+    const observedAt = now.toISOString();
+    const proof = parseIsolationRetirement({
+      version: 1,
+      owner: intent.owner,
+      target: intent.target,
+      policyDigest: intent.policyDigest,
+      reason: "no_start",
+      observedAt,
+      evidenceDigest: workspaceEvidenceDigest({
+        protocol: "web-workspace-no-start.v1",
+        bindingId: binding.id,
+        requestDigest,
+        attempts: command.attempts,
+        observedAt,
+      }),
+    });
+
+    await storeWorkspaceIsolationRetirement(tx, command, binding, proof);
+    await tx
+      .update(executionCommands)
+      .set({
+        lastError: {
+          ...(command.lastError ?? { code: "FENCED" }),
+          isolationRetirement: proof,
+        },
+      })
+      .where(eq(executionCommands.id, command.id));
+
+    return "retired";
+  }
+
+  if (!receipt?.isolationRetirement) return "pending";
+
+  if (command.state === "accepted" || command.state === "delivering") {
+    if (receipt.phase === "completed" && receipt.result.quiescence !== "proved")
+      return "pending";
+
+    try {
+      await foldWorkspaceIsolationRetirement(
+        tx,
+        command,
+        host.hostKey,
+        receipt,
+        { claimToken: effectiveClaimToken },
+      );
+    } catch (error) {
+      if (
+        error instanceof WorkspaceIsolationSettlementError ||
+        error instanceof CommandJsonError ||
+        (isMaisterError(error) && error.code === "ACP_PROTOCOL")
+      )
+        return "pending";
+      throw error;
+    }
+
+    const settled =
+      receipt.phase === "completed"
+        ? await markSucceeded(
+            tx,
+            command.id,
+            null,
+            {
+              ...receipt.result,
+              eventId: receipt.eventId,
+              outcomeSha256: receipt.outcomeSha256,
+              isolationRetirement: receipt.isolationRetirement,
+            },
+            { transportState: "acknowledged", now },
+          )
+        : await markFailed(
+            tx,
+            command.id,
+            null,
+            {
+              ...receipt.refusal,
+              eventId: receipt.eventId,
+              outcomeSha256: receipt.outcomeSha256,
+              isolationRetirement: receipt.isolationRetirement,
+            },
+            { transportState: "acknowledged", now },
+          );
+
+    if (!settled.changed) throw new WorkspaceIsolationSettlementError(command.id);
+
+    return "retired";
+  }
+
+  let intent: ReturnType<
+    typeof retainedWorkspaceWorkloadRequest
+  >["payload"]["isolationIntent"];
+
+  try {
+    assertWorkspaceReceipt(command, host.hostKey, receipt);
+    intent = retainedWorkspaceWorkloadRequest(command, host.hostKey).payload
+      .isolationIntent;
+  } catch (error) {
+    if (
+      error instanceof CommandJsonError ||
+      (isMaisterError(error) && error.code === "ACP_PROTOCOL")
+    )
+      return "pending";
+    throw error;
+  }
+  const proof = parseIsolationRetirement(receipt.isolationRetirement);
+
+  if (
+    !intent ||
+    command.attempts < 1 ||
+    !matchesWorkspaceIsolationBinding(
+      binding,
+      command,
+      intent,
+      receipt.requestSha256,
+      effectiveClaimToken,
+    ) ||
+    (binding.executionId !== null && binding.executionId !== proof.executionId)
+  )
+    return "pending";
+
+  await storeWorkspaceIsolationRetirement(tx, command, binding, proof);
+
+  return "retired";
+}
+
+export async function settleWorkspaceWorkloadReceipt(
+  db: Db,
+  input: Readonly<{
+    command: ExecutionCommand;
+    host: ExecutionHost;
+    receipt: TerminalWorkloadReceipt | null;
+    now: Date;
+    claimToken?: string | null;
+  }>,
+): Promise<"retired" | "pending" | "superseded"> {
+  return db.transaction(async (tx) => {
+    await boundClaimedIsolationRetirementLocks(tx);
+    await tx
+      .select({ id: runs.id })
+      .from(runs)
+      .where(eq(runs.id, input.command.runId))
+      .for("update");
+    const [currentCommand] = await tx
+      .select()
+      .from(executionCommands)
+      .where(eq(executionCommands.id, input.command.id))
+      .for("update");
+    const currentBinding = await lockWorkspaceIsolationBinding(
+      tx,
+      input.command.id,
+    );
+
+    if (!currentCommand || !currentBinding) return "superseded";
+
+    return settleWorkspaceWorkloadReceiptInTx(tx, {
+      command: currentCommand,
+      binding: currentBinding,
+      host: input.host,
+      receipt: input.receipt,
+      now: input.now,
+      claimToken: input.claimToken,
+    });
+  });
 }

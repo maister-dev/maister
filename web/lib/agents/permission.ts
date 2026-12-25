@@ -25,6 +25,7 @@ import {
   runSessionIncarnations,
 } from "@/lib/db/schema";
 import { lockCurrentSessionAssignment } from "@/lib/execution-host/session-binding";
+import { matchesStoredFollowUpPayload } from "@/lib/execution-host/follow-up-isolation";
 import { withdrawRefusedPermissionDelivery } from "@/lib/execution-host/permission-delivery";
 import {
   PromptOwnerDeferred,
@@ -547,8 +548,7 @@ export async function completeAgentPermissionDelivery(
     delivery.kind !== "session.input" ||
     delivery.executionAssignmentId !== source.agentPrompt.assignmentId ||
     delivery.targetSessionId !== source.supervisorSessionId ||
-    canonicalCommandJson(delivery.payload) !==
-      canonicalCommandJson(frozen.data.payload)
+    !matchesStoredFollowUpPayload(delivery.payload, frozen.data.payload)
   )
     throw new PromptOwnerInvariantError("agent_permission_delivery_identity");
   await tx

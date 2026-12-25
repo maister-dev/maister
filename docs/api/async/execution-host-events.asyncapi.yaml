@@ -329,9 +329,27 @@ components:
                 isolationApplied:
                   $ref: "#/components/schemas/SessionIsolationApplied"
         - properties:
+            eventType: { type: string, enum: [session.command] }
+            payloadSchema: { type: string, enum: [maister.session.command.v2] }
+            payload: { $ref: "#/components/schemas/SessionCommandPayloadV2" }
+          oneOf:
+            - properties:
+                hostSessionId: { type: string, pattern: '^[A-Za-z0-9._-]{1,128}$' }
+                payload:
+                  type: object
+                  properties:
+                    kind: { const: session.prompt }
+            - properties:
+                hostSessionId: { type: 'null' }
+                payload:
+                  type: object
+                  properties:
+                    kind: { const: session.create }
+                    phase: { const: rejected }
+        - properties:
             payloadSchema:
               not:
-                enum: [maister.session.created.v2]
+                enum: [maister.session.created.v2, maister.session.command.v2]
             payload:
               type: object
               not:

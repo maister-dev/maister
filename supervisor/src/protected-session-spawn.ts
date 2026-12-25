@@ -97,7 +97,10 @@ export function assertProtectedSpawnOwner(
       scope.physical_key,
       scope.execution_id,
     ) ||
-    state.hasActiveWorkspaceWorkload(scope.physical_key) ||
+    state.hasActiveWorkspaceWorkload(scope.physical_key, {
+      realPath: workspace.realPath,
+    }) ||
+    state.hasActiveSessionProcessForWorkspace(workspace.realPath, commandId) ||
     execution?.generation !== target.workspace?.generation ||
     execution?.operationClaimId !== null
   )

@@ -8,12 +8,7 @@ import type { RunIsolationProjection } from "./run-projection-contract";
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { CommandJsonError } from "../../../runtime/command-json";
-import { parseIsolationRetirement } from "../../../runtime/execution-isolation";
-import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
-
 import { readRunIsolationProjection } from "./run-projection";
-import { publishRunIsolationChanged } from "./run-projection-events";
 
 import {
   executionCommands,
@@ -35,15 +30,11 @@ import { matchesCreateRejectionReceipt } from "@/lib/execution-host/events/creat
 import { getHostById } from "@/lib/execution-host/hosts";
 import {
   foldSessionIsolationRetirement,
-  matchesStoredIsolationRetirement,
   readIsolationReceiptStore,
 } from "@/lib/execution-host/isolation-retirement";
+import { wasProvenUnsent } from "@/lib/execution-host/outbound-command-continuity";
 import { EXECUTION_HOST_PERMANENTLY_LOST } from "@/lib/execution-host/types";
-import { foldWorkspaceIsolationRetirement } from "@/lib/execution-host/workspace-isolation-retirement";
-import {
-  assertWorkspaceReceipt,
-  retainedWorkspaceWorkloadRequest,
-} from "@/lib/execution-host/workspace-prepare-delivery";
+import { settleWorkspaceWorkloadReceiptInTx } from "@/lib/execution-host/workspace-isolation-retirement";
 
 const log = pino({
   name: "execution-isolation:retry-verification",
@@ -133,89 +124,14 @@ type TerminalWorkloadReceipt = Extract<
   { operationId: "stageCRunWorkload"; phase: "completed" | "rejected" }
 >;
 
-async function settleTerminalWorkspaceBinding(
-  tx: Db,
-  command: ExecutionCommand,
-  binding: typeof executionIsolationBindings.$inferSelect,
-  host: ExecutionHost,
-  receipt: TerminalWorkloadReceipt,
-): Promise<"retired" | "pending"> {
-  if (!receipt.isolationRetirement) return "pending";
-
-  if (command.state === "accepted" || command.state === "delivering") {
-    await foldWorkspaceIsolationRetirement(
-      tx,
-      command,
-      host.hostKey,
-      receipt,
-    );
-
-    return "retired";
-  }
-
-  let intent: ReturnType<typeof retainedWorkspaceWorkloadRequest>["payload"]["isolationIntent"];
-
-  try {
-    assertWorkspaceReceipt(command, host.hostKey, receipt);
-    intent = retainedWorkspaceWorkloadRequest(command, host.hostKey).payload
-      .isolationIntent;
-  } catch (error) {
-    if (
-      error instanceof CommandJsonError ||
-      (isMaisterError(error) && error.code === "ACP_PROTOCOL")
-    )
-      return "pending";
-    throw error;
-  }
-  const proof = parseIsolationRetirement(receipt.isolationRetirement);
-
-  if (
-    !intent ||
-    command.attempts < 1 ||
-    binding.ownerKind !== "workspace_command" ||
-    binding.executionHostId !== command.executionHostId ||
-    binding.hostKey !== intent.target.hostKey ||
-    binding.hostStoreId !== intent.target.storeId ||
-    binding.hostBootId !== intent.target.bootId ||
-    binding.capabilityDigest !== intent.target.capabilityDigest ||
-    binding.runId !== command.runId ||
-    binding.assignmentId !== command.executionAssignmentId ||
-    binding.assignmentEpoch !== command.assignmentEpoch ||
-    binding.workspaceHandle !== intent.target.workspace?.id ||
-    binding.workspaceGeneration !== intent.target.workspace?.generation ||
-    binding.requestDigest !== receipt.requestSha256 ||
-    binding.policyDigest !== intent.policyDigest ||
-    binding.authorityDigest !== intent.authorityDigest ||
-    workspaceEvidenceDigest(binding.isolationIntent) !==
-      workspaceEvidenceDigest(intent) ||
-    (binding.executionId !== null &&
-      binding.executionId !== proof.executionId)
-  )
-    return "pending";
-
-  if (binding.state === "retired") {
-    return matchesStoredIsolationRetirement(binding, proof)
-      ? "retired"
-      : "pending";
-  }
-
-  await tx
-    .update(executionIsolationBindings)
-    .set({
-      state: "retired",
-      holdReason: null,
-      executionId: proof.executionId ?? null,
-      retirementKind: proof.reason,
-      retirementDigest: proof.evidenceDigest,
-      physicalRetiredAt: new Date(proof.observedAt),
-      nextRetryAt: null,
-      claimToken: null,
-      claimExpiresAt: null,
-    })
-    .where(eq(executionIsolationBindings.id, binding.id));
-  await publishRunIsolationChanged(tx, command.runId, binding.id, "retired");
-
-  return "retired";
+function isUnsentTerminalCommand(command: ExecutionCommand): boolean {
+  return (
+    (command.state === "failed" || command.state === "fenced") &&
+    command.transportState === "not_sent" &&
+    !command.acceptedAt &&
+    !command.terminalEventId &&
+    wasProvenUnsent(command)
+  );
 }
 
 /**
@@ -304,7 +220,10 @@ export async function retryRunIsolationVerification(
         throw error;
       }
 
-      if (!receipt?.evidenceV2?.isolationRetirement) {
+      if (
+        !receipt?.evidenceV2?.isolationRetirement &&
+        !(receipt === null && isUnsentTerminalCommand(command))
+      ) {
         anyPending = true;
         continue;
       }
@@ -355,7 +274,7 @@ export async function retryRunIsolationVerification(
               .where(eq(executionIsolationBindings.id, currentBinding.id));
           }
 
-          if (currentCommand.terminalEventId && receipt.evidenceV2) {
+          if (currentCommand.terminalEventId && receipt?.evidenceV2) {
             const [event] = await tx
               .select()
               .from(executionEvents)
@@ -377,7 +296,7 @@ export async function retryRunIsolationVerification(
 
           if (folded !== "retired") return "pending" as const;
 
-          if (currentCommand.attempts >= 1 && receipt.evidenceV2) {
+          if (currentCommand.attempts >= 1 && receipt?.evidenceV2) {
             const observed = normalizeCommandReceiptV2(receipt.evidenceV2);
 
             if (
@@ -449,11 +368,18 @@ export async function retryRunIsolationVerification(
         throw error;
       }
 
+      const terminalReceipt: TerminalWorkloadReceipt | null =
+        receipt &&
+        receipt.operationId === "stageCRunWorkload" &&
+        (receipt.phase === "completed" || receipt.phase === "rejected") &&
+        (receipt.phase === "rejected" || receipt.result.quiescence === "proved") &&
+        receipt.isolationRetirement
+          ? receipt
+          : null;
+
       if (
-        !receipt ||
-        receipt.operationId !== "stageCRunWorkload" ||
-        (receipt.phase !== "completed" && receipt.phase !== "rejected") ||
-        !receipt.isolationRetirement
+        !terminalReceipt &&
+        !(receipt === null && isUnsentTerminalCommand(command))
       ) {
         anyPending = true;
         continue;
@@ -484,13 +410,14 @@ export async function retryRunIsolationVerification(
           if (!currentCommand || !currentBinding) return "pending" as const;
           if (currentBinding.state === "retired") return "retired" as const;
 
-          return settleTerminalWorkspaceBinding(
-            tx,
-            currentCommand,
-            currentBinding,
+          return settleWorkspaceWorkloadReceiptInTx(tx, {
+            command: currentCommand,
+            binding: currentBinding,
             host,
-            receipt,
-          );
+            receipt: terminalReceipt,
+            now: at,
+            clearExpiredClaim: true,
+          });
         });
 
         if (outcome !== "retired") anyPending = true;

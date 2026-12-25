@@ -3816,6 +3816,13 @@
       "when": 1798119614375,
       "tag": "0548_isolation_cancelled_setup_compaction",
       "breakpoints": true
+    },
+    {
+      "idx": 549,
+      "version": "7",
+      "when": 1798187758397,
+      "tag": "0549_isolation_workspace_run_compaction",
+      "breakpoints": true
     }
   ]
 }

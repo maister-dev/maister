@@ -155,16 +155,46 @@ async function readTaskLaunchMetadataFlow(
   projectId: string,
   taskFlowId: string | null,
   selection: Partial<TaskLaunchRequest>,
+  serverSource?: TaskLaunchServerSourceSnapshot,
 ) {
-  const selectedFlowId = selection.flowId ?? taskFlowId;
+  const selectedFlowId =
+    serverSource?.execution.flowId ?? selection.flowId ?? taskFlowId;
   const flow = selectedFlowId
     ? await resolveTaskLaunchFlow(db, projectId, selectedFlowId)
     : null;
   const selected = flow
     ? await selectedTaskLaunchRevision(db, projectId, flow, selection)
     : null;
+  const execution = serverSource?.execution;
+  const pinned =
+    flow && execution?.packagePin
+      ? await resolvePinnedFlowRevisionForRefId(db, {
+          flowRefId: flow.flowRefId,
+          packageInstallId: execution.packagePin.packageInstallId,
+        })
+      : null;
+  const pinnedRevisionId =
+    execution?.evaluationFlowRevisionId ??
+    execution?.scheduledFlowRevisionId ??
+    pinned?.id;
+  const [controlledRevision] = pinnedRevisionId
+    ? await db
+        .select()
+        .from(flowRevisions)
+        .where(eq(flowRevisions.id, pinnedRevisionId))
+    : [];
+  const effectiveRevision = pinnedRevisionId
+    ? controlledRevision
+    : selected?.revision;
+  const effectivePackageInstallId =
+    execution?.packagePin?.packageInstallId ?? selected?.packageInstallId;
 
-  return { flow, selected };
+  return {
+    flow,
+    selected,
+    effectiveRevision,
+    effectivePackageInstallId,
+  };
 }
 
 /** Capture package bytes before the preview's read-only snapshot begins. */
@@ -208,6 +238,7 @@ export async function taskLaunchSettingsMetadataToken(
   taskId: string,
   selection: Partial<TaskLaunchRequest> = {},
   captureDelivery?: PackageDeliveryCapture,
+  serverSource?: TaskLaunchServerSourceSnapshot,
 ): Promise<string> {
   const [row] = await db
     .select({ task: tasks, project: projects })
@@ -216,15 +247,17 @@ export async function taskLaunchSettingsMetadataToken(
     .where(eq(tasks.id, taskId));
 
   if (!row) throw launchRefusal("launch_task_missing", "PRECONDITION");
-  if (selection.agentId)
+  if (selection.agentId && !serverSource?.execution.flowId)
     return agentTaskLaunchSettingsToken(db, row.task, row.project, selection);
-  const { flow, selected } = await readTaskLaunchMetadataFlow(
-    db,
-    row.project.id,
-    row.task.flowId,
-    selection,
-  );
-  const revision = selected?.revision;
+  const { flow, effectiveRevision, effectivePackageInstallId } =
+    await readTaskLaunchMetadataFlow(
+      db,
+      row.project.id,
+      row.task.flowId,
+      selection,
+      serverSource,
+    );
+  const revision = effectiveRevision;
   const catalog = await loadProjectRunnerCatalog(db, row.project, {
     executionHostId: selection.executionHostId,
   });
@@ -243,7 +276,7 @@ export async function taskLaunchSettingsMetadataToken(
           projectId: row.project.id,
           flowRevisionId: revision.id,
           flowSource: revision.source,
-          flowPackageInstallId: selected?.packageInstallId ?? null,
+          flowPackageInstallId: effectivePackageInstallId ?? null,
           flowManifest: revision.manifest,
         },
         captureDelivery,
@@ -265,7 +298,7 @@ export async function taskLaunchSettingsMetadataToken(
           revision: revision?.id ?? null,
           manifestDigest: revision ? retryDigest(revision.manifest) : null,
           state: flow.enablementState,
-          packageInstallId: selected?.packageInstallId ?? null,
+          packageInstallId: effectivePackageInstallId ?? null,
         }
       : null,
     revisionRunner: revision?.defaultRunnerId ?? null,
@@ -326,8 +359,16 @@ export async function taskLaunchPolicyRawMetadataToken(
   db: Db,
   taskId: string,
   selection: Partial<TaskLaunchRequest>,
+  serverSource?: TaskLaunchServerSourceSnapshot,
 ): Promise<string> {
-  if (!selection.agentId) return taskLaunchSettingsMetadataToken(db, taskId, selection);
+  if (!selection.agentId || serverSource?.execution.flowId)
+    return taskLaunchSettingsMetadataToken(
+      db,
+      taskId,
+      selection,
+      undefined,
+      serverSource,
+    );
   const [row] = await db
     .select({ task: tasks, project: projects })
     .from(tasks)
@@ -408,7 +449,7 @@ export async function taskLaunchPolicyNeutralPreview(
 
   if (!row) throw launchRefusal("launch_task_missing", "PRECONDITION");
   const { task, project } = row;
-  if (selection.agentId) {
+  if (selection.agentId && !serverSource?.execution.flowId) {
     const settings = serverSource
       ? await resolveServerAgentTaskLaunchSettings(
           db,
@@ -436,37 +477,21 @@ export async function taskLaunchPolicyNeutralPreview(
       isolationFlowAssets: null,
     };
   }
-  const metadataToken = await taskLaunchSettingsMetadataToken(db, taskId, selection);
-  const selector = selection.flowId ?? task.flowId;
-  const flow = selector
-    ? await resolveTaskLaunchFlow(db, task.projectId, selector)
-    : null;
-  const selected = flow
-    ? await selectedTaskLaunchRevision(db, task.projectId, flow, selection)
-    : null;
-  const execution = serverSource?.execution;
-  const pinned =
-    flow && execution?.packagePin
-      ? await resolvePinnedFlowRevisionForRefId(db, {
-          flowRefId: flow.flowRefId,
-          packageInstallId: execution.packagePin.packageInstallId,
-        })
-      : null;
-  const pinnedRevisionId =
-    execution?.evaluationFlowRevisionId ??
-    execution?.scheduledFlowRevisionId ??
-    pinned?.id;
-  const [controlledRevision] = pinnedRevisionId
-    ? await db
-        .select()
-        .from(flowRevisions)
-        .where(eq(flowRevisions.id, pinnedRevisionId))
-    : [];
-  const effectiveRevision = pinnedRevisionId
-    ? controlledRevision
-    : selected?.revision;
-  const effectivePackageInstallId =
-    execution?.packagePin?.packageInstallId ?? selected?.packageInstallId;
+  const metadataToken = await taskLaunchSettingsMetadataToken(
+    db,
+    taskId,
+    selection,
+    undefined,
+    serverSource,
+  );
+  const { flow, effectiveRevision, effectivePackageInstallId } =
+    await readTaskLaunchMetadataFlow(
+      db,
+      task.projectId,
+      task.flowId,
+      selection,
+      serverSource,
+    );
   const assets = effectiveRevision
     ? await captureTaskLaunchFlowAssets(db, {
         flowRevisionId: effectiveRevision.id,

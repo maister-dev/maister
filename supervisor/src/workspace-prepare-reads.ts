@@ -24,7 +24,11 @@ import {
   type CommandReceiptRow,
 } from "./host-state";
 import { REPLAYED_HEADER } from "./command-receipts";
-import { isSupervisorError, SupervisorError } from "./types";
+import {
+  CommandRetirementProofSchema,
+  isSupervisorError,
+  SupervisorError,
+} from "./types";
 import {
   sealWorkspaceAttachmentCapture,
   workspaceAttachmentCaptureSchema,
@@ -753,7 +757,6 @@ export function registerWorkspaceReadRoutes(
 
     if (
       !row ||
-      (row.body as { retired?: unknown }).retired === true ||
       row.requestSchema !== WORKSPACE_COMMAND_SCHEMA ||
       row.hostKey !== state.hostKey
     )
@@ -766,6 +769,59 @@ export function registerWorkspaceReadRoutes(
             "Workspace receipt not found",
           ),
         );
+
+    if ((row.body as { retired?: unknown }).retired === true) {
+      const scope =
+        row.kind === "workspace.run"
+          ? state.isolation.getCommand(row.commandId)
+          : null;
+      const isolationRetirement =
+        scope?.owner_kind === "workspace_command" &&
+        scope.compacted_at !== null &&
+        scope.workspace_handle &&
+        scope.workspace_generation !== null
+          ? readWorkspaceIsolationRetirement(state, row)
+          : undefined;
+
+      if (
+        !scope ||
+        !isolationRetirement ||
+        !scope.workspace_handle ||
+        scope.workspace_generation === null
+      )
+        return reply
+          .status(404)
+          .send(
+            refusal(
+              "NOT_FOUND",
+              "resource_not_found",
+              "Workspace receipt not found",
+            ),
+          );
+
+      return reply.status(200).send({
+        commandId: row.commandId,
+        requestSha256: row.requestDigest,
+        operationId: WORKSPACE_RUN_OPERATION,
+        target: {
+          kind: "workspace",
+          handle: scope.workspace_handle,
+          generation: scope.workspace_generation,
+        },
+        owner: {
+          kind: "assignment",
+          hostKey: row.hostKey,
+          runId: row.runId,
+          assignmentId: row.assignmentId,
+          assignmentEpoch: row.epoch,
+        },
+        isolationRetirement,
+        phase: row.phase,
+        streamId: row.terminalStreamId,
+        eventId: row.eventId,
+        retired: true,
+      });
+    }
     const binding = receiptBinding(row);
     const retainedIntegrityOwner =
       binding.operationId === WORKSPACE_INTEGRITY_VERIFY_OPERATION
@@ -814,4 +870,64 @@ export function registerWorkspaceReadRoutes(
       ...outcome,
     });
   });
+
+  app.post<{ Params: { commandId: string } }>(
+    "/v1/commands/:commandId/retirement",
+    async (req, reply) => {
+      const proof = CommandRetirementProofSchema.safeParse(req.body);
+
+      if (!proof.success) {
+        return reply.status(400).send({
+          code: "PRECONDITION",
+          message: "invalid retirement proof",
+          details: { reason: "invalid_retirement_proof" },
+        });
+      }
+
+      const existing = state.getReceipt(req.params.commandId);
+
+      if (!existing) {
+        return reply.status(404).send({
+          code: "PRECONDITION",
+          message: "no retained receipt for this command",
+          details: { reason: "retirement_evidence_missing" },
+        });
+      }
+      if (existing.requestSchema !== WORKSPACE_COMMAND_SCHEMA) {
+        return reply.status(409).send({
+          code: "CONFLICT",
+          message: "command is not eligible for workspace receipt retirement",
+          details: { reason: "identity_mismatch" },
+        });
+      }
+
+      const outcome = state.retireReceipt(req.params.commandId, proof.data);
+
+      if (outcome.outcome === "missing") {
+        return reply.status(404).send({
+          code: "PRECONDITION",
+          message: "no retained receipt for this command",
+          details: { reason: "retirement_evidence_missing" },
+        });
+      }
+      if (
+        outcome.outcome !== "retired" &&
+        outcome.outcome !== "already_retired"
+      ) {
+        return reply.status(409).send({
+          code: "CONFLICT",
+          message: "command is not eligible for retirement",
+          details: { reason: outcome.outcome },
+        });
+      }
+
+      return reply.status(200).send({
+        commandId: outcome.commandId,
+        requestSha256: outcome.requestSha256,
+        phase: outcome.phase,
+        retiredAt: outcome.retiredAt,
+        compacted: outcome.outcome === "retired",
+      });
+    },
+  );
 }

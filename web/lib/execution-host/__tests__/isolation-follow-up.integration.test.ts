@@ -10,15 +10,21 @@ import { expect, it, vi } from "vitest";
 import { commandRequestDigest } from "../../../../supervisor/src/command-receipts";
 
 import {
+  agentTurns,
   executionAssignments,
   executionCommands,
   executionHosts,
   executionIsolationBindings,
+  hitlRequests,
   platformAcpRunners,
+  platformRuntimeSettings,
   projects,
+  runs,
   runSessionIncarnations,
+  runSessions,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { completeAgentPermissionDelivery } from "@/lib/agents/permission";
 import { admitInitialAgentPrompt } from "@/lib/agents/prompt-owner";
 import { mintAssignment } from "@/lib/execution-host/assignments";
 import { createExecutionHosts } from "@/lib/execution-host/client";
@@ -194,6 +200,112 @@ it("IT-EDGE-ISO-15 rechecks the retained authority and host before each protecte
       commandRequestDigest(deliverInput.mock.calls[0][1], sessionId),
     );
 
+    // R4-04: completeAgentPermissionDelivery must accept a protected session.input
+    // whose persisted payload includes `isolationRequestDigest` alongside the clean
+    // permission fields frozen in `hitl_requests.response._delivery.payload`.
+    const [incarnationRow] = await db
+      .select()
+      .from(runSessionIncarnations)
+      .where(eq(runSessionIncarnations.hostSessionId, sessionId));
+    const ownerRef = promptRow.ownerRef as {
+      turnId: string;
+      promptOrdinal: number;
+      runSessionId: string;
+    };
+
+    await db
+      .update(runSessions)
+      .set({ hostSessionId: sessionId })
+      .where(eq(runSessions.id, ownerRef.runSessionId));
+    await db
+      .update(agentTurns)
+      .set({
+        state: "dispatched",
+        commandId: promptRow.id,
+        incarnationId: incarnationRow!.id,
+      })
+      .where(eq(agentTurns.id, ownerRef.turnId));
+
+    const hitlId = randomUUID();
+    const permissionSource = {
+      requestId: permission.requestId,
+      supervisorSessionId: sessionId,
+      options: [{ optionId: permission.optionId }],
+      agentPrompt: {
+        version: 1 as const,
+        commandId: promptRow.id,
+        turnId: ownerRef.turnId,
+        promptOrdinal: ownerRef.promptOrdinal,
+        assignmentId: assignment.id,
+        incarnationId: incarnationRow!.id,
+      },
+    };
+
+    await db.insert(hitlRequests).values({
+      id: hitlId,
+      runId: assignment.runId,
+      stepId: "s1",
+      kind: "permission",
+      prompt: "Approve protected action",
+      schema: permissionSource,
+      response: {
+        optionId: permission.optionId,
+        _delivery: {
+          commandId: prepared.commandId,
+          hostSessionId: sessionId,
+          payload: permission,
+        },
+      },
+      deliveryCommandId: prepared.commandId,
+      respondedAt: new Date(),
+    });
+    await db
+      .update(runs)
+      .set({ status: "NeedsInput" })
+      .where(eq(runs.id, assignment.runId));
+    await db.transaction((tx) =>
+      completeAgentPermissionDelivery(
+        tx as unknown as Db,
+        hitlId,
+        prepared.commandId,
+      ),
+    );
+    const [ackedHitl] = await db
+      .select()
+      .from(hitlRequests)
+      .where(eq(hitlRequests.id, hitlId));
+
+    expect((ackedHitl?.response as Record<string, unknown>)?._audit).toMatchObject({
+      deliveryCommandId: prepared.commandId,
+      requestId: permission.requestId,
+    });
+
+    // R4-08: switching platform_runtime_settings to 'drain' must STILL permit
+    // protected follow-up permission delivery on an already-admitted Run.
+    await db
+      .update(platformRuntimeSettings)
+      .set({ isolationAdmissionState: "drain" })
+      .where(eq(platformRuntimeSettings.id, "singleton"));
+    try {
+      const drainPerm = {
+        kind: "permission",
+        action: "select",
+        requestId: "request-drain",
+        optionId: "option-drain",
+      } as const;
+      const drainPrepared = await db.transaction((tx) =>
+        reopened.prepareInput(tx, sessionId, drainPerm),
+      );
+
+      await drainPrepared.deliver();
+      expect(deliverInput).toHaveBeenCalledTimes(2);
+    } finally {
+      await db
+        .update(platformRuntimeSettings)
+        .set({ isolationAdmissionState: "active" })
+        .where(eq(platformRuntimeSettings.id, "singleton"));
+    }
+
     await expect(
       reopened.deliverInput(randomUUID(), permission),
     ).rejects.toMatchObject({
@@ -263,7 +375,7 @@ it("IT-EDGE-ISO-15 rechecks the retained authority and host before each protecte
       await expect(waiting.deliver()).rejects.toMatchObject({
         details: { reason: "isolation_unavailable", transport: "not_sent" },
       });
-      expect(deliverInput).toHaveBeenCalledTimes(1);
+      expect(deliverInput).toHaveBeenCalledTimes(2);
     } finally {
       await db
         .update(executionHosts)
@@ -337,7 +449,7 @@ it("IT-EDGE-ISO-15 rechecks the retained authority and host before each protecte
       .update(executionHosts)
       .set({ capabilities })
       .where(eq(executionHosts.id, host.id));
-    expect(deliverInput).toHaveBeenCalledTimes(1);
+    expect(deliverInput).toHaveBeenCalledTimes(2);
 
     // The first send is uncertain. Revocation blocks the resend, preserving the receipt debt.
     const retry = await db.transaction((tx) =>
@@ -356,7 +468,7 @@ it("IT-EDGE-ISO-15 rechecks the retained authority and host before each protecte
     await expect(retry.deliver()).rejects.toMatchObject({
       details: { reason: "effect_unconfirmed", commandId: retry.commandId },
     });
-    expect(deliverInput).toHaveBeenCalledTimes(2);
+    expect(deliverInput).toHaveBeenCalledTimes(3);
     expect(await readEffect(retry.commandId)).toMatchObject({
       attempts: 2,
       transportState: "reconciliation_required",

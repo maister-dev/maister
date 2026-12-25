@@ -299,6 +299,7 @@ export async function readOfflineAdmission(
         },
       },
       "none",
+      { allowDrain: true },
     );
 
     if (

@@ -20,6 +20,7 @@ import type {
 } from "../../runtime/execution-isolation";
 
 import { createHash } from "node:crypto";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
@@ -483,6 +484,33 @@ export function projectReceiptStore(ctx: ReceiptContext) {
         .map((row) => String(row.operation_id)),
     );
   }
+  function hasActiveSetupOwnerMarker(
+    physicalKey: string | null,
+    operationId: string,
+  ): boolean {
+    if (!ctx.stateDirReal || !physicalKey) return false;
+    const ownerPath = join(
+      ctx.stateDirReal,
+      "dependency-setups",
+      physicalKey,
+      "running",
+    );
+
+    if (!existsSync(ownerPath)) return false;
+    try {
+      const info = lstatSync(ownerPath);
+
+      if (!info.isFile() || info.size > 65536) return true;
+      const raw = readFileSync(ownerPath, "utf8");
+
+      if (!raw.startsWith("{")) return true;
+      const parsed = readProjectSetupRequest(JSON.parse(raw));
+
+      return parsed.operationId === operationId;
+    } catch {
+      return true;
+    }
+  }
   function rejectInterruptedProjectSetups(): readonly string[] {
     const failure: ProjectFailure = {
       status: 503,
@@ -490,24 +518,58 @@ export function projectReceiptStore(ctx: ReceiptContext) {
       reason: "source_unavailable",
     };
 
-    return write(() =>
-      db
+    return write(() => {
+      const candidates = db
         .prepare(
-          `UPDATE non_run_command_receipts SET phase='rejected',error_json=?,updated_at=?
-         WHERE purpose='dependency_setup' AND phase IN ('accepted','indeterminate')
-           AND host_key=? AND store_id=?
-           AND NOT EXISTS (SELECT 1 FROM isolation_process_scopes s
-             WHERE s.operation_id=non_run_command_receipts.operation_id AND s.phase<>'retired')
-           RETURNING operation_id`,
+          `SELECT r.operation_id, s.physical_key
+           FROM non_run_command_receipts r
+           JOIN isolation_process_scopes s
+             ON s.operation_id = r.operation_id
+            AND s.owner_kind = 'project_setup'
+           WHERE r.purpose = 'dependency_setup'
+             AND r.phase = 'accepted'
+             AND r.host_key = ?
+             AND r.store_id = ?
+             AND s.phase = 'retired'
+             AND s.applied_at IS NULL
+             AND s.registered_at IS NULL
+             AND s.retirement_kind IN ('no_start', 'os_boot_changed')`,
         )
-        .all(
-          JSON.stringify(failure),
-          now().toISOString(),
+        .all(ctx.hostKey, ctx.storeId) as Array<{
+        operation_id: string;
+        physical_key: string | null;
+      }>;
+      const rejectedIds: string[] = [];
+      const rejectStmt = db.prepare(
+        `UPDATE non_run_command_receipts SET phase='rejected',error_json=?,updated_at=?
+         WHERE operation_id=? AND purpose='dependency_setup' AND phase='accepted'
+           AND host_key=? AND store_id=?
+         RETURNING operation_id`,
+      );
+      const failureJson = JSON.stringify(failure);
+      const stamp = now().toISOString();
+
+      for (const candidate of candidates) {
+        if (
+          hasActiveSetupOwnerMarker(
+            candidate.physical_key,
+            candidate.operation_id,
+          )
+        )
+          continue;
+        const updated = rejectStmt.get(
+          failureJson,
+          stamp,
+          candidate.operation_id,
           ctx.hostKey,
           ctx.storeId,
-        )
-        .map((row) => String(row.operation_id)),
-    );
+        ) as { operation_id: string } | undefined;
+
+        if (updated) rejectedIds.push(String(updated.operation_id));
+      }
+
+      return rejectedIds;
+    });
   }
   function rejectInterruptedInspections(): readonly string[] {
     const failure: ProjectFailure = {

@@ -290,6 +290,7 @@ export function readWorkspaceIsolationRetirement(
     condition?: unknown;
   } | null;
   const workspace = body?.workspaceTarget;
+  const compacted = scope?.compacted_at !== null && scope?.compacted_at !== undefined;
 
   if (
     !scope ||
@@ -298,9 +299,12 @@ export function readWorkspaceIsolationRetirement(
     !matchesCommandScope(scope, state, receipt) ||
     !scope.assignment_id ||
     scope.session_process_command_id !== null ||
-    !isWorkspaceGenerationTarget(workspace) ||
-    workspace.handle !== scope.workspace_handle ||
-    workspace.generation !== scope.workspace_generation ||
+    !scope.workspace_handle ||
+    scope.workspace_generation === null ||
+    (!compacted &&
+      (!isWorkspaceGenerationTarget(workspace) ||
+        workspace.handle !== scope.workspace_handle ||
+        workspace.generation !== scope.workspace_generation)) ||
     !scope.retirement_kind ||
     !scope.retired_at ||
     !scope.retirement_digest
@@ -336,10 +340,32 @@ export function readWorkspaceIsolationRetirement(
     storeId: scope.store_id,
     bootId: scope.supervisor_boot_id,
     capabilityDigest: scope.capability_digest,
-    workspace: { id: workspace.handle, generation: workspace.generation },
+    workspace: {
+      id: scope.workspace_handle,
+      generation: scope.workspace_generation,
+    },
   };
 
   if (!body) return;
+  if (compacted) {
+    if (canonicalCommandJson(receipt.body) !== canonicalCommandJson({ retired: true }))
+      return;
+    if (receipt.phase === "completed") {
+      if (kind !== "scope_empty" || !scope.applied_at || !scope.applied_digest)
+        return;
+    } else if (scope.applied_at || scope.applied_digest) {
+      return;
+    }
+
+    return projectRetirement(
+      scope,
+      owner,
+      target,
+      kind,
+      scope.retired_at,
+      scope.retirement_digest,
+    );
+  }
   if (receipt.phase === "completed") {
     if (
       body.workspacePhase !== "completed" ||

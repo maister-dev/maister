@@ -1314,6 +1314,74 @@ it("R2-17 authorizes and projects real projectless company specialist and compan
         false,
       ),
     ).toEqual({});
+
+    // R4-11: when specialist_input_revisions.source_restrictions retains a restricted
+    // project source while runs.knowledge_access carries only an assignment_input
+    // restriction, a viewer with assignments:read on the company but WITHOUT access
+    // to that retained project MUST receive zero disclosure from the batched reader.
+    const secretProject = await seedProjectRow(database.db);
+    const restrictedDigest = "f".repeat(64);
+    const { rows: revRows } = await db.execute<{
+      assignment_id: string;
+      revision: number;
+    }>(sql`
+      SELECT sir.assignment_id, max(sir.revision)::int AS revision
+      FROM specialist_input_revisions sir
+      JOIN specialist_run_links srl ON srl.assignment_id = sir.assignment_id
+      WHERE srl.run_id = ${specReserved.runId}
+      GROUP BY sir.assignment_id
+    `);
+    const revInfo = revRows[0]!;
+    const nextRevision = revInfo.revision + 1;
+
+    await db.execute(sql`
+      INSERT INTO specialist_input_revisions (
+        assignment_id, revision, schema_version, objective_input, standing_definition,
+        scheduled_request, authority_snapshot, source_restrictions, actor, digest
+      )
+      SELECT
+        assignment_id, ${nextRevision}, schema_version, objective_input, standing_definition,
+        scheduled_request, authority_snapshot,
+        ${JSON.stringify([{ kind: "project", projectId: secretProject.id }])}::jsonb,
+        actor, ${restrictedDigest}
+      FROM specialist_input_revisions
+      WHERE assignment_id = ${revInfo.assignment_id} AND revision = ${revInfo.revision}
+    `);
+    await db
+      .update(runs)
+      .set({
+        knowledgeAccess: {
+          schemaVersion: 1,
+          state: "complete",
+          generation: 1,
+          restrictions: [
+            {
+              kind: "assignment_input",
+              assignmentId: revInfo.assignment_id,
+              inputRevision: nextRevision,
+              inputSha256: restrictedDigest,
+            },
+          ],
+        } as never,
+      })
+      .where(eq(runs.id, specReserved.runId));
+
+    await expect(
+      readRunIsolationProjectionForViewer(
+        db,
+        viewerUser!.id,
+        specReserved.runId,
+      ),
+    ).rejects.toMatchObject({ details: { reason: "run_unavailable" } });
+    const revokedViewerViews = await readAssignmentRunsIsolation(
+      db,
+      viewerUser!.id,
+      ownerStub,
+      [specReserved.runId],
+      false,
+    );
+
+    expect(revokedViewerViews[specReserved.runId]).toBeUndefined();
   } finally {
     vi.unstubAllEnvs();
     await rm(pkg.tmpDir, { recursive: true, force: true });

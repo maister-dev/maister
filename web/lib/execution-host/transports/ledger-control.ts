@@ -37,6 +37,7 @@ import { readPromptRequest } from "@/lib/execution-host/command-request";
 import { readCreateIntent } from "@/lib/execution-host/create-intent";
 import { readCommandRetirementProof } from "@/lib/execution-host/retirement";
 import {
+  assertWorkspaceIsolationReceiptPeer,
   retainedWorkspaceCancellation,
   retainedWorkspaceGitRequest,
   retainedWorkspaceIntegrityRequest,
@@ -44,7 +45,6 @@ import {
   retainedWorkspaceMaterializeRequest,
   retainedWorkspacePrepareRequest,
   dispatchableWorkspaceWorkloadRequest,
-  assertLegacyWorkspaceCancellation,
 } from "@/lib/execution-host/workspace-prepare-delivery";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { isMaisterError, MaisterError } from "@/lib/errors";
@@ -211,8 +211,16 @@ export async function readLedgerCommandIdentity(
     );
   }
   if (request.operation === "cancelWorkspaceWorkload") {
-    const { targetCommandId } = retainedWorkspaceCancellation(owner.command, owner.hostKey);
-    await assertLegacyWorkspaceCancellation(db, targetCommandId);
+    const [host] = await db
+      .select()
+      .from(executionHosts)
+      .where(eq(executionHosts.id, hostId));
+    if (!host)
+      throw unavailable(
+        "execution_host_command_not_owned",
+        "The command has no admissible assignment on this host",
+      );
+    await assertWorkspaceIsolationReceiptPeer(db, owner.command, host);
   }
   const target = owner.command.targetSessionId;
   const payload = isPrivateCommandKind(owner.command.kind)

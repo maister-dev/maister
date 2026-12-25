@@ -674,6 +674,21 @@ export type WorkspaceWorkloadReceipt = WorkspaceReceipt<
   >,
   WorkspaceWorkloadResult
 >;
+export type RetiredWorkspaceWorkloadReceipt = Readonly<{
+  commandId: string;
+  requestSha256: string;
+  operationId: typeof WORKSPACE_RUN_OPERATION;
+  target: WorkspaceGenerationTarget;
+  owner: WorkspaceAssignmentOwner;
+  isolationRetirement: IsolationRetirement;
+  phase: "completed" | "rejected";
+  streamId: string | null;
+  eventId: string | null;
+  retired: true;
+}>;
+export type WorkspaceWorkloadRetirementReceipt =
+  | WorkspaceWorkloadReceipt
+  | RetiredWorkspaceWorkloadReceipt;
 export type WorkspaceCancelWorkloadReceipt = WorkspaceReceipt<
   Extract<
     WorkspaceCommandBinding,

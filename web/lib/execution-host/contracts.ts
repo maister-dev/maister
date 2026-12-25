@@ -75,7 +75,7 @@ import type {
   WorkspaceRevisionObservation,
   WorkspaceSourceRefPage,
 } from "../../../runtime/workspace-prepare";
-import type { WorkspaceMaterializeRequest, WorkspacePrepareRequest, WorkspaceCommandReceipt, WorkspaceDiffQuery, WorkspaceEvidenceObject, WorkspaceMediaEvidence, WorkspaceLogQuery, WorkspaceStatus, WorkspaceWorkloadRequest, WorkspaceCancelWorkloadRequest } from "../../../runtime/workspace-prepare";
+import type { WorkspaceMaterializeRequest, WorkspacePrepareRequest, WorkspaceCommandReceipt, WorkspaceWorkloadRetirementReceipt, WorkspaceDiffQuery, WorkspaceEvidenceObject, WorkspaceMediaEvidence, WorkspaceLogQuery, WorkspaceStatus, WorkspaceWorkloadRequest, WorkspaceCancelWorkloadRequest } from "../../../runtime/workspace-prepare";
 import type { WorkspacePullRequestQuery, WorkspacePullRequestStatus } from "../../../runtime/workspace-prepare";
 
 // ADR-166 D10: the typed boundary domain code addresses execution through.
@@ -456,6 +456,7 @@ export interface ExecutionHostTransport {
   retireCommand(
     commandId: string,
     request: CommandRetirementRequest,
+    options?: Readonly<{ family?: "workspace" }>,
   ): Promise<CommandRetirementAck>;
   getWorkspace(executionWorkspaceId: string): Promise<WorkspaceRecord | null>;
   getRuntimeObject(objectId: string): Promise<RuntimeObjectMetadata | null>;
@@ -584,6 +585,33 @@ export interface ExecutionHostTransport {
     envelope: CommandEnvelope<EmptyPayload>,
     opts?: CommandCallOptions,
   ): Promise<{ outcome: DeleteSessionOutcome }>;
+}
+
+export type WorkspaceCommandRetirementReceiptReader = (
+  commandId: string,
+) => Promise<WorkspaceCommandReceipt | WorkspaceWorkloadRetirementReceipt | null>;
+
+const workspaceRetirementReceiptReaders = new WeakMap<
+  ExecutionHostTransport,
+  WorkspaceCommandRetirementReceiptReader
+>();
+
+export function registerWorkspaceRetirementReceiptReader(
+  transport: ExecutionHostTransport,
+  reader: WorkspaceCommandRetirementReceiptReader,
+): void {
+  workspaceRetirementReceiptReaders.set(transport, reader);
+}
+
+export async function readWorkspaceCommandRetirementReceipt(
+  transport: ExecutionHostTransport,
+  commandId: string,
+): Promise<WorkspaceCommandReceipt | WorkspaceWorkloadRetirementReceipt | null> {
+  const reader = workspaceRetirementReceiptReaders.get(transport);
+
+  if (reader) return reader(commandId);
+
+  return (await transport.getWorkspaceCommandReceipt?.(commandId)) ?? null;
 }
 
 // A transport failure whose outcome on the host is UNKNOWN (network error,

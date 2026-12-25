@@ -197,7 +197,13 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
       await finishPendingSource(db, row, "launch_workspace_changed");
       return;
     }
-    const preview = await taskLaunchPolicyNeutralPreview(db, row.taskId, request);
+    const restoredSource = scheduledSource ?? restoredServerSource;
+    const preview = await taskLaunchPolicyNeutralPreview(
+      db,
+      row.taskId,
+      input.request,
+      restoredSource?.snapshot,
+    );
     const currentWitness = preview.isolationCapture ? taskIsolationWitness(preview.isolationCapture) : null;
     if (input.metadataToken !== preview.metadataToken ||
         row.isolationCaptureVersion !== (input.isolation?.version ?? null) ||
@@ -239,9 +245,11 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
         const accepted = await promoteStoredTaskLaunch(db, request, {
           requestId: row.id, stateVersion: row.stateVersion, payloadDigest: row.payloadDigest,
           sourceRevision: input.sourceRevision, metadataToken: input.metadataToken, sourceHost,
-          placement: policy, isolation: input.isolation,
+          placement: policy,
+          ...(input.request.placement ? { requestPlacement: input.request.placement } : {}),
+          isolation: input.isolation,
           flowAssets: preview.isolationFlowAssets ?? undefined,
-        }, scheduledSource ?? restoredServerSource);
+        }, restoredSource);
         if (accepted) runEventWakeBus.wakeProjection();
         return;
       } catch (error) {

@@ -17,16 +17,28 @@ export function retainedExecutionRisk(
       WHERE c.execution_assignment_id = ${assignmentId} AND c.attempts > 0
       AND c.kind IN ('workspace.prepare','workspace.materialize','workspace.integrity.capture','workspace.integrity.advance','workspace.run','session.create','session.prompt','runtime_object.reserve','runtime_object.upload')
       AND NOT (c.kind='workspace.run' AND (
-        (c.state='succeeded' AND coalesce(c.result->>'quiescence' = 'proved' AND c.result ? 'eventId', false)) OR
-        (c.state='failed' AND coalesce(c.last_error ? 'eventId', false)) OR
-        (c.state='fenced' AND c.transport_state IN ('acknowledged','not_sent')) OR
-        EXISTS (SELECT 1 FROM execution_commands stop
+        (c.state='succeeded' AND coalesce(c.result->>'quiescence' = 'proved' AND c.result ? 'eventId', false)
+          AND (NOT (c.payload ? 'isolationIntent') OR EXISTS (
+            SELECT 1 FROM execution_isolation_bindings b
+            WHERE b.command_id = c.id AND b.state = 'retired'
+          ))) OR
+        (c.state='failed' AND coalesce(c.last_error ? 'eventId', false)
+          AND (NOT (c.payload ? 'isolationIntent') OR EXISTS (
+            SELECT 1 FROM execution_isolation_bindings b
+            WHERE b.command_id = c.id AND b.state = 'retired'
+          ))) OR
+        (c.state='fenced' AND c.transport_state IN ('acknowledged','not_sent')
+          AND (NOT (c.payload ? 'isolationIntent') OR EXISTS (
+            SELECT 1 FROM execution_isolation_bindings b
+            WHERE b.command_id = c.id AND b.state = 'retired'
+          ))) OR
+        (NOT (c.payload ? 'isolationIntent') AND EXISTS (SELECT 1 FROM execution_commands stop
           WHERE stop.kind='workspace.cancel' AND stop.state='succeeded'
             AND stop.run_id=c.run_id AND stop.execution_host_id=c.execution_host_id
             AND stop.execution_assignment_id=c.execution_assignment_id AND stop.assignment_epoch=c.assignment_epoch
             AND stop.target_session_id=c.target_session_id AND stop.payload->>'generation'=c.payload->>'generation'
             AND stop.result->>'targetCommandId'=c.id AND stop.result->>'quiescence'='proved'
-            AND nullif(stop.result->>'eventId', '') IS NOT NULL)
+            AND nullif(stop.result->>'eventId', '') IS NOT NULL))
       ))
       AND (c.state IN ('queued','delivering','accepted')
         OR (c.state = 'fenced' AND c.transport_state NOT IN ('acknowledged','not_sent'))

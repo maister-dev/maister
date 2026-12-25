@@ -60,7 +60,11 @@ import {
 } from "./outbound-command-continuity";
 import { hostForAssignment } from "./resolver";
 import { runEventWakeBus } from "./events/run-wake";
-import { refuseUnsentWorkspaceDispatch } from "./workspace-isolation-retirement";
+import {
+  holdWorkspaceIsolationBinding,
+  refuseUnsentWorkspaceDispatch,
+  settleWorkspaceWorkloadReceipt,
+} from "./workspace-isolation-retirement";
 import { assertWorkspaceDispatch } from "./workspace-isolation";
 import { assertWorkspaceRunAuthority } from "./workspace-input-authority";
 import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
@@ -476,6 +480,32 @@ export async function assertWorkspaceIsolationReceiptPeer(
   command: ExecutionCommand,
   host: ExecutionHost,
 ): Promise<void> {
+  if (command.kind === "workspace.cancel") {
+    const { targetCommandId } = retainedWorkspaceCancellation(
+      command,
+      host.hostKey,
+    );
+    const target = await getCommand(db, targetCommandId);
+
+    if (
+      target?.kind === "workspace.run" &&
+      target.payload.isolationIntent !== undefined
+    ) {
+      if (
+        target.executionHostId !== host.id ||
+        target.executionAssignmentId !== command.executionAssignmentId ||
+        target.assignmentEpoch !== command.assignmentEpoch
+      ) {
+        throw new MaisterError(
+          "ACP_PROTOCOL",
+          "Workspace cancellation target does not match its original owner",
+        );
+      }
+      await assertWorkspaceIsolationReceiptPeer(db, target, host);
+    }
+
+    return;
+  }
   if (command.kind !== "workspace.run" || command.payload.isolationIntent === undefined) return;
   const { isolationIntent } = retainedWorkspaceWorkloadRequest(command, host.hostKey).payload;
   const storeId = await readIsolationReceiptStore(db, host);
@@ -575,15 +605,6 @@ export function retainedWorkspaceCancellation(
     },
     targetCommandId: parsed.data.targetCommandId,
   };
-}
-
-export async function assertLegacyWorkspaceCancellation(
-  db: Db,
-  targetCommandId: string,
-): Promise<void> {
-  const target = await getCommand(db, targetCommandId);
-  if (target?.kind === "workspace.run" && target.payload.isolationIntent !== undefined)
-    throw new MaisterError("ACP_PROTOCOL", "Protected workspace workloads require isolation retirement evidence");
 }
 
 /** The existing recovery sweep can retry the original command after an
@@ -874,10 +895,6 @@ export async function recoverWorkspacePreparation(
       },
     );
   };
-  if (command.kind === "workspace.cancel") {
-    const { targetCommandId } = retainedWorkspaceCancellation(command, host.hostKey);
-    await assertLegacyWorkspaceCancellation(db, targetCommandId);
-  }
   const protectedWorkload = command.kind === "workspace.run" && command.payload.isolationIntent !== undefined;
   const firstDelivery = command.state === "queued" && command.attempts === 0 && host.kind === "local_direct";
   const protectedRequest = protectedWorkload && firstDelivery
@@ -901,13 +918,39 @@ export async function recoverWorkspacePreparation(
     return receipt;
   };
   if (protectedWorkload && !protectedRequest) {
-    let terminal = false;
-    try {
-      const receipt = await readReceipt();
-      terminal = receipt?.phase === "completed" || receipt?.phase === "rejected";
-    } finally {
-      if (!terminal) await holdOutboundCommandForReceipt(db, command, at);
+    const receipt = await readReceipt();
+    if (
+      receipt &&
+      receipt.operationId === "stageCRunWorkload" &&
+      (receipt.phase === "completed" || receipt.phase === "rejected") &&
+      (receipt.phase === "rejected" || receipt.result.quiescence === "proved") &&
+      receipt.isolationRetirement
+    ) {
+      const outcome = await settleWorkspaceWorkloadReceipt(db, {
+        command,
+        host,
+        receipt,
+        now: at,
+      });
+      if (outcome === "retired") return false;
     }
+    const holdReason =
+      receipt === null
+        ? "receipt_unavailable"
+        : receipt.operationId === "stageCRunWorkload" &&
+            (receipt.phase === "completed" || receipt.phase === "rejected") &&
+            receipt.isolationRetirement
+          ? "proof_mismatch"
+          : "scope_unverified";
+    await holdOutboundCommandForReceipt(db, command, at);
+    await holdWorkspaceIsolationBinding(db, {
+      commandId: command.id,
+      holdReason,
+      now: at,
+      onlyIfDeadlineElapsed:
+        receipt?.phase === "accepted" &&
+        assignment.addressedStopRequestedAt === null,
+    });
     return false;
   }
   const retained = await readReceipt();

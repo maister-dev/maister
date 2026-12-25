@@ -35,10 +35,17 @@ x-execution-isolation-v1:
         content:
           application/json:
             schema: { $ref: "#/components/schemas/ExecutionIsolationSettingsError" }
-            example:
-              code: CONFLICT
-              message: Execution isolation settings have changed
-              details: { reason: isolation_settings_revision_changed }
+            examples:
+              revisionChanged:
+                value:
+                  code: CONFLICT
+                  message: Execution isolation settings have changed
+                  details: { reason: isolation_settings_revision_changed }
+              requiredUnavailable:
+                value:
+                  code: CONFLICT
+                  message: Required isolation is unavailable
+                  details: { reason: isolation_settings_unavailable }
       "422":
         description: Invalid fields, combination or limit. Correct the request before retrying.
         content:
@@ -114,10 +121,18 @@ x-execution-isolation-v1:
   examples:
     projectEdit:
       request:
-        isolation: { expectedRevision: 7, value: { required: true, network: none } }
+        isolation: { expectedRevision: 7, value: { network: none } }
       responseAddition:
-        isolation: { version: 1, revision: 8, value: { required: true, network: none } }
+        isolation: { version: 1, revision: 8, value: { network: none } }
       repeatedRevisionStatus: 409
+    requiredUnavailable:
+      request:
+        isolation: { expectedRevision: 7, value: { required: true, network: none } }
+      status: 409
+      response:
+        code: CONFLICT
+        message: Required isolation is unavailable
+        details: { reason: isolation_settings_unavailable }
     clearOverride:
       request:
         isolation: { expectedRevision: 8, value: null }
@@ -401,8 +416,8 @@ paths:
               schema: { $ref: "#/components/schemas/ExecutionIsolationSettingsState" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
-        "409": { $ref: "#/x-execution-isolation-v1/settings/responses/409" }
-        "422": { $ref: "#/x-execution-isolation-v1/settings/responses/422" }
+        "409": { $ref: "#/components/responses/ExecutionIsolationSettingsConflict" }
+        "422": { $ref: "#/components/responses/ExecutionIsolationSettingsInvalid" }
   /api/studio/local-packages/{id}/catalog/search:
     get:
       operationId: searchDraftCatalog
@@ -2645,15 +2660,21 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409":
-          description: Runner id conflict or unsafe default transition.
+          description: Runner id conflict, unsafe default transition, stale execution isolation settings revision (`isolation_settings_revision_changed`), or unavailable required isolation (`isolation_settings_unavailable`).
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+              schema:
+                anyOf:
+                  - { $ref: "#/components/schemas/ExecutionIsolationSettingsError" }
+                  - { $ref: "#/components/schemas/MaisterErrorBody" }
         "422":
-          description: Invalid runner body, raw secret, or unsupported provider/permissionPolicy for the adapter.
+          description: Invalid runner body, raw secret, unsupported provider/permissionPolicy for the adapter, or invalid execution isolation settings (`isolation_settings_invalid`).
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+              schema:
+                anyOf:
+                  - { $ref: "#/components/schemas/ExecutionIsolationSettingsError" }
+                  - { $ref: "#/components/schemas/MaisterErrorBody" }
   /api/admin/acp-runners/{runnerId}:
     patch:
       tags: [admin]
@@ -2715,15 +2736,21 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409":
-          description: Runner is referenced or readiness precondition failed.
+          description: Runner is referenced, readiness precondition failed, stale execution isolation settings revision (`isolation_settings_revision_changed`), or unavailable required isolation (`isolation_settings_unavailable`).
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+              schema:
+                anyOf:
+                  - { $ref: "#/components/schemas/ExecutionIsolationSettingsError" }
+                  - { $ref: "#/components/schemas/MaisterErrorBody" }
         "422":
-          description: Invalid runner patch body, raw secret, or unsupported provider/permissionPolicy for the runner's adapter.
+          description: Invalid runner patch body, raw secret, unsupported provider/permissionPolicy for the runner's adapter, or invalid execution isolation settings (`isolation_settings_invalid`).
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+              schema:
+                anyOf:
+                  - { $ref: "#/components/schemas/ExecutionIsolationSettingsError" }
+                  - { $ref: "#/components/schemas/MaisterErrorBody" }
     delete:
       tags: [admin]
       summary: Delete a platform ACP runner
@@ -4001,15 +4028,21 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409":
-          description: Invalid runner/policy target, stale settings row, or project mismatch.
+          description: Invalid runner/policy target, stale settings row, project mismatch, stale execution isolation settings revision (`isolation_settings_revision_changed`), or unavailable required isolation (`isolation_settings_unavailable`).
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+              schema:
+                anyOf:
+                  - { $ref: "#/components/schemas/ExecutionIsolationSettingsError" }
+                  - { $ref: "#/components/schemas/MaisterErrorBody" }
         "422":
-          description: Invalid aggregate settings body.
+          description: Invalid aggregate settings body or invalid execution isolation settings (`isolation_settings_invalid`).
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+              schema:
+                anyOf:
+                  - { $ref: "#/components/schemas/ExecutionIsolationSettingsError" }
+                  - { $ref: "#/components/schemas/MaisterErrorBody" }
   /api/projects/{slug}/settings/execution-host:
     parameters:
       - name: slug
@@ -36280,6 +36313,31 @@ components:
       description: Caller request key scoped by `(principal, operation, resource, canonicalPayloadDigest)`.
       schema: { type: string, minLength: 8, maxLength: 128, pattern: "^[A-Za-z0-9._:-]+$" }
   responses:
+    ExecutionIsolationSettingsConflict:
+      description: Stale execution isolation settings revision (`isolation_settings_revision_changed`) or required policy cannot be activated (`isolation_settings_unavailable`). Refresh the authorized settings before retrying.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ExecutionIsolationSettingsError" }
+          examples:
+            revisionChanged:
+              value:
+                code: CONFLICT
+                message: Execution isolation settings have changed
+                details: { reason: isolation_settings_revision_changed }
+            requiredUnavailable:
+              value:
+                code: CONFLICT
+                message: Required isolation is unavailable
+                details: { reason: isolation_settings_unavailable }
+    ExecutionIsolationSettingsInvalid:
+      description: Invalid execution isolation settings fields, combination, or limit. Correct the request before retrying.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ExecutionIsolationSettingsError" }
+          example:
+            code: CONFIG
+            message: Invalid execution isolation settings
+            details: { reason: isolation_settings_invalid }
     RegistrationRefusal:
       description: Registration refused. The reason identifies the recovery action.
       content:

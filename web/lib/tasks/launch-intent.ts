@@ -258,6 +258,7 @@ export type VerifiedTaskLaunchSource = Readonly<{
   flowAssets?: TaskLaunchFlowAssetsSnapshot;
   sourceHost: LaunchSourceHost;
   placement?: TaskLaunchPlacementPolicy;
+  requestPlacement?: TaskLaunchPlacementPolicy;
 }>;
 export type TaskLaunchPreparationOutcome =
   | PreparedTaskLaunch
@@ -758,7 +759,9 @@ export async function prepareTaskLaunchRequest(
           await taskLaunchPolicyNeutralPreview(
             db,
             request.taskId,
-            request,
+            verifiedSource.requestPlacement
+              ? { ...request, placement: verifiedSource.requestPlacement }
+              : request,
             authority.serverSource.snapshot,
           )
         ).metadataToken

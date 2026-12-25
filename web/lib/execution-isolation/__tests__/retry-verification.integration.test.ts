@@ -38,6 +38,10 @@ import {
   asExecutionWorkspaceId,
 } from "@/lib/execution-host/types";
 import { retryRunIsolationVerification } from "@/lib/execution-isolation/retry-verification";
+import { readRunIsolationProjection } from "@/lib/execution-isolation/run-projection";
+import { applyWorkspaceEvidence } from "@/lib/execution-host/events/workspace-prepare-projector";
+import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
+import { claimAddressedRunStop } from "@/lib/execution-host/workspace-stop";
 import { seedLocalHost, seedProjectRow } from "@/test-support/execution-host-seed";
 import { createFakeExecutionHost } from "@/test-support/fake-execution-host";
 import {
@@ -849,5 +853,273 @@ describe("POST /api/runs/[runId]/isolation/retry-verification & bounded recovery
       );
 
     expect(binding?.state).toBe("held");
+  }, 60_000);
+
+  it("R4-07 & R4-05: indeterminate workspace receipt moves binding to held for operator recovery, and Web Stop issues fenced workspace.cancel for executing protected workspace.run", async () => {
+    const fixture = await seedHeldRunFixture();
+    const wsCmdId = randomUUID();
+    const wsBindingId = randomUUID();
+    const wsAt = new Date("2026-12-23T12:06:00.000Z");
+    const wsIntent = {
+      version: 1 as const,
+      owner: {
+        kind: "workspace_command" as const,
+        runId: fixture.runId,
+        commandId: wsCmdId,
+        assignmentId: fixture.assignmentId,
+        assignmentEpoch: fixture.assignmentEpoch,
+      },
+      target: {
+        hostKey: fixture.host.hostKey,
+        storeId: fixture.storeId,
+        bootId: fixture.bootId,
+        capabilityDigest: fixture.capabilityDigest,
+        workspace: { id: fixture.wsHandle, generation: 1 },
+      },
+      policy: fixture.wsPolicy,
+      policyDigest: fixture.wsPolicyDigest,
+      authorityDigest: fixture.authorityDigest,
+      expiresAt: "2026-12-23T12:07:00.000Z",
+    };
+    const wsRequest = {
+      workspaceProtocol: 1 as const,
+      command: {
+        id: wsCmdId,
+        kind: "workspace.run" as const,
+        issuedAt: wsAt.toISOString(),
+      },
+      owner: {
+        kind: "assignment" as const,
+        hostKey: fixture.host.hostKey,
+        runId: fixture.runId,
+        assignmentId: fixture.assignmentId,
+        assignmentEpoch: fixture.assignmentEpoch,
+      },
+      payload: {
+        generation: 1,
+        workload: "cli" as const,
+        declarationId: "fixture:cli",
+        inputGeneration: 1,
+        inputDigest: fixture.authorityDigest,
+        isolationIntent: wsIntent,
+      },
+    };
+    const wsTarget = {
+      operationId: WORKSPACE_RUN_OPERATION,
+      target: { kind: "workspace", handle: fixture.wsHandle, generation: 1 },
+    } as const;
+    const wsRequestSha256 = workspaceCommandRequestDigest(wsRequest, wsTarget);
+
+    await fixture.db.transaction(async (tx) => {
+      await tx.insert(executionCommands).values({
+        id: asCommandId(wsCmdId),
+        runId: fixture.runId,
+        executionAssignmentId: fixture.assignmentId,
+        executionHostId: fixture.host.id,
+        assignmentEpoch: fixture.assignmentEpoch,
+        kind: "workspace.run",
+        targetSessionId: fixture.wsHandle,
+        state: "accepted",
+        transportState: "acknowledged",
+        attempts: 1,
+        maxAttempts: 1,
+        createdAt: wsAt,
+        acceptedAt: wsAt,
+        payload: {
+          generation: 1,
+          workload: "cli",
+          declarationId: "fixture:cli",
+          inputGeneration: 1,
+          inputDigest: fixture.authorityDigest,
+          isolationIntent: wsIntent,
+        },
+      });
+      await tx.insert(executionIsolationBindings).values({
+        id: wsBindingId,
+        ownerKind: "workspace_command",
+        commandId: wsCmdId,
+        runId: fixture.runId,
+        assignmentId: fixture.assignmentId,
+        assignmentEpoch: fixture.assignmentEpoch,
+        executionHostId: fixture.host.id,
+        hostKey: fixture.host.hostKey,
+        hostStoreId: fixture.storeId,
+        hostBootId: fixture.bootId,
+        capabilityDigest: fixture.capabilityDigest,
+        workspaceHandle: fixture.wsHandle,
+        workspaceGeneration: 1,
+        policyDigest: fixture.wsPolicyDigest,
+        authorityDigest: fixture.authorityDigest,
+        requestDigest: wsRequestSha256,
+        isolationIntent: wsIntent as never,
+        state: "pending",
+        retryDeadlineAt: new Date("2026-12-23T12:07:00.000Z"),
+      });
+    });
+
+    // R4-05: claiming Stop while the protected workspace.run is executing MUST issue
+    // a deterministic workspace.cancel targeting wsCmdId (instead of skipping it).
+    const stopClaim = await claimAddressedRunStop(
+      fixture.db,
+      fixture.runId,
+      memberUserId,
+    );
+
+    expect(stopClaim?.commands.length).toBeGreaterThanOrEqual(1);
+    const issuedCancels = await fixture.db
+      .select()
+      .from(executionCommands)
+      .where(
+        and(
+          eq(executionCommands.runId, fixture.runId),
+          eq(executionCommands.kind, "workspace.cancel"),
+        ),
+      );
+
+    expect(
+      issuedCancels.some((c) => c.payload.targetCommandId === wsCmdId),
+    ).toBe(true);
+
+    // R4-07: projecting an indeterminate workspace.command.terminal event MUST
+    // transition the pending workspace_command binding to `held` (scope_unverified)
+    // without manual SQL updates, exposing `retry_verification`.
+    const indeterminateEventId = randomUUID();
+    const indeterminateStreamId = randomUUID();
+
+    await fixture.db.transaction(async (tx) => {
+      await applyWorkspaceEvidence(
+        tx as unknown as Db,
+        {
+          id: indeterminateEventId,
+          runId: fixture.runId,
+          executionAssignmentId: fixture.assignmentId,
+          executionHostId: fixture.host.id,
+          eventStreamId: indeterminateStreamId,
+          hostSequence: 1n,
+          runSequence: 1n,
+          eventType: "workspace.command.terminal",
+          payloadSchema: "maister.workspace.command.v1",
+          occurredAt: new Date("2026-12-23T12:06:10.000Z"),
+          ingestedAt: new Date("2026-12-23T12:06:10.000Z"),
+          source: "host",
+          ingestDisposition: "accepted",
+          hostSessionId: null,
+          payload: {
+            workspaceReceipt: {
+              commandId: wsCmdId,
+              requestSha256: wsRequestSha256,
+              operationId: WORKSPACE_RUN_OPERATION,
+              target: wsTarget.target,
+              owner: wsRequest.owner,
+              phase: "indeterminate",
+              streamId: indeterminateStreamId,
+              eventId: indeterminateEventId,
+              outcomeSha256: workspaceEvidenceDigest({
+                condition: "effect_unconfirmed",
+              }),
+              condition: "effect_unconfirmed",
+            },
+          },
+        } as never,
+      );
+    });
+
+    const [heldWs] = await fixture.db
+      .select()
+      .from(executionIsolationBindings)
+      .where(eq(executionIsolationBindings.id, wsBindingId));
+
+    expect(heldWs).toMatchObject({
+      state: "held",
+      holdReason: "scope_unverified",
+    });
+
+    // Recovery sweep past retryDeadlineAt clears nextRetryAt while keeping `held`.
+    await recoverExecutionCommands({
+      db: fixture.db,
+      transport: {
+        ...fixture.fake.transport,
+        getCommandReceipt: async () => null,
+        getWorkspaceCommandReceipt: async () => null,
+      },
+      now: () => new Date("2026-12-23T12:08:00.000Z"),
+    });
+    const [expiredWs] = await fixture.db
+      .select()
+      .from(executionIsolationBindings)
+      .where(eq(executionIsolationBindings.id, wsBindingId));
+
+    expect(expiredWs).toMatchObject({
+      state: "held",
+      nextRetryAt: null,
+    });
+
+    // Operator Retry Verification settles BOTH the held workspace binding AND the
+    // still-open `accepted` execution_commands row once the host returns proof.
+    const terminalEventId = randomUUID();
+    const refusal = {
+      code: "PRECONDITION",
+      message: "cancelled after stop",
+      details: { reason: "no_start" },
+    };
+    const verifiedRes = await retryRunIsolationVerification(
+      fixture.db,
+      fixture.runId,
+      {
+        now: () => new Date("2026-12-23T12:08:30.000Z"),
+        transportForHost: () => ({
+          ...fixture.fake.transport,
+          getCommandReceipt: async (id) =>
+            id === fixture.sessionCommandId ? fixture.sessionReceipt : null,
+          getWorkspaceCommandReceipt: async (id) => {
+            if (id !== wsCmdId) return null;
+
+            return {
+              operationId: WORKSPACE_RUN_OPERATION,
+              target: wsTarget.target,
+              owner: wsRequest.owner,
+              commandId: wsCmdId,
+              requestSha256: wsRequestSha256,
+              phase: "rejected",
+              streamId: indeterminateStreamId,
+              eventId: terminalEventId,
+              outcomeSha256: workspaceEvidenceDigest({ refusal }),
+              refusal,
+              isolationRetirement: {
+                version: 1,
+                owner: wsIntent.owner,
+                target: wsIntent.target,
+                policyDigest: fixture.wsPolicyDigest,
+                reason: "no_start",
+                evidenceDigest: "e".repeat(64),
+                observedAt: wsAt.toISOString(),
+              },
+            };
+          },
+        }),
+      },
+    );
+
+    expect(verifiedRes.status).toBe(200);
+    const [settledWsBinding] = await fixture.db
+      .select()
+      .from(executionIsolationBindings)
+      .where(eq(executionIsolationBindings.id, wsBindingId));
+    const [settledWsCmd] = await fixture.db
+      .select()
+      .from(executionCommands)
+      .where(eq(executionCommands.id, wsCmdId));
+
+    expect(settledWsBinding?.state).toBe("retired");
+    expect(settledWsCmd?.state).toBe("failed");
+    expect(settledWsCmd?.transportState).toBe("acknowledged");
+    const projection = await readRunIsolationProjection(
+      fixture.db,
+      fixture.runId,
+    );
+
+    expect(projection.slots.every((slot) => slot.retirement !== "held")).toBe(
+      true,
+    );
   }, 60_000);
 });

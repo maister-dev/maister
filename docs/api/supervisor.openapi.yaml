@@ -1152,7 +1152,7 @@ paths:
       parameters:
         - { name: companyId, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 128 } }
         - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
-        - { name: X-Maister-Workload-Web-Origin, in: header, required: false, schema: { type: string, format: uri } }
+        - { name: X-Maister-Workload-Web-Origin, in: header, required: false, schema: { type: string, format: uri, pattern: '^https://[^/?#@]+$' } }
       requestBody:
         required: true
         content:
@@ -3161,12 +3161,14 @@ paths:
           in: header
           required: false
           description: |
-            Conditional HTTPS/HTTP Web origin header sent on protected `session.create`
+            Conditional HTTPS-only Web origin header sent on protected `session.create`
             requests whose `isolationIntent` authorizes the `maister` MCP facade
-            (`MAISTER_API_BASE_URL` must match this origin).
+            (`MAISTER_API_BASE_URL` must match this exact trusted HTTPS origin; plain
+            `http://` origins and URLs with path, query, fragment, or userinfo are refused).
           schema:
             type: string
             format: uri
+            pattern: '^https://[^/?#@]+$'
       requestBody:
         required: true
         content:
@@ -6171,7 +6173,10 @@ components:
         command:
           type: string
           maxLength: 1024
-          description: Required when `transport=stdio`.
+          description: >-
+            Required when `transport=stdio` unless `distribution` is supplied or
+            `platformOrigin=maister_facade`. Protected sessions forbid `command`,
+            `args`, and `distribution` on `maister_facade` entries.
         args:
           type: array
           maxItems: 64
@@ -6326,30 +6331,6 @@ components:
         `capabilityInstructionsPath`) are refused by name: their presence is
         `409 PRECONDITION {reason: legacy_field, field}`. Context mounts travel
         on the `workspace.adopt` payload (`AdoptWorkspacePayload.contextMounts`).
-      example:
-        executionWorkspaceId: "ws_5f3a8a2b7e344f6d9d2c1d4e5f6a7b8c"
-        stepId: "plan"
-        sessionName: "default"
-        nodeAttemptId: "na-1"
-        executor: { agent: "claude", model: "claude-sonnet-4-6" }
-        runner:
-          version: 1
-          runnerId: "claude-code-default"
-          adapter: "claude"
-          capabilityAgent: "claude"
-          model: "claude-sonnet-4-6"
-          provider: { kind: "anthropic" }
-          permissionPolicy: "default"
-        capabilityProfileObjectId: "86456f19-ef72-46be-88bb-dc86c3ecf85b"
-        capabilityInstructionsObjectId: "50ba2f75-bc42-4968-bbd0-1ac0a50ec840"
-        outputObjects:
-          - objectId: "9742068b-0371-44bd-8108-e779461be15a"
-            kind: plan_review
-            logicalName: plan-review.json
-            mimeType: application/json
-            generation: 1
-            retentionClass: run
-            envName: MAISTER_PLAN_REVIEW_FILE
       properties:
         executionWorkspaceId:
           type: string
@@ -6696,17 +6677,85 @@ components:
           $ref: "#/components/schemas/SessionIsolationIntent"
     StartSessionRequest:
       description: (Implemented — ADR-166) Legacy `session.create` payload without `isolationIntent`.
+      example:
+        executionWorkspaceId: "ws_5f3a8a2b7e344f6d9d2c1d4e5f6a7b8c"
+        stepId: "plan"
+        sessionName: "default"
+        nodeAttemptId: "na-1"
+        executor: { agent: "claude", model: "claude-sonnet-4-6" }
+        runner:
+          version: 1
+          runnerId: "claude-code-default"
+          adapter: "claude"
+          capabilityAgent: "claude"
+          model: "claude-sonnet-4-6"
+          provider: { kind: "anthropic" }
+          permissionPolicy: "default"
+        capabilityProfileObjectId: "86456f19-ef72-46be-88bb-dc86c3ecf85b"
+        capabilityInstructionsObjectId: "50ba2f75-bc42-4968-bbd0-1ac0a50ec840"
+        outputObjects:
+          - objectId: "9742068b-0371-44bd-8108-e779461be15a"
+            kind: plan_review
+            logicalName: plan-review.json
+            mimeType: application/json
+            generation: 1
+            retentionClass: run
+            envName: MAISTER_PLAN_REVIEW_FILE
       allOf:
         - $ref: "#/components/schemas/StartSessionRequestBase"
         - type: object
           not:
             required: [isolationIntent]
+    ProtectedMcpServerInput:
+      description: >-
+        MCP catalog entry admitted on protected `POST /sessions` requests.
+        Only the platform-attested `maister_facade` (`stdio` without `command`,
+        `args`, or `distribution`) and approved HTTPS `http` servers are allowed.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [name, platformOrigin, transport, env]
+          properties:
+            name:
+              type: string
+              enum: [maister]
+            platformOrigin:
+              type: string
+              enum: [maister_facade]
+            transport:
+              type: string
+              enum: [stdio]
+            env:
+              type: object
+              maxProperties: 64
+              additionalProperties: { $ref: "#/components/schemas/McpValue" }
+        - type: object
+          additionalProperties: false
+          required: [name, transport, url]
+          properties:
+            name:
+              type: string
+              minLength: 1
+              maxLength: 128
+            transport:
+              type: string
+              enum: [http]
+            url:
+              type: string
+              maxLength: 2048
+              pattern: '^https://.+'
     ProtectedStartSessionRequest:
-      description: (Implemented — `execution.isolation.v1`) Protected `session.create` payload requiring `isolationIntent`.
+      description: (Implemented — `execution.isolation.v1`) Protected `session.create` payload requiring `isolationIntent` and protected MCP variants.
       allOf:
         - $ref: "#/components/schemas/StartSessionRequestBase"
         - type: object
           required: [isolationIntent]
+          properties:
+            mcpServers:
+              type: array
+              maxItems: 32
+              items:
+                $ref: "#/components/schemas/ProtectedMcpServerInput"
     SessionIsolationPolicy:
       type: object
       additionalProperties: false
@@ -7402,9 +7451,27 @@ components:
                 isolationApplied:
                   $ref: "#/components/schemas/SessionIsolationApplied"
         - properties:
+            eventType: { type: string, enum: [session.command] }
+            payloadSchema: { type: string, enum: [maister.session.command.v2] }
+            payload: { $ref: "#/components/schemas/SessionCommandPayloadV2" }
+          oneOf:
+            - properties:
+                hostSessionId: { type: string, pattern: '^[A-Za-z0-9._-]{1,128}$' }
+                payload:
+                  type: object
+                  properties:
+                    kind: { type: string, enum: [session.prompt] }
+            - properties:
+                hostSessionId: { type: string, nullable: true, enum: [null] }
+                payload:
+                  type: object
+                  properties:
+                    kind: { type: string, enum: [session.create] }
+                    phase: { type: string, enum: [rejected] }
+        - properties:
             payloadSchema:
               not:
-                enum: [maister.session.created.v2]
+                enum: [maister.session.created.v2, maister.session.command.v2]
             payload:
               type: object
               not:
@@ -8891,6 +8958,41 @@ components:
         Reconstruct semantic output only from matching sourceCommandId events
         in this exact fenced session span and verified original content objects.
         Retain the span and objects through owner application and retirement.
+    SessionCommandPayloadV2:
+      type: object
+      additionalProperties: false
+      required: [commandId, kind, phase, sourceCommandId, requestSchema, requestSha256, terminal]
+      oneOf:
+        - properties:
+            kind: { type: string, enum: [session.prompt] }
+        - properties:
+            kind: { type: string, enum: [session.create] }
+            phase: { type: string, enum: [rejected] }
+            terminal: { $ref: '#/components/schemas/CommandTerminalEvidenceV2' }
+          not:
+            anyOf:
+              - required: [sourceMonotonicId]
+              - required: [sessionName]
+              - required: [nodeAttemptId]
+      properties:
+        commandId: { type: string, format: uuid }
+        kind: { type: string, enum: [session.prompt, session.create] }
+        phase: { type: string, enum: [accepted, completed, rejected] }
+        sourceCommandId: { type: string, format: uuid }
+        sourceMonotonicId: { type: integer, minimum: 0, maximum: 9007199254740991 }
+        sessionName: { type: string, minLength: 1, maxLength: 128 }
+        nodeAttemptId: { type: string, format: uuid }
+        requestSchema: { type: string, enum: [maister.command.request.v2] }
+        requestSha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+        terminal:
+          type: object
+          nullable: true
+          allOf: [{ $ref: '#/components/schemas/CommandTerminalEvidenceV2' }]
+      description: |
+        Wire payload for `maister.session.command.v2` events emitted by
+        `commandReceiptPayloadV2`. A protected `session.create` publishes only
+        a rejected command with a null outer `hostSessionId` and nested
+        `CommandTerminalEvidenceV2`.
     CommandTerminalEvidenceV2:
       x-implementation-status: Designed
       type: object
@@ -8910,6 +9012,7 @@ components:
           properties:
             output: { $ref: '#/components/schemas/CommandOutputReferenceV2' }
         error:
+          type: object
           nullable: true
           allOf: [{ $ref: '#/components/schemas/SupervisorErrorBody' }]
       description: |
@@ -8937,6 +9040,7 @@ components:
         httpStatus: { type: integer, minimum: 100, maximum: 599 }
         receivedAt: { type: string, format: date-time }
         terminal:
+          type: object
           nullable: true
           allOf: [{ $ref: '#/components/schemas/CommandTerminalEvidenceV2' }]
         isolationRetirement:

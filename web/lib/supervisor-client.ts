@@ -23,7 +23,7 @@ import type {
   WorkspaceRevisionObservation,
   WorkspaceSourceRefPage,
 } from "../../runtime/workspace-prepare";
-import type { WorkspaceCommandReceipt, WorkspaceCommandRequest, WorkspaceDiffQuery, WorkspaceEvidenceObject, WorkspaceLogQuery, WorkspaceMaterializeRequest, WorkspacePrepareRequest, WorkspaceStatus, WorkspaceWorkloadRequest, WorkspaceCancelWorkloadRequest } from "../../runtime/workspace-prepare";
+import type { WorkspaceCommandReceipt, WorkspaceCommandRequest, WorkspaceDiffQuery, WorkspaceEvidenceObject, WorkspaceLogQuery, WorkspaceMaterializeRequest, WorkspacePrepareRequest, WorkspaceStatus, WorkspaceWorkloadRequest, WorkspaceCancelWorkloadRequest, WorkspaceWorkloadRetirementReceipt } from "../../runtime/workspace-prepare";
 import type { WorkspaceIntegrityRequest } from "../../runtime/operational-workspace";
 import type { WorkspaceAttachmentCapture, WorkspaceAttachmentSeal, WorkspaceChangePreview, WorkspaceChangeQuery, WorkspaceFileMediaQuery } from "../../runtime/workspace-change-preview";
 import type { WorkspacePullRequestQuery, WorkspacePullRequestStatus } from "../../runtime/workspace-prepare";
@@ -112,6 +112,7 @@ import {
   WorkspaceMediaEvidenceSchema,
   WorkspacePrepareAcceptanceSchema,
   WorkspaceCommandReceiptSchema,
+  WorkspaceWorkloadRetirementReceiptSchema,
   WorkspaceEvidenceObjectSchema,
   WorkspaceAttachmentSealSchema,
   WorkspaceOutputVerificationResponseSchema,
@@ -2466,6 +2467,28 @@ export async function getWorkspaceCommandReceipt(
   }
 }
 
+export async function getWorkspaceCommandRetirementReceipt(
+  commandId: string,
+): Promise<WorkspaceWorkloadRetirementReceipt | null> {
+  try {
+    const res = await request<unknown>({
+      method: "GET",
+      path: `/v1/commands/${encodeURIComponent(commandId)}`,
+      ctx: "getWorkspaceCommandRetirementReceipt",
+      fallbackCode: "ACP_PROTOCOL",
+      timeoutMs: ADMIN_READ_TIMEOUT_MS,
+    });
+    const receipt = WorkspaceWorkloadRetirementReceiptSchema.safeParse(res.body);
+    if (!receipt.success || receipt.data.commandId !== commandId)
+      throw new MaisterError("ACP_PROTOCOL", "Selected host returned an invalid workspace receipt");
+
+    return receipt.data;
+  } catch (error) {
+    if (httpStatusOf(error) === 404) return null;
+    throw error;
+  }
+}
+
 /** ADR-167 D5 amendment: the raw span body; the transport validates it. */
 export async function readRuntimeEventSpan(input: {
   streamId: string;
@@ -2516,6 +2539,22 @@ export async function retireCommand(
     path: `/commands/${encodeURIComponent(commandId)}/retirement`,
     body: proof,
     ctx: "retireCommand",
+    fallbackCode: "PRECONDITION",
+    timeoutMs: ADMIN_READ_TIMEOUT_MS,
+  });
+
+  return res.body;
+}
+
+export async function retireWorkspaceCommand(
+  commandId: string,
+  proof: CommandRetirementRequest,
+): Promise<CommandRetirementAck> {
+  const res = await request<CommandRetirementAck>({
+    method: "POST",
+    path: `/v1/commands/${encodeURIComponent(commandId)}/retirement`,
+    body: proof,
+    ctx: "retireWorkspaceCommand",
     fallbackCode: "PRECONDITION",
     timeoutMs: ADMIN_READ_TIMEOUT_MS,
   });

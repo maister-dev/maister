@@ -727,22 +727,31 @@ export function createWorkspaceReceiptCoordinator(
       binding.operationId === WORKSPACE_RUN_OPERATION
     ) {
       const workspace = state.getWorkspace(binding.target.handle);
+      const isProtected = "isolationIntent" in request.payload;
 
-      if (
-        workspace?.runId === owner.runId &&
-        state.isolation.hasWorkspaceHold(
-          workspaceIsolationKey(workspace.realPath),
+      if (workspace?.runId === owner.runId) {
+        const physicalKey = workspaceIsolationKey(workspace.realPath);
+
+        if (
+          state.isolation.hasWorkspaceHold(physicalKey) ||
+          (isProtected &&
+            (state.hasActiveWorkspaceWorkload(physicalKey, {
+              realPath: workspace.realPath,
+            }) ||
+              state.hasActiveSessionProcessForWorkspace(workspace.realPath)))
         )
-      )
-        return reply
-          .status(409)
-          .send(
-            refusal(
-              "CONFLICT",
-              "workspace_in_use",
-              "An isolated scope still owns the workspace",
-            ),
-          );
+          return reply
+            .status(409)
+            .send(
+              refusal(
+                "CONFLICT",
+                "workspace_in_use",
+                isProtected
+                  ? "Another isolated scope, session, or workspace workload already owns this workspace"
+                  : "An isolated scope still owns the workspace",
+              ),
+            );
+      }
     }
     let qualification: PreparedOfflineWorkspaceCommand | undefined;
 
@@ -923,16 +932,13 @@ export function createWorkspaceReceiptCoordinator(
       } catch (error) {
         if (
           isSupervisorError(error) &&
-          error.details?.reason === "workspace_workload_cancelled"
+          (error.details?.reason === "workspace_workload_cancelled" ||
+            error.details?.reason === "workspace_in_use")
         )
           return reply
             .status(409)
             .send(
-              refusal(
-                "CONFLICT",
-                "workspace_workload_cancelled",
-                error.message,
-              ),
+              refusal("CONFLICT", error.details.reason, error.message),
             );
         throw error;
       }

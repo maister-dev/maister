@@ -218,10 +218,20 @@ export async function executeQualifiedProtectedCreate(
       ? state.isolation.hasOtherWorkspaceHold(physicalKey, ownExecutionId)
       : state.isolation.hasWorkspaceHold(physicalKey);
 
-    if (heldByOther || state.hasActiveWorkspaceWorkload(physicalKey))
+    if (
+      heldByOther ||
+      state.hasActiveWorkspaceGitOperation(workspace.realPath, command.id) ||
+      state.hasActiveWorkspaceWorkload(physicalKey, {
+        realPath: workspace.realPath,
+      }) ||
+      state.hasActiveSessionProcessForWorkspace(
+        workspace.realPath,
+        command.id,
+      )
+    )
       throw new SupervisorError(
         "CONFLICT",
-        "Another isolated scope or workspace workload already owns this physical workspace",
+        "Another isolated scope, session, or workspace workload already owns this physical workspace",
         { details: { reason: "workspace_in_use" } },
       );
 

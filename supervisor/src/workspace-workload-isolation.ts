@@ -94,6 +94,7 @@ export function prepareOfflineWorkspaceCommand(
     retained?.preparationMode !== "ownWorktree" ||
     retained.generation !== generation ||
     retained.operationClaimId !== null ||
+    state.hasActiveWorkspaceGitOperation(workspace.realPath, request.command.id) ||
     retained.materializationGeneration !== request.payload.inputGeneration ||
     retained.materializationDigest !== request.payload.inputDigest ||
     fence?.assignmentId !== assignment.assignmentId ||

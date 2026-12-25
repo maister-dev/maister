@@ -115,6 +115,42 @@ describe("offline agent isolation authority", () => {
     ).toMatchObject({ required: false });
   });
 
+  it("R4-08: allows drain revalidation for retained required offline sessions while still rejecting new admission", () => {
+    const authorization = resolveOfflineAgentAuthority(input);
+    const drainingSettings: LoadedRunnerIsolationSettings = {
+      admissionState: "drain",
+      platform: { policy: null, revision: 0 },
+      project: {
+        id: input.projectId,
+        revision: 1,
+        policy: { required: true },
+      },
+      runners: new Map([
+        [runner.id, { id: runner.id, policy: null, revision: 0 }],
+      ]),
+    };
+    const slot = {
+      slotKey: "default",
+      runner,
+      workspace: input.workspace,
+      authorization,
+      executionPolicy: { preset: "supervised" },
+    } as const;
+
+    expect(() =>
+      offlineAgentIsolationDecision(drainingSettings, slot),
+    ).toThrow(
+      expect.objectContaining({
+        details: { reason: "launch_isolation_unavailable" },
+      }),
+    );
+    expect(
+      offlineAgentIsolationDecision(drainingSettings, slot, {
+        allowDrain: true,
+      }),
+    ).toMatchObject({ required: true, runnerId: runner.id });
+  });
+
   it("binds the assigned worktree without granting external tools or network", () => {
     const resolved = resolveOfflineAgentAuthority(input);
 

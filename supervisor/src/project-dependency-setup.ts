@@ -124,10 +124,20 @@ async function reconcileSetupWriter(
       writer.hostId === claim.hostId
     ) {
       const receipt = state.projectOperations.lookup(writer);
+      const scope = state.isolation.getOperation(writer.operationId);
+      const unverifiedAutoRejection =
+        receipt?.phase === "rejected" &&
+        (receipt.error?.reason === "source_unavailable" ||
+          (scope !== null &&
+            scope.retirement_kind === "os_boot_changed" &&
+            scope.applied_at === null));
 
       if (
         receipt &&
-        ["completed", "rejected", "retired"].includes(receipt.phase)
+        ["completed", "rejected", "retired"].includes(receipt.phase) &&
+        !unverifiedAutoRejection &&
+        !state.isolation.hasOperationHold(writer.operationId) &&
+        !state.isolation.hasWorkspaceHold(claim.physicalKey)
       ) {
         await unlink(owner);
 
@@ -460,12 +470,6 @@ async function applySetup(
         if (ownerCreated && !executed)
           await unlink(owner).catch(() => undefined);
         if (
-          protectedResult?.completion.retirement &&
-          state.isolation.getOperation(claim.operationId)?.phase !== "retired"
-        ) {
-          // Scope already proved empty; retire instead of holding an empty scope.
-          state.isolation.retire(protectedResult.completion.retirement);
-        } else if (
           state.isolation.getOperation(claim.operationId)?.phase !== "retired"
         ) {
           isolation?.hold();

@@ -126,7 +126,7 @@ test("P1-10 published OpenAPI, AsyncAPI, and Stage C schemas accept unmodified p
   const stageCExamples = YAML.parse(read("docs/api/stage-c-workspace-examples.yaml"));
 
   const supAjv = addFormats(new Ajv({ strict: true, strictRequired: false }));
-  supAjv.addVocabulary(["components", "example", "paths", "x-designed-execution-isolation-schema"]);
+  supAjv.addVocabulary(["components", "example", "paths", "x-designed-execution-isolation-schema", "x-implementation-status"]);
   supAjv.addSchema({ components: supervisor.components, paths: supervisor.paths }, "sup");
 
   const asyncAjv = addFormats(new Ajv({ strict: false }));
@@ -281,7 +281,7 @@ test("R2-12 published OpenAPI and AsyncAPI schemas match production supervisor Z
   const ext = YAML.parse(read("docs/api/external/operations.openapi.yaml"));
 
   const supAjv = addFormats(new Ajv({ strict: true, strictRequired: false }));
-  supAjv.addVocabulary(["components", "example", "paths", "x-designed-execution-isolation-schema"]);
+  supAjv.addVocabulary(["components", "example", "paths", "x-designed-execution-isolation-schema", "x-implementation-status"]);
   supAjv.addSchema({ components: supervisor.components, paths: supervisor.paths }, "sup");
 
   const asyncAjv = addFormats(new Ajv({ strict: false }));
@@ -293,14 +293,19 @@ test("R2-12 published OpenAPI and AsyncAPI schemas match production supervisor Z
   const extAjv = addFormats(new Ajv({ strict: false }));
   extAjv.addSchema({ components: ext.components, paths: ext.paths }, "ext");
 
-  // 1. POST /sessions publishes conditional X-Maister-Workload-Web-Origin header.
+  // 1. POST /sessions publishes HTTPS-only X-Maister-Workload-Web-Origin header (R4-15).
   const createParams = supervisor.paths["/sessions"].post.parameters ?? [];
+  const webOriginParam = createParams.find(
+    (p) => p.in === "header" && p.name === "X-Maister-Workload-Web-Origin",
+  );
   assert.ok(
-    createParams.some(
-      (p) => p.in === "header" && p.name === "X-Maister-Workload-Web-Origin",
-    ),
+    webOriginParam,
     "POST /sessions must publish X-Maister-Workload-Web-Origin header",
   );
+  const webOriginPattern = new RegExp(webOriginParam.schema.pattern);
+  assert.equal(webOriginPattern.test("https://maister.example.invalid"), true);
+  assert.equal(webOriginPattern.test("http://maister.example.invalid"), false);
+  assert.equal(webOriginPattern.test("https://maister.example.invalid/path"), false);
 
   // 2. Production session.create with autoApprovePermissions:false and empty enforcementProfile.tools.allow:[] validates.
   const { legacyCreate, protectedCreate } = profile["x-examples"];
@@ -315,6 +320,84 @@ test("R2-12 published OpenAPI and AsyncAPI schemas match production supervisor Z
     }),
     true,
     JSON.stringify(supAjv.errors),
+  );
+  // R4-15: ProtectedCreateSessionCommand admits maister_facade without command and HTTPS http MCPs,
+  // while rejecting command/args on maister_facade, generic stdio servers, and http:// URLs.
+  assert.equal(
+    supAjv.validate(createReqRef, {
+      ...protectedCreate.request,
+      payload: {
+        ...protectedCreate.request.payload,
+        mcpServers: [
+          {
+            name: "maister",
+            platformOrigin: "maister_facade",
+            transport: "stdio",
+            env: { MAISTER_API_BASE_URL: "https://maister.example.invalid" },
+          },
+          {
+            name: "docs",
+            transport: "http",
+            url: "https://mcp.example.invalid/mcp",
+          },
+        ],
+      },
+    }),
+    true,
+    JSON.stringify(supAjv.errors),
+  );
+  assert.equal(
+    supAjv.validate(createReqRef, {
+      ...protectedCreate.request,
+      payload: {
+        ...protectedCreate.request.payload,
+        mcpServers: [
+          {
+            name: "maister",
+            platformOrigin: "maister_facade",
+            transport: "stdio",
+            command: "/usr/bin/env",
+            env: {},
+          },
+        ],
+      },
+    }),
+    false,
+    "protected maister_facade must reject command",
+  );
+  assert.equal(
+    supAjv.validate(createReqRef, {
+      ...protectedCreate.request,
+      payload: {
+        ...protectedCreate.request.payload,
+        mcpServers: [
+          {
+            name: "docs",
+            transport: "http",
+            url: "http://mcp.example.invalid/mcp",
+          },
+        ],
+      },
+    }),
+    false,
+    "protected http MCP must require https://",
+  );
+  assert.equal(
+    supAjv.validate(createReqRef, {
+      ...protectedCreate.request,
+      payload: {
+        ...protectedCreate.request.payload,
+        mcpServers: [
+          {
+            name: "custom",
+            transport: "stdio",
+            command: "/usr/local/bin/mcp",
+          },
+        ],
+      },
+    }),
+    false,
+    "protected session must reject generic stdio MCP",
   );
   assert.equal(
     supAjv.validate(createReqRef, {
@@ -353,7 +436,7 @@ test("R2-12 published OpenAPI and AsyncAPI schemas match production supervisor Z
     JSON.stringify(supAjv.errors),
   );
 
-  // 4. RuntimeEventEnvelope strictly discriminates maister.session.created.v2 vs v1 in BOTH OpenAPI and AsyncAPI.
+  // 4. RuntimeEventEnvelope strictly discriminates maister.session.created.v2, maister.session.command.v2 (R4-14), and v1 in BOTH OpenAPI and AsyncAPI.
   const v2Event = protectedCreate.event;
   const v2MissingProof = {
     ...v2Event,
@@ -366,6 +449,47 @@ test("R2-12 published OpenAPI and AsyncAPI schemas match production supervisor Z
     ...v2MissingProof,
     payloadSchema: "maister.session.created.v1",
   };
+  const validCmdV2Reject = {
+    ...v2Event,
+    eventId: "22222222-2222-4222-8222-222222222222",
+    sequence: "2",
+    hostSessionId: null,
+    eventType: "session.command",
+    payloadSchema: "maister.session.command.v2",
+    payload: {
+      commandId: protectedCreate.request.command.id,
+      kind: "session.create",
+      phase: "rejected",
+      sourceCommandId: protectedCreate.request.command.id,
+      requestSchema: "maister.command.request.v2",
+      requestSha256: protectedCreate.receipt.requestSha256,
+      terminal: {
+        outcomeVersion: 2,
+        status: "failed",
+        eventId: "22222222-2222-4222-8222-222222222222",
+        streamId: v2Event.streamId,
+        sequence: "2",
+        result: null,
+        error: {
+          code: "PRECONDITION",
+          message: "Protected create refused before process start",
+          details: { reason: "isolation_unavailable" },
+        },
+      },
+    },
+  };
+  const legacyFlatCmdV2 = {
+    ...validCmdV2Reject,
+    payload: {
+      commandId: protectedCreate.request.command.id,
+      kind: "session.create",
+      phase: "rejected",
+      httpStatus: 409,
+      requestSha256: protectedCreate.receipt.requestSha256,
+      result: null,
+      error: { code: "PRECONDITION", message: "Flat legacy payload" },
+    },
+  };
 
   for (const [label, ajv, ref] of [
     ["supervisor.openapi", supAjv, "sup#/components/schemas/RuntimeEventEnvelope"],
@@ -376,6 +500,27 @@ test("R2-12 published OpenAPI and AsyncAPI schemas match production supervisor Z
     assert.equal(ajv.validate(ref, v2NullSession), false, `${label}: v2 with null hostSessionId must fail`);
     assert.equal(ajv.validate(ref, v1WithProof), false, `${label}: v1 with isolationApplied must fail`);
     assert.equal(ajv.validate(ref, v1WithoutProof), true, `${label}: v1 without isolationApplied must pass`);
+    assert.equal(ajv.validate(ref, validCmdV2Reject), true, `${label}: real session.command.v2 rejection must pass (${JSON.stringify(ajv.errors)})`);
+    assert.equal(ajv.validate(ref, legacyFlatCmdV2), false, `${label}: flat v1-style session.command.v2 rejection must fail`);
+  }
+
+  // R4-17: Web settings routes expose explicit ExecutionIsolationSettingsError 409 conflict responses.
+  const isolationConflict409 = {
+    code: "CONFLICT",
+    message: "Execution isolation settings have changed",
+    details: { reason: "isolation_settings_revision_changed" },
+  };
+  for (const routeRef of [
+    "web#/components/responses/ExecutionIsolationSettingsConflict/content/application~1json/schema",
+    "web#/paths/~1api~1admin~1acp-runners/post/responses/409/content/application~1json/schema",
+    "web#/paths/~1api~1admin~1acp-runners~1{runnerId}/patch/responses/409/content/application~1json/schema",
+    "web#/paths/~1api~1projects~1{slug}~1settings/patch/responses/409/content/application~1json/schema",
+  ]) {
+    assert.equal(
+      webAjv.validate(routeRef, isolationConflict409),
+      true,
+      `${routeRef}: must accept isolation_settings_revision_changed 409 (${JSON.stringify(webAjv.errors)})`,
+    );
   }
 
   // 5. Web and External TaskLaunchOptions (legacy + V2) accept production host choices, cursor, and isolation preview.

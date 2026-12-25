@@ -16,6 +16,7 @@ import { livePreviewExecutorReady, livePreviewHttpResponse, readLivePreviewConta
 import { createLivePreviewSockets } from "./live-preview-sockets";
 import { grantLinuxPreviewReadAccess } from "./prepare-owned-workspace";
 import { SupervisorError } from "./types";
+import { verifyWorkspaceFileRoot } from "./workspace-file-root";
 
 const startSchema = z.strictObject({
   runId: z.string().min(1).max(128),
@@ -115,22 +116,47 @@ export function registerLivePreviewApi(app: FastifyInstance, state: HostState, w
         await authorizeStart();
         const resolved = workspaces.resolveForSession(input.workspaceId, { stepId: "live-preview" });
         const workspace = state.getWorkspaceExecutionState(input.workspaceId);
-        if (resolved.runId !== input.runId || !workspace?.materializationDigest)
+        const workspaceRow = state.getWorkspace(input.workspaceId);
+        if (resolved.runId !== input.runId || !workspace?.materializationDigest || !workspaceRow)
           throw refusal("Live preview no longer owns the selected workspace");
+        if (workspaceRow.fileRoots?.workspace) {
+          await verifyWorkspaceFileRoot(workspaceRow.fileRoots.workspace);
+        }
+        const worktreePath = workspaceRow.realPath || resolved.cwd;
         try {
           if (
             process.platform === "linux" &&
-            state.getWorkspace(input.workspaceId)?.kind === "git_worktree"
+            workspaceRow.kind === "git_worktree" &&
+            (workspace.preparationMode === "ownWorktree" ||
+              workspace.preparationMode === "readOnlyCheckout" ||
+              workspace.preparationMode === "sharedWorktree")
           ) {
-            const grant = await grantLinuxPreviewReadAccess(resolved.cwd);
-            if (grant.truncated) {
+            const grant = await grantLinuxPreviewReadAccess(worktreePath, {
+              expectedRoot: workspaceRow.fileRoots?.workspace,
+            });
+            if (!grant.granted || grant.truncated) {
+              request.log.warn(
+                {
+                  leaseId,
+                  runId: input.runId,
+                  workspaceId: input.workspaceId,
+                  granted: grant.granted,
+                  truncated: grant.truncated,
+                  rejectedReason: grant.rejectedReason ?? null,
+                },
+                "live-preview-permission-grant-refused",
+              );
               throw refusal(
-                "Live preview workspace exceeded the maximum permission normalization entry limit",
+                grant.truncated
+                  ? "Live preview workspace exceeded the maximum permission normalization entry limit"
+                  : grant.rejectedReason === "multiply_linked_file"
+                    ? "Live preview workspace contains a multiply linked file"
+                    : "Live preview workspace failed permission confinement checks",
               );
             }
           }
           const receipt = await startLivePreviewContainer({
-            leaseId, worktree: resolved.cwd, profile: input.profile, expiresAt: input.expiresAt,
+            leaseId, worktree: worktreePath, profile: input.profile, expiresAt: input.expiresAt,
             signal: abort.signal, authorizeStart,
           });
           await authorizeStart();

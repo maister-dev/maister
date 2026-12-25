@@ -675,6 +675,36 @@ const WorkspaceWorkloadReceiptSchema = z.discriminatedUnion("phase", [
   workloadRejected.extend(workloadRetirement),
   workloadIndeterminate.extend(workloadRetirement),
 ]);
+export const RetiredWorkspaceWorkloadReceiptSchema = z
+  .object({
+    ...materialization,
+    operationId: z.literal("stageCRunWorkload"),
+    target: workspaceTarget,
+    owner: assignmentOwner,
+    isolationRetirement: z
+      .unknown()
+      .transform((value, ctx) => {
+        try {
+          return parseIsolationRetirement(value);
+        } catch {
+          ctx.addIssue({
+            code: "custom",
+            message: "Invalid isolation retirement proof",
+          });
+
+          return z.NEVER;
+        }
+      }),
+    phase: z.enum(["completed", "rejected"]),
+    streamId: z.string().uuid().nullable(),
+    eventId: z.string().uuid().nullable(),
+    retired: z.literal(true),
+  })
+  .strict();
+export const WorkspaceWorkloadRetirementReceiptSchema = z.union([
+  WorkspaceWorkloadReceiptSchema,
+  RetiredWorkspaceWorkloadReceiptSchema,
+]);
 export const WorkspaceCommandReceiptSchema = z.union([
   WorkspacePrepareReceiptSchema,
   WorkspaceMaterializationReceiptSchema,

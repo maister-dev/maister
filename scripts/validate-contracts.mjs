@@ -14,7 +14,10 @@ import addFormats from "ajv-formats";
 
 import { validateOperationManifest } from "../mcp/src/operation-manifest.ts";
 import { canonicalCommandJson } from "../runtime/command-json.ts";
-import { parseCommandReceiptV2 } from "../runtime/command-evidence.ts";
+import {
+  parseCommandEventPayloadV2,
+  parseCommandReceiptV2,
+} from "../runtime/command-evidence.ts";
 import { EXECUTION_HOST_CAPABILITY_VARY, EXECUTION_ISOLATION_HEADER } from "../runtime/execution-host-address.ts";
 import { MAX_HOST_OPERATIONS } from "../runtime/execution-host-profile.ts";
 import { HOST_CONTROL_MAX_BYTES, HOST_WSS_MAX_BYTES } from "../runtime/execution-host-reads.ts";
@@ -1024,6 +1027,15 @@ function validateIsolationWebExamples(ajv, legacy) {
     if (status !== 422 || ajv.validate(schema("SettingsPatch"), request.isolation))
       throw new Error(`${key}: invalid timeout must be rejected`);
   }
+  if (examples.projectEdit.request.isolation.value?.required === true)
+    throw new Error("projectEdit success example must not require disabled isolation");
+  expectIsolationFields(examples.requiredUnavailable, { status: 409 }, "requiredUnavailable");
+  checkIsolationExample(ajv, schema("SettingsPatch"), examples.requiredUnavailable.request.isolation);
+  checkIsolationExample(ajv, schema("SettingsError"), examples.requiredUnavailable.response);
+  expectIsolationFields(examples.requiredUnavailable.response, {
+    code: "CONFLICT",
+    details: { reason: "isolation_settings_unavailable" },
+  }, "requiredUnavailable");
   for (const area of ["settings", "admission"]) {
     for (const response of Object.values(design[area].responses)) {
       const media = response.content["application/json"];
@@ -1118,7 +1130,7 @@ export function validateExecutionIsolationContract(
   const check = (name, value) => checkIsolationExample(ajv, `${$id}#/definitions/${name}`, value);
   // Existing create and launch schemas declare properties above their nested 'not: required' clauses.
   const legacy = addFormats(new Ajv({ strict: true, strictRequired: false }));
-  legacy.addVocabulary(["components", "example", "paths", "x-designed-execution-isolation-schema"]);
+  legacy.addVocabulary(["components", "example", "paths", "x-designed-execution-isolation-schema", "x-implementation-status"]);
   legacy.addSchema({ components: supervisor.components, paths: supervisor.paths }, "supervisor");
   const host = (name, value) => checkIsolationExample(legacy, "supervisor#/components/schemas/" + name, value);
   const hostCreateRequest = "supervisor#/paths/~1sessions/post/requestBody/content/application~1json/schema";
@@ -1189,10 +1201,12 @@ export function validateExecutionIsolationContract(
   host("RuntimeEventEnvelope", event);
   checkIsolationExample(asyncEventsAjv, "async-events#/components/schemas/RuntimeEventEnvelope", event);
   // Validate a real pre-launch protected create rejection event (maister.session.command.v2)
-  // carrying sessionCreateQuiescence against both OpenAPI and AsyncAPI contracts.
+  // matching supervisor/src/command-event.ts (commandReceiptPayloadV2) against both
+  // OpenAPI, AsyncAPI, and runtime parseCommandEventPayloadV2 contracts.
+  const preLaunchRejectionEventId = "22222222-2222-4222-8222-222222222222";
   const preLaunchRejectionEvent = {
     ...event,
-    eventId: "22222222-2222-4222-8222-222222222222",
+    eventId: preLaunchRejectionEventId,
     sequence: "2",
     hostSessionId: null,
     eventType: "session.command",
@@ -1201,20 +1215,33 @@ export function validateExecutionIsolationContract(
       commandId: command.id,
       kind: "session.create",
       phase: "rejected",
-      httpStatus: 409,
+      sourceCommandId: command.id,
+      requestSchema: "maister.command.request.v2",
       requestSha256,
-      result: null,
-      error: {
-        code: "PRECONDITION",
-        message: "Protected create refused before process start",
-        details: {
-          reason: "isolation_unavailable",
-          sessionCreateQuiescence: { version: 1, process: "not_started" },
+      terminal: {
+        outcomeVersion: 2,
+        status: "failed",
+        eventId: preLaunchRejectionEventId,
+        streamId: event.streamId,
+        sequence: "2",
+        result: null,
+        error: {
+          code: "PRECONDITION",
+          message: "Protected create refused before process start",
+          details: {
+            reason: "isolation_unavailable",
+            sessionCreateQuiescence: { version: 1, process: "not_started" },
+          },
         },
       },
-      completedAt: event.emittedAt,
     },
   };
+  parseCommandEventPayloadV2(preLaunchRejectionEvent.payload, {
+    eventId: preLaunchRejectionEvent.eventId,
+    streamId: preLaunchRejectionEvent.streamId,
+    sequence: preLaunchRejectionEvent.sequence,
+    hostSessionId: preLaunchRejectionEvent.hostSessionId,
+  });
   host("RuntimeEventEnvelope", preLaunchRejectionEvent);
   checkIsolationExample(asyncEventsAjv, "async-events#/components/schemas/RuntimeEventEnvelope", preLaunchRejectionEvent);
   expectIsolationFields(event, { hostKey, hostBootId: target.bootId, runId, assignmentId, assignmentEpoch,

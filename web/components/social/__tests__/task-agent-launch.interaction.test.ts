@@ -1010,6 +1010,60 @@ it("R2-16 restricts legacy Flow-agent launches to direct hosts and paginates enr
     placement: { kind: "pinned", executionHostId: "enrolled-2" },
   });
 
+  // R4-12: selecting a page-2 host, closing, and reopening MUST reset host choice
+  // alongside extraHosts so preview and submit match the visible project default.
+  await act(async () => root.unmount());
+  sessionStorage.clear();
+  agentFetcher.mockClear();
+  root = createRoot(container);
+  await act(async () =>
+    root.render(
+      createElement(TaskAgentActions, {
+        slug: "demo",
+        taskId: "task-1",
+        taskNumber: 1,
+        showSendToTriage: false,
+        labels,
+        agents: [
+          {
+            id: "core:helper",
+            name: "Helper",
+            flowRef: null,
+            kind: "code_delivery",
+            workspace: "worktree",
+          },
+        ],
+      }),
+    ),
+  );
+  await click("Run agent");
+  await click("launch.executionHostMore");
+  await chooseSelectOption("launch.executionHost", "Enrolled Page 2");
+  expect(container.textContent).toContain("Enrolled Page 2");
+
+  // Close and reopen the launch popover.
+  await click("Run agent");
+  agentFetcher.mockClear();
+  await click("Run agent");
+
+  // Preview on reopen must NOT query executionHostId=enrolled-2, and because
+  // the default host is ineligible in this fixture, Launch is disabled instead
+  // of silently submitting the hidden page-2 host.
+  const reopenOptionsCalls = agentFetcher.mock.calls.filter(([url]) =>
+    String(url).startsWith("/api/task-launch-intents/options"),
+  );
+
+  expect(reopenOptionsCalls.length).toBeGreaterThan(0);
+  for (const [url] of reopenOptionsCalls) {
+    expect(String(url)).not.toContain("executionHostId=enrolled-2");
+  }
+  expect(container.textContent).not.toContain("Enrolled Page 2");
+  const reopenLaunchButton = [...container.querySelectorAll("button")].find(
+    (button) => button.textContent?.trim() === "launch.createRun",
+  );
+
+  expect(reopenLaunchButton?.disabled).toBe(true);
+
   // Fresh mount to verify revocation on a later host page evicts previously disclosed hosts and disables Launch.
   await act(async () => root.unmount());
   sessionStorage.clear();

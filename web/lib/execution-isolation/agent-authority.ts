@@ -177,6 +177,7 @@ export function offlineAgentIsolationDecision(
       ...slot.authorization,
     },
     slot.workspace,
+    options,
   );
 
   if (

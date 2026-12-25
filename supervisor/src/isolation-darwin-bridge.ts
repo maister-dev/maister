@@ -119,7 +119,13 @@ export function createDurableDarwinScopeOwner(
       adopted.releasedAt !== null ||
       adopted.realPath !== workspace.realPath ||
       state.isolation.hasOtherWorkspaceHold(physicalKey, proof.executionId) ||
-      state.hasActiveWorkspaceWorkload(physicalKey) ||
+      state.hasActiveWorkspaceWorkload(physicalKey, {
+        realPath: workspace.realPath,
+      }) ||
+      state.hasActiveSessionProcessForWorkspace(
+        workspace.realPath,
+        commandId,
+      ) ||
       execution?.generation !== generation ||
       execution.operationClaimId !== null
     ) {

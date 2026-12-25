@@ -8,13 +8,43 @@ BEGIN
   IF TG_OP = 'UPDATE' AND OLD.kind IN (
     'workspace.prepare', 'workspace.materialize', 'workspace.run', 'workspace.cancel',
     'workspace.integrity.capture', 'workspace.integrity.advance', 'workspace.integrity.verify'
-  ) AND
-    ROW(OLD.id, OLD.kind, OLD.created_at, OLD.run_id, OLD.execution_host_id, OLD.execution_assignment_id,
-      OLD.assignment_epoch, OLD.target_session_id, OLD.payload) IS DISTINCT FROM
-    ROW(NEW.id, NEW.kind, NEW.created_at, NEW.run_id, NEW.execution_host_id, NEW.execution_assignment_id,
-      NEW.assignment_epoch, NEW.target_session_id, NEW.payload) THEN
-    RAISE EXCEPTION 'Workspace preparation command inputs are immutable'
-      USING ERRCODE = '23514', CONSTRAINT = 'workspace_prepare_command_immutable';
+  ) THEN
+    IF ROW(OLD.id, OLD.kind, OLD.created_at, OLD.run_id, OLD.execution_host_id, OLD.execution_assignment_id,
+      OLD.assignment_epoch, OLD.target_session_id) IS DISTINCT FROM
+      ROW(NEW.id, NEW.kind, NEW.created_at, NEW.run_id, NEW.execution_host_id, NEW.execution_assignment_id,
+        NEW.assignment_epoch, NEW.target_session_id)
+      OR (OLD.retired_at IS NOT NULL AND NEW.retired_at IS DISTINCT FROM OLD.retired_at) THEN
+      RAISE EXCEPTION 'Workspace preparation command inputs are immutable'
+        USING ERRCODE = '23514', CONSTRAINT = 'workspace_prepare_command_immutable';
+    END IF;
+    IF OLD.payload IS DISTINCT FROM NEW.payload THEN
+      IF NOT (
+        OLD.kind = 'workspace.run'
+        AND OLD.retired_at IS NULL
+        AND NEW.retired_at IS NOT NULL
+        AND OLD.state IN ('succeeded','failed','fenced')
+        AND OLD.completed_at IS NOT NULL
+        AND NEW.retired_at >= OLD.completed_at + interval '7 days'
+        AND NEW.create_intent IS NULL
+        AND NEW.request_canonical_json IS NULL
+        AND NEW.receipt_evidence IS NULL
+        AND NEW.result IS NULL
+        AND NEW.last_error IS NULL
+        AND NEW.updated_at = NEW.retired_at
+        AND ROW(NEW.state, NEW.completed_at) IS NOT DISTINCT FROM ROW(OLD.state, OLD.completed_at)
+        AND NOT (NEW.payload ? 'isolationIntent')
+        AND (NEW.payload = '{}'::jsonb
+          OR (jsonb_typeof(NEW.payload) = 'object'
+            AND (NEW.payload - 'deliveredResourceDigests') = '{}'::jsonb
+            AND jsonb_typeof(NEW.payload->'deliveredResourceDigests') = 'array'))
+        AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = OLD.run_id
+          AND r.status NOT IN ('Done','Failed','Crashed','Abandoned')
+          AND NOT (r.run_kind = 'librarian' AND r.status = 'NeedsInputIdle'))
+      ) THEN
+        RAISE EXCEPTION 'Workspace preparation command inputs are immutable'
+          USING ERRCODE = '23514', CONSTRAINT = 'workspace_prepare_command_immutable';
+      END IF;
+    END IF;
   END IF;
   IF TG_OP <> 'INSERT' THEN RETURN NEW; END IF;
   IF NEW.kind = 'workspace.prepare' AND NOT EXISTS (

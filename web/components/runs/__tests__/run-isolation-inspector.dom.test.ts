@@ -1241,3 +1241,144 @@ it("R3-14 keeps manual retry-verification POST alive across fresh initial refs a
   expect(div.textContent).toContain("Applied and verified");
   expect(div.querySelector("button")).toBeNull();
 });
+
+it("R4-13: newer server-rendered initial projection survives delayed GET and delayed retry POST responses", async () => {
+  type Deferred = {
+    resolve: (response: Response) => void;
+    reject: (reason?: unknown) => void;
+  };
+  const requests: Array<{
+    method: string;
+    signal: AbortSignal | undefined;
+    deferred: Deferred;
+  }> = [];
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      let resolve!: (response: Response) => void;
+      let reject!: (reason?: unknown) => void;
+      const promise = new Promise<Response>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+
+      requests.push({
+        method: init?.method ?? "GET",
+        signal: init?.signal ?? undefined,
+        deferred: { resolve, reject },
+      });
+
+      return promise;
+    }),
+  );
+
+  const held: RunIsolationProjection = {
+    version: 1,
+    slots: [
+      {
+        slotKey: "slot-held",
+        class: "isolated",
+        status: "verified",
+        os: "darwin",
+        workspace: "worktree",
+        retirement: "held",
+        limitingLayer: null,
+        action: "retry_verification",
+      },
+    ],
+  };
+  const retired: RunIsolationProjection = {
+    version: 1,
+    slots: [
+      {
+        slotKey: "slot-held",
+        class: "isolated",
+        status: "verified",
+        os: "darwin",
+        workspace: "worktree",
+        retirement: "verified",
+        limitingLayer: null,
+        action: null,
+      },
+    ],
+  };
+
+  div = document.createElement("div");
+  document.body.append(div);
+  root = createRoot(div);
+
+  const renderInspector = (tick: number, initialValue: RunIsolationProjection) =>
+    act(async () =>
+      root?.render(
+        withChildren(
+          InspectorVisibilityContext.Provider,
+          { value: true },
+          withChildren(
+            RunStreamValueProvider,
+            {
+              runId: "run-r413",
+              stream: {
+                events: [],
+                eventCount: tick,
+                workspaceTick: 0,
+                usageTick: 0,
+                isolationTick: tick,
+                status: "open",
+                liveness: "live",
+                lastEventId: null,
+                error: null,
+                reconnect: vi.fn(),
+              },
+            },
+            createElement(RunIsolationInspector, {
+              runId: "run-r413",
+              initial: initialValue,
+              labels: messages.run.isolation,
+              canRetryVerification: true,
+            }),
+          ),
+        ),
+      ),
+    );
+
+  // Part 1: Delayed background GET must not overwrite a newer server-rendered `initial`.
+  await renderInspector(0, held);
+  await renderInspector(1, held);
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.method).toBe("GET");
+
+  // Newer server-rendered projection arrives (retired) while GET #0 is still in flight.
+  await renderInspector(1, retired);
+  expect(div.textContent).toContain("Scope retirement verified");
+  expect(div.querySelector("button")).toBeNull();
+
+  // Delayed GET #0 resolves with stale `held` projection -> must be ignored.
+  await act(async () => {
+    requests[0]!.deferred.resolve(Response.json({ isolation: held }));
+  });
+  expect(div.textContent).toContain("Scope retirement verified");
+  expect(div.querySelector("button")).toBeNull();
+
+  // Part 2: Delayed manual retry POST must not overwrite a newer server-rendered `initial`.
+  await renderInspector(1, held);
+  const retryButton = div.querySelector("button");
+  expect(retryButton?.textContent).toContain("Retry verification");
+  await act(async () => {
+    retryButton?.click();
+  });
+  const postReq = requests.at(-1);
+  expect(postReq?.method).toBe("POST");
+
+  // Newer server-rendered `retired` arrives while POST is still in flight.
+  await renderInspector(1, retired);
+  expect(div.textContent).toContain("Scope retirement verified");
+  expect(div.querySelector("button")).toBeNull();
+
+  // Delayed POST resolves with stale `held` 202 payload -> must NOT overwrite `retired`.
+  await act(async () => {
+    postReq!.deferred.resolve(Response.json({ isolation: held }, { status: 202 }));
+  });
+  expect(div.textContent).toContain("Scope retirement verified");
+  expect(div.querySelector("button")).toBeNull();
+});

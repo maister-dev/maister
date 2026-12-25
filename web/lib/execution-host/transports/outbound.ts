@@ -1,5 +1,8 @@
 import type { ExecutionHostRead } from "../../../../runtime/execution-host-reads";
-import type { ExecutionHostTransport } from "../contracts";
+import {
+  registerWorkspaceRetirementReceiptReader,
+  type ExecutionHostTransport,
+} from "../contracts";
 import type { createExecutionHostWssGateway } from "./wss-gateway";
 
 import { readTransportCommandReceipt } from "../receipt-primitives";
@@ -12,6 +15,7 @@ import {
   WorkspaceMediaEvidenceSchema,
   WorkspaceChangeSummarySchema,
   WorkspaceCommandReceiptSchema,
+  WorkspaceWorkloadRetirementReceiptSchema,
   WorkspaceReviewFingerprintSchema,
   WorkspaceEvidenceObjectSchema,
   WorkspaceRevisionObservationSchema,
@@ -127,7 +131,7 @@ export function createOutboundExecutionHostTransport(
     return platformStatusFromSupervisorHealth(parsed.data);
   };
 
-  return {
+  const transport: ExecutionHostTransport = {
     platformStatus,
     probeProjectEnvRefs: (request) => gateway.read(hostId, request),
     resolveProjectModels: (request) => gateway.read(hostId, request),
@@ -501,4 +505,23 @@ export function createOutboundExecutionHostTransport(
       gateway.workspacePublication(hostId, envelope.command.id),
     steer: (_sessionId, envelope) => gateway.steer(hostId, envelope.command.id),
   };
+
+  registerWorkspaceRetirementReceiptReader(transport, async (commandId) => {
+    const result = await gateway.read(hostId, {
+      operation: "getWorkspaceCommandReceipt",
+      arguments: [commandId],
+    });
+
+    if (result.status === 404) return null;
+    if (result.status !== 200)
+      throw supervisorErrorToMaister(
+        result.status,
+        result.body,
+        "ACP_PROTOCOL",
+      );
+
+    return WorkspaceWorkloadRetirementReceiptSchema.parse(result.body);
+  });
+
+  return transport;
 }

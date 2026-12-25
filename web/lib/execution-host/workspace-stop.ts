@@ -380,18 +380,19 @@ export async function claimAddressedRunStop(
           (target.kind === "workspace.checkpoint" ||
             target.kind === "workspace.restore")
         ) {
-          await tx
-            .update(workspaces)
-            .set({ gitRecoveryClaim: null })
-            .where(
-              and(
-                eq(workspaces.runId, runId),
-                sql`${workspaces.gitRecoveryClaim}->>'commandId' = ${target.id}`,
-              ),
-            );
+            await tx
+              .update(workspaces)
+              .set({ gitRecoveryClaim: null })
+              .where(
+                and(
+                  eq(workspaces.runId, runId),
+                  sql`${workspaces.gitRecoveryClaim}->>'commandId' = ${target.id}`,
+                ),
+              );
         }
+        if (protectedWorkload && transitioned.changed) continue;
       }
-      if (target.kind !== "workspace.run" || protectedWorkload) continue;
+      if (target.kind !== "workspace.run") continue;
       if (!assignment.executionWorkspaceId) throw stopChanged();
       const previous = cancellations.get(target.id);
       if (previous) {

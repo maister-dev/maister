@@ -1,8 +1,9 @@
 import type { Db } from "@/lib/execution-host/db";
-import type {
-  CommandReceipt,
-  CommandRetirementAck,
-  ExecutionHostTransport,
+import {
+  registerWorkspaceRetirementReceiptReader,
+  type CommandReceipt,
+  type CommandRetirementAck,
+  type ExecutionHostTransport,
 } from "@/lib/execution-host/contracts";
 import type { CommandReceiptV2 } from "../../../../runtime/command-evidence";
 
@@ -159,6 +160,7 @@ it("IT-EDGE-ISO-15 refuses an unexpected native proof before binding a legacy cr
 async function seedProtectedCreate(
   originalStoreId = storeId,
   createdAt = new Date(),
+  options?: { workspacePolicy?: EffectiveIsolationPolicy },
 ) {
   const runId = randomUUID();
   const userId = randomUUID();
@@ -193,6 +195,16 @@ async function seedProtectedCreate(
         network: "none",
         hardLimits: [],
       },
+      ...(options?.workspacePolicy
+        ? [
+            {
+              workloadClass: "workspace_command" as const,
+              workspace: options.workspacePolicy.workspace,
+              network: options.workspacePolicy.network,
+              hardLimits: [],
+            },
+          ]
+        : []),
     ],
   };
   const capabilityDigest = isolationCapabilityDigest(capability);
@@ -271,7 +283,22 @@ async function seedProtectedCreate(
           },
         },
       ],
-      workspace: null,
+      workspace: options?.workspacePolicy
+        ? {
+            version: 1,
+            slot: "workspace_command",
+            runnerId: null,
+            required: true,
+            policy: options.workspacePolicy,
+            policyDigest: isolationPolicyDigest(options.workspacePolicy),
+            sourceRevisions: {
+              platform: 0,
+              project: { id: project.id, revision: 1 },
+              runner: null,
+              authorityDigest,
+            },
+          }
+        : null,
     },
   });
   await db.insert(scratchRuns).values({
@@ -2371,5 +2398,438 @@ it("M7 allows delayed session.created projection to advance an already-applied b
     expect(storedEvent.runSessionIncarnationId).not.toBeNull();
   } finally {
     nowSpy.mockRestore();
+  }
+}, 60_000);
+
+it("R4-10(b): compacts manager-proven unsent terminal protected session.create locally without host RPCs", async () => {
+  const createdAt = new Date("2026-11-01T00:00:00.000Z");
+  const { runId, commandId, bindingId, host, command } =
+    await seedProtectedCreate(storeId, createdAt);
+  const completedAt = new Date("2026-11-01T00:01:00.000Z");
+  const observedAt = new Date("2026-11-01T00:01:01.000Z");
+  const requestDigest = command.createIntent!.requestSha256;
+  const noStartDigest = workspaceEvidenceDigest({
+    protocol: "web-session-no-start.v1",
+    bindingId,
+    requestDigest,
+    attempts: 0,
+    observedAt: observedAt.toISOString(),
+  });
+
+  await db.transaction(async (tx) => {
+    await tx
+      .update(executionCommands)
+      .set({
+        state: "fenced",
+        transportState: "not_sent",
+        attempts: 0,
+        acceptedAt: null,
+        completedAt,
+        lastError: {
+          code: "CONFLICT",
+          message: "fenced before wire",
+          details: { reason: "assignment_fenced", transport: "not_sent" },
+        },
+      })
+      .where(eq(executionCommands.id, commandId));
+    await tx
+      .update(executionIsolationBindings)
+      .set({
+        state: "retired",
+        retirementKind: "no_start",
+        executionId: null,
+        appliedAt: null,
+        physicalRetiredAt: observedAt,
+        retirementDigest: noStartDigest,
+      })
+      .where(eq(executionIsolationBindings.id, bindingId));
+    await tx.update(runs).set({ status: "Done" }).where(eq(runs.id, runId));
+  });
+
+  const getCommandReceipt = vi.fn(async () => {
+    throw new Error("should not call host getCommandReceipt for unsent command");
+  });
+  const retireCommand = vi.fn(async () => {
+    throw new Error("should not call host retireCommand for unsent command");
+  });
+  const fake = createFakeExecutionHost();
+  const hosts = createExecutionHosts({
+    db,
+    transport: { ...fake.transport, getCommandReceipt, retireCommand },
+  });
+  const now = new Date("2026-12-01T00:00:00.000Z");
+  const [observedHost] = await db
+    .select()
+    .from(executionHosts)
+    .where(eq(executionHosts.id, host.id));
+
+  primeResolverForTests(observedHost);
+  try {
+    await retireEligibleCommands({
+      db,
+      hosts,
+      now,
+      after: { completedAt: new Date(completedAt.getTime() - 1_000), id: "" },
+    });
+
+    expect(getCommandReceipt).not.toHaveBeenCalled();
+    expect(retireCommand).not.toHaveBeenCalled();
+
+    const [compactedCmd] = await db
+      .select()
+      .from(executionCommands)
+      .where(eq(executionCommands.id, commandId));
+    const [compactedBinding] = await db
+      .select()
+      .from(executionIsolationBindings)
+      .where(eq(executionIsolationBindings.id, bindingId));
+
+    expect(compactedCmd).toMatchObject({
+      retiredAt: now,
+      createIntent: null,
+      requestCanonicalJson: null,
+      receiptEvidence: null,
+      lastError: null,
+      payload: {},
+    });
+    expect(compactedBinding).toMatchObject({
+      state: "retired",
+      retirementKind: "no_start",
+      isolationIntent: null,
+      compactedAt: now,
+    });
+  } finally {
+    resetResolverForTests();
+  }
+}, 60_000);
+
+it("R4-10(c): compacts protected workspace.run via workspace retirement, guards live payload mutation, and recovers after a crash between supervisor retirement and Postgres commit", async () => {
+  const createdAt = new Date("2026-11-02T00:00:00.000Z");
+  const wsPolicy: EffectiveIsolationPolicy = {
+    version: 1,
+    workspace: "worktree",
+    network: "none",
+    destinationIds: [],
+    serviceIds: [],
+    toolIds: [],
+    mcpIds: [],
+    readOnlyRootIds: [],
+    writableRootIds: [],
+    limits: {
+      timeoutMs: 60_000,
+      memoryBytes: 1_073_741_824,
+      cpuMillicores: 1000,
+      processes: 16,
+    },
+    hardLimits: [],
+  };
+  const wsPolicyDigest = isolationPolicyDigest(wsPolicy);
+  const {
+    runId,
+    host,
+    bootId,
+    assignment,
+    assignmentId,
+    envelope,
+    authorityDigest,
+    capability,
+  } = await seedProtectedCreate(storeId, createdAt, {
+    workspacePolicy: wsPolicy,
+  });
+  const handle = envelope.payload.executionWorkspaceId;
+  const wsCmdId = randomUUID();
+  const wsBindingId = randomUUID();
+  const wsCompletedAt = new Date("2026-11-02T00:02:00.000Z");
+  const wsRetiredAt = new Date("2026-11-02T00:02:05.000Z");
+  const wsExpiresAt = new Date(createdAt.getTime() + 60_000);
+  const answerObjectId = randomUUID();
+  const wsCapabilityDigest = isolationCapabilityDigest(capability);
+  const wsIntent: IsolationIntent = {
+    version: 1,
+    policyDigest: wsPolicyDigest,
+    authorityDigest,
+    policy: wsPolicy,
+    expiresAt: wsExpiresAt.toISOString(),
+    owner: {
+      kind: "workspace_command",
+      commandId: wsCmdId,
+      runId,
+      assignmentId,
+      assignmentEpoch: assignment.epoch,
+    },
+    target: {
+      hostKey: host.hostKey,
+      storeId,
+      bootId,
+      capabilityDigest: wsCapabilityDigest,
+      workspace: { id: handle, generation: 1 },
+    },
+  };
+  const wsPayload = {
+    generation: 1,
+    workload: "cli" as const,
+    declarationId: "fixture:cli",
+    inputGeneration: 1,
+    inputDigest: authorityDigest,
+    answerFiles: [
+      { alias: "ANS_1", objectId: answerObjectId, sha256: "d".repeat(64) },
+    ],
+    isolationIntent: wsIntent,
+  };
+  const wsTarget = {
+    operationId: WORKSPACE_RUN_OPERATION,
+    target: { kind: "workspace", handle, generation: 1 },
+  } as const;
+  const wsRequestSha256 = workspaceCommandRequestDigest(
+    {
+      workspaceProtocol: 1,
+      command: {
+        id: wsCmdId,
+        kind: "workspace.run",
+        issuedAt: createdAt.toISOString(),
+      },
+      owner: {
+        kind: "assignment",
+        hostKey: host.hostKey,
+        runId,
+        assignmentId,
+        assignmentEpoch: assignment.epoch,
+      },
+      payload: wsPayload,
+    },
+    wsTarget,
+  );
+  const wsExecId = randomUUID();
+  const retirementDigest = "e".repeat(64);
+  const isolationRetirement: IsolationRetirement = {
+    version: 1,
+    owner: wsIntent.owner,
+    target: wsIntent.target,
+    policyDigest: wsPolicyDigest,
+    executionId: wsExecId,
+    reason: "scope_empty",
+    evidenceDigest: retirementDigest,
+    observedAt: wsRetiredAt.toISOString(),
+  };
+
+  await db.transaction(async (tx) => {
+    await tx.insert(executionCommands).values({
+      id: wsCmdId,
+      runId,
+      executionAssignmentId: assignmentId,
+      executionHostId: host.id,
+      assignmentEpoch: assignment.epoch,
+      kind: "workspace.run",
+      targetSessionId: handle,
+      state: "succeeded",
+      attempts: 1,
+      maxAttempts: 3,
+      createdAt,
+      completedAt: wsCompletedAt,
+      payload: wsPayload,
+    });
+    await tx.insert(executionIsolationBindings).values({
+      id: wsBindingId,
+      ownerKind: "workspace_command",
+      commandId: wsCmdId,
+      runId,
+      assignmentId,
+      assignmentEpoch: assignment.epoch,
+      executionHostId: host.id,
+      hostKey: host.hostKey,
+      hostStoreId: storeId,
+      hostBootId: bootId,
+      capabilityDigest: wsCapabilityDigest,
+      workspaceHandle: handle,
+      workspaceGeneration: 1,
+      policyDigest: wsPolicyDigest,
+      authorityDigest,
+      requestDigest: wsRequestSha256,
+      isolationIntent: wsIntent as never,
+      state: "pending",
+      retryDeadlineAt: new Date(createdAt.getTime() + 60_000),
+    });
+    await tx
+      .update(executionIsolationBindings)
+      .set({
+        state: "applied",
+        executionId: wsExecId,
+        driver: "darwin_seatbelt",
+        appliedDigest: "c".repeat(64),
+        appliedAt: createdAt,
+      })
+      .where(eq(executionIsolationBindings.id, wsBindingId));
+    await tx
+      .update(executionIsolationBindings)
+      .set({
+        state: "retired",
+        retirementKind: "scope_empty",
+        physicalRetiredAt: wsRetiredAt,
+        retirementDigest,
+      })
+      .where(eq(executionIsolationBindings.id, wsBindingId));
+    await tx.update(runs).set({ status: "Done" }).where(eq(runs.id, runId));
+  });
+
+  // Trigger guard MUST still reject unauthorized live payload mutation on workspace.run.
+  await expect(
+    database.pool.query(
+      `UPDATE execution_commands SET payload = '{}'::jsonb WHERE id = $1`,
+      [wsCmdId],
+    ),
+  ).rejects.toMatchObject({
+    constraint: "workspace_prepare_command_immutable",
+  });
+
+  const now = new Date("2026-12-02T00:00:00.000Z");
+  const ack: CommandRetirementAck = {
+    commandId: wsCmdId,
+    requestSha256: wsRequestSha256,
+    phase: "completed",
+    retiredAt: now.toISOString(),
+    compacted: true,
+  };
+  let hostRetired = false;
+  const retireCommand = vi.fn(async (_id, _proof, _options) => {
+    const compacted = !hostRetired;
+
+    hostRetired = true;
+
+    return { ...ack, compacted };
+  });
+  const fake = createFakeExecutionHost();
+  const transport: ExecutionHostTransport = {
+    ...fake.transport,
+    retireCommand,
+  };
+
+  registerWorkspaceRetirementReceiptReader(transport, async (id) => {
+    if (id !== wsCmdId) return null;
+    if (hostRetired) {
+      return {
+        commandId: wsCmdId,
+        requestSha256: wsRequestSha256,
+        operationId: WORKSPACE_RUN_OPERATION,
+        target: wsTarget.target,
+        owner: {
+          kind: "assignment",
+          hostKey: host.hostKey,
+          runId,
+          assignmentId,
+          assignmentEpoch: assignment.epoch,
+        },
+        isolationRetirement,
+        phase: "completed",
+        streamId: randomUUID(),
+        eventId: randomUUID(),
+        retired: true,
+      };
+    }
+
+    return {
+      commandId: wsCmdId,
+      requestSha256: wsRequestSha256,
+      operationId: WORKSPACE_RUN_OPERATION,
+      target: wsTarget.target,
+      owner: {
+        kind: "assignment",
+        hostKey: host.hostKey,
+        runId,
+        assignmentId,
+        assignmentEpoch: assignment.epoch,
+      },
+      isolationRetirement,
+      phase: "completed",
+      streamId: randomUUID(),
+      eventId: randomUUID(),
+      outcomeSha256: workspaceEvidenceDigest({ ok: true }),
+      result: { generation: 1, exitCode: 0, quiescence: "proved" },
+    } as never;
+  });
+
+  const hosts = createExecutionHosts({ db, transport });
+  const compactPass = () =>
+    retireEligibleCommands({
+      db,
+      hosts,
+      now,
+      after: { completedAt: new Date(wsCompletedAt.getTime() - 1_000), id: "" },
+    });
+
+  const [observedHost] = await db
+    .select()
+    .from(executionHosts)
+    .where(eq(executionHosts.id, host.id));
+
+  primeResolverForTests(observedHost);
+  try {
+    // 1. Simulate a crash between supervisor retirement and Postgres commit.
+    await database.pool.query(`
+      CREATE OR REPLACE FUNCTION fail_test_ws_compaction() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.id = '${wsBindingId}' AND NEW.compacted_at IS NOT NULL THEN
+          RAISE EXCEPTION 'simulated crash before postgres commit';
+        END IF;
+        RETURN NEW;
+      END;
+      $$;
+      CREATE TRIGGER fail_test_ws_compaction BEFORE UPDATE ON execution_isolation_bindings
+      FOR EACH ROW EXECUTE FUNCTION fail_test_ws_compaction();
+    `);
+    try {
+      const firstPass = await compactPass();
+
+      expect(firstPass.reasons.manager_compaction_failed).toBe(1);
+      expect(hostRetired).toBe(true);
+      expect(retireCommand).toHaveBeenCalledWith(
+        wsCmdId,
+        {
+          expectedRequestSha256: wsRequestSha256,
+          expectedPhase: "completed",
+          assignmentEpoch: assignment.epoch,
+        },
+        { family: "workspace" },
+      );
+      const [uncompactedCmd] = await db
+        .select()
+        .from(executionCommands)
+        .where(eq(executionCommands.id, wsCmdId));
+
+      expect(uncompactedCmd.retiredAt).toBeNull();
+    } finally {
+      await database.pool.query(`
+        DROP TRIGGER fail_test_ws_compaction ON execution_isolation_bindings;
+        DROP FUNCTION fail_test_ws_compaction();
+      `);
+    }
+
+    // 2. Retry against the supervisor's { retired: true } tombstone completes Postgres compaction
+    //    while preserving deliveredResourceDigests and clearing isolationIntent.
+    const secondPass = await compactPass();
+
+    expect(secondPass.retired).toBeGreaterThanOrEqual(1);
+    const [compactedCmd] = await db
+      .select()
+      .from(executionCommands)
+      .where(eq(executionCommands.id, wsCmdId));
+    const [compactedBinding] = await db
+      .select()
+      .from(executionIsolationBindings)
+      .where(eq(executionIsolationBindings.id, wsBindingId));
+
+    expect(compactedCmd.retiredAt).toEqual(now);
+    expect(compactedCmd.payload).not.toHaveProperty("isolationIntent");
+    expect(
+      (compactedCmd.payload as { deliveredResourceDigests?: string[] })
+        .deliveredResourceDigests,
+    ).toHaveLength(1);
+    expect(compactedBinding).toMatchObject({
+      state: "retired",
+      retirementKind: "scope_empty",
+      isolationIntent: null,
+      compactedAt: now,
+    });
+  } finally {
+    resetResolverForTests();
   }
 }, 60_000);

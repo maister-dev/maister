@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 
+import { projectRunnerIsolation } from "../isolation-policy";
 import {
   resolveAgentRunner,
   resolveCompanyAgentRunner,
@@ -221,4 +222,33 @@ it("fails closed when a protected slot is absent or admission is draining", () =
       }),
     );
   }
+
+  // R4-08: revalidating an existing protected Run with allowDrain=true succeeds
+  // in drain mode while still rejecting prepare mode.
+  expect(
+    projectRunnerIsolation(
+      { id: runner.id, capabilityAgent: runner.capabilityAgent },
+      "default",
+      draining,
+      draining.workload.demand.workspace,
+      { allowDrain: true },
+    ).isolationDecision,
+  ).toMatchObject({ required: true, runnerId: runner.id });
+
+  expect(() =>
+    projectRunnerIsolation(
+      { id: runner.id, capabilityAgent: runner.capabilityAgent },
+      "default",
+      {
+        ...projectIsolation,
+        settings: { ...settings, admissionState: "prepare" as const },
+      },
+      draining.workload.demand.workspace,
+      { allowDrain: true },
+    ),
+  ).toThrow(
+    expect.objectContaining({
+      details: { reason: "launch_isolation_unavailable" },
+    }),
+  );
 });

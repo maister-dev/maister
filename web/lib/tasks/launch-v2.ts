@@ -698,7 +698,7 @@ async function acceptVersionedTaskLaunch(
     const isolationSettings = await lockTaskLaunchIsolationSettings(tx, project.id);
     if (
       placementToken(prepared.metadataToken, project, policy) !== request.expectedSettingsToken ||
-      (await taskLaunchPolicyRawMetadataToken(tx, task.id, request)) !== prepared.rawMetadata
+      (await taskLaunchPolicyRawMetadataToken(tx, task.id, request, previewServerSource)) !== prepared.rawMetadata
     )
       throw launchRefusal("launch_settings_changed");
     const witness = lockedTaskIsolationWitness(isolationSettings, prepared.isolationCapture);

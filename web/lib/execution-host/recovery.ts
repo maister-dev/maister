@@ -64,12 +64,17 @@ import { reconcileStoredPromptEvidence } from "./prompt-evidence";
 import { foldProtectedCreateReceipt } from "./protected-create-receipt";
 import {
   claimTerminalIsolationRetirements,
+  claimWorkspaceIsolationRetirements,
   type TerminalIsolationClaim,
 } from "./isolation-retirement-claims";
 import {
   holdClaimedIsolationRetirement,
   readIsolationReceiptStore,
 } from "./isolation-retirement";
+import {
+  holdWorkspaceIsolationBinding,
+  settleWorkspaceWorkloadReceipt,
+} from "./workspace-isolation-retirement";
 import {
   DELIVERING_IN_FLIGHT_GRACE_MS,
   EXECUTION_HOST_PERMANENTLY_LOST,
@@ -1360,12 +1365,108 @@ export async function recoverExecutionCommands(
     }
   };
 
-  const { receiptClaims, unavailableClaims } =
-    await claimTerminalIsolationRetirements(db, now());
+  const recoverWorkspaceIsolation = async (
+    claim: TerminalIsolationClaim,
+  ): Promise<void> => {
+    const { command, claimToken } = claim;
+    let holdReason: "receipt_unavailable" | "owner_conflict" | null =
+      "receipt_unavailable";
+
+    try {
+      const host = await getHostById(db, command.executionHostId);
+
+      if (
+        !host ||
+        host.retiredAt ||
+        host.readinessReason === EXECUTION_HOST_PERMANENTLY_LOST ||
+        host.hostKey !== claim.hostKey ||
+        (await readIsolationReceiptStore(db, host)) !== claim.hostStoreId
+      )
+        return;
+      const transport = transportForExecutionHost(host, defaultHostTransport);
+
+      if (!transport.getWorkspaceCommandReceipt) return;
+      const receipt = await transport.getWorkspaceCommandReceipt(command.id);
+      const terminalReceipt =
+        receipt &&
+        receipt.operationId === "stageCRunWorkload" &&
+        (receipt.phase === "completed" || receipt.phase === "rejected") &&
+        (receipt.phase === "rejected" || receipt.result.quiescence === "proved") &&
+        receipt.isolationRetirement
+          ? receipt
+          : null;
+
+      if (terminalReceipt || receipt === null) {
+        const result = await settleWorkspaceWorkloadReceipt(db, {
+          command,
+          host,
+          receipt: terminalReceipt,
+          now: now(),
+          claimToken,
+        });
+
+        if (result === "retired") {
+          holdReason = null;
+          summary.folded += 1;
+
+          return;
+        }
+        if (result === "superseded") {
+          holdReason = null;
+
+          return;
+        }
+      }
+
+      const reason =
+        receipt === null
+          ? "receipt_unavailable"
+          : receipt.operationId === "stageCRunWorkload" &&
+              (receipt.phase === "completed" || receipt.phase === "rejected") &&
+              receipt.isolationRetirement
+            ? "proof_mismatch"
+            : "scope_unverified";
+      const held = await holdWorkspaceIsolationBinding(db, {
+        commandId: command.id,
+        holdReason: reason,
+        now: now(),
+        claimToken,
+      });
+
+      holdReason =
+        held === "held" || held === "superseded" ? null : "owner_conflict";
+    } catch (error) {
+      if (
+        reportTerminalIsolationFailure(
+          command.id,
+          error,
+          "retirement_recovery",
+        ) === "lock_timeout"
+      )
+        holdReason = "owner_conflict";
+    } finally {
+      if (holdReason) await holdTerminalIsolation(claim, holdReason);
+    }
+  };
+
+  const [sessionClaims, workspaceClaims] = await Promise.all([
+    claimTerminalIsolationRetirements(db, now()),
+    claimWorkspaceIsolationRetirements(db, now()),
+  ]);
 
   await Promise.all([
-    settleTerminalIsolationClaims(receiptClaims, recoverTerminalIsolation),
-    settleTerminalIsolationClaims(unavailableClaims, (claim) =>
+    settleTerminalIsolationClaims(
+      sessionClaims.receiptClaims,
+      recoverTerminalIsolation,
+    ),
+    settleTerminalIsolationClaims(sessionClaims.unavailableClaims, (claim) =>
+      holdTerminalIsolation(claim, "receipt_unavailable"),
+    ),
+    settleTerminalIsolationClaims(
+      workspaceClaims.receiptClaims,
+      recoverWorkspaceIsolation,
+    ),
+    settleTerminalIsolationClaims(workspaceClaims.unavailableClaims, (claim) =>
       holdTerminalIsolation(claim, "receipt_unavailable"),
     ),
   ]);

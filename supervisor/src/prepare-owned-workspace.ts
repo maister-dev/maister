@@ -9,8 +9,9 @@ import type { WorkspaceRegistry } from "./workspace-registry";
 
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { mkdir, open, readdir, realpath, rm } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import type { FileHandle } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, readlink, realpath, rm } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import pino from "pino";
@@ -274,7 +275,16 @@ async function secureNewWorktree(
       // while normalizing the worktree tree under UMask=0077 keeps owner-only
       // write (no group/other write) and allows unprivileged read-only Live
       // Preview containers (UID 65532) to traverse and read nested files.
-      await grantLinuxPreviewReadAccess(root.realPath);
+      const grant = await grantLinuxPreviewReadAccess(root.realPath, {
+        expectedParent: parentRoot.realPath,
+        expectedRoot: root,
+      });
+      if (!grant.granted)
+        throw operationalPathUnsafeError(
+          grant.rejectedReason === "multiply_linked_file"
+            ? "New worktree contains a multiply linked file"
+            : "New worktree failed preview permission confinement",
+        );
       if (((await handle.stat()).mode & 0o022) !== 0)
         throw operationalPathUnsafeError("New worktree is group or world writable");
     }
@@ -287,128 +297,416 @@ async function secureNewWorktree(
 }
 
 const MAX_PREVIEW_PERMISSION_WALK_ENTRIES = 100_000;
+const MAX_PREVIEW_PERMISSION_WALK_DEPTH = 128;
 
 export type LinuxPreviewPermissionGrantResult = Readonly<{
   granted: boolean;
   truncated: boolean;
+  rejectedReason?: "multiply_linked_file" | "ancestor_changed";
 }>;
 
 /**
  * Ensures a supervisor-owned worktree tree (living under a verified private
  * 0700 managed parent directory) is readable and traversable by read-only
  * Live Preview containers running as UID 65532 even when the installed systemd
- * service uses UMask=0077. Never mutates paths outside a verified 0700 parent,
- * opens every node with O_NOFOLLOW + fchmod on the open descriptor to prevent
- * symlink-swap TOCTOU, never crosses filesystem devices, leaves `.git`
- * metadata private, and strips any group/world write bits.
+ * service uses UMask=0077. Pins the verified parent and root descriptors across
+ * the entire traversal, steps directory-by-directory using descriptor-relative
+ * `/proc/self/fd` opens on Linux (with non-Linux ancestor-inode verification
+ * for unit tests), rejects multiply linked files (`nlink !== 1`), strips
+ * SUID/SGID/sticky and group/world write bits, leaves `.git` private, and never
+ * crosses filesystem devices.
  */
 export async function grantLinuxPreviewReadAccess(
   worktreePath: string,
-  opts?: Readonly<{ force?: boolean; maxEntries?: number }>,
+  opts?: Readonly<{
+    force?: boolean;
+    maxEntries?: number;
+    expectedParent?: string;
+    expectedRoot?: WorkspaceFileRoot;
+    onBeforeDirectoryStep?: (relativePath: string) => Promise<void> | void;
+  }>,
 ): Promise<LinuxPreviewPermissionGrantResult> {
   if (!opts?.force && process.platform !== "linux")
     return { granted: false, truncated: false };
   const euid = process.geteuid?.();
   const maxEntries = opts?.maxEntries ?? MAX_PREVIEW_PERMISSION_WALK_ENTRIES;
+  const useProcSelfFd = process.platform === "linux";
+  const dirFlags =
+    constants.O_RDONLY |
+    constants.O_DIRECTORY |
+    constants.O_NOFOLLOW |
+    constants.O_NONBLOCK;
+  const openFlags =
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 
   // Require a private 0700 supervisor-owned parent directory (e.g. managed
   // `runs/`) so host-referenced `mode: "directory"` paths outside managed
   // roots are never broadened to world-readable.
   const parentPath = dirname(worktreePath);
+  const worktreeLeaf = basename(worktreePath);
+
+  if (
+    !worktreeLeaf ||
+    worktreeLeaf === "." ||
+    worktreeLeaf === ".." ||
+    worktreeLeaf.includes("/") ||
+    join(parentPath, worktreeLeaf) !== worktreePath ||
+    (opts?.expectedParent !== undefined && parentPath !== opts.expectedParent)
+  )
+    return { granted: false, truncated: false };
+
   let parentHandle;
   try {
-    parentHandle = await open(
-      parentPath,
-      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
-    );
+    parentHandle = await open(parentPath, dirFlags);
   } catch {
     return { granted: false, truncated: false };
   }
+
+  let rootHandle;
   try {
     const parentInfo = await parentHandle.stat({ bigint: true });
+
     if (
       !parentInfo.isDirectory() ||
       (euid !== undefined && Number(parentInfo.uid) !== euid) ||
       (Number(parentInfo.mode) & 0o7777) !== 0o700
     )
       return { granted: false, truncated: false };
-  } finally {
-    await parentHandle.close();
-  }
 
-  const rootHandle = await open(
-    worktreePath,
-    constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
-  );
-  let rootDev: bigint;
-  try {
-    const rootInfo = await rootHandle.stat({ bigint: true });
-    if (!rootInfo.isDirectory()) return { granted: false, truncated: false };
-    if (euid !== undefined && Number(rootInfo.uid) !== euid)
+    const parentRealPath = useProcSelfFd
+      ? await readlink(`/proc/self/fd/${parentHandle.fd}`).catch(() => null)
+      : await realpath(parentPath).catch(() => null);
+
+    if (!parentRealPath) return { granted: false, truncated: false };
+    if (
+      (useProcSelfFd || opts?.expectedParent !== undefined) &&
+      parentRealPath !== parentPath
+    )
       return { granted: false, truncated: false };
-    rootDev = rootInfo.dev;
-    const current = Number(rootInfo.mode) & 0o7777;
-    const target = (current & ~0o022) | 0o055;
-    if (current !== target) await rootHandle.chmod(target);
-  } finally {
-    await rootHandle.close();
-  }
 
-  // BFS prioritizes shallow application roots before deep dependency trees.
-  const queue: string[] = [worktreePath];
-  let head = 0;
-  let visited = 0;
-  let truncated = false;
-  const openFlags =
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+    const expectedRootRealPath = join(parentRealPath, worktreeLeaf);
 
-  while (head < queue.length) {
-    const dirPath = queue[head++]!;
-    let entries;
-    try {
-      entries = await readdir(dirPath, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (entry.name === ".git") continue;
-      if (visited >= maxEntries) {
-        truncated = true;
-        break;
-      }
-      visited++;
-      const fullPath = join(dirPath, entry.name);
-      let entryHandle;
+    if (useProcSelfFd) {
       try {
-        entryHandle = await open(fullPath, openFlags);
+        rootHandle = await open(
+          `/proc/self/fd/${parentHandle.fd}/${worktreeLeaf}`,
+          dirFlags,
+        );
       } catch {
-        // Skips symlinks (ELOOP), vanished entries (ENOENT), or inaccessible/special nodes.
-        continue;
+        return { granted: false, truncated: false };
       }
+    } else {
+      const linkInfo = await lstat(worktreePath, { bigint: true }).catch(
+        () => null,
+      );
+
+      if (!linkInfo || linkInfo.isSymbolicLink() || !linkInfo.isDirectory())
+        return { granted: false, truncated: false };
       try {
-        const info = await entryHandle.stat({ bigint: true });
-        if (info.dev !== rootDev || info.isSymbolicLink()) continue;
-        if (euid !== undefined && Number(info.uid) !== euid) continue;
-        const mode = Number(info.mode) & 0o7777;
-        if (info.isDirectory()) {
-          const target = (mode & ~0o022) | 0o055;
-          if (mode !== target) await entryHandle.chmod(target);
-          queue.push(fullPath);
-        } else if (info.isFile()) {
-          const execBits = (mode & 0o100) !== 0 ? 0o011 : 0;
-          const target = (mode & ~0o022) | 0o044 | execBits;
-          if (mode !== target) await entryHandle.chmod(target);
+        rootHandle = await open(worktreePath, dirFlags);
+      } catch {
+        return { granted: false, truncated: false };
+      }
+      const openedRootInfo = await rootHandle.stat({ bigint: true });
+
+      if (
+        openedRootInfo.dev !== linkInfo.dev ||
+        openedRootInfo.ino !== linkInfo.ino
+      )
+        return {
+          granted: false,
+          truncated: false,
+          rejectedReason: "ancestor_changed",
+        };
+      const rootReal = await realpath(worktreePath).catch(() => null);
+
+      if (rootReal !== expectedRootRealPath)
+        return {
+          granted: false,
+          truncated: false,
+          rejectedReason: "ancestor_changed",
+        };
+    }
+
+    const rootInfo = await rootHandle.stat({ bigint: true });
+
+    if (
+      !rootInfo.isDirectory() ||
+      rootInfo.dev !== parentInfo.dev ||
+      (euid !== undefined && Number(rootInfo.uid) !== euid)
+    )
+      return { granted: false, truncated: false };
+    if (
+      opts?.expectedRoot &&
+      (String(rootInfo.dev) !== opts.expectedRoot.dev ||
+        String(rootInfo.ino) !== opts.expectedRoot.ino ||
+        String(rootInfo.birthtimeNs) !== opts.expectedRoot.birthtimeNs)
+    )
+      return {
+        granted: false,
+        truncated: false,
+        rejectedReason: "ancestor_changed",
+      };
+
+    const rootDev = rootInfo.dev;
+    const rootIno = rootInfo.ino;
+    const rootCurrent = Number(rootInfo.mode) & 0o7777;
+    const rootTarget = ((rootCurrent & 0o0777) & ~0o022) | 0o055;
+
+    if (rootCurrent !== rootTarget) await rootHandle.chmod(rootTarget);
+
+    // BFS prioritizes shallow application roots before deep dependency trees
+    // while keeping both parentHandle and rootHandle pinned and opening every
+    // descendant relative to verified directory descriptors/inodes.
+    type QueueEntry = Readonly<{
+      segments: readonly string[];
+      inos: readonly bigint[];
+    }>;
+    const queue: QueueEntry[] = [{ segments: [], inos: [] }];
+    let head = 0;
+    let visited = 0;
+    let truncated = false;
+
+    while (head < queue.length) {
+      const dir = queue[head++]!;
+
+      if (dir.segments.length > 0 && opts?.onBeforeDirectoryStep) {
+        await opts.onBeforeDirectoryStep(dir.segments.join("/"));
+      }
+
+      let dirHandle: FileHandle = rootHandle;
+      let ownsDirHandle = false;
+      const expectedDirIno =
+        dir.inos.length > 0 ? dir.inos[dir.inos.length - 1]! : rootIno;
+      const dirPath =
+        dir.segments.length > 0
+          ? join(worktreePath, ...dir.segments)
+          : worktreePath;
+      const expectedDirRealPath =
+        dir.segments.length > 0
+          ? join(expectedRootRealPath, ...dir.segments)
+          : expectedRootRealPath;
+
+      try {
+        if (dir.segments.length > 0) {
+          let curHandle: FileHandle = rootHandle;
+          let curPath = worktreePath;
+
+          for (let i = 0; i < dir.segments.length; i++) {
+            const seg = dir.segments[i]!;
+            const expectedStepIno = dir.inos[i]!;
+
+            curPath = join(curPath, seg);
+            let nextHandle: FileHandle | null;
+
+            try {
+              if (useProcSelfFd) {
+                nextHandle = await open(
+                  `/proc/self/fd/${curHandle.fd}/${seg}`,
+                  dirFlags,
+                );
+              } else {
+                const segLink = await lstat(curPath, { bigint: true });
+
+                if (segLink.isSymbolicLink() || !segLink.isDirectory()) {
+                  return {
+                    granted: false,
+                    truncated: false,
+                    rejectedReason: "ancestor_changed",
+                  };
+                }
+                nextHandle = await open(curPath, dirFlags);
+                const openedStep = await nextHandle.stat({ bigint: true });
+
+                if (
+                  openedStep.dev !== segLink.dev ||
+                  openedStep.ino !== segLink.ino
+                ) {
+                  await nextHandle.close();
+
+                  return {
+                    granted: false,
+                    truncated: false,
+                    rejectedReason: "ancestor_changed",
+                  };
+                }
+              }
+            } catch (error) {
+              const code = (error as NodeJS.ErrnoException).code;
+
+              if (curHandle !== rootHandle) await curHandle.close();
+              if (code === "ENOENT") {
+                curHandle = rootHandle;
+                ownsDirHandle = false;
+                dirHandle = rootHandle;
+                // Directory vanished between enqueue and dequeue; skip safely.
+                nextHandle = null;
+                break;
+              }
+
+              return {
+                granted: false,
+                truncated: false,
+                rejectedReason: "ancestor_changed",
+              };
+            }
+
+            if (curHandle !== rootHandle) await curHandle.close();
+            const stepInfo = await nextHandle.stat({ bigint: true });
+
+            if (
+              !stepInfo.isDirectory() ||
+              stepInfo.dev !== rootDev ||
+              stepInfo.ino !== expectedStepIno ||
+              (euid !== undefined && Number(stepInfo.uid) !== euid)
+            ) {
+              await nextHandle.close();
+
+              return {
+                granted: false,
+                truncated: false,
+                rejectedReason: "ancestor_changed",
+              };
+            }
+            curHandle = nextHandle;
+          }
+          if (curHandle === rootHandle) continue;
+          dirHandle = curHandle;
+          ownsDirHandle = true;
         }
-      } catch {
-        continue;
-      } finally {
-        await entryHandle.close();
-      }
-    }
-    if (truncated) break;
-  }
 
-  return { granted: true, truncated };
+        let entries: string[];
+
+        try {
+          if (useProcSelfFd) {
+            entries = await readdir(`/proc/self/fd/${dirHandle.fd}`);
+          } else {
+            const liveReal = await realpath(dirPath);
+            const liveLink = await lstat(dirPath, { bigint: true });
+
+            if (
+              liveReal !== expectedDirRealPath ||
+              liveLink.isSymbolicLink() ||
+              liveLink.dev !== rootDev ||
+              liveLink.ino !== expectedDirIno
+            ) {
+              return {
+                granted: false,
+                truncated: false,
+                rejectedReason: "ancestor_changed",
+              };
+            }
+            entries = await readdir(dirPath);
+          }
+        } catch {
+          continue;
+        }
+
+        for (const name of entries) {
+          if (
+            name === "." ||
+            name === ".." ||
+            name.includes("/") ||
+            name.toLowerCase() === ".git"
+          )
+            continue;
+          if (visited >= maxEntries) {
+            truncated = true;
+            break;
+          }
+          visited++;
+
+          let entryHandle;
+
+          try {
+            if (useProcSelfFd) {
+              entryHandle = await open(
+                `/proc/self/fd/${dirHandle.fd}/${name}`,
+                openFlags,
+              );
+            } else {
+              const childPath = join(dirPath, name);
+              const childLink = await lstat(childPath, { bigint: true });
+
+              if (childLink.isSymbolicLink()) continue;
+              const liveDirReal = await realpath(dirPath);
+
+              if (liveDirReal !== expectedDirRealPath) {
+                return {
+                  granted: false,
+                  truncated: false,
+                  rejectedReason: "ancestor_changed",
+                };
+              }
+              entryHandle = await open(childPath, openFlags);
+              const openedInfo = await entryHandle.stat({ bigint: true });
+
+              if (
+                openedInfo.dev !== childLink.dev ||
+                openedInfo.ino !== childLink.ino
+              ) {
+                await entryHandle.close();
+
+                return {
+                  granted: false,
+                  truncated: false,
+                  rejectedReason: "ancestor_changed",
+                };
+              }
+            }
+          } catch {
+            // Skips symlinks (ELOOP), vanished entries (ENOENT), or inaccessible/special nodes.
+            continue;
+          }
+
+          try {
+            const info = await entryHandle.stat({ bigint: true });
+
+            if (info.dev !== rootDev || info.isSymbolicLink()) continue;
+            if (euid !== undefined && Number(info.uid) !== euid) continue;
+            const mode = Number(info.mode) & 0o7777;
+
+            if (info.isDirectory()) {
+              const target = ((mode & 0o0777) & ~0o022) | 0o055;
+
+              if (mode !== target) await entryHandle.chmod(target);
+              if (dir.segments.length < MAX_PREVIEW_PERMISSION_WALK_DEPTH) {
+                queue.push({
+                  segments: [...dir.segments, name],
+                  inos: [...dir.inos, info.ino],
+                });
+              }
+            } else if (info.isFile()) {
+              if (info.nlink !== 1n) {
+                return {
+                  granted: false,
+                  truncated: false,
+                  rejectedReason: "multiply_linked_file",
+                };
+              }
+              const execBits = (mode & 0o100) !== 0 ? 0o011 : 0;
+              const target =
+                ((mode & 0o0777) & ~0o022) | 0o044 | execBits;
+
+              if (mode !== target) await entryHandle.chmod(target);
+            }
+          } catch {
+            continue;
+          } finally {
+            await entryHandle.close();
+          }
+        }
+      } finally {
+        if (ownsDirHandle && dirHandle !== rootHandle) await dirHandle.close();
+      }
+      if (truncated) break;
+    }
+
+    return { granted: true, truncated };
+  } finally {
+    if (rootHandle) await rootHandle.close().catch(() => {});
+    await parentHandle.close().catch(() => {});
+  }
 }
 
 async function assertUnrewrittenSourceAddress(

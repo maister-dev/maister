@@ -13,7 +13,6 @@ import pino from "pino";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import pino, { type Logger } from "pino";
 
-import { canonicalCommandJson } from "../../../runtime/command-json";
 import { SCRATCH_UPLOAD_PREFIX } from "../../../runtime/passive-media-profile";
 import { hasSessionCreateQuiescence } from "../../../runtime/session-create-quiescence";
 import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
@@ -25,6 +24,7 @@ import {
   assertFollowUpIsolation,
   assertFollowUpRequestDigest,
   bindFollowUpPayload,
+  matchesStoredFollowUpPayload,
 } from "./follow-up-isolation";
 import {
   ensureWorkspaceAdopted,
@@ -751,10 +751,6 @@ export function createExecutionHosts(
           .from(executionCommands)
           .where(eq(executionCommands.id, commandId))
           .for("update");
-        const {
-          isolationRequestDigest: _isolationRequestDigest,
-          ...storedPayload
-        } = original?.payload ?? {};
 
         if (
           !original ||
@@ -764,8 +760,7 @@ export function createExecutionHosts(
           original.assignmentEpoch !== current.epoch ||
           original.executionHostId !== host.id ||
           original.targetSessionId !== sessionId ||
-          canonicalCommandJson(storedPayload) !==
-            canonicalCommandJson(payload)
+          !matchesStoredFollowUpPayload(original.payload, payload)
         )
           throw new MaisterError(
             "CONFLICT",

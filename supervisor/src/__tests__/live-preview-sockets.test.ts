@@ -137,4 +137,111 @@ describe("createLivePreviewSockets over Unix domain socket", () => {
 
     expect(mockState.closedCount).toBeGreaterThanOrEqual(1);
   });
+
+  it("R4-16: disables permessage-deflate and rejects oversized text and binary frames at the WebSocket boundary with close 1009", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "lp-sock-r416-"));
+
+    tempDirs.push(dir);
+    mockState.socketPath = join(dir, "relay.sock");
+
+    const httpServer = createServer();
+    const wss = new WebSocketServer({ noServer: true, perMessageDeflate: true });
+    let seenExtensions: string | undefined = "sentinel";
+    const closeCodes: number[] = [];
+
+    httpServer.on("upgrade", (req, socket, head) => {
+      seenExtensions = req.headers["sec-websocket-extensions"];
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        ws.on("close", (code) => {
+          closeCodes.push(code);
+        });
+        ws.on("message", (data) => {
+          const cmd = data.toString();
+
+          if (cmd === "send-oversized-text") {
+            ws.send("x".repeat(64 * 1024 + 1));
+          } else if (cmd === "send-oversized-binary") {
+            // 48 KiB + 1 byte exceeds 64 KiB once base64-encoded.
+            ws.send(Buffer.alloc(48 * 1024 + 1, 0x41), { binary: true });
+          }
+        });
+      });
+    });
+
+    await new Promise<void>((resolve) =>
+      httpServer.listen(mockState.socketPath, resolve),
+    );
+
+    const sockets = createLivePreviewSockets();
+
+    try {
+      // 1. Oversized text frame (> 64 KiB) rejected by ws Receiver maxPayload before buffering.
+      const socketId1 = await sockets.connect(
+        {
+          leaseId: "lease-r416",
+          containerId: "c".repeat(64),
+          port: 3000,
+          path: "/ws",
+          protocols: [],
+        },
+        AbortSignal.timeout(3_000),
+      );
+
+      expect(seenExtensions).toBeUndefined();
+      sockets.send("lease-r416", socketId1, {
+        type: "text",
+        value: "send-oversized-text",
+      });
+      await expect
+        .poll(async () => {
+          const batch = await sockets.receive(
+            "lease-r416",
+            socketId1,
+            0,
+            AbortSignal.timeout(3_000),
+          );
+
+          return { closed: batch.closed, count: batch.frames.length };
+        })
+        .toEqual({ closed: true, count: 0 });
+      await expect.poll(() => closeCodes.length).toBeGreaterThanOrEqual(1);
+      expect(closeCodes[0]).toBe(1009);
+      expect(mockState.closedCount).toBeGreaterThanOrEqual(1);
+
+      // 2. Binary frame > 48 KiB (base64 > 64 KiB) rejected without queuing.
+      const socketId2 = await sockets.connect(
+        {
+          leaseId: "lease-r416",
+          containerId: "c".repeat(64),
+          port: 3000,
+          path: "/ws",
+          protocols: [],
+        },
+        AbortSignal.timeout(3_000),
+      );
+
+      sockets.send("lease-r416", socketId2, {
+        type: "text",
+        value: "send-oversized-binary",
+      });
+      await expect
+        .poll(async () => {
+          const batch = await sockets.receive(
+            "lease-r416",
+            socketId2,
+            0,
+            AbortSignal.timeout(3_000),
+          );
+
+          return { closed: batch.closed, count: batch.frames.length };
+        })
+        .toEqual({ closed: true, count: 0 });
+      await expect.poll(() => closeCodes.length).toBeGreaterThanOrEqual(2);
+      expect(closeCodes[1]).toBe(1009);
+    } finally {
+      sockets.shutdown();
+      wss.close();
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
+  });
 });

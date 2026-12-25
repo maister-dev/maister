@@ -3,15 +3,27 @@ import "server-only";
 import type { ExecutionCommand, ExecutionHost } from "@/lib/db/schema";
 import type { Db } from "./db";
 import type { ExecutionHosts } from "./client";
-import type {
-  CommandReceipt,
-  CommandRetirementAck,
-  CommandRetirementRequest,
+import {
+  readWorkspaceCommandRetirementReceipt,
+  type CommandReceipt,
+  type CommandRetirementAck,
+  type CommandRetirementRequest,
 } from "./contracts";
+import type {
+  WorkspaceCommandReceipt,
+  WorkspaceWorkloadRetirementReceipt,
+} from "../../../runtime/workspace-prepare";
 
 import { and, asc, eq, getTableColumns, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import pino, { type Logger } from "pino";
 import { z } from "zod";
+
+import { parseIsolationRetirement } from "../../../runtime/execution-isolation";
+import {
+  WORKSPACE_RUN_OPERATION,
+  workspaceCommandRequestDigest,
+  workspaceEvidenceDigest,
+} from "../../../runtime/workspace-prepare";
 
 import { executionHosts as defaultExecutionHosts } from "./client";
 import { transportForExecutionHost } from "./default-transport";
@@ -27,8 +39,10 @@ import {
   matchSessionIsolationRetirement,
   readIsolationReceiptStore,
 } from "./isolation-retirement";
+import { wasProvenUnsent } from "./outbound-command-continuity";
 import { TERMINAL_COMMAND_STATES } from "./types";
 import { hostForAssignment } from "./resolver";
+import { retainedWorkspaceWorkloadRequest } from "./workspace-prepare-delivery";
 
 import {
   executionCommands,
@@ -94,6 +108,7 @@ type Candidate = {
   executionHostId: string;
   executionAssignmentId: string;
   kind: ExecutionCommand["kind"];
+  targetSessionId: ExecutionCommand["targetSessionId"];
   payload: ExecutionCommand["payload"];
   createIntent: ExecutionCommand["createIntent"];
   createdAt: Date;
@@ -101,6 +116,10 @@ type Candidate = {
   ownerKind: string | null;
   assignmentEpoch: number;
   state: ExecutionCommand["state"];
+  attempts: number;
+  transportState: ExecutionCommand["transportState"];
+  acceptedAt: Date | null;
+  lastError: ExecutionCommand["lastError"];
   applicationState: string;
   requestSha256: string | null;
   terminalEvidenceSha256: string | null;
@@ -121,6 +140,7 @@ function retirementCandidates(db: Db) {
       executionHostId: executionCommands.executionHostId,
       executionAssignmentId: executionCommands.executionAssignmentId,
       kind: executionCommands.kind,
+      targetSessionId: executionCommands.targetSessionId,
       payload: executionCommands.payload,
       createIntent: executionCommands.createIntent,
       createdAt: executionCommands.createdAt,
@@ -128,6 +148,10 @@ function retirementCandidates(db: Db) {
       ownerKind: executionCommands.ownerKind,
       assignmentEpoch: executionCommands.assignmentEpoch,
       state: executionCommands.state,
+      attempts: executionCommands.attempts,
+      transportState: executionCommands.transportState,
+      acceptedAt: executionCommands.acceptedAt,
+      lastError: executionCommands.lastError,
       applicationState: executionCommands.applicationState,
       requestSha256: executionCommands.requestSha256,
       terminalEvidenceSha256: executionCommands.terminalEvidenceSha256,
@@ -187,6 +211,89 @@ async function loadCandidates(
   return rows as Candidate[];
 }
 
+function isProtectedWorkspaceRun(row: Candidate): boolean {
+  return (
+    row.kind === "workspace.run" &&
+    (row.isolation !== null || row.payload.isolationIntent !== undefined)
+  );
+}
+
+function workspaceRunRequestSha256(row: Candidate): string | null {
+  if (!isProtectedWorkspaceRun(row) || !row.isolation || !row.targetSessionId)
+    return null;
+  try {
+    const request = retainedWorkspaceWorkloadRequest(
+      row as unknown as ExecutionCommand,
+      row.isolation.hostKey,
+    );
+
+    return workspaceCommandRequestDigest(request, {
+      operationId: WORKSPACE_RUN_OPERATION,
+      target: {
+        kind: "workspace",
+        handle: row.targetSessionId,
+        generation: request.payload.generation,
+      },
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * R4-10(b): Manager-proven unsent terminal failures/fences never reached the
+ * supervisor, so no supervisor receipt exists to retire. Only terminal
+ * `failed`/`fenced` commands proven unsent (`transportState='not_sent'`,
+ * `acceptedAt IS NULL`, `terminalEventId IS NULL`, `wasProvenUnsent`) qualify,
+ * and protected bindings must match their cryptographic manager-minted
+ * `no_start` proof (never matching supervisor pre-launch rejections).
+ */
+function isManagerProvenUnsentTerminal(row: Candidate): boolean {
+  if (row.state !== "failed" && row.state !== "fenced") return false;
+  if (
+    row.transportState !== "not_sent" ||
+    row.acceptedAt !== null ||
+    row.terminalEventId !== null
+  )
+    return false;
+  if (
+    !wasProvenUnsent({
+      attempts: row.attempts,
+      transportState: row.transportState,
+      acceptedAt: row.acceptedAt,
+      lastError: row.lastError,
+    } as ExecutionCommand)
+  )
+    return false;
+  if (!row.isolation) return true;
+  if (
+    row.isolation.state !== "retired" ||
+    row.isolation.retirementKind !== "no_start" ||
+    row.isolation.executionId !== null ||
+    row.isolation.appliedAt !== null ||
+    row.isolation.physicalRetiredAt === null ||
+    row.isolation.retirementDigest === null
+  )
+    return false;
+  const protocol =
+    row.kind === "workspace.run"
+      ? "web-workspace-no-start.v1"
+      : row.kind === "session.create"
+        ? "web-session-no-start.v1"
+        : null;
+
+  if (!protocol) return false;
+  const expectedDigest = workspaceEvidenceDigest({
+    protocol,
+    bindingId: row.isolation.id,
+    requestDigest: row.isolation.requestDigest,
+    attempts: row.attempts,
+    observedAt: row.isolation.physicalRetiredAt.toISOString(),
+  });
+
+  return row.isolation.retirementDigest === expectedDigest;
+}
+
 // Eligibility is derived, never asserted. Each branch names the concrete
 // obligation still outstanding so a stuck row is diagnosable without
 // re-deriving the predicate by hand. An owned prompt is the only kind carrying
@@ -209,7 +316,10 @@ export function classifyCommandRetirement(
   if (!parkedLibrarian && !isTerminalRunStatus(row.runStatus)) {
     return "run_retained";
   }
-  if (commandReceiptFamily(row) === "workspace")
+  if (
+    commandReceiptFamily(row) === "workspace" &&
+    !isProtectedWorkspaceRun(row)
+  )
     return "workspace_lifecycle_evidence";
   if (row.completedAt.getTime() + opts.graceMs > opts.now.getTime()) {
     return "replay_grace";
@@ -224,6 +334,19 @@ export function classifyCommandRetirement(
       !row.isolation.retirementDigest ||
       !row.isolation.physicalRetiredAt ||
       row.createIntent?.requestSha256 !== row.isolation.requestDigest
+    )
+      return "isolation_retirement_unconfirmed";
+  }
+  if (isProtectedWorkspaceRun(row)) {
+    if (
+      row.isolation?.ownerKind !== "workspace_command" ||
+      row.isolation.state !== "retired" ||
+      row.isolation.compactedAt ||
+      !row.isolation.retirementDigest ||
+      !row.isolation.physicalRetiredAt ||
+      !row.targetSessionId ||
+      row.payload.isolationIntent === undefined ||
+      workspaceRunRequestSha256(row) !== row.isolation.requestDigest
     )
       return "isolation_retirement_unconfirmed";
   }
@@ -262,7 +385,9 @@ function retirementRequest(row: Candidate): CommandRetirementRequest {
       ? createReceiptRequestDigest(
           readCreateIntent(row, row.isolation.hostKey).envelope,
         )
-      : row.requestSha256;
+      : isProtectedWorkspaceRun(row) && row.isolation
+        ? workspaceRunRequestSha256(row)
+        : row.requestSha256;
 
   return {
     expectedRequestSha256: requestSha256,
@@ -310,6 +435,64 @@ function assertIsolationReceiptRetired(
     throw new MaisterError(
       "CONFLICT",
       "The original command receipt differs from its retained isolation retirement",
+      { details: { reason: "invalid_retirement_reply", commandId: row.id } },
+    );
+}
+
+function assertWorkspaceIsolationReceiptRetired(
+  row: Candidate,
+  request: CommandRetirementRequest,
+  receipt: WorkspaceCommandReceipt | WorkspaceWorkloadRetirementReceipt | null,
+): void {
+  const binding = row.isolation;
+
+  if (
+    !receipt ||
+    receipt.operationId !== WORKSPACE_RUN_OPERATION ||
+    (receipt.phase !== "completed" && receipt.phase !== "rejected") ||
+    !receipt.isolationRetirement
+  )
+    throw new MaisterError(
+      "CONFLICT",
+      "The original workspace command receipt has no verified physical retirement",
+      { details: { reason: "retirement_evidence_missing", commandId: row.id } },
+    );
+
+  let proof;
+
+  try {
+    proof = parseIsolationRetirement(receipt.isolationRetirement);
+  } catch {
+    throw new MaisterError(
+      "CONFLICT",
+      "The original workspace command receipt differs from its retained isolation retirement",
+      { details: { reason: "invalid_retirement_reply", commandId: row.id } },
+    );
+  }
+  const intent = binding?.isolationIntent;
+
+  if (
+    !binding ||
+    !intent ||
+    receipt.commandId !== row.id ||
+    receipt.requestSha256 !== request.expectedRequestSha256 ||
+    receipt.phase !== request.expectedPhase ||
+    receipt.owner.kind !== "assignment" ||
+    receipt.owner.hostKey !== binding.hostKey ||
+    receipt.owner.runId !== row.runId ||
+    receipt.owner.assignmentId !== row.executionAssignmentId ||
+    receipt.owner.assignmentEpoch !== row.assignmentEpoch ||
+    receipt.target.kind !== "workspace" ||
+    receipt.target.handle !== binding.workspaceHandle ||
+    receipt.target.generation !== binding.workspaceGeneration ||
+    workspaceEvidenceDigest(proof.owner) !== workspaceEvidenceDigest(intent.owner) ||
+    workspaceEvidenceDigest(proof.target) !== workspaceEvidenceDigest(intent.target) ||
+    proof.policyDigest !== intent.policyDigest ||
+    !matchesStoredIsolationRetirement(binding, proof)
+  )
+    throw new MaisterError(
+      "CONFLICT",
+      "The original workspace command receipt differs from its retained isolation retirement",
       { details: { reason: "invalid_retirement_reply", commandId: row.id } },
     );
 }
@@ -441,6 +624,10 @@ function compact(
   retiredAt: Date,
   ack: CommandRetirementAck,
   receipt: CommandReceipt | null,
+  workspaceReceipt:
+    | WorkspaceCommandReceipt
+    | WorkspaceWorkloadRetirementReceipt
+    | null,
 ): Promise<boolean> {
   const isolation = row.isolation;
 
@@ -467,7 +654,11 @@ function compact(
       return false;
 
     const request = retirementRequest(current);
-    assertIsolationReceiptRetired(current, request, receipt);
+    if (isProtectedWorkspaceRun(current)) {
+      assertWorkspaceIsolationReceiptRetired(current, request, workspaceReceipt);
+    } else {
+      assertIsolationReceiptRetired(current, request, receipt);
+    }
     assertIsolationRetirementAck(current, request, ack);
     if (!(await compactCommand(tx, current, retiredAt))) return false;
 
@@ -492,6 +683,86 @@ function compact(
           details: { commandId: row.id },
         },
       );
+
+    return true;
+  });
+}
+
+function compactManagerProvenUnsent(
+  db: Db,
+  row: Candidate,
+  retiredAt: Date,
+): Promise<boolean> {
+  const isolation = row.isolation;
+
+  return db.transaction(async (tx) => {
+    await tx
+      .select({ id: runs.id })
+      .from(runs)
+      .where(eq(runs.id, row.runId))
+      .for("no key update");
+    const [locked] = await retirementCandidates(tx)
+      .where(
+        and(
+          eq(executionCommands.id, row.id),
+          eq(executionCommands.runId, row.runId),
+          isNull(executionCommands.retiredAt),
+          inArray(executionCommands.state, [...TERMINAL_COMMAND_STATES]),
+        ),
+      )
+      .for("update", { of: executionCommands });
+
+    if (!locked?.completedAt) return false;
+    let binding: typeof executionIsolationBindings.$inferSelect | null = null;
+
+    if (isolation) {
+      const [lockedBinding] = await tx
+        .select()
+        .from(executionIsolationBindings)
+        .where(eq(executionIsolationBindings.id, isolation.id))
+        .for("update");
+
+      if (!lockedBinding || lockedBinding.commandId !== row.id) return false;
+      binding = lockedBinding;
+    }
+
+    const current: Candidate = {
+      ...locked,
+      completedAt: locked.completedAt,
+      isolation: binding,
+    };
+
+    if (
+      classifyCommandRetirement(current, {
+        now: retiredAt,
+        graceMs: COMMAND_REPLAY_GRACE_MS,
+      }) ||
+      !isManagerProvenUnsentTerminal(current)
+    )
+      return false;
+
+    if (!(await compactCommand(tx, current, retiredAt))) return false;
+    if (binding) {
+      const [compacted] = await tx
+        .update(executionIsolationBindings)
+        .set({ isolationIntent: null, compactedAt: retiredAt })
+        .where(
+          and(
+            eq(executionIsolationBindings.id, binding.id),
+            eq(executionIsolationBindings.commandId, row.id),
+            eq(executionIsolationBindings.state, "retired"),
+            isNull(executionIsolationBindings.compactedAt),
+          ),
+        )
+        .returning({ id: executionIsolationBindings.id });
+
+      if (!compacted)
+        throw new MaisterError(
+          "CONFLICT",
+          "The original isolation binding could not be compacted",
+          { details: { commandId: row.id } },
+        );
+    }
 
     return true;
   });
@@ -572,8 +843,47 @@ export async function retireEligibleCommands(
       continue;
     }
 
+    if (isManagerProvenUnsentTerminal(row)) {
+      try {
+        if (!(await compactManagerProvenUnsent(db, row, now))) continue;
+      } catch (error) {
+        note("manager_compaction_failed");
+        summary.failed += 1;
+        log.error(
+          {
+            commandId: row.id,
+            runId: row.runId,
+            kind: row.kind,
+            ...databaseFailure(error),
+          },
+          "command-retirement-compaction-failed",
+        );
+        continue;
+      }
+      summary.retired += 1;
+      log.info(
+        {
+          commandId: row.id,
+          runId: row.runId,
+          kind: row.kind,
+          applicationState: row.applicationState,
+          phase: retirementPhase(row.state),
+          requestSha256: retirementRequest(row).expectedRequestSha256,
+          terminalEvidenceSha256: row.terminalEvidenceSha256,
+          hostCompacted: false,
+        },
+        "command-retired",
+      );
+      continue;
+    }
+
     let ack: CommandRetirementAck;
     let isolationReceipt: CommandReceipt | null = null;
+    let workspaceIsolationReceipt:
+      | WorkspaceCommandReceipt
+      | WorkspaceWorkloadRetirementReceipt
+      | null = null;
+    const protectedWorkspace = isProtectedWorkspaceRun(row);
 
     try {
       const proof = retirementRequest(row);
@@ -586,10 +896,22 @@ export async function retireEligibleCommands(
       const transport = transportForExecutionHost(host, hosts.transport);
       if (row.isolation) {
         await assertIsolationReceiptStore(db, host, row.isolation);
-        isolationReceipt = await transport.getCommandReceipt(row.id);
-        assertIsolationReceiptRetired(row, proof, isolationReceipt);
+        if (protectedWorkspace) {
+          workspaceIsolationReceipt =
+            await readWorkspaceCommandRetirementReceipt(transport, row.id);
+          assertWorkspaceIsolationReceiptRetired(
+            row,
+            proof,
+            workspaceIsolationReceipt,
+          );
+        } else {
+          isolationReceipt = await transport.getCommandReceipt(row.id);
+          assertIsolationReceiptRetired(row, proof, isolationReceipt);
+        }
       }
-      ack = await transport.retireCommand(row.id, proof);
+      ack = protectedWorkspace
+        ? await transport.retireCommand(row.id, proof, { family: "workspace" })
+        : await transport.retireCommand(row.id, proof);
       if (row.isolation) assertIsolationRetirementAck(row, proof, ack);
     } catch (error) {
       const reason: CommandProtectedReason = isMaisterError(error)
@@ -616,7 +938,17 @@ export async function retireEligibleCommands(
     // The host half is already retired and idempotent. On a failed compaction
     // the manager keeps its evidence, and the next pass repeats both halves.
     try {
-      if (!(await compact(db, row, now, ack, isolationReceipt))) continue;
+      if (
+        !(await compact(
+          db,
+          row,
+          now,
+          ack,
+          isolationReceipt,
+          workspaceIsolationReceipt,
+        ))
+      )
+        continue;
     } catch (error) {
       note("manager_compaction_failed");
       summary.failed += 1;

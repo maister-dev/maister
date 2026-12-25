@@ -36,7 +36,7 @@ type RetirementFold = "retired" | "held" | "unowned" | "superseded";
 
 const RETIREMENT_RETRY_MS = 5_000;
 
-function retirementRetryAt(now: Date) {
+export function retirementRetryAt(now: Date) {
   const at = sql`${now.toISOString()}::timestamptz`;
 
   return sql`CASE WHEN ${executionIsolationBindings.retryDeadlineAt} > ${at}
@@ -201,6 +201,7 @@ async function retirePendingNoStartSessionBinding(
   tx: Db,
   command: ExecutionCommand,
   hostKey: string,
+  options?: Readonly<{ claimToken?: string | null; allowHeld?: boolean }>,
 ): Promise<IsolationRetirement> {
   const { intent, envelope } = readCreateIntent(command, hostKey);
   const admitted = intent.isolationIntent;
@@ -212,11 +213,23 @@ async function retirePendingNoStartSessionBinding(
     .where(eq(executionIsolationBindings.commandId, command.id))
     .for("update");
 
+  const expectedClaim = options?.claimToken ?? null;
+  if (
+    expectedClaim !== null &&
+    binding?.claimExpiresAt
+  ) {
+    const { rows: [clock] } = await tx.execute<{ now: Date | string }>(
+      sql`SELECT clock_timestamp() AS now`,
+    );
+    if (binding.claimExpiresAt <= new Date(clock.now))
+      throw new SessionIsolationSettlementError(command.id);
+  }
+
   if (
     command.retiredAt ||
     !binding ||
     binding.compactedAt ||
-    binding.claimToken ||
+    binding.claimToken !== expectedClaim ||
     binding.ownerKind !== "acp_session" ||
     binding.commandId !== command.id ||
     binding.executionHostId !== command.executionHostId ||
@@ -237,7 +250,10 @@ async function retirePendingNoStartSessionBinding(
     binding.slotKey !== admitted.owner.slot ||
     binding.sessionName !== (envelope.payload.sessionName ?? "default") ||
     canonicalCommandJson(admitted) !== canonicalCommandJson(binding.isolationIntent) ||
-    binding.state !== "pending" ||
+    !(
+      binding.state === "pending" ||
+      (options?.allowHeld === true && binding.state === "held")
+    ) ||
     binding.executionId ||
     binding.appliedAt ||
     binding.stopRequestedAt
@@ -376,9 +392,10 @@ export async function foldSessionIsolationRetirement(
     return "superseded";
   const now = input.now ?? databaseNow;
 
-  // R3-07: if a terminal failed/fenced command was already proven unsent before
-  // any wire dispatch (e.g. crash between deliverCommand and post-catch retire),
-  // settle its pending binding to no_start rather than stranding it in held.
+  // R3-07 / R4-06: if a terminal failed/fenced command was already proven unsent
+  // before any wire dispatch (e.g. crash between deliverCommand and post-catch
+  // retire, or a previously held unsent binding), settle it to no_start under the
+  // caller's validated claim rather than rejecting our own claim or stranding it.
   if (
     receipt === null &&
     (command.state === "failed" || command.state === "fenced") &&
@@ -386,7 +403,7 @@ export async function foldSessionIsolationRetirement(
     !command.acceptedAt &&
     !command.terminalEventId &&
     wasProvenUnsent(command) &&
-    binding.state === "pending" &&
+    (binding.state === "pending" || binding.state === "held") &&
     !binding.executionId &&
     !binding.appliedAt &&
     !binding.stopRequestedAt
@@ -395,6 +412,7 @@ export async function foldSessionIsolationRetirement(
       tx,
       command,
       host.hostKey,
+      { claimToken: input.claimToken ?? null, allowHeld: true },
     );
 
     await tx

@@ -1,16 +1,17 @@
 import { protectedFacadeOrigin } from "@/lib/execution-isolation/project-facade";
-import type {
-  AdoptWorkspaceResult,
-  AdoptWorkspaceWire,
-  CommandReceipt,
-  CreateSessionPayload,
-  ExecutionHostTransport,
-  HostHealth,
-  InputPayload,
-  RuntimeObjectContent,
-  SteerPayload,
-  RuntimeObjectMetadata,
-  WorkspaceRecord,
+import {
+  registerWorkspaceRetirementReceiptReader,
+  type AdoptWorkspaceResult,
+  type AdoptWorkspaceWire,
+  type CommandReceipt,
+  type CreateSessionPayload,
+  type ExecutionHostTransport,
+  type HostHealth,
+  type InputPayload,
+  type RuntimeObjectContent,
+  type SteerPayload,
+  type RuntimeObjectMetadata,
+  type WorkspaceRecord,
 } from "../contracts";
 import type { SelectedExecutionEndpoint } from "../selected-endpoint";
 import type { CommandEnvelope, CommandKind, WorkspaceKind } from "../types";
@@ -156,7 +157,7 @@ export function createLocalDirectTransport(
     }
   }
 
-  return {
+  const transport: ExecutionHostTransport = {
     prepareMcp(envelope, opts) {
       return call(wire.prepareMcpEnveloped, envelope, opts);
     },
@@ -386,8 +387,10 @@ export function createLocalDirectTransport(
     listWorkspaceSourceRefs(...args) {
       return call(wire.listWorkspaceSourceRefs, ...args);
     },
-    retireCommand(commandId, request) {
-      return call(wire.retireCommand, commandId, request);
+    retireCommand(commandId, request, options) {
+      return options?.family === "workspace"
+        ? call(wire.retireWorkspaceCommand, commandId, request)
+        : call(wire.retireCommand, commandId, request);
     },
     async getWorkspace(executionWorkspaceId) {
       const record = await call(wire.getWorkspace, executionWorkspaceId);
@@ -521,4 +524,10 @@ export function createLocalDirectTransport(
       return call(wire.deleteSessionEnveloped, sessionId, envelope, opts);
     },
   };
+
+  registerWorkspaceRetirementReceiptReader(transport, (commandId) =>
+    call(wire.getWorkspaceCommandRetirementReceipt, commandId),
+  );
+
+  return transport;
 }

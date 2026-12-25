@@ -436,3 +436,235 @@ export async function claimTerminalIsolationRetirements(
 
   return { receiptClaims, unavailableClaims };
 }
+
+async function lockEligibleWorkspaceBindings(
+  tx: ExecutionDbTransaction,
+  ids: readonly string[],
+  timing: SQL,
+): Promise<readonly TerminalIsolationCandidate[]> {
+  if (ids.length === 0) return [];
+
+  return tx
+    .select({
+      bindingId: bindings.id,
+      hostKey: bindings.hostKey,
+      hostStoreId: bindings.hostStoreId,
+      nextRetryAt: bindings.nextRetryAt,
+      command: commands,
+    })
+    .from(bindings)
+    .innerJoin(commands, eq(commands.id, bindings.commandId))
+    .innerJoin(hosts, eq(hosts.id, bindings.executionHostId))
+    .innerJoin(runs, eq(runs.id, bindings.runId))
+    .innerJoin(assignments, eq(assignments.id, bindings.assignmentId))
+    .where(
+      and(
+        inArray(bindings.id, ids),
+        eq(bindings.ownerKind, "workspace_command"),
+        eq(commands.kind, "workspace.run"),
+        sql`NOT (${commands.state} = 'queued' AND ${commands.attempts} = 0)`,
+        sql`${bindings.state} <> 'retired'
+        AND (${bindings.claimToken} IS NULL OR ${bindings.claimExpiresAt} <= clock_timestamp())
+        AND ${hosts.readinessReason} IS DISTINCT FROM ${EXECUTION_HOST_PERMANENTLY_LOST}`,
+        timing,
+      ),
+    )
+    .for("update", { of: bindings, skipLocked: true });
+}
+
+async function discoverWorkspaceIsolationDue(
+  db: Db,
+  now: Date,
+): Promise<readonly TerminalIsolationCandidate[]> {
+  const at = sql`${now.toISOString()}::timestamptz`;
+
+  return withCursor(db, "workspace:discovery", async (tx, after) => {
+    const cursor =
+      after === null ? null : bindingCursor.parse(JSON.parse(after));
+    const raw = await tx
+      .select({
+        id: bindings.id,
+        runId: bindings.runId,
+        assignmentId: bindings.assignmentId,
+      })
+      .from(bindings)
+      .where(
+        and(
+          eq(bindings.ownerKind, "workspace_command"),
+          unresolvedCommandBinding,
+          cursor === null
+            ? undefined
+            : sql`(${bindings.runId}, ${bindings.assignmentId}, ${bindings.id})
+          > (${cursor.runId}, ${cursor.assignmentId}, ${cursor.id})`,
+        ),
+      )
+      .orderBy(bindings.runId, bindings.assignmentId, bindings.id)
+      .limit(DISCOVERY_PAGE_SIZE);
+    const candidates = await lockEligibleWorkspaceBindings(
+      tx,
+      raw.map(({ id }) => id),
+      sql`(
+      ${bindings.nextRetryAt} <= ${at}
+      OR (
+        ${bindings.nextRetryAt} IS NULL AND ${bindings.state} <> 'held'
+        AND (
+          ${bindings.state} = 'retiring'
+          OR ${bindings.stopRequestedAt} IS NOT NULL
+          OR ${bindings.retryDeadlineAt} <= ${at}
+          OR ${commands.transportState} = 'reconciliation_required'
+          OR ${assignments.addressedStopRequestedAt} IS NOT NULL
+          OR ${assignments.state} <> 'active'
+          OR ${commands.state} IN ('succeeded', 'failed', 'fenced')
+          OR ${runs.status} IN ('Done', 'Failed', 'Crashed', 'Abandoned')
+          OR ${hosts.lastBootId} <> ${bindings.hostBootId}
+        )
+      )
+    )`,
+    );
+    const firstDue = candidates
+      .filter((row) => row.nextRetryAt === null)
+      .map((row) => row.bindingId);
+
+    if (firstDue.length > 0) {
+      await tx
+        .update(bindings)
+        .set({ nextRetryAt: now })
+        .where(
+          and(inArray(bindings.id, firstDue), isNull(bindings.nextRetryAt)),
+        );
+    }
+
+    return {
+      rows: candidates,
+      next:
+        raw.length === DISCOVERY_PAGE_SIZE ? JSON.stringify(raw.at(-1)) : null,
+    };
+  });
+}
+
+async function claimWorkspaceIsolationDue(
+  db: Db,
+  store: ReceiptStore,
+  now: Date,
+  limit: number,
+): Promise<readonly TerminalIsolationClaim[]> {
+  const dueAt = sql`${bindings.nextRetryAt} <= ${now.toISOString()}::timestamptz`;
+
+  return withCursor(db, `workspace:due:${store.hostId}`, async (tx, after) => {
+    const cursor = after === null ? null : dueCursor.parse(JSON.parse(after));
+    const raw = await tx
+      .select({
+        id: bindings.id,
+        at: sql<string>`${bindings.nextRetryAt}::text`,
+      })
+      .from(bindings)
+      .where(
+        and(
+          eq(bindings.ownerKind, "workspace_command"),
+          eq(bindings.executionHostId, store.hostId),
+          eq(bindings.hostStoreId, store.storeId),
+          sql`${bindings.state} <> 'retired' AND ${bindings.nextRetryAt} IS NOT NULL`,
+          dueAt,
+          cursor?.storeId === store.storeId
+            ? sql`(${bindings.nextRetryAt}, ${bindings.id})
+          > (${cursor.at}::timestamptz, ${cursor.id})`
+            : undefined,
+        ),
+      )
+      .orderBy(bindings.nextRetryAt, bindings.id)
+      .limit(limit);
+    const due = await lockEligibleWorkspaceBindings(
+      tx,
+      raw.map(({ id }) => id),
+      sql`${dueAt}
+      AND ${bindings.executionHostId} = ${store.hostId}
+      AND ${bindings.hostStoreId} = ${store.storeId}
+      AND ${bindings.hostKey} = ${store.hostKey}`,
+    );
+    const last = raw.at(-1);
+
+    return {
+      rows: await leaseBindings(tx, due),
+      next:
+        raw.length === limit && last
+          ? JSON.stringify({ storeId: store.storeId, ...last })
+          : null,
+    };
+  });
+}
+
+export async function claimWorkspaceIsolationRetirements(
+  db: Db,
+  now: Date,
+): Promise<
+  Readonly<{
+    receiptClaims: readonly TerminalIsolationClaim[];
+    unavailableClaims: readonly TerminalIsolationClaim[];
+  }>
+> {
+  const [unresolved] = await db
+    .select({ id: bindings.id })
+    .from(bindings)
+    .where(and(eq(bindings.ownerKind, "workspace_command"), unresolvedCommandBinding))
+    .orderBy(bindings.runId, bindings.assignmentId, bindings.id)
+    .limit(1);
+
+  if (!unresolved) return { receiptClaims: [], unavailableClaims: [] };
+
+  const discovered = await discoverWorkspaceIsolationDue(db, now);
+  const hostPage = await withCursor(db, "workspace:hosts", async (tx, after) => {
+    const rows = await tx
+      .select()
+      .from(hosts)
+      .where(after === null ? undefined : gt(hosts.id, after))
+      .orderBy(hosts.id)
+      .limit(HOST_PAGE_SIZE);
+
+    return {
+      rows,
+      next: rows.length === HOST_PAGE_SIZE ? rows.at(-1)!.id : null,
+    };
+  });
+  const stores = await currentReceiptStores(db, hostPage, discovered);
+  const selected = new Map<string, ReceiptStore>();
+
+  for (const { id } of hostPage) {
+    const store = stores.get(id);
+
+    if (store) selected.set(id, store);
+  }
+  for (const row of discovered) {
+    if (selected.size >= HOST_PAGE_SIZE * 2) break;
+    const id = row.command.executionHostId;
+    const store = stores.get(id);
+
+    if (row.nextRetryAt === null && store && matchesStore(row, store))
+      selected.set(id, store);
+  }
+  const quota = Math.floor(RECEIPT_BATCH_SIZE / Math.max(1, selected.size));
+  const receiptClaims: TerminalIsolationClaim[] = [];
+
+  for (const store of selected.values()) {
+    receiptClaims.push(
+      ...(await claimWorkspaceIsolationDue(db, store, now, quota)),
+    );
+  }
+
+  const unavailable = discovered.filter(
+    (row) => !matchesStore(row, stores.get(row.command.executionHostId)),
+  );
+  const unavailableClaims =
+    unavailable.length === 0
+      ? []
+      : await db.transaction(async (tx) => {
+          const due = await lockEligibleWorkspaceBindings(
+            tx,
+            unavailable.map(({ bindingId }) => bindingId),
+            sql`${bindings.nextRetryAt} <= ${now.toISOString()}::timestamptz`,
+          );
+
+          return leaseBindings(tx, due);
+        });
+
+  return { receiptClaims, unavailableClaims };
+}

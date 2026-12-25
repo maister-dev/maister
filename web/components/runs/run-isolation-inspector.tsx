@@ -105,6 +105,7 @@ export function RunIsolationInspector({
   const initialKeyRef = useRef(initialKey);
 
   initialKeyRef.current = initialKey;
+  const prevContextRef = useRef({ runId, initialKey });
   const [projection, setProjection] = useState<ProjectionState | null>(null);
   const [retrying, setRetrying] = useState(false);
   const retryInFlight = useRef(false);
@@ -156,6 +157,23 @@ export function RunIsolationInspector({
     };
   }, [runId]);
 
+  // R4-13: when a genuinely newer server-rendered `initial` projection arrives
+  // for the same Run, supersede earlier in-flight requests so a delayed GET or
+  // retry response cannot overwrite the newer server snapshot. Same-content
+  // fresh `initial` object refs keep an identical `initialKey` (preserving R3-14).
+  useEffect(() => {
+    const prev = prevContextRef.current;
+
+    prevContextRef.current = { runId, initialKey };
+    if (prev.runId !== runId || prev.initialKey === initialKey) return;
+    if (wasDisconnectedRef.current) return;
+
+    readControllerRef.current?.abort();
+    readControllerRef.current = null;
+    lastAppliedGenRef.current = ++requestGenRef.current;
+    setProjection((current) => (current?.needsReauth ? current : null));
+  }, [runId, initialKey]);
+
   // On stream disconnect, immediately invalidate any in-flight request and
   // require fresh authorization before showing proof again after reconnect.
   useEffect(() => {
@@ -184,13 +202,14 @@ export function RunIsolationInspector({
 
     readControllerRef.current = controller;
     const generation = ++requestGenRef.current;
+    const startedInitialKey = initialKeyRef.current;
     const { signal } = controller;
 
     if (options.reconnected) {
       // Never flash cached proof on reconnect before fresh authorization completes.
       setProjection({
         runId,
-        initialKey: initialKeyRef.current,
+        initialKey: startedInitialKey,
         value: undefined,
         needsReauth: true,
       });
@@ -218,6 +237,29 @@ export function RunIsolationInspector({
       }
 
       if (!signal.aborted && generation >= lastAppliedGenRef.current) {
+        if (startedInitialKey !== initialKeyRef.current) {
+          if (options.reconnected) {
+            lastAppliedGenRef.current = generation;
+            wasDisconnectedRef.current = false;
+            if (options.tick !== undefined) {
+              lastFetchedTickRef.current = { runId, tick: options.tick };
+            }
+            // Newer server-rendered `initial` arrived while re-authorizing:
+            // show it when re-auth succeeded, otherwise stay redacted.
+            setProjection(
+              value !== null
+                ? null
+                : {
+                    runId,
+                    initialKey: initialKeyRef.current,
+                    value: null,
+                    needsReauth: false,
+                  },
+            );
+          }
+
+          return;
+        }
         lastAppliedGenRef.current = generation;
         wasDisconnectedRef.current = false;
         if (options.tick !== undefined) {
@@ -225,7 +267,7 @@ export function RunIsolationInspector({
         }
         setProjection({
           runId,
-          initialKey: initialKeyRef.current,
+          initialKey: startedInitialKey,
           value,
           needsReauth: false,
         });
@@ -274,6 +316,7 @@ export function RunIsolationInspector({
 
     retryControllerRef.current = controller;
     const generation = ++requestGenRef.current;
+    const startedInitialKey = initialKeyRef.current;
     const { signal } = controller;
 
     try {
@@ -282,7 +325,12 @@ export function RunIsolationInspector({
         { method: "POST", cache: "no-store", signal },
       );
 
-      if (signal.aborted || generation < lastAppliedGenRef.current) return;
+      if (
+        signal.aborted ||
+        generation < lastAppliedGenRef.current ||
+        startedInitialKey !== initialKeyRef.current
+      )
+        return;
 
       if (!response.ok) {
         lastAppliedGenRef.current = generation;
@@ -293,7 +341,7 @@ export function RunIsolationInspector({
         ) {
           setProjection({
             runId,
-            initialKey: initialKeyRef.current,
+            initialKey: startedInitialKey,
             value: null,
             needsReauth: false,
           });
@@ -314,13 +362,18 @@ export function RunIsolationInspector({
         isolation?: RunIsolationProjection;
       };
 
-      if (signal.aborted || generation < lastAppliedGenRef.current) return;
+      if (
+        signal.aborted ||
+        generation < lastAppliedGenRef.current ||
+        startedInitialKey !== initialKeyRef.current
+      )
+        return;
 
       lastAppliedGenRef.current = generation;
       if (isolation?.version === 1 && Array.isArray(isolation.slots)) {
         setProjection({
           runId,
-          initialKey: initialKeyRef.current,
+          initialKey: startedInitialKey,
           value: isolation,
           needsReauth: false,
         });

@@ -835,6 +835,16 @@ it("IT-RPW-05 IT-EDGE-RPW-03 IT-EDGE-RPC-02 C-07/C-08 materializes sealed inputs
       result: { targetCommandId: fencedTarget, quiescence: "proved", objects: [] },
     });
   });
+  const cancelReceipt = host.hostState.getReceipt(stopBeforeDelivery.command.id);
+  if (
+    cancelReceipt?.terminalStreamId &&
+    typeof cancelReceipt.terminalSequence === "string"
+  ) {
+    host.hostState.ackRuntimeEvents(
+      cancelReceipt.terminalStreamId,
+      cancelReceipt.terminalSequence,
+    );
+  }
   expect(host.hostState.retireReceipt(stopBeforeDelivery.command.id, {
     expectedRequestSha256: null,
     expectedPhase: "completed",

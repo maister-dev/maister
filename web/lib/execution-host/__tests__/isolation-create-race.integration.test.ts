@@ -28,6 +28,7 @@ import {
   claimAddressedRunStop,
   settleAddressedWorkloadStops,
 } from "@/lib/execution-host/workspace-stop";
+import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
 import { MaisterError } from "@/lib/errors";
 import { createFakeExecutionHost } from "@/test-support/fake-execution-host";
 import {
@@ -803,7 +804,7 @@ it("R3-07: foldSessionIsolationRetirement retires a terminal fenced unsent comma
       retirementKind: "no_start",
     });
 
-    // 2. Also verify foldSessionIsolationRetirement recovers a crashed row whose
+    // 2. Also verify the real production recovery sweep recovers a crashed row whose
     // command was fenced with transportState='not_sent' while its binding stayed pending.
     const { foldSessionIsolationRetirement } = await import(
       "../isolation-retirement"
@@ -883,15 +884,60 @@ it("R3-07: foldSessionIsolationRetirement retires a terminal fenced unsent comma
 
     expect(binding2Before?.state).toBe("pending");
 
-    const folded = await db.transaction((tx) =>
-      foldSessionIsolationRetirement(tx as unknown as Db, {
-        commandId: cmd2.id,
-        host: { id: host.id, hostKey: host.hostKey, storeId },
-        receipt: null,
-      }),
-    );
+    // R4-06 (a): A superseded claim token MUST be rejected without retiring the binding.
+    const activeToken = randomUUID();
+    const futureExpiry = new Date(Date.now() + 300_000);
+    await db
+      .update(executionIsolationBindings)
+      .set({
+        claimToken: activeToken,
+        claimExpiresAt: futureExpiry,
+        nextRetryAt: new Date(0),
+      })
+      .where(eq(executionIsolationBindings.id, binding2Before!.id));
 
-    expect(folded).toBe("retired");
+    await expect(
+      db.transaction((tx) =>
+        foldSessionIsolationRetirement(tx, {
+          commandId: cmd2.id,
+          host: { id: host.id, hostKey: host.hostKey, storeId },
+          receipt: null,
+          claimToken: randomUUID(),
+        }),
+      ),
+    ).resolves.toBe("superseded");
+    const [stillPending] = await db
+      .select()
+      .from(executionIsolationBindings)
+      .where(eq(executionIsolationBindings.id, binding2Before!.id));
+    expect(stillPending).toMatchObject({
+      state: "pending",
+      claimToken: activeToken,
+    });
+
+    // R4-06 (b): Once the prior claim expires, the real production recovery sweep
+    // takes over the lease with a fresh claimToken and retires the binding to no_start
+    // (instead of rejecting its own lease and trapping the binding in 'held').
+    await db
+      .update(executionIsolationBindings)
+      .set({
+        claimExpiresAt: new Date(Date.now() - 1_000),
+        nextRetryAt: new Date(0),
+      })
+      .where(eq(executionIsolationBindings.id, binding2Before!.id));
+
+    const recoveryTransport = {
+      ...fake.transport,
+      getCommandReceipt: async () => null,
+    };
+    const sweep1 = await recoverExecutionCommands({
+      db,
+      transport: recoveryTransport,
+      now: () => new Date(Date.now() + 60_000),
+    });
+
+    expect(sweep1.errors).toEqual([]);
+    expect(sweep1.folded).toBeGreaterThanOrEqual(1);
     const [binding2] = await db
       .select()
       .from(executionIsolationBindings)
@@ -900,6 +946,7 @@ it("R3-07: foldSessionIsolationRetirement retires a terminal fenced unsent comma
     expect(binding2).toMatchObject({
       state: "retired",
       retirementKind: "no_start",
+      claimToken: null,
     });
   } finally {
     resetResolverForTests();

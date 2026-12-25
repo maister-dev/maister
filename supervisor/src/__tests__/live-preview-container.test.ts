@@ -1,8 +1,10 @@
 import {
   chmod,
+  link,
   lstat,
   mkdir,
   mkdtemp,
+  rename,
   rm,
   stat,
   symlink,
@@ -306,5 +308,91 @@ describe("R2-07 Linux live preview container readability under UMask=0077", () =
     expect((await stat(join(managedWorktree, "top.txt"))).mode & 0o777).toBe(
       0o644,
     );
+  });
+
+  it("R4-02: rejects multiply linked files without broadening the linked host inode", async () => {
+    const root = await mkdtemp(join(tmpdir(), "maister-lp-r402-hardlink-"));
+
+    tempDirs.push(root);
+    const outsideSecret = join(root, "outside-secret.key");
+
+    await writeFile(outsideSecret, "TOP-SECRET\n", { mode: 0o600 });
+    await chmod(outsideSecret, 0o600);
+
+    const worktree = join(root, "worktree");
+
+    await mkdir(worktree, { recursive: true, mode: 0o700 });
+    await chmod(worktree, 0o700);
+    await link(outsideSecret, join(worktree, "linked-secret.key"));
+
+    const result = await grantLinuxPreviewReadAccess(worktree, { force: true });
+
+    expect(result).toEqual({
+      granted: false,
+      truncated: false,
+      rejectedReason: "multiply_linked_file",
+    });
+    expect((await lstat(outsideSecret)).mode & 0o7777).toBe(0o600);
+  });
+
+  it("R4-02: refuses traversal when a queued subdirectory is concurrently swapped to a symlink to an outside directory", async () => {
+    const root = await mkdtemp(join(tmpdir(), "maister-lp-r402-swap-"));
+
+    tempDirs.push(root);
+    const outsideDir = join(root, "outside-private");
+    const outsideSecret = join(outsideDir, "state.sqlite");
+
+    await mkdir(outsideDir, { recursive: true, mode: 0o700 });
+    await chmod(outsideDir, 0o700);
+    await writeFile(outsideSecret, "private-db\n", { mode: 0o600 });
+    await chmod(outsideSecret, 0o600);
+
+    const worktree = join(root, "worktree");
+    const subDir = join(worktree, "sub");
+    const movedAway = join(root, "moved-sub");
+
+    await mkdir(subDir, { recursive: true, mode: 0o700 });
+    await chmod(worktree, 0o700);
+    await chmod(subDir, 0o700);
+    await writeFile(join(subDir, "app.txt"), "ok\n", { mode: 0o600 });
+
+    let swapped = false;
+    const result = await grantLinuxPreviewReadAccess(worktree, {
+      force: true,
+      onBeforeDirectoryStep: async (relativePath) => {
+        if (relativePath === "sub" && !swapped) {
+          swapped = true;
+          await rename(subDir, movedAway);
+          await symlink(outsideDir, subDir);
+        }
+      },
+    });
+
+    expect(swapped).toBe(true);
+    expect(result).toEqual({
+      granted: false,
+      truncated: false,
+      rejectedReason: "ancestor_changed",
+    });
+    expect((await lstat(outsideDir)).mode & 0o7777).toBe(0o700);
+    expect((await lstat(outsideSecret)).mode & 0o7777).toBe(0o600);
+  });
+
+  it("R4-02: strips SUID/SGID/sticky special bits when normalizing file and directory permissions", async () => {
+    const root = await mkdtemp(join(tmpdir(), "maister-lp-r402-special-"));
+
+    tempDirs.push(root);
+    const worktree = join(root, "worktree");
+    const script = join(worktree, "run.sh");
+
+    await mkdir(worktree, { recursive: true, mode: 0o700 });
+    await chmod(worktree, 0o700);
+    await writeFile(script, "#!/bin/sh\necho hi\n", { mode: 0o700 });
+    await chmod(script, 0o4700);
+
+    const result = await grantLinuxPreviewReadAccess(worktree, { force: true });
+
+    expect(result).toEqual({ granted: true, truncated: false });
+    expect((await lstat(script)).mode & 0o7777).toBe(0o755);
   });
 });

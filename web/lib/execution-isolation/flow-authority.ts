@@ -924,13 +924,17 @@ export async function rereadTaskFlowIsolationAuthority(
   if (!authority) return null;
 
   try {
-    const decision = offlineAgentIsolationDecision(current, {
-      slotKey: slot.sessionName,
-      runner,
-      workspace: "worktree",
-      authorization: authority,
-      executionPolicy: settings.executionPolicy,
-    });
+    const decision = offlineAgentIsolationDecision(
+      current,
+      {
+        slotKey: slot.sessionName,
+        runner,
+        workspace: "worktree",
+        authorization: authority,
+        executionPolicy: settings.executionPolicy,
+      },
+      { allowDrain: owner.kind === "run" },
+    );
 
     if (
       !decision ||
@@ -964,6 +968,7 @@ export async function rereadTaskFlowIsolationAuthority(
       [
         "launch_flow_assets_changed",
         "launch_isolation_access_exceeds_ceiling",
+        "launch_isolation_unavailable",
       ].includes(String(error.details?.reason))
     )
       return null;

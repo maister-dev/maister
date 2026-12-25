@@ -21,6 +21,7 @@ import {
   realpath,
   rm,
   stat,
+  writeFile,
 } from "node:fs/promises";
 import { Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -3032,7 +3033,7 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
     const assignId = randomUUID();
     const cmdId = randomUUID();
     const execId = randomUUID();
-    const wsHandle = `ws-${randomUUID().slice(0, 8)}`;
+    const wsHandle = `ws_${randomUUID().replaceAll("-", "")}`;
     const nowIso = new Date().toISOString();
     const wsRoot = await assertCanonicalDirectoryNoFollow(wsDir);
     const wsKey = workspaceIsolationKey(wsRoot.realPath);
@@ -3095,8 +3096,11 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
       },
     );
 
-    // Also seed an accepted dependency_setup receipt (no live scope left after reboot).
+    // R4-01: seed BOTH an ordinary dependency_setup (no isolation scope) AND a
+    // protected dependency_setup (with a pending project_setup isolation scope).
     const setupOpId = randomUUID();
+    const protectedSetupOpId = randomUUID();
+    const protectedSetupExecId = randomUUID();
     const setupAuthDigest = sha256Hex("r3-05-setup-auth");
     const setupProjectId = "proj-r3-05";
     const setupHostId = "host-r3-05";
@@ -3105,7 +3109,12 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
     const setupPackageId = "pkg-r3-05";
     const setupMemberId = "member-r3-05";
     const setupMemberRef = "member-ref-r3-05";
+    const protectedMemberRef = "member-ref-r3-05-protected";
     const setupPhysicalKey = setupResourceKey(setupProjectId, setupMemberRef);
+    const protectedPhysicalKey = setupResourceKey(
+      setupProjectId,
+      protectedMemberRef,
+    );
     const setupBaseFields = {
       operationId: setupOpId,
       hostId: setupHostId,
@@ -3138,6 +3147,75 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
         materialKey,
       }),
     };
+    const protectedBaseFields = {
+      ...setupBaseFields,
+      operationId: protectedSetupOpId,
+      physicalKey: protectedPhysicalKey,
+      memberRef: protectedMemberRef,
+      projection: {
+        objectId: protectedSetupOpId,
+        byteLength: 16,
+        sha256: sha256Hex("r3-05-proj-protected"),
+      },
+    };
+    const protectedPolicy = {
+      version: 1 as const,
+      workspace: "none" as const,
+      network: "none" as const,
+      destinationIds: [],
+      serviceIds: [],
+      toolIds: [],
+      mcpIds: [],
+      readOnlyRootIds: [],
+      writableRootIds: [],
+      hardLimits: [],
+      limits: {
+        timeoutMs: 60_000,
+        memoryBytes: 1_073_741_824,
+        cpuMillicores: 1_000,
+        processes: 16,
+      },
+    };
+    const protectedCapability = makeCapability(first, "r3-05-setup-build", [
+      {
+        workloadClass: "project_setup",
+        workspace: "none",
+        network: "none",
+        hardLimits: [],
+      },
+    ]);
+    const protectedCapDigest = isolationCapabilityDigest(protectedCapability);
+    const protectedPolDigest = isolationPolicyDigest(protectedPolicy);
+    const protectedIntent = parseIsolationIntent({
+      version: 1,
+      owner: {
+        kind: "project_setup",
+        operationId: protectedSetupOpId,
+        scope: { kind: "project", projectId: setupProjectId },
+      },
+      target: {
+        hostKey: first.hostKey,
+        storeId: first.storeId,
+        bootId: first.bootId,
+        capabilityDigest: protectedCapDigest,
+        workspace: null,
+      },
+      policy: protectedPolicy,
+      policyDigest: protectedPolDigest,
+      authorityDigest: setupAuthDigest,
+      expiresAt: protectedBaseFields.deadline,
+    });
+    const protectedMaterialKey = setupMaterialKey(protectedBaseFields);
+    const protectedSetupClaim = {
+      ...protectedBaseFields,
+      materialKey: protectedMaterialKey,
+      isolationIntent: protectedIntent,
+      requestDigest: setupOperationDigest({
+        ...protectedBaseFields,
+        materialKey: protectedMaterialKey,
+        isolationIntent: protectedIntent,
+      }),
+    };
 
     first.applyProjectBinding({
       kind: "install",
@@ -3150,14 +3228,25 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
       ref: "refs/heads/main",
     });
     first.projectOperations.acceptSetup(setupClaim);
+    first.projectOperations.acceptSetup(protectedSetupClaim, {
+      executionId: protectedSetupExecId,
+      owner: { kind: "project_setup", operationId: protectedSetupOpId },
+      driver: "darwin_seatbelt",
+      capabilityDigest: protectedCapDigest,
+      policyDigest: protectedPolDigest,
+      requestDigest: protectedSetupClaim.requestDigest,
+      authorityDigest: setupAuthDigest,
+      physical: { key: protectedPhysicalKey, generation: 1 },
+      nextRetryAt: nowIso,
+    });
     first.close();
 
-    // Same-OS-boot supervisor restart: unregistered pending acp_session scope
-    // MUST move to held, remain visible to reconcileRunSessionProcesses & quiescence,
-    // and interrupted dependency_setup receipt MUST be rejected.
+    // Same-OS-boot supervisor restart:
+    // - unregistered pending acp_session & project_setup scopes move to held
+    // - ordinary dependency_setup stays accepted (never auto-rejected on restart)
+    // - protected dependency_setup with held scope stays accepted until retired
     const second = openHostState({ stateDir: dbDir });
 
-    cleanupStates.push(second);
     const { registry } = createProtectedApp({ state: second, runtimeRoot: root });
     const { CommandReceipts } = await import("../command-receipts");
     const { reconcileRunSessionProcesses } = await import(
@@ -3169,6 +3258,10 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
       phase: "held",
       hold_reason: "scope_unverified",
     });
+    expect(second.isolation.get(protectedSetupExecId)).toMatchObject({
+      phase: "held",
+      hold_reason: "scope_unverified",
+    });
     expect(second.hasUnretiredIsolationScopes()).toBe(true);
     await expect(
       reconcileRunSessionProcesses(second, registry, runId),
@@ -3177,13 +3270,164 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
       details: { reason: "session_process_owner_unconfirmed" },
     });
 
-    const rejectedSetups =
-      second.projectOperations.rejectInterruptedProjectSetups();
-
-    expect(rejectedSetups).toContain(setupOpId);
+    // Neither ordinary nor held protected setup is rejected on same-boot restart.
+    expect(second.projectOperations.rejectInterruptedProjectSetups()).toEqual(
+      [],
+    );
     expect(second.projectOperations.lookup(setupClaim)).toMatchObject({
+      phase: "accepted",
+    });
+    expect(second.projectOperations.lookup(protectedSetupClaim)).toMatchObject({
+      phase: "accepted",
+    });
+
+    // After OS reboot retires the protected project_setup scope via os_boot_changed,
+    // rejectInterruptedProjectSetups rejects ONLY the retired protected setup,
+    // while the ordinary dependency_setup remains untouched.
+    second.close();
+    const priorOsBoot = randomUUID();
+    const raw = new DatabaseSync(join(dbDir, HOST_STATE_FILE));
+
+    try {
+      const triggerSql = (
+        raw
+          .prepare(
+            "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'isolation_scope_update_guard'",
+          )
+          .get() as { sql: string }
+      ).sql;
+
+      raw.exec("PRAGMA foreign_keys = OFF;");
+      raw.exec("DROP TRIGGER isolation_scope_update_guard;");
+      raw
+        .prepare("UPDATE isolation_process_scopes SET os_boot_identity = ?")
+        .run(priorOsBoot);
+      raw.exec(triggerSql);
+    } finally {
+      raw.close();
+    }
+
+    const rebooted = openHostState({ stateDir: dbDir });
+
+    expect(rebooted.retireIsolationScopesFromPriorOsBoot()).toBeGreaterThanOrEqual(1);
+    const rejectedAfterReboot =
+      rebooted.projectOperations.rejectInterruptedProjectSetups();
+
+    expect(rejectedAfterReboot).toEqual([protectedSetupOpId]);
+    expect(rebooted.projectOperations.lookup(protectedSetupClaim)).toMatchObject({
       phase: "rejected",
       error: { reason: "source_unavailable" },
+      isolationRetirement: { reason: "boot_changed" },
+    });
+    expect(rebooted.projectOperations.lookup(setupClaim)).toMatchObject({
+      phase: "accepted",
+    });
+
+    // R4-01: a protected dependency_setup that already created its running owner marker
+    // (or moved to indeterminate) MUST NOT be auto-rejected across OS reboot or release the writer lock.
+    const startedProtectedOpId = randomUUID();
+    const startedProtectedExecId = randomUUID();
+    const startedMemberRef = "member-ref-r4-01-started";
+    const startedPhysicalKey = setupResourceKey(
+      setupProjectId,
+      startedMemberRef,
+    );
+    const startedBaseFields = {
+      ...protectedBaseFields,
+      operationId: startedProtectedOpId,
+      physicalKey: startedPhysicalKey,
+      memberRef: startedMemberRef,
+      projection: {
+        objectId: startedProtectedOpId,
+        byteLength: 16,
+        sha256: sha256Hex("r4-01-started-projection"),
+      },
+      deadline: new Date(Date.now() + 60_000).toISOString(),
+    };
+    const startedIntent = parseIsolationIntent({
+      version: 1,
+      owner: {
+        kind: "project_setup",
+        operationId: startedProtectedOpId,
+        scope: { kind: "project", projectId: setupProjectId },
+      },
+      target: {
+        hostKey: rebooted.hostKey,
+        storeId: rebooted.storeId,
+        bootId: rebooted.bootId,
+        capabilityDigest: protectedCapDigest,
+        workspace: null,
+      },
+      policy: protectedPolicy,
+      policyDigest: protectedPolDigest,
+      authorityDigest: setupAuthDigest,
+      expiresAt: startedBaseFields.deadline,
+    });
+    const startedMaterialKey = setupMaterialKey(startedBaseFields);
+    const startedClaim = {
+      ...startedBaseFields,
+      materialKey: startedMaterialKey,
+      isolationIntent: startedIntent,
+      requestDigest: setupOperationDigest({
+        ...startedBaseFields,
+        materialKey: startedMaterialKey,
+        isolationIntent: startedIntent,
+      }),
+    };
+
+    rebooted.projectOperations.acceptSetup(startedClaim, {
+      executionId: startedProtectedExecId,
+      owner: { kind: "project_setup", operationId: startedProtectedOpId },
+      driver: "darwin_seatbelt",
+      capabilityDigest: protectedCapDigest,
+      policyDigest: protectedPolDigest,
+      requestDigest: startedClaim.requestDigest,
+      authorityDigest: setupAuthDigest,
+      physical: { key: startedPhysicalKey, generation: 1 },
+      nextRetryAt: nowIso,
+    });
+    const runningDir = join(
+      rebooted.stateDirReal!,
+      "dependency-setups",
+      startedPhysicalKey,
+    );
+
+    await mkdir(runningDir, { recursive: true, mode: 0o700 });
+    await writeFile(join(runningDir, "running"), JSON.stringify(startedClaim), {
+      mode: 0o600,
+    });
+    rebooted.close();
+    const raw2 = new DatabaseSync(join(dbDir, HOST_STATE_FILE));
+
+    try {
+      const triggerSql = (
+        raw2
+          .prepare(
+            "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'isolation_scope_update_guard'",
+          )
+          .get() as { sql: string }
+      ).sql;
+
+      raw2.exec("PRAGMA foreign_keys = OFF;");
+      raw2.exec("DROP TRIGGER isolation_scope_update_guard;");
+      raw2
+        .prepare("UPDATE isolation_process_scopes SET os_boot_identity = ?")
+        .run(randomUUID());
+      raw2.exec(triggerSql);
+    } finally {
+      raw2.close();
+    }
+    const rebootedAgain = openHostState({ stateDir: dbDir });
+
+    cleanupStates.push(rebootedAgain);
+    expect(
+      rebootedAgain.retireIsolationScopesFromPriorOsBoot(),
+    ).toBeGreaterThanOrEqual(1);
+    expect(
+      rebootedAgain.projectOperations.rejectInterruptedProjectSetups(),
+    ).toEqual([]);
+    expect(rebootedAgain.projectOperations.lookup(startedClaim)).toMatchObject({
+      phase: "accepted",
     });
   });
 
@@ -3318,5 +3562,811 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
       },
     });
     expect(body.terminal.error).not.toHaveProperty("_preLaunchNoStartRetirement");
+
+    // R4-10(a): Acknowledge terminal event, retire the pre-launch rejection receipt,
+    // and verify GET /commands/:id STILL succeeds (no HTTP 500) and retains both
+    // `code: "FENCED"` and `isolationRetirement.reason === "no_start"` for retry idempotency.
+    state.ackRuntimeEvents(body.terminal.streamId, body.terminal.sequence);
+    const retireRes = await app.inject({
+      method: "POST",
+      url: `/commands/${staleCmdId}/retirement`,
+      headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
+      payload: {
+        expectedPhase: "rejected",
+        expectedRequestSha256: body.requestSha256,
+        assignmentEpoch: 1,
+      },
+    });
+
+    expect(retireRes.statusCode).toBe(200);
+    expect(retireRes.json()).toMatchObject({
+      commandId: staleCmdId,
+      phase: "rejected",
+      compacted: true,
+    });
+    const afterRetire = await app.inject({
+      method: "GET",
+      url: `/commands/${staleCmdId}`,
+      headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
+    });
+
+    expect(afterRetire.statusCode).toBe(200);
+    expect(afterRetire.json()).toMatchObject({
+      receiptVersion: 2,
+      phase: "rejected",
+      terminal: {
+        status: "fenced",
+        error: { code: "FENCED" },
+      },
+      isolationRetirement: {
+        version: 1,
+        reason: "no_start",
+        owner: intent.owner,
+        target: intent.target,
+        policyDigest: intent.policyDigest,
+      },
+    });
+  });
+
+  it("R4-09: enforces reciprocal SQLite mutual exclusion between ordinary and isolated workspace owners in both orderings", async () => {
+    const root = await makeTempDir("r4-09-reciprocal-exclusion-");
+    const state = openHostState({ stateDir: join(root, "db") });
+
+    cleanupStates.push(state);
+    const wsDir = join(root, "ws");
+
+    await mkdir(wsDir, { mode: 0o700 });
+    const wsRoot = await assertCanonicalDirectoryNoFollow(wsDir);
+    const physicalKey = workspaceIsolationKey(wsRoot.realPath);
+    const nowIso = new Date().toISOString();
+
+    // Order A: ordinary workspace.run accepted first, then isolated scope reserves the workspace
+    // BEFORE ordinary calls recordWorkspaceWorkloadProcess -> ordinary registration MUST fail.
+    const runA = `run-r4-09-a-${randomUUID().slice(0, 8)}`;
+    const assignA = randomUUID();
+    const wsA = `ws-${randomUUID().slice(0, 8)}`;
+
+    state.setFence(runA, assignA, 1);
+    state.insertWorkspace({
+      id: wsA,
+      runId: runA,
+      projectSlug: "fixture",
+      kind: "directory",
+      path: wsRoot.realPath,
+      realPath: wsRoot.realPath,
+      fileRoots: { workspace: wsRoot },
+      repoPath: null,
+      runDir: root,
+      adoptedAt: nowIso,
+      releasedAt: null,
+      contextMounts: null,
+    });
+
+    const ordCmdId = randomUUID();
+
+    state.putReceipt(
+      {
+        commandId: ordCmdId,
+        runId: runA,
+        assignmentId: assignA,
+        epoch: 1,
+        kind: "workspace.run",
+        hostKey: state.hostKey,
+        hostSessionId: null,
+        requestVersion: 1,
+        requestSchema: "maister.workspace.command.request.v1",
+        requestDigest: sha256Hex(`ord-${ordCmdId}`),
+        eventId: null,
+        phase: "accepted",
+        httpStatus: 202,
+        body: { workspaceTarget: { kind: "workspace", handle: wsA, generation: 1 } },
+        receivedAt: nowIso,
+        completedAt: null,
+      },
+      { kind: "new_work" },
+    );
+
+    // While ordinary workspace.run is accepted, protected scope reservation on the same
+    // physical workspace MUST be refused in SQLite!
+    const isoCmdId1 = randomUUID();
+    const isoExecId1 = randomUUID();
+
+    expect(() =>
+      state.putReceipt(
+        {
+          commandId: isoCmdId1,
+          runId: runA,
+          assignmentId: assignA,
+          epoch: 1,
+          kind: "session.create",
+          hostKey: state.hostKey,
+          hostSessionId: null,
+          requestVersion: 2,
+          requestSchema: "maister.command.request.v2",
+          requestDigest: sha256Hex(`iso1-${isoCmdId1}`),
+          eventId: null,
+          phase: "accepted",
+          httpStatus: 202,
+          body: {},
+          receivedAt: nowIso,
+          completedAt: null,
+        },
+        { kind: "producer", outputBindingCount: 0 },
+        {
+          executionId: isoExecId1,
+          owner: {
+            kind: "acp_session",
+            commandId: isoCmdId1,
+            slot: "default",
+            runId: runA,
+            assignmentId: assignA,
+            epoch: 1,
+          },
+          driver: "darwin_seatbelt",
+          capabilityDigest: "1".repeat(64),
+          policyDigest: "2".repeat(64),
+          requestDigest: sha256Hex(`iso1-${isoCmdId1}`),
+          authorityDigest: "3".repeat(64),
+          workspace: { handle: wsA, generation: 1 },
+          physical: { key: physicalKey, generation: 1 },
+          nextRetryAt: nowIso,
+        },
+      ),
+    ).toThrow(/already owns this physical workspace/i);
+
+    // Order B: isolated scope reserves the workspace first (e.g. after ordinary finished),
+    // then ordinary workspace.run putReceipt & recordWorkspaceWorkloadProcess & ordinary
+    // registerSessionProcess MUST all be rejected atomically.
+    state.putReceipt({
+      commandId: ordCmdId,
+      runId: runA,
+      assignmentId: assignA,
+      epoch: 1,
+      kind: "workspace.run",
+      hostKey: state.hostKey,
+      hostSessionId: null,
+      requestVersion: 1,
+      requestSchema: "maister.workspace.command.request.v1",
+      requestDigest: sha256Hex(`ord-${ordCmdId}`),
+      eventId: randomUUID(),
+      phase: "completed",
+      httpStatus: 200,
+      body: {
+        workspaceTarget: { kind: "workspace", handle: wsA, generation: 1 },
+        workspacePhase: "completed",
+        result: { quiescence: "proved" },
+      },
+      receivedAt: nowIso,
+      completedAt: nowIso,
+    });
+
+    const isoCmdId2 = randomUUID();
+    const isoExecId2 = randomUUID();
+
+    state.putReceipt(
+      {
+        commandId: isoCmdId2,
+        runId: runA,
+        assignmentId: assignA,
+        epoch: 1,
+        kind: "session.create",
+        hostKey: state.hostKey,
+        hostSessionId: null,
+        requestVersion: 2,
+        requestSchema: "maister.command.request.v2",
+        requestDigest: sha256Hex(`iso2-${isoCmdId2}`),
+        eventId: null,
+        phase: "accepted",
+        httpStatus: 202,
+        body: {},
+        receivedAt: nowIso,
+        completedAt: null,
+      },
+      { kind: "producer", outputBindingCount: 0 },
+      {
+        executionId: isoExecId2,
+        owner: {
+          kind: "acp_session",
+          commandId: isoCmdId2,
+          slot: "default",
+          runId: runA,
+          assignmentId: assignA,
+          epoch: 1,
+        },
+        driver: "darwin_seatbelt",
+        capabilityDigest: "1".repeat(64),
+        policyDigest: "2".repeat(64),
+        requestDigest: sha256Hex(`iso2-${isoCmdId2}`),
+        authorityDigest: "3".repeat(64),
+        workspace: { handle: wsA, generation: 1 },
+        physical: { key: physicalKey, generation: 1 },
+        nextRetryAt: nowIso,
+      },
+    );
+
+    // Ordinary workspace.run putReceipt MUST fail with workspace_in_use.
+    const lateOrdWsCmd = randomUUID();
+
+    expect(() =>
+      state.putReceipt(
+        {
+          commandId: lateOrdWsCmd,
+          runId: runA,
+          assignmentId: assignA,
+          epoch: 1,
+          kind: "workspace.run",
+          hostKey: state.hostKey,
+          hostSessionId: null,
+          requestVersion: 1,
+          requestSchema: "maister.workspace.command.request.v1",
+          requestDigest: sha256Hex(`late-ord-${lateOrdWsCmd}`),
+          eventId: null,
+          phase: "accepted",
+          httpStatus: 202,
+          body: { workspaceTarget: { kind: "workspace", handle: wsA, generation: 1 } },
+          receivedAt: nowIso,
+          completedAt: null,
+        },
+        { kind: "new_work" },
+      ),
+    ).toThrow(/isolated scope still owns/i);
+
+    // Ordinary session.create putReceipt MUST also fail atomically with workspace_in_use
+    // while isolated scope holds wsA (Race 2B).
+    const ordSessionCmd = randomUUID();
+
+    expect(() =>
+      state.putReceipt(
+        {
+          commandId: ordSessionCmd,
+          runId: runA,
+          assignmentId: assignA,
+          epoch: 1,
+          kind: "session.create",
+          hostKey: state.hostKey,
+          hostSessionId: null,
+          requestVersion: 2,
+          requestSchema: "maister.command.request.v2",
+          requestDigest: sha256Hex(`ord-sess-${ordSessionCmd}`),
+          eventId: null,
+          phase: "accepted",
+          httpStatus: 202,
+          body: { _executionWorkspaceId: wsA },
+          receivedAt: nowIso,
+          completedAt: null,
+        },
+        { kind: "producer", outputBindingCount: 0 },
+      ),
+    ).toThrow(/isolated scope still owns/i);
+
+    // Order C (Race 2A): ordinary session.create accepted first on wsC, BEFORE
+    // registerSessionProcess -> protected reservation on wsC MUST be refused in SQLite.
+    const wsCDir = join(root, "ws-c");
+
+    await mkdir(wsCDir, { mode: 0o700 });
+    const wsCRoot = await assertCanonicalDirectoryNoFollow(wsCDir);
+    const physicalKeyC = workspaceIsolationKey(wsCRoot.realPath);
+    const runC = `run-r4-09-c-${randomUUID().slice(0, 8)}`;
+    const assignC = randomUUID();
+    const wsC = `ws-${randomUUID().slice(0, 8)}`;
+
+    state.setFence(runC, assignC, 1);
+    state.insertWorkspace({
+      id: wsC,
+      runId: runC,
+      projectSlug: "fixture",
+      kind: "git_worktree",
+      path: wsCRoot.realPath,
+      realPath: wsCRoot.realPath,
+      fileRoots: { workspace: wsCRoot },
+      repoPath: null,
+      runDir: root,
+      adoptedAt: nowIso,
+      releasedAt: null,
+      contextMounts: null,
+    });
+    state.recordWorkspaceInput(
+      wsC,
+      1,
+      sha256Hex("ws-c-input"),
+      "ownWorktree",
+    );
+    state.recordWorkspaceMaterialization(wsC, 1, sha256Hex("ws-c-mat"));
+    const ordCreateC = randomUUID();
+
+    state.putReceipt(
+      {
+        commandId: ordCreateC,
+        runId: runC,
+        assignmentId: assignC,
+        epoch: 1,
+        kind: "session.create",
+        hostKey: state.hostKey,
+        hostSessionId: null,
+        requestVersion: 1,
+        requestSchema: "maister.command.request.v2",
+        requestDigest: sha256Hex(`ord-create-c-${ordCreateC}`),
+        eventId: null,
+        phase: "accepted",
+        httpStatus: 202,
+        body: { _executionWorkspaceId: wsC },
+        receivedAt: nowIso,
+        completedAt: null,
+      },
+      { kind: "producer", outputBindingCount: 0 },
+    );
+    const isoCreateC = randomUUID();
+
+    expect(() =>
+      state.putReceipt(
+        {
+          commandId: isoCreateC,
+          runId: runC,
+          assignmentId: assignC,
+          epoch: 1,
+          kind: "session.create",
+          hostKey: state.hostKey,
+          hostSessionId: null,
+          requestVersion: 2,
+          requestSchema: "maister.command.request.v2",
+          requestDigest: sha256Hex(`iso-create-c-${isoCreateC}`),
+          eventId: null,
+          phase: "accepted",
+          httpStatus: 202,
+          body: {},
+          receivedAt: nowIso,
+          completedAt: null,
+        },
+        { kind: "producer", outputBindingCount: 0 },
+        {
+          executionId: randomUUID(),
+          owner: {
+            kind: "acp_session",
+            commandId: isoCreateC,
+            slot: "default",
+            runId: runC,
+            assignmentId: assignC,
+            epoch: 1,
+          },
+          driver: "darwin_seatbelt",
+          capabilityDigest: "1".repeat(64),
+          policyDigest: "2".repeat(64),
+          requestDigest: sha256Hex(`iso-create-c-${isoCreateC}`),
+          authorityDigest: "3".repeat(64),
+          workspace: { handle: wsC, generation: 1 },
+          physical: { key: physicalKeyC, generation: 1 },
+          nextRetryAt: nowIso,
+        },
+      ),
+    ).toThrow(/already owns this physical workspace/i);
+
+    // Git claim while ordinary session.create is accepted MUST also fail.
+    expect(
+      state.claimWorkspaceGitOperation({
+        commandId: randomUUID(),
+        runId: runC,
+        assignmentId: assignC,
+        assignmentEpoch: 1,
+        handle: wsC,
+        generation: 1,
+        physicalKey: physicalKeyC,
+      }),
+    ).toBe(false);
+
+    // Settle ordinary session.create, then test Race 3 (accepted ordinary workspace.run vs Git claim)
+    // and Race 1 (claimed Git op vs protected scope reservation).
+    state.putReceipt({
+      commandId: ordCreateC,
+      runId: runC,
+      assignmentId: assignC,
+      epoch: 1,
+      kind: "session.create",
+      hostKey: state.hostKey,
+      hostSessionId: null,
+      requestVersion: 1,
+      requestSchema: "maister.command.request.v2",
+      requestDigest: sha256Hex(`ord-create-c-${ordCreateC}`),
+      eventId: null,
+      phase: "rejected",
+      httpStatus: 409,
+      body: { code: "CONFLICT", message: "aborted" },
+      receivedAt: nowIso,
+      completedAt: nowIso,
+    });
+    const ordRunC = randomUUID();
+
+    state.putReceipt(
+      {
+        commandId: ordRunC,
+        runId: runC,
+        assignmentId: assignC,
+        epoch: 1,
+        kind: "workspace.run",
+        hostKey: state.hostKey,
+        hostSessionId: null,
+        requestVersion: 1,
+        requestSchema: "maister.workspace.command.request.v1",
+        requestDigest: sha256Hex(`ord-run-c-${ordRunC}`),
+        eventId: null,
+        phase: "accepted",
+        httpStatus: 202,
+        body: { workspaceTarget: { kind: "workspace", handle: wsC, generation: 1 } },
+        receivedAt: nowIso,
+        completedAt: null,
+      },
+      { kind: "new_work" },
+    );
+    expect(
+      state.claimWorkspaceGitOperation({
+        commandId: randomUUID(),
+        runId: runC,
+        assignmentId: assignC,
+        assignmentEpoch: 1,
+        handle: wsC,
+        generation: 1,
+        physicalKey: physicalKeyC,
+      }),
+    ).toBe(false);
+
+    state.putReceipt({
+      commandId: ordRunC,
+      runId: runC,
+      assignmentId: assignC,
+      epoch: 1,
+      kind: "workspace.run",
+      hostKey: state.hostKey,
+      hostSessionId: null,
+      requestVersion: 1,
+      requestSchema: "maister.workspace.command.request.v1",
+      requestDigest: sha256Hex(`ord-run-c-${ordRunC}`),
+      eventId: randomUUID(),
+      phase: "completed",
+      httpStatus: 200,
+      body: {
+        workspaceTarget: { kind: "workspace", handle: wsC, generation: 1 },
+        workspacePhase: "completed",
+        result: { quiescence: "proved" },
+      },
+      receivedAt: nowIso,
+      completedAt: nowIso,
+    });
+    const gitClaimCmd = randomUUID();
+
+    expect(
+      state.claimWorkspaceGitOperation({
+        commandId: gitClaimCmd,
+        runId: runC,
+        assignmentId: assignC,
+        assignmentEpoch: 1,
+        handle: wsC,
+        generation: 1,
+        physicalKey: physicalKeyC,
+      }),
+    ).toBe(true);
+    expect(state.hasActiveWorkspaceGitOperation(wsCRoot.realPath)).toBe(true);
+    const isoDuringGit = randomUUID();
+
+    expect(() =>
+      state.putReceipt(
+        {
+          commandId: isoDuringGit,
+          runId: runC,
+          assignmentId: assignC,
+          epoch: 1,
+          kind: "session.create",
+          hostKey: state.hostKey,
+          hostSessionId: null,
+          requestVersion: 2,
+          requestSchema: "maister.command.request.v2",
+          requestDigest: sha256Hex(`iso-git-${isoDuringGit}`),
+          eventId: null,
+          phase: "accepted",
+          httpStatus: 202,
+          body: {},
+          receivedAt: nowIso,
+          completedAt: null,
+        },
+        { kind: "producer", outputBindingCount: 0 },
+        {
+          executionId: randomUUID(),
+          owner: {
+            kind: "acp_session",
+            commandId: isoDuringGit,
+            slot: "default",
+            runId: runC,
+            assignmentId: assignC,
+            epoch: 1,
+          },
+          driver: "darwin_seatbelt",
+          capabilityDigest: "1".repeat(64),
+          policyDigest: "2".repeat(64),
+          requestDigest: sha256Hex(`iso-git-${isoDuringGit}`),
+          authorityDigest: "3".repeat(64),
+          workspace: { handle: wsC, generation: 1 },
+          physical: { key: physicalKeyC, generation: 1 },
+          nextRetryAt: nowIso,
+        },
+      ),
+    ).toThrow(/already owns this physical workspace/i);
+  });
+
+  it("R4-10(c): retires protected workspace.run via POST /v1/commands/:id/retirement, compacts scope witness, and projects tombstone retirement on retry read", async () => {
+    const root = await makeTempDir("r4-10-workspace-retire-");
+    const state = openHostState({ stateDir: join(root, "db") });
+
+    cleanupStates.push(state);
+    const wsDir = join(root, "ws");
+
+    await mkdir(wsDir, { mode: 0o700 });
+    const wsRoot = await assertCanonicalDirectoryNoFollow(wsDir);
+    const physicalKey = workspaceIsolationKey(wsRoot.realPath);
+    const { app } = createProtectedApp({ state, runtimeRoot: root });
+    const runId = `run-r4-10-${randomUUID().slice(0, 8)}`;
+    const assignId = randomUUID();
+    const wsHandle = `ws_${randomUUID().replaceAll("-", "")}`;
+    const cmdId = randomUUID();
+    const execId = randomUUID();
+    const nowIso = new Date().toISOString();
+    const reqDigest = sha256Hex(`ws-run-${cmdId}`);
+    const capDigest = "1".repeat(64);
+    const polDigest = "2".repeat(64);
+    const authDigest = "3".repeat(64);
+
+    state.setFence(runId, assignId, 1);
+    state.insertWorkspace({
+      id: wsHandle,
+      runId,
+      projectSlug: "fixture",
+      kind: "directory",
+      path: wsRoot.realPath,
+      realPath: wsRoot.realPath,
+      fileRoots: { workspace: wsRoot },
+      repoPath: null,
+      runDir: root,
+      adoptedAt: nowIso,
+      releasedAt: null,
+      contextMounts: null,
+    });
+    state.putReceipt(
+      {
+        commandId: cmdId,
+        runId,
+        assignmentId: assignId,
+        epoch: 1,
+        kind: "workspace.run",
+        hostKey: state.hostKey,
+        hostSessionId: null,
+        requestVersion: 1,
+        requestSchema: "maister.workspace.command.request.v1",
+        requestDigest: reqDigest,
+        eventId: null,
+        phase: "accepted",
+        httpStatus: 202,
+        body: { workspaceTarget: { kind: "workspace", handle: wsHandle, generation: 1 } },
+        receivedAt: nowIso,
+        completedAt: null,
+      },
+      { kind: "new_work" },
+      {
+        executionId: execId,
+        owner: {
+          kind: "workspace_command",
+          commandId: cmdId,
+          runId,
+          assignmentId: assignId,
+          epoch: 1,
+        },
+        driver: "darwin_seatbelt",
+        capabilityDigest: capDigest,
+        policyDigest: polDigest,
+        requestDigest: reqDigest,
+        authorityDigest: authDigest,
+        workspace: { handle: wsHandle, generation: 1 },
+        physical: { key: physicalKey, generation: 1 },
+        nextRetryAt: nowIso,
+      },
+    );
+
+    const applied = {
+      version: 1 as const,
+      executionId: execId,
+      driver: "darwin_seatbelt" as const,
+      class: "isolated" as const,
+      owner: {
+        kind: "workspace_command" as const,
+        commandId: cmdId,
+        runId,
+        assignmentId: assignId,
+        assignmentEpoch: 1,
+      },
+      target: {
+        hostKey: state.hostKey,
+        storeId: state.storeId,
+        bootId: state.bootId,
+        capabilityDigest: capDigest,
+        workspace: { id: wsHandle, generation: 1 },
+      },
+      policyDigest: polDigest,
+      authorityDigest: authDigest,
+      appliedAt: nowIso,
+    };
+    const nativeScopeKey = "91515";
+
+    expect(
+      state.recordWorkspaceWorkloadProcess(
+        cmdId,
+        51515,
+        physicalKey,
+        undefined,
+        {
+          executionId: execId,
+          capabilityDigest: capDigest,
+          policyDigest: polDigest,
+          requestDigest: reqDigest,
+          witness: {
+            driver: "darwin_seatbelt",
+            scopeKey: nativeScopeKey,
+            monitorPid: 51515,
+          },
+        },
+      ),
+    ).toBe(true);
+    const retDigest = sha256Hex("retire-ws-run");
+    const resultBody = {
+      quiescence: "proved",
+      isolationApplied: applied,
+    };
+    const outcomeSha256 = workspaceEvidenceDigest({ result: resultBody });
+    const appliedDigest = workspaceEvidenceDigest(applied);
+
+    const { sequence: terminalSeq, streamId: terminalStreamId } =
+      state.putReceiptWithRuntimeEvent(
+        {
+          commandId: cmdId,
+          runId,
+          assignmentId: assignId,
+          epoch: 1,
+          kind: "workspace.run",
+          hostKey: state.hostKey,
+          hostSessionId: null,
+          requestVersion: 1,
+          requestSchema: "maister.workspace.command.request.v1",
+          requestDigest: reqDigest,
+          eventId: null,
+          phase: "completed",
+          httpStatus: 202,
+          body: {
+            workspaceTarget: { kind: "workspace", handle: wsHandle, generation: 1 },
+            workspacePhase: "completed",
+            workspaceProcessRetired: 1,
+            result: resultBody,
+            outcomeSha256,
+          },
+          receivedAt: nowIso,
+          completedAt: nowIso,
+        },
+        {
+          terminal: true,
+          draft: {
+            runId,
+            assignmentId: assignId,
+            assignmentEpoch: 1,
+            hostSessionId: null,
+            eventType: "workspace.command.terminal",
+            occurredAt: nowIso,
+            payload: {
+              commandId: cmdId,
+              operationId: "stageCRunWorkload",
+              target: { kind: "workspace", handle: wsHandle, generation: 1 },
+              owner: {
+                kind: "assignment",
+                hostKey: state.hostKey,
+                runId,
+                assignmentId: assignId,
+                assignmentEpoch: 1,
+              },
+              phase: "completed",
+              requestSha256: reqDigest,
+              outcomeSha256,
+            },
+          },
+        },
+        undefined,
+        {
+          executionId: execId,
+          capabilityDigest: capDigest,
+          policyDigest: polDigest,
+          requestDigest: reqDigest,
+          appliedDigest,
+        },
+        {
+          executionId: execId,
+          capabilityDigest: capDigest,
+          policyDigest: polDigest,
+          requestDigest: reqDigest,
+          kind: "scope_empty",
+          nativeScopeKey,
+          retirementDigest: retDigest,
+        },
+      );
+
+    // Ordinary /commands/:id/retirement MUST still refuse workspace receipts (IT-EDGE-RPC-02).
+    const ordinaryRefusal = await app.inject({
+      method: "POST",
+      url: `/commands/${cmdId}/retirement`,
+      headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
+      payload: {
+        expectedPhase: "completed",
+        expectedRequestSha256: reqDigest,
+        assignmentEpoch: 1,
+      },
+    });
+
+    expect(ordinaryRefusal.statusCode).toBe(409);
+    expect(ordinaryRefusal.json()).toMatchObject({
+      details: { reason: "identity_mismatch" },
+    });
+
+    // Unacked terminal event MUST be refused by /v1/commands/:id/retirement.
+    const unacked = await app.inject({
+      method: "POST",
+      url: `/v1/commands/${cmdId}/retirement`,
+      headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
+      payload: {
+        expectedPhase: "completed",
+        expectedRequestSha256: reqDigest,
+        assignmentEpoch: 1,
+      },
+    });
+
+    expect(unacked.statusCode).toBe(409);
+    expect(unacked.json()).toMatchObject({
+      details: { reason: "terminal_event_unacked" },
+    });
+
+    // After ACK, /v1/commands/:id/retirement compacts receipt + isolation scope witness.
+    state.ackRuntimeEvents(terminalStreamId, terminalSeq);
+    const retired = await app.inject({
+      method: "POST",
+      url: `/v1/commands/${cmdId}/retirement`,
+      headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
+      payload: {
+        expectedPhase: "completed",
+        expectedRequestSha256: reqDigest,
+        assignmentEpoch: 1,
+      },
+    });
+
+    expect(retired.statusCode).toBe(200);
+    expect(retired.json()).toMatchObject({
+      commandId: cmdId,
+      phase: "completed",
+      compacted: true,
+    });
+    const scopeAfter = state.isolation.get(execId);
+
+    expect(scopeAfter?.compacted_at).toBeTruthy();
+    expect(scopeAfter?.native_witness_json).toBeNull();
+
+    // Post-compaction GET /v1/commands/:id still projects isolationRetirement for Web retry!
+    const retryRead = await app.inject({
+      method: "GET",
+      url: `/v1/commands/${cmdId}`,
+      headers: { [EXECUTION_HOST_KEY_HEADER]: state.hostKey },
+    });
+
+    expect(retryRead.statusCode).toBe(200);
+    expect(retryRead.json()).toMatchObject({
+      commandId: cmdId,
+      operationId: "stageCRunWorkload",
+      phase: "completed",
+      retired: true,
+      isolationRetirement: {
+        version: 1,
+        reason: "scope_empty",
+        executionId: execId,
+        policyDigest: polDigest,
+      },
+    });
   });
 });
