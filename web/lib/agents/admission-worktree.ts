@@ -18,7 +18,7 @@ import {
   sharedAgentWorktreeBranchName,
   sharedAgentWorktreePath,
 } from "./workspace-paths";
-import { resolveWorkspaceRefCommittish as resolveWorkspaceRefCommittishBase } from "./workspace-ref";
+import { resolveWorkspaceRefCommittish } from "./workspace-ref";
 
 import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
 import {
@@ -49,32 +49,6 @@ const log = pino({
   name: "agents-launch",
   level: process.env.LOG_LEVEL ?? "info",
 });
-
-export async function resolveWorkspaceRefCommittish(
-  db: Parameters<typeof resolveWorkspaceRefCommittishBase>[0],
-  args: Parameters<typeof resolveWorkspaceRefCommittishBase>[1],
-): Promise<string> {
-  return resolveWorkspaceRefCommittishBase(db, {
-    ...args,
-    ...(!args.observeRevision && !args.resolveLocalBase
-      ? {
-          resolveLocalBase: (ref: string) =>
-            resolveVisibleProjectBase(
-              {
-                db: db as ExecutionDb,
-                projectId: args.projectId,
-                repoPath: requireLocalProjectPath(
-                  args.repoPath,
-                  "agents/resolve-workspace-ref",
-                ),
-                viewerUserId: null,
-              },
-              ref,
-            ),
-        }
-      : {}),
-  });
-}
 
 /**
  * The provenance owner of a shared tree THIS launch did not allocate.

@@ -196,6 +196,7 @@ export async function dropKeptSession(ctx: RepairLoopContext): Promise<void> {
   const toClose = ctx.state.keptSession;
 
   ctx.state.keptSession = null;
+  if (!toClose) return;
   await releaseKeptSession(toClose, {
     runId: ctx.runId,
     nodeId: ctx.args.node.id,

@@ -3,7 +3,6 @@ import "server-only";
 import type { Db as ExecutionDb, ExecutionDbTransaction } from "@/lib/execution-host/db";
 import type { ConsensusDraftAdmission } from "@/lib/flows/graph/consensus/admission";
 import type { NativeDelegationInput } from "@/lib/orchestrator/native-input-types";
-import type { ExecutionPolicy } from "@/lib/runs/execution-policy";
 import type {
   AdmissionLaunchInput,
   AdmissionPreflightContext,
@@ -102,10 +101,6 @@ import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { loadTaskQualificationInput } from "@/lib/tasks/qualification";
 import { prepareTaskDeliveryAdmission } from "@/lib/tasks/qualification-admission";
 import { removeWorktree } from "@/lib/worktree";
-import {
-  ensureWorktreeProvenance,
-  readWorktreeProvenanceMetadata,
-} from "@/lib/worktree-provenance";
 
 const log = pino({
   name: "agents-launch",

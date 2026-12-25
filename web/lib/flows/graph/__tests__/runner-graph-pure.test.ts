@@ -492,7 +492,7 @@ describe("resolveForwardShipOutcome", () => {
   ): CompiledNode {
     return {
       id: "review",
-      type: "review_human",
+      nodeType: "human",
       transitions,
       ...(allowedTargets ? { rework: { allowedTargets } } : {}),
     } as unknown as CompiledNode;

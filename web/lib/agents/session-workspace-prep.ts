@@ -34,7 +34,7 @@ import {
   operationalResourceKind,
 } from "@/lib/agents/operational-context";
 import { assertPreparationCommit } from "@/lib/agents/preparation-ownership";
-import { resolveWorkspaceRefCommittish } from "./admission-worktree";
+import { resolveWorkspaceRefCommittish } from "./workspace-ref";
 import {
   agentReadOnlyWorkdirPath,
   agentWorkdirPath,

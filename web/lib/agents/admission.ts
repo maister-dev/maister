@@ -37,10 +37,7 @@ import {
   nativeAgentLaunchInput,
   persistAdmittedAgentRunTx,
 } from "./admission-persist";
-import {
-  allocateLocalWorktreeIfNeeded,
-  resolveWorkspaceRefCommittish,
-} from "./admission-worktree";
+import { allocateLocalWorktreeIfNeeded } from "./admission-worktree";
 import { settleUndispatchedAgentFailure } from "./create-failure";
 import { lockAgentEventClaim, withEventAllocation } from "./event-claims";
 import { launchAgentDrivenFlowRun } from "./flow-agent-launch";
@@ -55,6 +52,7 @@ import {
   agentWorkdirPath,
   sharedAgentWorktreesDirectory,
 } from "./workspace-paths";
+import { resolveWorkspaceRefCommittish } from "./workspace-ref";
 
 import { loadAddressedRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { maxAgentChainDepth } from "@/lib/instance-config";
@@ -129,7 +127,7 @@ import { loadTaskQualificationInput } from "@/lib/tasks/qualification";
 import { qualificationSource } from "@/lib/tasks/qualification-source";
 import { resolveBaseCommit, statusPorcelain } from "@/lib/worktree";
 
-export { resolveWorkspaceRefCommittish } from "./admission-worktree";
+export { resolveWorkspaceRefCommittish } from "./workspace-ref";
 
 const log = pino({
   name: "agents-launch",

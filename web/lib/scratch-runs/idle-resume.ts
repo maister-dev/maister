@@ -16,7 +16,6 @@ import {
 import {
   abandonScratchQuestionRebind,
   assertScratchTurnProvenUnsent,
-  isTransientRebindFailure,
   rebindScratchQuestionMediaForEpoch,
   type ScratchQuestionRebind,
   rebindScratchTurnUploadsForEpoch,

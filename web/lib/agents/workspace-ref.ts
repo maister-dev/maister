@@ -11,6 +11,8 @@ import { isWorkspaceSourceRef } from "../../../runtime/workspace-prepare";
 
 import { domainEvents, runs, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { requireLocalProjectPath } from "@/lib/project-source";
+import { resolveVisibleProjectBase } from "@/lib/scratch-runs/project-git-visibility";
 
 // Resolve `workspace_ref` to a committish (v1, owner decision 8):
 // - a literal value is a branch/ref name resolved against the local repo;
@@ -187,12 +189,21 @@ export async function resolveWorkspaceRefCommittish(
     return args.observeRevision(normalizedRef);
   }
 
-  if (!args.resolveLocalBase) {
-    throw new MaisterError(
-      "CRASH",
-      "resolveWorkspaceRefCommittish requires resolveLocalBase when observeRevision is omitted",
-    );
-  }
+  const resolveLocalBase =
+    args.resolveLocalBase ??
+    ((targetRef: string) =>
+      resolveVisibleProjectBase(
+        {
+          db: dbHandle as ExecutionDb,
+          projectId: args.projectId,
+          repoPath: requireLocalProjectPath(
+            args.repoPath,
+            "agents/resolve-workspace-ref",
+          ),
+          viewerUserId: null,
+        },
+        targetRef,
+      ));
 
-  return args.resolveLocalBase(ref);
+  return resolveLocalBase(ref);
 }

@@ -1213,14 +1213,11 @@ export async function stopOperationalSlotAsAdmin(
       run.executionAssignmentId,
     );
     await db.transaction(async (tx) => {
-      await recordProjectRunStopped(
-        tx as unknown as Parameters<typeof recordProjectRunStopped>[0],
-        {
-          runId,
-          endedAt: new Date(),
-          reason: "admin operational stop",
-        },
-      );
+      await recordProjectRunStopped(tx, {
+        runId,
+        endedAt: new Date(),
+        reason: "admin operational stop",
+      });
     });
     runStatus = "Review";
   }

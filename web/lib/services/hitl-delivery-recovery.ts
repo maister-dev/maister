@@ -2,7 +2,7 @@ import "server-only";
 
 import type { HitlRequest, Run } from "@/lib/db/schema";
 import type { Db } from "@/lib/execution-host/db";
-import type { HitlActor } from "./hitl";
+import type { HitlActor } from "./hitl/types";
 
 import { and, desc, eq } from "drizzle-orm";
 

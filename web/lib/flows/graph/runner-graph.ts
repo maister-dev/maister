@@ -201,7 +201,6 @@ export async function runGraph(
         repairOutcomeKind: repairOutcome.kind,
         result,
         initialStructuredOutput: structuredOutput,
-        initialAiFilesPromoted: false,
         repairFailure,
         opts,
         getExecution: () => execution,

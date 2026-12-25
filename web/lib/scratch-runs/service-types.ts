@@ -2,7 +2,6 @@ import "server-only";
 
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
-import type { AmbientMemoryBundle } from "@/lib/brain/ambient-context";
 import type { CapabilityAgent } from "@/lib/config.schema";
 import type {
   RunStatus,
@@ -68,13 +67,6 @@ export const SCRATCH_ACTIVE_STATUSES: readonly RunStatus[] = [
   "NeedsInput",
   "NeedsInputIdle",
   "HumanWorking",
-];
-
-export const TERMINAL_SCRATCH_STATUSES: readonly ScratchDialogStatus[] = [
-  "Review",
-  "Crashed",
-  "Done",
-  "Abandoned",
 ];
 
 export const QUEUED_DISPATCH_LOCK_SEED = 297311;
@@ -191,11 +183,6 @@ export type InterruptScratchRunResult = {
 // ADR-097 / ADR-245: discriminate Web-local workspaces (non-null local paths)
 // from host-owned supervisor workspaces (`worktreePath: null`, `parentRepoPath: null`).
 export type ScratchWorkspaceLike = ScratchWorkspaceTarget;
-
-export type ScratchAmbientLoadResult = {
-  userId: string | null;
-  bundle: AmbientMemoryBundle | null;
-};
 
 export function launchResponse(args: {
   runId: string;

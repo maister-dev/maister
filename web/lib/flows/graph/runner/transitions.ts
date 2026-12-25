@@ -1319,7 +1319,6 @@ export async function runPostActionAndGateStage(args: {
   >;
   result: NodeResult;
   initialStructuredOutput: StructuredOutputOutcome;
-  initialAiFilesPromoted: boolean;
   repairFailure:
     | {
         failureSite: string;
@@ -1343,7 +1342,6 @@ export async function runPostActionAndGateStage(args: {
     repairOutcomeKind,
     result,
     initialStructuredOutput,
-    initialAiFilesPromoted,
     repairFailure,
     opts,
     getExecution,
@@ -1384,7 +1382,7 @@ export async function runPostActionAndGateStage(args: {
     nodeSession,
   } = attempt;
 
-  let aiFilesPromoted = initialAiFilesPromoted;
+  let aiFilesPromoted = false;
   const recorder = createOutputArtifactRecorder({
     loaded,
     node,
@@ -1426,7 +1424,6 @@ export async function runPostActionAndGateStage(args: {
     repairOutcomeKind,
     result,
     initialStructuredOutput,
-    initialAiFilesPromoted,
     declaredAiFiles,
     repairFailure,
     failTerminalOutputContract,

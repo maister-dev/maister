@@ -128,9 +128,9 @@ export default defineConfig([
   {
     files: [
       "src/host-state.ts",
-      "src/host-state/**",
+      "src/host-state/**/*.ts",
       "src/http-api.ts",
-      "src/http-api/**",
+      "src/http-api/**/*.ts",
     ],
 
     rules: {

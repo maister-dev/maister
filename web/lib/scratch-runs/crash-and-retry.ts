@@ -1,6 +1,5 @@
 import "server-only";
 
-import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type { ScratchDialogStatus } from "@/lib/db/schema";
 import type { ExecutionHosts } from "@/lib/execution-host";
 

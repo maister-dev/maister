@@ -12,9 +12,7 @@ import type { StructuredOutputOutcome } from "../node-output";
 import type { Db, LoadedRun, LoadedRunSession } from "../runner-core";
 import type { TerminalFailureReason } from "../transition-target";
 
-import path from "node:path";
-
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 
 import { FlowWorkloadContinuationPending } from "../../addressed-workload";
 import { resolveTransition } from "../compile";
@@ -84,7 +82,6 @@ import {
   type MaisterErrorCode,
 } from "@/lib/errors";
 import { isFencedError, releaseAssignmentForRun } from "@/lib/execution-host";
-import { isProjectionTransactionUnavailable } from "@/lib/execution-host/events/projection-transaction";
 import { requireFlowWorktree } from "@/lib/execution-host/legacy-workspace";
 import {
   childObligationCounts,
@@ -403,7 +400,6 @@ type PostActionValidationArgs = {
   >;
   result: NodeResult;
   initialStructuredOutput: StructuredOutputOutcome;
-  initialAiFilesPromoted: boolean;
   declaredAiFiles: readonly DeclaredAiWorkspaceFile[];
   repairFailure:
     | {
@@ -1036,7 +1032,7 @@ export async function runPostActionValidationAndOnMismatch(
   } = args;
 
   let structuredOutput = initialStructuredOutput;
-  let aiFilesPromoted = args.initialAiFilesPromoted;
+  let aiFilesPromoted = false;
 
   const parkInput = async (
     parkResult: NodeResult,

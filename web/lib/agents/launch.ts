@@ -45,14 +45,8 @@ export {
   applyAgentMemoryForLaunch,
   buildAgentPrompt,
   resolveAgentMemoryForLaunch,
-  type AgentPromptDb,
-  type AgentPromptRunInput,
-  type AgentPromptSelectDb,
 } from "./prompt-builder";
-export {
-  packageSkillMaterializationRoots,
-  resolveAgentProfileMcpServers,
-} from "./profile-mcp";
+export { resolveAgentProfileMcpServers } from "./profile-mcp";
 export {
   AGENT_CONSUMER_MAX_ATTEMPTS,
   consumeAgentSession,
