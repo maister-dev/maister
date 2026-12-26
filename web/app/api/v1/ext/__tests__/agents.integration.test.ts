@@ -20,6 +20,7 @@ import {
 } from "@/lib/agents/project-links";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
+import { expectExternalPostResponse } from "@/test-support/web-api-contract";
 import {
   agentSchedules,
   agentTriggerAttempts,
@@ -1170,7 +1171,17 @@ it("IT-EDGE-ISO-21 refuses unmanaged external worktree launch with external_work
       projectId: localProjectId,
       role: "admin",
     });
-    await db.insert(platformAcpRunners).values(testPlatformRunnerRow(runnerId, "codex"));
+    await db
+      .insert(platformAcpRunners)
+      .values(testPlatformRunnerRow(runnerId, "codex"));
+    await db
+      .insert(platformRuntimeSettings)
+      .values({ id: "singleton", defaultRunnerId: runnerId })
+      .onConflictDoUpdate({
+        target: platformRuntimeSettings.id,
+        set: { defaultRunnerId: runnerId },
+        setWhere: isNull(platformRuntimeSettings.defaultRunnerId),
+      });
     await db.insert(packageInstalls).values({
       id: pkgId,
       sourceUrl: "local",
@@ -1248,6 +1259,10 @@ it("IT-EDGE-ISO-21 refuses unmanaged external worktree launch with external_work
     );
 
     expect(res.status).toBe(409);
+    await expectExternalPostResponse(
+      "/api/v1/ext/projects/{slug}/agents/{agentId}/launches",
+      res,
+    );
     expect(await res.json()).toMatchObject({
       details: { reason: "launch_review_required", nextAction: "open_web" },
     });
@@ -1428,6 +1443,10 @@ it("IT-ISO-04 captures an active standalone admission with its original external
   const refused = await start(randomUUID());
 
   expect(refused.status).toBe(409);
+  await expectExternalPostResponse(
+    "/api/v1/ext/projects/{slug}/agents/{agentId}/launches",
+    refused,
+  );
   expect(await refused.json()).toMatchObject({
     details: { reason: "launch_isolation_unavailable" },
   });

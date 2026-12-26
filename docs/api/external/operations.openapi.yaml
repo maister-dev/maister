@@ -16721,7 +16721,7 @@ components:
         reason:
           oneOf:
             - { $ref: "#/components/schemas/HitlRespondReason" }
-            - { type: string, enum: [public_credential_required, external_write_paused, external_key_expired, external_resync_required, scratch_turn_changed, scratch_checkpoint_unavailable, agent_event_identity_unknown, destination_revision_changed, answer_identity_changed, external_scope_selection_required, stale_revision, idempotency_payload_mismatch, scope_generation_mismatch, review_basis_stale, schedule_changed, schedule_dispatching, schedule_admitted, task_revision_changed, json_required, json_body_too_large, public_project_grant_changed, operation_expired, agent_binding_changed, launch_review_required, retry_preview_stale, retry_launch_upgrade_required, unsupported_media_type, upload_size_mismatch, upload_digest_mismatch, upload_timeout, upload_expired, upload_not_sealed, upload_already_consumed, upload_quota_exceeded, transfer_interrupted, file_limit_exceeded, multi_window_upload_unsupported, host_unavailable, scratch_unavailable, scratch_share_blocked] }
+            - { type: string, enum: [public_credential_required, external_write_paused, external_key_expired, external_resync_required, scratch_turn_changed, scratch_checkpoint_unavailable, agent_event_identity_unknown, destination_revision_changed, answer_identity_changed, external_scope_selection_required, stale_revision, idempotency_payload_mismatch, scope_generation_mismatch, review_basis_stale, schedule_changed, schedule_dispatching, schedule_admitted, task_revision_changed, json_required, json_body_too_large, public_project_grant_changed, operation_expired, agent_binding_changed, launch_review_required, launch_isolation_unavailable, retry_preview_stale, retry_launch_upgrade_required, unsupported_media_type, upload_size_mismatch, upload_digest_mismatch, upload_timeout, upload_expired, upload_not_sealed, upload_already_consumed, upload_quota_exceeded, transfer_interrupted, file_limit_exceeded, multi_window_upload_unsupported, host_unavailable, scratch_unavailable, scratch_share_blocked] }
         occurrence: { type: string, minLength: 1, maxLength: 256 }
         nextAction: { type: string, enum: [open_web] }
         currentRevision: { type: integer, minimum: 0 }
@@ -21432,7 +21432,7 @@ components:
     ExecutionIsolationAdmissionSlot:
       x-implementation-status: Implemented
       type: string
-      pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$'
+      pattern: '^([A-Za-z0-9._-]{1,128}|[A-Za-z0-9][A-Za-z0-9._:-]{0,255})$'
     ExecutionIsolationLimitingLayer:
       x-implementation-status: Implemented
       type: string

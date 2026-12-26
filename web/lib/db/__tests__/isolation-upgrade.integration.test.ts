@@ -75,6 +75,7 @@ import {
 import { readRunIsolationProjection } from "@/lib/execution-isolation/run-projection";
 import { findResumableOperationalPreserveClaim } from "@/lib/gc/operational-remote-disposition";
 import { getRunTimeline } from "@/lib/queries/run";
+import { taskIsolationWitness } from "@/lib/tasks/launch-isolation-capture";
 import { bindExternalOperation } from "@/lib/tokens/external-operation";
 import {
   externalRequestDigest,
@@ -184,7 +185,7 @@ async function proveTaskCapture(
     [runner, profile.adapter, profile.capabilityAgent, profile.model, provider],
   );
   const decision = {
-    version: 1,
+    version: 1 as const,
     slot: "default",
     runnerId: runner,
     required: false,
@@ -197,22 +198,14 @@ async function proveTaskCapture(
       authorityDigest: digest,
     },
   };
+  const slots = ["default", "_review", ".check", "-author"].map((slot) => ({
+    ...decision,
+    slot,
+  }));
   const requestWitness = {
     metadataToken: digest,
     sourceRevision: "0",
-    isolation: {
-      version: 1,
-      workspace: null,
-      slots: [
-        {
-          slot: decision.slot,
-          sourceRevisions: decision.sourceRevisions,
-          decisionDigest: createHash("sha256")
-            .update(canonicalCommandJson(decision))
-            .digest("hex"),
-        },
-      ],
-    },
+    isolation: taskIsolationWitness({ slots, workspace: null }),
   };
   const sourceWitness = { commit, hostId, sourceRevision: "0", binding: {} };
   const settings = {
@@ -246,15 +239,13 @@ async function proveTaskCapture(
     capabilityResolutionDigest: digest,
     taskSettingsDigest: digest,
     resolutionToken: digest,
-    sessions: [
-      {
-        sessionName: decision.slot,
-        runnerId: runner,
-        runnerSnapshot,
-        runnerConfigDigest: digest,
-        isolationDecision: decision,
-      },
-    ],
+    sessions: slots.map((isolationDecision) => ({
+      sessionName: isolationDecision.slot,
+      runnerId: runner,
+      runnerSnapshot,
+      runnerConfigDigest: digest,
+      isolationDecision,
+    })),
     isolationWorkspaceDecision: null,
   };
   const input = {
@@ -313,6 +304,7 @@ async function proveTaskCapture(
               ...settings.sessions[0],
               isolationDecision: { ...decision, required: true },
             },
+            ...settings.sessions.slice(1),
           ],
         },
         args[7],
@@ -533,10 +525,13 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
     let result!: Extract<WorkspaceWorkloadReceipt, { phase: "completed" }>["result"];
     let receipt!: Extract<WorkspaceWorkloadReceipt, { phase: "completed" }>;
 
+    const beforeWorkloadCompaction = "0548_isolation_cancelled_setup_compaction";
+
     async function preparePlatform(): Promise<void> {
-      database = await startMainPostgresTestDb({
-        databaseName: "execution_isolation_clean",
-      });
+      database = await startMainPostgresTestDbUpTo(
+        { databaseName: "execution_isolation_workload_upgrade" },
+        beforeWorkloadCompaction,
+      );
       onTestFinished(() => database.stop());
       await declareCurrentTestDatabaseWriter(database);
       project = await seedProjectRow(database.db);
@@ -1187,6 +1182,57 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
       });
     }
 
+    async function verifyWorkloadCompactionUpgrade(): Promise<void> {
+      await database.pool.query(
+        "UPDATE execution_commands SET completed_at=now()-interval '8 days' WHERE id=$1",
+        [workloadCommandId],
+      );
+      const compact = `UPDATE execution_commands SET payload='{}', create_intent=NULL,
+          request_canonical_json=NULL, receipt_evidence=NULL, result=NULL, last_error=NULL,
+          retired_at=date_trunc('milliseconds',statement_timestamp()),
+          updated_at=date_trunc('milliseconds',statement_timestamp())
+        WHERE id=$1 RETURNING retired_at`;
+
+      await expect(
+        database.pool.query(compact, [workloadCommandId]),
+      ).rejects.toMatchObject({ constraint: "workspace_prepare_command_immutable" });
+      await upgradeMainTestDb(database, beforeWorkloadCompaction);
+      const connection = await database.pool.connect();
+
+      try {
+        await connection.query("BEGIN");
+        const { rows } = await connection.query<{ retired_at: Date }>(
+          compact, [workloadCommandId],
+        );
+
+        await connection.query(
+          "UPDATE execution_isolation_bindings SET isolation_intent=NULL, compacted_at=$2 WHERE id=$1",
+          [workloadBindingId, rows[0].retired_at],
+        );
+        await connection.query("COMMIT");
+      } finally {
+        await connection.query("ROLLBACK");
+        connection.release();
+      }
+      expect(
+        (
+          await database.pool.query(
+            `SELECT c.payload, b.isolation_intent, b.state, b.retirement_digest,
+               b.compacted_at = c.retired_at AS paired
+             FROM execution_commands c JOIN execution_isolation_bindings b ON b.command_id = c.id
+             WHERE c.id=$1`,
+            [workloadCommandId],
+          )
+        ).rows,
+      ).toEqual([{
+        payload: {},
+        isolation_intent: null,
+        state: "retired",
+        retirement_digest: retirementDigest,
+        paired: true,
+      }]);
+    }
+
     async function verifySessionExpiryCompactionAndDrain(): Promise<void> {
       const owner = {
         kind: "acp_session",
@@ -1442,6 +1488,7 @@ describe("IT-ISO-03 PostgreSQL protected execution upgrade", () => {
           "UPDATE execution_commands SET state='succeeded',completed_at=now()-interval '8 days' WHERE id=$1",
           [command],
         );
+        await verifyWorkloadCompactionUpgrade();
         const compactCommand = `UPDATE execution_commands SET create_intent=NULL,
           retired_at=date_trunc('milliseconds',statement_timestamp()),updated_at=date_trunc('milliseconds',statement_timestamp())
           WHERE id=$1 RETURNING retired_at`;
@@ -3159,47 +3206,10 @@ async function seedT38PredecessorDatabase(database: StartedPostgresTestDb) {
              'application/x-ndjson', 128, $5, 1, 'run', 'available', $6)`,
     [evidenceId, opRunId, hostId, opAssignmentId, digestA, issuedAt],
   );
-  const preservePayload = {
-    generation: 1,
-    claimId,
-    fence: 1,
-    quiescenceId: claimId,
-    disposition: "diagnostic_archive",
-  };
-  const preservation = {
-    ...preservePayload,
-    dispositionId: preserveId,
-    handle: wsHandle,
-    diagnosticManifestId: evidenceId,
-    evidenceObjectIds: [evidenceId],
-    evidenceDigest: digestC,
-  };
-  const releasePayload = {
-    ...preservePayload,
-    dispositionId: preserveId,
-    proof: workspaceEvidenceDigest(preservation),
-  };
-
-  await pool.query(
-    `INSERT INTO execution_commands
-      (id, run_id, execution_assignment_id, execution_host_id, assignment_epoch, kind, target_session_id,
-       payload, result, state, max_attempts, attempts, completed_at)
-     VALUES
-      ($1, $2, $3, $4, 1, 'workspace.preserve', $5, $6, $7, 'succeeded', 3, 1, $8),
-      ($9, $2, $3, $4, 1, 'workspace.release', $5, $10, NULL, 'queued', 3, 0, NULL)`,
-    [
-      preserveId,
-      opRunId,
-      opAssignmentId,
-      hostId,
-      wsHandle,
-      preservePayload,
-      { ...preservation, proof: releasePayload.proof },
-      issuedAt,
-      releaseId,
-      releasePayload,
-    ],
-  );
+  await queueDiagnosticRelease(pool, {
+    opRunId, opAssignmentId, hostId, wsHandle, claimId, preserveId,
+    releaseId, evidenceId, issuedAt, digestC,
+  });
 
   // 3. Flow Run with active process obligations + output_repair + private output_repair_snapshot + hitl session_policy.
   const flowRunId = await seedRun(db, { projectId: project.id, runKind: "flow" });
@@ -3522,8 +3532,91 @@ async function assertT38RetainedAndTimelineRedacted(
   expect(JSON.stringify(isolationProjection)).not.toContain(seeded.deltaText);
 }
 
+async function queueDiagnosticRelease(
+  pool: StartedPostgresTestDb["pool"],
+  {
+    opRunId, opAssignmentId, hostId, wsHandle, claimId, preserveId,
+    releaseId, evidenceId, issuedAt, digestC,
+  }: {
+    opRunId: string;
+    opAssignmentId: string;
+    hostId: string;
+    wsHandle: string;
+    claimId: string;
+    preserveId: string;
+    releaseId: string;
+    evidenceId: string;
+    issuedAt: Date;
+    digestC: string;
+  },
+): Promise<void> {
+  const preservePayload = {
+    generation: 1,
+    claimId,
+    fence: 1,
+    quiescenceId: claimId,
+    disposition: "diagnostic_archive",
+  };
+  const preservation = {
+    ...preservePayload,
+    dispositionId: preserveId,
+    handle: wsHandle,
+    diagnosticManifestId: evidenceId,
+    evidenceObjectIds: [evidenceId],
+    evidenceDigest: digestC,
+  };
+  const releasePayload = {
+    ...preservePayload,
+    dispositionId: preserveId,
+    proof: workspaceEvidenceDigest(preservation),
+  };
+
+  await pool.query(
+    `INSERT INTO execution_commands
+      (id, run_id, execution_assignment_id, execution_host_id, assignment_epoch, kind, target_session_id,
+       payload, result, state, max_attempts, attempts, completed_at)
+     VALUES
+      ($1, $2, $3, $4, 1, 'workspace.preserve', $5, $6, $7, 'succeeded', 3, 1, $8),
+      ($9, $2, $3, $4, 1, 'workspace.release', $5, $10, NULL, 'queued', 3, 0, NULL)`,
+    [
+      preserveId,
+      opRunId,
+      opAssignmentId,
+      hostId,
+      wsHandle,
+      preservePayload,
+      { ...preservation, proof: releasePayload.proof },
+      issuedAt,
+      releaseId,
+      releasePayload,
+    ],
+  );
+}
+
+async function refuseLegacyReleaseClaim(
+  database: StartedPostgresTestDb,
+  releaseId: string,
+): Promise<void> {
+  const worker = await database.pool.connect();
+
+  try {
+    await worker.query("BEGIN");
+    await worker.query("SET LOCAL maister.isolation_writer=''");
+    await expect(
+      worker.query(
+        `UPDATE execution_commands SET state='delivering', attempts=attempts+1,
+           delivering_since=clock_timestamp(), transport_state='dispatching' WHERE id=$1`,
+        [releaseId],
+      ),
+    ).rejects.toMatchObject({ constraint: "isolation_writer_required" });
+  } finally {
+    await worker.query("ROLLBACK");
+    worker.release();
+  }
+}
+
 describe("T38 mixed-deployment upgrade orders, data retention, and drain rollback", () => {
-  it("supports Web upgrading 0544 -> 0545 -> 0546 -> 0547 first in prepare while Supervisor remains v31", async () => {
+  it("supports Web upgrading from 0544 through the current journal first in prepare while Supervisor remains v31", async () => {
     const supervisorRoot = mkdtempSync(
       join(tmpdir(), "maister-t38-supervisor-v31-"),
     );
@@ -3548,13 +3641,12 @@ describe("T38 mixed-deployment upgrade orders, data retention, and drain rollbac
       await database.pool.query("RESET maister.isolation_writer");
       const seeded = await seedT38PredecessorDatabase(database);
 
-      // Step through 0545, 0546, 0547, then 0548 in prepare while Supervisor remains v31.
-      for (const tag of [
-        "0545_execution_isolation",
-        "0546_isolation_command_expiry",
-        "0547_isolation_revisions_and_compaction",
-        "0548_isolation_cancelled_setup_compaction",
-      ]) {
+      const journal: { entries: { tag: string }[] } = JSON.parse(
+        await readFile(join(migrationsFolder, "meta/_journal.json"), "utf8"),
+      );
+      const baseline = journal.entries.findIndex(({ tag }) => tag === predecessor);
+      expect(baseline).toBeGreaterThanOrEqual(0);
+      for (const { tag } of journal.entries.slice(baseline + 1)) {
         const stepRoot = await createMigrationRootThrough(
           migrationsFolder,
           tag,
@@ -3999,7 +4091,7 @@ describe("T38 mixed-deployment upgrade orders, data retention, and drain rollbac
         { edits_table: null, bindings_table: null, has_admission_col: false },
       ]);
 
-      // Retry Web upgrade cleanly through 0547 in prepare while Supervisor is already v34.
+      // Retry Web upgrade cleanly through the current journal in prepare while Supervisor is already v34.
       await migrate(database.db, { migrationsFolder });
       await declareCurrentTestDatabaseWriter(database);
       await assertT38RetainedAndTimelineRedacted(database, seeded);
@@ -4094,8 +4186,8 @@ describe("T38 mixed-deployment upgrade orders, data retention, and drain rollbac
       );
       await database.pool.query(
         `INSERT INTO workspaces (id, run_id, project_id, branch, ownership_kind, execution_host_id,
-          preparation_assignment_id, workspace_generation, workspace_input_digest, execution_workspace_id)
-         VALUES ($1, $2, $3, 'fixture', 'host_owned', $4, $5, 1, $6, $7)`,
+          preparation_assignment_id, workspace_generation, workspace_input_digest)
+         VALUES ($1, $2, $3, 'fixture', 'host_owned', $4, $5, 1, $6)`,
         [
           protectedWorkspaceId,
           protectedRunId,
@@ -4103,12 +4195,38 @@ describe("T38 mixed-deployment upgrade orders, data retention, and drain rollbac
           seeded.hostId,
           protectedAssignmentId,
           digest,
-          protectedHandle,
         ],
       );
       await database.pool.query(
         "UPDATE runs SET status='Pending' WHERE id=$1",
         [protectedRunId],
+      );
+
+      await database.pool.query(
+        `INSERT INTO execution_commands (id, run_id, execution_assignment_id, execution_host_id, assignment_epoch,
+          kind, target_session_id, payload, result, state, max_attempts, completed_at)
+         VALUES ($1, $2, $3, $4, 1, 'workspace.prepare', $5, $6, $7, 'succeeded', 3, now())`,
+        [
+          randomUUID(),
+          protectedRunId,
+          protectedAssignmentId,
+          seeded.hostId,
+          protectedWorkspaceId,
+          { mode: "emptyDirectory", inputDigest: digest },
+          {
+            workspace: {
+              handle: protectedHandle,
+              generation: 1,
+              mode: "emptyDirectory",
+              observedCommit: null,
+            },
+            inputDigest: digest,
+          },
+        ],
+      );
+      await database.pool.query(
+        "UPDATE workspaces SET execution_workspace_id=$1 WHERE id=$2",
+        [protectedHandle, protectedWorkspaceId],
       );
       await database.pool.query(
         `INSERT INTO execution_commands (id, run_id, execution_assignment_id, execution_host_id, assignment_epoch,
@@ -4447,6 +4565,7 @@ describe("T38 mixed-deployment upgrade orders, data retention, and drain rollbac
           retirement_digest=$2, physical_retired_at=now() WHERE id=$1`,
         [protectedBindingId, "e".repeat(64)],
       );
+
       const compactClient = await database.pool.connect();
 
       try {
@@ -4481,6 +4600,40 @@ describe("T38 mixed-deployment upgrade orders, data retention, and drain rollbac
           )
         ).rows,
       ).toEqual([{ state: "retired", isolation_intent: null }]);
+
+      const releaseId = randomUUID();
+      const claimId = randomUUID();
+      const issuedAt = new Date();
+
+      await database.db.transaction(async (tx) => {
+        await declareStageDHostRegistryWriter(tx);
+        await tx
+          .update(dbSchema.executionAssignments)
+          .set({ state: "released", endedAt: issuedAt, releasedReason: "run_terminal" })
+          .where(eq(dbSchema.executionAssignments.id, protectedAssignmentId));
+      });
+      await database.pool.query(
+        `UPDATE workspaces SET lifecycle_operation_state='claiming', lifecycle_operation_name='retention_gc',
+          lifecycle_operation_attempt_id=$1, lifecycle_operation_expected_run_status='Done',
+          lifecycle_operation_claimed_at=$2, lifecycle_operation_lease_expires_at=$2::timestamptz + interval '1 minute'
+         WHERE id=$3`,
+        [claimId, issuedAt, protectedWorkspaceId],
+      );
+      await queueDiagnosticRelease(database.pool, {
+        opRunId: protectedRunId,
+        opAssignmentId: protectedAssignmentId,
+        hostId: seeded.hostId,
+        wsHandle: protectedHandle,
+        claimId,
+        releaseId,
+        preserveId: randomUUID(),
+        evidenceId: randomUUID(),
+        issuedAt,
+        digestC: "c".repeat(64),
+      });
+      await refuseLegacyReleaseClaim(database, releaseId);
+      expect((await claimDelivering(database.db, releaseId, 0)).changed).toBe(true);
+      await refuseLegacyReleaseClaim(database, releaseId);
     }
 
     await preparePredecessor();

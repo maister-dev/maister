@@ -4,7 +4,7 @@ CREATE OR REPLACE FUNCTION public.valid_isolation_decision(value jsonb, witness 
  IMMUTABLE
 AS $function$
   SELECT (octet_length(value::text) <= 20480 AND jsonb_typeof(value->'slot') = 'string'
-    AND value->>'slot' ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$'
+    AND value->>'slot' ~ '^([A-Za-z0-9._-]{1,128}|[A-Za-z0-9][A-Za-z0-9._:-]{0,255})$'
     AND public.valid_isolation_sources(value->'sourceRevisions')
     AND (CASE WHEN witness THEN
       public.isolation_object(value, ARRAY['slot','sourceRevisions','decisionDigest'], ARRAY['slot','sourceRevisions','decisionDigest'])

@@ -12,6 +12,7 @@ import type {
 import type { LoadedRunnerIsolationSettings } from "./isolation-settings";
 
 import {
+  ISOLATION_ADMISSION_SLOT,
   IsolationPolicyError,
   parseIsolationRestriction,
   resolveIsolationPolicy,
@@ -24,7 +25,6 @@ const FLOW_WORKSPACE_CEILING = {
   read: "repo_read",
   write: "worktree",
 } as const;
-const SLOT = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u;
 const SHA256 = /^[a-f0-9]{64}$/u;
 
 type IsolationAuthority = Readonly<{
@@ -92,7 +92,7 @@ export function projectRunnerIsolation(
   if (
     !selected ||
     selected.id !== runner.id ||
-    !SLOT.test(slot) ||
+    !ISOLATION_ADMISSION_SLOT.test(slot) ||
     !SHA256.test(authority.authorityDigest)
   ) {
     throw unavailableIsolation(

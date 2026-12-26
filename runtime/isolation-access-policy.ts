@@ -3,6 +3,10 @@ import { z } from "zod";
 import { canonicalCommandJson } from "./command-json.ts";
 import { workspaceEvidenceDigest } from "./workspace-prepare.ts";
 
+// Logical Flow session names and generated admission slots. Native owner validation is stricter.
+export const ISOLATION_ADMISSION_SLOT =
+  /^([A-Za-z0-9._-]{1,128}|[A-Za-z0-9][A-Za-z0-9._:-]{0,255})$/u;
+
 const MAX_POLICY_BYTES = 16_384;
 const WORKSPACE_ORDER = { none: 0, repo_read: 1, worktree: 2 } as const;
 const NETWORK_ORDER = { none: 0, allowlist: 1, public: 2 } as const;

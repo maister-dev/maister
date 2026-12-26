@@ -8,7 +8,10 @@ import type {
 
 import { z } from "zod";
 
-import { isolationPolicyDigest } from "../../../runtime/isolation-access-policy";
+import {
+  ISOLATION_ADMISSION_SLOT,
+  isolationPolicyDigest,
+} from "../../../runtime/isolation-access-policy";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { MaisterError } from "@/lib/errors";
 
@@ -16,7 +19,7 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/u);
 const revision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const owner = z.strictObject({ id: z.string().min(1).max(256), revision });
 const decisionWitness = z.strictObject({
-  slot: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u),
+  slot: z.string().regex(ISOLATION_ADMISSION_SLOT),
   sourceRevisions: z.strictObject({
     platform: revision,
     project: owner,

@@ -24,7 +24,7 @@ BEGIN
   IF NEW.kind NOT IN ('session.create','workspace.run','session.prompt','session.input','session.steer','workspace.release') THEN RETURN NEW; END IF;
   -- A fresh delivery attempt can retain the same state. Evidence-only updates remain writable.
   IF TG_OP = 'UPDATE' AND NEW.state IS NOT DISTINCT FROM OLD.state
-     AND (NEW.kind NOT IN ('session.prompt','session.input','session.steer')
+     AND (NEW.kind NOT IN ('session.prompt','session.input','session.steer','workspace.release')
        OR (NEW.attempts IS NOT DISTINCT FROM OLD.attempts
            AND NEW.delivering_since IS NOT DISTINCT FROM OLD.delivering_since)) THEN RETURN NEW; END IF;
   capture := public.isolation_run_decisions(NEW.run_id);
@@ -43,10 +43,14 @@ BEGIN
      AND capture#>'{workspace,required}' IS NULL THEN
     RAISE check_violation USING MESSAGE='Protected workspace command lacks an admitted workload decision', CONSTRAINT='isolation_capture_required';
   END IF;
-  IF NEW.kind = 'workspace.release' AND NEW.state IN ('queued','delivering') AND EXISTS (
-    SELECT 1 FROM public.execution_isolation_bindings b WHERE b.run_id=NEW.run_id AND b.state<>'retired'
-  ) THEN
-    RAISE check_violation USING MESSAGE='Outstanding isolation scope holds this workspace', CONSTRAINT='isolation_binding_retirement_required';
+  IF NEW.kind = 'workspace.release' AND NEW.state IN ('queued','delivering') THEN
+    -- Release has its own command id. The frozen Run still owns the writer fence after compaction.
+    IF present_required THEN PERFORM public.assert_isolation_writer(); END IF;
+    IF EXISTS (
+      SELECT 1 FROM public.execution_isolation_bindings b WHERE b.run_id=NEW.run_id AND b.state<>'retired'
+    ) THEN
+      RAISE check_violation USING MESSAGE='Outstanding isolation scope holds this workspace', CONSTRAINT='isolation_binding_retirement_required';
+    END IF;
   END IF;
   IF NEW.kind IN ('session.prompt','session.input','session.steer') AND NEW.state IN ('queued','delivering') AND present_required THEN
     PERFORM public.assert_isolation_writer();

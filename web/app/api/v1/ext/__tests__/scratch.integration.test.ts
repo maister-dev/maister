@@ -35,6 +35,7 @@ import {
   useRealSupervisorUrl,
 } from "@/test-support/real-supervisor";
 import { readAcrossWriters } from "@/test-support/fault-barriers";
+import { expectExternalPostResponse } from "@/test-support/web-api-contract";
 import { startSupervisorFaultProxy } from "@/test-support/supervisor-fault-proxy";
 
 const execFileAsync = promisify(execFile);
@@ -3151,6 +3152,10 @@ it("IT-EDGE-ISO-21 refuses a new unqualified Scratch allocation and retains the 
       },
     );
     expect(denied.status, await denied.clone().text()).toBe(409);
+    await expectExternalPostResponse(
+      "/api/v1/ext/projects/{slug}/scratch-runs",
+      denied,
+    );
     expect(await denied.json()).toMatchObject({
       code: "PRECONDITION",
       details: { reason: "launch_isolation_unavailable" },
@@ -3168,6 +3173,10 @@ it("IT-EDGE-ISO-21 refuses a new unqualified Scratch allocation and retains the 
       context(runId),
     );
     expect(deniedBranch.status, await deniedBranch.clone().text()).toBe(409);
+    await expectExternalPostResponse(
+      "/api/v1/ext/projects/{slug}/scratch-runs/{runId}/branch",
+      deniedBranch,
+    );
     expect(await deniedBranch.json()).toMatchObject({
       code: "PRECONDITION",
       details: { reason: "launch_isolation_unavailable" },
@@ -3183,6 +3192,10 @@ it("IT-EDGE-ISO-21 refuses a new unqualified Scratch allocation and retains the 
     );
     expect(deniedRecovery.status, await deniedRecovery.clone().text()).toBe(
       409,
+    );
+    await expectExternalPostResponse(
+      "/api/v1/ext/projects/{slug}/scratch-runs/{runId}/recover",
+      deniedRecovery,
     );
     expect(await deniedRecovery.json()).toMatchObject({
       code: "PRECONDITION",

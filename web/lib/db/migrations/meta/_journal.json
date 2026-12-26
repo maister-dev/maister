@@ -3823,6 +3823,13 @@
       "when": 1798187758397,
       "tag": "0549_isolation_workspace_run_compaction",
       "breakpoints": true
+    },
+    {
+      "idx": 550,
+      "version": "7",
+      "when": 1798298862096,
+      "tag": "0550_isolation_slot_and_release_writer",
+      "breakpoints": true
     }
   ]
 }

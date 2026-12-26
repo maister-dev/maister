@@ -41765,7 +41765,7 @@ components:
     ExecutionIsolationAdmissionSlot:
       x-implementation-status: Implemented
       type: string
-      pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$'
+      pattern: '^([A-Za-z0-9._-]{1,128}|[A-Za-z0-9][A-Za-z0-9._:-]{0,255})$'
       description: Frozen admission slot key, such as consensus:gate:reviewer.
     ExecutionIsolationSettingsError:
       x-implementation-status: Implemented
