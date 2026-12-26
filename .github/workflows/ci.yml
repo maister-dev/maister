@@ -727,6 +727,48 @@ jobs:
             web/test-results
           if-no-files-found: error
 
+  execution-darwin-isolation:
+    name: Darwin isolation (native Supervisor and Web)
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    env:
+      MAISTER_TEST_DOCKER_PROBE_TIMEOUT_MS: "30000"
+      MAISTER_PROJECTION_CONCURRENCY: "1"
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 24.22.3
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 11.3.0
+          cache: true
+          cache_dependency_path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Provision the pinned Intel container runtime for Web PostgreSQL fixtures
+        timeout-minutes: 15
+        run: bash scripts/setup-isolation-ci-runtime.sh
+      - name: Exercise Supervisor Seatbelt, setup and MCP ownership
+        run: node scripts/observe-tests.mjs cold --qualification darwin-supervisor pnpm --filter @maister/supervisor test:isolation:darwin
+      - name: Exercise Web launches, recovery and retirement on the native host
+        run: node scripts/observe-tests.mjs cold --qualification darwin-web pnpm --filter maister-web test:isolation:darwin
+      - name: Remove the disposable container runtime
+        if: always()
+        shell: bash
+        run: |
+          runtime_dir="$RUNNER_TEMP/maister-isolation-runtime"
+          if test -x "$runtime_dir/bin/colima" && test -f "$runtime_dir/maister-s52.start-attempted"; then
+            COLIMA_HOME="$runtime_dir/colima" "$runtime_dir/bin/colima" --profile maister-s52 delete --force
+          fi
+      - name: Preserve qualification resource observations
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: resources-execution-darwin-isolation-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/maister-qualification/*.json
+          retention-days: 7
+          if-no-files-found: warn
+
   execution-isolation:
     name: A/B isolation (macOS Intel, Node 24.22.3, part ${{ matrix.part }}/6)
     runs-on: macos-15-intel

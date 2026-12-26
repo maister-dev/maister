@@ -423,6 +423,21 @@ test("project registration, Scratch and review keep their integration and authen
   }
 });
 
+test("Darwin isolation executes both native suites against the candidate with a real database", () => {
+  const workflow = YAML.parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
+  const job = workflow.jobs["execution-darwin-isolation"];
+  assert.equal(job?.["runs-on"], "macos-15-intel");
+  assert.ok(!job.if && !job["continue-on-error"]);
+  const required = job.steps.filter(step => !step.if && !step["continue-on-error"]);
+  assert.ok(required.some(step => step.uses?.startsWith("actions/setup-node@") && /^24\./u.test(step.with["node-version"])));
+  const commands = required.map(step => step.run);
+  const setup = commands.indexOf("bash scripts/setup-isolation-ci-runtime.sh");
+  assert.ok(setup > commands.indexOf("pnpm install --frozen-lockfile") && commands.includes("pnpm install --frozen-lockfile"));
+  for (const [group, pkg] of [["supervisor", "@maister/supervisor"], ["web", "maister-web"]]) {
+    assert.ok(commands.indexOf(`node scripts/observe-tests.mjs cold --qualification darwin-${group} pnpm --filter ${pkg} test:isolation:darwin`) > setup);
+  }
+});
+
 test("qualification observations have unique groups and stay outside mandatory artifacts", () => {
   const workflow = YAML.parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
   const owners = new Map([
@@ -432,6 +447,7 @@ test("qualification observations have unique groups and stay outside mandatory a
     ]],
     ["execution-runtime-supervisor", ["dependencies", "runtime", "lane-contracts", "linux-peer"]],
     ["execution-isolation", ["preflight-1", "part-1"]],
+    ["execution-darwin-isolation", ["darwin-supervisor", "darwin-web"]],
     ["execution-isolation-complete", ["combined"]],
     ["execution-image", ["image-build", "image-mcp", "image-binary", "image-http", "image-users", "image-addressed", "image-assigned"]],
     ["execution-stage-d-replicas", ["replica-host", "replica-web", "replica-build", "replicas"]],
