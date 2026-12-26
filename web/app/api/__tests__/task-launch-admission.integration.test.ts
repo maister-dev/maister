@@ -13,7 +13,7 @@ import launchContract from "../../../../runtime/task-launch-v2.schema.json";
 import { POST } from "@/app/api/task-launch-intents/route";
 import { POST as CONCURRENT } from "@/app/api/task-launch-intents/concurrent/route";
 import { GET as TASK_OPTIONS } from "@/app/api/task-launch-intents/options/route";
-import { GET as PREVIEW } from "@/app/api/runs/launch-options/route";
+import { GET as PREVIEW, POST as POST_PREVIEW } from "@/app/api/runs/launch-options/route";
 import { GET } from "@/app/api/task-launch-intents/[intentId]/route";
 import { POST as CANCEL } from "@/app/api/task-launch-intents/[intentId]/cancel/route";
 import { POST as REPLACE } from "@/app/api/task-launch-intents/[intentId]/replace/route";
@@ -1850,6 +1850,64 @@ it("refuses a V2 reservation after an isolation policy edit or clear changes the
   expect(await legacyRefused.json()).toMatchObject({ details: { reason: "launch_settings_changed" } });
   const { rows } = await database.pool.query("SELECT id FROM task_launch_requests WHERE task_id = $1", [input.taskId]);
   expect(rows).toEqual([]);
+});
+
+it("keeps optional local board preview and submission in sync across activation and drain", async () => {
+  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", undefined);
+  const endpoint = "http://localhost/api/runs/launch-options";
+  const preview = async (taskId: string) => {
+    const get = await PREVIEW(new NextRequest(`${endpoint}?taskId=${taskId}`));
+    const post = await POST_PREVIEW(new NextRequest(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "http://localhost" },
+      body: JSON.stringify({ taskId }),
+    }));
+
+    expect(get.status, await get.clone().text()).toBe(200);
+    expect(post.status, await post.clone().text()).toBe(200);
+    const options = await get.json();
+
+    expect(options.placementV2).toBeUndefined();
+    expect((await post.json()).options).toMatchObject({
+      settingsToken: options.settingsToken, isolation: options.isolation,
+    });
+
+    return options;
+  };
+
+  for (const mode of ["prepare", "active", "drain"] as const) {
+    if (mode !== "prepare")
+      await editIsolationForTest((tx) => tx.update(platformRuntimeSettings)
+        .set({ isolationAdmissionState: mode }).where(eq(platformRuntimeSettings.id, "singleton")));
+    const input = await body();
+    const options = await preview(input.taskId);
+
+    expect(options.settingsToken).toBe(input.expectedSettingsToken);
+    expect(options.isolation.slots).toMatchObject([{ class: "legacy", eligible: true }]);
+    const submitted = await POST(request({ ...input, expectedSettingsToken: options.settingsToken }));
+
+    expect(submitted.status, await submitted.clone().text()).toBe(202);
+    const [intent] = await database.db.select().from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.taskId, input.taskId));
+    expect(intent.isolationCaptureVersion).toBe(mode === "prepare" ? null : 1);
+  }
+
+  const blocked = await body();
+  await editIsolationForTest((tx) => tx.update(projects).set({
+    isolationRevision: 1n, isolationPolicy: { required: true },
+  }).where(eq(projects.id, fixture.projectId)));
+  for (const mode of ["drain", "active"] as const) {
+    await editIsolationForTest((tx) => tx.update(platformRuntimeSettings)
+      .set({ isolationAdmissionState: mode }).where(eq(platformRuntimeSettings.id, "singleton")));
+    const unavailable = await preview(blocked.taskId);
+
+    expect(unavailable.isolation.slots).toMatchObject([{ class: "isolated", eligible: false }]);
+    const refusal = await POST(request({ ...blocked, expectedSettingsToken: unavailable.settingsToken }));
+    expect(refusal.status).toBe(409);
+    expect(await refusal.json()).toMatchObject({ details: { reason: "launch_isolation_unavailable" } });
+  }
+  expect(await database.db.select().from(taskLaunchIntents)
+    .where(eq(taskLaunchIntents.taskId, blocked.taskId))).toEqual([]);
 });
 
 it("projects required isolation as unavailable during drain on the board and V2 previews", async () => {

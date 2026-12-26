@@ -100,6 +100,7 @@ import {
   draftLaunchSettingsMetadataToken,
   launchRefusal,
   prepareTaskLaunchPreviewPackageDelivery,
+  taskLaunchPolicyNeutralPreview,
   taskLaunchSettingsMetadataToken,
 } from "@/lib/tasks/launch-resolution";
 
@@ -471,10 +472,15 @@ async function readLaunchOptions(
   const { hosts: enrolledChoices, nextCursor: enrolledChoicesCursor } = await projectEnrolledLaunchChoices(client, project, user.id);
   const [platformRuntime] = await client.select()
     .from(platformRuntimeSettings).where(eq(platformRuntimeSettings.id, "singleton"));
-  const versioned = selection.placement !== undefined ||
-    (platformRuntime !== undefined && platformRuntime.isolationAdmissionState !== "prepare") ||
+  const requiresPlacement = selection.placement !== undefined ||
     await requiresVersionedTaskLaunchPlacement(client, project, selection.executionHostId);
-  const placement = versioned ? null : await resolveTaskLaunchPlacement(client, project, selection.executionHostId);
+  const direct = requiresPlacement ? null : await resolveTaskLaunchPlacement(client, project, selection.executionHostId);
+  // A local project without an addressed supervisor can still admit optional
+  // work via V1. Its token must include the same capture as the V1 writer.
+  const captureEnabled = platformRuntime !== undefined && platformRuntime.isolationAdmissionState !== "prepare";
+  const versioned = requiresPlacement || (captureEnabled && direct !== null);
+  const placement = versioned ? null : direct;
+  const localCapture = captureEnabled && !versioned;
   if (selection.branchCursor !== undefined && !placement && !versioned)
     throw new MaisterError("CONFIG", "A branch cursor requires an addressed supervisor");
   const canConfigureRunnerBindings = projectRolesForActions([
@@ -827,7 +833,7 @@ async function readLaunchOptions(
   };
   const launchPreview = await taskLaunchPreviewState(client, task.id);
   const approvedHttpMcpRefs =
-    !versioned && compatibleManifest
+    !versioned && !captureEnabled && compatibleManifest
       ? await (async () => {
           const check = await resolveProjectApprovedHttpMcps(
             client,
@@ -840,7 +846,7 @@ async function readLaunchOptions(
             : undefined;
         })()
       : undefined;
-  const isolation = !versioned ? await previewTaskIsolation(client, {
+  const isolation = !versioned && !captureEnabled ? await previewTaskIsolation(client, {
     projectId: project.id,
     flowRevisionId: revision?.id,
     slots: compatibleManifest && runnerInspection
@@ -970,6 +976,7 @@ async function readLaunchOptions(
     placementFlow: versioned && revision ? flowPlacement(revision.id, [...sessionResolutions,...consensusRunnerSlots.map(slot=>({sessionName:slot.slotKey,runnerId:slot.runnerId}))]) : undefined,
     previewFence,
     placement,
+    localCapture: localCapture ? { selection, rawMetadata: metadataToken } : null,
     versioned: versioned ? { selection, mainBranch: project.mainBranch as string } : null,
     enrolledChoices,
     branchCursor: selection.branchCursor,
@@ -985,6 +992,7 @@ async function finalizeLaunchOptions(
     placementFlow,
     previewFence,
     placement,
+    localCapture,
     versioned,
     enrolledChoices,
     branchCursor,
@@ -997,6 +1005,14 @@ async function finalizeLaunchOptions(
   // reads cannot hold a database snapshot open.
   const versionedPreview = versioned
     ? await taskLaunchV2Preview(db, versioned.selection.taskId, versioned.selection) : null;
+  const localPreview = localCapture
+    ? await taskLaunchPolicyNeutralPreview(db, viewer.taskId, localCapture.selection) : null;
+  if (localPreview && (localPreview.project.id !== projectId || localPreview.rawMetadata !== localCapture?.rawMetadata))
+    throw launchRefusal("launch_settings_changed");
+  const localIsolation = localPreview ? await previewTaskIsolation(db, {
+    projectId, slots: localPreview.isolationSlots, placement: null,
+    flowRevisionId: localPreview.isolationFlowRevisionId,
+  }) : undefined;
   const selectedHostRunner = options.selectedFlowId && versionedPreview?.placement.kind === "pinned" && options.selectedProjectRunnerIds.length > 0
     ? await enrolledLaunchRunnerPreview(
         db,
@@ -1018,7 +1034,7 @@ async function finalizeLaunchOptions(
       cursor: branchCursor,
     }),
     detectAvailablePackageVersions({ projectId, db: db as never }),
-    previewFence.revision
+    !localPreview && previewFence.revision
       ? captureTaskLaunchFlowAssetsFromRevision(previewFence.revision)
       : null,
   ]);
@@ -1038,14 +1054,12 @@ async function finalizeLaunchOptions(
       ...options,
       ...(activeVersionedLaunch ? { activeVersionedLaunch } : {}),
       ...(assignedHost ? { assignedHost } : {}),
-      ...(!versioned
-        ? {
-            settingsToken: bindTaskLaunchPlacementToken(
-              composeTaskLaunchSettingsToken(previewFence.metadataToken, assets),
-              placement,
-            ),
-          }
-        : {}),
+      settingsToken: versionedPreview?.settingsToken ?? localPreview?.metadataToken ??
+        bindTaskLaunchPlacementToken(
+          composeTaskLaunchSettingsToken(previewFence.metadataToken, assets),
+          placement,
+        ),
+      ...(localIsolation ? { isolation: localIsolation } : {}),
       ...(placement
         ? {
             executionHostSelection: placement.selection,
@@ -1053,7 +1067,7 @@ async function finalizeLaunchOptions(
           }
         : {}),
       ...(versionedPreview ? {
-        settingsToken: versionedPreview.settingsToken, placementV2: versionedPreview.placement,
+        placementV2: versionedPreview.placement,
         isolation: versionedPreview.isolation,
       } : {}),
       ...(versioned || enrolledChoices.length ? { enrolledChoices, selectedHostRunner } : {}),

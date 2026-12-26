@@ -25,7 +25,7 @@ import {
   type MaisterErrorCode,
 } from "@/lib/errors";
 import { readBoundedJson } from "@/lib/http/bounded-json";
-import { lockProjectWriteGrant } from "@/lib/project-action-authority";
+import { lockProjectSettingsGrant } from "@/lib/project-action-authority";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 
 const patchSchema = z.strictObject({
@@ -294,9 +294,7 @@ export async function writeProjectIsolation(
   actorId: string,
   patch: IsolationPatch,
 ): Promise<IsolationState> {
-  // Lock users/membership before projects to match the canonical users -> projects
-  // lock order used by prepareRunnerIsolationWrite and prevent deadlocks.
-  if (!(await lockProjectWriteGrant(tx, projectId, actorId, ["editSettings"])))
+  if (!(await lockProjectSettingsGrant(tx, projectId, actorId)))
     throw new MaisterError(
       "UNAUTHORIZED",
       "Current project settings authority is required",
@@ -304,8 +302,7 @@ export async function writeProjectIsolation(
   const [project] = await tx
     .select({ revision: projects.isolationRevision })
     .from(projects)
-    .where(and(eq(projects.id, projectId), isNull(projects.archivedAt)))
-    .for("update");
+    .where(and(eq(projects.id, projectId), isNull(projects.archivedAt)));
 
   if (!project)
     throw new MaisterError(

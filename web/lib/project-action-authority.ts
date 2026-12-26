@@ -16,11 +16,12 @@ async function lockProjectGrant(
   userId: string,
   actions: readonly ProjectAction[],
   availability: ReturnType<typeof sql>,
+  rowLocks = sql`FOR SHARE OF u,p`,
 ): Promise<boolean> {
   const allowed =
     await db.execute(sql`SELECT u.role FROM users u JOIN projects p ON p.id=${projectId}
     WHERE u.id=${userId} AND u.account_status='active' AND NOT u.must_change_password
-    AND ${availability} FOR SHARE OF u,p`);
+    AND ${availability} ${rowLocks}`);
 
   if (!allowed.rows.length) return false;
   if (allowed.rows[0].role === "admin") return true;
@@ -68,5 +69,21 @@ export function lockProjectWriteGrant(
     userId,
     actions,
     sql`p.archived_at IS NULL`,
+  );
+}
+
+/** Settings edits update the project itself. Never upgrade a shared grant lock. */
+export function lockProjectSettingsGrant(
+  db: Connection,
+  projectId: string,
+  userId: string,
+): Promise<boolean> {
+  return lockProjectGrant(
+    db,
+    projectId,
+    userId,
+    ["editSettings"],
+    sql`p.archived_at IS NULL`,
+    sql`FOR SHARE OF u FOR UPDATE OF p`,
   );
 }

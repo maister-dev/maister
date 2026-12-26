@@ -18,6 +18,7 @@ import {
 } from "@/lib/authz";
 import { loadScratchCapabilityCatalog } from "@/lib/capabilities/scratch-catalog";
 import { launchBranches } from "@/lib/execution-host/project-repository-view";
+import { previewDirectHostIds } from "@/lib/execution-host/project-preference";
 import { getDb } from "@/lib/db/client";
 import {
   platformRuntimeSettings,
@@ -205,6 +206,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
           selected,
           activeUser.id,
           requestedPlacement,
+          previewDirectHostIds,
         );
         if (
           requestedPlacement?.kind === "pinned" &&

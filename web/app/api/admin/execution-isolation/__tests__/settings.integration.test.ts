@@ -348,6 +348,63 @@ describe("IT-EDGE-ISO-14 isolation settings", () => {
     ]);
   });
 
+  it("serializes competing project revisions and records only the winning edit", async () => {
+    const { PATCH } = await import("@/app/api/projects/[slug]/settings/route");
+    const { id, slug } = await seedProjectRow(database.db, { id: randomUUID() });
+    const proposals = [{ mcpIds: [] }, { mcpIds: ["maister"] }];
+    const blocker = await database.pool.connect();
+    const pending: Promise<Response>[] = [];
+
+    // SHARE permits both grants but blocks UPDATE. A SHARE → UPDATE upgrade
+    // deadlocks here if both editors acquire a weak project lock first.
+    try {
+      await blocker.query("BEGIN");
+      await blocker.query("SELECT id FROM projects WHERE id=$1 FOR SHARE", [id]);
+      for (const value of proposals)
+        pending.push(
+          PATCH(edit({ isolation: { expectedRevision: 0, value } }), {
+            params: Promise.resolve({ slug }),
+          }),
+        );
+      await expect
+        .poll(
+          async () => {
+            const { rows } = await database.pool.query(
+              `SELECT pid FROM pg_stat_activity
+               WHERE datname = current_database() AND wait_event_type = 'Lock'
+                 AND query ILIKE '%projects%for%update%'`,
+            );
+
+            return rows.length;
+          },
+          { timeout: 5_000 },
+        )
+        .toBe(2);
+    } finally {
+      await blocker.query("ROLLBACK");
+      blocker.release();
+      await Promise.allSettled(pending);
+    }
+    const results = await Promise.all(pending);
+
+    expect(results.map((result) => result.status).sort()).toEqual([200, 409]);
+    expect(await (results[0].ok ? results[1] : results[0]).json()).toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "isolation_settings_revision_changed" },
+    });
+    const { rows } = await database.pool.query(
+      `SELECT p.isolation_revision::int, p.isolation_policy, e.revision::int
+       FROM projects p JOIN execution_isolation_setting_edits e ON e.owner_id=p.id
+       WHERE p.id=$1 AND e.scope='project'`, [id],
+    );
+
+    expect(rows).toEqual([{
+      isolation_revision: 1,
+      isolation_policy: results[0].ok ? proposals[0] : proposals[1],
+      revision: 1,
+    }]);
+  });
+
   it("rechecks the editor inside the write and rolls back unrelated project fields on stale or revoked edits", async () => {
     const { PATCH } = await import("@/app/api/projects/[slug]/settings/route");
     const { id, slug } = await seedProjectRow(database.db, {

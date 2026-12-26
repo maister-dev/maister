@@ -84,9 +84,10 @@ function selectedEndpointHosts(db: Db) {
     .orderBy(asc(executionHosts.hostKey));
 }
 
-export async function eligibleDirectHostIds(
+async function projectDirectHostIds(
   db: Db,
   projectId: string,
+  loadHosts: () => PromiseLike<readonly ExecutionHost[]> | null | undefined,
 ): Promise<readonly string[]> {
   const [project] = await db
     .select({ sourceKind: projects.sourceKind })
@@ -95,11 +96,29 @@ export async function eligibleDirectHostIds(
     .limit(1);
 
   if (project?.sourceKind === "remote") return [];
-  const candidates = (await selectedEndpointHosts(db)?.for("share")) ?? [];
+  const candidates = (await loadHosts()) ?? [];
 
   return candidates
     .filter((host) => eligibleForProject(projectId, host))
     .map(({ id }) => id);
+}
+
+/** Hold the configured host identities through admission or a settings edit. */
+export function eligibleDirectHostIds(
+  db: Db,
+  projectId: string,
+): Promise<readonly string[]> {
+  return projectDirectHostIds(db, projectId, () =>
+    selectedEndpointHosts(db)?.for("share"),
+  );
+}
+
+/** Advisory reads in a read-only snapshot cannot acquire row locks. */
+export function previewDirectHostIds(
+  db: Db,
+  projectId: string,
+): Promise<readonly string[]> {
+  return projectDirectHostIds(db, projectId, () => selectedEndpointHosts(db));
 }
 
 function assertLegacyHostPreference(
@@ -259,8 +278,9 @@ export async function isPinnedHostInProjectScope(
   db: Db,
   projectId: string,
   hostId: string,
+  directHostIds = eligibleDirectHostIds,
 ): Promise<boolean> {
-  if ((await eligibleDirectHostIds(db, projectId)).includes(hostId)) {
+  if ((await directHostIds(db, projectId)).includes(hostId)) {
     const [activeProject] = await db
       .select({ id: projects.id })
       .from(projects)
@@ -306,8 +326,9 @@ export async function assertPinnedHostInProjectScope(
   db: Db,
   projectId: string,
   hostId: string,
+  directHostIds = eligibleDirectHostIds,
 ): Promise<void> {
-  if (!(await isPinnedHostInProjectScope(db, projectId, hostId))) {
+  if (!(await isPinnedHostInProjectScope(db, projectId, hostId, directHostIds))) {
     throw ineligibleHost();
   }
 }

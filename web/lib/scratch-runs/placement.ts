@@ -149,6 +149,7 @@ export async function resolveScratchEffectivePlacement(
   db: Db,
   project: ScratchPlacementProject,
   requestedPlacement?: TaskLaunchPlacementPolicy,
+  directHostIds = eligibleDirectHostIds,
 ): Promise<ResolvedScratchEffectivePlacement> {
   if (requestedPlacement) {
     if (requestedPlacement.kind === "anyEligible") {
@@ -165,6 +166,7 @@ export async function resolveScratchEffectivePlacement(
       db,
       project.id,
       requestedPlacement.executionHostId,
+      directHostIds,
     );
 
     const [host] = await db
@@ -345,9 +347,10 @@ async function authorizeScratchSourceHostId(
   db: Db,
   projectId: string,
   hostId: string,
+  directHostIds: typeof eligibleDirectHostIds,
 ): Promise<string | null> {
   try {
-    const source = await readLaunchSourceHost(db, projectId, hostId);
+    const source = await readLaunchSourceHost(db, projectId, hostId, { directHostIds });
 
     return source.hostId;
   } catch (error) {
@@ -372,16 +375,18 @@ export async function resolveScratchLaunchPlacementOptions(
   project: ScratchPlacementProject,
   actorId: string,
   requestedPlacement?: TaskLaunchPlacementPolicy,
+  directHostIds = eligibleDirectHostIds,
 ): Promise<ScratchPlacementOptions> {
   const resolved = await resolveScratchEffectivePlacement(
     db,
     project,
     requestedPlacement,
+    directHostIds,
   );
   const isRemoteSource = project.sourceKind === "remote";
   const [enrolledHosts, directIds] = await Promise.all([
     listAllEnrolledLaunchChoices(db, project, actorId),
-    isRemoteSource ? Promise.resolve([]) : eligibleDirectHostIds(db, project.id),
+    isRemoteSource ? Promise.resolve([]) : directHostIds(db, project.id),
   ]);
 
   let branchHostId: string | null = null;
@@ -389,9 +394,9 @@ export async function resolveScratchLaunchPlacementOptions(
   const usesAddressedCatalog = resolved.addressed;
 
   if (resolved.policy?.kind === "anyEligible") {
-    runnerHostIds = await launchSourceHostIds(db, project.id, resolved.policy);
+    runnerHostIds = await launchSourceHostIds(db, project.id, resolved.policy, { directHostIds });
     for (const hostId of runnerHostIds) {
-      branchHostId = await authorizeScratchSourceHostId(db, project.id, hostId);
+      branchHostId = await authorizeScratchSourceHostId(db, project.id, hostId, directHostIds);
       if (branchHostId) break;
     }
   } else if (resolved.addressed && resolved.targetHostId) {
@@ -399,6 +404,7 @@ export async function resolveScratchLaunchPlacementOptions(
       db,
       project.id,
       resolved.targetHostId,
+      directHostIds,
     );
     if (branchHostId) runnerHostIds = [branchHostId];
   }
