@@ -6,7 +6,13 @@ import type {
 } from "@/lib/execution-isolation/run-projection-contract";
 import type { ReactElement } from "react";
 
-import { useContext, useEffect, useRef, useState } from "react";
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { Button } from "@/components/ui/button";
 import { StatusChip, type StatusChipTone } from "@/components/ui/status-chip";
@@ -102,10 +108,7 @@ export function RunIsolationInspector({
     error: streamError,
   } = useRunPageStream(runId, false);
   const initialKey = JSON.stringify(initial);
-  const initialKeyRef = useRef(initialKey);
-
-  initialKeyRef.current = initialKey;
-  const prevContextRef = useRef({ runId, initialKey });
+  const committedContext = useRef({ runId, initialKey });
   const [projection, setProjection] = useState<ProjectionState | null>(null);
   const [retrying, setRetrying] = useState(false);
   const retryInFlight = useRef(false);
@@ -161,10 +164,10 @@ export function RunIsolationInspector({
   // for the same Run, supersede earlier in-flight requests so a delayed GET or
   // retry response cannot overwrite the newer server snapshot. Same-content
   // fresh `initial` object refs keep an identical `initialKey` (preserving R3-14).
-  useEffect(() => {
-    const prev = prevContextRef.current;
+  useLayoutEffect(() => {
+    const prev = committedContext.current;
 
-    prevContextRef.current = { runId, initialKey };
+    committedContext.current = { runId, initialKey };
     if (prev.runId !== runId || prev.initialKey === initialKey) return;
     if (wasDisconnectedRef.current) return;
 
@@ -187,7 +190,7 @@ export function RunIsolationInspector({
     lastAppliedGenRef.current = ++requestGenRef.current;
     setProjection({
       runId,
-      initialKey: initialKeyRef.current,
+      initialKey: committedContext.current.initialKey,
       value: null,
       needsReauth: true,
     });
@@ -202,7 +205,7 @@ export function RunIsolationInspector({
 
     readControllerRef.current = controller;
     const generation = ++requestGenRef.current;
-    const startedInitialKey = initialKeyRef.current;
+    const startedInitialKey = committedContext.current.initialKey;
     const { signal } = controller;
 
     if (options.reconnected) {
@@ -237,7 +240,7 @@ export function RunIsolationInspector({
       }
 
       if (!signal.aborted && generation >= lastAppliedGenRef.current) {
-        if (startedInitialKey !== initialKeyRef.current) {
+        if (startedInitialKey !== committedContext.current.initialKey) {
           if (options.reconnected) {
             lastAppliedGenRef.current = generation;
             wasDisconnectedRef.current = false;
@@ -251,7 +254,7 @@ export function RunIsolationInspector({
                 ? null
                 : {
                     runId,
-                    initialKey: initialKeyRef.current,
+                    initialKey: committedContext.current.initialKey,
                     value: null,
                     needsReauth: false,
                   },
@@ -295,7 +298,6 @@ export function RunIsolationInspector({
     if (!reconnected && !tickAdvanced) return;
 
     return startSnapshotRead({ tick: isolationTick, reconnected });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- startSnapshotRead closes over stable refs and current runId
   }, [isolationTick, runId, status, visible]);
 
   async function handleRetryVerification(
@@ -316,7 +318,7 @@ export function RunIsolationInspector({
 
     retryControllerRef.current = controller;
     const generation = ++requestGenRef.current;
-    const startedInitialKey = initialKeyRef.current;
+    const startedInitialKey = committedContext.current.initialKey;
     const { signal } = controller;
 
     try {
@@ -328,7 +330,7 @@ export function RunIsolationInspector({
       if (
         signal.aborted ||
         generation < lastAppliedGenRef.current ||
-        startedInitialKey !== initialKeyRef.current
+        startedInitialKey !== committedContext.current.initialKey
       )
         return;
 
@@ -365,7 +367,7 @@ export function RunIsolationInspector({
       if (
         signal.aborted ||
         generation < lastAppliedGenRef.current ||
-        startedInitialKey !== initialKeyRef.current
+        startedInitialKey !== committedContext.current.initialKey
       )
         return;
 
@@ -419,8 +421,7 @@ export function RunIsolationInspector({
   const hasRetryableSlot = Boolean(
     evidence?.slots.some((slot) => slot.action === "retry_verification"),
   );
-  const activeFeedback =
-    retryFeedback?.runId === runId ? retryFeedback : null;
+  const activeFeedback = retryFeedback?.runId === runId ? retryFeedback : null;
 
   return (
     <section

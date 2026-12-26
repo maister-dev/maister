@@ -6,7 +6,14 @@ import type { TaskLaunchOptionsSnapshot } from "@/lib/tasks/launch-options";
 import type { NodeEnforcementRefusal } from "@/lib/flows/enforcement-refusal";
 import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslations } from "next-intl";
 
 import { CheckboxField } from "@/components/ui/checkbox-field";
@@ -78,6 +85,8 @@ export function TaskAgentLaunchControl({
   const [loadingHosts, setLoadingHosts] = useState(false);
   const [hostPageError, setHostPageError] = useState(false);
   const hostPageRequestRef = useRef<AbortController | null>(null);
+  const hostScope = JSON.stringify([open, taskId, agentId, target.kind]);
+  const [previousHostScope, setPreviousHostScope] = useState(hostScope);
   const [reload, setReload] = useState(0);
   const [preview, setPreview] = useState<{
     key: string;
@@ -123,14 +132,7 @@ export function TaskAgentLaunchControl({
       ...(runnerId ? { runnerId } : {}),
       ...(selectPublishBranch ? { deliveryPolicy: PUBLISH_BRANCH_POLICY } : {}),
     }),
-    [
-      taskId,
-      agentId,
-      workspace,
-      runnerId,
-      target.kind,
-      selectPublishBranch,
-    ],
+    [taskId, agentId, workspace, runnerId, target.kind, selectPublishBranch],
   );
   const key = JSON.stringify([
     selection,
@@ -179,7 +181,9 @@ export function TaskAgentLaunchControl({
 
     if (!defaultId) return null;
 
-    return hostChoices.find((host) => host.id === defaultId)?.displayName ?? null;
+    return (
+      hostChoices.find((host) => host.id === defaultId)?.displayName ?? null
+    );
   }, [hostChoices, latestSnapshot]);
   const showHostSelector =
     hostChoices.length > 0 ||
@@ -218,8 +222,7 @@ export function TaskAgentLaunchControl({
   );
   const blockedIsolationReason = blockedIsolationSlot
     ? taskLaunchPublicReason(
-        blockedIsolationSlot.reason ===
-          "launch_isolation_executor_unavailable"
+        blockedIsolationSlot.reason === "launch_isolation_executor_unavailable"
           ? "EXECUTOR_UNAVAILABLE"
           : "PRECONDITION",
         blockedIsolationSlot.reason ?? "launch_isolation_unavailable",
@@ -263,20 +266,27 @@ export function TaskAgentLaunchControl({
       Boolean(replacementCurrent.versioned) !==
         Boolean(currentPreview?.placementV2));
 
-  useEffect(() => {
-    hostPageRequestRef.current?.abort();
-    hostPageRequestRef.current = null;
+  function resetHostChoices(): void {
     setExtraHosts(null);
     setExecutionHostChoice("");
     setHostChoiceTouched(false);
     setLoadingHosts(false);
     setHostPageError(false);
+  }
 
+  // Never issue the next preview with the previous scope's host selection.
+  if (previousHostScope !== hostScope) {
+    setPreviousHostScope(hostScope);
+    setPreview(null);
+    resetHostChoices();
+  }
+
+  useLayoutEffect(() => {
     return () => {
       hostPageRequestRef.current?.abort();
       hostPageRequestRef.current = null;
     };
-  }, [open, taskId, agentId, target.kind]);
+  }, [hostScope]);
 
   useEffect(() => {
     if (!open || tracking || intent.attempt || intent.busy) return;
@@ -290,11 +300,7 @@ export function TaskAgentLaunchControl({
       if (executionHostChoice === "anyEligible") {
         if (allowEnrolledHosts) query.set("placement", "anyEligible");
       } else if (executionHostChoice) {
-        if (
-          allowEnrolledHosts &&
-          (replacementCurrent?.versioned || preview?.snapshot.placementV2 || target.kind === "agent")
-        )
-          query.set("placement", "pinned");
+        if (allowEnrolledHosts) query.set("placement", "pinned");
         query.set("executionHostId", executionHostChoice);
       }
     } else if (allowEnrolledHosts && replacementCurrent?.placement) {
@@ -325,11 +331,7 @@ export function TaskAgentLaunchControl({
             hostPageRequestRef.current?.abort();
             hostPageRequestRef.current = null;
             setPreview(null);
-            setExtraHosts(null);
-            setExecutionHostChoice("");
-            setHostChoiceTouched(false);
-            setLoadingHosts(false);
-            setHostPageError(false);
+            resetHostChoices();
           }
           const payload: unknown = await response.json().catch(() => null);
           const code =
@@ -441,6 +443,7 @@ export function TaskAgentLaunchControl({
     agentId,
     workspace,
     target.kind,
+    allowEnrolledHosts,
     executionHostChoice,
     hostChoiceTouched,
     reload,
@@ -574,11 +577,7 @@ export function TaskAgentLaunchControl({
     hostPageRequestRef.current?.abort();
     hostPageRequestRef.current = null;
     setReplacement(null);
-    setExecutionHostChoice("");
-    setHostChoiceTouched(false);
-    setExtraHosts(null);
-    setLoadingHosts(false);
-    setHostPageError(false);
+    resetHostChoices();
     resetPreview();
   }
 

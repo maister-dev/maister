@@ -6,7 +6,7 @@ import type {
 } from "@/lib/execution-isolation/settings";
 import type { FormEvent, ReactElement } from "react";
 
-import { useEffect, useRef, useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
@@ -49,9 +49,9 @@ export function PlatformIsolationSettings({
 
   return (
     <IsolationSettingsForm
+      isPlatformRoot
       fetchFresh={fetchPlatformIsolation}
       initial={initial}
-      isPlatformRoot
       label={t("isolationPlatform")}
       readCommitted={async (response) =>
         (await response.json()) as IsolationState
@@ -129,7 +129,10 @@ function IsolationSettingsForm({
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
 
-  if (trackedRevision !== initial.revision) {
+  if (
+    trackedRevision !== initial.revision ||
+    (pendingRefreshSync && !refreshPending)
+  ) {
     setTrackedRevision(initial.revision);
     if (initial.revision !== saved.revision || pendingRefreshSync) {
       setSaved(initial);
@@ -140,16 +143,6 @@ function IsolationSettingsForm({
       setPendingRefreshSync(false);
     }
   }
-
-  useEffect(() => {
-    if (pendingRefreshSync && !refreshPending) {
-      setPendingRefreshSync(false);
-      setSaved(initial);
-      setDraft(isolationPolicyText(initial.value));
-      conflict.clearStale();
-      setError(null);
-    }
-  }, [pendingRefreshSync, refreshPending, initial, conflict]);
 
   async function save(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -253,9 +246,7 @@ function IsolationSettingsForm({
       <div className="flex flex-wrap items-center gap-2">
         <Button
           disabled={
-            busy ||
-            conflict.stale ||
-            draft === isolationPolicyText(saved.value)
+            busy || conflict.stale || draft === isolationPolicyText(saved.value)
           }
           size="sm"
           type="submit"
