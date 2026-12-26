@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { EXECUTION_HOST_KEY_HEADER, WORKLOAD_WEB_ORIGIN_HEADER } from "../../../runtime/execution-host-address";
-import { parseCommandReceiptV2 } from "../../../runtime/command-evidence";
+import { parseCommandReceiptV2, type CommandReceiptV2 } from "../../../runtime/command-evidence";
 import {
   isolationCapabilityDigest,
   parseIsolationIntent,
@@ -52,20 +52,43 @@ import {
   offlineEditPath,
 } from "../fixtures/darwin-offline-acp";
 
+async function readReceipt(
+  host: BootedHost,
+  commandId: string,
+): Promise<CommandReceiptV2> {
+  const response = await host.app.inject({ url: `/commands/${commandId}` });
+
+  assert.equal(response.statusCode, 200, response.body);
+
+  return parseCommandReceiptV2(response.json());
+}
+
+async function verifyPreLaunchRefusal(
+  host: BootedHost,
+  intent: IsolationIntent,
+): Promise<void> {
+  assert.equal(intent.owner.kind, "acp_session");
+  const { commandId, runId } = intent.owner;
+  const receipt = await readReceipt(host, commandId);
+
+  assert.equal(receipt.phase, "rejected");
+  assert.equal(receipt.hostSessionId, null);
+  assert.equal(receipt.terminal?.status, "failed");
+  assert.equal(receipt.isolationRetirement?.reason, "no_start");
+  assert.deepEqual(receipt.isolationRetirement.owner, intent.owner);
+  assert.deepEqual(receipt.isolationRetirement.target, intent.target);
+  assert.equal(receipt.isolationRetirement.policyDigest, intent.policyDigest);
+  assert.equal(host.hostState.isolation.getCommand(commandId), null);
+  assert.deepEqual(host.hostState.sessionProcessesForRun(runId), []);
+}
+
 async function verifyRetiredCreate(
   host: BootedHost,
   commandId: string,
   reason: "no_start" | "scope_empty",
 ): Promise<void> {
   const path = `/commands/${commandId}`;
-  const readReceipt = async () => {
-    const response = await host.app.inject({ url: path });
-
-    assert.equal(response.statusCode, 200, response.body);
-
-    return parseCommandReceiptV2(response.json());
-  };
-  const original = await readReceipt();
+  const original = await readReceipt(host, commandId);
   const proof = original.isolationRetirement;
 
   assert.ok(proof);
@@ -93,7 +116,7 @@ async function verifyRetiredCreate(
   const compacted = await retire();
 
   assert.equal(compacted.statusCode, 200, compacted.body);
-  const after = await readReceipt();
+  const after = await readReceipt(host, commandId);
 
   assert.equal(after.phase, original.phase);
   assert.equal(after.requestSha256, original.requestSha256);
@@ -326,16 +349,21 @@ for (const scenario of [
         );
 
         if (scenario === "apply and replay") {
-          const mismatch = await postJson(host.url + "/sessions", {
-            ...create,
-            payload: {
+          const refusedId = randomUUID();
+          const refusedIntent = parseIsolationIntent({
+            ...intent,
+            owner: { ...intent.owner, commandId: refusedId },
+          });
+          const mismatch = await postJson(host.url + "/sessions",
+            envelope("session.create", fence, {
               ...create.payload,
               runner: { ...runner, model: "unapproved" },
-            },
-          });
+              isolationIntent: refusedIntent,
+            }, refusedId),
+          );
 
           assert.equal(mismatch.status, 409, JSON.stringify(mismatch.body));
-          assert.equal(state.getReceipt(commandId), null);
+          await verifyPreLaunchRefusal(host, refusedIntent);
           assert.equal(launches, 0);
         }
         creating = postJson(host.url + "/sessions", create);
@@ -1139,14 +1167,17 @@ test(`protected operational HTTP create uses a prepared ${workspaceMode} workspa
     } as const;
     if (repoRead) {
       const refusedId = randomUUID();
+      const refusedIntent = parseIsolationIntent({
+        ...intent, owner: { ...intent.owner, commandId: refusedId },
+      });
       const refused = await postJson(host.url + "/sessions", envelope("session.create", fence, {
         ...request,
         readOnlySession: false,
-        isolationIntent: { ...intent, owner: { ...intent.owner, commandId: refusedId } },
+        isolationIntent: refusedIntent,
       }, refusedId));
       assert.equal(refused.status, 409, JSON.stringify(refused.body));
       assert.match(JSON.stringify(refused.body), /isolation_unavailable/u);
-      assert.equal(state.getReceipt(refusedId), null);
+      await verifyPreLaunchRefusal(host, refusedIntent);
       assert.equal(launches, 0);
     }
     if (drift) {
@@ -1356,8 +1387,7 @@ test("T19 project MCP refuses non-agent owners and alternative descriptors befor
       assert.equal(refused.statusCode, 409, `${name}: ${refused.body}`);
       assert.equal(refused.json().details.reason, "isolation_unavailable", name);
       assert.equal(runnerChecks, 0, name);
-      assert.equal(state.getReceipt(commandId), null, name);
-      assert.equal(state.isolation.getCommand(commandId), null, name);
+      await verifyPreLaunchRefusal(host, intent);
       assert.equal(adapterStarts, 0, name);
       assert.equal(facadeStarts, 0, name);
     }

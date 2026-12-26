@@ -196,7 +196,7 @@ try {
   process.stdout.write("MCP_PROBE_RESULT:" + JSON.stringify({ ok: false, reason: String(error) }) + "\\n");
 } finally {
   child.kill("SIGTERM");
-  await Promise.race([once(child, "exit"), delay(1000)]);
+  await Promise.race([once(child, "exit"), delay(1000, undefined, { ref: false })]);
   if (child.exitCode === null && child.signalCode === null) {
     child.kill("SIGKILL");
     await once(child, "exit");
@@ -260,7 +260,6 @@ test(
     const verifier = join(root, "verify");
     const runnerEntry = join(root, "probe-runner.mjs");
     const serverEntry = join(root, "mcp-server.mjs");
-    const barrier = join(root, "barrier");
     const sibling = join(root, "sibling.txt");
     const controlSock = join(root, "ctrl.sock");
     const mcpStartedMarker = join(root, "mcp-started.txt");
@@ -287,7 +286,6 @@ test(
       await writeFile(sibling, "private-sibling\n", { mode: 0o600 });
       await writeFile(runnerEntry, confinedMcpProbeRunner, { mode: 0o600 });
       await writeFile(serverEntry, mcpServerScript, { mode: 0o600 });
-      await writeFile(barrier, "allowed", { mode: 0o600 });
 
       const node = await captureDarwinExecutableIdentity(process.execPath);
       await Promise.all([
@@ -374,6 +372,10 @@ test(
           const specPath = join(probeDir, "spec.json");
           const checkPath = join(probeDir, "check.json");
           const profilePath = join(probeDir, "probe.sb");
+          // Each attempt must wait for its own durable registration before
+          // spawning the server, including after a previous successful run.
+          const barrier = join(probeDir, "barrier");
+          await writeFile(barrier, "waiting", { mode: 0o600, flag: "wx" });
           await mkdir(privateHome, { mode: 0o700 });
           await mkdir(privateTmp, { mode: 0o700 });
           await writeFile(specPath, JSON.stringify(spec), { mode: 0o600 });
@@ -441,6 +443,7 @@ test(
 
           try {
             await probe.waitForOutput(/mcp-probe-waiting/u);
+            assert.equal(await readFile(barrier, "utf8"), "waiting");
             const pid = probe.gatePid;
             assert.ok(pid);
             const { stdout } = await execute(verifier, ["monitor", String(pid)], {
@@ -936,7 +939,6 @@ test(
         policy: shortPolicy,
         policyDigest: isolationPolicyDigest(shortPolicy),
       };
-      await writeFile(barrier, "waiting");
       delayRelease = true;
       await assert.rejects(
         applyProtectedMcpProbe({
@@ -1065,7 +1067,6 @@ test(
       const timedOutProbe = await makeProbeClaim(validSpec, {
         requiredTools: ["probe_ping"],
       });
-      await writeFile(barrier, "allowed");
       delayResult = true;
       const timedOutReceipt = await applyProtectedMcpProbe({
         state,

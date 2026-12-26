@@ -84,6 +84,7 @@ for (const fixture of [
   "addressed_expired_intent",
   "addressed_assets",
   "addressed_no_start",
+  "addressed_missing_gate",
   "addressed_ambiguous",
   "addressed_output_rollback",
 ] as const)
@@ -383,14 +384,15 @@ for (const fixture of [
             details: { reason: "isolation_unavailable" },
           });
           assert.equal(state.isolation.getCommand(commandId)?.phase, "pending");
-          assert.ok(
+          assert.equal(
             state.recordWorkspaceWorkloadProcess(
               commandId,
               process.pid,
               workspaceIsolationKey(workspace.checkout),
             ),
+            false,
+            "An unqualified process must not bypass a pending isolation reservation",
           );
-          state.recordWorkspaceWorkloadRetirement(commandId, process.pid);
           state.isolation.hold({
             executionId: reservation.executionId,
             requestDigest,
@@ -444,7 +446,7 @@ for (const fixture of [
           const haltedGate = join(root, "halted-gate");
           if (fixture === "addressed_no_start")
             await rename(workspace.checkout, join(root, "missing-worktree"));
-          if (fixture === "addressed_ambiguous")
+          if (fixture === "addressed_missing_gate")
             await rename(gatePath, haltedGate);
 
           if (fixture === "addressed_output_rollback") {
@@ -460,6 +462,7 @@ for (const fixture of [
           }
 
           let launches = 0;
+          let lostRetirement: string | undefined;
           const addressedHost = await bootHost({
             hostState: state,
             runtimeRoot: root,
@@ -470,7 +473,17 @@ for (const fixture of [
               offlineWorkspaceCommand: {
                 createCommand(input) {
                   launches++;
-                  return qualifyDarwinWorkspaceCommand({ root, gate, shell, verifier, ...input });
+                  return qualifyDarwinWorkspaceCommand({
+                    root, gate, shell, verifier, ...input,
+                    // Drop proof after a real launch. Losing the gate binary
+                    // before bootstrap now proves no_start unambiguously.
+                    ...(fixture === "addressed_ambiguous" && {
+                      recordRetirement(evidence) {
+                        lostRetirement = evidence.kind;
+                        throw new Error("Injected loss of native retirement evidence");
+                      },
+                    }),
+                  });
                 },
               },
             }),
@@ -604,7 +617,7 @@ for (const fixture of [
 
             return;
           }
-          if (assets || fixture === "addressed_no_start") {
+          if (assets || fixture === "addressed_no_start" || fixture === "addressed_missing_gate") {
             await waitFor(() => state.getReceipt(commandId)?.phase === "rejected", 3000);
             const refused = (await send(commandPath)).json();
             assert.equal(refused.refusal.details.reason, "isolation_unavailable");
@@ -612,7 +625,7 @@ for (const fixture of [
             assert.equal(retirement.reason, "no_start");
             assert.equal(retirement.evidenceDigest, state.isolation.getCommand(commandId)?.retirement_digest);
             assert.equal(existsSync(started), false);
-            assert.equal(launches, 0);
+            assert.equal(launches, fixture === "addressed_missing_gate" ? 1 : 0);
 
             return;
           }
@@ -624,7 +637,11 @@ for (const fixture of [
             assert.equal(interrupted.isolationRetirement, undefined);
             assert.equal(state.isolation.getCommand(commandId)?.phase, "held");
             assert.equal(state.isolation.getCommand(commandId)?.retirement_kind, null);
-            await rename(haltedGate, gatePath);
+            assert.equal(lostRetirement, "scope_empty");
+            const heldReceipt = state.getReceipt(commandId);
+
+            assert.ok(heldReceipt);
+            assert.equal(await recoverWorkspaceWorkload(heldReceipt, 1, state.isolation), null);
             assert.equal((await send(route, request)).headers["x-maister-command-replayed"], "true");
             assert.deepEqual((await send(commandPath)).json(), interrupted);
             assert.equal(launches, 1);
