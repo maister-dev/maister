@@ -244,7 +244,7 @@ export type DarwinOwnedFacadeEnvironment = Readonly<{
   facadeAuthority: ProtectedMcpAuthority;
 }>;
 
-function assertDarwinOwnedFacadeEnvironment(
+function assertDarwinOwnedFacadeIdentity(
   owner: DarwinOwnedScopeOwner,
   { facadeAuthority }: DarwinOwnedFacadeEnvironment,
 ): void {
@@ -261,12 +261,18 @@ function assertDarwinOwnedFacadeEnvironment(
     canonicalCommandJson(child) !== canonicalCommandJson(parent) ||
     owner.target.hostKey !== target.hostKey ||
     owner.target.storeId !== target.storeId ||
-    owner.target.bootId !== target.bootId ||
-    !facadeAuthority.isOwnerCurrent()
+    owner.target.bootId !== target.bootId
   )
     throw new Error(
       "Protected façade environment does not match its separate native owner",
     );
+}
+
+function assertCurrentFacadeGrant({
+  facadeAuthority,
+}: DarwinOwnedFacadeEnvironment): void {
+  if (!facadeAuthority.isOwnerCurrent())
+    throw new Error("Protected façade no longer has its parent's authority");
 }
 
 const maxEnvironmentBytes = 8192;
@@ -474,27 +480,18 @@ export async function authorizeDarwinOwnedScope(
     environment && "launch" in environment ? environment : undefined;
 
   if (workload) assertDarwinOwnedProtectedEnvironment(owner, workload);
-  if (facade) assertDarwinOwnedFacadeEnvironment(owner, facade);
-  const authorization = encodeAuthorization(
-    facade
-      ? { ...facade.facadeAuthority.facade.env, NODE_ENV: "production" }
-      : command
-        ? {
-            HOME: command.home.realPath,
-            TMPDIR: command.temp.realPath,
-            XDG_CACHE_HOME: command.cache.realPath,
-            PATH: "/usr/bin:/bin",
-            ...(command.output
-              ? {
-                  MAISTER_OUTPUT_FILE: join(
-                    command.output.realPath,
-                    "output.json",
-                  ),
-                }
-              : {}),
-          }
-        : workload?.launch.childEnv,
-  );
+  if (facade) assertDarwinOwnedFacadeIdentity(owner, facade);
+  const launchEnvironment = command
+    ? {
+        HOME: command.home.realPath,
+        TMPDIR: command.temp.realPath,
+        XDG_CACHE_HOME: command.cache.realPath,
+        PATH: "/usr/bin:/bin",
+        ...(command.output
+          ? { MAISTER_OUTPUT_FILE: join(command.output.realPath, "output.json") }
+          : {}),
+      }
+    : workload?.launch.childEnv;
 
   const lost = new AbortController();
   const close = () =>
@@ -532,6 +529,15 @@ export async function authorizeDarwinOwnedScope(
 
     await observeRegistration?.(scope);
     signal.throwIfAborted();
+    // Stop revokes the parent grant immediately. A closed child gate still
+    // needs its authenticated registration frame to prove it never ran.
+    if (facade) assertCurrentFacadeGrant(facade);
+    const authorization = encodeAuthorization(
+      facade
+        ? { ...facade.facadeAuthority.facade.env, NODE_ENV: "production" }
+        : launchEnvironment,
+    );
+
     signal.addEventListener("abort", abort, { once: true });
     await Promise.race([owner.registerScope(scope), cancelled]);
     signal.throwIfAborted();
@@ -580,7 +586,10 @@ export async function authorizeDarwinOwnedScope(
     // on the same thread immediately before releasing the registered worker.
     owner.assertReleaseAuthority?.();
     if (workload) assertDarwinOwnedProtectedEnvironment(owner, workload);
-    if (facade) assertDarwinOwnedFacadeEnvironment(owner, facade);
+    if (facade) {
+      assertDarwinOwnedFacadeIdentity(owner, facade);
+      assertCurrentFacadeGrant(facade);
+    }
     if (command) assertDarwinOwnedCommandEnvironment(owner, command);
     deadline.remainingMs();
     command?.cacheSignal.throwIfAborted();

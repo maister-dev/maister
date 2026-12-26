@@ -1,9 +1,8 @@
-import type { LightMyRequestResponse } from "fastify";
 import type { IsolationIntent } from "../../../runtime/execution-isolation";
 import type { StartSessionRequest } from "../../src/types";
 
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import {
@@ -13,11 +12,13 @@ import {
   readdir,
   realpath,
   rm,
+  writeFile,
 } from "node:fs/promises";
 import { createServer } from "node:net";
 import { release } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { EXECUTION_HOST_KEY_HEADER, WORKLOAD_WEB_ORIGIN_HEADER } from "../../../runtime/execution-host-address";
 import { parseCommandReceiptV2, type CommandReceiptV2 } from "../../../runtime/command-evidence";
@@ -27,6 +28,11 @@ import {
 } from "../../../runtime/execution-isolation";
 import { computeIntegrityLimitsDigest, parseWorkspaceIntegrityResult } from "../../../runtime/operational-workspace";
 import { resolveIsolationPolicy } from "../../../runtime/isolation-access-policy";
+import {
+  prepareDarwinProtectedSessionProfile,
+  startOwnedDarwinSessionProbe,
+} from "../../scripts/isolation/darwin-launch";
+import { createNativeDeveloperFacadeStarter } from "../../scripts/isolation/darwin-mcp-launch";
 import {
   bootHost,
   completePrompt,
@@ -42,7 +48,8 @@ import { compileColdDarwinGate } from "./darwin-test-binaries";
 import { REPLAYED_HEADER } from "../../src/command-receipts";
 import { executeWorkloadControl } from "../../src/connector/read-dispatch";
 import { captureDarwinExecutableIdentity } from "../../src/darwin-executable-identity";
-import { openHostState } from "../../src/host-state";
+import { captureDarwinMcpShim } from "../../src/darwin-owned-mcp";
+import { openHostState, workspaceProjectBindingDigest } from "../../src/host-state";
 import { DEFAULT_KILL_GRACE_MS } from "../../src/http-api/types";
 import { ProtectedSessionCreateResultSchema } from "../../src/runtime-events";
 import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root";
@@ -1353,7 +1360,7 @@ test(`protected operational HTTP create uses a prepared ${workspaceMode} workspa
 });
 
 
-test("T19 project MCP refuses non-agent owners and alternative descriptors before admission", { timeout: 15_000 }, async () => {
+test("T19 project MCP refuses non-agent owners and alternative descriptors before admission and retires a cold facade on Stop", { timeout: 20_000 }, async () => {
   const root = await realpath(await mkdtemp("/tmp/ms-mcp-refuse."));
   const homeRoot = join(root, "homes");
   const state = openHostState({ stateDir: join(root, "db") });
@@ -1377,6 +1384,15 @@ test("T19 project MCP refuses non-agent owners and alternative descriptors befor
       }] as const,
     };
     const webOrigin = "https://web.example.invalid";
+    const [shim, entry, gate] = await Promise.all([
+      captureDarwinMcpShim(fileURLToPath(new URL("../../src/protected-mcp-stdio.cjs", import.meta.url))),
+      captureDarwinMcpShim(fileURLToPath(new URL("./darwin-paired-mcp-facade-probe.mjs", import.meta.url))),
+      compileColdDarwinGate(join(root, "cold-gate")).then(captureDarwinExecutableIdentity),
+    ]);
+    const profilePath = join(root, "facade.sb");
+    const facadeProfile = "(version 1) (allow default) (deny network*)";
+
+    await writeFile(profilePath, facadeProfile, { flag: "wx", mode: 0o600 });
     let runnerChecks = 0;
     let adapterStarts = 0;
     let facadeStarts = 0;
@@ -1384,21 +1400,42 @@ test("T19 project MCP refuses non-agent owners and alternative descriptors befor
       runtimeRoot: root,
       hostState: state,
       installedRelease,
+      killGraceMs: DEFAULT_KILL_GRACE_MS,
       verifiedIsolation: () => capability,
       offlineIsolation: {
         homeParent,
         assertRunnerReady() { runnerChecks++; },
-        async start() {
+        async start({ owner, intent, launch, signal, mcp }) {
           adapterStarts++;
-          throw new Error("A refused ACP owner reached native launch");
+          assert.ok(mcp);
+          const protectedEnvironment = { intent, launch, mcp: mcp.service };
+          const profile = await prepareDarwinProtectedSessionProfile(
+            fixture.executable, workspace.realPath, protectedEnvironment,
+          );
+          const path = join(root, "parent.sb");
+
+          await writeFile(path, profile.source, { flag: "wx", mode: 0o600 });
+          return startOwnedDarwinSessionProbe({
+            fixtureRoot: root, workingDirectory: workspace.realPath,
+            gatePath: fixture.gatePath, gateIdentity: fixture.gateIdentity,
+            gatePeerVerifier: fixture.verifierIdentity,
+            executable: fixture.executable, executableIdentity: fixture.executableIdentity,
+            profilePath: path, profileSha256: profile.sha256,
+            owner, signal, protectedEnvironment, scopeServices: [mcp.service],
+            mode: { kind: "developer" }, timeoutMs: 15_000,
+          });
         },
         mcp: {
           webOrigin, privateRoot: homeParent,
-          shim: fixture.executableIdentity, node, verifier: fixture.gateIdentity,
-          installedFacade: { command: node.path, entry: fixture.executable },
-          startFacade() {
+          shim, node, verifier: fixture.verifierIdentity,
+          installedFacade: { command: node.path, entry: entry.path },
+          startFacade(parent) {
             facadeStarts++;
-            throw new Error("A refused ACP owner reached native facade launch");
+            return createNativeDeveloperFacadeStarter({
+              parent, gate, node, entry, verifier: fixture.verifierIdentity,
+              fixtureRoot: root, profilePath,
+              profileSha256: createHash("sha256").update(facadeProfile).digest("hex"),
+            });
           },
         },
       },
@@ -1414,7 +1451,26 @@ test("T19 project MCP refuses non-agent owners and alternative descriptors befor
       repoPath: checkout.repo, runDir: join(root, ".maister", "fixture", "runs", fence.runId),
       adoptedAt: new Date().toISOString(), releasedAt: null, contextMounts: null,
     });
-    await materializeEmptyInputs(host, { kind: "assignment", ...fence }, handle);
+    const { inputDigest } = await materializeEmptyInputs(host, { kind: "assignment", ...fence }, handle);
+    state.applyProjectBinding({
+      kind: "install", projectId: "fixture", repositoryId: "fixture",
+      revision: "1", sourceRevision: "1", digest: "a".repeat(64),
+      locator: "https://repository.example.invalid/fixture.git", ref: "refs/heads/main",
+    });
+    const binding = state.getActiveProjectBinding("fixture");
+
+    assert.ok(binding);
+    state.putReceipt({
+      commandId: randomUUID(), runId: fence.runId, assignmentId: fence.assignmentId,
+      epoch: 1, kind: "workspace.prepare", hostKey: state.hostKey,
+      requestDigest: "d".repeat(64), hostSessionId: null, eventId: null,
+      phase: "completed", httpStatus: 200,
+      body: {
+        projectBindingDigest: workspaceProjectBindingDigest("fixture", binding),
+        result: { workspace: { handle, mode: "ownWorktree", generation: 1 }, inputDigest },
+      },
+      receivedAt: new Date().toISOString(), completedAt: new Date().toISOString(),
+    });
     const resolved = resolveIsolationPolicy({
       platform: { required: true, workspace: "worktree", network: "none", mcpIds: ["maister"] },
       restrictions: [],
@@ -1430,7 +1486,7 @@ test("T19 project MCP refuses non-agent owners and alternative descriptors befor
         MAISTER_PROJECT_TOKEN: "mai_" + "z".repeat(43),
       },
     } as const;
-    for (const [name, override] of [
+    const refusedCases = [
       ["Flow attempt with the project descriptor", { nodeAttemptId: randomUUID() }],
       ["Flow step with the project descriptor", { stepId: "author" }],
       ["non-code-delivery owner with the project descriptor", { agentKind: "operational" }],
@@ -1443,7 +1499,9 @@ test("T19 project MCP refuses non-agent owners and alternative descriptors befor
       ["arbitrary HTTP MCP", { mcpServers: [{
         name: "maister", transport: "http", url: "https://mcp.example.invalid/mcp",
       }] }],
-    ] as const) {
+    ] as const;
+    const { app } = host;
+    const create = (override?: (typeof refusedCases)[number][1]) => {
       const commandId = randomUUID();
       const intent = parseIsolationIntent({
         version: 1,
@@ -1454,7 +1512,7 @@ test("T19 project MCP refuses non-agent owners and alternative descriptors befor
         policy: resolved.policy, policyDigest: resolved.policyDigest,
         authorityDigest: "b".repeat(64), expiresAt: new Date(Date.now() + 10_000).toISOString(),
       });
-      const refused: LightMyRequestResponse = await host.app.inject({
+      const creating = Promise.resolve(app.inject({
         method: "POST",
         url: "/sessions",
         headers: { [WORKLOAD_WEB_ORIGIN_HEADER]: webOrigin },
@@ -1467,7 +1525,14 @@ test("T19 project MCP refuses non-agent owners and alternative descriptors befor
           mcpServers: [projectFacade], isolationIntent: intent,
           ...override,
         }, commandId),
-      });
+      }));
+
+      return { commandId, intent, creating };
+    };
+
+    for (const [name, override] of refusedCases) {
+      const { intent, creating } = create(override);
+      const refused = await creating;
       assert.equal(refused.statusCode, 409, `${name}: ${refused.body}`);
       assert.equal(refused.json().details.reason, "isolation_unavailable", name);
       assert.equal(runnerChecks, 0, name);
@@ -1475,6 +1540,41 @@ test("T19 project MCP refuses non-agent owners and alternative descriptors befor
       assert.equal(adapterStarts, 0, name);
       assert.equal(facadeStarts, 0, name);
     }
+
+    const { commandId, creating } = create();
+    await waitFor(() => {
+      const scope = state.isolation.getCommand(commandId);
+      const child = scope && state.isolationMcpFacades.get(scope.execution_id);
+
+      return !!child && existsSync(join(root, `owned.${child.execution_id}`, "launch.err"));
+    }, 8_000);
+    const scope = state.isolation.getCommand(commandId);
+
+    assert.equal(scope?.phase, "registered");
+    const child = state.isolationMcpFacades.get(scope.execution_id);
+    const { pendingCreate } = await readReceipt(host, commandId);
+
+    assert.equal(child?.phase, "pending");
+    assert.equal(pendingCreate?.hostSessionId, child.host_session_id);
+    const stopped = await postJson(
+      `${host.url}/sessions/${pendingCreate.hostSessionId}`,
+      envelope("session.delete", fence),
+      "DELETE",
+    );
+    const response = await creating;
+
+    assert.equal(stopped.status, 204, JSON.stringify(stopped.body));
+    assert.notEqual(response.statusCode, 201);
+    const retired = state.isolationMcpFacades.get(scope.execution_id);
+
+    assert.equal(retired?.execution_id, child.execution_id);
+    assert.equal(retired?.registered_at, null);
+    assert.equal(retired?.retirement_kind, "no_start");
+    assert.equal(state.isolation.getCommand(commandId)?.applied_digest, null);
+    assert.equal(state.sessionProcessesForRun(fence.runId)[0]?.phase, "released");
+    assert.equal(state.isolation.hasCommandHold(commandId), false);
+    await verifyRetiredCreate(host, commandId, "scope_empty");
+    assert.equal((await readdir(root)).some((path) => path.startsWith("owned.")), false);
   } finally {
     await host?.stop();
     state.close();
