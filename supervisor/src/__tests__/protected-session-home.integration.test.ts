@@ -398,8 +398,17 @@ it("resumes only the same verified checkpoint and private HOME after reopening t
 
     expect(freshHome.environment.HOME).not.toBe(prepared.environment.HOME);
     const second = admit(state, checkout, secondIntent);
-    const contender = admit(state, checkout, newIntent(state));
-    const contenderHome = await checkResume(contender.intent, resume);
+    // Two callers can select the same checkpoint, but only one can hold the
+    // checkout. The failed admission must also roll back its command receipt.
+    const contenderIntent = newIntent(state);
+    const contenderHome = await checkResume(contenderIntent, resume);
+
+    expect(() => admit(state, checkout, contenderIntent)).toThrow(
+      /already holds this physical workspace/u,
+    );
+    if (contenderIntent.owner.kind !== "acp_session")
+      throw new Error("Expected an ACP owner");
+    expect(state.getReceipt(contenderIntent.owner.commandId)).toBeNull();
 
     if (contenderHome.kind !== "resume")
       throw new Error("Expected the shared checkpoint candidate");
@@ -411,25 +420,6 @@ it("resumes only the same verified checkpoint and private HOME after reopening t
         childEnv: reopened.prepared.environment,
       },
       selection: reopened,
-    });
-    await expect(
-      retainProtectedSessionHome(state, {
-        intent: contender.intent,
-        launch: {
-          request: resume,
-          home: contenderHome.prepared,
-          childEnv: contenderHome.prepared.environment,
-        },
-        selection: contenderHome,
-      }),
-    ).rejects.toMatchObject(unavailable);
-    expect(state.isolation.get(contender.proof.executionId)?.phase).toBe(
-      "pending",
-    );
-    state.isolation.retire({
-      ...contender.proof,
-      kind: "no_start",
-      retirementDigest: "e".repeat(64),
     });
     await expect(checkResume(newIntent(state), resume)).rejects.toMatchObject(
       unavailable,
@@ -449,6 +439,29 @@ it("resumes only the same verified checkpoint and private HOME after reopening t
       retirementDigest: "e".repeat(64),
     });
     terminal(state, second, "verified-acp", "checkpoint");
+    // After retirement the reservation can proceed. Its earlier selection
+    // must still be refused even though the ACP identifier has not changed.
+    const contender = admit(state, checkout, contenderIntent);
+
+    await expect(
+      retainProtectedSessionHome(state, {
+        intent: contender.intent,
+        launch: {
+          request: resume,
+          home: contenderHome.prepared,
+          childEnv: contenderHome.prepared.environment,
+        },
+        selection: contenderHome,
+      }),
+    ).rejects.toMatchObject(unavailable);
+    expect(state.isolation.get(contender.proof.executionId)?.phase).toBe(
+      "pending",
+    );
+    state.isolation.retire({
+      ...contender.proof,
+      kind: "no_start",
+      retirementDigest: "e".repeat(64),
+    });
     const another = await checkResume(newIntent(state), resume);
 
     if (another.kind !== "resume")
