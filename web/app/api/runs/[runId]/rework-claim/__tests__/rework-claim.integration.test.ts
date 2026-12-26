@@ -26,6 +26,8 @@ import {
 } from "vitest";
 
 import * as schemaModule from "@/lib/db/schema";
+import { countLiveRuns } from "@/lib/scheduler/capacity";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import {
   testPlatformRunnerRow,
   testRunnerSnapshot,
@@ -107,30 +109,9 @@ vi.mock("next-auth", () => ({
 const dbRef: { value: any } = { value: null };
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => dbRef.value }));
-// Codex finding 4: the cap gate spans ROWS, so a transaction alone cannot
-// serialize it. Records the order of the scheduler-lock and the live-run count
-// while delegating to the real implementations, so the fence is on real
-// behaviour, not on a stub.
-const schedulerCalls: string[] = [];
-
-vi.mock("@/lib/scheduler", async () => {
-  const actual =
-    await vi.importActual<typeof import("@/lib/scheduler")>("@/lib/scheduler");
-
-  return {
-    ...actual,
-    takeSchedulerLock: async (tx: unknown) => {
-      schedulerCalls.push("lock");
-
-      return actual.takeSchedulerLock(tx as never);
-    },
-    countLiveRuns: async (tx: unknown, pool: unknown) => {
-      schedulerCalls.push("count");
-
-      return actual.countLiveRuns(tx as never, pool as never);
-    },
-  };
-});
+// Observe the real scheduler operations on their owning modules.
+vi.mock(import("@/lib/scheduler/lock"), { spy: true });
+vi.mock(import("@/lib/scheduler/capacity"), { spy: true });
 
 // The return route resumes the runner via queueMicrotask. These cases assert
 // the committed state, not a real traversal.
@@ -1617,25 +1598,25 @@ describe("T-A12 / Task 17 — failure and race edges", () => {
 // for this exact count-then-update shape is takeSchedulerLock, taken FIRST —
 // see claimGraphResumeSlot / claimAgentResumeSlot.
 describe("rework claim — the cap gate is globally serialized", () => {
-  it("takes the scheduler lock before counting live runs", async () => {
-    schedulerCalls.length = 0;
+  function observeCapGate() {
+    const lock = vi.mocked(takeSchedulerLock).mockClear();
+    const count = vi.mocked(countLiveRuns).mockClear();
 
+    return () => {
+      expect(lock).toHaveBeenCalledBefore(count);
+      expect(count.mock.calls[0][0]).toBe(lock.mock.calls[0][0]);
+    };
+  }
+
+  it("takes the scheduler lock before counting live runs", async () => {
     const s = await seed();
+    const assertCapGate = observeCapGate();
     const res = await claimPOST(claimReq(s.runId), {
       params: Promise.resolve({ runId: s.runId }),
     });
 
     expect(res.status).toBe(200);
-
-    const lockAt = schedulerCalls.indexOf("lock");
-    const countAt = schedulerCalls.indexOf("count");
-
-    expect(lockAt).toBeGreaterThanOrEqual(0);
-    expect(countAt).toBeGreaterThanOrEqual(0);
-    // Order is the invariant: counting before the lock is the same TOCTOU the
-    // lock exists to close, and locking after the count serializes nothing.
-    expect(lockAt).toBeLessThan(countAt);
-
+    assertCapGate();
     await s.cleanup();
   });
 
@@ -1644,17 +1625,14 @@ describe("rework claim — the cap gate is globally serialized", () => {
   it("still refuses at a full cap with the lock held", async () => {
     const cap = Number(process.env.MAISTER_MAX_CONCURRENT_RUNS ?? "6");
 
-    schedulerCalls.length = 0;
-
     const s = await seed({ extraLiveRuns: cap });
+    const assertCapGate = observeCapGate();
     const res = await claimPOST(claimReq(s.runId), {
       params: Promise.resolve({ runId: s.runId }),
     });
 
     expect(res.status).toBe(409);
-    expect(schedulerCalls.indexOf("lock")).toBeLessThan(
-      schedulerCalls.indexOf("count"),
-    );
+    assertCapGate();
 
     await s.cleanup();
   });
