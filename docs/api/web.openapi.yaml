@@ -3842,7 +3842,8 @@ paths:
       tags: [runs]
       summary: List task-run launch options
       description: |
-        Requires project membership. Returns the server-derived choices for one
+        Requires project launchRun authority. All responses use
+        `Cache-Control: private, no-store`. Returns the server-derived choices for one
         task launch dialog: enabled project flows, safe branch list, platform
         ACP runners, ADR-076 pinned-model display data, the default runner/model
         for the selected Flow, the project delivery-policy default, and the
@@ -3877,15 +3878,15 @@ paths:
         - name: taskId
           in: query
           required: true
-          schema: { type: string, minLength: 1, maxLength: 256 }
+          schema: { type: string, format: uuid }
         - name: flowId
           in: query
           required: false
           description: Preview an enabled Flow belonging to the task's project.
-          schema: { type: string, minLength: 1, maxLength: 256 }
+          schema: { type: string, format: uuid }
         - name: executionHostId
           in: query
-          schema: { type: string, minLength: 1, maxLength: 256 }
+          schema: { type: string, format: uuid }
         - name: placement
           in: query
           description: Select any eligible host. Mutually exclusive with executionHostId.
@@ -3897,7 +3898,7 @@ paths:
         - name: relaunchOfRunId
           in: query
           description: Scoped source run included in the immutable settings token; task input and launch authority are captured fresh.
-          schema: { type: string, minLength: 1, maxLength: 256 }
+          schema: { type: string, format: uuid }
         - name: runnerId
           in: query
           required: false
@@ -3915,10 +3916,20 @@ paths:
             application/json:
               schema:
                 { $ref: "#/components/schemas/TaskRunLaunchOptionsResponse" }
+        "400":
+          description: Invalid query or malformed identifier.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaskLaunchError" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: The task or project is missing or unavailable to this viewer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaskLaunchError" }
         "409":
-          description: Task/project not found for the caller, or the task is relation-blocked.
+          description: The launch configuration changed or the selected host is ineligible.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -3933,7 +3944,7 @@ paths:
       summary: (Implemented) Preview a browser launch with a revision-scoped runner draft
       description: |
         Active session and same origin. Read-only. Every response carries
-        `Cache-Control: no-store`. Accepts up to
+        `Cache-Control: private, no-store`. Accepts up to
         64 KiB of JSON. The project comes from the authorized task. The
         selected revision, declared slots, catalog and settings token share
         one database observation. The token grants no launch authority.
@@ -3962,8 +3973,13 @@ paths:
               schema: { $ref: "#/components/schemas/TaskLaunchError" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: The task or project is missing or unavailable to this viewer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaskLaunchError" }
         "409":
-          description: Scoped resource is unavailable or the selected revision has changed.
+          description: The launch configuration or selected revision has changed.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/TaskLaunchError" }

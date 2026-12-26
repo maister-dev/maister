@@ -44,6 +44,13 @@ const schema = schemaModule as unknown as Record<string, any>;
 
 let testDatabase: StartedPostgresTestDb;
 const repositories: string[] = [];
+const taskIds = {
+  busy: crypto.randomUUID(),
+  blocker: crypto.randomUUID(),
+  blocked: crypto.randomUUID(),
+  flagged: crypto.randomUUID(),
+  disabledFlow: crypto.randomUUID(),
+} as const;
 let restoreEngineRuntime: (() => Promise<void>) | undefined;
 let db: NodePgDatabase;
 
@@ -256,23 +263,23 @@ beforeAll(async () => {
   });
 
   await seedProject("proj-gate", "proj-gate");
-  await seedTask("task-busy", "proj-gate", 1);
+  await seedTask(taskIds.busy, "proj-gate", 1);
 
   // A blocked task: a Backlog blocker task X `blocks` it.
-  await seedTask("task-blocked", "proj-gate", 2);
-  await seedTask("task-blocker", "proj-gate", 3, { status: "Backlog" });
+  await seedTask(taskIds.blocked, "proj-gate", 2);
+  await seedTask(taskIds.blocker, "proj-gate", 3, { status: "Backlog" });
   await db.insert(schema.taskRelations).values({
     id: "rel-1",
     projectId: "proj-gate",
-    fromTaskId: "task-blocker",
+    fromTaskId: taskIds.blocker,
     kind: "blocks",
-    toTaskId: "task-blocked",
+    toTaskId: taskIds.blocked,
     actorType: "user",
     actorId: "u-member",
   });
 
   // A flagged task.
-  await seedTask("task-flagged", "proj-gate", 4, { triageStatus: "flagged" });
+  await seedTask(taskIds.flagged, "proj-gate", 4, { triageStatus: "flagged" });
 
   // ADR-119 (S1): a task whose flow became non-launchable (Disabled) after
   // configuration. The force verdict must layer the flow-setup issue exactly
@@ -293,7 +300,7 @@ beforeAll(async () => {
   await insertExistingTask(db, {
     number: 5,
     attemptNumber: 1,
-    id: "task-flowissue",
+    id: taskIds.disabledFlow,
     projectId: "proj-gate",
     title: "flow issue task",
     prompt: "do it",
@@ -321,12 +328,12 @@ beforeEach(() => {
 describe("Delivery engine — allowConcurrent gate (ADR-119, integration)", () => {
   it("a busy task: the ordinary reservation conflicts; an authorized concurrent decision succeeds", async () => {
     // First launch makes the task busy (latest run Pending/Running).
-    const first = await launchResponse(postRequest({ taskId: "task-busy" }));
+    const first = await launchResponse(postRequest({ taskId: taskIds.busy }));
 
     expect(first.status).toBe(202);
 
     // Manual gate (default) refuses while busy.
-    const refused = await launchResponse(postRequest({ taskId: "task-busy" }));
+    const refused = await launchResponse(postRequest({ taskId: taskIds.busy }));
 
     expect(refused.status).toBe(409);
     expect(await refused.json()).toMatchObject({
@@ -336,7 +343,7 @@ describe("Delivery engine — allowConcurrent gate (ADR-119, integration)", () =
 
     // Force gate launches an additive concurrent run.
     const forced = await launchResponse(
-      postRequest({ taskId: "task-busy", allowConcurrent: true }),
+      postRequest({ taskId: taskIds.busy, allowConcurrent: true }),
     );
 
     expect(forced.status).toBe(202);
@@ -344,7 +351,7 @@ describe("Delivery engine — allowConcurrent gate (ADR-119, integration)", () =
 
   it("a blocked task: allowConcurrent:true is STILL refused PRECONDITION (task gate not bypassed)", async () => {
     const res = await launchResponse(
-      postRequest({ taskId: "task-blocked", allowConcurrent: true }),
+      postRequest({ taskId: taskIds.blocked, allowConcurrent: true }),
     );
 
     expect(res.status).toBe(409);
@@ -353,7 +360,7 @@ describe("Delivery engine — allowConcurrent gate (ADR-119, integration)", () =
 
   it("a flagged task: an authorized concurrent decision still refuses the explicit hold", async () => {
     const res = await launchResponse(
-      postRequest({ taskId: "task-flagged", allowConcurrent: true }),
+      postRequest({ taskId: taskIds.flagged, allowConcurrent: true }),
     );
 
     expect(res.status).toBe(409);
@@ -366,7 +373,11 @@ describe("Delivery engine — allowConcurrent gate (ADR-119, integration)", () =
 
 describe("GET /api/runs/launch-options — relaunch field (ADR-119, integration)", () => {
   it("a busy task: launchability is busy/not-launchable but relaunch is launchable", async () => {
-    const res = await LAUNCH_OPTIONS_GET(launchOptionsRequest("task-busy"));
+    const taskId = crypto.randomUUID();
+
+    await seedTask(taskId, "proj-gate", 6);
+    expect((await launchResponse({ taskId })).status).toBe(202);
+    const res = await LAUNCH_OPTIONS_GET(launchOptionsRequest(taskId));
 
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
@@ -381,7 +392,8 @@ describe("GET /api/runs/launch-options — relaunch field (ADR-119, integration)
   });
 
   it("a blocked task: relaunch.reason is blocked", async () => {
-    const res = await LAUNCH_OPTIONS_GET(launchOptionsRequest("task-blocked"));
+    const res = await LAUNCH_OPTIONS_GET(launchOptionsRequest(taskIds.blocked));
+    expect(res.status).toBe(200);
     const body = (await res.json()) as {
       relaunch: { launchable: boolean; reason: string };
     };
@@ -391,7 +403,8 @@ describe("GET /api/runs/launch-options — relaunch field (ADR-119, integration)
   });
 
   it("a flagged task: relaunch.reason is flagged", async () => {
-    const res = await LAUNCH_OPTIONS_GET(launchOptionsRequest("task-flagged"));
+    const res = await LAUNCH_OPTIONS_GET(launchOptionsRequest(taskIds.flagged));
+    expect(res.status).toBe(200);
     const body = (await res.json()) as {
       relaunch: { launchable: boolean; reason: string };
     };
@@ -404,8 +417,9 @@ describe("GET /api/runs/launch-options — relaunch field (ADR-119, integration)
   // runs-history button disables up-front instead of failing after submit.
   it("a task with a disabled flow: relaunch layers the flow-setup issue", async () => {
     const res = await LAUNCH_OPTIONS_GET(
-      launchOptionsRequest("task-flowissue"),
+      launchOptionsRequest(taskIds.disabledFlow),
     );
+    expect(res.status).toBe(200);
     const body = (await res.json()) as {
       launchability: { launchable: boolean; reason: string };
       relaunch: { launchable: boolean; reason: string };

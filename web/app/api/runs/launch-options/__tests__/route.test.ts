@@ -27,6 +27,8 @@ const mocks = vi.hoisted(() => ({
 }));
 
 type TableName =
+  | "capability_records"
+  | "project_mcp_bindings"
   | "flow_revisions"
   | "flow_runner_remaps"
   | "flows"
@@ -38,6 +40,8 @@ type TableName =
 type Row = Record<string, unknown>;
 
 const state: Record<TableName, Row[]> = {
+  capability_records: [],
+  project_mcp_bindings: [],
   flow_revisions: [],
   flow_runner_remaps: [],
   flows: [],
@@ -61,6 +65,7 @@ const fakeQueries = {
   select: () => ({
     from: (table: unknown) => {
       const chain = {
+        innerJoin: () => chain,
         where: () => chain,
         orderBy: () => chain,
         limit: () => chain,
@@ -122,12 +127,20 @@ vi.mock("@/lib/scratch-runs/project-git-visibility", () => ({
 vi.mock("@/lib/local-packages/versions", () => ({
   detectAvailablePackageVersions: async () => [],
 }));
+vi.mock("@/lib/tasks/launch-resolution", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/tasks/launch-resolution")>()),
+  prepareTaskLaunchPreviewPackageDelivery: async () => undefined,
+  taskLaunchSettingsMetadataToken: async () => "preview-resolution",
+}));
+vi.mock("@/lib/tasks/launch-flow-assets", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/tasks/launch-flow-assets")>()),
+  captureTaskLaunchFlowAssetsFromRevision: async () => null,
+}));
+vi.mock("@/lib/tasks/launch-isolation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/tasks/launch-isolation")>()),
+  previewTaskIsolation: async () => ({ slots: [] }),
+}));
 vi.mock("@/lib/tasks/launch-preview", () => ({
-  taskLaunchPreview: async () => ({
-    settingsToken: "preview-resolution",
-    qualification: null,
-    activeLaunch: null,
-  }),
   taskLaunchPreviewState: async () => ({
     qualification: null,
     activeLaunch: null,
@@ -466,13 +479,21 @@ describe("consensus runner preview", () => {
       const body = await (await invoke()).json();
 
       expect(body.canConfigureRunnerBindings).toBe(true);
-      expect(mocks.requireProjectActionForUser).toHaveBeenCalledWith(
+      expect(mocks.requireProjectActionForUser).toHaveBeenNthCalledWith(
+        1,
+        "user-1",
+        PROJECT_ID,
+        "launchRun",
+        fakeDb,
+      );
+      expect(mocks.requireProjectActionForUser).toHaveBeenNthCalledWith(
+        2,
         "user-1",
         PROJECT_ID,
         "launchRun",
         fakeQueries,
       );
-      expect(mocks.requireProjectActionForUser).toHaveBeenCalledTimes(1);
+      expect(mocks.requireProjectActionForUser).toHaveBeenCalledTimes(2);
     },
   );
 

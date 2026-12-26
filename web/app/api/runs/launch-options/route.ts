@@ -28,12 +28,11 @@ import { LAUNCHABLE_FLOW_ENABLEMENT_STATES } from "@/lib/flows/enablement-states
 import {
   projectRolesForActions,
   requireActiveSession,
-  requireProjectAction,
   requireProjectActionForUser,
 } from "@/lib/authz";
 import {
   loadFlowRunnerBindings,
-  loadRunnerCatalog,
+  runnerCatalogEntry,
 } from "@/lib/acp-runners/catalog";
 import { assertFlowStaticEnforcement } from "@/lib/acp-runners/enforcement-preflight";
 import { nodeEnforcementRefusalSchema } from "@/lib/flows/enforcement-refusal";
@@ -80,10 +79,7 @@ import {
 } from "@/lib/runs/execution-policy";
 import { detectAvailablePackageVersions } from "@/lib/local-packages/versions";
 import { getOpenRelationBlockers } from "@/lib/social/relations";
-import {
-  taskLaunchPreview,
-  taskLaunchPreviewState,
-} from "@/lib/tasks/launch-preview";
+import { taskLaunchPreviewState } from "@/lib/tasks/launch-preview";
 import {
   interactiveRunLaunchPreviewSchema,
   taskLaunchBodySchema,
@@ -225,20 +221,6 @@ function runnerPreviewErrorFields(err: unknown): {
   return { code: "CRASH", message: String(err) };
 }
 
-function runnerCatalogEntry(row: typeof platformAcpRunners.$inferSelect): RunnerCatalogEntry {
-  return {
-    id: row.id,
-    adapter: row.adapter,
-    capabilityAgent: row.capabilityAgent,
-    model: row.model,
-    env: row.env,
-    providerKind: runnerProviderKind(row.provider),
-    permissionPolicy: row.permissionPolicy,
-    enabled: row.enabled,
-    ready: row.readinessStatus === "Ready",
-  };
-}
-
 function runnerProviderKind(provider: unknown): string {
   if (
     provider &&
@@ -354,12 +336,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       ...(placement ? { placement: { kind: placement } } : {}),
       packageVersions: packagePreviewSelection(parsed.data.packageVersions),
     };
-    const db = getDb() as Db;
-    const snapshot = await db.transaction(
-      (tx) => readLaunchOptions(tx, user, selection),
-      { isolationLevel: "repeatable read", accessMode: "read only" },
-    );
-    const result = await finalizeLaunchOptions(db, snapshot, { userId: user.id, taskId: selection.taskId });
+    const result = await loadLaunchOptions(user, selection);
 
     return NextResponse.json(result.options, {
       headers: { "Cache-Control": "private, no-store" },
@@ -392,48 +369,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
     if (!parsed.success)
       throw launchRefusal("launch_request_invalid", "CONFIG");
-    const db = getDb() as Db;
-    const [target] = await db
-      .select({ projectId: tasks.projectId })
-      .from(tasks)
-      .innerJoin(projects, eq(tasks.projectId, projects.id))
-      .where(
-        and(eq(tasks.id, parsed.data.taskId), isNull(projects.archivedAt)),
-      );
-
-    if (!target) throw launchRefusal("launch_not_found", "PRECONDITION");
-    try {
-      await requireProjectActionForUser(
-        user.id,
-        target.projectId,
-        parsed.data.flowRunnerDraft?.slots ? "editSettings" : "launchRun",
-      );
-    } catch (error) {
-      if (isMaisterError(error) && error.code === "UNAUTHORIZED") {
-        throw launchRefusal("launch_not_found", "PRECONDITION");
-      }
-      throw error;
-    }
-    const packageDelivery = preparePackageDeliveryCapture();
-
-    await prepareTaskLaunchPreviewPackageDelivery(
-      db,
-      target.projectId,
-      parsed.data,
-      packageDelivery.prepare,
-    );
-    const snapshot = await db.transaction(
-      (tx) =>
-        readLaunchOptions(
-          tx,
-          user,
-          parsed.data,
-          packageDelivery.recheckPreview,
-        ),
-      { isolationLevel: "repeatable read", accessMode: "read only" },
-    );
-
-    const result = await finalizeLaunchOptions(db, snapshot, { userId: user.id, taskId: parsed.data.taskId });
+    const result = await loadLaunchOptions(user, parsed.data);
 
     return NextResponse.json(result, {
       headers: { "Cache-Control": "private, no-store" },
@@ -447,11 +383,68 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   }
 }
 
+type LaunchSelection = Partial<TaskLaunchRequest> & {
+  taskId: string;
+  branchCursor?: string;
+  placement?: z.infer<typeof taskLaunchPlacementSchema>;
+};
+type LaunchViewer = Awaited<ReturnType<typeof requireActiveSession>>;
+
+async function requirePreviewAuthority(
+  db: Db,
+  userId: string,
+  projectId: string,
+  selection: LaunchSelection,
+) {
+  try {
+    return await requireProjectActionForUser(
+      userId,
+      projectId,
+      selection.flowRunnerDraft?.slots ? "editSettings" : "launchRun",
+      db,
+    );
+  } catch (error) {
+    if (isMaisterError(error) && error.code === "UNAUTHORIZED") {
+      throw launchRefusal("launch_not_found", "PRECONDITION");
+    }
+    throw error;
+  }
+}
+
+async function loadLaunchOptions(user: LaunchViewer, selection: LaunchSelection) {
+  const db = getDb() as Db;
+  const [target] = await db
+    .select({ projectId: tasks.projectId })
+    .from(tasks)
+    .innerJoin(projects, eq(tasks.projectId, projects.id))
+    .where(and(eq(tasks.id, selection.taskId), isNull(projects.archivedAt)));
+
+  if (!target) throw launchRefusal("launch_not_found", "PRECONDITION");
+  await requirePreviewAuthority(db, user.id, target.projectId, selection);
+
+  // Bound agent pins require FOR SHARE. Capture them before the read-only
+  // snapshot, then recheck the project grant and SQL fingerprint inside it.
+  const packageDelivery = preparePackageDeliveryCapture();
+
+  await prepareTaskLaunchPreviewPackageDelivery(
+    db,
+    target.projectId,
+    selection,
+    packageDelivery.prepare,
+  );
+  const snapshot = await db.transaction(
+    (tx) => readLaunchOptions(tx, user, selection, packageDelivery.recheckPreview),
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
+
+  return finalizeLaunchOptions(db, snapshot, { userId: user.id, taskId: selection.taskId });
+}
+
 async function readLaunchOptions(
   client: Db,
-  user: Awaited<ReturnType<typeof requireActiveSession>>,
-  selection: Partial<TaskLaunchRequest> & { taskId: string; branchCursor?: string; placement?: z.infer<typeof taskLaunchPlacementSchema> },
-  previewPackageDelivery?: PackageDeliveryCapture,
+  user: LaunchViewer,
+  selection: LaunchSelection,
+  previewPackageDelivery: PackageDeliveryCapture,
 ) {
   const db = client as any;
   const taskRows = await db
@@ -474,22 +467,7 @@ async function readLaunchOptions(
     throw launchRefusal("launch_not_found", "PRECONDITION");
   }
 
-  let authorization: Awaited<ReturnType<typeof requireProjectAction>>;
-  try {
-    authorization = await requireProjectActionForUser(
-      user.id,
-      project.id,
-      previewPackageDelivery && selection.flowRunnerDraft?.slots
-        ? "editSettings"
-        : "launchRun",
-      client,
-    );
-  } catch (error) {
-    if (isMaisterError(error) && error.code === "UNAUTHORIZED") {
-      throw launchRefusal("launch_not_found", "PRECONDITION");
-    }
-    throw error;
-  }
+  const authorization = await requirePreviewAuthority(client, user.id, project.id, selection);
   const { hosts: enrolledChoices, nextCursor: enrolledChoicesCursor } = await projectEnrolledLaunchChoices(client, project, user.id);
   const [platformRuntime] = await client.select()
     .from(platformRuntimeSettings).where(eq(platformRuntimeSettings.id, "singleton"));
@@ -628,7 +606,7 @@ async function readLaunchOptions(
 
   if (draft && draft.flowRevisionId !== revision?.id)
     throw launchRefusal("launch_settings_changed");
-  const catalog: RunnerCatalogEntry[] = previewPackageDelivery ? await loadRunnerCatalog(client) : runnerRows.map(runnerCatalogEntry);
+  const catalog: RunnerCatalogEntry[] = runnerRows.map(runnerCatalogEntry);
   // A versioned launch resolves configured runners first and gates dispatch on the addressed host.
   const runnerCatalog: RunnerCatalogEntry[] = versioned ? catalog.map((runner) => ({ ...runner, ready: runner.enabled })) : catalog;
   const defaultChain = {
@@ -829,37 +807,27 @@ async function readLaunchOptions(
   // have a newer cut and/or uncut Studio edits — the launch dialog's
   // keep/adopt/cut_and_adopt choices. Empty for projects with no such packages
   // (no git calls), so this is free for the common case.
-  const previewFence = previewPackageDelivery
-    ? {
-        metadataToken: await taskLaunchSettingsMetadataToken(
-          client,
-          task.id,
-          selection,
-          previewPackageDelivery,
-        ),
-        revision: revision
-          ? {
-              id: revision.id,
-              manifestDigest: revision.manifestDigest,
-              installedPath: revision.installedPath,
-            }
-          : null,
-      }
-    : null;
-
-  if (previewFence && draft && runnerInspection) {
-    previewFence.metadataToken = draftLaunchSettingsMetadataToken(
-      previewFence.metadataToken,
-      draft,
-      runnerInspection,
-    );
-  }
-
-  const launchPreview = previewFence || versioned
-    ? await taskLaunchPreviewState(client, task.id)
-    : await taskLaunchPreview(db, task.id, selection);
+  const metadataToken = await taskLaunchSettingsMetadataToken(
+    client,
+    task.id,
+    selection,
+    previewPackageDelivery,
+  );
+  const previewFence = {
+    metadataToken: draft && runnerInspection
+      ? draftLaunchSettingsMetadataToken(metadataToken, draft, runnerInspection)
+      : metadataToken,
+    revision: revision
+      ? {
+          id: revision.id,
+          manifestDigest: revision.manifestDigest,
+          installedPath: revision.installedPath,
+        }
+      : null,
+  };
+  const launchPreview = await taskLaunchPreviewState(client, task.id);
   const approvedHttpMcpRefs =
-    previewFence && !versioned && compatibleManifest
+    !versioned && compatibleManifest
       ? await (async () => {
           const check = await resolveProjectApprovedHttpMcps(
             client,
@@ -872,7 +840,7 @@ async function readLaunchOptions(
             : undefined;
         })()
       : undefined;
-  const isolation = previewFence && !versioned ? await previewTaskIsolation(client, {
+  const isolation = !versioned ? await previewTaskIsolation(client, {
     projectId: project.id,
     flowRevisionId: revision?.id,
     slots: compatibleManifest && runnerInspection
@@ -1050,7 +1018,7 @@ async function finalizeLaunchOptions(
       cursor: branchCursor,
     }),
     detectAvailablePackageVersions({ projectId, db: db as never }),
-    previewFence?.revision
+    previewFence.revision
       ? captureTaskLaunchFlowAssetsFromRevision(previewFence.revision)
       : null,
   ]);
@@ -1070,7 +1038,7 @@ async function finalizeLaunchOptions(
       ...options,
       ...(activeVersionedLaunch ? { activeVersionedLaunch } : {}),
       ...(assignedHost ? { assignedHost } : {}),
-      ...(previewFence && !versioned
+      ...(!versioned
         ? {
             settingsToken: bindTaskLaunchPlacementToken(
               composeTaskLaunchSettingsToken(previewFence.metadataToken, assets),
