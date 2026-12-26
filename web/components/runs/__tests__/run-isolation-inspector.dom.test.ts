@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 
-import type { RunIsolationProjection } from "@/lib/execution-isolation/run-projection-contract";
+import type {
+  RunIsolationProjection,
+  RunIsolationSlot,
+} from "@/lib/execution-isolation/run-projection-contract";
 import type { ComponentType, ReactElement, ReactNode } from "react";
 import type { Root } from "react-dom/client";
 
@@ -826,6 +829,62 @@ it("handles interactive Retry verification with duplicate-submit guard, projecti
   );
   expect(document.activeElement).toBe(retryBtn2);
 });
+
+it.each(["verified", "pending"] as const)(
+  "uses the last slot's %s retirement in a 202 response without a later SSE wake",
+  async (retirement) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const held: RunIsolationSlot = {
+      slotKey: "slot-a",
+      class: "isolated",
+      status: "verified",
+      os: "darwin",
+      workspace: "worktree",
+      retirement: "held",
+      limitingLayer: null,
+      action: "retry_verification",
+    };
+    const other: RunIsolationSlot = {
+      ...held,
+      slotKey: "slot-b",
+      retirement: "verified",
+      action: null,
+    };
+    const isolation: RunIsolationProjection = {
+      version: 1,
+      slots: [other, { ...held, retirement, action: null }],
+    };
+    const post = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      Response.json({ isolation }, { status: 202 }),
+    );
+
+    vi.stubGlobal("fetch", post);
+    div = document.createElement("div");
+    document.body.append(div);
+    root = createRoot(div);
+    await act(async () =>
+      root?.render(
+        createElement(RunIsolationInspector, {
+          runId: "run-accepted",
+          initial: { version: 1, slots: [other, held] },
+          labels: messages.run.isolation,
+          canRetryVerification: true,
+        }),
+      ),
+    );
+    await act(async () => div?.querySelector("button")!.click());
+    expect(post.mock.calls.map(([, init]) => init?.method)).toEqual(["POST"]);
+    expect(div.querySelectorAll("li")[1]?.textContent).toContain(
+      messages.run.isolation.retirement[retirement],
+    );
+    expect(div.querySelector("button")).toBeNull();
+    expect(div.querySelector('[role="status"]')?.textContent).toBe(
+      retirement === "pending"
+        ? messages.run.isolation.retryVerificationPending
+        : undefined,
+    );
+  },
+);
 
 it("UI-P2-1 prevents late GET or late POST responses from overwriting newer verification or refusal and hides cached proof across reconnect", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

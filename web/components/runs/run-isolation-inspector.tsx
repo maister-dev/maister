@@ -408,6 +408,15 @@ export function RunIsolationInspector({
           value: isolation,
           needsReauth: false,
         });
+        // A concurrent worker can settle the last held scope before the
+        // accepted retry reads its snapshot. No later wake is guaranteed.
+        if (
+          response.status === 202 &&
+          !isolation.slots.some(
+            ({ retirement }) => retirement === "held" || retirement === "pending",
+          )
+        )
+          return;
       }
 
       setRetryFeedback({
