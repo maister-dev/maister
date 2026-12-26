@@ -30,6 +30,7 @@ import {
   supersedeUndispatchedMessageTurns,
 } from "../turns";
 import {
+  assertAddressedStopBindingsQuiescent,
   assertAgentCancellationBindingsQuiescent,
   assertAgentSessionBindingsQuiescent,
   lockUndispatchedAgentAssignment,
@@ -303,7 +304,9 @@ export async function applyAgentFinalizationInTx(args: {
             details: { reason: "agent_execution_quiescence_unproven", runId },
           },
         );
-    } else if (outcome === "Abandoned" || opts.budgetTerminationId)
+    } else if (outcome === "Abandoned" && opts.reason === "operator")
+      await assertAddressedStopBindingsQuiescent(tx, preparedRun);
+    else if (outcome === "Abandoned" || opts.budgetTerminationId)
       await assertAgentCancellationBindingsQuiescent(tx, preparedRun);
     else
       await assertAgentSessionBindingsQuiescent(

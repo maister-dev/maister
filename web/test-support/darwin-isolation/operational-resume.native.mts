@@ -11,6 +11,7 @@ import { installNativeOperationalAgent } from "./operational-agent.mts";
 
 import { runnerExecutorInput, runnerSupervisorInput } from "@/lib/acp-runners/spawn-intent";
 import { admitAgentGenerationTurn } from "@/lib/agents/generation-turn";
+import { assertAgentSessionBindingsQuiescent } from "@/lib/agents/execution-quiescence";
 import { finalizeAgentRun, launchAgentRun } from "@/lib/agents/launch";
 import { isOperationalHostBaselineV3 } from "@/lib/agents/operational-baseline";
 import { assertOperationalDispatchIntegrity } from "@/lib/agents/operational-context";
@@ -51,6 +52,7 @@ import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
 import { buildOfflineSessionIntent, readOfflineAdmission } from "@/lib/execution-host/session-isolation";
 import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-preparation";
 import { claimAgentIdleResumeInTransaction } from "@/lib/runs/state-transitions";
+import { stopRunForUser } from "@/lib/runs/stop";
 import { promoteNextPending } from "@/lib/scheduler";
 import { git } from "@/test-support/git-fixture";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
@@ -575,13 +577,17 @@ it("T35 refuses protected operational resume on drifted baseline, dirty pre_resu
   );
 }, 120_000);
 
-for (const workspaceMode of ["none", "repo_read", "worktree"] as const) {
-  it(`T35 F11 resumes protected operational agent through real claimAgentIdleResumeInTransaction successor assignment (${workspaceMode})`, async () => {
+for (const scenario of ["none", "repo_read", "worktree", "stop_on_resume"] as const) {
+  it(`T35 F11 resumes protected operational agent through real claimAgentIdleResumeInTransaction successor assignment (${scenario})`, async () => {
+    const workspaceMode = scenario === "stop_on_resume" ? "none" : scenario;
+    const gate = Promise.withResolvers<void>();
+    const registered = Promise.withResolvers<void>();
+    let workers = 0;
     vi.stubEnv("MAISTER_EVENT_OUTBOX_LOW_ROWS", "4");
     vi.stubEnv("MAISTER_EVENT_OUTBOX_SOFT_ROWS", "24");
     vi.stubEnv("MAISTER_EVENT_OUTBOX_HARD_ROWS", "4000");
     await withNativeBoardHost(
-      `native_operational_idle_wake_${workspaceMode}`,
+      `native_operational_idle_wake_${scenario}`,
       seedTaskLaunchFixture,
       async ({ db, root, project, host, executionHostId }) => {
         if (workspaceMode === "repo_read") {
@@ -864,14 +870,45 @@ for (const workspaceMode of ["none", "repo_read", "worktree"] as const) {
         });
         expect(host.launches()).toBe(1);
 
-        // Positive resume on successor assignment2 (epoch 2).
-        const resumed = await client2.createOwnedSession(
+        const creating = client2.createOwnedSession(
           resumeOwner,
           async () => ({
             ...request,
             resumeSessionId: original.acpSessionId,
           }),
         );
+        if (scenario === "stop_on_resume") {
+          const outcome = Promise.allSettled([creating]);
+          try {
+            await Promise.race([
+              registered.promise,
+              outcome.then(() => { throw new Error("The resume ended before native registration"); }),
+            ]);
+            const result = await stopRunForUser(project.userId, runId);
+            expect(result).toMatchObject({ ok: true, runStatus: "Abandoned", supervisorStopped: true });
+            expect(await outcome).toMatchObject([{ status: "rejected" }]);
+            expect(await db.select().from(executionAssignments)
+              .where(eq(executionAssignments.id, assignment2.id))).toMatchObject([{ state: "released" }]);
+            expect(await db.select().from(executionIsolationBindings)
+              .where(eq(executionIsolationBindings.assignmentId, assignment2.id)))
+              .toMatchObject([{ state: "retired", appliedAt: null, physicalRetiredAt: expect.any(Date) }]);
+            expect(host.processPhases(runId)).toEqual(["released", "released"]);
+            expect(workers).toBe(1);
+            await expect(assertAgentSessionBindingsQuiescent(db, {
+              id: runId, executionAssignmentId: assignment2.id,
+            })).rejects.toMatchObject({ details: { reason: "agent_execution_quiescence_unproven" } });
+            await expect.poll(async () => {
+              const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+              return run.operationalCleanup;
+            }, { timeout: 15_000 }).toMatchObject({ state: "released", errorCode: null });
+            await expect(lstat(checkout)).rejects.toMatchObject({ code: "ENOENT" });
+          } finally {
+            gate.resolve();
+            await outcome;
+          }
+          return;
+        }
+        const resumed = await creating;
         expect(resumed.acpSessionId).toBe(original.acpSessionId);
         expect(resumed.sessionId).not.toBe(original.sessionId);
         expect(resumed.isolationApplied?.executionId).toEqual(expect.any(String));
@@ -949,7 +986,20 @@ for (const workspaceMode of ["none", "repo_read", "worktree"] as const) {
         });
         await expect(lstat(checkout)).rejects.toMatchObject({ code: "ENOENT" });
       },
-      { producerPauseMaxMs: 500, ...(workspaceMode === "repo_read" && { repoRead: true }) },
+      {
+        producerPauseMaxMs: 500,
+        ...(workspaceMode === "repo_read" && { repoRead: true }),
+        ...(scenario === "stop_on_resume" && {
+          observe: {
+            async beforeAuthorize() {
+              if (workers !== 1) return;
+              registered.resolve();
+              await gate.promise;
+            },
+            async workerStarted() { workers++; },
+          },
+        }),
+      },
     );
   }, 120_000);
 }

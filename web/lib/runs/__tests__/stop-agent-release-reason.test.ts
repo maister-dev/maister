@@ -59,9 +59,10 @@ vi.mock("@/lib/execution-host", () => ({
   })),
 }));
 vi.mock("@/lib/agents/execution-quiescence", () => ({
-  waitForAgentExecutionQuiescence: mockWaitForAgentExecutionQuiescence,
+  waitForAddressedStopQuiescence: mockWaitForAgentExecutionQuiescence,
+  assertAddressedStopExecutionQuiescent: vi.fn().mockResolvedValue(undefined),
   assertAgentExecutionQuiescent: vi.fn().mockResolvedValue(undefined),
-  assertAgentSessionBindingsQuiescent: mockAssertAgentSessionBindingsQuiescent,
+  assertAddressedStopBindingsQuiescent: mockAssertAgentSessionBindingsQuiescent,
 }));
 vi.mock("@/lib/tasks/launch-authority", () => ({
   assertTaskLaunchUserAuthority: mockAssertTaskLaunchUserAuthority,

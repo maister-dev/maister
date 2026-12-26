@@ -28,7 +28,7 @@ import { GET as options } from "@/app/api/task-launch-intents/options/route";
 import { POST as launch } from "@/app/api/task-launch-intents/route";
 import {
   executionAssignments, executionCommands, executionHosts,
-  executionIsolationBindings, projects, runs, runSessionIncarnations,
+  executionIsolationBindings, flows, projects, runs, runSessionIncarnations,
   taskLaunchIntents, taskLaunchRequests, tasks, workspaces,
 } from "@/lib/db/schema";
 import {
@@ -39,7 +39,11 @@ import { pinnedExecutionHostTransport, transportForExecutionHost } from "@/lib/e
 import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
 import { reserveWorkspaceGitOperation } from "@/lib/execution-host/workspace-checkpoint";
 import { readAddressedWorkspaceReviewSnapshot } from "@/lib/execution-host/workspace-review";
+import { claimAddressedRunStop } from "@/lib/execution-host/workspace-stop";
+import { recoverAddressedAgentStop, recoverAddressedFlowStop } from "@/lib/runs/stop";
+import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import { dispatchTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
+import { acceptVersionedInteractiveTaskLaunch, taskLaunchV2Preview } from "@/lib/tasks/launch-v2";
 import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
 import {
   TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE,
@@ -48,6 +52,7 @@ import {
 } from "@/lib/tasks/launch-v2-receipt";
 import { git } from "@/test-support/git-fixture";
 import { seedOfflineAgentProject } from "@/test-support/offline-agent-admission";
+import { installOfflineFlow } from "@/test-support/offline-flow";
 
 // The session supplies identity only. The route authorizes the current user against PostgreSQL.
 const session = vi.hoisted(() => ({ userId: "" }));
@@ -852,17 +857,41 @@ it("T23 applies one protected Board edit on Darwin peer B with independent A and
   );
 }, 180_000);
 
-it("T24 Web Stop retires the registered protected create before the Darwin gate authorizes ACP", async () => {
+async function requestFlowLaunch(
+  db: Db,
+  root: string,
+  project: Awaited<ReturnType<typeof seedOfflineAgentProject>>,
+  executionHostId: string,
+): Promise<string> {
+  const [flow] = await db.select().from(flows).where(eq(flows.projectId, project.projectId));
+  const flowId = flow.id;
+  await installOfflineFlow(db, root, flowId);
+  const placement = { kind: "pinned", executionHostId } as const;
+  const preview = await taskLaunchV2Preview(db, project.taskId, { flowId, placement });
+  const launch = await acceptVersionedInteractiveTaskLaunch(
+    db, await interactiveTaskLaunchPrincipal(), {
+      taskId: project.taskId, flowId, placement,
+      expectedTaskRevision: preview.taskRevision, expectedSettingsToken: preview.settingsToken,
+    }, randomUUID(),
+  );
+
+  return launch.requestId;
+}
+
+it.each(["agent", "node", "recover_node"] as const)("T24 Web Stop retires the registered protected create before the Darwin gate authorizes ACP (%s)", async (scenario) => {
+  const owner = scenario === "agent" ? "agent" : "node";
   const gate = Promise.withResolvers<void>();
   let registered = false;
   const workers: number[] = [];
 
   await withNativeBoardHost(
-    "darwin_board_stop_before_gate",
+    `darwin_board_stop_before_gate_${scenario}`,
     seedOfflineAgentProject,
-    async ({ db, project, host, executionHostId }) => {
+    async ({ db, root, project, host, executionHostId }) => {
       session.userId = project.userId;
-      const requestId = await requestBoardLaunch(project, executionHostId);
+      const requestId = owner === "agent"
+        ? await requestBoardLaunch(project, executionHostId)
+        : await requestFlowLaunch(db, root, project, executionHostId);
 
       try {
         await reconcilePendingTaskLaunchSources(db);
@@ -883,21 +912,33 @@ it("T24 Web Stop retires the registered protected create before the Darwin gate 
         if (!runId || !commandId) throw new Error("Missing protected create");
         expect(host.processPhases(runId)).toEqual(["registered"]);
         expect(binding).toMatchObject({ state: "pending", physicalRetiredAt: null });
-        const response = await stopRunRoute(
-          new Request(`http://localhost/api/runs/${runId}/stop`, { method: "POST" }),
-          { params: Promise.resolve({ runId }) },
-        );
+        if (scenario === "recover_node") {
+          // The Web process stopped just after persisting the operator's claim.
+          await claimAddressedRunStop(db, runId, project.userId);
+          await recoverAddressedFlowStop(db);
+          expect(await db.select().from(runs).where(eq(runs.id, runId)))
+            .toMatchObject([{ status: "Review" }]);
+        } else {
+          const response = await stopRunRoute(
+            new Request(`http://localhost/api/runs/${runId}/stop`, { method: "POST" }),
+            { params: Promise.resolve({ runId }) },
+          );
 
-        expect({ status: response.status, body: await response.json() }).toMatchObject({
-          status: 200,
-          body: { ok: true, runId, runStatus: "Abandoned", supervisorStopped: true },
-        });
+          expect({ status: response.status, body: await response.json() }).toMatchObject({
+            status: 200,
+            body: {
+              ok: true, runId, runStatus: owner === "agent" ? "Abandoned" : "Review",
+              supervisorStopped: true,
+            },
+          });
+        }
         gate.resolve();
         const commands = await db.select().from(executionCommands)
           .where(eq(executionCommands.runId, runId));
 
         expect(commands.filter(({ kind }) => kind === "session.create")).toMatchObject([
-          { id: commandId, state: "failed", transportState: "acknowledged" },
+          { id: commandId, state: "failed", transportState: "acknowledged",
+            createIntent: { owner: { variant: owner } } },
         ]);
         expect(commands.filter(({ kind }) => kind === "session.delete")).toMatchObject([
           { state: "succeeded", targetSessionId: expect.any(String) },
@@ -1033,7 +1074,12 @@ it("T24 cancels an active Board Run on Darwin peer B and holds its workspace unt
             method: "POST",
           }),
           { params: Promise.resolve({ runId }) },
-        ).finally(() => legacyPeer.mockRestore());
+        ).then(async (response) => {
+          const previous = legacyReceipts;
+          await recoverAddressedAgentStop(db);
+          expect(legacyReceipts).toBe(previous + 1);
+          return response;
+        }).finally(() => legacyPeer.mockRestore());
 
         expect(legacyReceipts).toBeGreaterThan(0);
         expect(await db.select().from(executionCommands)

@@ -17,9 +17,10 @@ import {
 import { isCompanyFlowResource } from "@/lib/agents/operational-context";
 import { settlePendingOperationalFailureInTx } from "@/lib/agents/operational-remote-launch";
 import {
-  assertAgentSessionBindingsQuiescent,
+  assertAddressedStopBindingsQuiescent,
+  assertAddressedStopExecutionQuiescent,
   assertAgentExecutionQuiescent,
-  waitForAgentExecutionQuiescence,
+  waitForAddressedStopQuiescence,
 } from "@/lib/agents/execution-quiescence";
 import {
   companyFlowCanAbandon,
@@ -46,6 +47,7 @@ import {
 } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { createExecutionHosts } from "@/lib/execution-host";
+import { recoverProtectedCreateStops } from "@/lib/execution-host/stop-protected-create";
 import { cascadeAbandonRunTreeAndStopSessions } from "@/lib/orchestrator/cascade";
 import {
   CASCADE_NON_TERMINAL_RUN_STATUSES,
@@ -74,22 +76,22 @@ import { stopWorkbenchRun } from "@/lib/workbench-lifecycle/stop";
 
 const log = pino({ name: "run-stop", level: process.env.LOG_LEVEL ?? "info" });
 
+async function authorizeAddressedStop(
+  reader: Db,
+  claim: Pick<AddressedStopClaim, "projectId" | "requestedBy" | "runId">,
+): Promise<void> {
+  if (claim.projectId) {
+    await assertTaskLaunchUserAuthority(reader, claim.projectId, claim.requestedBy, ["recoverRun"]);
+  } else {
+    await authorizeCompanyStop(reader, claim.requestedBy, claim.runId);
+  }
+}
+
 async function retireAddressedRunExecution(
   db: Db,
   claim: AddressedStopClaim,
 ): Promise<boolean> {
-  const assertStopAuthorized = async (reader: Db = db) => {
-    if (claim.projectId) {
-      await assertTaskLaunchUserAuthority(
-        reader,
-        claim.projectId,
-        claim.requestedBy,
-        ["recoverRun"],
-      );
-    } else {
-      await authorizeCompanyStop(reader, claim.requestedBy, claim.runId);
-    }
-  };
+  const assertStopAuthorized = (reader: Db = db) => authorizeAddressedStop(reader, claim);
   await assertStopAuthorized();
   const hosts = createExecutionHosts({ db });
   let sessionDeleted = await settleAddressedWorkloadStops(db, claim, {
@@ -109,9 +111,9 @@ async function retireAddressedRunExecution(
   };
 
   if (sessionDeleted)
-    await waitForAgentExecutionQuiescence(db, identity, undefined, hosts);
+    await waitForAddressedStopQuiescence(db, identity, hosts);
   else
-    await assertAgentExecutionQuiescent(db, identity, undefined, hosts);
+    await assertAddressedStopExecutionQuiescent(db, identity, hosts);
 
   return sessionDeleted || claim.commands.length > 0;
 }
@@ -248,7 +250,7 @@ async function stopAddressedFlowForUser(
         "An addressed child still needs retirement",
         { details: { reason: "addressed_stop_pending", runId: child.id } },
       );
-    await assertAgentSessionBindingsQuiescent(tx, identity);
+    await assertAddressedStopBindingsQuiescent(tx, identity);
     await recordProjectRunStopped(tx, {
       runId,
       endedAt: new Date(),
@@ -328,6 +330,7 @@ async function pendingAddressedStops(
 const RECOVER_ADDRESSED_FLOW_STOP_BATCH_LIMIT = 16;
 
 export async function recoverAddressedFlowStop(db: Db): Promise<void> {
+  await recoverProtectedCreateStops(db, "flow", authorizeAddressedStop, log);
   const readyRows = await pendingAddressedStops(
     db,
     ["flow"],
@@ -360,6 +363,7 @@ export async function recoverAddressedFlowStop(db: Db): Promise<void> {
 
 /** Resume a bounded batch of durable addressed agent Stops once in-flight commands prove quiescence. */
 export async function recoverAddressedAgentStop(db: Db): Promise<void> {
+  await recoverProtectedCreateStops(db, "agent", authorizeAddressedStop, log);
   const readyRows = await pendingAddressedStops(
     db,
     ["agent"],
@@ -653,7 +657,7 @@ async function stopProjectRunForUser(
         claim.requestedBy,
         ["recoverRun"],
       );
-      await assertAgentSessionBindingsQuiescent(tx, {
+      await assertAddressedStopBindingsQuiescent(tx, {
         id: runId,
         executionAssignmentId: claim.assignmentId,
       });
@@ -798,7 +802,7 @@ async function stopCompanyRunForUser(
       if (current.status === "Abandoned") return "already_abandoned" as const;
       if (current.status !== "Pending") return "continue" as const;
       await authorizeCompanyStop(tx, userId, runId);
-      await assertAgentSessionBindingsQuiescent(tx, {
+      await assertAddressedStopBindingsQuiescent(tx, {
         id: runId,
         executionAssignmentId: claim.assignmentId,
       });

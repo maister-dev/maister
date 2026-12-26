@@ -39,6 +39,7 @@ import {
   staleSessionBinding,
 } from "@/lib/execution-host/session-binding";
 import { readCreateIntent } from "@/lib/execution-host/create-intent";
+import { hasRetiredStoppedCreate } from "@/lib/execution-host/stopped-create-evidence";
 
 const log = pino({
   name: "execution-quiescence",
@@ -412,6 +413,27 @@ export async function assertAgentCancellationBindingsQuiescent(
   await assertAgentSessionBindingsQuiescent(db, run);
 }
 
+/** Operator Stop may interrupt a protected create before any incarnation exists. */
+export async function assertAddressedStopBindingsQuiescent(
+  db: Db,
+  run: AgentExecutionIdentity,
+): Promise<void> {
+  if (await hasRetiredStoppedCreate(db, run)) return;
+  await assertAgentSessionBindingsQuiescent(db, run);
+}
+
+export async function assertAddressedStopExecutionQuiescent(
+  db: Db,
+  run: AgentExecutionIdentity,
+  hosts?: ExecutionHosts,
+): Promise<void> {
+  if (!run.executionAssignmentId) return;
+  await projectCanonicalSessionLifecycle({ db, runId: run.id });
+  await reconcileHistoricalAgentLifecycle(db, run.id);
+  await assertAddressedStopBindingsQuiescent(db, run);
+  await assertNoLiveAgentSessions(db, run, hosts);
+}
+
 /** A missing host session alone never proves that an owned process exited. */
 export async function assertAgentSessionBindingsQuiescent(
   db: Db,
@@ -495,6 +517,26 @@ export async function waitForAgentExecutionQuiescence(
   signal?: AbortSignal,
   hosts?: ExecutionHosts,
 ): Promise<void> {
+  return waitForCanonicalExit(run, signal, () =>
+    assertAgentExecutionQuiescent(db, run, undefined, hosts),
+  );
+}
+
+export async function waitForAddressedStopQuiescence(
+  db: Db,
+  run: AgentExecutionIdentity,
+  hosts: ExecutionHosts,
+): Promise<void> {
+  return waitForCanonicalExit(run, undefined, () =>
+    assertAddressedStopExecutionQuiescent(db, run, hosts),
+  );
+}
+
+async function waitForCanonicalExit(
+  run: AgentExecutionIdentity,
+  signal: AbortSignal | undefined,
+  verify: () => Promise<void>,
+): Promise<void> {
   const deadline =
     performance.now() +
     RUNTIME_EVENT_CLAIM_LEASE_MS +
@@ -503,7 +545,7 @@ export async function waitForAgentExecutionQuiescence(
   for (;;) {
     signal?.throwIfAborted();
     try {
-      await assertAgentExecutionQuiescent(db, run, undefined, hosts);
+      await verify();
 
       return;
     } catch (error) {
@@ -657,7 +699,6 @@ export async function assertTerminalAgentCleanupExecutionQuiescent(
   run: AgentExecutionIdentity,
   hosts?: ExecutionHosts,
 ): Promise<void> {
-  if (!run.executionAssignmentId) return;
   await projectCanonicalSessionLifecycle({ db, runId: run.id });
   await reconcileHistoricalAgentLifecycle(db, run.id);
   const assignments = await db
@@ -682,8 +723,11 @@ export async function assertTerminalAgentCleanupExecutionQuiescent(
   for (const assignment of assignments) {
     const identity = { id: run.id, executionAssignmentId: assignment.id };
 
-    if (await hasAssignmentDispatchEvidence(db, assignment))
-      await assertAgentSessionBindingsQuiescent(db, identity);
+    if (await hasAssignmentDispatchEvidence(db, assignment)) {
+      if (assignment.addressedStopRequestedAt)
+        await assertAddressedStopBindingsQuiescent(db, identity);
+      else await assertAgentSessionBindingsQuiescent(db, identity);
+    }
     if (observedHosts.has(assignment.executionHostId)) continue;
     await assertNoLiveAgentSessions(db, identity, hosts);
     observedHosts.add(assignment.executionHostId);

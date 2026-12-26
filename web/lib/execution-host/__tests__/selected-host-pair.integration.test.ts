@@ -66,7 +66,6 @@ import {
   nodeAttempts,
   projectTokens,
   flowRevisions,
-  flows,
   runSessions,
   projects,
   executionAssignments,
@@ -86,8 +85,6 @@ import { testPlatformRunnerRow, testRunnerSnapshot } from "@/lib/__tests__/runne
 import { evaluateOperationDemand, retainedOperationDemand } from "@/lib/execution-host/operation-demand";
 import { selectInteractiveProjectHost } from "@/lib/execution-host/project-placement";
 import { isolationPolicyDigest, parseEffectiveIsolationPolicy } from "../../../../runtime/isolation-access-policy";
-import { manifestDigest } from "@/lib/flows/digest";
-import { parseExecutableStoredFlowManifest } from "@/lib/flows/manifest-parser";
 import { reserveWorkspaceGitOperation } from "@/lib/execution-host/workspace-checkpoint";
 import { projectCanonicalRuntimeObjects } from "@/lib/execution-host/events/runtime-object-projector";
 import { getCommand, listCommandsForRun } from "@/lib/execution-host/commands";
@@ -132,6 +129,7 @@ import { closeWssAttachment, readActiveDeliveryLease } from "@/lib/execution-hos
 import { startRealSupervisor } from "@/test-support/real-supervisor";
 import { requireInvitationRedemption, seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
+import { installOfflineFlow } from "@/test-support/offline-flow";
 import { seedTaskAgentFlowFacadeFixture } from "@/test-support/task-agent-flow-facade";
 
 const session = vi.hoisted(() => ({ userId: "" }));
@@ -613,61 +611,6 @@ async function acknowledgeFixtureBinding(
   return revision;
 }
 
-async function installEnrolledOfflineFlow(
-  db: Db,
-  root: string,
-  flowId: string,
-): Promise<string> {
-  const manifest = parseExecutableStoredFlowManifest(
-    {
-      schemaVersion: 1,
-      name: "Offline enrolled admission fixture",
-      compat: { engine_min: "3.18.0" },
-      sessions: {
-        default: {
-          runner: {
-            capability_agent: "codex",
-            permission_policy: "default",
-          },
-        },
-      },
-      ambient_memory_enabled: false,
-      nodes: [
-        {
-          id: "edit",
-          type: "ai_coding",
-          session: "default",
-          action: { prompt: "Edit the assigned checkout" },
-          settings: { workspaceAccess: "write", mcps: [] },
-          transitions: { success: "done" },
-        },
-      ],
-    },
-    {
-      code: "CONFIG",
-      surface: "launch-service",
-      manifestLabel: "offline enrolled admission fixture",
-    },
-  );
-  const [flow] = await db.select().from(flows).where(eq(flows.id, flowId));
-
-  if (!flow?.enabledRevisionId) throw new Error("Missing pinned Flow fixture");
-  const flowRevisionId = flow.enabledRevisionId;
-
-  await writeFile(join(root, "flow", "README.md"), "Reviewed offline flow\n");
-  await db
-    .update(flowRevisions)
-    .set({
-      manifest,
-      manifestDigest: manifestDigest(manifest),
-      resolvedRevision: "1".repeat(40),
-    })
-    .where(eq(flowRevisions.id, flowRevisionId));
-  await db.update(flows).set({ manifest }).where(eq(flows.id, flowId));
-
-  return flowRevisionId;
-}
-
 async function retainFixtureIsolationEvidence(
   db: Db,
   target: EnrolledHost,
@@ -795,7 +738,7 @@ it.each(["wss", "httpsPoll"] as const)(
       const { projectId, userId, runnerId, flowId } = fixture;
 
       session.userId = userId;
-      const flowRevisionId = await installEnrolledOfflineFlow(
+      const flowRevisionId = await installOfflineFlow(
         setupDb,
         root,
         flowId,

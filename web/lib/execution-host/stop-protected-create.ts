@@ -5,10 +5,27 @@ import type { ExecutionCommand } from "@/lib/db/schema";
 import type { ExecutionHosts } from "./client/types";
 import type { Db } from "./db";
 
-import { and, eq, ne } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  or,
+} from "drizzle-orm";
 
-import { executionIsolationBindings as bindings } from "@/lib/db/schema";
+import {
+  executionAssignments,
+  executionCommands,
+  executionIsolationBindings as bindings,
+  runs,
+} from "@/lib/db/schema";
+import { isMaisterError } from "@/lib/errors";
 
+import { createExecutionHosts } from "./client";
 import { createReceiptRequestDigest } from "./command-receipt";
 import { readCreateIntent } from "./create-intent-contract";
 import { transportForExecutionHost } from "./default-transport";
@@ -126,4 +143,103 @@ export async function stopProtectedCreate(
   if (folded !== "retired") return "waiting";
 
   return deleted.outcome === "terminated" ? "stopped" : "retired";
+}
+
+/** Retry one receipt read per interrupted operator Stop, independently of
+ * the ready-to-finalize batch. A legacy peer without an address never makes
+ * the worker wait for the interactive Stop deadline or spend a ready slot.
+ */
+export async function recoverProtectedCreateStops(
+  db: Db,
+  kind: "flow" | "agent",
+  authorize: (
+    reader: Db,
+    claim: Readonly<{
+      projectId: string | null;
+      requestedBy: string;
+      runId: string;
+    }>,
+  ) => Promise<void>,
+  logger: Logger,
+): Promise<void> {
+  const pending = await db
+    .select({
+      command: executionCommands,
+      projectId: runs.projectId,
+      requestedBy: executionAssignments.addressedStopRequestedBy,
+    })
+    .from(executionAssignments)
+    .innerJoin(
+      runs,
+      and(
+        eq(runs.id, executionAssignments.runId),
+        eq(runs.executionAssignmentId, executionAssignments.id),
+      ),
+    )
+    .innerJoin(
+      executionCommands,
+      eq(executionCommands.executionAssignmentId, executionAssignments.id),
+    )
+    .innerJoin(bindings, eq(bindings.commandId, executionCommands.id))
+    .where(
+      and(
+        eq(runs.runKind, kind),
+        eq(executionAssignments.state, "active"),
+        isNotNull(executionAssignments.addressedStopRequestedAt),
+        isNotNull(executionAssignments.addressedStopRequestedBy),
+        eq(executionCommands.kind, "session.create"),
+        gt(executionCommands.attempts, 0),
+        isNull(executionCommands.retiredAt),
+        eq(bindings.ownerKind, "acp_session"),
+        isNull(bindings.appliedAt),
+        ne(bindings.state, "retired"),
+        or(
+          inArray(executionCommands.state, [
+            "queued",
+            "delivering",
+            "accepted",
+          ]),
+          inArray(executionCommands.transportState, [
+            "unknown",
+            "reconciliation_required",
+          ]),
+        ),
+      ),
+    )
+    .orderBy(
+      desc(executionAssignments.addressedStopRequestedAt),
+      executionCommands.id,
+    )
+    .limit(16);
+  if (!pending.length) return;
+  const hosts = createExecutionHosts({ db });
+
+  await Promise.all(
+    pending.map(async ({ command, projectId, requestedBy }) => {
+      if (!requestedBy || !command.createIntent?.isolationIntent) return;
+      const claim = { projectId, requestedBy, runId: command.runId };
+      try {
+        await authorize(db, claim);
+        await stopProtectedCreate(
+          db,
+          command,
+          {
+            hosts,
+            authorize: (tx) => authorize(tx, claim),
+          },
+          logger,
+        );
+      } catch (error) {
+        logger.warn(
+          {
+            commandId: command.id,
+            runId: command.runId,
+            code: isMaisterError(error) ? error.code : "CRASH",
+            reason: isMaisterError(error) ? error.details?.reason : undefined,
+          },
+          "protected create Stop recovery deferred",
+        );
+      }
+    }),
+  );
 }
