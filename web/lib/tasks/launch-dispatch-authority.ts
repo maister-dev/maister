@@ -12,7 +12,7 @@ import { assertTaskLaunchExecutionParent } from "./launch-parent-admission";
 import { assertTaskLaunchUserAuthority } from "./launch-authority";
 import { assertStoredTaskLaunchTokenAuthority } from "./launch-token";
 import { assertAcceptedTaskLaunchServerSource } from "./launch-server-source";
-import { launchRefusal } from "./launch-resolution";
+import { launchRefusal } from "@/lib/tasks/launch-refusal";
 
 import { projects } from "@/lib/db/schema";
 import { requiresLaunchUnattended } from "@/lib/runs/execution-policy";

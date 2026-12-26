@@ -21,7 +21,7 @@ import {
   requireActiveUserById,
   requireProjectActionForUser,
 } from "@/lib/authz";
-import { visibleScratchQuestion } from "@/lib/queries/hitl";
+import { visibleScratchQuestion } from "@/lib/queries/hitl-visibility";
 import { assertCompanyRunReadAccess } from "@/lib/agents/company-run-read-access";
 import {
   assertRunKnowledgeDisclosure,
@@ -48,7 +48,7 @@ import {
 import {
   listEnabledRunnerSummaries,
   listLaunchableFlowSummaries,
-} from "@/lib/queries/project";
+} from "@/lib/queries/project-catalog";
 import { getVisibleProjects } from "@/lib/queries/visible-projects";
 import {
   projectUnresolvedStructuredAsk,

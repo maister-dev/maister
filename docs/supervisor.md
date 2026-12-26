@@ -1322,6 +1322,18 @@ transaction; since ADR-183 the grace is cut short while retained rows are at
 the soft budget (never for an unacknowledged row).
 Runtime writes also pass the physical guard described in
 [configuration](configuration.md#ab-stabilization-resource-budget-implemented).
+Bounded durable writes such as `insertWorkspaceWait`, `failRuntimeObject`
+and creation of the first event stream use one outer `storage.write` guard.
+Helpers inside the transaction share that guard. Reading an existing stream
+requires no write headroom. Capacity notification after commit can measure
+storage again, independently of write admission.
+
+Frame reservations use `storage.admit` to check reservation and write headroom
+together. Releasing temporary frame credits and recording progress against
+reserved producer files use `storage.writeTemporary`. These operations still
+respect the unavailable latch and report storage failures without requiring
+fresh write headroom.
+
 `openHostState` configures `PRAGMA cache_size = -65536` and
 `PRAGMA temp_store = MEMORY` alongside `WAL` and `synchronous = FULL`, and
 amortizes healthy `physicalSnapshot()` checks (`<= 16` ops / `512 KiB` while
@@ -1486,6 +1498,11 @@ supervisor/
 │   ├── main.ts                    # Fastify boot, pino logger, graceful shutdown
 │   ├── http-api.ts                # Fastify route composition barrel + re-exported helpers
 │   ├── http-api/                  # domain route registrars, command runner, prompt engine, session-create, diagnostics-probe, context, types
+│   ├── workspace-prepare-api.ts   # Fastify addressed-workspace preparation registrar facade
+│   ├── workspace-prepare/         # admission-and-receipts, routes-reads, routes-lifecycle, routes-workloads-and-outputs
+│   ├── git-policy.ts              # pure Git ref/URL policy leaf shared by workspace-source & managed-remote
+│   ├── workspace-paths.ts         # pure confined workspace path leaf
+│   ├── runtime-object-limits.ts   # pure runtime-object byte/path limit leaf
 │   ├── spawn.ts                   # child_process.spawn dispatch; line-buffered stdout
 │   ├── heartbeat.ts               # exit/error → session.exited/crashed + orphan watcher
 │   ├── cost.ts                    # lenient JSON-parse → usage.recorded event

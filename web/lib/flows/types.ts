@@ -4,7 +4,7 @@ import type { CapabilityAgent } from "@/lib/config.schema";
 import type { MaisterErrorCode } from "@/lib/errors";
 import type { TaskClarificationContext } from "@/lib/tasks/clarifications";
 import type { AssignmentObjectiveInput } from "@/lib/specialist-assignments/types";
-import type { RawNodeOutputPayload } from "./graph/node-output";
+import type { RawNodeOutputPayload } from "@/lib/flows/graph/cli-output-path";
 import type { CheckpointStopReason } from "@/lib/execution-host/checkpoint-interruption";
 
 export type TemplateValue =

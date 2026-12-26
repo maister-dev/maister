@@ -1,34 +1,25 @@
 import { randomUUID } from "node:crypto";
 
 import { eq } from "drizzle-orm";
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import * as schema from "@/lib/db/schema";
 import { runWebhookDeliveryJob } from "@/lib/scheduler/handlers/webhook-delivery";
-import {
-  claimDueJobs,
-  ensureDefaultSchedulerJobs,
-  type ClaimDueJobsInput,
-} from "@/lib/scheduler/jobs";
+import { claimDueJobs, ensureDefaultSchedulerJobs } from "@/lib/scheduler/jobs";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 
-type SchedulerTestDb = NonNullable<ClaimDueJobsInput["db"]>;
-
 let testDatabase: StartedPostgresTestDb;
-let db: NodePgDatabase;
-let schedulerDb: SchedulerTestDb;
+let db: StartedPostgresTestDb["db"];
 
 beforeAll(async () => {
   testDatabase = await startMainPostgresTestDb({
     databaseName: "scheduler_webhook_delivery_test",
   });
   db = testDatabase.db;
-  schedulerDb = db as unknown as SchedulerTestDb;
 }, 180_000);
 
 afterEach(async () => {
@@ -46,8 +37,8 @@ describe("webhook_delivery scheduler integration", () => {
   it("seeds exactly one webhook_delivery.default job at 60s cadence", async () => {
     const now = new Date("2026-06-05T10:00:00.000Z");
 
-    await ensureDefaultSchedulerJobs({ now, db: schedulerDb });
-    await ensureDefaultSchedulerJobs({ now, db: schedulerDb });
+    await ensureDefaultSchedulerJobs({ now, db });
+    await ensureDefaultSchedulerJobs({ now, db });
 
     const rows = await db
       .select()
@@ -66,11 +57,11 @@ describe("webhook_delivery scheduler integration", () => {
   it("claims the seeded webhook_delivery job exactly once under two concurrent ticks", async () => {
     const now = new Date("2026-06-05T10:00:00.000Z");
 
-    await ensureDefaultSchedulerJobs({ now, db: schedulerDb });
+    await ensureDefaultSchedulerJobs({ now, db });
 
     const [first, second] = await Promise.all([
-      claimDueJobs({ now, jobKind: "webhook_delivery", db: schedulerDb }),
-      claimDueJobs({ now, jobKind: "webhook_delivery", db: schedulerDb }),
+      claimDueJobs({ now, jobKind: "webhook_delivery", db }),
+      claimDueJobs({ now, jobKind: "webhook_delivery", db }),
     ]);
 
     const claimedDeliveryJobs = [...first, ...second].filter(
@@ -84,7 +75,7 @@ describe("webhook_delivery scheduler integration", () => {
   it("skip-passes with skipped:disabled when platform_runtime_settings.webhooksEnabled is false", async () => {
     await seedRuntimeSettings(false);
 
-    const summary = await runWebhookDeliveryJob({ db: schedulerDb });
+    const summary = await runWebhookDeliveryJob({ db });
 
     expect(summary).toEqual({
       skipped: "disabled",
@@ -100,7 +91,7 @@ describe("webhook_delivery scheduler integration", () => {
   it("returns a zero-count summary (not skipped) when webhooksEnabled is true", async () => {
     await seedRuntimeSettings(true);
 
-    const summary = await runWebhookDeliveryJob({ db: schedulerDb });
+    const summary = await runWebhookDeliveryJob({ db });
 
     expect(summary).toEqual({
       fanout: 0,
@@ -153,7 +144,7 @@ describe("webhook_delivery scheduler integration", () => {
       .where(eq(schema.webhookDeliveries.id, deliveryId));
 
     // A second tick sees the active newer lease and does not claim or overwrite it.
-    const summary = await runWebhookDeliveryJob({ db: schedulerDb });
+    const summary = await runWebhookDeliveryJob({ db });
 
     expect(summary.delivered).toBe(0);
     expect(summary.dead).toBe(0);

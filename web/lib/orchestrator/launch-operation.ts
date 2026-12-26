@@ -5,7 +5,7 @@ import type { Db } from "@/lib/execution-host/db";
 import { and, eq, sql } from "drizzle-orm";
 
 import { tasks } from "@/lib/db/schema";
-import { retryDigest } from "@/lib/agents/retry-guards";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { MaisterError } from "@/lib/errors";
 
 export type DelegationLaunchOperation = Readonly<{

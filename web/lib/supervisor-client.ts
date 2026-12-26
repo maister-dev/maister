@@ -102,7 +102,7 @@ import {
   type MaisterErrorCode,
 } from "@/lib/errors";
 import { configuredSelectedExecutionEndpoint } from "@/lib/execution-host/selected-endpoint";
-import { legacyReceiptInFlight } from "@/lib/execution-host/command-receipt";
+import { legacyReceiptInFlight } from "@/lib/execution-host/receipt-primitives";
 import {
   WorkspaceRepositoryFilesSchema,
   WorkspaceChangePreviewSchema,

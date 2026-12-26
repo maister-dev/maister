@@ -13,7 +13,7 @@ import { capturePackageDelivery } from "@/lib/capabilities/capture-package-deliv
 import { includeCapturedPlatformMcpTargets } from "@/lib/capabilities/package-delivery";
 import { buildResolvedCapabilitySet } from "@/lib/capabilities/resolver";
 import { loadProjectMcpBindings } from "@/lib/mcp/binding-service";
-import { retryDigest } from "@/lib/agents/retry-guards";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { localDirectoryContentDigest } from "@/lib/flows";
 import { MaisterError } from "@/lib/errors";
 

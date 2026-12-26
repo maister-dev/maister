@@ -1,59 +1,30 @@
 import type { Metadata } from "next";
 import type { ReactElement } from "react";
-import type { StandSuccessorChoice } from "@/lib/specialist-assignments/workspace-view";
 
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getFormatter, getTranslations } from "next-intl/server";
 
 import { MessageImageAttachments } from "@/components/attachments/message-image-attachments";
-import { WorkspaceIntegrityNotice } from "@/components/runs/workspace-integrity-notice";
 import { RunRecoverActions } from "@/components/runs/run-recover-actions";
+import { WorkspaceIntegrityNotice } from "@/components/runs/workspace-integrity-notice";
 import { AssignmentAcceptanceForm } from "@/components/specialist-assignments/assignment-acceptance-form";
 import { AssignmentDelivery } from "@/components/specialist-assignments/assignment-delivery";
-import { AssignmentWork } from "@/components/specialist-assignments/assignment-work";
-import { AssignmentStatusPill } from "@/components/specialist-assignments/assignment-status-pill";
-import { AssignmentKnowledge } from "@/components/specialist-assignments/assignment-knowledge";
-import { AssignmentLifecycle } from "@/components/specialist-assignments/assignment-lifecycle";
 import {
   AssignmentExecutionSummaryCard,
   resolveAssignmentExecutionSummary,
 } from "@/components/specialist-assignments/assignment-execution-summary";
-import { operationalSafeReasonMessageKey } from "@/lib/agents/operational-reason-presenter";
-import { sql } from "drizzle-orm";
+import { AssignmentKnowledge } from "@/components/specialist-assignments/assignment-knowledge";
+import { AssignmentLifecycle } from "@/components/specialist-assignments/assignment-lifecycle";
 import { AssignmentLiveRefresh } from "@/components/specialist-assignments/assignment-live-refresh";
+import { AssignmentStatusPill } from "@/components/specialist-assignments/assignment-status-pill";
+import { AssignmentWork } from "@/components/specialist-assignments/assignment-work";
 import { StandOperationControls } from "@/components/specialist-assignments/operation-controls";
 import { PageHeader } from "@/components/ui/page-header";
 import { hasActiveGlobalRole, requireActiveSession } from "@/lib/authz";
-import {
-  parseBrowserPageCursor,
-  type BrowserPageCursor,
-} from "@/lib/browser-page-cursor";
-import { readBrowserCursorPage } from "@/lib/keyset-cursor";
-import { getDb } from "@/lib/db/client";
+import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
 import { isMaisterError } from "@/lib/errors";
-import { listSpecialistInputAttachmentSummaries } from "@/lib/specialist-assignments/attachments";
-import { getSpecialistAssignmentContext } from "@/lib/specialist-assignments/context";
-import { getSpecialistAssignmentAdmission } from "@/lib/specialist-assignments/admission-read";
-import { getSpecialistAssignmentDelivery } from "@/lib/specialist-assignments/delivery-read";
-import { listSpecialistAssignmentWork } from "@/lib/specialist-assignments/pages";
-import {
-  getVisibleSpecialistAssignment,
-  getSpecialistAssignmentInput,
-} from "@/lib/specialist-assignments/store";
-import {
-  assignmentHasLiveWork,
-  canChangeAssignment,
-  listStandSuccessorChoices,
-  listVisibleAssignmentRunIds,
-  readAssignmentReview,
-  readAssignmentRunSummaries,
-  readRecoverableCompanyCoordinator,
-  readAssignmentStandChoices,
-  resolveAssignmentActorNames,
-} from "@/lib/specialist-assignments/workspace-view";
-import { readStandOperationEvidence } from "@/lib/stand-operations/operation-intake";
-import { readStandIncidentEpisodes } from "@/lib/stand-operations/incidents";
+import { loadSpecialistAssignmentDetailView } from "@/lib/specialist-assignments/detail-page-view";
 
 const receiptTime = { dateStyle: "medium", timeStyle: "short" } as const;
 
@@ -77,12 +48,33 @@ export default async function SpecialistAssignmentPage({
   const tOperational = await getTranslations("operationalAgents");
   const format = await getFormatter();
 
+  let detailView: Awaited<
+    ReturnType<typeof loadSpecialistAssignmentDetailView>
+  >;
+
+  try {
+    detailView = await loadSpecialistAssignmentDetailView(
+      user.id,
+      assignmentId,
+      workCursor,
+    );
+  } catch (error) {
+    if (
+      isMaisterError(error) &&
+      ["UNAUTHORIZED", "PRECONDITION"].includes(error.code)
+    ) {
+      notFound();
+    }
+    throw error;
+  }
+
   const {
     assignment,
     recovery,
     coordinatorRecovery,
     context,
     input,
+    inputAttachments,
     runs,
     stand,
     review,
@@ -98,17 +90,12 @@ export default async function SpecialistAssignmentPage({
     actorNames,
     successorChoices,
     executionSummaryRaw,
-  } = await readAssignmentPage(user.id, assignmentId, workCursor);
+  } = detailView;
   const executionSummary = resolveAssignmentExecutionSummary(
     executionSummaryRaw,
     (key) => tOperational(key),
   );
   const authority = input.snapshot.authoritySnapshot;
-  const inputAttachments = await listSpecialistInputAttachmentSummaries(
-    getDb(),
-    assignment.id,
-    assignment.inputRevision,
-  );
   const inputText = input.snapshot.objectiveInput.input.trim();
   const actorLabel = (actor: { kind: string; id: string | null }) =>
     (actor.id && actorNames[actor.id]) ??
@@ -505,273 +492,4 @@ export default async function SpecialistAssignmentPage({
       ) : null}
     </section>
   );
-}
-
-async function readAssignmentPage(
-  userId: string,
-  assignmentId: string,
-  workCursor: BrowserPageCursor,
-) {
-  const db = getDb();
-
-  try {
-    const assignment = await getVisibleSpecialistAssignment(
-      db,
-      userId,
-      assignmentId,
-    );
-    const recovery =
-      assignment.status === "cancelled" || assignment.status === "failed";
-    const [context, input, runs, stand, review, live, canChange, admission] =
-      await Promise.all([
-        getSpecialistAssignmentContext(db, userId, assignmentId),
-        getSpecialistAssignmentInput(
-          db,
-          userId,
-          assignmentId,
-          assignment.inputRevision,
-        ),
-        listVisibleAssignmentRunIds(userId, assignment.runIds).then((ids) =>
-          readAssignmentRunSummaries(db, ids),
-        ),
-        readAssignmentStandChoices(db, userId, assignment),
-        readAssignmentReview(db, userId, assignmentId),
-        assignmentHasLiveWork(db, assignmentId),
-        recovery || assignment.status === "completed"
-          ? false
-          : canChangeAssignment(db, userId, assignment, "assignments:cancel"),
-        assignment.owner.kind === "project"
-          ? getSpecialistAssignmentAdmission(db, userId, assignmentId)
-          : null,
-      ]);
-    const coordinatorRecovery = await readRecoverableCompanyCoordinator(
-      db,
-      userId,
-      assignment,
-    );
-    const operations = await Promise.all(
-      stand.operationIds.map((id) =>
-        readStandOperationEvidence(db, userId, id).catch((error: unknown) => {
-          if (
-            isMaisterError(error) &&
-            ["UNAUTHORIZED", "PRECONDITION"].includes(error.code)
-          )
-            return null;
-          throw error;
-        }),
-      ),
-    );
-
-    const incidents = stand.operationIds.length
-      ? await readStandIncidentEpisodes(db, userId, assignmentId)
-      : [];
-    const [work, canDecide, canReplay, actorNames, successorChoices] =
-      await Promise.all([
-        readBrowserCursorPage(workCursor, () =>
-          listSpecialistAssignmentWork(db, userId, assignmentId, {
-            limit: 50,
-            cursor: workCursor.value,
-          }),
-        ),
-        canChangeAssignment(db, userId, assignment, "assignments:accept"),
-        canChangeAssignment(db, userId, assignment, "assignments:recover"),
-        resolveAssignmentActorNames(db, [
-          input.snapshot.authoritySnapshot.actor,
-          ...context.entries.map(({ actor }) => actor),
-        ]),
-        stand.canRecover && stand.canRestart
-          ? listStandSuccessorChoices(db, userId, stand.operationIds)
-          : ({} as Record<string, StandSuccessorChoice[]>),
-      ]);
-    let delivery = null;
-
-    for (const run of runs) {
-      delivery = await getSpecialistAssignmentDelivery(
-        db,
-        userId,
-        assignmentId,
-        {
-          runId: run.id,
-        },
-      ).catch((error: unknown) => {
-        if (
-          isMaisterError(error) &&
-          ["UNAUTHORIZED", "PRECONDITION"].includes(error.code)
-        )
-          return null;
-        throw error;
-      });
-      if (delivery) break;
-    }
-
-    let executionSummaryRaw: {
-      hostDisplayName: string | null;
-      workspaceProfile: "none" | "repo_read" | "worktree" | null;
-      placementRefusalCodes: string[];
-      companyGrantStatus: "active" | "missing" | "revoked" | null;
-    } | null = null;
-    const latestRun = runs.at(0);
-    if (latestRun) {
-      const ownerCompanyId =
-        assignment.owner.kind === "company" ? assignment.owner.companyId : null;
-      const ownerProjectId =
-        assignment.owner.kind === "project" ? assignment.owner.projectId : null;
-      const [execRow] = (
-        await db.execute<{
-          host_display_name: string | null;
-          agent_workspace: string | null;
-          reason_codes: unknown;
-          company_grant_status: "active" | "missing" | "revoked" | null;
-        }>(sql`
-          SELECT
-            CASE
-              WHEN h.id IS NULL OR h.retired_at IS NOT NULL THEN NULL
-              WHEN h.kind = 'local_direct' THEN h.display_name
-              WHEN ${ownerCompanyId}::text IS NOT NULL
-                AND e.credential_revoked_at IS NULL
-                AND EXISTS (
-                  SELECT 1 FROM execution_host_company_grants cg
-                  WHERE cg.host_id = h.id
-                    AND cg.company_id = ${ownerCompanyId}
-                    AND cg.revoked_at IS NULL
-                    AND (
-                      e.owner_user_id IS NULL
-                      OR (
-                        u.account_status = 'active'
-                        AND cg.offer_revision IS NOT NULL
-                        AND EXISTS (
-                          SELECT 1 FROM execution_host_company_offers co
-                          WHERE co.host_id = h.id
-                            AND co.company_id = ${ownerCompanyId}
-                            AND co.revision = cg.offer_revision
-                            AND co.withdrawn_at IS NULL
-                        )
-                      )
-                    )
-                ) THEN h.display_name
-              WHEN ${ownerProjectId}::text IS NOT NULL
-                AND e.credential_revoked_at IS NULL
-                AND EXISTS (
-                  SELECT 1 FROM execution_host_project_grants pg
-                  WHERE pg.host_id = h.id
-                    AND pg.project_id = ${ownerProjectId}
-                    AND pg.revoked_at IS NULL
-                    AND (
-                      e.owner_user_id IS NULL
-                      OR (
-                        u.account_status = 'active'
-                        AND pg.offer_revision IS NOT NULL
-                        AND EXISTS (
-                          SELECT 1 FROM execution_host_project_offers po
-                          WHERE po.host_id = h.id
-                            AND po.project_id = ${ownerProjectId}
-                            AND po.revision = pg.offer_revision
-                            AND po.withdrawn_at IS NULL
-                        )
-                      )
-                    )
-                ) THEN h.display_name
-              ELSE NULL
-            END AS host_display_name,
-            r.agent_workspace,
-            r.operational_terminal->'reasonCodes' AS reason_codes,
-            CASE
-              WHEN ${ownerCompanyId}::text IS NULL OR h.id IS NULL OR h.kind = 'local_direct' THEN NULL
-              WHEN h.retired_at IS NULL
-                AND e.credential_revoked_at IS NULL
-                AND EXISTS (
-                  SELECT 1 FROM execution_host_company_grants cg
-                  WHERE cg.host_id = h.id
-                    AND cg.company_id = ${ownerCompanyId}
-                    AND cg.revoked_at IS NULL
-                    AND (
-                      e.owner_user_id IS NULL
-                      OR (
-                        u.account_status = 'active'
-                        AND cg.offer_revision IS NOT NULL
-                        AND EXISTS (
-                          SELECT 1 FROM execution_host_company_offers co
-                          WHERE co.host_id = h.id
-                            AND co.company_id = ${ownerCompanyId}
-                            AND co.revision = cg.offer_revision
-                            AND co.withdrawn_at IS NULL
-                        )
-                      )
-                    )
-                ) THEN 'active'
-              WHEN EXISTS (
-                SELECT 1 FROM execution_host_company_grants cg
-                WHERE cg.host_id = h.id AND cg.company_id = ${ownerCompanyId}
-              ) THEN 'revoked'
-              ELSE 'missing'
-            END AS company_grant_status
-          FROM runs r
-          LEFT JOIN execution_assignments ea ON ea.id = r.execution_assignment_id
-          LEFT JOIN execution_hosts h ON h.id = ea.execution_host_id
-          LEFT JOIN execution_host_enrollments e ON e.host_id = h.id
-          LEFT JOIN users u ON u.id = e.owner_user_id
-          WHERE r.id = ${latestRun.id}
-        `)
-      ).rows;
-      if (execRow) {
-        const ws =
-          execRow.agent_workspace === "none" ||
-          execRow.agent_workspace === "repo_read" ||
-          execRow.agent_workspace === "worktree"
-            ? execRow.agent_workspace
-            : null;
-        const reasonCodes = Array.isArray(execRow.reason_codes)
-          ? execRow.reason_codes.filter(
-              (code): code is string => typeof code === "string",
-            )
-          : [];
-        const hasSafeRefusal = reasonCodes.some(
-          (code) => operationalSafeReasonMessageKey(code) !== null,
-        );
-        if (
-          execRow.host_display_name ||
-          ws ||
-          hasSafeRefusal ||
-          execRow.company_grant_status
-        ) {
-          executionSummaryRaw = {
-            hostDisplayName: execRow.host_display_name,
-            workspaceProfile: ws,
-            placementRefusalCodes: reasonCodes,
-            companyGrantStatus: execRow.company_grant_status,
-          };
-        }
-      }
-    }
-
-    return {
-      assignment,
-      recovery,
-      coordinatorRecovery,
-      context,
-      input,
-      runs,
-      stand,
-      review,
-      live,
-      canChange,
-      admission,
-      operations,
-      incidents,
-      work,
-      canDecide,
-      delivery,
-      canReplay,
-      actorNames,
-      successorChoices,
-      executionSummaryRaw,
-    };
-  } catch (error) {
-    if (
-      isMaisterError(error) &&
-      ["UNAUTHORIZED", "PRECONDITION"].includes(error.code)
-    )
-      notFound();
-    throw error;
-  }
 }

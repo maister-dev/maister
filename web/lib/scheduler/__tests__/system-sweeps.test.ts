@@ -215,6 +215,10 @@ vi.mock("@/lib/execution-host/host-pressure", async (importOriginal) => ({
 vi.mock("@/lib/services/hitl", () => ({
   resumeHostPausedInterrupts: resumeHostPausedInterruptsMock,
 }));
+vi.mock("@/lib/scheduler/capacity", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  effectivePoolCap: vi.fn(async () => ({ cap: 2, fence: null })),
+}));
 vi.mock("@/lib/scheduler", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   promoteNextPending: promoteNextPendingMock,

@@ -374,7 +374,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       [["inspectProcessGroup", "node:child_process.execFile", "spawn", "ps"]],
     ),
     ...classified(
-      "lib/agents/finalization.ts",
+      "lib/agents/finalization/post-commit-cleanup.ts",
       "repository-worktree",
       "Accepted terminal cleanup uses the same physical preparation owner before removing its plain runtime overlay",
       [
@@ -1481,7 +1481,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       [["resolveFacadeLaunch", "node:fs.existsSync", "stat"]],
     ),
     ...classified(
-      "lib/agents/finalization.ts",
+      "lib/agents/finalization/context-and-evidence.ts",
       "repository-worktree",
       "worktree, repository, package and capability materialization on the shared checkout — Stage C repository cut",
       [["pathIsDirectory", "node:fs/promises.stat", "stat"]],
@@ -1965,12 +1965,12 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
-      "lib/services/runs.ts",
+      "lib/services/runs/flow-launch-workspace.ts",
       "manager-flow-state",
       "Read the retained revision installation resolved by admission for bounded workspace input capture.",
       [
         [
-          "executeFlowLaunch",
+          "materializeFlowWorkspaceAndCaptureInputs",
           "lib/execution-host/workspace-input-capture.ts#captureWorkspaceFlowAssets",
           "wrapper",
         ],
@@ -2063,7 +2063,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       [
         [
           "persistLocalActionCompletion",
-          "lib/flows/graph/node-output.ts#readCliOutputFile",
+          "lib/flows/graph/cli-output-path.ts#readCliOutputFile",
           "wrapper",
         ],
       ],
@@ -2136,12 +2136,29 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
-      "lib/flows/graph/node-output.ts",
+      "lib/flows/graph/cli-output-path.ts",
       "manager-flow-state",
       "flow-engine state the manager owns: installed package content, authored packages, run inputs/outputs under .maister/<slug>/runs",
       [
         ["readCliOutputFile", "node:fs/promises.stat", "stat"],
         ["readCliOutputFile", "node:fs/promises.readFile", "read"],
+      ],
+    ),
+    ...classified(
+      "lib/flows/graph/node-output.ts",
+      "manager-flow-state",
+      "flow-engine state the manager owns: installed package content, authored packages, run inputs/outputs under .maister/<slug>/runs",
+      [
+        [
+          "<module>",
+          "lib/flows/graph/cli-output-path.ts#readCliOutputFile",
+          "unresolved",
+        ],
+        [
+          "validateNodeStructuredOutput",
+          "lib/flows/graph/cli-output-path.ts#readCliOutputFile",
+          "wrapper",
+        ],
         [
           "validateNodeStructuredOutput",
           "lib/config.ts#resolveOutputResultSchemaWithIdentity",
@@ -3044,7 +3061,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       [["handleFormHumanResponse", "lib/atomic.ts#atomicWriteJson", "wrapper"]],
     ),
     ...classified(
-      "lib/services/runs.ts",
+      "lib/services/runs/flow-launch-workspace.ts",
       "manager-flow-state",
       "form/HITL input artifacts (input-<step>.json) written for the runner under the web's runtime root",
       [
@@ -3979,9 +3996,8 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["assertTaskLaunchMaterializationReceipt", false],
     ["assertTaskLaunchBoundWorkspace", false],
   ]),
-  ...wrappers("lib/services/runs.ts", "repository-worktree", [
-    ["launchTasklessAgentCarrierRun", false],
-    ["launchAcceptedTaskRun", false],
+  ...wrappers("lib/services/runs/flow-launch-workspace.ts", "manager-flow-state", [
+    ["materializeFlowWorkspaceAndCaptureInputs", false],
   ]),
   ...wrappers("lib/agents/retry-allocation.ts", "repository-worktree", [
     ["allocateAgentRetryWorktree", false],
@@ -4153,13 +4169,11 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
   ...wrappers("../runtime/facade-launch.ts", "repository-worktree", [
     ["resolveFacadeLaunch", false],
   ]),
-  ...wrappers("lib/agents/finalization.ts", "repository-worktree", [
-    ["finalizeAgentRun", false],
-    ["finalizeRevokedIdleAgentRun", false],
-    ["prepareAgentRunFinalization", false],
-    ["prepareCheckpointedAgentFailure", false],
-    ["prepareUndispatchedAgentFailure", false],
-  ]),
+  ...wrappers(
+    "lib/agents/finalization/context-and-evidence.ts",
+    "repository-worktree",
+    [["prepareFinalizationEvidence", false]],
+  ),
   ...wrappers("lib/agents/flow-binding.ts", "repository-worktree", [
     ["resolveFlowBoundAgent", false],
   ]),
@@ -4361,9 +4375,8 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["readNodeStartHead", true],
     ["touchedPaths", false],
   ]),
-  ...wrappers("lib/flows/graph/node-output.ts", "manager-flow-state", [
+  ...wrappers("lib/flows/graph/cli-output-path.ts", "manager-flow-state", [
     ["readCliOutputFile", true],
-    ["validateNodeStructuredOutput", false],
   ]),
   ...wrappers("lib/flows/graph/run-context.ts", "manager-flow-state", [
     ["ensureRunContextExcluded", false],

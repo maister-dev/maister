@@ -1,12 +1,12 @@
 import type { StepResult } from "../types";
-import type { RawNodeOutputPayload } from "./node-output";
+import type { RawNodeOutputPayload } from "@/lib/flows/graph/cli-output-path";
 import type { Db } from "@/lib/execution-host/db";
 import type { CompiledNode } from "./compile";
 
 import { and, eq, isNull } from "drizzle-orm";
 
 import { HUMAN_REWORK_ACTION_SOURCE } from "./attempt-decisions";
-import { cliOutputFilePath, readCliOutputFile } from "./node-output";
+import { cliOutputFilePath, readCliOutputFile } from "@/lib/flows/graph/cli-output-path";
 
 import { nodeAttempts } from "@/lib/db/schema";
 import { nodeOutputMaxBytes } from "@/lib/instance-config";

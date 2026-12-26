@@ -21,7 +21,7 @@ import {
   runSettledSql,
 } from "@/lib/runs/outcome-bucket";
 import { isDeliveryRunKind } from "@/lib/observatory/run-kind";
-import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility";
+import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility-sql";
 
 /**
  * The Observatory overview read model (ADR-178 D2/D3/D4).

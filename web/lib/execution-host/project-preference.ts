@@ -13,7 +13,7 @@ import {
   configuredAdditionalExecutionEndpoints,
   selectedEndpointAllowsProject,
 } from "./selected-endpoint";
-import { usesHostWorkspacePreparation } from "./workspace-preparation";
+import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
 
 import { executionHosts, projects } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";

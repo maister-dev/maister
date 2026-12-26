@@ -47,8 +47,8 @@ for (const toolset of [undefined, ...Object.keys(TOOLSETS)]) {
     const names = toolNamesForToolset(toolset, scopes);
 
     assert.deepEqual(
-      tools.map(({ name }) => name).sort(),
-      names.sort(),
+      tools.map(({ name }) => name),
+      names,
       `${label} MCP tool catalog differs from this release`,
     );
     for (const { name, inputSchema } of tools) {

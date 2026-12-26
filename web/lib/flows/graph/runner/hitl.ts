@@ -749,34 +749,34 @@ export async function runReviewHuman(
       })
     : undefined;
 
-  if (existingPlanReviewParent && planReview) {
-    await writeNeedsInputAndPersistHitl({
-      db,
-      needsInputPath,
-      payload: needsInputPayload,
-      persist: async (tx: Db) => {
-        await createPlanReviewDecisionRequests({
-          db: tx,
-          projectId: requireRepositoryFlowRun(loaded).run.projectId,
-          runId: loaded.run.id,
-          nodeId: node.id,
-          parentHitlRequestId: existingPlanReviewParent.id,
-          sourceArtifactId: planReview.sourceArtifactId,
-          decisions: planReview.decisions,
-          carriedAnswers: planReview.carriedAnswers ?? [],
-          roleRefs,
-        });
-      },
+  const hitlRequestId = existingPlanReviewParent?.id ?? randomUUID();
+  const ensureDecisionRequests = async (tx: Db): Promise<void> => {
+    if (!planReview) return;
+    await createPlanReviewDecisionRequests({
+      db: tx,
+      projectId: requireRepositoryFlowRun(loaded).run.projectId,
+      runId: loaded.run.id,
+      nodeId: node.id,
+      parentHitlRequestId: hitlRequestId,
+      sourceArtifactId: planReview.sourceArtifactId,
+      decisions: planReview.decisions,
+      carriedAnswers: planReview.carriedAnswers ?? [],
+      roleRefs,
     });
+  };
+
+  if (existingPlanReviewParent && planReview) {
+    // The committed parent owns needs-input.json even if child reconciliation fails.
+    await runInTransaction(db, ensureDecisionRequests);
 
     graphLog.info(
       {
         runId: loaded.run.id,
         nodeId: node.id,
-        hitlRequestId: existingPlanReviewParent.id,
+        hitlRequestId,
         sourceArtifactId: planReview.sourceArtifactId,
       },
-      "plan-review pause replay reused its existing parent and decision requests",
+      "[FIX] plan-review pause replay reconciled decisions without replacing the parent artifact",
     );
 
     return {
@@ -787,8 +787,6 @@ export async function runReviewHuman(
       needsInput: true,
     };
   }
-
-  const hitlRequestId = randomUUID();
 
   await writeNeedsInputAndPersistHitl({
     db,
@@ -832,19 +830,7 @@ export async function runReviewHuman(
           data: { hitlRequestId, kind: "human", nodeId: node.id },
         });
       }
-      if (planReview) {
-        await createPlanReviewDecisionRequests({
-          db: tx,
-          projectId: requireRepositoryFlowRun(loaded).run.projectId,
-          runId: loaded.run.id,
-          nodeId: node.id,
-          parentHitlRequestId: hitlRequestId,
-          sourceArtifactId: planReview.sourceArtifactId,
-          decisions: planReview.decisions,
-          carriedAnswers: planReview.carriedAnswers ?? [],
-          roleRefs,
-        });
-      }
+      await ensureDecisionRequests(tx);
     },
     onCleanupError: (err, cleanupErr) => {
       graphLog.error(

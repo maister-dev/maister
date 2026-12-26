@@ -787,8 +787,10 @@ See [the governing contract](waits.md).
   handlers `web/lib/evaluations/dispatcher/tick.ts` and
   `web/lib/evaluations/suites.ts`; DB:
   [`../db/evaluations-domain.md`](../db/evaluations-domain.md).
-- Source seams: `web/app/api/cron/gc/route.ts`, `web/lib/scheduler.ts`,
-  `web/lib/reconcile.ts`, `web/lib/scheduler/system-sweeps.ts`,
+- Source seams: `web/app/api/cron/gc/route.ts`, `web/lib/scheduler.ts` +
+  `web/lib/scheduler/{capacity,admission,promotion-candidates,promotion-claim,promotion-dispatch}.ts`,
+  `web/lib/services/runs.ts` + `web/lib/services/runs/*`,
+  `web/lib/reconcile.ts` + `web/lib/reconcile/*`, `web/lib/scheduler/system-sweeps.ts`,
   `web/lib/runs/keepalive-sweeper.ts`,
   `web/lib/capabilities/cleanup.ts`, `web/lib/scheduler/job-admin.ts`,
   `web/lib/scheduler/job-admin-schema.ts`, `web/lib/scheduler/job-catalog.ts`,

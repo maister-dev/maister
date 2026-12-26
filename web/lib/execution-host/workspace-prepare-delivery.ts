@@ -53,7 +53,7 @@ import {
 } from "./outbound-command-continuity";
 import { hostForAssignment } from "./resolver";
 import { assertWorkspaceRunAuthority } from "./workspace-input-authority";
-import { usesHostWorkspacePreparation } from "./workspace-preparation";
+import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
 import {
   WorkspaceMaterializationPayloadSchema,
   WorkspacePreparePayloadSchema,

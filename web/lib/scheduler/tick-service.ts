@@ -367,21 +367,11 @@ async function runClaimedJob(
         return { ...attempt, prScanWork: scan.work };
       }
       case "evaluation_dispatch":
-        return recordSucceeded(
-          job,
-          (await runEvaluationDispatchTick()) as unknown as Record<
-            string,
-            unknown
-          >,
-        );
+        return recordSucceeded(job, { ...(await runEvaluationDispatchTick()) });
       case "evaluation_suite_scan":
-        return recordSucceeded(
-          job,
-          (await runEvaluationSuiteScanTick()) as unknown as Record<
-            string,
-            unknown
-          >,
-        );
+        return recordSucceeded(job, {
+          ...(await runEvaluationSuiteScanTick()),
+        });
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

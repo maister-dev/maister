@@ -29,7 +29,7 @@ import {
   configuredSelectedExecutionEndpoint,
   selectedEndpointAllowsProject,
 } from "@/lib/execution-host/selected-endpoint";
-import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-preparation";
+import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
 import {
   launchSourceHostIds,
   readLaunchSourceHost,

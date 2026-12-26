@@ -3,7 +3,6 @@ import { createServer, type Server } from "node:http";
 import { type AddressInfo } from "node:net";
 
 import { sql } from "drizzle-orm";
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import {
   afterAll,
   afterEach,
@@ -49,7 +48,7 @@ const schema = fullSchema as unknown as Record<string, any>;
 const SECRET = "whsec_test_0123456789abcdef";
 
 let testDatabase: StartedPostgresTestDb;
-let db: NodePgDatabase;
+let db: StartedPostgresTestDb["db"];
 
 // ---------------------------------------------------------------------------
 // In-process HTTP stub — captures requests, answers a configured status.

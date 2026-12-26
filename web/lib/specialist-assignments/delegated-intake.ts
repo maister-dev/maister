@@ -63,7 +63,7 @@ import {
   admitDelegatedChild,
   lockDelegationParent,
 } from "@/lib/orchestrator/admission";
-import { parseBoundRunId } from "@/lib/tokens/verify";
+import { parseBoundRunId } from "@/lib/tokens/bound-run-id";
 
 const log = pino({
   name: "specialist-intake:delegated",

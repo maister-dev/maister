@@ -8,6 +8,7 @@ import { and, desc, eq, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { normalizePublicationOrigin } from "../../../runtime/workspace-publication";
 import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
 
+import { getDb } from "@/lib/db/client";
 import {
   projects,
   runAutonomousDecisions,
@@ -66,11 +67,12 @@ export async function getAutonomousCompletionCounts(
 }
 
 export async function getRecentAutonomousDecisions(
-  db: Db,
+  db: Db | undefined,
   runId: string,
   projectId: string,
 ) {
-  const decisions = await db
+  const handle = db ?? getDb();
+  const decisions = await handle
     .select({
       id: runAutonomousDecisions.id,
       action: runAutonomousDecisions.action,

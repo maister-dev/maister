@@ -51,7 +51,7 @@ import * as schema from "@/lib/db/schema";
 import { getVisibleProjectIds } from "@/lib/queries/visible-projects";
 import { parseCursorPayload, signCursorPayload } from "@/lib/keyset-cursor";
 import { MaisterError, isMaisterError } from "@/lib/errors";
-import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility";
+import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility-sql";
 
 const {
   domainEvents,

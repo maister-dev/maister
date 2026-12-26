@@ -29,7 +29,7 @@ import {
 } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { tokenHasScope } from "@/lib/tokens/scopes";
-import { parseBoundRunId } from "@/lib/tokens/verify";
+import { parseBoundRunId } from "@/lib/tokens/bound-run-id";
 
 type VaultProjectAction = Extract<
   ProjectAction,

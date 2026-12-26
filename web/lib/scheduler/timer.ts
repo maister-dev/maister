@@ -148,7 +148,9 @@ export async function stopSchedulerTimer(): Promise<void> {
 }
 
 function globalState(): SchedulerTimerState {
-  const g = globalThis as unknown as Record<symbol, SchedulerTimerState>;
+  const g: typeof globalThis & {
+    [TIMER_GLOBAL_KEY]?: SchedulerTimerState;
+  } = globalThis;
 
   if (!g[TIMER_GLOBAL_KEY]) {
     g[TIMER_GLOBAL_KEY] = {

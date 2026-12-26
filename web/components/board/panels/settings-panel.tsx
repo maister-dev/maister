@@ -1,7 +1,5 @@
 import type { ProjectPageData } from "@/lib/queries/project";
 import type { ReactElement } from "react";
-import type { BrainHomeResolution } from "@/lib/brain/home-resolution";
-import type { BrainIndexingProfile } from "@/lib/brain/indexing-profiles";
 
 import { getTranslations } from "next-intl/server";
 import clsx from "clsx";
@@ -9,28 +7,15 @@ import clsx from "clsx";
 import { TaskQualificationSettingsControl } from "@/components/board/panels/task-qualification-settings-control";
 import { DeliveryPolicySettingsControl } from "@/components/board/panels/delivery-policy-settings-control";
 import { FlowRunnerReconfigurationControl } from "@/components/board/panels/flow-runner-reconfiguration-control";
-import {
-  ProjectGitSettingsControl,
-  type RemoteItem,
-} from "@/components/board/panels/project-git-settings-control";
+import { ProjectGitSettingsControl } from "@/components/board/panels/project-git-settings-control";
 import { ProjectBrainSettingsControl } from "@/components/board/panels/project-brain-settings-control";
-import {
-  getBrainProjectConfig,
-  type BrainAutonomyPolicy,
-} from "@/lib/brain/autonomy";
 import { ProjectRunnerSettingsControl } from "@/components/board/panels/project-runner-settings-control";
 import { ProjectExecutionHostSettings } from "@/components/board/panels/project-execution-host-settings";
 import { QueueSettingsControl } from "@/components/board/panels/queue-settings-control";
 import { AutoPromotionSettingsControl } from "@/components/board/panels/auto-promotion-settings-control";
 import { AutonomousCompletionSettings } from "@/components/board/panels/autonomous-completion-settings";
-import { isMaisterError } from "@/lib/errors";
+import { loadProjectSettingsPanelExtras } from "@/lib/queries/project-settings-panel";
 import { redactUrl } from "@/lib/repo-source";
-import {
-  remoteRepositorySelection,
-  repositoryUnavailable,
-} from "@/lib/execution-host/project-repository-view";
-import { getDb } from "@/lib/db/client";
-import { listProjectRemotes, reconcileOriginRepoUrl } from "@/lib/git-remotes";
 import { resolveEdgeDrain } from "@/lib/tasks/queue-settings";
 
 export interface SettingsPanelProps {
@@ -44,9 +29,11 @@ export async function SettingsPanel({
   isAdmin,
   actorUserId,
 }: SettingsPanelProps): Promise<ReactElement> {
-  const t = await getTranslations("nav");
-  const tCommon = await getTranslations("common");
-  const tBoard = await getTranslations("board");
+  const [t, tCommon, tBoard] = await Promise.all([
+    getTranslations("nav"),
+    getTranslations("common"),
+    getTranslations("board"),
+  ]);
 
   const {
     project,
@@ -60,71 +47,16 @@ export async function SettingsPanel({
     runners,
   } = data;
 
-  let remoteCommit: string | null = null;
   const isRemoteProject = project.repoPath === null;
-  let remotesUnavailable = false;
-  let gitRemotes: RemoteItem[] = [];
-  let brainAutonomyDefaults: BrainAutonomyPolicy = {};
-  let brainHomeResolution: BrainHomeResolution = {};
-  let brainProjectionFlowId: string | null = null;
-  let brainIndexingProfile: BrainIndexingProfile = "docs";
-
-  if (isAdmin) {
-    if (project.repoPath !== null) {
-      try {
-        gitRemotes = await listProjectRemotes(project.repoPath);
-        await reconcileOriginRepoUrl({
-          db: getDb(),
-          project: {
-            id: project.id,
-            repoPath: project.repoPath,
-            repoUrl: project.repoUrl,
-            executionHostSourceRevision: project.executionHostSourceRevision,
-          },
-        });
-      } catch (error) {
-        if (
-          !isMaisterError(error) ||
-          !["EXECUTOR_UNAVAILABLE", "CONFLICT", "UNAUTHORIZED"].includes(
-            error.code,
-          )
-        )
-          throw error;
-        remotesUnavailable = true;
-        gitRemotes = [];
-      }
-    } else {
-      try {
-        const selection = await remoteRepositorySelection(getDb(), {
-          projectId: project.id,
-          actorId: actorUserId,
-          branch: project.mainBranch,
-          visibility: "shared",
-        });
-        remoteCommit = selection.commit;
-      } catch (error) {
-        if (!repositoryUnavailable(error)) throw error;
-        remotesUnavailable = true;
-      }
-    }
-
-    try {
-      const brainProjectConfig = await getBrainProjectConfig(
-        getDb() as any,
-        project.id,
-      );
-
-      brainAutonomyDefaults = brainProjectConfig.autonomyDefaults;
-      brainHomeResolution = brainProjectConfig.homeResolution;
-      brainProjectionFlowId = brainProjectConfig.projectionFlowId;
-      brainIndexingProfile = brainProjectConfig.indexingProfile;
-    } catch {
-      brainAutonomyDefaults = {};
-      brainHomeResolution = {};
-      brainProjectionFlowId = null;
-      brainIndexingProfile = "docs";
-    }
-  }
+  const {
+    remoteCommit,
+    remotesUnavailable,
+    gitRemotes,
+    brainAutonomyDefaults,
+    brainHomeResolution,
+    brainProjectionFlowId,
+    brainIndexingProfile,
+  } = await loadProjectSettingsPanelExtras(project, isAdmin, actorUserId);
 
   const rows: { k: string; d: string; v: string }[] = [
     ...(isAdmin

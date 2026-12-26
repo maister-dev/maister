@@ -5,7 +5,6 @@ import { getTranslations } from "next-intl/server";
 
 import { readRunKnowledgeNavigation } from "@/lib/brain/knowledge-navigation-inspector";
 import { isRunKnowledgeUnavailable } from "@/lib/brain/knowledge-run-disclosure";
-import { getDb } from "@/lib/db/client";
 
 export async function RunKnowledgeNavigation({
   userId,
@@ -17,9 +16,8 @@ export async function RunKnowledgeNavigation({
   projectId: string;
 }): Promise<ReactElement | null> {
   const t = await getTranslations("knowledge");
-  const db = getDb();
   const navigation = await readRunKnowledgeNavigation(
-    db,
+    undefined,
     userId,
     runId,
     projectId,

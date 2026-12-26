@@ -8,12 +8,18 @@ import {
   type DiscoveryPreview,
 } from "./execution-host-registration.ts";
 import type { TransferWindow } from "./project-transfer.ts";
-import { exactRecord, isRuntimeEventWatermark } from "./execution-host-reads.ts";
+import {
+  readProjectObject,
+  type ProjectObject,
+} from "./project-object-primitives.ts";
+import { exactRecord, isRuntimeEventWatermark } from "./wire-primitives.ts";
 import {
   isWorkspaceSourceRef,
   workspaceEvidenceDigest,
 } from "./workspace-prepare.ts";
 import { GIT_OBJECT_ID } from "./wait-head.ts";
+
+export { readProjectObject, type ProjectObject };
 
 export type ProjectLookup = Readonly<{
   operationId: string;
@@ -23,11 +29,6 @@ export type ProjectLookup = Readonly<{
 }>;
 export type ProjectRetirement = ProjectLookup &
   Readonly<{ appliedDigest: string }>;
-export type ProjectObject = Readonly<{
-  objectId: string;
-  sha256: string;
-  byteLength: number;
-}>;
 export type ProjectFetch = ProjectLookup &
   Readonly<{
     authorityDigest: string;
@@ -298,22 +299,6 @@ export function readProjectMutation(value: unknown): ProjectMutation {
   if (projectOperationDigest(claim) !== claim.requestDigest)
     throw new Error("Project request digest mismatch");
   return claim;
-}
-
-export function readProjectObject(value: unknown): ProjectObject {
-  const r = exactRecord(value, ["objectId", "sha256", "byteLength"]);
-  if (
-    !r ||
-    !matches(r.objectId, uuid) ||
-    !matches(r.sha256, digest) ||
-    !(r.byteLength === 0 || positive(r.byteLength)) ||
-    r.byteLength > 8_388_608 ||
-    (r.byteLength === 0 &&
-      r.sha256 !==
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
-  )
-    throw new Error("Invalid project object");
-  return { objectId: r.objectId, sha256: r.sha256, byteLength: r.byteLength };
 }
 
 export function readProjectReceipt(value: unknown): ProjectReceipt {

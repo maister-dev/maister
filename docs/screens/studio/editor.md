@@ -23,7 +23,8 @@ the same compatibility check. No automatic conversion action exists.
   `web/components/flows/flow-editor-tabs.tsx`,
   `web/components/flows/editor/editor-top-bar.tsx`,
   `web/components/flows/flow-graph-editor.tsx`,
-  `web/components/flows/node-form/node-side-form.tsx`,
+  `web/components/flows/node-form/node-side-form.tsx` (`web/components/flows/node-form/*`),
+  `web/components/studio/local-package-editor.tsx` (`web/components/studio/local-package-editor/*`),
   `web/components/board/flow-graph-view.tsx` (shared node body),
   `web/lib/flows/node-visuals.ts`,
   `web/lib/flows/editor/node-form.ts` (`validateDecideDraft`),
@@ -121,7 +122,19 @@ The **Routing** group in the properties panel edits the node's `decide` table
 
 ### AI output repair, declared files, and rework session controls (Implemented — ADR-252)
 
-When `compat.engine_min >= "3.18.0"`, the flow metadata panel exposes sparse `defaults.session_policy` and `defaults.output_repair` controls, and the node properties panel exposes `output.repair`, `output.changes.required`, `output.changes.paths`, AI `output.produces[].{id,kind,path,allow_empty,required_sections}`, node `session_policy`, `rework.session_policy`, and `rework.allow_session_override` while leaving manifests below `3.18.0` untouched on round-trip. Validation rules live in [AI output repair](../../system-analytics/ai-output-repair.md) and [Rework session selection](../../system-analytics/rework-session-selection.md).
+From engine minimum `1.4.0`, Studio allows edits to `defaults.session_policy`,
+`rework.session_policy` and the node-level `session_policy` on `ai_coding`.
+Earlier manifests retain existing policies as read-only values.
+
+From `3.18.0`, the flow metadata panel also exposes `defaults.output_repair`.
+Node properties support `output.repair`, `output.changes.required`,
+`output.changes.paths`, AI `output.produces[].{id,kind,path,allow_empty,required_sections}`
+and the human review option `rework.allow_session_override`. Below `3.18.0`,
+a legacy pathless `output.produces` entry alone never enables repair controls.
+Existing repair, change and reviewer override settings are read-only and
+survive unrelated edits. See [AI output repair](../../system-analytics/ai-output-repair.md)
+and [Rework session selection](../../system-analytics/rework-session-selection.md).
+
 - **Validation** — `validateDecideDraft` surfaces issues (bad dot-path, missing
   default, duplicate default, target ∉ transitions, `on_mismatch` without `rework`)
   in `EditorValidationSummary`, mapped to the node id.

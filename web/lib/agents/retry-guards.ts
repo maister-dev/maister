@@ -11,9 +11,8 @@ import { createHash } from "node:crypto";
 
 import { sql } from "drizzle-orm";
 
+import { retryDigest } from "./retry-digest";
 import { preparationSource } from "./retry-snapshot";
-
-import { canonicalCommandJson } from "../../../runtime/command-json";
 
 import { MaisterError } from "@/lib/errors";
 import { projectRolesForActions } from "@/lib/authz";
@@ -24,9 +23,7 @@ import {
 } from "@/lib/agents/execution-quiescence";
 import { usesStructuredKnowledgeContext } from "@/lib/run-results/contract";
 
-export function retryDigest(value: unknown): string {
-  return createHash("sha256").update(canonicalCommandJson(value)).digest("hex");
-}
+export { retryDigest };
 
 export function retryRefusal(reason: string): MaisterError {
   return new MaisterError("CONFLICT", `Agent retry refused: ${reason}`, {

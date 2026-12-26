@@ -38,11 +38,8 @@ import { deriveResultStatus } from "@/lib/run-results/status";
 import { parsePeekRunId } from "@/lib/runs/peek-http";
 import { loadRunPublicResult } from "@/lib/runs/run-result-dto";
 import { loadRunTerminalCause } from "@/lib/runs/terminal-cause";
-import {
-  assertScratchRunVisibleForActor,
-  authorizeProjectScratchRun,
-  runIdVisibleToViewerSql,
-} from "@/lib/scratch-runs/visibility";
+import { assertScratchRunVisibleForActor, authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
+import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility-sql";
 import { findSharedTreeWorkspace } from "@/lib/runs/shared-tree";
 
 const cursorSchema = z

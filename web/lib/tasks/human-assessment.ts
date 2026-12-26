@@ -30,7 +30,7 @@ import {
 } from "./human-assessment-schema";
 
 import { projects, runs, tasks, taskQualifications } from "@/lib/db/schema";
-import { retryDigest } from "@/lib/agents/retry-guards";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { MaisterError, isMaisterError } from "@/lib/errors";
 import { remoteDirectoryPage } from "@/lib/execution-host/project-repository-view";
 import { qualificationSource } from "./qualification-source";

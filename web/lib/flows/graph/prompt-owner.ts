@@ -12,6 +12,10 @@ import pino from "pino";
 import { decodeGatePromptCompletion } from "./gate-prompt-completion";
 import { assertGatePermissionResult } from "./gate-permission-resume";
 import {
+  gatePromptOperationKey,
+  type GatePromptOwner,
+} from "./gate-prompt-key";
+import {
   createGateResult,
   markGateFailed,
   markGatePassed,
@@ -49,13 +53,7 @@ import {
   PromptOwnerInvariantError,
 } from "@/lib/execution-host/prompt-owners";
 
-export type GatePromptOwner = Readonly<{
-  variant: "gate_skill" | "gate_ai";
-  nodeAttemptId: string;
-  gateId: string;
-  evaluationId: string;
-  promptOrdinal: number;
-}>;
+export { gatePromptOperationKey, type GatePromptOwner };
 
 /** A persisted command still owns the work. Only its application worker may
  * resolve it; an unavailable reader must not manufacture a failed gate.
@@ -70,10 +68,6 @@ export class FlowPromptContinuationPending extends MaisterError {
     });
     Object.setPrototypeOf(this, new.target.prototype);
   }
-}
-
-export function gatePromptOperationKey(owner: GatePromptOwner): string {
-  return `flow_node_attempt:${owner.variant}:${owner.evaluationId}:${owner.promptOrdinal}`;
 }
 
 export async function waitForGateApplication(

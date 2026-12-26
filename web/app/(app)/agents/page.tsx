@@ -6,9 +6,7 @@ import { getTranslations } from "next-intl/server";
 import { PageHeader } from "@/components/ui/page-header";
 import { AgentsPanel } from "@/components/settings/agents-panel";
 import { getSessionUser } from "@/lib/authz";
-import { getDb } from "@/lib/db/client";
-import { agents, projects } from "@/lib/db/schema";
-import { agentDefinitionArtifactPath } from "@/lib/agents/definition";
+import { loadPlatformAgentsCatalogView } from "@/lib/queries/platform-agents";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("agents");
@@ -20,7 +18,7 @@ export default async function AgentsPage(): Promise<ReactElement> {
   const t = await getTranslations("agents");
   const user = await getSessionUser();
   const isAdmin = user?.role === "admin";
-  const view = isAdmin ? await loadAgentsView() : null;
+  const view = isAdmin ? await loadPlatformAgentsCatalogView() : null;
 
   return (
     <div className="w-full">
@@ -37,38 +35,4 @@ export default async function AgentsPage(): Promise<ReactElement> {
       </div>
     </div>
   );
-}
-
-async function loadAgentsView() {
-  const db = getDb() as any;
-  const [agentRows, projectRows] = await Promise.all([
-    db.select().from(agents),
-    db.select().from(projects),
-  ]);
-
-  return {
-    // M34: explicit DTO projection — serialized dates, no raw rows.
-    agents: agentRows.map((row: any) => ({
-      id: row.id,
-      packageName: row.packageName,
-      versionLabel: row.versionLabel,
-      origin: row.origin,
-      name: row.name,
-      description: row.description,
-      runnerId: row.runnerId ?? null,
-      workspace: row.workspace,
-      mode: row.mode,
-      triggers: row.triggers,
-      riskTier: row.riskTier,
-      definitionPath: agentDefinitionArtifactPath(row.id),
-      enabled: row.enabled,
-      quarantinedAt: row.quarantinedAt
-        ? new Date(row.quarantinedAt).toISOString()
-        : null,
-      quarantineReason: row.quarantineReason ?? null,
-    })),
-    projects: projectRows
-      .filter((row: any) => !row.archivedAt)
-      .map((row: any) => ({ id: row.id, slug: row.slug, name: row.name })),
-  };
 }

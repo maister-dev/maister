@@ -22,6 +22,32 @@ const supervisorTsconfigPath = path.resolve(
   "tsconfig.json",
 );
 
+export const cycleGuard = {
+  plugins: { "import-x": importX },
+  languageOptions: { parser: tsParser, sourceType: "module" },
+  settings: {
+    "import-x/extensions": supervisorImportExtensions,
+    "import-x/external-module-folders": [
+      "node_modules",
+      "node_modules/@types",
+    ],
+    "import-x/parsers": {
+      "@typescript-eslint/parser": supervisorTsExtensions,
+    },
+    "import-x/resolver-next": [
+      createNodeResolver({
+        extensions: [...supervisorImportExtensions, ".json", ".node"],
+        tsconfig: {
+          configFile: supervisorTsconfigPath,
+        },
+      }),
+    ],
+  },
+  rules: {
+    "import-x/no-cycle": ["error", { ignoreExternal: true }],
+  },
+};
+
 export default defineConfig([
   globalIgnores([
     "**/dist",
@@ -50,24 +76,7 @@ export default defineConfig([
       sourceType: "module",
     },
 
-    settings: {
-      "import-x/extensions": supervisorImportExtensions,
-      "import-x/external-module-folders": [
-        "node_modules",
-        "node_modules/@types",
-      ],
-      "import-x/parsers": {
-        "@typescript-eslint/parser": supervisorTsExtensions,
-      },
-      "import-x/resolver-next": [
-        createNodeResolver({
-          extensions: [...supervisorImportExtensions, ".json", ".node"],
-          tsconfig: {
-            configFile: supervisorTsconfigPath,
-          },
-        }),
-      ],
-    },
+    settings: cycleGuard.settings,
 
     files: ["**/*.ts"],
 
@@ -126,15 +135,7 @@ export default defineConfig([
     },
   },
   {
-    files: [
-      "src/host-state.ts",
-      "src/host-state/**/*.ts",
-      "src/http-api.ts",
-      "src/http-api/**/*.ts",
-    ],
-
-    rules: {
-      "import-x/no-cycle": ["error", { maxDepth: 8, ignoreExternal: true }],
-    },
+    files: ["src/**/*.{ts,mjs}"],
+    ...cycleGuard,
   },
 ]);

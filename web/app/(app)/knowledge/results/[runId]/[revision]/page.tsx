@@ -2,7 +2,6 @@ import type { Metadata } from "next";
 import type { ReactElement } from "react";
 
 import Link from "next/link";
-import { eq } from "drizzle-orm";
 import { getTranslations } from "next-intl/server";
 
 import {
@@ -10,23 +9,12 @@ import {
   KnowledgeUnavailable,
   knowledgePanelClass,
 } from "@/components/brain/knowledge-view";
-import { RunFindingsPanel } from "@/components/runs/run-findings-panel";
 import { NativeInputInspectionPanel } from "@/components/runs/native-input-inspection";
+import { RunFindingsPanel } from "@/components/runs/run-findings-panel";
 import { PageHeader } from "@/components/ui/page-header";
 import { requireActiveSession } from "@/lib/authz";
-import { getDb } from "@/lib/db/client";
-import { runs } from "@/lib/db/schema";
-import { isMaisterError } from "@/lib/errors";
 import { knowledgeReferenceView } from "@/lib/brain/knowledge-ui";
-import { loadCompanyAssignmentInputForUser } from "@/lib/orchestrator/native-input-read";
-import {
-  loadRetainedResultForUser,
-  retainedResultRevision,
-} from "@/lib/run-results/retained-result";
-import {
-  authorizeProjectScratchRun,
-  isRunUnavailableError,
-} from "@/lib/scratch-runs/visibility";
+import { loadRetainedResultPageView } from "@/lib/run-results/retained-result-view";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("findings");
@@ -39,41 +27,15 @@ export default async function RetainedResultPage({
 }: {
   params: Promise<{ runId: string; revision: string }>;
 }): Promise<ReactElement> {
-  const user = await requireActiveSession();
-  const { runId, revision } = await params;
-  const t = await getTranslations("findings");
-  const run = await getTranslations("run");
-  const view = await knowledgeReferenceView(async () => {
-    const db = getDb();
-    const [runRow] = await db
-      .select({ runKind: runs.runKind })
-      .from(runs)
-      .where(eq(runs.id, runId));
-
-    if (runRow?.runKind === "scratch") {
-      try {
-        await authorizeProjectScratchRun(db, runId, user.id, "readBoard", {
-          authMode: "session",
-        });
-      } catch (err) {
-        if (
-          isRunUnavailableError(err) ||
-          (isMaisterError(err) && err.code === "UNAUTHORIZED")
-        ) {
-          return null;
-        }
-        throw err;
-      }
-    }
-    const input = await loadCompanyAssignmentInputForUser(db, user.id, runId);
-    // Final result admission rechecks company input/source authority after assembling both views.
-    const result = await loadRetainedResultForUser(db, user.id, {
-      runId,
-      revision: retainedResultRevision(revision),
-    });
-
-    return result ? { result, input } : null;
-  });
+  const [user, { runId, revision }, t, run] = await Promise.all([
+    requireActiveSession(),
+    params,
+    getTranslations("findings"),
+    getTranslations("run"),
+  ]);
+  const view = await knowledgeReferenceView(() =>
+    loadRetainedResultPageView(user.id, runId, revision),
+  );
 
   if (view.state === "unavailable" || view.value === null)
     return <KnowledgeUnavailable />;

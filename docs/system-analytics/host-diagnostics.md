@@ -175,7 +175,7 @@ sequenceDiagram
 | Class | Call sites |
 | ----- | ---------- |
 | `snapshot` | `getPlatformDiagnostics` (app chrome layout), `web/lib/mcp/readiness-host.ts` |
-| `fresh` (`refresh: true`) | `getFreshPlatformDiagnostics` (`/settings` default-runner reconcile), `web/app/api/admin/acp-runners/route.ts`, `web/app/api/admin/acp-runners/[runnerId]/route.ts`, `web/lib/execution-host/registrar.ts` (direct project runner admission), `web/lib/flows/graph/runner-graph.ts`, `web/lib/services/runs.ts`, and the `checkDiagnostics` / launch preflight callbacks that feed `assertReadOnlySessionEvidence` / `assertReadOnlySessionCreateEvidence`: `web/lib/agents/launch.ts`, `web/lib/agents/company-agent-launch.ts`, `web/lib/agents/company-flow-launch.ts`, `web/lib/agents/company-remote-workspace.ts`, `web/lib/execution-host/client.ts`, `web/lib/execution-host/owned-session-create.ts` |
+| `fresh` (`refresh: true`) | `getFreshPlatformDiagnostics` (`/settings` default-runner reconcile), `web/app/api/admin/acp-runners/route.ts`, `web/app/api/admin/acp-runners/[runnerId]/route.ts`, `web/lib/execution-host/registrar.ts` (direct project runner admission), `web/lib/flows/graph/runner/capabilities.ts`, `web/lib/services/runs/flow-launch-resolve.ts`, and the `checkDiagnostics` / launch preflight callbacks that feed `assertReadOnlySessionEvidence` / `assertReadOnlySessionCreateEvidence`: `web/lib/agents/admission.ts`, `web/lib/agents/company-agent-launch.ts`, `web/lib/agents/company-flow-launch.ts`, `web/lib/agents/company-remote-workspace.ts`, `web/lib/execution-host/client/bound-sessions.ts`, `web/lib/execution-host/owned-session-create.ts` |
 
 The `fresh` callers write runner readiness or record launch evidence, so they
 must describe the host as it is now. The `snapshot` callers only display or
@@ -226,6 +226,8 @@ pre-check readiness.
 - Readiness writer: [ACP runners](acp-runners.md).
 - Source: `supervisor/src/diagnostics-cache.ts`, `supervisor/src/http-api.ts`,
   `web/lib/supervisor-client.ts`, `web/lib/execution-host/client.ts`,
+  `web/lib/execution-host/client/bound-sessions.ts`,
+  `web/lib/execution-host/client/host-admin.ts`,
   `web/lib/execution-host/platform-status.ts`.
 - Tests: `supervisor/src/__tests__/diagnostics-cache.test.ts`,
   `supervisor/src/__tests__/diagnostics-route.integration.test.ts`,

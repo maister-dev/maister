@@ -1,31 +1,15 @@
-import type { Db } from "@/lib/execution-host/db";
 import type { ReactElement, ReactNode } from "react";
 
-import { eq } from "drizzle-orm";
 import { LinkIcon } from "@heroicons/react/24/outline";
 import { getLocale, getTranslations } from "next-intl/server";
 import { notFound, redirect } from "next/navigation";
 
-import { readServerClockMs } from "@/lib/server-clock";
-import { getDb } from "@/lib/db/client";
-import { scratchRuns } from "@/lib/db/schema";
-import {
-  listProductArtifactLinks,
-  readPinnedProductArtifact,
-  type ProductArtifactLink,
-} from "@/lib/product-workspace/artifact-read";
-import { RunKnowledgeNavigation } from "@/components/brain/run-knowledge-navigation";
 import { LessonExtraction } from "@/components/brain/lesson-extraction";
-import { isSettledRunStatus } from "@/lib/runs/run-status-sets";
-import { loadRunPublicResult } from "@/lib/runs/run-result-dto";
+import { RunKnowledgeNavigation } from "@/components/brain/run-knowledge-navigation";
 import { ScratchResultWorkspace } from "@/components/product-workspace/scratch-result-workspace";
-import { loadProductTaskHandoff } from "@/lib/product-workspace/task-material";
-import { getWorkspaceMode } from "@/lib/product-workspace/preferences";
-import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import { LiveRunInspector } from "@/components/runs/live-run-inspector";
 import {
   type RunInspectorAction,
-  type RunInspectorChangeSummary,
   type RunInspectorLabels,
 } from "@/components/runs/run-inspector";
 import { RunOutcome } from "@/components/runs/run-outcome";
@@ -42,41 +26,19 @@ import RunDiff, { type RunDiffLabels } from "@/components/workbench/run-diff";
 import { WorkbenchPanel } from "@/components/workbench/workbench-panel";
 import { type WorkbenchTabsLabels } from "@/components/workbench/workbench-tabs";
 import { getSessionUser } from "@/lib/authz";
-import { isMaisterError } from "@/lib/errors";
 import { worktreesRoot } from "@/lib/instance-config";
 import { formatRunWorktreePath } from "@/lib/project-path-display";
-import { getRunCostSummary, getRunDetail } from "@/lib/queries/run";
-import {
-  assertRunKnowledgeDisclosure,
-  isRunKnowledgeUnavailable,
-} from "@/lib/brain/knowledge-run-disclosure";
-import { getRunChangeSummary } from "@/lib/runs/change-summary";
+import { loadScratchRunLayoutData } from "@/lib/queries/scratch-run-layout";
 import { buildCostSummaryFacts } from "@/lib/runs/cost-summary-facts";
 import { formatRunDuration } from "@/lib/runs/live-inspector";
-import {
-  buildScratchSessionFlowSummary,
-  getScratchSessionSummary,
-} from "@/lib/scratch-runs/session-summary";
-import {
-  authorizeProjectScratchRun,
-  isRunUnavailableError,
-} from "@/lib/scratch-runs/visibility";
+import { isSettledRunStatus } from "@/lib/runs/run-status-sets";
+import { buildScratchSessionFlowSummary } from "@/lib/scratch-runs/session-summary";
+import { readServerClockMs } from "@/lib/server-clock";
 
 type LayoutProps = {
   children: ReactNode;
   params: Promise<{ runId: string }>;
 };
-
-function unavailableChangeSummary(reason: string): RunInspectorChangeSummary {
-  return {
-    fileCount: 0,
-    additions: 0,
-    deletions: 0,
-    unavailable: true,
-    unavailableReason: reason,
-    files: [],
-  };
-}
 
 // The persistent scratch-run detail boundary (M35 T3.1) — mirrors the
 // /runs/[runId] shape: the conversation is the primary center, the shared run
@@ -94,108 +56,45 @@ export default async function ScratchRunDetailLayout({
 
   if (!user) redirect("/login");
 
-  const authorizeRead = async () => {
-    try {
-      return await authorizeProjectScratchRun(
-        getDb() as unknown as Db,
-        runId,
-        user.id,
-        "readScratchRun",
-      );
-    } catch (err) {
-      if (
-        isRunUnavailableError(err) ||
-        (isMaisterError(err) && err.code === "UNAUTHORIZED")
-      ) {
-        notFound();
-      }
-      throw err;
-    }
-  };
-  const auth = await authorizeRead();
-
-  const { visibility, linkedTaskId, isOwn } = auth;
-  const role = auth.access?.role;
-
-  if (!role || visibility === null) notFound();
-  const canAct = role === "owner" || role === "admin" || role === "member";
-
-  const detail = await getRunDetail(runId);
-
-  if (!detail || detail.runKind !== "scratch") notFound();
-
-  const [t, tWorkbench, tScratch, locale] = await Promise.all([
+  const [t, tWorkbench, tScratch, tCommon, locale] = await Promise.all([
     getTranslations("run"),
     getTranslations("workbench"),
     getTranslations("scratch"),
+    getTranslations("common"),
     getLocale(),
   ]);
-  const costSummary = await getRunCostSummary(detail.runId);
 
-  let changeSummary: RunInspectorChangeSummary | null = null;
+  const data = await loadScratchRunLayoutData(
+    user,
+    runId,
+    t("inspectorUnavailable"),
+  );
 
-  try {
-    changeSummary = await getRunChangeSummary({
-      runId: detail.runId,
-      scope: "run",
-    });
-  } catch (err) {
-    if (!isMaisterError(err)) throw err;
+  if (!data) notFound();
 
-    changeSummary = unavailableChangeSummary(t("inspectorUnavailable"));
-  }
+  const {
+    auth,
+    visibility,
+    linkedTaskId,
+    isOwn,
+    canAct,
+    detail,
+    costSummary,
+    changeSummary,
+    session,
+    lessonAudience,
+    lessonResult,
+    productPresentation,
+    productRunner,
+    artifactLinks,
+    handoff,
+    followupSource,
+    basedOn,
+  } = data;
 
-  const [session, mode] = await Promise.all([
-    getScratchSessionSummary(detail.runId),
-    getWorkspaceMode(user.id),
-  ]);
-  const lessonAudience =
-    canAct && visibility === "project"
-      ? "project"
-      : canAct && visibility === "private" && isOwn
-        ? "personal"
-        : undefined;
-  const lessonResult = lessonAudience
-    ? await loadRunPublicResult(getDb(), runId, {
-        kind: "user",
-        userId: user.id,
-      })
-    : null;
-  const productPresentation = mode === "product" && role !== "viewer";
   const productText = productPresentation
     ? await getTranslations("productWorkspace")
     : null;
-  const productRunner = productPresentation
-    ? (await loadActiveRunSession(getDb(), detail.runId))?.runnerSnapshot
-    : null;
-  const artifactLinks = productPresentation
-    ? await listProductArtifactLinks(detail.runId)
-    : [];
-  const handoff =
-    productPresentation && detail.projectId
-      ? await loadProductTaskHandoff(detail.projectSlug, detail.runId)
-      : undefined;
-  const [followup] = await getDb()
-    .select({ source: scratchRuns.productSource })
-    .from(scratchRuns)
-    .where(eq(scratchRuns.runId, detail.runId));
-  let basedOn: ProductArtifactLink | null = null;
-
-  if (productPresentation && followup?.source) {
-    try {
-      basedOn = await readPinnedProductArtifact(
-        followup.source.runId,
-        followup.source.revisionId,
-      );
-    } catch (err) {
-      if (
-        !isRunUnavailableError(err) &&
-        (!isMaisterError(err) || err.code !== "UNAUTHORIZED")
-      ) {
-        throw err;
-      }
-    }
-  }
   const runnerLabel =
     productPresentation && productRunner
       ? [productRunner.id, productRunner.model, session?.reasoningEffort]
@@ -239,7 +138,6 @@ export default async function ScratchRunDetailLayout({
     evidence: tWorkbench("tab.evidence"),
     timeline: tWorkbench("tab.timeline"),
   };
-  const tCommon = await getTranslations("common");
   const workbenchFilesLabels: FileTreeLabels = {
     empty: tWorkbench("files.empty"),
     loadError: tWorkbench("files.loadError"),
@@ -321,20 +219,6 @@ export default async function ScratchRunDetailLayout({
   const promoteTargetBranch =
     detail.worktreePath && !detail.addressedCheckout ? targetBranch : null;
   const shellSubtitle = `${t("eyebrow")} / ${detail.projectSlug}`;
-
-  if (followup?.source) {
-    try {
-      await assertRunKnowledgeDisclosure(
-        getDb(),
-        { kind: "user", userId: user.id },
-        runId,
-      );
-    } catch (error) {
-      if (isRunKnowledgeUnavailable(error)) notFound();
-      throw error;
-    }
-  }
-  await authorizeRead();
 
   return (
     <RunStreamProvider runId={detail.runId} runStatus={detail.status}>
@@ -462,15 +346,15 @@ export default async function ScratchRunDetailLayout({
             isOwn={isOwn}
             lessonAudience={lessonAudience}
             links={artifactLinks}
-            linkedMediaRunId={followup?.source?.runId}
+            linkedMediaRunId={followupSource?.runId}
             productPresentation={productPresentation}
             runId={detail.runId}
             runnerLabel={runnerLabel}
           >
-            {productText && basedOn && followup?.source ? (
+            {productText && basedOn && followupSource ? (
               <a
                 className="mb-2 inline-block text-xs underline"
-                href={`/product/shared/${followup.source.runId}?artifact=${basedOn.revisionId}`}
+                href={`/product/shared/${followupSource.runId}?artifact=${basedOn.revisionId}`}
               >
                 {productText("basedOn", {
                   name: basedOn.title,

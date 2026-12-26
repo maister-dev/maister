@@ -1450,7 +1450,22 @@ from `message`, and fall back to localized per-code copy for unknown reasons.
 | EXECUTOR_UNAVAILABLE | `event_outbox_backpressure` | The execution host refused the answer at its hard outbox bound; the answer is saved (ADR-183 D-M6). | Retry delivery once the host catches up. | 503 |
 
 The `session_checkpointed` token belongs to the **host's** 410; web converts
-that arm to 202 and never exposes it as a terminal HITL refusal. The host's
+that arm to 202 and never exposes it as a terminal HITL refusal. Interactive
+parked-agent permission resumes (`runAgentIdleResume`) share the transactional
+`HPL-02` host-capacity check and savepoint-guarded slot reservation with
+background idle resumes (`claimAgentResumeSlot`), deferring to `202`
+(`NeedsInputIdle`) without burning an epoch when the host is occupied while
+preserving the HTTP `503` (`EXECUTOR_UNAVAILABLE`) retryable response when the
+assigned placement host is offline. Loss of the delivery lease at either the
+capacity check or slot reservation records `delivery_unavailable` on the saved
+answer. Background attempts keep their queue position while the host is offline.
+
+For [external token calls](external-operations.md), the idle-resume transaction
+records one audit row for each 202, including a retry while another permission
+choice is outstanding. A pending answer consumes no slot. Completing the set of
+choices can resume the turn only once. An unavailable host gets no success audit.
+
+The host's
 two other 410 reasons — `session_ended` (the child crashed or exited) and
 `permission_not_pending` (a live session with no such deferred) — map to 409
 `session_ended` and 410 `permission_not_pending` above (Implemented). **The
@@ -1658,7 +1673,9 @@ remains unchanged.
 
 - **Preview** — side-effect-free `POST /api/runs/{runId}/hitl/{hitlRequestId}/review-feedback-preview`.
   URL ids locate rows; actor, project, Flow target, comments variable, workspace,
-  threads, and chat are server-derived.
+  threads, and chat are server-derived. The UI scopes the preview, errors and
+  fingerprints to the Run and request. Replacing the card discards its dialog.
+  Late responses cannot populate or refresh the next request's preview.
 - **Fresh claim** — a session response with opaque review-source and feedback
   fingerprints, valid only for `response.decision = rework`.
 - **Canonical retry** — stored response equality is structural (object-key

@@ -45,7 +45,8 @@ import {
 } from "@/lib/domain-events/taxonomy";
 import { isMaisterErrorCode } from "@/lib/errors-core";
 import { emitDelegatedReviewIfChild } from "@/lib/runs/delegated-review-emit";
-import { mintPlacement, releaseAssignmentForRun } from "@/lib/execution-host";
+import { releaseAssignmentForRun } from "@/lib/execution-host/assignments";
+import { mintPlacement } from "@/lib/execution-host/placement";
 import {
   readHostCapacityWaitReason,
   reserveRunHostCapacity,
@@ -68,11 +69,8 @@ import {
   authorizeNodePermissionContinuation,
   consumeUndeliveredFlowPermission,
 } from "@/lib/flows/graph/permission-resume";
-import {
-  countLiveRuns,
-  effectivePoolCap,
-  takeSchedulerLock,
-} from "@/lib/scheduler";
+import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { admitCompletedAgentResume } from "@/lib/agents/resume";
 import {
   readAgentPermissionResume,

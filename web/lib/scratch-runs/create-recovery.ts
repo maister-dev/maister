@@ -21,7 +21,7 @@ import {
   SessionCreatePending,
   readOwnedCreateContinuation,
 } from "@/lib/execution-host/owned-session-create";
-import { isFencedError } from "@/lib/execution-host/deliverer";
+import { isFencedError } from "@/lib/execution-host/deliverer-policy";
 
 const log = pino({
   name: "scratch-create-recovery",

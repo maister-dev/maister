@@ -1,0 +1,605 @@
+import "server-only";
+
+import type { DelegationBounds } from "@/lib/run-results/types";
+import type { Db as HostDb } from "@/lib/execution-host/db";
+import type { SchedulerPool } from "@/lib/scheduler/capacity";
+import type { SQL } from "drizzle-orm";
+
+import {
+  and,
+  asc,
+  count,
+  eq,
+  inArray,
+  isNotNull,
+  ne,
+  sql,
+} from "drizzle-orm";
+
+import {
+  projects,
+  runs,
+  taskLaunchIntents,
+  taskLaunchRequests,
+  tasks,
+} from "@/lib/db/schema";
+import { isMaisterError, MaisterError } from "@/lib/errors";
+import { getLatestAssignment } from "@/lib/execution-host/assignments";
+import { hasActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
+import { currentFlowQuestionResumeEligible } from "@/lib/execution-host/flow-question-source";
+import {
+  previewRetainedHostSlot,
+  reserveRunHostCapacity,
+} from "@/lib/execution-host/host-capacity";
+import { previewFreshTaskLaunchHost } from "@/lib/execution-host/project-placement";
+import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-preparation";
+import { resolveNodeRecoverInfo } from "@/lib/flows/graph/current-node-kind";
+import { loadActiveRunSession } from "@/lib/runs/active-run-session";
+import { resolveNodeResumeSessionId } from "@/lib/runs/node-resume-session";
+import {
+  SETTLED_RUN_STATUSES,
+  SLOT_HOLDING_RUN_STATUSES,
+} from "@/lib/runs/run-status-sets";
+import { automaticProjectFootprintSql } from "@/lib/scheduler/c2-eligibility";
+import {
+  countLiveRuns,
+  effectivePoolCap,
+  POOL_RUN_KINDS,
+} from "@/lib/scheduler/capacity";
+import { assignmentBudgetAllowsDispatchSql } from "@/lib/specialist-assignments/delegated-budget";
+import {
+  CLASS_RANK,
+  orderAdmissions,
+  priorityWeightSql,
+  type AdmissionCandidate,
+} from "@/lib/tasks/admission-selector";
+import { weightOf, type TaskPriority } from "@/lib/tasks/criticality";
+import { resolveAutoReserve } from "@/lib/tasks/queue-settings";
+
+export const pendingWaitColumn = (column: "id" | "queued_at") =>
+  sql`(SELECT w.${sql.identifier(column)} FROM run_waits w WHERE w.run_id=runs.id AND w.resume_state='queued' ORDER BY w.queued_at DESC LIMIT 1)`;
+
+export const queuedWaitHostIsReady = (db: HostDb) => sql`(
+  ${pendingWaitColumn("id")} IS NULL OR EXISTS (
+    SELECT 1 FROM execution_assignments a
+    JOIN execution_hosts h ON h.id = a.execution_host_id
+    WHERE a.id=runs.execution_assignment_id AND a.run_id=runs.id
+      AND a.state='released' AND (
+        a.released_reason='waiting_condition' OR (
+          a.released_reason='sync_finished' AND EXISTS (
+            SELECT 1 FROM run_waits w
+            JOIN node_attempts n ON n.id=w.node_attempt_id AND n.run_id=w.run_id
+            WHERE w.id=${pendingWaitColumn("id")} AND w.condition_kind='pr'
+              AND n.finish_continuation->'prConflict'->>'waitId'=w.id
+          )
+        )
+      )
+      AND h.retired_at IS NULL AND (
+        (h.kind <> 'outbound' AND h.readiness='ready') OR
+        (h.kind = 'outbound' AND ${hasActiveDeliveryLease(db, sql`h.id`, ["sendWorkspaceWorkload"])})
+      )
+  )
+)`;
+
+export const queuedRunFifo = sql`coalesce(${pendingWaitColumn("queued_at")}, ${runs.startedAt})`;
+
+// M37 Phase 10 (ADR-099): one active WRITER per shared worktree.
+export async function sharedWriterSiblingActive(
+  tx: HostDb,
+  rootRunId: string,
+  excludeRunId: string,
+): Promise<boolean> {
+  const rows = await tx
+    .select({ count: count() })
+    .from(runs)
+    .where(
+      and(
+        eq(runs.rootRunId, rootRunId),
+        eq(runs.workspaceMode, "shared"),
+        ne(runs.id, excludeRunId),
+        inArray(runs.status, [...SLOT_HOLDING_RUN_STATUSES]),
+      ),
+    );
+
+  return Number(rows[0]?.count ?? 0) > 0;
+}
+
+// ADR-165 (D7/T6.3): the per-orchestrator ACTIVE-CHILDREN cap.
+export async function orchestratorActiveChildrenAtCap(
+  tx: HostDb,
+  parentRunId: string,
+  excludeRunId: string,
+): Promise<{ atCap: boolean; active: number; cap: number } | null> {
+  const parentRows = await tx
+    .select({ delegationBounds: runs.delegationBounds })
+    .from(runs)
+    .where(eq(runs.id, parentRunId));
+  const cap =
+    (parentRows[0]?.delegationBounds as DelegationBounds | null)
+      ?.maxActiveChildren ?? null;
+
+  if (cap === null) return null;
+
+  const rows = await tx
+    .select({ count: count() })
+    .from(runs)
+    .where(
+      and(
+        eq(runs.parentRunId, parentRunId),
+        ne(runs.id, excludeRunId),
+        inArray(runs.status, [...SLOT_HOLDING_RUN_STATUSES]),
+      ),
+    );
+  const active = Number(rows[0]?.count ?? 0);
+
+  return { atCap: active >= cap, active, cap };
+}
+
+/** Filter stable slot exclusions before the bounded C1/C3 window. */
+export function queuedRunHasAvailableSlots(): SQL<boolean> {
+  const holdingStatuses = sql.join(
+    SLOT_HOLDING_RUN_STATUSES.map((status) => sql`${status}`),
+    sql`, `,
+  );
+
+  return sql<boolean>`(
+    ${runs.workspaceMode} IS DISTINCT FROM 'shared'
+    OR ${runs.rootRunId} IS NULL
+    OR NOT EXISTS (
+      SELECT 1 FROM runs sibling
+      WHERE sibling.root_run_id = ${runs.rootRunId}
+        AND sibling.workspace_mode = 'shared'
+        AND sibling.id <> ${runs.id}
+        AND sibling.status IN (${holdingStatuses})
+    )
+  ) AND NOT EXISTS (
+    SELECT 1 FROM runs parent
+    WHERE parent.id = ${runs.parentRunId}
+      AND parent.delegation_bounds->>'maxActiveChildren' IS NOT NULL
+      AND (
+        SELECT count(*) FROM runs child
+        WHERE child.parent_run_id = parent.id
+          AND child.id <> ${runs.id}
+          AND child.status IN (${holdingStatuses})
+      ) >= (parent.delegation_bounds->>'maxActiveChildren')::integer
+  ) AND (${assignmentBudgetAllowsDispatchSql(sql`runs.id`)})`;
+}
+
+export function scratchPreCreateReadySql(runId: SQL): SQL {
+  return sql`(${runs.runKind} <> 'scratch' OR EXISTS (
+    SELECT 1 FROM scratch_runs sr
+    WHERE sr.run_id = ${runId}
+      AND sr.pre_create_stage = 'ready_for_create'
+      AND (sr.pre_create_deadline_at IS NULL OR sr.pre_create_deadline_at > clock_timestamp())
+  ))`;
+}
+
+export function pendingContinuationAvailable(db: HostDb, pool: SchedulerPool) {
+  return and(
+    eq(runs.status, "Pending"),
+    workspacePreparationReadySql(sql`runs.id`),
+    scratchPreCreateReadySql(sql`runs.id`),
+    sql`(${runs.taskLaunchIntentId} IS NULL OR EXISTS (SELECT 1 FROM task_launch_intents continuation WHERE continuation.id=${runs.taskLaunchIntentId} AND continuation.dispatch_committed_at IS NOT NULL))`,
+    inArray(runs.runKind, POOL_RUN_KINDS[pool]),
+    queuedRunHasAvailableSlots(),
+    queuedWaitHostIsReady(db),
+  );
+}
+
+export function pendingContinuationOrder() {
+  return [
+    sql`${priorityWeightSql(tasks.priority)} desc`,
+    asc(queuedRunFifo),
+    asc(runs.id),
+  ] as const;
+}
+
+// ADR-175: the resume handle a queued promotion should carry.
+export async function resumeHandleForQueuedRun(
+  tx: HostDb,
+  runId: string,
+): Promise<string | null> {
+  const rows = await tx
+    .select({
+      currentStepId: runs.currentStepId,
+      resumeTargetStepId: runs.resumeTargetStepId,
+      resumeStartedAt: runs.resumeStartedAt,
+      flowId: runs.flowId,
+      flowRevisionId: runs.flowRevisionId,
+    })
+    .from(runs)
+    .where(eq(runs.id, runId));
+  const row = rows[0];
+  const target = row?.currentStepId ?? row?.resumeTargetStepId ?? null;
+
+  if (!row || !row.resumeStartedAt || !target)
+    return (await loadActiveRunSession(tx, runId))?.acpSessionId ?? null;
+
+  const { sessionName } = await resolveNodeRecoverInfo(tx, {
+    flowRevisionId: row.flowRevisionId,
+    flowId: row.flowId,
+    stepId: target,
+  });
+
+  return resolveNodeResumeSessionId(tx, {
+    runId,
+    nodeId: target,
+    sessionName,
+  });
+}
+
+/** Version/lease churn is not progress if the same accepted request remains immediately eligible. */
+export async function taskLaunchPromotionOutcome(
+  db: HostDb,
+  intentId: string,
+): Promise<{ promotedRunId: string | null; taskLaunchProgress: boolean }> {
+  const [current] = await db
+    .select({
+      runId: taskLaunchIntents.runId,
+      progressed: sql<boolean>`coalesce(
+        ${taskLaunchIntents.dispatchCommittedAt} IS NOT NULL
+        OR ${taskLaunchIntents.state} NOT IN ('queued','preparing','run_bound')
+        OR ${taskLaunchIntents.state} IN ('queued','run_bound') AND ${taskLaunchIntents.dueAt}>clock_timestamp()
+        OR ${taskLaunchIntents.state}='preparing' AND ${taskLaunchIntents.leaseExpiresAt}>clock_timestamp()
+        OR ${taskLaunchIntents.state}='run_bound' AND ${taskLaunchIntents.settingsSnapshot}->>'kind'='agent'
+          AND EXISTS(SELECT 1 FROM runs preparing_agent WHERE preparing_agent.id=${taskLaunchIntents.runId}
+            AND preparing_agent.status='Running'), false)`,
+    })
+    .from(taskLaunchIntents)
+    .where(eq(taskLaunchIntents.id, intentId));
+
+  return {
+    promotedRunId: current?.runId ?? null,
+    taskLaunchProgress: !current || current.progressed,
+  };
+}
+
+export async function assertPromotedHostCapacity(
+  tx: HostDb,
+  runId: string,
+): Promise<void> {
+  const reason = await reserveRunHostCapacity(tx, runId);
+
+  if (reason)
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "The selected execution host cannot reserve a slot",
+      {
+        details: { reason, runId },
+      },
+    );
+}
+
+export type HostSlot = Readonly<{
+  hostId: string;
+  occupied: number;
+  total: number;
+}>;
+
+export type AcceptedPoolRow = {
+  id: string;
+  priority: TaskPriority | null;
+  acceptedAt: Date;
+};
+
+export function createPromotionCandidateReaders(args: {
+  tx: HostDb;
+  pool: "flow" | "agent";
+  fullHosts: string[];
+  reservedC2: number;
+}) {
+  const { tx, pool, fullHosts, reservedC2 } = args;
+
+  const retainedOwnerCanRun = sql<boolean>`NOT EXISTS (
+    SELECT 1 FROM execution_assignments retained
+    JOIN execution_hosts owner ON owner.id = retained.execution_host_id
+    WHERE retained.id = (
+      SELECT latest.id FROM execution_assignments latest
+      WHERE latest.run_id = ${runs.id} ORDER BY latest.epoch DESC LIMIT 1
+    ) AND (
+      owner.retired_at IS NOT NULL
+      OR (owner.kind = 'outbound' AND NOT ${hasActiveDeliveryLease(tx, sql`owner.id`)})
+      OR (
+        (owner.id = ANY(${sql.param(fullHosts)}::text[]) OR EXISTS (
+          SELECT 1 FROM execution_host_enrollments enrollment
+          WHERE enrollment.host_id = owner.id AND enrollment.drain_requested_at IS NOT NULL
+        ) OR EXISTS (
+          SELECT 1 FROM execution_host_pressure pressure WHERE pressure.execution_host_id = owner.id
+        ))
+        AND NOT (retained.state = 'active' AND EXISTS (
+          SELECT 1 FROM execution_host_slot_reservations slot WHERE slot.assignment_id = retained.id
+        ))
+      )
+    )
+  )`;
+
+  async function readContinuations(
+    targetPool: SchedulerPool,
+    poolCap: number,
+  ): Promise<AdmissionCandidate[]> {
+    const c1rows = await tx
+      .select({
+        id: runs.id,
+        runKind: runs.runKind,
+        companyId: runs.companyId,
+        workspaceMode: runs.workspaceMode,
+        rootRunId: runs.rootRunId,
+        parentRunId: runs.parentRunId,
+        priority: tasks.priority,
+        startedAt: runs.startedAt,
+        resumeStartedAt: runs.resumeStartedAt,
+        projectId: runs.projectId,
+        waitId: pendingWaitColumn("id").mapWith((v) =>
+          typeof v === "string" ? v : null,
+        ),
+        waitQueuedAt: pendingWaitColumn("queued_at").mapWith(runs.startedAt),
+      })
+      .from(runs)
+      .leftJoin(tasks, eq(runs.taskId, tasks.id))
+      .where(
+        and(pendingContinuationAvailable(tx, targetPool), retainedOwnerCanRun),
+      )
+      .orderBy(...pendingContinuationOrder())
+      .limit(Math.max(1, poolCap));
+
+    const c3rows = await tx
+      .select({
+        id: runs.id,
+        runKind: runs.runKind,
+        companyId: runs.companyId,
+        workspaceMode: runs.workspaceMode,
+        rootRunId: runs.rootRunId,
+        parentRunId: runs.parentRunId,
+        priority: tasks.priority,
+        resumeRequestedAt: runs.resumeRequestedAt,
+      })
+      .from(runs)
+      .leftJoin(tasks, eq(runs.taskId, tasks.id))
+      .where(
+        and(
+          eq(runs.status, "NeedsInputIdle"),
+          isNotNull(runs.resumeRequestedAt),
+          currentFlowQuestionResumeEligible(tx),
+          inArray(runs.runKind, POOL_RUN_KINDS[targetPool]),
+          sql`(${tasks.id} IS NULL OR ${tasks.queuePaused} = false)`,
+          queuedRunHasAvailableSlots(),
+          retainedOwnerCanRun,
+        ),
+      )
+      .orderBy(
+        sql`${priorityWeightSql(tasks.priority)} desc`,
+        asc(runs.resumeRequestedAt),
+      )
+      .limit(Math.max(1, poolCap));
+
+    return [
+      ...c1rows.map((r) => ({
+        cls: "C1" as const,
+        priority: r.priority as TaskPriority | null,
+        fifoMs: r.waitQueuedAt?.getTime() ?? r.startedAt?.getTime() ?? 0,
+        ref: {
+          runId: r.id,
+          runKind: r.runKind,
+          companyId: r.companyId,
+          workspaceMode: r.workspaceMode,
+          rootRunId: r.rootRunId,
+          parentRunId: r.parentRunId,
+          resumeStartedAt: r.resumeStartedAt,
+          waitId: r.waitId,
+          projectId: r.projectId,
+        },
+      })),
+      ...c3rows.map((r) => ({
+        cls: "C3" as const,
+        priority: r.priority as TaskPriority | null,
+        fifoMs: r.resumeRequestedAt?.getTime() ?? 0,
+        ref: {
+          runId: r.id,
+          runKind: r.runKind,
+          companyId: r.companyId,
+          workspaceMode: r.workspaceMode,
+          rootRunId: r.rootRunId,
+          parentRunId: r.parentRunId,
+        },
+      })),
+    ];
+  }
+
+  const selfPreparation = sql`CASE WHEN ${taskLaunchIntents.state} IN ('preparing','run_bound') AND ${taskLaunchIntents.preparationIdentity} IS NOT NULL THEN 1 ELSE 0 END`;
+  const pinnedHost = sql`coalesce(${taskLaunchIntents.effectiveExecutionHostId},
+    (SELECT request.policy_host_id FROM task_launch_requests request WHERE request.id=${taskLaunchIntents.id}))`;
+  const settledStatuses = sql.join(
+    SETTLED_RUN_STATUSES.map((status) => sql`${status}`),
+    sql`, `,
+  );
+  const fullPinOrder = sql`CASE WHEN ${taskLaunchIntents.preparationIdentity} IS NULL
+    AND ${taskLaunchIntents.runId} IS NULL
+    AND ${pinnedHost}=ANY(${sql.param(fullHosts)}::text[]) THEN 1 ELSE 0 END`;
+
+  async function acceptedInPool(
+    budget: Readonly<{ pool: "flow" | "agent"; live: number; cap: number }>,
+  ): Promise<AcceptedPoolRow[]> {
+    const rows = await tx
+      .select({
+        id: taskLaunchIntents.id,
+        priority: tasks.priority,
+        acceptedAt: taskLaunchIntents.acceptedAt,
+      })
+      .from(taskLaunchIntents)
+      .innerJoin(tasks, eq(tasks.id, taskLaunchIntents.taskId))
+      .innerJoin(projects, eq(projects.id, taskLaunchIntents.projectId))
+      .where(
+        sql`(
+      ${taskLaunchIntents.state}='queued' AND ${taskLaunchIntents.dueAt}<=clock_timestamp()
+      OR ${taskLaunchIntents.state}='preparing' AND ${taskLaunchIntents.leaseExpiresAt}<=clock_timestamp()
+      OR ${taskLaunchIntents.state}='run_bound' AND ${taskLaunchIntents.dispatchCommittedAt} IS NULL AND ${taskLaunchIntents.dueAt}<=clock_timestamp()
+    ) AND ${taskLaunchIntents.settingsSnapshot}->>'kind'=${budget.pool}
+      AND NOT (${taskLaunchIntents.state}='run_bound' AND EXISTS (
+        SELECT 1 FROM runs settled WHERE settled.id=${taskLaunchIntents.runId} AND settled.status IN (${settledStatuses})))
+      AND NOT (${taskLaunchIntents.settingsSnapshot}->>'kind'='agent'
+        AND ${taskLaunchIntents.state}='run_bound' AND EXISTS (
+          SELECT 1 FROM runs preparing_agent WHERE preparing_agent.id=${taskLaunchIntents.runId}
+            AND preparing_agent.status='Running'))
+      AND (${selfPreparation}>0 OR (${budget.live + reservedC2}-${selfPreparation}<${budget.cap}
+      AND (${taskLaunchIntents.basis}->>'kind'<>'automatic' OR ${taskLaunchIntents.settingsSnapshot}->>'kind'='agent' OR ${taskLaunchIntents.settingsSnapshot} ? 'serverExecution' OR (
+        ${budget.live + reservedC2}-${selfPreparation}<${budget.cap - resolveAutoReserve()}
+        AND (${projects.taskQueueSettings}->>'maxInFlightAuto' IS NULL OR
+          ${automaticProjectFootprintSql(sql`${taskLaunchIntents.projectId}`)}-${selfPreparation}<(${projects.taskQueueSettings}->>'maxInFlightAuto')::integer)
+      ))))`,
+      )
+      .orderBy(
+        ...(fullHosts.length ? [fullPinOrder] : []),
+        sql`${priorityWeightSql(tasks.priority)} desc`,
+        asc(taskLaunchIntents.acceptedAt),
+        asc(taskLaunchIntents.id),
+      )
+      .limit(100);
+
+    return rows.map((row) => ({
+      id: row.id,
+      priority: row.priority as TaskPriority | null,
+      acceptedAt: row.acceptedAt,
+    }));
+  }
+
+  const acceptedCandidates = (rows: AcceptedPoolRow[]): AdmissionCandidate[] =>
+    rows.map((row) => ({
+      cls: "C1",
+      priority: row.priority,
+      fifoMs: row.acceptedAt.getTime(),
+      ref: { intentId: row.id },
+    }));
+
+  async function previewIntent(
+    intent: typeof taskLaunchIntents.$inferSelect,
+  ): Promise<HostSlot | undefined> {
+    const [request] = await tx
+      .select()
+      .from(taskLaunchRequests)
+      .where(eq(taskLaunchRequests.id, intent.id));
+
+    if (!request) return undefined;
+    try {
+      return await previewFreshTaskLaunchHost(tx, intent, request);
+    } catch (error) {
+      if (!isMaisterError(error)) throw error;
+
+      return undefined;
+    }
+  }
+
+  async function previewRetention(
+    candidate: AdmissionCandidate,
+  ): Promise<HostSlot | undefined> {
+    const { runId, companyId, runKind } = candidate.ref;
+
+    if (
+      typeof runId !== "string" ||
+      companyId !== null ||
+      (runKind !== "flow" && runKind !== "agent")
+    )
+      return undefined;
+    const placed = await getLatestAssignment(tx, runId);
+
+    if (!placed || placed.state !== "released") return undefined;
+
+    return previewRetainedHostSlot(tx, placed.executionHostId);
+  }
+
+  const peerPool: "flow" | "agent" = pool === "flow" ? "agent" : "flow";
+
+  async function readPeerHead() {
+    const { cap: peerCap, fence: peerFence } = await effectivePoolCap(
+      tx,
+      peerPool,
+    );
+
+    if (peerFence) return undefined;
+    const live = await countLiveRuns(tx, peerPool);
+
+    if (live >= peerCap) return undefined;
+    const candidates = orderAdmissions([
+      ...acceptedCandidates(
+        await acceptedInPool({ pool: peerPool, live, cap: peerCap }),
+      ),
+      ...(await readContinuations(peerPool, peerCap)),
+    ]);
+
+    for (const peer of candidates) {
+      let host: HostSlot | undefined;
+
+      if (typeof peer.ref.intentId === "string") {
+        const [intent] = await tx
+          .select()
+          .from(taskLaunchIntents)
+          .where(eq(taskLaunchIntents.id, peer.ref.intentId));
+
+        if (intent) host = await previewIntent(intent);
+      } else {
+        host = await previewRetention(peer);
+      }
+      if (host) return { peer, host };
+    }
+
+    return undefined;
+  }
+
+  let opposingHead: ReturnType<typeof readPeerHead> | undefined;
+
+  async function yieldLastSlotToPeer(
+    candidate: AdmissionCandidate,
+    host: HostSlot | undefined,
+  ): Promise<boolean> {
+    if (!host || host.occupied + 1 !== host.total) return false;
+    opposingHead ??= readPeerHead();
+    const contender = await opposingHead;
+
+    if (!contender || contender.host.hostId !== host.hostId) return false;
+    const delta =
+      weightOf(candidate.priority) - weightOf(contender.peer.priority);
+
+    if (delta) return delta < 0;
+    const rank = CLASS_RANK[candidate.cls] - CLASS_RANK[contender.peer.cls];
+
+    if (rank) return rank > 0;
+    const result = await tx.execute(sql`
+      SELECT awards.pool FROM (
+        SELECT debit.pool, debit.reserved_at, debit.intent_id AS id
+        FROM task_launch_host_reservations debit WHERE debit.host_id=${host.hostId}
+        UNION ALL
+        SELECT run.run_kind, debit.reserved_at, assignment.id
+        FROM execution_host_slot_reservations debit
+        JOIN execution_assignments assignment ON assignment.id=debit.assignment_id
+        JOIN runs run ON run.id=assignment.run_id
+        WHERE assignment.execution_host_id=${host.hostId} AND run.company_id IS NULL
+          AND run.run_kind IN ('flow','agent')
+          AND NOT EXISTS (SELECT 1 FROM task_launch_host_reservations first_debit WHERE first_debit.assignment_id=assignment.id)
+      ) awards ORDER BY awards.reserved_at DESC, awards.id DESC LIMIT 1
+    `);
+    const lastRow = result.rows[0];
+    const lastPool =
+      lastRow && (lastRow.pool === "flow" || lastRow.pool === "agent")
+        ? lastRow.pool
+        : null;
+
+    if (lastPool) return lastPool === pool;
+    const fifo = candidate.fifoMs - contender.peer.fifoMs;
+
+    return (
+      fifo > 0 ||
+      (fifo === 0 &&
+        String(candidate.ref.intentId ?? candidate.ref.runId).localeCompare(
+          String(contender.peer.ref.intentId ?? contender.peer.ref.runId),
+        ) > 0)
+    );
+  }
+
+  return {
+    readContinuations,
+    acceptedInPool,
+    acceptedCandidates,
+    previewIntent,
+    previewRetention,
+    yieldLastSlotToPeer,
+  };
+}

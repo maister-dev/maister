@@ -1,4 +1,4 @@
-import type { RawNodeOutputPayload } from "./node-output";
+import type { RawNodeOutputPayload } from "@/lib/flows/graph/cli-output-path";
 
 import { extractSentinelBlock } from "./node-output";
 

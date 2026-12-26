@@ -3,15 +3,17 @@
 import type { Root } from "react-dom/client";
 import type { TranscriptMessage } from "../transcript-view";
 
-import { act, createElement } from "react";
+import { act, createElement, useInsertionEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { NextIntlClientProvider } from "next-intl";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { TranscriptView } from "../transcript-view";
-
 import en from "@/messages/en.json";
 import ru from "@/messages/ru.json";
+
+import { TranscriptView } from "../transcript-view";
+import { replaceTranscriptUrl, useTranscriptRefresh } from "../transcript-url";
+import { writeDisclosure } from "../use-user-message-expansion";
 
 const labels = {
   thinking: "Thinking",
@@ -213,6 +215,38 @@ it("synchronizes independent scopes, nested disclosure, URL restoration and hist
   });
   expect(host.querySelectorAll("details[open]")).toHaveLength(3);
   expect(replace).toHaveBeenCalledTimes(1);
+});
+
+it("keeps local disclosures across other route refreshes but honors history traversal", async () => {
+  const canonical = window.location.href;
+
+  function RunView({ revision }: { revision: number }): null {
+    useTranscriptRefresh(() => {});
+
+    // A sibling refresh can commit a canonical URL without starting the
+    // Run's own transition. Next writes history before layout effects.
+    useInsertionEffect(() => {
+      if (revision) window.history.replaceState({ revision }, "", canonical);
+    }, [revision]);
+
+    return null;
+  }
+
+  await act(() => root.render(createElement(RunView, { revision: 0 })));
+  const open = writeDisclosure(canonical, "a", "message", true);
+
+  replaceTranscriptUrl(open);
+  for (const revision of [1, 2]) {
+    await act(() => root.render(createElement(RunView, { revision })));
+    expect(window.location.href).toBe(open.href);
+    expect(window.history.state).toEqual({ revision, retained: true });
+  }
+
+  window.history.replaceState({ revision: 3 }, "", canonical);
+  window.dispatchEvent(new PopStateEvent("popstate"));
+  await act(() => root.render(createElement(RunView, { revision: 3 })));
+  expect(window.location.href).toBe(canonical);
+  expect(window.history.state).toEqual({ revision: 3 });
 });
 
 it("restored bounded rows wait for explicit intent, share one load and copy full original text", async () => {

@@ -13,7 +13,7 @@ import {
   workspaceEvidenceDigest,
 } from "../../runtime/workspace-prepare";
 
-import { gitPolicy } from "./managed-remote";
+import { gitPolicy } from "./git-policy";
 import { SupervisorError } from "./types";
 
 export function repositoryGitPolicy(): readonly string[] {

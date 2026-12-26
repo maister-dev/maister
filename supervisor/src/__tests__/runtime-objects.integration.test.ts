@@ -676,7 +676,7 @@ describe("runtime object transport", () => {
     }
   });
 
-  it("resolves typed capability inputs without accepting a caller path or wrong object kind", async () => {
+  it("replays missing and wrong-kind capability refusals without blocking Run inventory after restart", async () => {
     const host = await bootHost({ runtimeRoot: await tempRoot() });
 
     booted.push(host);
@@ -713,39 +713,67 @@ describe("runtime object transport", () => {
       `${host.url}/sessions`,
       envelope("session.create", fence, payload),
     );
-    const invalidCreate = envelope("session.create", fence, {
-      ...payload,
-      capabilityProfileObjectId: capabilityInstructionsObjectId,
-    });
-    const wrongKind = await postJson(`${host.url}/sessions`, invalidCreate);
 
     expect(created.status).toBe(201);
-    expect(wrongKind.status).toBe(409);
-    expect(wrongKind.body).toMatchObject({
-      code: "PRECONDITION",
-      details: { reason: "command_invariant_conflict" },
-    });
     expect(JSON.stringify(created.body)).not.toContain(host.runtimeRoot);
-    await postJson(
+
+    const refusals = [
+      {
+        id: capabilityInstructionsObjectId,
+        reason: "command_invariant_conflict",
+      },
+      { id: randomUUID(), reason: "runtime_object_missing" },
+    ].map(({ id, reason }) => ({
+      request: envelope("session.create", fence, {
+        ...payload,
+        capabilityProfileObjectId: id,
+      }),
+      body: {
+        code: "PRECONDITION",
+        details: {
+          reason,
+          sessionCreateQuiescence: { version: 1, process: "not_started" },
+        },
+      },
+    }));
+
+    for (const { request, body } of refusals) {
+      const rejected = await postJson(`${host.url}/sessions`, request);
+
+      expect(rejected.status).toBe(409);
+      expect(rejected.body).toMatchObject(body);
+    }
+    const deleted = await postJson(
       `${host.url}/sessions/${String(created.body.sessionId)}`,
       envelope("session.delete", fence, {}),
       "DELETE",
     );
-    const restarted = await restart(host);
-    const commandId = invalidCreate.command.id;
 
-    expect(restarted.hostState.getReceipt(commandId)).toMatchObject({
-      phase: "rejected",
-      body: {
-        details: {
-          reason: "command_invariant_conflict",
-          sessionCreateQuiescence: { version: 1, process: "not_started" },
-        },
-      },
-    });
-    expect(
-      restarted.hostState.sessionProcessesForRun(runId),
-    ).not.toContainEqual(expect.objectContaining({ commandId }));
+    expect(deleted.status).toBe(204);
+    const restarted = await restart(host);
+
+    for (const { request, body } of refusals) {
+      const commandId = request.command.id;
+      const replay = await postJson(`${restarted.url}/sessions`, request);
+
+      expect(replay.headers.get("x-maister-command-replayed")).toBe("true");
+      expect(replay.status).toBe(409);
+      expect(replay.body).toMatchObject(body);
+      expect(restarted.hostState.getReceipt(commandId)).toMatchObject({
+        phase: "rejected",
+        body: replay.body,
+      });
+      expect(
+        restarted.hostState.sessionProcessesForRun(runId),
+      ).not.toContainEqual(expect.objectContaining({ commandId }));
+    }
+    const inventory = await fetch(`${restarted.url}/sessions?runId=${runId}`);
+
+    expect(inventory.status).toBe(200);
+    expect(inventory.headers.get("x-maister-session-ownership-version")).toBe(
+      "1",
+    );
+    expect(await inventory.json()).toEqual([]);
   });
 
   it("allocates host-private output paths and seals typed objects into the prompt receipt", async () => {

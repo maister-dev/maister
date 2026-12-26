@@ -13,6 +13,9 @@ import { type RepositoryRead, isRepositoryMethod, readRepositoryRequest, readRep
 import { isPublicChangePath } from "./workspace-change-preview.ts";
 import { GIT_OBJECT_ID } from "./wait-head.ts";
 import { isWorkspaceSourceRef, WORKSPACE_LOG_MAX_PAGE_SIZE } from "./workspace-prepare.ts";
+import { exactRecord, isRuntimeEventWatermark } from "./wire-primitives.ts";
+
+export { exactRecord, isRuntimeEventWatermark };
 
 export const executionHostPollReadOperations = [
   "health",
@@ -154,27 +157,6 @@ function readProjectFacadeProbe(value: unknown): ProjectFacadeProbe {
       typeof probe.digest !== "string" || !/^[a-f0-9]{64}$/u.test(probe.digest))
     throw new Error("Invalid project façade probe");
   return { challenge: probe.challenge, revision: probe.revision, digest: probe.digest };
-}
-
-export function isRuntimeEventWatermark(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    /^(0|[1-9][0-9]{0,18})$/u.test(value) &&
-    BigInt(value) <= 9_223_372_036_854_775_807n
-  );
-}
-
-export function exactRecord(
-  input: unknown,
-  keys: readonly string[],
-): Record<string, unknown> | undefined {
-  if (input === null || typeof input !== "object" || Array.isArray(input))
-    return undefined;
-  const value = input as Record<string, unknown>;
-  return Object.keys(value).length === keys.length &&
-    keys.every((key) => Object.hasOwn(value, key))
-    ? value
-    : undefined;
 }
 
 export function controlContext(value: unknown, kind: "command" | "reply") {

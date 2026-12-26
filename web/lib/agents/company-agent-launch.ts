@@ -56,7 +56,8 @@ import {
   resolveCompanyExecutionHost,
   type CompanyLaunchPreflight,
 } from "./company-remote-workspace";
-import { retryDigest, retryRefusal } from "./retry-guards";
+import { retryDigest } from "@/lib/agents/retry-digest";
+import { retryRefusal } from "./retry-guards";
 
 import { capabilityAgentSchema } from "@/lib/config.schema";
 import {

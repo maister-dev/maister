@@ -21,7 +21,7 @@ import {
   orchestratorMaxFanout,
 } from "@/lib/instance-config";
 import { readAncestorDelegationBounds } from "@/lib/orchestrator/admission";
-import { baseTokenSumExpr } from "@/lib/runs/cost-rollups";
+import { baseTokenSumExpr } from "@/lib/runs/cost-sql";
 import {
   FAILURE_TERMINAL_RUN_STATUSES,
   SLOT_HOLDING_RUN_STATUSES,

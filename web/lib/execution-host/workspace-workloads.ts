@@ -12,7 +12,7 @@ import { and, eq, isNull } from "drizzle-orm";
 
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 
-import { COMMAND_POLICY } from "./deliverer";
+import { COMMAND_POLICY } from "@/lib/execution-host/deliverer-policy";
 import { issueCommand } from "./ledger";
 import { deterministicRuntimeObjectId } from "./runtime-objects";
 import { assertWorkspaceRunAuthority } from "./workspace-input-authority";

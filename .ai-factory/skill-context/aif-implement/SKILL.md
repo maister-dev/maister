@@ -166,7 +166,7 @@ logger at a meaningful decision or failure, with structured, safe fields.
   bearer/catalog placement. For a streaming route check both handshake and event schemas.
   For a changed engine or prompt contract, update its shipped grammar, package fixtures,
   supported engine evidence and docs.
-  [MCP facade](../../../mcp/src/tools.ts) · [Agent-facing grammar](../../../web/lib/flows/flow-dsl-grammar.ts)
+  [MCP facade](../../../mcp/src/tools.ts) ([specs](../../../mcp/src/specs/), [routing](../../../mcp/src/routing/)) · [Agent-facing grammar](../../../web/lib/flows/flow-dsl-grammar.ts)
 - When a Flow producer fails, preserve the failed verdict separately from an unmatched
   valid verdict. Refuse unsupported enum values at the proper boundary and propagate
   actual pause/escalation results. For rework, validate the declared top-level feedback
@@ -204,14 +204,16 @@ logger at a meaningful decision or failure, with structured, safe fields.
   Check the actual adapter event order (pending tool call, permission decision, execution
   update) on the sending and receiving sides.
   [Usage normalization](../../patches/2026-06-29-20.55-cost-camelcase-usage.md) · [Live runner selection](../../patches/2026-10-29-13.27.md)
-- Reuse the project's UI controls, feedback, confirmation and live providers. Scope
-  editable drafts and feedback to their request identity. Keep a live session or unsent
-  draft across panel visibility, retain stable portal/focus owners while pending, and
-  avoid letting a stale completion update the next request. Use observable state for
-  render decisions, refs for focus/measurement, and bounded flex/grid tracks for long
-  output. Normalize collections at serialization, keep extensions and explicit overrides,
-  and preserve null/inherit.
-  [Web conventions](../../../web/CLAUDE.md) · [Recoverable editor](../../patches/2026-11-30-12.21.md)
+- Reuse the project's UI controls, feedback, confirmation and live providers. Keep
+  Drizzle queries and `getDb()` out of presentation files (`web/eslint.config.mjs`); put
+  authorized read models in `server-only` `web/lib/queries/` and keep heavy loaders in
+  persistent layouts. Scope editable drafts and feedback to their request identity. Keep
+  a live session or unsent draft across panel visibility, retain stable portal/focus
+  owners while pending, and avoid letting a stale completion update the next request.
+  Use observable state for render decisions, refs for focus/measurement, and bounded
+  flex/grid tracks for long output. Normalize collections at serialization, keep
+  extensions and explicit overrides, and preserve null/inherit.
+  [Web conventions](../../../web/CLAUDE.md) · [Frontend rules](../../rules/frontend.md) · [Recoverable editor](../../patches/2026-11-30-12.21.md)
 - Derive permitted filters and cursor state at the reader, from the same authority used
   for the rows. Preserve exact URL, filtered population, selected page and focus through
   Back, refresh, refusal and delayed requests. Classify malformed browser continuations
@@ -235,6 +237,13 @@ logger at a meaningful decision or failure, with structured, safe fields.
   teardown. Verify the correct suite collected the test and its process exited cleanly.
   Preserve scoped versus full or hosted evidence and legitimate environment gaps.
   [Test infrastructure](../../../docs/system-analytics/test-infrastructure.md) · [Causal fault window](../../patches/2026-10-02-14.40.md)
+- Apply the [supervisor storage guard](../../../docs/supervisor.md) for the
+  operation. Keep `import-x/no-cycle` guards green without fake dynamic
+  `import()`. Use read-only `exec eslint --quiet .` during verification and
+  include `../runtime` when checking the supervisor.
+  When moving symbols out of facades, update source-sensitive inventories and leaf
+  Vitest mock seams atomically.
+  [Backend rules](../../rules/backend.md) · [Web test guide](../../../web/test-support/AGENTS.md)
 - Use the lane's own exit and reporter set, including setup/teardown errors. Qualify a CI
   fix on the claimed SHA/tree, platform, Node lane, original case names and artifact. Keep
   failure evidence intact and compare with the true base using the same settings. Run

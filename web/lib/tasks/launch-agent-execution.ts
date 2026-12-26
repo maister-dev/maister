@@ -25,10 +25,7 @@ import {
 } from "./launch-dispatch-claim";
 import { assertTaskLaunchDispatchAuthority } from "./launch-dispatch-authority";
 import { loadTaskSemanticInput } from "./launch-input";
-import {
-  launchRefusal,
-  taskLaunchSelectedConfiguration,
-} from "./launch-resolution";
+import { launchRefusal, taskLaunchSelectedConfiguration } from "@/lib/tasks/launch-refusal";
 import {
   storedTaskAgentLaunchTrigger,
   assertTaskAgentSharedRootCurrent,
@@ -62,7 +59,7 @@ import {
   executionAssignments,
 } from "@/lib/db/schema";
 import { resolveAgentConfig } from "@/lib/agents/config";
-import { retryDigest } from "@/lib/agents/retry-guards";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { countOpenBlockingClarifications } from "@/lib/tasks/clarification-gate";
 import { getOpenRelationBlockers } from "@/lib/social/relations";
 import {
@@ -70,7 +67,7 @@ import {
   resolveBaseCommit,
   statusPorcelain,
 } from "@/lib/worktree";
-import { takeSchedulerLock } from "@/lib/scheduler";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { runtimeRoot } from "@/lib/runtime-root";
 import { verifyOperationalIntegrity } from "@/lib/agents/operational-integrity";
 import { findSharedTreeWorkspace } from "@/lib/runs/shared-tree";

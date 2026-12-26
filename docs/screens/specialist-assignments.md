@@ -2,7 +2,9 @@
 
 Routes: `/specialist-assignments`, `/specialist-assignments/{assignmentId}`.
 Status: Implemented.
-Source: `web/app/(app)/specialist-assignments/`,
+Source: `web/app/(app)/specialist-assignments/` (backed by
+`web/lib/specialist-assignments/detail-page-view.ts` and
+`web/lib/execution-host/grant-eligibility-sql.ts`),
 `web/components/specialist-assignments/`.
 
 The work list links to the assignment’s work section on First and Next. Navigation remains available when a continued page has no visible items.

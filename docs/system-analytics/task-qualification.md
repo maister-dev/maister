@@ -229,8 +229,9 @@ routing/arm enqueue. Authorized human or project-token assessment submissions ma
 verdict/hold, enqueue intent, audit and event atomically. Agent-authored assessment
 submission instead persists a **candidate** and proposed routing/enqueue, returning
 202; it cannot make the task ready or arm its queue while its evidence run is still
-executing. Current `services/triage.ts:187-225` arms immediately, before
-`agents/finalization.ts:609-705` validates result/integrity; preserve that legacy
+executing. Current `services/triage.ts` arms immediately, before
+`agents/finalization/{context-and-evidence,transaction-apply}.ts` (facade
+`agents/finalization.ts`) validates result/integrity; preserve that legacy
 behavior only for legacy tasks, not required qualification.
 
 Keep immutable assessment content separate from its publication receipt

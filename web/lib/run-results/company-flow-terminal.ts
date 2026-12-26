@@ -104,6 +104,7 @@ export async function finalizeCompanyFlowRun(
         requested: "Abandoned";
         userId?: never;
         cascadeParentRunId: string;
+        lockCascadeOwner?: (tx: Db) => Promise<void>;
         orphan?: { status: "Pending"; nodeId: null };
       }
   ),
@@ -263,6 +264,7 @@ export async function finalizeCompanyFlowRun(
     ).toISOString(),
   });
   const finalized = await args.db.transaction(async (tx) => {
+    if ("lockCascadeOwner" in args) await args.lockCascadeOwner?.(tx);
     if (orphan) {
       const [parent] = await tx
         .select({ status: runs.status })

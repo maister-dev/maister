@@ -35,7 +35,7 @@ import { canonicalPreparationPath } from "./preparation-resource";
 
 import { acquireRepositoryMutationFence } from "@/lib/project-config-persistence/repository-lock";
 import { runtimeRoot } from "@/lib/runtime-root";
-import { isFencedError } from "@/lib/execution-host/deliverer";
+import { isFencedError } from "@/lib/execution-host/deliverer-policy";
 import { MaisterError } from "@/lib/errors";
 
 const log = pino({

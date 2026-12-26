@@ -81,7 +81,9 @@ blank).
    linking to their block docs.
 6. **States** — a Mermaid `stateDiagram-v2` for meaningful states (empty /
    loading / error / role-gated / live) when the screen has them.
-7. **Data & APIs** — the feeding routes/queries/SSE; link to
+7. **Data & APIs** — the feeding routes, `server-only` read models under
+   `web/lib/queries/` (or owning `web/lib/<domain>/`), and SSE streams;
+   presentation files do not import Drizzle or `getDb()` directly. Link to
    `system-analytics/*` for behavior, do not restate it (R7).
 8. **i18n** — the `web/messages` namespace(s) the screen reads.
 9. **Linked artifacts** — ADRs (cited as bare `#adr-NNN`),

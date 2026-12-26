@@ -28,9 +28,10 @@ import { isMaisterError } from "@/lib/errors";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { projectionTransaction } from "@/lib/execution-host/events/projection-transaction";
 import { advanceAddressedWorkspaceAdmission } from "@/lib/execution-host/workspace-dispatch";
-import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-preparation";
+import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-prep-predicates";
 import { operationalCauseChain } from "@/lib/agents/operational-diagnostics";
-import { POOL_RUN_KINDS, promoteNextPending } from "@/lib/scheduler";
+import { POOL_RUN_KINDS } from "@/lib/scheduler/capacity";
+import { promoteNextPending } from "@/lib/scheduler";
 import {
   advancePendingScratchWorkPass,
   pendingScratchActionableSql,

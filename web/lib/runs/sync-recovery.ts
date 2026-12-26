@@ -26,7 +26,8 @@ import {
   publishedTarget,
   recordPublished,
 } from "@/lib/workbench-git/publication";
-import { poolForRunKind, promoteNextPending } from "@/lib/scheduler";
+import { poolForRunKind } from "@/lib/scheduler/capacity";
+import { promoteNextPending } from "@/lib/scheduler";
 import {
   createExecutionHosts,
   type ExecutionHosts,

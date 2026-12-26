@@ -23,10 +23,8 @@ import {
 } from "./knowledge-restrictions";
 
 import { requireInstallationRunAuthority } from "@/lib/agents/installation-authority";
-import {
-  installationRunProjects,
-  MAX_INSTALLATION_SOURCES,
-} from "@/lib/agents/installation-source-capture";
+import { installationRunProjects } from "@/lib/agents/installation-source-capture";
+import { MAX_INSTALLATION_SOURCES } from "@/lib/agents/installation-limits";
 import { knowledgeAccessCaptureSchema } from "@/lib/company/types";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { FINDINGS_CONTRACT } from "@/lib/run-results/findings-contract";

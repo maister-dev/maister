@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 
 import { sql } from "drizzle-orm";
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { runWebhookDeliveryJob } from "@/lib/scheduler/handlers/webhook-delivery";
@@ -36,7 +35,7 @@ const schema = fullSchema as unknown as Record<string, any>;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 let testDatabase: StartedPostgresTestDb;
-let db: NodePgDatabase;
+let db: StartedPostgresTestDb["db"];
 
 // ---------------------------------------------------------------------------
 // Seed helper — a run + its FK ancestry so webhook_events (NOT NULL project_id,

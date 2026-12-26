@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { eq } from "drizzle-orm";
 import { Pool } from "pg";
 import {
@@ -33,7 +32,7 @@ const mocks = vi.hoisted(() => ({
   assertEvidenceReady: vi.fn(),
 }));
 
-let db: NodePgDatabase;
+let db: StartedPostgresTestDb["db"];
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 vi.mock("@/lib/runs/promote", () => ({ promoteRun: mocks.promoteRun }));

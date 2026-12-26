@@ -17,7 +17,7 @@ import {
 } from "./launch-budget-restart";
 
 import { hitlRequests, runs } from "@/lib/db/schema";
-import { retryDigest } from "@/lib/agents/retry-guards";
+import { retryDigest } from "@/lib/agents/retry-digest";
 
 const payloadSchema = z
   .object({

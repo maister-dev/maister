@@ -22,10 +22,7 @@ import type { LaunchAgentRunInput } from "@/lib/agents/launch-types";
 
 import { and, eq, isNotNull } from "drizzle-orm";
 
-import {
-  launchRefusal,
-  taskLaunchSelectedConfiguration,
-} from "./launch-resolution";
+import { launchRefusal, taskLaunchSelectedConfiguration } from "@/lib/tasks/launch-refusal";
 import { loadTaskQualificationInput } from "./qualification";
 import { captureConcurrentTaskLaunchRelaunchSource } from "./launch-continuation";
 
@@ -49,7 +46,7 @@ import {
   runs,
   workspaces,
 } from "@/lib/db/schema";
-import { retryDigest } from "@/lib/agents/retry-guards";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import {
   resolveAgentConfig,
   validateInstanceConfig,

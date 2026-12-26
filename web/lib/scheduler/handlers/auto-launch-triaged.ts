@@ -1,12 +1,14 @@
 import "server-only";
 
+import type { Db } from "@/lib/execution-host/db";
+
 import { inArray } from "drizzle-orm";
 import pino from "pino";
 
 import { recoverInterruptedProjectIntakes } from "@/lib/specialist-assignments/project-source-recovery";
 import { resumeQualifiedProjectAssignments } from "@/lib/specialist-assignments/project-source-resume";
 import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
+import { projects } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import {
   countLiveAutoFlowRuns,
@@ -16,7 +18,7 @@ import {
   isTerminalLaunchRefusal,
   loadC2CandidateRows,
 } from "@/lib/scheduler/c2-eligibility";
-import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler";
+import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
 import { launchRun } from "@/lib/services/runs";
 import { enqueueQualifiedAutomaticTaskLaunch } from "@/lib/tasks/launch-automatic-enqueue";
 import { reconcileTaskLaunchIntents } from "@/lib/tasks/launch-dispatch";
@@ -30,12 +32,6 @@ import {
   resolveMaxInFlightAuto,
   type TaskQueueSettings,
 } from "@/lib/tasks/queue-settings";
-
-// FIXME(any): dual drizzle-orm peer-dep variants.
-const { projects } = schemaModule as unknown as Record<string, any>;
-
-// FIXME(any): dual drizzle-orm peer-dep variants.
-type Db = any;
 
 const log = pino({
   name: "auto-launch-triaged",

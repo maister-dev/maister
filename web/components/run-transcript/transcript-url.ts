@@ -54,7 +54,7 @@ function routeKey(href: string): string {
 // local presentation edits, including those made while the response is in flight.
 // A traversal owns its destination and must never inherit the departing entry.
 export function useTranscriptRefresh(refresh: () => void): () => void {
-  const [pending, startTransition] = useTransition();
+  const [, startTransition] = useTransition();
   const entry = useRef<{
     href: string;
     state: Record<string, unknown> | null;
@@ -77,22 +77,25 @@ export function useTranscriptRefresh(refresh: () => void): () => void {
     };
   }, []);
 
+  // Other live surfaces can refresh this route independently. Check each
+  // commit, including successive commits without a local pending transition.
   useLayoutEffect(() => {
-    if (pending || !entry.current) return;
+    if (!entry.current) return;
     const { href, state } = entry.current;
 
-    entry.current = null;
-    if (
-      href === window.location.href ||
-      routeKey(href) !== routeKey(window.location.href)
-    )
+    if (href === window.location.href) return;
+    if (routeKey(href) !== routeKey(window.location.href)) {
+      entry.current = null;
+
       return;
+    }
     window.history.replaceState(
       { ...state, ...window.history.state },
       "",
       href,
     );
-  }, [pending]);
+    window.dispatchEvent(new Event(event));
+  });
 
   return () => {
     remember();

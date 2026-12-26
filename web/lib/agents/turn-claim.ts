@@ -14,11 +14,8 @@ import {
   runSessions,
   runSessionIncarnations,
 } from "@/lib/db/schema";
-import {
-  countLiveRuns,
-  effectivePoolCap,
-  takeSchedulerLock,
-} from "@/lib/scheduler";
+import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { claimAgentIdleResumeInTransaction } from "@/lib/runs/state-transitions";
 import { MaisterError } from "@/lib/errors";
 import { OWNED_TURN_VARIANTS } from "@/lib/agents/turn-variants";

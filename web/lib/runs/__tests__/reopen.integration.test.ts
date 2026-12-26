@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 
 import { eq } from "drizzle-orm";
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import {
   afterAll,
@@ -29,7 +28,7 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-let db: NodePgDatabase;
+let db: StartedPostgresTestDb["db"];
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 

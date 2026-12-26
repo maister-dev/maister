@@ -24,7 +24,7 @@ import {
 import { packageManifestEntrySchema } from "@/lib/config.schema";
 import { resolveInstalledAgentDefinition } from "@/lib/agents/effective";
 import { agentDefinitionSha256 } from "@/lib/agents/activity-snapshot";
-import { retryDigest } from "@/lib/agents/retry-guards";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import {
   applyProjectAgentProfile,
   readProjectAgentProfile,

@@ -42,7 +42,7 @@ import {
   scratchRuns,
 } from "@/lib/db/schema";
 import { createExecutionHosts } from "@/lib/execution-host/client";
-import { isFencedError } from "@/lib/execution-host/deliverer";
+import { isFencedError } from "@/lib/execution-host/deliverer-policy";
 import { OperationalIntegrityVerifyPendingError } from "@/lib/execution-host/operational-integrity";
 import { ADMISSIBLE_PROMPT_INCARNATION_STATES } from "@/lib/execution-host/session-binding";
 import { projectionTransaction } from "@/lib/execution-host/events/projection-transaction";

@@ -23,7 +23,7 @@ import {
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { MaisterError } from "@/lib/errors";
-import { takeSchedulerLock } from "@/lib/scheduler";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
@@ -31,6 +31,7 @@ import { projectRunnerSmokeDigest, matchesProjectRunnerEvidence, runnerTransport
 import { executionProfileDigest, noteInteractiveRunnerDemand } from "./project-run-readiness";
 import { databaseNow } from "./enrollment/invitations";
 import { hasActiveDeliveryLease } from "./enrollment/session-lease";
+import { personalHostGrantActiveSql } from "./grant-eligibility-sql";
 import { eligibleDirectHostIds } from "./project-preference";
 import { projectHostPageLimit, readProjectHostCursor, signProjectHostCursor } from "./project-host-cursor";
 
@@ -228,7 +229,12 @@ function readProjectBindings(
       AND check_row.runner_id = ${checkedRunnerId}
     LEFT JOIN users owner ON owner.id = enrollment.owner_user_id
     WHERE host.retired_at IS NULL AND enrollment.credential_revoked_at IS NULL
-      AND (enrollment.owner_user_id IS NULL OR (offer.revision IS NOT NULL AND owner.account_status = 'active'))
+      AND ${personalHostGrantActiveSql({
+        ownerUserId: sql`enrollment.owner_user_id`,
+        ownerAccountStatus: sql`owner.account_status`,
+        offerRevision: sql`offer.revision`,
+        offerWithdrawnAt: sql`offer.withdrawn_at`,
+      })}
     ORDER BY host.id COLLATE "C"
   `,
     )

@@ -1,0 +1,1 @@
+export const MAX_INSTALLATION_SOURCES = 256;

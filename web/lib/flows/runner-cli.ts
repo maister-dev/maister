@@ -13,7 +13,7 @@ import { StringDecoder } from "node:string_decoder";
 import pino from "pino";
 
 import { childProcessEnv } from "./child-env";
-import { cliOutputFilePath } from "./graph/node-output";
+import { cliOutputFilePath } from "@/lib/flows/graph/cli-output-path";
 import { FlowDriverClaimLost } from "./graph/driver-claim";
 import { renderStrict } from "./templating";
 import { runAddressedCliWorkload } from "./addressed-workload";

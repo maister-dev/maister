@@ -107,6 +107,66 @@ function librarianImportRule(allowed = []) {
   ];
 }
 
+const presentationFiles = ["app/(app)/**/*.{ts,tsx}", "components/**/*.{ts,tsx}"];
+const presentationRestrictions = [
+  {
+    group: ["drizzle-orm", "drizzle-orm/**"],
+    message: "Move Drizzle queries to the owning server module.",
+  },
+  {
+    regex: "(?:^|/)lib/db/schema(?:/|\\.|$)",
+    allowTypeImports: true,
+    message: "Presentation modules can import only types from the database schema.",
+  },
+];
+const dbClientRestriction = {
+  regex: "(?:^|/)lib/db/client(?:\\.[cm]?[jt]s)?$",
+  message: "Call a server query or domain service instead of importing the database client.",
+};
+
+// Freeze actual route names. A glob here would exempt new siblings too.
+const forwardingRoutes = [
+  "app/(app)/activity/page.tsx",
+  "app/(app)/admin/execution-host/page.tsx",
+  "app/(app)/connect-computer/page.tsx",
+  "app/(app)/inbox/page.tsx",
+  "app/(app)/knowledge/[recordId]/correct/page.tsx",
+  "app/(app)/knowledge/[recordId]/page.tsx",
+  "app/(app)/knowledge/memory/page.tsx",
+  "app/(app)/knowledge/memory/personal/[itemId]/page.tsx",
+  "app/(app)/knowledge/memory/personal/page.tsx",
+  "app/(app)/knowledge/memory/personal/review/[runId]/[cardId]/page.tsx",
+  "app/(app)/knowledge/page.tsx",
+  "app/(app)/knowledge/proposals/[proposalId]/page.tsx",
+  "app/(app)/knowledge/proposals/new/page.tsx",
+  "app/(app)/knowledge/reviews/page.tsx",
+  "app/(app)/knowledge/witnesses/[witnessId]/page.tsx",
+  "app/(app)/layout.tsx",
+  "app/(app)/page.tsx",
+  "app/(app)/product/page.tsx",
+  "app/(app)/product/projects/[slug]/page.tsx",
+  "app/(app)/product/projects/[slug]/requests/[intentId]/page.tsx",
+  "app/(app)/product/shared/[runId]/page.tsx",
+  "app/(app)/product/spaces/[spaceId]/initiatives/[initiativeId]/page.tsx",
+  "app/(app)/product/spaces/[spaceId]/page.tsx",
+  "app/(app)/projects/[slug]/page.tsx",
+  "app/(app)/projects/new/consent/[intentId]/page.tsx",
+  "app/(app)/projects/new/page.tsx",
+  "app/(app)/projects/page.tsx",
+  "app/(app)/runs/[runId]/page.tsx",
+  "app/(app)/runs/page.tsx",
+  "app/(app)/scratch-runs/[runId]/page.tsx",
+  "app/(app)/settings/company-grants/new/page.tsx",
+  "app/(app)/settings/company-grants/page.tsx",
+  "app/(app)/settings/specialists/actions.ts",
+  "app/(app)/spaces/[spaceId]/page.tsx",
+  "app/(app)/specialist-assignments/actions.ts",
+  "app/(app)/specialist-assignments/page.tsx",
+  "app/(app)/work/runs/[runId]/asks/[requestId]/context/page.tsx",
+  "app/(app)/work/runs/[runId]/decisions/[evidenceId]/page.tsx",
+  "app/(app)/work/runs/[runId]/decisions/page.tsx",
+].map((route) => route.replaceAll("[", "[[]"));
+
 export default defineConfig([
   globalIgnores([
     ".now/*",
@@ -348,9 +408,41 @@ export default defineConfig([
     },
   },
   {
+    files: presentationFiles,
+    ignores: ["**/__tests__/**"],
+    rules: {
+      "@typescript-eslint/no-restricted-imports": [
+        "error",
+        { patterns: presentationRestrictions },
+      ],
+    },
+  },
+  {
+    files: presentationFiles,
+    ignores: ["**/__tests__/**", ...forwardingRoutes],
+    rules: {
+      "@typescript-eslint/no-restricted-imports": [
+        "error",
+        { patterns: [...presentationRestrictions, dbClientRestriction] },
+      ],
+    },
+  },
+  {
     // Check both static and dynamic imports up to eight edges. Some modules
     // still reach outer dispatchers on longer paths across domains.
     files: [
+      "lib/queries/**",
+      "lib/agents/project-agents-view.ts",
+      "lib/brain/proposal-draft-view.ts",
+      "lib/spaces/discussion-page-view.ts",
+      "lib/spaces/initiative-page-view.ts",
+      "lib/product-workspace/conversation-draft-view.ts",
+      "lib/run-results/retained-result-view.ts",
+      "lib/knowledge-learning/scratch-evidence-view.ts",
+      "lib/runs/file-pane-read.ts",
+      "lib/execution-host/grant-eligibility-sql.ts",
+      "lib/specialist-assignments/settings-view.ts",
+      "lib/specialist-assignments/detail-page-view.ts",
       "lib/worktree.ts",
       "lib/worktree/**",
       "lib/db/schema.ts",
@@ -376,6 +468,47 @@ export default defineConfig([
       "lib/flows/graph/runner/output-repair-state.ts",
       "lib/flows/graph/runner/output-repair-turn.ts",
       "lib/flows/graph/runner/output-repair-loop.ts",
+      "lib/flows/graph/gate-prompt-key.ts",
+      "lib/librarian/reset.ts",
+      "lib/librarian/turn-recovery.ts",
+      "lib/librarian/turn-stop.ts",
+      "lib/spaces/discussion-access.ts",
+      "lib/spaces/conversations.ts",
+      "lib/spaces/proposals.ts",
+      "lib/brain/injected-memory-read.ts",
+      "lib/execution-host/receipt-primitives.ts",
+      "lib/execution-host/agent-pause-source.ts",
+      "lib/execution-host/agent-permission-handoff.ts",
+      "lib/execution-host/command-receipt.ts",
+      "lib/execution-host/deliverer-policy.ts",
+      "lib/execution-host/events/ingest.ts",
+      "lib/execution-host/events/outbound-delivery.ts",
+      "lib/execution-host/permission-handoff-evidence.ts",
+      "lib/execution-host/permission-handoff-source.ts",
+      "lib/execution-host/prompt-host-span.ts",
+      "lib/execution-host/prompt-owners.ts",
+      "lib/execution-host/prompt-span-pages.ts",
+      "lib/execution-host/shared-media-locations.ts",
+      "lib/execution-host/transports/local-direct.ts",
+      "lib/execution-host/transports/wss-read-relay.ts",
+      "lib/execution-host/transports/wss-read-relay/**",
+      "lib/execution-host/client/types.ts",
+      "lib/execution-host/client/host-admin.ts",
+      "lib/execution-host/workspace-prep-predicates.ts",
+      "lib/supervisor-client.ts",
+      "lib/scheduler/lock.ts",
+      "lib/scheduler/capacity.ts",
+      "lib/agents/retry-digest.ts",
+      "lib/agents/installation-limits.ts",
+      "lib/tasks/launch-refusal.ts",
+      "lib/runs/keepalive-limits.ts",
+      "lib/runs/cost-sql.ts",
+      "lib/flows/graph/cli-output-path.ts",
+      "lib/tokens/bound-run-id.ts",
+      "lib/scratch-runs/visibility-sql.ts",
+      "lib/brain/knowledge-principal.ts",
+      "lib/company/authority.ts",
+      "lib/product-workspace/scratch-source-access.ts",
     ],
 
     rules: {
@@ -389,9 +522,14 @@ export default defineConfig([
     },
   },
   {
-    // Agent launch leaves can reach the scheduler through other domains.
-    // Even one such return path beyond the usual depth cap breaks isolation.
+    // Guard the whole gateway and launch paths even beyond the usual depth cap.
     files: [
+      "lib/execution-host/transports/wss-gateway.ts",
+      "lib/execution-host/transports/wss-gateway/**",
+      "lib/execution-host/project-admission.ts",
+      "lib/execution-host/project-placement.ts",
+      "lib/tasks/launch-parent-admission.ts",
+      "lib/tasks/qualification-snapshot.ts",
       "lib/agents/trigger-source.ts",
       "lib/agents/workspace-paths.ts",
       "lib/agents/qualification-policy.ts",
@@ -424,6 +562,7 @@ export default defineConfig([
     // intentional outer dynamic `await import(...)` dispatchers (e.g.
     // scheduler/recovery/gc/sync-target/runs-stop/runner), tracked for R3.
     files: [
+      "lib/agents/installation-run-authority.ts",
       "lib/agents/launch.ts",
       "lib/agents/workspace-ref-local.ts",
       "lib/agents/admission.ts",
@@ -484,6 +623,18 @@ export default defineConfig([
       "lib/workbench-lifecycle/removal.ts",
       "lib/workbench-lifecycle/stop.ts",
       "lib/workbench-lifecycle/stop-dispose.ts",
+      "lib/workbench-git/publication.ts",
+      "lib/execution-host/client.ts",
+      "lib/execution-host/client/bound-*.ts",
+      "lib/execution-host/client/context.ts",
+      "lib/execution-host/create-intent.ts",
+      "lib/execution-host/default-transport.ts",
+      "lib/execution-host/events/session-content.ts",
+      "lib/execution-host/prompt-evidence.ts",
+      "lib/execution-host/prompt-output.ts",
+      "lib/execution-host/runtime-objects.ts",
+      "lib/flows/graph/prompt-owner.ts",
+      "lib/flows/graph/prompt-permission.ts",
       "lib/flows/graph/runner-graph.ts",
       "lib/flows/graph/runner/admission.ts",
       "lib/flows/graph/runner/attempt-lifecycle.ts",

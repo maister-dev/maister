@@ -37,7 +37,7 @@ import {
   type BudgetScope,
   type BudgetState,
 } from "@/lib/runs/execution-policy";
-import { effectiveLimit, isSetLimit } from "@/lib/runs/keepalive-sweeper";
+import { effectiveLimit, isSetLimit } from "@/lib/runs/keepalive-limits";
 import { withProjectRunKind } from "@/lib/runs/run-kind-invariants";
 
 const {

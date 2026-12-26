@@ -370,6 +370,15 @@ export const retryPolicySchema = z
 
 export type RetryPolicy = z.infer<typeof retryPolicySchema>;
 
+// ADR-080/081 share the same floor for retry_policy, session_policy and defaults.
+export const POLICY_ENGINE_MIN = "1.4.0";
+
+export function manifestSupportsPolicies(
+  engineMin: string | undefined,
+): boolean {
+  return semverGte(engineMin ?? "", POLICY_ENGINE_MIN);
+}
+
 // M30 (ADR-081): rework session policy — whether a rework re-entry of an
 // agent node RESUMES the prior attempt's ACP session (critique context
 // preserved; ~$0.28 respawn when idle) or starts clean. Resolved

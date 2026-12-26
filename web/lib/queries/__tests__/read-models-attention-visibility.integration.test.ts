@@ -3,7 +3,6 @@ import { createServer, type Server } from "node:http";
 import { type AddressInfo } from "node:net";
 
 import { eq, sql } from "drizzle-orm";
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import {
   afterAll,
   afterEach,
@@ -51,7 +50,7 @@ import {
 const schema = fullSchema as unknown as Record<string, any>;
 
 let testDatabase: StartedPostgresTestDb;
-let db: NodePgDatabase;
+let db: StartedPostgresTestDb["db"];
 let onDestinationResolved: (() => Promise<void>) | undefined;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));

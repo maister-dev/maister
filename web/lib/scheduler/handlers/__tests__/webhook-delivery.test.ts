@@ -1,36 +1,28 @@
-import { describe, expect, it } from "vitest";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { Client } from "pg";
+import { describe, expect, it, vi } from "vitest";
 
+import * as schema from "@/lib/db/schema";
 import { runWebhookDeliveryJob } from "@/lib/scheduler/handlers/webhook-delivery";
 
-function stubDbReturning(rows: Array<{ webhooksEnabled: boolean }>) {
-  const stub = {
-    select: () => ({
-      from: () => ({
-        where: async () => rows,
-      }),
-    }),
-    // The disabled path still runs the skip pass (stamp un-fanned events
-    // consumed-and-dropped) in one tx — stub it to zero claimed rows.
-    transaction: async <T>(fn: (tx: unknown) => Promise<T>) => fn(stub),
-    execute: async () => ({ rowCount: 0, rows: [] }),
-  };
-
-  return stub;
-}
-
-// The disabled branch's accounting is the only stub-unit behavior — it skips
-// fanout/drain/prune and only runs the skip pass. The enabled path (real
-// fanout + drain + prune SQL, zero-count summary, kill-switch vs. enabled
-// accounting incl. `pruned`) and the skip pass against real rows are covered
-// against a real Postgres in
-// lib/scheduler/__tests__/webhook-delivery.integration.test.ts and
-// lib/webhooks/__tests__/{delivery,retention}.integration.test.ts.
 describe("runWebhookDeliveryJob", () => {
   it("skip-passes with skipped:disabled when webhooksEnabled is false", async () => {
-    const summary = await runWebhookDeliveryJob({
-      db: stubDbReturning([{ webhooksEnabled: false }]),
-    });
+    const client = new Client();
+    const db = drizzle(client, { schema });
 
+    // Drizzle requests the settings projection in array mode. There are no
+    // events for the skip pass or the internal specialist delivery passes.
+    vi.spyOn(client, "query")
+      .mockImplementation(async () => ({ rowCount: 0, rows: [] }))
+      .mockImplementationOnce(async () => ({ rowCount: 1, rows: [[false]] }));
+    const summary = await runWebhookDeliveryJob({ db });
+
+    expect(client.query).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: expect.stringMatching(/DELETE FROM webhook_events/i),
+      }),
+      expect.anything(),
+    );
     expect(summary).toEqual({
       skipped: "disabled",
       skippedEvents: 0,

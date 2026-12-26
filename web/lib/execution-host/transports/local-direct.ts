@@ -17,7 +17,7 @@ import type { CommandEnvelope, CommandKind, WorkspaceKind } from "../types";
 import pino, { type Logger } from "pino";
 import { ZodError } from "zod";
 
-import { normalizeCommandReceiptV2 } from "../command-receipt";
+import { normalizeCommandReceiptV2 } from "../receipt-primitives";
 import {
   isPendingSessionInventory,
   SessionInventoryPending,

@@ -54,7 +54,7 @@ import {
 } from "@/lib/execution-host/session-binding";
 import { CANONICAL_PROJECTION_CONSUMERS } from "@/lib/execution-host/events/projection-consumers";
 import { PromptIncarnationPending } from "@/lib/execution-host/prompt-incarnation";
-import { isFencedError } from "@/lib/execution-host/deliverer";
+import { isFencedError } from "@/lib/execution-host/deliverer-policy";
 import { isUnsettledPromptQuarantine } from "@/lib/execution-host/prompt-evidence";
 import { MaisterError } from "@/lib/errors";
 import { appendManagerRunStreamEvent } from "@/lib/runs/run-stream-event";

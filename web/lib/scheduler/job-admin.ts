@@ -101,7 +101,7 @@ export async function createSchedulerJob(
   input: CreateSchedulerJobInput,
   db?: AdminDb,
 ): Promise<{ id: string }> {
-  const database = db ?? (getDb() as unknown as AdminDb);
+  const database = db ?? getDb();
   const id = input.id !== undefined ? input.id.trim() : randomUUID();
 
   assertCleanTextId(id, "id");
@@ -325,7 +325,7 @@ export async function updateSchedulerJob(
     assertPositiveInt4(input.maxFailures, "max_failures");
   }
 
-  const database = db ?? (getDb() as unknown as AdminDb);
+  const database = db ?? getDb();
 
   await withOptionalTransaction(database, async (tx) => {
     const existing = await tx.execute(sql`
@@ -564,7 +564,7 @@ export async function deleteSchedulerJob(
 ): Promise<void> {
   assertCleanTextId(jobId, "jobId");
 
-  const database = db ?? (getDb() as unknown as AdminDb);
+  const database = db ?? getDb();
 
   await withOptionalTransaction(database, async (tx) => {
     const existing = await tx.execute(sql`

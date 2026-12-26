@@ -14,7 +14,7 @@ import {
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { MaisterError } from "@/lib/errors";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
-import { takeSchedulerLock } from "@/lib/scheduler";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { databaseNow } from "./enrollment/invitations";
 
 const log = pino({ name: "execution-host-project-offers" });

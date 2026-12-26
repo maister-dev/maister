@@ -8,12 +8,13 @@ import pino from "pino";
 import {
   installationProjectAccess,
   type InstallationRunAuthority,
-} from "./installation-authority";
+} from "./installation-run-authority";
 
+import { MAX_INSTALLATION_SOURCES } from "./installation-limits";
 import { knowledgeAccessCaptureSchema } from "@/lib/company/types";
 import { MaisterError } from "@/lib/errors";
 
-export const MAX_INSTALLATION_SOURCES = 256;
+export { MAX_INSTALLATION_SOURCES };
 const log = pino({
   name: "installation-source-capture",
   level: process.env.LOG_LEVEL ?? "info",

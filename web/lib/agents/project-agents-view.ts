@@ -1,0 +1,203 @@
+import "server-only";
+
+import type {
+  AgentRecommendedView,
+  AttachedAgentRow,
+} from "@/components/board/panels/agents-attach-panel";
+import type { AgentActivitySummary } from "@/lib/agents/activity-queries";
+import type { BindingReview } from "@/lib/agents/binding-review";
+import type { AgentConfigParam } from "@/lib/agents/definition";
+import type { AgentEventMatchFilters } from "@/lib/agents/event-match";
+import type { Db } from "@/lib/execution-host/db";
+
+import { eq } from "drizzle-orm";
+
+import { readDivergentAgentIds } from "@/lib/agents/project-instance-profile";
+import { reviewedProjectAgents } from "@/lib/agents/project-links";
+import { getDb } from "@/lib/db/client";
+import { flows } from "@/lib/db/schema";
+
+export type ProjectAgentsMcpRequirement = {
+  refId: string;
+  declaredBy: string[];
+  classification: string;
+};
+
+export type AvailableProjectAgentRow = {
+  id: string;
+  review?: BindingReview;
+  name: string;
+  packageName: string;
+  recommended: AgentRecommendedView | null;
+  configSchema: AgentConfigParam[] | null;
+};
+
+export type ProjectAgentsPanelData = {
+  attached: AttachedAgentRow[];
+  available: AvailableProjectAgentRow[];
+  availableFlows: Array<{ id: string; label: string }>;
+};
+
+export function toRecommendedView(rec: unknown): AgentRecommendedView | null {
+  if (!rec || typeof rec !== "object") return null;
+  const r = rec as {
+    runner?: string;
+    branch_base?: string;
+    cron?: { expr: string; timezone: string };
+    events?: string[];
+    eventFilters?: AgentEventMatchFilters;
+    mention?: boolean;
+    executionPolicy?: {
+      autoApply?: "off" | "permissions" | "full";
+      onBudgetBreach?: "escalate" | "terminate" | "terminate_restorable";
+    };
+  };
+
+  return {
+    ...(r.runner !== undefined ? { runner: r.runner } : {}),
+    ...(r.branch_base !== undefined ? { branchBase: r.branch_base } : {}),
+    ...(r.cron !== undefined ? { cron: r.cron } : {}),
+    ...(r.events !== undefined ? { events: r.events } : {}),
+    ...(r.eventFilters !== undefined ? { eventFilters: r.eventFilters } : {}),
+    ...(r.mention !== undefined ? { mention: r.mention } : {}),
+    ...(r.executionPolicy !== undefined
+      ? { executionPolicy: r.executionPolicy }
+      : {}),
+  };
+}
+
+function asString(value: unknown): string {
+  return typeof value === "string" ? value : String(value ?? "");
+}
+
+function asNullableString(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+function asIsoDateOrNull(value: unknown): string | null {
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === "string" || typeof value === "number") {
+    return new Date(value).toISOString();
+  }
+
+  return null;
+}
+
+export async function loadProjectAgentsPanelData(
+  input: {
+    projectId: string;
+    canReadRepoFiles: boolean;
+    mcpRequirements: ReadonlyArray<ProjectAgentsMcpRequirement>;
+    agentId?: string;
+  },
+  db: Db = getDb(),
+): Promise<ProjectAgentsPanelData> {
+  const { projectId, canReadRepoFiles, mcpRequirements, agentId } = input;
+  const [view, projectFlows] = await Promise.all([
+    reviewedProjectAgents(projectId, db),
+    db
+      .select({ id: flows.flowRefId, label: flows.flowRefId })
+      .from(flows)
+      .where(eq(flows.projectId, projectId)),
+  ]);
+
+  const visibleRows = view.attached.filter(
+    (row) => agentId === undefined || asString(row.agent.id) === agentId,
+  );
+  const diverged = canReadRepoFiles
+    ? await readDivergentAgentIds(
+        db,
+        projectId,
+        visibleRows.map((row) => asString(row.agent.id)),
+      )
+    : new Set<string>();
+
+  // ADR-129 (W-G, T7.2): an agent's effective MCPs = the refs it declares,
+  // resolved through the project's bindings. The hub already threads bindings
+  // into `requirements` and stamps `declaredBy: ["agent:<id>", …]`, so filtering
+  // by that label yields each agent's effective set (D5 — one resolution path).
+  const effectiveMcpsFor = (
+    targetAgentId: string,
+  ): Array<{ refId: string; classification: string }> =>
+    mcpRequirements
+      .filter((r) => r.declaredBy.includes(`agent:${targetAgentId}`))
+      .map((r) => ({ refId: r.refId, classification: r.classification }));
+
+  const attached: AttachedAgentRow[] = visibleRows.map((row) => {
+    const id = asString(row.agent.id);
+    const kind =
+      row.agent.kind === "operational" ? "operational" : "code_delivery";
+    const triggers = Array.isArray(row.agent.triggers)
+      ? row.agent.triggers.map(asString)
+      : [];
+    const configSchema = Array.isArray(row.agent.configSchema)
+      ? (row.agent.configSchema as AgentConfigParam[])
+      : null;
+
+    return {
+      linkId: row.linkId,
+      review: view.reviews.get(id)?.guard,
+      promptDiverged: diverged.has(id),
+      activity: row.agent.activity as AgentActivitySummary | undefined,
+      enabled: row.enabled,
+      runnerOverrideId: row.runnerOverrideId,
+      branchBase: row.branchBase,
+      executionPolicyOverride: row.executionPolicyOverride,
+      config: row.config,
+      canReadBrain: row.canReadBrain,
+      canWriteBrain: row.canWriteBrain,
+      memoryEnabled: row.memoryEnabled,
+      memoryWritePolicy: row.memoryWritePolicy,
+      crossProjectReach: row.crossProjectReach,
+      schedulesRevision: row.schedulesRevision,
+      schedules: canReadRepoFiles
+        ? row.schedules
+        : row.schedules.map(
+            ({
+              requestAtLaunch: _request,
+              assignmentReview: _review,
+              ...schedule
+            }) => schedule,
+          ),
+      agent: {
+        id,
+        name: asString(row.agent.name),
+        packageName: asString(row.agent.packageName),
+        kind,
+        workspace: asString(row.agent.workspace),
+        mode: asString(row.agent.mode),
+        triggers,
+        riskTier: asString(row.agent.riskTier),
+        enabled: Boolean(row.agent.enabled),
+        quarantinedAt: asIsoDateOrNull(row.agent.quarantinedAt),
+        flowRef: asNullableString(row.agent.flowRef),
+        recommended: toRecommendedView(row.agent.recommended),
+        configSchema,
+        effectiveMcps: effectiveMcpsFor(id),
+      },
+    };
+  });
+
+  const available: AvailableProjectAgentRow[] = (
+    agentId === undefined ? view.available : []
+  ).map((agent) => {
+    const id = asString(agent.id);
+
+    return {
+      id,
+      review: view.reviews.get(id)?.guard,
+      name: asString(agent.name),
+      packageName: asString(agent.packageName),
+      recommended: toRecommendedView(agent.recommended),
+      configSchema: Array.isArray(agent.configSchema)
+        ? (agent.configSchema as AgentConfigParam[])
+        : null,
+    };
+  });
+
+  return {
+    attached,
+    available,
+    availableFlows: projectFlows,
+  };
+}

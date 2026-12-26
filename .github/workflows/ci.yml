@@ -93,8 +93,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-      - name: Lint (supervisor)
-        run: node scripts/observe-tests.mjs cold --qualification host-lint pnpm --filter @maister/supervisor exec eslint .
+      - name: Lint (supervisor and shared runtime)
+        run: node scripts/observe-tests.mjs cold --qualification host-lint pnpm --filter @maister/supervisor exec eslint . ../runtime
 
       - name: Typecheck (supervisor)
         run: node scripts/observe-tests.mjs cold --qualification host-check pnpm --filter @maister/supervisor typecheck

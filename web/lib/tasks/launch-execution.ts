@@ -35,10 +35,7 @@ import {
 } from "./launch-dispatch-claim";
 import { assertTaskLaunchDispatchAuthority } from "./launch-dispatch-authority";
 import { loadTaskSemanticInput } from "./launch-input";
-import {
-  launchRefusal,
-  taskLaunchSelectedConfiguration,
-} from "./launch-resolution";
+import { launchRefusal, taskLaunchSelectedConfiguration } from "@/lib/tasks/launch-refusal";
 import {
   resolveTaskLaunchCapabilities,
   captureTaskLaunchCapabilityBundles,
@@ -69,7 +66,7 @@ import {
   workspaces,
   runs,
 } from "@/lib/db/schema";
-import { retryDigest } from "@/lib/agents/retry-guards";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { preparePackageDeliveryCapture } from "@/lib/capabilities/capture-package-delivery";
 import { assertFlowLaunchable } from "@/lib/flows/launchability-gate";
 import { loadProjectRunnerCatalog } from "@/lib/acp-runners/catalog";
@@ -83,7 +80,7 @@ import {
   localBranchHead,
   statusPorcelain,
 } from "@/lib/worktree";
-import { takeSchedulerLock } from "@/lib/scheduler";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { readWorktreeProvenanceMetadata } from "@/lib/worktree-provenance";
 import { localDirectoryContentDigest } from "@/lib/flows";
 import { atomicWriteJson } from "@/lib/atomic";

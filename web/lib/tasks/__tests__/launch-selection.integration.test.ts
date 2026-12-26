@@ -1290,7 +1290,10 @@ it("LA13 resolves a project Flow ref centrally while preserving the original req
     taskLaunchSettingsToken(database.db, row.id, {
       flowId: "foreign-only-flow",
     }),
-  ).rejects.toMatchObject({ details: { reason: "flow_unavailable" } });
+  ).rejects.toMatchObject({
+    code: "PRECONDITION",
+    details: { reason: "flow_unavailable" },
+  });
 });
 
 it("LA07 releases a pre-dispatch capacity reservation and later reuses the same bound Run without Git replay", async () => {

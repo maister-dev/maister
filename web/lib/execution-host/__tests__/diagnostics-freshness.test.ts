@@ -35,16 +35,17 @@ const FRESHNESS_CLASSES: Record<string, FreshnessClass> = {
   "lib/agents/company-agent-launch.ts": "fresh",
   "lib/agents/company-flow-launch.ts": "fresh",
   "lib/agents/company-remote-workspace.ts": "fresh",
-  "lib/execution-host/client.ts": "fresh",
+  "lib/execution-host/client/bound-sessions.ts": "fresh",
+  "lib/execution-host/client/host-admin.ts": "fresh",
   "lib/execution-host/owned-session-create.ts": "fresh",
   "lib/execution-host/registrar.ts": "fresh",
   "lib/flows/graph/runner/capabilities.ts": "fresh",
-  "lib/services/runs.ts": "fresh",
+  "lib/services/runs/flow-launch-resolve.ts": "fresh",
 };
 
 // Calls that forward a caller's options instead of choosing a class themselves.
 const FORWARDING_CALLS = new Set([
-  "lib/execution-host/client.ts:.diagnostics(opts)",
+  "lib/execution-host/client/host-admin.ts:.diagnostics(opts)",
 ]);
 
 function walkTsFiles(dir: string, out: string[] = []): string[] {

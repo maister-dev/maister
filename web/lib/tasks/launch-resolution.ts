@@ -5,7 +5,7 @@ import {
   resolveTaskLaunchPlacement,
 } from "@/lib/execution-host/project-preference";
 import { projectFlowSetupOwner } from "@/lib/execution-host/selected-endpoint";
-import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-preparation";
+import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
 import type { TaskLaunchServerSourceSnapshot } from "./launch-server-source";
 import type { Db } from "@/lib/execution-host/db";
 import type {
@@ -76,18 +76,15 @@ import {
 import { resolvePinnedFlowRevisionForRefId } from "@/lib/packages/pin";
 import { resolveAgentExecutionPolicy } from "@/lib/agents/execution-policy";
 import { applyDefaultBudgetForUnattended } from "@/lib/runs/budget-default";
-import { retryDigest } from "@/lib/agents/retry-guards";
+import {
+  launchRefusal,
+  taskLaunchSelectedConfiguration,
+} from "./launch-refusal";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { MaisterError } from "@/lib/errors";
 import { preparePackageDeliveryCapture } from "@/lib/capabilities/capture-package-delivery";
 
-export function launchRefusal(
-  reason: string,
-  code: "CONFLICT" | "PRECONDITION" | "CONFIG" = "CONFLICT",
-): MaisterError {
-  return new MaisterError(code, "Task launch requires a new decision", {
-    details: { reason },
-  });
-}
+export { launchRefusal, taskLaunchSelectedConfiguration };
 
 /** Reuse the project's UUID/ref contract, including its documented deterministic UUID precedence. */
 export async function resolveTaskLaunchFlow(
@@ -129,21 +126,6 @@ export function taskLaunchConfiguration(
       deliveryPolicy: project.deliveryPolicyDefault,
       executionPolicy: project.executionPolicyDefault,
     },
-  };
-}
-
-/** Saved task choices, independently of mutable project defaults used at acceptance. */
-export function taskLaunchSelectedConfiguration(
-  task: typeof tasks.$inferSelect,
-): object {
-  return {
-    version: 1,
-    flowId: task.flowId,
-    runnerId: task.runnerId,
-    baseBranch: task.baseBranch,
-    targetBranch: task.targetBranch,
-    promotionMode: task.promotionMode,
-    executionPolicy: task.executionPolicy,
   };
 }
 

@@ -21,7 +21,7 @@ import {
 } from "../../../runtime/command-evidence";
 
 import { COMMAND_REQUEST_SCHEMA, readPromptRequest } from "./command-request";
-import { normalizeCommandReceiptV2 } from "./command-receipt";
+import { normalizeCommandReceiptV2 } from "./receipt-primitives";
 import { casTransition, getCommand } from "./commands";
 import { commandSignals } from "./signals";
 import { preparePromptContent } from "./events/session-content";

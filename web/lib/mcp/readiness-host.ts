@@ -13,7 +13,7 @@ import pino from "pino";
 import { getDb } from "@/lib/db/client";
 
 import { MaisterError } from "@/lib/errors";
-import { executionHosts } from "@/lib/execution-host";
+import { executionHosts } from "@/lib/execution-host/client";
 import { transportForSelectedHostId } from "@/lib/execution-host/default-transport";
 import { projectMcpPlacement } from "@/lib/execution-host/project-mcp-placement";
 import {

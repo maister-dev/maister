@@ -26,7 +26,7 @@ import { normalizeWorkspaceRelativeFilePath } from "../../runtime/repository-pat
 
 import { HostRuntimeEventError } from "./host-runtime-errors";
 import { installedReleaseManifest } from "./release-manifest";
-import { MAX_RUNTIME_OBJECT_BYTES } from "./runtime-objects";
+import { MAX_RUNTIME_OBJECT_BYTES } from "./runtime-object-limits";
 import { SupervisorError } from "./types";
 import {
   invalidFileRefError,

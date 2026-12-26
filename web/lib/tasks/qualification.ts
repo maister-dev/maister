@@ -1,7 +1,5 @@
 import "server-only";
 
-import { qualificationSource } from "./qualification-source";
-
 import type { Db } from "@/lib/execution-host/db";
 import type { ExecutionHostTransport } from "@/lib/execution-host/contracts";
 import type {
@@ -16,9 +14,6 @@ import { createHash } from "node:crypto";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { canonicalCommandJson } from "../../../runtime/command-json";
-
-import { loadTaskQualificationMaterial } from "@/lib/tasks/launch-input";
 import { taskTriageAutoEnqueuePredicate } from "@/lib/tasks/qualification-predicates";
 import {
   executionAssignments,
@@ -42,22 +37,20 @@ import {
 import { projectRolesForActions } from "@/lib/authz";
 import { MaisterError } from "@/lib/errors";
 
+import { canonicalCommandJson } from "../../../runtime/command-json";
+
+import { loadTaskQualificationInput } from "./qualification-snapshot";
+import { qualificationSource } from "./qualification-source";
+
 const log = pino({
   name: "task-qualification",
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-export type TaskQualificationInput = {
-  taskId: string;
-  projectId: string;
-  mode: "legacy" | "required" | "execution_child";
-  inputRevision: number;
-  inputDigest: string;
-  currentQualificationId: string | null;
-  currentQualificationRevision: number | null;
-  target: string;
-};
-
+export {
+  loadTaskQualificationInput,
+  type TaskQualificationInput,
+} from "./qualification-snapshot";
 export { effectiveTaskQualificationPolicy } from "@/lib/agents/qualification-policy";
 
 /** Absence clears only the reviewed override; the creation baseline never changes. */
@@ -84,39 +77,6 @@ export async function applyProjectQualificationConfig(
     { projectId, mode: configuration.task_qualification ?? "baseline" },
     "project-qualification-config-applied",
   );
-}
-
-/** Caller owns the task lock when this snapshot participates in a write CAS. */
-export async function loadTaskQualificationInput(
-  tx: Db,
-  projectId: string,
-  taskId: string,
-): Promise<TaskQualificationInput> {
-  const { task, snapshot } = await loadTaskQualificationMaterial(
-    tx,
-    projectId,
-    taskId,
-  );
-  const { number: _number, ...semanticInput } = snapshot;
-  const inputDigest = createHash("sha256")
-    .update(
-      canonicalCommandJson({
-        ...semanticInput,
-        inputRevision: task.qualificationInputRevision,
-      }),
-    )
-    .digest("hex");
-
-  return {
-    taskId,
-    projectId,
-    mode: task.qualificationMode,
-    inputRevision: task.qualificationInputRevision,
-    inputDigest,
-    currentQualificationId: task.currentQualificationId,
-    currentQualificationRevision: task.currentQualificationRevision,
-    target: snapshot.target,
-  };
 }
 
 /** Explicit requalification is a semantic change even when the statement text is identical. */
@@ -765,12 +725,14 @@ export async function prepareQualificationPublication(
 
     if (project) {
       let hostId: string | undefined;
+
       if (run.executionAssignmentId) {
         const [assign] = await db
           .select({ executionHostId: executionAssignments.executionHostId })
           .from(executionAssignments)
           .where(eq(executionAssignments.id, run.executionAssignmentId))
           .limit(1);
+
         hostId = assign?.executionHostId;
       }
       if (!hostId) {
@@ -785,6 +747,7 @@ export async function prepareQualificationPublication(
             ),
           )
           .limit(1);
+
         hostId = ws?.executionHostId ?? undefined;
       }
       try {
@@ -817,6 +780,7 @@ export async function prepareQualificationPublication(
         and(eq(tasks.id, frozen.taskId ?? ""), eq(tasks.projectId, projectId)),
       )
       .for("update");
+
     await currentProof?.verify?.(tx);
     const currentSha = currentProof?.commit ?? null;
     const candidates = await tx

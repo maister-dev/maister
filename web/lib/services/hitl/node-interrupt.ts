@@ -43,11 +43,8 @@ import {
   type NodeInterruptActor,
 } from "@/lib/runs/node-interrupt";
 import { markResumed } from "@/lib/runs/state-transitions";
-import {
-  countLiveRuns,
-  effectivePoolCap,
-  takeSchedulerLock,
-} from "@/lib/scheduler";
+import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import {
   createResumeBackoff,
   RESUME_STUCK_FAILURES,

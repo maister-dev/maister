@@ -997,6 +997,13 @@ describe("UT-LUI-08: the librarian namespace in EN and RU", () => {
     const en = load("en");
     const sources = [
       "components/librarian/librarian-panel.tsx",
+      "components/librarian/panel/librarian-panel-helpers.ts",
+      "components/librarian/panel/panel-shell.tsx",
+      "components/librarian/panel/personal-librarian-dialogs.tsx",
+      "components/librarian/panel/personal-librarian-panel.tsx",
+      "components/librarian/panel/space-discussion-panel.tsx",
+      "components/librarian/panel/space-new-panel.tsx",
+      "components/librarian/panel/use-personal-librarian.ts",
       "components/librarian/librarian-trigger.tsx",
     ].map((file) => readFileSync(path.join(process.cwd(), file), "utf8"));
     const keys = new Set<string>();

@@ -55,8 +55,9 @@ import {
 export { deterministicRevisionObjectId };
 import { encodeSessionContent } from "./session-content-json";
 import { readStableRegularFile, type ConfinedReadFailureReason } from "./prompt-confinement";
+import { MAX_RUNTIME_OBJECT_BYTES } from "./runtime-object-limits";
 
-export const MAX_RUNTIME_OBJECT_BYTES = 26_214_400;
+export { MAX_RUNTIME_OBJECT_BYTES };
 
 export type RuntimeObjectPublicMetadata = {
   objectId: string;

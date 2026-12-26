@@ -522,7 +522,8 @@ describe("AutomationScheduleModal", () => {
         seenBodies.push(
           JSON.parse(String(init.body)) as Record<string, unknown>,
         );
-        if (postCount <= 2) {
+        if (postCount === 2) throw new TypeError("response lost");
+        if (postCount <= 3) {
           return Response.json(
             { error: { code: "INTERNAL", message: "transient" } },
             { status: 500 },
@@ -569,22 +570,32 @@ describe("AutomationScheduleModal", () => {
       '[data-testid="automation-submit"]',
     )!;
 
-    // First submit fails (500)
+    // The first failure (500) allows a retry with the same draft.
     await act(async () => submitBtn.click());
     expect(postCount).toBe(1);
     expect("disambiguation" in seenBodies[0]!).toBe(false);
 
-    // Retry identical payload -> identical Idempotency-Key!
+    // The retry's response is lost, so its outcome remains unknown.
     await act(async () => submitBtn.click());
     expect(postCount).toBe(2);
     expect(seenKeys[1]).toBe(seenKeys[0]);
     expect(seenKeys[0]!.length).toBeGreaterThan(3);
 
-    // Edit time -> Idempotency-Key MUST rotate!
+    // A different scheduled time is a distinct request.
     fillInput(getInput("one-time-time-input"), "15:30");
     await act(async () => submitBtn.click());
     expect(postCount).toBe(3);
+    expect(seenBodies[2]!.scheduledLocalTime).not.toBe(
+      seenBodies[0]!.scheduledLocalTime,
+    );
     expect(seenKeys[2]).not.toBe(seenKeys[0]);
+    expect(onSaved).not.toHaveBeenCalled();
+
+    // Returning to the original request must replay its key, even after an edit.
+    fillInput(getInput("one-time-time-input"), "14:00");
+    await act(async () => submitBtn.click());
+    expect(seenBodies[3]).toEqual(seenBodies[0]);
+    expect(seenKeys[3]).toBe(seenKeys[0]);
     expect(onSaved).toHaveBeenCalledOnce();
   });
 

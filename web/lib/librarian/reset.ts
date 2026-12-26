@@ -6,7 +6,7 @@ import { and, eq, inArray, or, isNull } from "drizzle-orm";
 import pino from "pino";
 
 import { lockOwnerConversation } from "./conversation";
-import { stopLibrarianTurn } from "./turn-recovery";
+import { stopLibrarianTurn } from "./turn-stop";
 
 import { clearDialogueAttachmentBytes } from "@/lib/attachments/dialogue-attachments";
 import { getDb } from "@/lib/db/client";

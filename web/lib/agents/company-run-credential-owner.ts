@@ -14,7 +14,7 @@ import { companyExecutionSnapshotSchema } from "./company-execution-types";
 import { companySpecialistBindingSnapshotSchema } from "./company-binding-snapshot";
 import { assertCompanySessionDefinition } from "./company-agent-definition";
 import { bindingActionSubsetSchema } from "./company-binding-types";
-import { requireInstallationRunAuthority } from "./installation-authority";
+import { requireInstallationRunAuthority } from "./installation-run-authority";
 
 import { currentKnowledgeNodeAttemptPolicy } from "@/lib/brain/knowledge-node-policy";
 import { nativeKnowledgeActorSchema } from "@/lib/company/types";

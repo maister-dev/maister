@@ -28,7 +28,7 @@ import {
 import { isMaisterError } from "@/lib/errors";
 import { flowConflictSyncAttemptId, isFlowConflictSyncAttempt } from "@/lib/flows/graph/finish-continuation";
 import { autonomousCompletionFromSnapshot } from "@/lib/runs/execution-policy";
-import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler";
+import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
 
 const log = pino({
   name: "flow-pr-conflict",

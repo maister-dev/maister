@@ -17,10 +17,8 @@ import { MaisterError } from "@/lib/errors";
 import { mintPlacement } from "./placement";
 import { assertParentRunnerSlot } from "@/lib/flows/graph/consensus/agent-slots";
 import { assertChildPlacement } from "./project-placement";
-import {
-  reserveHostWorkspace,
-  usesHostWorkspacePreparation,
-} from "./workspace-preparation";
+import { reserveHostWorkspace } from "./workspace-preparation";
+import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
 
 type DraftIdentity = Readonly<{
   projectId: string;

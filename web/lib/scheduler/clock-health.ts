@@ -132,10 +132,9 @@ export function getSchedulerClockHealth(
 }
 
 function globalState(): ClockHealthState {
-  const globalRecord = globalThis as unknown as Record<
-    symbol,
-    ClockHealthState
-  >;
+  const globalRecord: typeof globalThis & {
+    [CLOCK_HEALTH_KEY]?: ClockHealthState;
+  } = globalThis;
 
   globalRecord[CLOCK_HEALTH_KEY] ??= {
     processId: process.pid,

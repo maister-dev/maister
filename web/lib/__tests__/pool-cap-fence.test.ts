@@ -62,7 +62,7 @@ describe("pool cap fence (ADR-183 D-M4)", () => {
   // fence cannot see until it is either fenced or added here with its reason.
   it("the raw-cap readers are exactly D9's unfenced list", () => {
     const EXEMPT: Record<string, string> = {
-      "lib/scheduler.ts": "the definitions and capForPool itself",
+      "lib/scheduler/capacity.ts": "the definitions and capForPool itself",
       "lib/scratch-runs/idle-resume.ts":
         "the package-assistant budget; the host's own refusal parks it",
       "lib/run-schedules/dispatch.ts":

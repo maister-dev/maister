@@ -6,13 +6,7 @@ import { notFound } from "next/navigation";
 import { getTranslations } from "next-intl/server";
 
 import { requireActiveSession } from "@/lib/authz";
-import { getDb } from "@/lib/db/client";
-import { isMaisterError } from "@/lib/errors";
-import {
-  readScratchEvidence,
-  scratchSelectedEvidenceSchema,
-} from "@/lib/knowledge-learning/scratch-evidence";
-import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
+import { loadAuthorizedScratchLessonEvidence } from "@/lib/knowledge-learning/scratch-evidence-view";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("knowledge.workspace");
@@ -30,44 +24,11 @@ export default async function ScratchLessonSourcePage({
     requireActiveSession(),
     getTranslations("knowledge.workspace"),
   ]);
-  const db = getDb();
-  const auth = await authorizeProjectScratchRun(
-    db,
-    runId,
+  const evidence = await loadAuthorizedScratchLessonEvidence(
     user.id,
-    "readScratchRun",
-  ).catch((error: unknown) => {
-    if (isMaisterError(error)) notFound();
-    throw error;
-  });
-
-  if (!auth.visibility) notFound();
-  const selected = scratchSelectedEvidenceSchema.safeParse(
-    evidenceId.startsWith("message:")
-      ? { messageId: evidenceId.slice("message:".length) }
-      : /^result:[1-9][0-9]*$/.test(evidenceId)
-        ? { resultRevision: Number(evidenceId.slice("result:".length)) }
-        : null,
+    runId,
+    evidenceId,
   );
-
-  if (!selected.success) notFound();
-  const [evidence] = await db
-    .transaction((tx) =>
-      readScratchEvidence(
-        tx,
-        { runId, userId: user.id },
-        auth.visibility === "private" ? "personal" : "project",
-        selected.data,
-      ),
-    )
-    .catch((error: unknown) => {
-      if (
-        isMaisterError(error) &&
-        (error.code === "PRECONDITION" || error.code === "UNAUTHORIZED")
-      )
-        notFound();
-      throw error;
-    });
 
   if (!evidence) notFound();
 

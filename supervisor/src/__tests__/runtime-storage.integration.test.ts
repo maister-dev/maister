@@ -93,6 +93,22 @@ function admitNewWork(state: HostState): void {
   );
 }
 
+function exhaustWriteHeadroom(state: HostState): void {
+  vi.spyOn(fs, "statfsSync").mockReturnValue({
+    type: 0n,
+    bsize: 4096n,
+    frsize: 4096n,
+    blocks: 1024n,
+    bfree: 0n,
+    bavail: 0n,
+    files: 1024n,
+    ffree: 0n,
+  });
+  syncBuiltinESMExports();
+  // Discard any cached healthy measurement before the next bounded write.
+  state.runtimeStorageSnapshot();
+}
+
 describe("AT-02 physical runtime storage", () => {
   it("measures file-backed admission without reading diagnostic page statistics", () => {
     const directory = mkdtempSync(join(tmpdir(), "maister-physical-reads-"));
@@ -884,6 +900,214 @@ describe("AT-02 physical runtime storage", () => {
       syncBuiltinESMExports();
       db.close();
       rmSync(storageDir, { recursive: true, force: true });
+    }
+  });
+
+  it("guards first stream creation but keeps existing stream identity readable after a storage failure", () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "maister-first-stream-"));
+    let state = openHostState({ stateDir });
+    const db = new DatabaseSync(join(stateDir, "state.sqlite"), {
+      readOnly: true,
+    });
+
+    try {
+      exhaustWriteHeadroom(state);
+      // The startup pruner asks for stats before the first append.
+      expect(() => state.runtimeEventOutboxStats()).toThrowError(
+        expect.objectContaining({ reason: "runtime_storage_unavailable" }),
+      );
+      expect(state.runtimeStorageAvailable()).toBe(false);
+      expect(() => state.nextRuntimeEventPosition()).toThrowError(
+        expect.objectContaining({ reason: "runtime_storage_unavailable" }),
+      );
+      expect(
+        db.prepare("SELECT stream_id FROM runtime_event_streams").all(),
+      ).toEqual([]);
+
+      vi.restoreAllMocks();
+      syncBuiltinESMExports();
+      state.close();
+      state = openHostState({ stateDir });
+      const { streamId } = state.runtimeEventOutboxStats();
+
+      state.reportRuntimeStorageFailure(
+        Object.assign(new Error("no space left"), { code: "ENOSPC" }),
+      );
+      expect(state.runtimeStorageAvailable()).toBe(false);
+      expect(state.getRuntimeEventStreamId()).toBe(streamId);
+      expect(state.nextRuntimeEventPosition()).toEqual({
+        streamId,
+        sequence: "0",
+      });
+    } finally {
+      vi.restoreAllMocks();
+      syncBuiltinESMExports();
+      db.close();
+      state.close();
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  it("checks storage before failRuntimeObject and on notification, never inside the transaction", () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "maister-fail-obj-write-"));
+    // Near free-space threshold (< runtimeMinFreeBytes + headroom + 8 MiB) forces
+    // fresh statfsSync on every storage.write entry; nested storage.write calls it twice.
+    const bsize = 4096n;
+    const bavail =
+      BigInt(
+        DEFAULT_RUNTIME_LIMITS.runtimeMinFreeBytes +
+          SQLITE_WRITE_HEADROOM_BYTES +
+          2 * 1024 * 1024,
+      ) / bsize;
+    const statfsSpy = vi.spyOn(fs, "statfsSync").mockReturnValue({
+      type: 0n,
+      bsize,
+      frsize: bsize,
+      blocks: bavail * 2n,
+      bfree: bavail,
+      bavail,
+      files: 1024n,
+      ffree: 1024n,
+    });
+
+    syncBuiltinESMExports();
+    let state: HostState | undefined;
+
+    try {
+      state = openHostState({ stateDir });
+      const objectId = randomUUID();
+      const runId = randomUUID();
+      const assignmentId = randomUUID();
+
+      state.insertRuntimeObject({
+        id: objectId,
+        runId,
+        assignmentId,
+        assignmentEpoch: 1,
+        hostSessionId: null,
+        kind: "prompt_payload",
+        logicalName: "prompt.txt",
+        mimeType: "text/plain",
+        sizeBytes: 12,
+        sha256: "a".repeat(64),
+        generation: 1,
+        retentionClass: "short",
+        state: "available",
+        privatePath: join(stateDir, "objects", `${objectId}.bin`),
+        createdAt: new Date().toISOString(),
+        sealedAt: new Date().toISOString(),
+        expiresAt: null,
+        deletedAt: null,
+        lastError: null,
+        producerPath: null,
+        sealedDevice: null,
+        sealedInode: null,
+      });
+
+      statfsSpy.mockClear();
+      let inTransaction = false;
+      let statfsInsideTx = 0;
+      const origExec = DatabaseSync.prototype.exec;
+      const execSpy = vi
+        .spyOn(DatabaseSync.prototype, "exec")
+        .mockImplementation(function (this: DatabaseSync, sql: string) {
+          const result = origExec.call(this, sql);
+
+          if (sql === "BEGIN IMMEDIATE") inTransaction = true;
+          else if (sql === "COMMIT" || sql === "ROLLBACK")
+            inTransaction = false;
+
+          return result;
+        });
+
+      statfsSpy.mockImplementation(() => {
+        if (inTransaction) statfsInsideTx += 1;
+
+        return {
+          type: 0n,
+          bsize,
+          frsize: bsize,
+          blocks: bavail * 2n,
+          bfree: bavail,
+          bavail,
+          files: 1024n,
+          ffree: 1024n,
+        };
+      });
+      syncBuiltinESMExports();
+
+      const updated = state.failRuntimeObject(objectId, "missing");
+
+      execSpy.mockRestore();
+      // 1 outer storage.write measurement + 1 post-commit notifyCapacity snapshot;
+      // 0 nested storage.write measurements while BEGIN IMMEDIATE is open.
+      expect(statfsInsideTx).toBe(0);
+      expect(statfsSpy).toHaveBeenCalledTimes(2);
+      expect(updated.state).toBe("missing");
+      expect(state.getRuntimeObject(objectId)?.state).toBe("missing");
+      expect(
+        state.pendingRuntimeEvents(state.getRuntimeEventStreamId(), 10),
+      ).toMatchObject([
+        {
+          envelope: {
+            eventType: "runtime_object.state",
+            payload: { objectId, state: "missing" },
+          },
+        },
+      ]);
+    } finally {
+      vi.restoreAllMocks();
+      syncBuiltinESMExports();
+      state?.close();
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  it("latches storage unavailable when insertWorkspaceWait exhausts write headroom", () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "maister-wait-headroom-"));
+    const state = openHostState({ stateDir });
+
+    try {
+      const workspaceId = `ws_${randomUUID().replace(/-/g, "")}`;
+      const runId = randomUUID();
+      const waitId = "b".repeat(64);
+
+      state.insertWorkspace({
+        id: workspaceId,
+        runId,
+        projectSlug: "storage-wait",
+        kind: "git_worktree",
+        path: join(stateDir, workspaceId),
+        realPath: join(stateDir, workspaceId),
+        repoPath: join(stateDir, "repo"),
+        runDir: join(stateDir, "run"),
+        contextMounts: [],
+        adoptedAt: new Date().toISOString(),
+        releasedAt: null,
+        companyId: null,
+      });
+
+      exhaustWriteHeadroom(state);
+
+      expect(() =>
+        state.insertWorkspaceWait({
+          waitId,
+          workspaceId,
+          runId,
+          assignmentId: randomUUID(),
+          generation: 1,
+          headSha: "2".repeat(40),
+        }),
+      ).toThrowError(
+        expect.objectContaining({ reason: "runtime_storage_unavailable" }),
+      );
+      expect(state.runtimeStorageAvailable()).toBe(false);
+      expect(state.getWorkspaceWait(waitId)).toBeNull();
+    } finally {
+      vi.restoreAllMocks();
+      syncBuiltinESMExports();
+      state.close();
+      rmSync(stateDir, { recursive: true, force: true });
     }
   });
 });

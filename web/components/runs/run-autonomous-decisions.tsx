@@ -2,7 +2,6 @@ import { getLocale, getTranslations } from "next-intl/server";
 
 import { ReportAutonomousReversal } from "./report-autonomous-reversal";
 
-import { getDb } from "@/lib/db/client";
 import { getRecentAutonomousDecisions } from "@/lib/queries/autonomous-completion";
 
 export async function RunAutonomousDecisions({
@@ -15,7 +14,7 @@ export async function RunAutonomousDecisions({
   canAct: boolean;
 }) {
   const decisions = await getRecentAutonomousDecisions(
-    getDb(),
+    undefined,
     runId,
     projectId,
   );

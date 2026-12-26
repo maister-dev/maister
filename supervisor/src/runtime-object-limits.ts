@@ -1,0 +1,1 @@
+export const MAX_RUNTIME_OBJECT_BYTES = 26_214_400;

@@ -20,12 +20,12 @@ import {
 } from "./launch-execution";
 import { lockTaskLaunchExecutionParent } from "./launch-parent-admission";
 import { lockTaskLaunchReservation } from "./launch-locks";
-import { launchRefusal } from "./launch-resolution";
+import { launchRefusal } from "@/lib/tasks/launch-refusal";
 import { emitTaskLaunchChanged } from "./launch-events";
 
-import { takeSchedulerLock } from "@/lib/scheduler";
-import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-preparation";
-import { retryDigest } from "@/lib/agents/retry-guards";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
+import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-prep-predicates";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { preparePackageDeliveryCapture } from "@/lib/capabilities/capture-package-delivery";
 import { agentPreparationResourceId } from "@/lib/agents/preparation-resource";
 import {

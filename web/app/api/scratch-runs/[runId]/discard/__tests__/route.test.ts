@@ -173,6 +173,16 @@ vi.mock("@/lib/execution-host", async () => {
   return executionHostModuleMock({ deleteSession });
 });
 
+vi.mock("@/lib/execution-host/assignments", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/execution-host/assignments")>();
+
+  return {
+    ...actual,
+    releaseAssignmentForRun: vi.fn(async () => null),
+  };
+});
+
 vi.mock("@/lib/worktree", () => ({
   removeOwnedWorktree: vi.fn(async () => undefined),
 }));

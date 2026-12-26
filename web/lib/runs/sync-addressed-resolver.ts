@@ -51,13 +51,9 @@ import {
   nextRetainedWorkspaceFence,
   settleRetainedWorkspaceCommand,
 } from "@/lib/execution-host/workspace-retained-operation";
-import {
-  countLiveRuns,
-  effectivePoolCap,
-  poolForRunKind,
-  promoteNextPending,
-  takeSchedulerLock,
-} from "@/lib/scheduler";
+import { countLiveRuns, effectivePoolCap, poolForRunKind } from "@/lib/scheduler/capacity";
+import { promoteNextPending } from "@/lib/scheduler";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 
 import { readAddressedReviewFingerprint } from "./review-source";

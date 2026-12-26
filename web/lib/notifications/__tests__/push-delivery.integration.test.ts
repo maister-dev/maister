@@ -13,7 +13,6 @@
 import { randomUUID } from "node:crypto";
 
 import { sql } from "drizzle-orm";
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import {
   afterAll,
   afterEach,
@@ -44,7 +43,7 @@ vi.mock("web-push", () => ({
 }));
 
 let testDatabase: StartedPostgresTestDb;
-let db: NodePgDatabase;
+let db: StartedPostgresTestDb["db"];
 let runWebhookDeliveryJob: typeof import("@/lib/scheduler/handlers/webhook-delivery").runWebhookDeliveryJob;
 
 const VAPID = {

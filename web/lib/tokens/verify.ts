@@ -4,11 +4,13 @@ import type { TokenKind } from "@/lib/tokens/issue";
 
 import { and, eq, inArray } from "drizzle-orm";
 
+import { parseBoundRunId } from "./bound-run-id";
+
 import {
   requireCompanyRunCredentialOwner,
   requireCompanyFlowNodeKnowledgeOwner,
 } from "@/lib/agents/company-run-credential-owner";
-import { requireInstallationRunAuthority } from "@/lib/agents/installation-authority";
+import { requireInstallationRunAuthority } from "@/lib/agents/installation-run-authority";
 import { isMaisterError } from "@/lib/errors";
 import { companyRunHostGrantStillApplies } from "@/lib/execution-host/company-run-credentials";
 import { runHostGrantStillApplies } from "@/lib/execution-host/project-run-credentials";
@@ -99,13 +101,7 @@ export type TokenActor = {
   spaceDiscussionSelectedProjectIds?: readonly string[];
 };
 
-// Compatibility decoder for fully unstamped legacy ephemeral credentials.
-// New machine-token authority comes from immutable server-owned columns.
-export function parseBoundRunId(name: string): string | null {
-  const match = /^(?:orchestrator-run|agent-run):(.+)$/.exec(name);
-
-  return match ? match[1] : null;
-}
+export { parseBoundRunId };
 
 /**
  * Verify a presented token string against the DB.

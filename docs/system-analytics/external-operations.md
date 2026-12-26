@@ -253,8 +253,8 @@ relations:create, relations:delete, flows:read, runners:read`; injected
   and `enqueue` (sets `launch_mode='auto'`, requires a verdict yielding a
   `flowId` → else `CONFIG`). See [triage.md](triage.md). (Implemented)
   - `relation_add` / `relation_remove` (scopes `relations:create` /
-    `relations:delete`; `mcp/src/tools.ts:613-646` plus the `dispatchTool` bodies
-    at `:1304-1330`) (Implemented — ADR-155): both `inputSchema`s gain
+    `relations:delete`; `mcp/src/specs/tasks-specs.ts` + `mcp/src/routing/projects-tasks-routing.ts`,
+    composed by `mcp/src/tools.ts`) (Implemented — ADR-155): both `inputSchema`s gain
     `toTaskKey: { type: "string" }` as the alternative to
     `toNumber: { type: "integer", minimum: 1 }`, and both `kind` enums gain
     `requires` — yielding `{ slug, taskId, kind:

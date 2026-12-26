@@ -29,6 +29,13 @@ installed skill for plan discovery, mode, naming, progress and handoff.
   Production, local-direct, addressed host and stand-connector deployments can have
   different owners. Give unsupported placements an explicit boundary.
   [Configuration](../../../docs/configuration.md)
+- Plan Web presentation work along the enforced `app/(app)/` & `components/` →
+  `server-only` `web/lib/queries/` (or owning domain) → persistence boundary, keeping
+  heavy loaders in persistent layouts and acyclic trees free of cycles
+  (`web/eslint.config.mjs`, `supervisor/eslint.config.mjs`, `mcp/eslint.config.mjs`).
+  When moving symbols out of facades, list affected source-sensitive inventories and
+  leaf Vitest mock seams in the plan.
+  [Frontend rules](../../rules/frontend.md) · [Backend rules](../../rules/backend.md)
 
 ## Ownership, admission and authority
 

@@ -1,5 +1,7 @@
 import "server-only";
 
+import type { Db } from "@/lib/execution-host/db";
+
 import {
   and,
   asc,
@@ -18,7 +20,7 @@ import {
 } from "drizzle-orm";
 import pino from "pino";
 
-import * as schemaModule from "@/lib/db/schema";
+import { runs, tasks } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import {
   classifyTaskLaunchability,
@@ -38,12 +40,6 @@ const log = pino({
   name: "c2-eligibility",
   level: process.env.LOG_LEVEL ?? "info",
 });
-
-// FIXME(any): dual drizzle-orm peer-dep variants.
-const { runs, tasks } = schemaModule as unknown as Record<string, any>;
-
-// FIXME(any): dual drizzle-orm peer-dep variants.
-type Db = any;
 
 // ADR-121 §4.4 (F2/DRY): the C2 (fresh-Backlog-task) eligibility primitives are
 // shared by BOTH consumers of the admission funnel — the 60s poll backstop
@@ -74,7 +70,9 @@ export type C2CandidateRow = {
 // DISJOINT from the orchestrator as-plan source (no delegation_spec at all, not a
 // parent_of child). Ordered by the criticality dictionary (weight DESC) then FIFO
 // (created_at ASC) so the most critical eligible Backlog task drains first.
-export async function loadC2CandidateRows(db: Db): Promise<C2CandidateRow[]> {
+export async function loadC2CandidateRows(
+  db: Pick<Db, "select">,
+): Promise<C2CandidateRow[]> {
   return db
     .select({
       taskId: tasks.id,
@@ -437,6 +435,8 @@ export async function giveUpC2TaskInTransaction(
   >,
   opts: C2GiveUp,
 ): Promise<boolean> {
+  // A task without a Flow cannot match the selected auto-launch tuple.
+  if (candidate.flowId === null) return false;
   const rows = await tx
     .update(tasks)
     .set({

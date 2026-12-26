@@ -39,8 +39,6 @@ import {
 } from "vitest";
 import pino from "pino";
 
-import { CAPABILITY_EVIDENCE_VERSION } from "../../../../runtime/structured-ask-capability";
-
 import { createDirectKnowledgeRecord } from "@/lib/brain/knowledge-direct";
 import * as schema from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
@@ -77,6 +75,8 @@ import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+
+import { CAPABILITY_EVIDENCE_VERSION } from "../../../../runtime/structured-ask-capability";
 
 const execFileAsync = promisify(execFile);
 const USER_ID = "scratch-placement-user";
@@ -2170,6 +2170,57 @@ describe("a quarantined scratch turn fails visibly (ADR-184 amendment)", () => {
 });
 
 describe("Addressed Scratch preparation", () => {
+  it("validates Scratch inputs before Auto placement can create runner demand", async () => {
+    const id = randomUUID();
+
+    await db.insert(schema.projects).values({
+      id,
+      slug: `scratch-inputs-${id}`,
+      name: "Scratch validation",
+      repoPath: join(tmpRoot, id),
+      repoUrl: `https://git.example.test/${id}.git`,
+      taskKey: "VLD",
+    });
+    await db.insert(schema.projectMembers).values({
+      projectId: id,
+      userId: USER_ID,
+      role: "owner",
+    });
+    const launch = (input: Partial<ScratchLaunchInput>) =>
+      launchScratchRunStaged({
+        userId: USER_ID,
+        body: {
+          ...launchBody(),
+          projectId: id,
+          placement: { kind: "anyEligible" },
+          ...input,
+        },
+      }).next();
+    const demand = () =>
+      db
+        .select()
+        .from(schema.executionHostInteractiveRunnerDemand)
+        .where(eq(schema.executionHostInteractiveRunnerDemand.projectId, id));
+
+    await expect(
+      launch({ capabilities: { mcpIds: ["unavailable"] } }),
+    ).rejects.toMatchObject({
+      code: "CONFIG",
+      message: expect.stringContaining("mcp capability"),
+    });
+    await expect(launch({ linkedTaskId: randomUUID() })).rejects.toMatchObject({
+      code: "PRECONDITION",
+      message: expect.stringContaining("linked task"),
+    });
+    expect(await demand()).toEqual([]);
+
+    // Valid input still records readiness demand even with no eligible supervisor.
+    await expect(launch({})).rejects.toMatchObject({
+      code: "EXECUTOR_UNAVAILABLE",
+    });
+    expect(await demand()).toHaveLength(1);
+  });
+
   it("scopes pinned Scratch options, refs and runner evidence to the authorized host", async () => {
     const { GET } = await import("@/app/api/scratch-runs/launch-options/route");
     const [platform] = await db.select().from(schema.platformRuntimeSettings);

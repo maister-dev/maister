@@ -45,12 +45,8 @@ import {
   taskLaunchBodySchema,
 } from "./launch-schema";
 import { loadTaskSemanticInput } from "./launch-input";
-import {
-  launchRefusal,
-  resolveTaskLaunchSettings,
-  taskLaunchPolicyNeutralPreview,
-  type ResolvedTaskLaunchSettings,
-} from "./launch-resolution";
+import { launchRefusal } from "@/lib/tasks/launch-refusal";
+import { resolveTaskLaunchSettings, taskLaunchPolicyNeutralPreview, type ResolvedTaskLaunchSettings } from "./launch-resolution";
 import {
   resolveTaskLaunchBase,
   resolveInteractiveTaskAgentHandoffSettings,
@@ -89,11 +85,11 @@ import {
   preparePackageDeliveryCapture,
   type PackageDeliveryCapture,
 } from "@/lib/capabilities/capture-package-delivery";
-import { retryDigest } from "@/lib/agents/retry-guards";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { requiresLaunchUnattended } from "@/lib/runs/execution-policy";
 import { getOpenRelationBlockers } from "@/lib/social/relations";
 import { countOpenBlockingClarifications } from "@/lib/tasks/clarification-gate";
-import { takeSchedulerLock } from "@/lib/scheduler";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import {
   bindTaskLaunchPlacementToken,
   resolveTaskLaunchPlacement,

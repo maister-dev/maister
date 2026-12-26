@@ -21,6 +21,7 @@ import {
   type KnowledgeOwnerChoice,
 } from "./knowledge-owner-selection";
 
+import { getDb } from "@/lib/db/client";
 import { queryErrorDiagnostics, redactQueryError } from "@/lib/db/pg-error";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 
@@ -170,11 +171,15 @@ export async function knowledgeRecordActions(
 }
 
 export const resolveKnowledgeOwnerName = cache(
-  async (db: KnowledgeDatabase, owner: Owner): Promise<string | null> => {
+  async (
+    db: KnowledgeDatabase | undefined,
+    owner: Owner,
+  ): Promise<string | null> => {
     if (owner.kind === "company") return null;
     try {
+      const handle = db ?? getDb();
       const row = (
-        await db.execute(
+        await handle.execute(
           sql`SELECT name FROM projects WHERE id=${owner.projectId} LIMIT 1`,
         )
       ).rows[0];

@@ -1,4 +1,4 @@
-import type {ToolSpec} from "./tools";
+import type { ToolSpec } from "./specs/types";
 
 import {z} from "zod";
 

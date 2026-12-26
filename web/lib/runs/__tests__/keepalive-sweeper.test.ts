@@ -22,6 +22,20 @@ vi.mock("@/lib/execution-host", async (importOriginal) => {
   };
 });
 
+vi.mock("@/lib/execution-host/client", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/execution-host/client")>();
+
+  return {
+    ...actual,
+    createExecutionHosts: () => ({
+      forRun: (...args: unknown[]) => forRunSpy(...args),
+      forAssignment: vi.fn(),
+      local: vi.fn(),
+    }),
+  };
+});
+
 const markCheckpointedSpy = vi.fn();
 const releaseSlotOnIdleSpy = vi.fn();
 

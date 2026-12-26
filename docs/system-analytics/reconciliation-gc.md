@@ -1032,7 +1032,7 @@ application arrives already `applied`; its discharge is then met.
 - Related domains: [`runs.md`](runs.md), [`workspaces.md`](workspaces.md),
   [`workbench-lifecycle.md`](workbench-lifecycle.md),
   [`flow-packages.md`](flow-packages.md), [`flow-graph.md`](flow-graph.md).
-- Source (Implemented): `web/lib/reconcile.ts`, `web/lib/runs/recover.ts`,
+- Source (Implemented): `web/lib/reconcile.ts` + `web/lib/reconcile/*`, `web/lib/runs/recover.ts`,
   `web/lib/gc/preserve.ts`, `web/lib/gc/workspace-gc.ts`,
   `web/lib/gc/revision-gc.ts`, `web/lib/scheduler/system-sweeps.ts`.
 - Context-mount backstop (ADR-157): `web/lib/gc/context-mount-gc.ts` (the sweep +

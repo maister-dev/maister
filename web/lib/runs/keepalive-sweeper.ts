@@ -23,7 +23,10 @@ import {
 } from "drizzle-orm";
 import pino from "pino";
 
+import { effectiveLimit, isSetLimit } from "./keepalive-limits";
 import { markCheckpointed } from "./state-transitions";
+
+export { effectiveLimit, isSetLimit };
 
 import { createHitlRequest } from "@/lib/runs/hitl-create";
 import { atomicWriteJson } from "@/lib/atomic";
@@ -88,14 +91,14 @@ import {
 import { logExecPolicyAction } from "@/lib/runs/exec-policy-audit";
 import { runDirPath } from "@/lib/flows/graph/mutation-check";
 import { promoteNextPending, releaseSlotOnIdle } from "@/lib/scheduler";
+import { releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import {
   createExecutionHosts,
-  isFencedError,
-  releaseAssignmentForRun,
   type BoundClient,
   type ExecutionHosts,
-  type SupervisorSessionRecord,
-} from "@/lib/execution-host";
+} from "@/lib/execution-host/client";
+import { isFencedError } from "@/lib/execution-host/deliverer-policy";
+import type { SupervisorSessionRecord } from "@/lib/execution-host";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
 import { captureAgentPauseSource } from "@/lib/execution-host/agent-pause-source";
 import {
@@ -1173,26 +1176,6 @@ async function resolveProjectSlug(
     .where(eq(projects.id, projectId));
 
   return rows[0]?.slug ?? null;
-}
-
-// effective(scope, meter) = ceilingOverride?.[scope]?.[meter] ?? snapshot[scope]?.[meter].
-export function effectiveLimit(
-  snapshotBudget: BudgetAxis,
-  override: BudgetAxis | undefined,
-  scope: BudgetScope,
-  meter: keyof BudgetLimits,
-): number | null {
-  const fromOverride = override?.[scope]?.[meter];
-
-  if (typeof fromOverride === "number") return fromOverride;
-  const fromSnapshot = snapshotBudget[scope]?.[meter];
-
-  return typeof fromSnapshot === "number" ? fromSnapshot : null;
-}
-
-// A positive, finite limit is "set". 0 / null / negative = unlimited (fail-open).
-export function isSetLimit(value: number | null): value is number {
-  return value !== null && Number.isFinite(value) && value > 0;
 }
 
 // Token escalate + terminate ceilings for one scope, accounting for a

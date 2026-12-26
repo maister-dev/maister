@@ -8,7 +8,7 @@ import type { PreparedTaskDeliveryAdmission } from "@/lib/tasks/qualification-ad
 import { and, eq, inArray } from "drizzle-orm";
 
 import { lockAgentEventClaim } from "./event-claims";
-import { retryDigest } from "./retry-guards";
+import { retryDigest } from "@/lib/agents/retry-digest";
 
 import { assertNativeAgentInputBinding } from "@/lib/orchestrator/native-input";
 import { authorizeSourceRestrictions } from "@/lib/brain/knowledge-restrictions";
@@ -28,7 +28,7 @@ import {
 import { loadTaskQualificationInput } from "@/lib/tasks/qualification";
 import { loadTaskSemanticInput } from "@/lib/tasks/launch-input";
 import { agentTargetMetadataToken } from "@/lib/tasks/launch-agent-resolution";
-import { taskLaunchSelectedConfiguration } from "@/lib/tasks/launch-resolution";
+import { taskLaunchSelectedConfiguration } from "@/lib/tasks/launch-refusal";
 import { MaisterError } from "@/lib/errors";
 import { listWorktrees, statusPorcelain } from "@/lib/worktree";
 import { readWorktreeProvenanceMetadata } from "@/lib/worktree-provenance";

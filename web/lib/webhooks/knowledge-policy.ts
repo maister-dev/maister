@@ -5,7 +5,7 @@ import type { SQL } from "drizzle-orm";
 import { sql } from "drizzle-orm";
 
 import { FINDINGS_CONTRACT } from "@/lib/run-results/findings-contract";
-import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility";
+import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility-sql";
 
 /** Project subscriptions carry no receiving knowledge principal; retain only explicit control metadata. */
 export function projectWebhookDataSql(runId: SQL, data: SQL): SQL {

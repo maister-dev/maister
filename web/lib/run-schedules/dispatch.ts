@@ -32,7 +32,8 @@ import {
   getLatestFlowRun,
 } from "@/lib/runs/launchability";
 import { getOpenRelationBlockers } from "@/lib/social/relations";
-import { countLiveRuns, maxConcurrentRunsCap } from "@/lib/scheduler";
+import { countLiveRuns } from "@/lib/scheduler/capacity";
+import { maxConcurrentRunsCap } from "@/lib/scheduler";
 import { schedulerAttemptTimeoutSeconds } from "@/lib/scheduler/jobs";
 import {
   acceptServerTaskLaunch,

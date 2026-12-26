@@ -111,9 +111,6 @@ async function seedRun(
     taskId,
     projectId,
     flowId,
-    runnerId: executorId,
-    capabilityAgent: "claude",
-    runnerSnapshot: testRunnerSnapshot(executorId, "claude"),
     status,
     scheduledRequestSnapshot: {
       version: 1,
@@ -123,6 +120,17 @@ async function seedRun(
     },
     flowVersion: "v1.0.0",
   });
+
+  if (status === "Running") {
+    await db.insert(schemaModule.runSessions).values({
+      id: randomUUID(),
+      runId,
+      sessionName: "default",
+      runnerId: executorId,
+      capabilityAgent: "claude",
+      runnerSnapshot: testRunnerSnapshot(executorId, "claude"),
+    });
+  }
 
   await db.insert(schema.workspaces as any).values({
     id: workspaceId,
@@ -272,7 +280,7 @@ describe("GET /api/v1/ext/runs/[runId]", () => {
         contract.components.schemas.RunDTO.properties.status.enum,
       ).toContain(body.status);
       expect(body).toHaveProperty("flowId");
-      expect(body).toHaveProperty("runnerId");
+      expect(body.runnerId).toBe(status === "Running" ? executorId : null);
       // Both live statuses have no terminal cause.
       expect(body.terminalCause).toBeNull();
 

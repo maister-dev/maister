@@ -287,7 +287,7 @@ export async function ensureDefaultAutoLaunchTriagedJob(
   input: EnsureDefaultSchedulerJobsInput = {},
 ): Promise<void> {
   const now = input.now ?? new Date();
-  const db = input.db ?? (getDb() as unknown as SchedulerDb);
+  const db = input.db ?? getDb();
 
   await db.execute(sql`
     INSERT INTO scheduler_jobs (
@@ -305,7 +305,7 @@ export async function ensureDefaultSchedulerJobs(
   input: EnsureDefaultSchedulerJobsInput = {},
 ): Promise<void> {
   const now = input.now ?? new Date();
-  const db = input.db ?? (getDb() as unknown as SchedulerDb);
+  const db = input.db ?? getDb();
 
   await db.execute(sql`
     INSERT INTO scheduler_jobs (
@@ -578,7 +578,7 @@ export async function ensureRepoDeliveryScanJobs(
   input: EnsureDefaultSchedulerJobsInput = {},
 ): Promise<void> {
   const now = input.now ?? new Date();
-  const db = input.db ?? (getDb() as unknown as SchedulerDb);
+  const db = input.db ?? getDb();
 
   await withOptionalSchedulerTransaction(db, async (tx) => {
     const result = await tx.execute(sql`
@@ -643,7 +643,7 @@ export async function requestSchedulerJobNow(
   input: RequestSchedulerJobNowInput,
 ): Promise<void> {
   const now = input.now ?? new Date();
-  const db = input.db ?? (getDb() as unknown as SchedulerDb);
+  const db = input.db ?? getDb();
 
   await db.execute(sql`
     UPDATE scheduler_jobs
@@ -659,7 +659,7 @@ export async function disableArchivedRepoDeliveryScanJobs(
   input: EnsureDefaultSchedulerJobsInput = {},
 ): Promise<void> {
   const now = input.now ?? new Date();
-  const db = input.db ?? (getDb() as unknown as SchedulerDb);
+  const db = input.db ?? getDb();
 
   await db.execute(sql`
     UPDATE scheduler_jobs j
@@ -679,7 +679,7 @@ export async function ensurePrStateScanJobs(
   input: EnsureDefaultSchedulerJobsInput = {},
 ): Promise<void> {
   const now = input.now ?? new Date();
-  const db = input.db ?? (getDb() as unknown as SchedulerDb);
+  const db = input.db ?? getDb();
 
   await withOptionalSchedulerTransaction(db, async (tx) => {
     const result = await tx.execute(sql`
@@ -739,7 +739,7 @@ export async function disableArchivedPrStateScanJobs(
   input: EnsureDefaultSchedulerJobsInput = {},
 ): Promise<void> {
   const now = input.now ?? new Date();
-  const db = input.db ?? (getDb() as unknown as SchedulerDb);
+  const db = input.db ?? getDb();
 
   await db.execute(sql`
     UPDATE scheduler_jobs j
@@ -764,7 +764,7 @@ export async function disableArchivedProjectSchedulerJobs(
   input: EnsureDefaultSchedulerJobsInput = {},
 ): Promise<void> {
   const now = input.now ?? new Date();
-  const db = input.db ?? (getDb() as unknown as SchedulerDb);
+  const db = input.db ?? getDb();
 
   // Only system-managed per-project scanners auto-re-enable on unarchive and
   // strip the `archivedDisabled` marker. Non-scanner jobs (`command`,
@@ -1077,7 +1077,7 @@ export async function recordJobAttemptStarted(input: {
   db?: SchedulerDb;
 }): Promise<boolean> {
   const now = input.now ?? new Date();
-  const db = input.db ?? (getDb() as unknown as SchedulerDb);
+  const db = input.db ?? getDb();
 
   const result = await db.execute(sql`
     UPDATE scheduler_job_runs r
@@ -1125,7 +1125,7 @@ export async function loadPreviousSchedulerAttempt(input: {
   currentAttemptId: string;
   db?: SchedulerDb;
 }): Promise<PreviousSchedulerAttempt | null> {
-  const db = input.db ?? (getDb() as unknown as SchedulerDb);
+  const db = input.db ?? getDb();
   const result = await db.execute(previousSchedulerAttemptQuery(input));
   const row = rowsOf<PreviousAttemptRow>(result)[0];
 
@@ -1145,7 +1145,7 @@ export async function renewSchedulerJobAttemptLease(
 ): Promise<boolean> {
   const now = input.now ?? new Date();
   const leaseSeconds = input.leaseSeconds ?? schedulerAttemptTimeoutSeconds();
-  const db = input.db ?? (getDb() as unknown as SchedulerDb);
+  const db = input.db ?? getDb();
   const leaseExpiresAt = new Date(now.getTime() + leaseSeconds * 1_000);
 
   if (leaseSeconds <= 0) {
@@ -1180,7 +1180,7 @@ export async function recordJobAttemptResult(
   input: RecordJobAttemptResultInput,
 ): Promise<boolean> {
   const now = input.now ?? new Date();
-  const db = input.db ?? (getDb() as unknown as SchedulerDb);
+  const db = input.db ?? getDb();
   const summary = input.summary ?? {};
   const agentTickMaxFailures = schedulerAgentTickMaxFailures();
 
@@ -1237,7 +1237,7 @@ export async function reapStuckSchedulerAttempts(
   input: ReapStuckSchedulerAttemptsInput = {},
 ): Promise<ReapedSchedulerAttempt[]> {
   const now = input.now ?? new Date();
-  const db = input.db ?? (getDb() as unknown as SchedulerDb);
+  const db = input.db ?? getDb();
   const agentTickMaxFailures = schedulerAgentTickMaxFailures();
   const result = await db.execute(sql`
     WITH expired AS (

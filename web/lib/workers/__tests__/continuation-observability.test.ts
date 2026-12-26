@@ -2,6 +2,9 @@ import type { Db } from "@/lib/execution-host/db";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { startAgentContinuationWorker } from "@/lib/agents/continuation-worker";
+import { startFlowContinuationWorker } from "@/lib/flows/graph/continuation-worker";
+
 // Both continuation workers use a module-scoped pino, so owning the factory for
 // this file is the only way to assert the LINES rather than the values behind
 // them. The prompt-owner worker already logged its own start/stop; these two
@@ -46,19 +49,21 @@ beforeEach(() => {
 
 describe("continuation worker start/stop observability", () => {
   it("the flow worker announces its identity and slot count, and its stop", async () => {
-    const { startFlowContinuationWorker } =
-      await import("@/lib/flows/graph/continuation-worker");
     const worker = startFlowContinuationWorker({ db: brokenDb });
     const started = lineFor("flow-continuation-worker-started");
 
-    expect(started, "start must be announced synchronously").toBeDefined();
-    expect(started?.workerId).toMatch(
-      /^flow-continuation-worker:[0-9a-f-]{36}$/,
-    );
-    expect(started?.concurrency).toBe(2);
-
-    await new Promise((r) => setTimeout(r, 50));
-    await worker.stop();
+    try {
+      expect(started, "start must be announced synchronously").toBeDefined();
+      expect(started?.workerId).toMatch(
+        /^flow-continuation-worker:[0-9a-f-]{36}$/,
+      );
+      expect(started?.concurrency).toBe(2);
+      await vi.waitFor(() => {
+        expect(lineFor("flow-continuation-worker-degraded")).toBeDefined();
+      });
+    } finally {
+      await worker.stop();
+    }
     const stopped = lineFor("flow-continuation-worker-stopped");
 
     expect(stopped?.workerId).toBe(started?.workerId);
@@ -70,20 +75,22 @@ describe("continuation worker start/stop observability", () => {
   });
 
   it("the agent worker announces its single loop and its stop", async () => {
-    const { startAgentContinuationWorker } =
-      await import("@/lib/agents/continuation-worker");
     const worker = startAgentContinuationWorker({ db: brokenDb });
     const started = lineFor("agent-continuation-worker-started");
 
-    expect(started, "start must be announced synchronously").toBeDefined();
-    expect(started?.workerId).toMatch(
-      /^agent-continuation-worker:[0-9a-f-]{36}$/,
-    );
-    // One loop, not the two slots its siblings take from the projection limits.
-    expect(started?.concurrency).toBe(1);
-
-    await new Promise((r) => setTimeout(r, 50));
-    await worker.stop();
+    try {
+      expect(started, "start must be announced synchronously").toBeDefined();
+      expect(started?.workerId).toMatch(
+        /^agent-continuation-worker:[0-9a-f-]{36}$/,
+      );
+      // One loop, not the two slots its siblings take from the projection limits.
+      expect(started?.concurrency).toBe(1);
+      await vi.waitFor(() => {
+        expect(lineFor("agent-continuation-worker-degraded")).toBeDefined();
+      });
+    } finally {
+      await worker.stop();
+    }
     expect(lineFor("agent-continuation-worker-stopped")?.workerId).toBe(
       started?.workerId,
     );

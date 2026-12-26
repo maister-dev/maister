@@ -8,6 +8,7 @@ import { approvedGitLocator } from "../../runtime/execution-host-project-binding
 import { validRemoteName } from "../../runtime/managed-remote";
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
+import { gitPolicy } from "./git-policy";
 import {
   readProjectEffect,
   recordProjectEffect,
@@ -16,21 +17,10 @@ import {
 import { SupervisorError } from "./types";
 import { executeWorkspaceGitBytes } from "./workspace-source";
 
+export { gitPolicy };
+
 type Git = (args: string[]) => Promise<string>;
 type ManagedChange = Exclude<ProjectMutation, ProjectFetch>;
-
-export const gitPolicy = [
-  "-c",
-  "protocol.allow=never",
-  "-c",
-  "protocol.https.allow=always",
-  "-c",
-  "protocol.ssh.allow=always",
-  "-c",
-  "fetch.fsckObjects=true",
-  "-c",
-  "maintenance.auto=false",
-];
 
 function stale(): never {
   throw new SupervisorError("CONFLICT", "The reviewed Git state has changed");

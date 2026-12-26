@@ -63,14 +63,9 @@ import {
   teardownResolverSession,
   type ResolverSessionInput,
 } from "@/lib/runs/sync-resolver";
-import {
-  countLiveRuns,
-  effectivePoolCap,
-  poolForRunKind,
-  promoteNextPending,
-  takeSchedulerLock,
-  type SchedulerPool,
-} from "@/lib/scheduler";
+import { countLiveRuns, effectivePoolCap, poolForRunKind, type SchedulerPool } from "@/lib/scheduler/capacity";
+import { promoteNextPending } from "@/lib/scheduler";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import {
   createExecutionHosts,
   isFencedError,

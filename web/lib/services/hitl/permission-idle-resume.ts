@@ -7,6 +7,7 @@ import { NextResponse } from "next/server";
 
 import { markDeliveryFailure } from "../hitl-answer-receipt";
 
+import { claimAgentIdleSlotInTx } from "./resume-slots";
 import {
   deliveryUnavailableReason,
   log,
@@ -20,12 +21,7 @@ import { hitlRequests, runs, scratchRuns } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { isFencedError } from "@/lib/execution-host";
 import { resolveRunPlacementHost } from "@/lib/execution-host/resolver";
-import { claimAgentIdleResumeInTransaction } from "@/lib/runs/state-transitions";
-import {
-  countLiveRuns,
-  effectivePoolCap,
-  takeSchedulerLock,
-} from "@/lib/scheduler";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { assertParkedAssistantAnswerable } from "@/lib/scratch-runs/authorization";
 
 // ADR-180 D14: ONE resume path, two callers. The race-window branch
@@ -183,8 +179,25 @@ async function runIdleResume(args: HandlerArgs): Promise<NextResponse> {
   );
 }
 
-// The agent idle wake is its own claim (agent pool cap, its own resume
-// evidence, `startAgentSession`). Preserves existing capacity semantics verbatim.
+function agentResumeUnavailable(
+  { runId, hitlRequestId, startedAt }: HandlerArgs,
+  reason: ReturnType<typeof deliveryUnavailableReason>,
+): NextResponse {
+  log.warn(
+    {
+      runId,
+      hitlRequestId,
+      branch: "agent-idle",
+      phase: "resume-retryable",
+      details: { reason },
+      latencyMs: Date.now() - startedAt,
+    },
+    "agent idle permission resume unavailable",
+  );
+
+  return retryableDeliveryResponse({ reason, includeTerminal: true });
+}
+
 export async function runAgentIdleResume(
   args: HandlerArgs,
 ): Promise<NextResponse> {
@@ -202,73 +215,41 @@ export async function runAgentIdleResume(
     );
   } catch (err) {
     if (!isMaisterError(err) || err.code !== "EXECUTOR_UNAVAILABLE") throw err;
-    await markDeliveryFailure(
-      db,
-      hitlRequestId,
-      deliveryUnavailableReason(err),
-    );
-    log.warn(
-      {
-        runId,
-        hitlRequestId,
-        branch: "agent-idle",
-        phase: "resume-retryable",
-        details: { reason: deliveryUnavailableReason(err) },
-        latencyMs: Date.now() - startedAt,
-      },
-      "agent idle permission resume unavailable",
-    );
+    const reason = deliveryUnavailableReason(err);
+    await markDeliveryFailure(db, hitlRequestId, reason);
 
-    return retryableDeliveryResponse({
-      reason: deliveryUnavailableReason(err),
-      includeTerminal: true,
-    });
+    return agentResumeUnavailable(args, reason);
   }
 
-  // ADR-121 (T14, G4): cap-gate the agent idle-resume claim atomically.
+  // ADR-121 (T14, G4) + Stage D (HPL-02): cap-gate and debit per-host capacity atomically.
   const claimed = await db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
-    const live = await countLiveRuns(tx, "agent");
+    const result = await claimAgentIdleSlotInTx(tx, { runId, placementHost });
 
-    if (live >= (await effectivePoolCap(tx, "agent")).cap) {
-      await tx
-        .update(runs)
-        .set({
-          resumeRequestedAt: sql`coalesce(${runs.resumeRequestedAt}, clock_timestamp())`,
-        })
-        .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle")));
+    if (result.outcome === "unavailable") {
+      await markDeliveryFailure(tx, hitlRequestId, "delivery_unavailable");
+    } else {
+      // Every other outcome acknowledges this call, including a retry while
+      // the checkpoint is still waiting for another permission choice.
       await args.recordSuccessAudit?.(tx, 202);
-
-      return "queued" as const;
     }
 
-    // ADR-166 D3: the idle wake is a new driver generation, minted inside
-    // this claim; startAgentSession binds to it.
-    const claim = await claimAgentIdleResumeInTransaction(tx, runId, {
-      placement: { host: placementHost },
-      recordSuccessAudit: async (t) => {
-        await args.recordSuccessAudit?.(t, 202);
-      },
-    });
-
-    return claim.ok
-      ? { assignmentId: claim.assignment?.id ?? null }
-      : claim.reason === "pending-evidence"
-        ? ("pending" as const)
-        : (false as const);
+    return result;
   });
 
-  if (claimed === "queued" || claimed === "pending") {
+  if (claimed.outcome === "unavailable")
+    return agentResumeUnavailable(args, "delivery_unavailable");
+  if (claimed.outcome === "queued" || claimed.outcome === "pending-evidence") {
     log.info(
       {
         runId,
         hitlRequestId,
         branch: "agent-idle",
         phase: "resume-queued",
-        reason: claimed === "queued" ? "capacity" : "source-evidence",
+        reason: claimed.outcome === "queued" ? "capacity" : "source-evidence",
         latencyMs: Date.now() - startedAt,
       },
-      "permission stored; agent resume awaits its normal claim",
+      "[FIX] permission acknowledged while agent resume awaits its normal claim",
     );
 
     return NextResponse.json(
@@ -281,7 +262,7 @@ export async function runAgentIdleResume(
     );
   }
 
-  if (!claimed) {
+  if (claimed.outcome === "noop") {
     log.info(
       {
         runId,
@@ -292,8 +273,6 @@ export async function runAgentIdleResume(
       },
       "concurrent agent resume in progress — returning 202",
     );
-
-    await recordSuccessAuditInTransaction(args, 202);
 
     return NextResponse.json(
       {

@@ -86,7 +86,7 @@ import {
 import { assertNativeAgentInputBinding } from "@/lib/orchestrator/native-input";
 import { requireLocalProjectPath } from "@/lib/project-source";
 import { assertRunKindInvariant } from "@/lib/runs/run-kind-invariants";
-import { takeSchedulerLock } from "@/lib/scheduler";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { cancelOpenAgentQuestionsForTaskInTransaction } from "@/lib/services/agent-question";
 import {
   bindDelegatedWorkRunInTransaction,

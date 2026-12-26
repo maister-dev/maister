@@ -10,6 +10,9 @@ Expose a predictable tool catalog and carry each authenticated operation across 
 
 A transport owns one request or stdio process. A profile selects dispatchable tools. Web owns [token and operation records](../db/integrations-domain.md).
 
+HTTP and stdio publish `tools/list` in [catalog registration order](../../mcp/src/specs/index.ts).
+Filtering by profile and grants preserves the relative order of the remaining tools.
+
 ## State machine
 
 The state diagram below tracks a single stateless MCP HTTP request or stdio invocation from arrival to completion or refusal.
@@ -68,4 +71,6 @@ A disconnect cancels downstream I/O. After a possible write, reconcile its origi
 - [Primary tests and delivery tasks](external-api-mcp-traceability.md)
 - [HTTP contract](../api/external/operations.openapi.yaml)
 - [Native owner](../../mcp/src/main.ts)
+- [Tool catalog & specs](../../mcp/src/specs/index.ts)
+- [Domain routing & dispatch policy](../../mcp/src/routing/index.ts)
 - [Related contract](../decisions/adr-247.md)
