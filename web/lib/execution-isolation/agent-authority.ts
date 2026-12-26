@@ -19,7 +19,7 @@ import {
   resolveAgentConfig,
   validateInstanceConfig,
 } from "@/lib/agents/config";
-import { retryDigest } from "@/lib/agents/retry-guards";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { platformAcpRunners, runs, taskLaunchIntents } from "@/lib/db/schema";
 import { projectNeedsDependencySetup } from "@/lib/execution-host/project-setup-demand";
 import { permissionsFromSnapshot } from "@/lib/runs/execution-policy";

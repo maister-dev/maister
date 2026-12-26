@@ -24,7 +24,7 @@ import {
   evaluateIsolationDemand,
   readRetainedIsolationDemand,
 } from "@/lib/execution-host/operation-demand";
-import { directRunnersAreReady } from "@/lib/execution-host/project-run-readiness";
+import { directRunnersAreReady } from "@/lib/execution-host/direct-runner-readiness";
 import { projectNeedsDependencySetup } from "@/lib/execution-host/project-setup-demand";
 import {
   isMaisterFacadePolicy,

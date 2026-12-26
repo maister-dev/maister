@@ -68,7 +68,6 @@ type Read = (request: ExecutionHostRead) => Promise<ExecutionHostReadResult>;
 export { executionProfileDigest };
 
 export { noteInteractiveRunnerDemand } from "./project-admission";
-export { directRunnersAreReady } from "./direct-runner-readiness";
 
 export async function pendingProjectRunnerReadiness(
   db: Db,

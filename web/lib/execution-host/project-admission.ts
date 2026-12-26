@@ -38,7 +38,7 @@ import {
 } from "./operation-demand";
 import { requireAppliedProjectBinding } from "./project-binding-authority";
 import { requireAppliedCompanyBinding } from "./company-bindings";
-import { companyRunnerEvidenceReady } from "./company-placement";
+import { companyRunnerEvidenceReady } from "./company-runner-evidence";
 import { directRunnersAreReady } from "./direct-runner-readiness";
 import { matchesProjectRunnerEvidence, projectRunnerSmokeDigest, runnerTransportRefusal } from "./project-readiness-predicate";
 import {

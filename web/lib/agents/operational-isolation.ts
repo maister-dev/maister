@@ -22,7 +22,7 @@ import { offlineAgentIsolationDecision, resolveOfflineOperationalAgentAuthority 
 
 import { resolveAgentConfig } from "./config";
 import { assertRemoteOperationalProfileSupported, operationalRequiresSessionResume } from "./operational-remote-launch";
-import { retryDigest } from "./retry-guards";
+import { retryDigest } from "./retry-digest";
 
 type OperationalOwner = Readonly<{
   context: LoadedAgentContext;

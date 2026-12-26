@@ -82,7 +82,7 @@ import { executionDataPlaneModeForHost } from "@/lib/execution-host/data-plane-c
 import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { evaluateIsolationDemand } from "@/lib/execution-host/operation-demand";
-import { directRunnersAreReady } from "@/lib/execution-host/project-run-readiness";
+import { directRunnersAreReady } from "@/lib/execution-host/direct-runner-readiness";
 import {
   captureCompanyAgentIsolation,
   companyAgentIsolationUnavailable,

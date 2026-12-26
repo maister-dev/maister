@@ -40,7 +40,7 @@ import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-setting
 import { snapshotRunner } from "@/lib/acp-runners/resolve";
 import { agentDefinitionSha256 } from "@/lib/agents/activity-snapshot";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
-import { retryDigest } from "@/lib/agents/retry-guards";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { sessionNameForPackageNode } from "@/lib/capabilities/package-delivery";
 import { normalizeNodeMcps } from "@/lib/config.schema";
 import {

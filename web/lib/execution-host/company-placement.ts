@@ -4,7 +4,6 @@ import type { StoredIsolationCapture } from "@/lib/db/isolation-storage-types";
 
 import type { Db } from "./db";
 import type { ExecutionHost } from "@/lib/db/schema";
-import type { ActiveDeliveryLease } from "./enrollment/session-lease";
 import type { ExecutionHostTransport } from "./contracts";
 
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -23,7 +22,6 @@ import {
   companies,
   executionHostCompanyGrants,
   executionHostCompanyOffers,
-  executionHostCompanyReadiness,
   executionHostEnrollments,
   executionHostObservations,
   executionHostPressure,
@@ -40,10 +38,7 @@ import { localHost } from "./resolver";
 import { configuredExecutionEndpointForHost } from "./selected-endpoint";
 import { evaluateIsolationDemand, requiresIsolation } from "./operation-demand";
 import { directRunnersAreReady } from "./direct-runner-readiness";
-import { projectRunnerSmokeDigest } from "./project-readiness-predicate";
-import { executionProfileDigest } from "./capability-evidence";
-
-const COMPANY_RUNNER_READINESS_TTL_MS = 24 * 60 * 60 * 1000;
+import { companyRunnerEvidenceReady } from "./company-runner-evidence";
 
 const log = pino({
   name: "company.placement",
@@ -138,59 +133,6 @@ async function hostOccupancyCount(db: Db, hostId: string): Promise<number> {
     SELECT ${reservedHostOccupancy(hostId)}::int AS occupied
   `);
   return row?.occupied ?? 0;
-}
-
-export async function companyRunnerEvidenceReady(
-  db: Pick<Db, "select">,
-  lease: ActiveDeliveryLease,
-  demand: Pick<CompanyPlacementDemand, "companyId" | "isolation" | "runnerIds">,
-  grantRevision: bigint,
-): Promise<boolean> {
-  const uniqueRunners = [...new Set(demand.runnerIds)];
-  if (uniqueRunners.length === 0) return true;
-    const readinessRows = await db
-      .select({
-        runnerId: executionHostCompanyReadiness.runnerId,
-        ready: executionHostCompanyReadiness.ready,
-        observedAt: executionHostCompanyReadiness.observedAt,
-        effectiveProfileDigest: executionHostCompanyReadiness.effectiveProfileDigest,
-        smokeProfileDigest: executionHostCompanyReadiness.runnerSmokeProfileDigest,
-      })
-      .from(executionHostCompanyReadiness)
-      .where(
-        and(
-          eq(executionHostCompanyReadiness.hostId, lease.hostId),
-          eq(executionHostCompanyReadiness.companyId, demand.companyId),
-          eq(
-            executionHostCompanyReadiness.grantRevision,
-            grantRevision,
-          ),
-          inArray(executionHostCompanyReadiness.runnerId, uniqueRunners),
-        ),
-      );
-    const byRunner = new Map(readinessRows.map((row) => [row.runnerId, row]));
-    const staleCutoffMs = Date.now() - COMPANY_RUNNER_READINESS_TTL_MS;
-    const protectedRunners = requiresIsolation(demand.isolation)
-      ? await db.select().from(platformAcpRunners).where(and(
-          inArray(platformAcpRunners.id, uniqueRunners), eq(platformAcpRunners.enabled, true)))
-      : [];
-    const exactSmokeDigests = new Map(protectedRunners.map((runner) => [runner.id, { digest: projectRunnerSmokeDigest(runner), updatedAt: runner.updatedAt }]));
-    for (const runnerId of uniqueRunners) {
-      const row = byRunner.get(runnerId);
-      const expected = exactSmokeDigests.get(runnerId);
-      if (
-        !row ||
-        !row.ready ||
-        row.observedAt.getTime() < staleCutoffMs ||
-        (requiresIsolation(demand.isolation) && (
-          row.effectiveProfileDigest !== executionProfileDigest(lease) ||
-          !expected || row.smokeProfileDigest !== expected.digest || row.observedAt < expected.updatedAt
-        ))
-      ) {
-        return false;
-      }
-    }
-  return true;
 }
 
 async function evaluateCompanyHostCandidate(
