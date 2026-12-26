@@ -2,7 +2,7 @@ import "server-only";
 
 import type { Provider } from "@/lib/repo-source";
 import type { PrStateReadResult } from "@/lib/runs/pr-adapter";
-import type { Db as WaitScanDb } from "@/lib/execution-host/db";
+import type { Db as PrStateScanDb } from "@/lib/execution-host/db";
 
 import { sql, type SQL } from "drizzle-orm";
 import pino from "pino";
@@ -68,15 +68,6 @@ const log = pino({
 
 type QueryResult = { rows?: unknown[] };
 
-type PrStateScanDb = {
-  execute(query: SQL): Promise<QueryResult>;
-  transaction<T>(transaction: (tx: PrStateScanDb) => Promise<T>): Promise<T>;
-  // Declared because `recordTaskActivity` — the ONLY task_activity writer — is a
-  // query-builder call, so this seam must carry it rather than raw SQL.
-  // FIXME(any): dual drizzle-orm peer-dep variants (matches lib/social/activity.ts).
-  insert: any;
-};
-
 type GetPrStateFn = typeof defaultGetPrState;
 
 type ProjectRow = {
@@ -139,7 +130,7 @@ export async function runPrStateScanJob(input: {
   }
 
   const projectId = input.projectId;
-  const db = input.db ?? (getDb() as unknown as PrStateScanDb);
+  const db = input.db ?? getDb();
   const getPrState = input.getPrState ?? defaultGetPrState;
   const project = await loadProject(db, projectId);
 
@@ -200,7 +191,7 @@ export async function runPrStateScanJob(input: {
   const deadline = Date.now() + scanBudgetMs();
 
   const waitWork = await scanWaitPublications({
-    db: db as unknown as WaitScanDb,
+    db,
     projectId,
     provider,
     remoteUrl,
@@ -399,11 +390,7 @@ async function processCandidate(args: {
   // Outbound workspaces and remote projects observe PRs through the bound host
   // so Web-global provider credentials are never sent to host-scoped origins.
   const result = outboundHostId
-    ? await observeTrackedPr(
-        db as unknown as WaitScanDb,
-        outboundHostId,
-        candidate.id,
-      )
+    ? await observeTrackedPr(db, outboundHostId, candidate.id)
     : isRemote
       ? ({
           kind: "skip",

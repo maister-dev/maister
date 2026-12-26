@@ -1718,10 +1718,12 @@ agent-produced output must be validated before sealing and cannot be called
 verified solely from its declaration. Pending agent outputs retain both halves of
 the reservation until immutable sealing and writer retirement are qualified in S3.
 
-The current S1.3 SQLite guard measures the database, WAL and shared-memory
-files, SQLite page/free-page counters and filesystem free bytes before runtime
-writes. Each write keeps 8 MiB of physical headroom. Fresh admission additionally
-keeps `2 × controlBytes + 64 KiB × controlRows + walletCount × (4 MiB + 64 KiB)`
+The [SQLite storage guard](supervisor.md) uses the sizes of the database,
+WAL and shared-memory files and available filesystem bytes. It can reuse a
+recent measurement while healthy. SQLite page and free-page counts are
+diagnostics. Bounded durable writes require 8 MiB of physical headroom.
+Operations against already reserved temporary storage still respect the
+unavailable latch. Fresh admission additionally keeps `2 × controlBytes + 64 KiB × controlRows + walletCount × (4 MiB + 64 KiB)`
 for control pages/indexes and terminal receipts, where
 `walletCount = floor((controlRows − 64) / 18)`. Outstanding frame reservations
 add twice their reserved event bytes plus 16 KiB per row. Physical pressure

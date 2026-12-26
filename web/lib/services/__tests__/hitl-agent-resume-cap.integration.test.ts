@@ -8,11 +8,11 @@
 import { randomUUID } from "node:crypto";
 
 import { eq } from "drizzle-orm";
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import * as fullSchema from "@/lib/db/schema";
+import { startAgentSession } from "@/lib/agents/launch";
+import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { claimAgentResumeSlot, respondToHitl } from "@/lib/services/hitl";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
@@ -23,7 +23,7 @@ import {
   releaseAssignmentForRun,
 } from "@/lib/execution-host/assignments";
 import type { Db } from "@/lib/execution-host/db";
-import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
+import * as capacity from "@/lib/execution-host/host-capacity";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
 import { seedRetainedOutboundOwner } from "@/test-support/retained-outbound-host";
 import {
@@ -31,13 +31,17 @@ import {
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 
-const schema = fullSchema as unknown as Record<string, any>;
 const { runs } = schema;
+
+// Keep the claimed assignment live while the second admission competes for its slot.
+vi.mock("@/lib/agents/launch", () => ({
+  startAgentSession: vi.fn(async () => {}),
+}));
 
 let container: StartedPostgresTestDb["container"];
 let testDatabase: StartedPostgresTestDb;
 let pool: Pool;
-let db: NodePgDatabase;
+let db: Db;
 let hosts: Awaited<ReturnType<typeof fakeExecutionHosts>>["hosts"];
 
 beforeAll(async () => {
@@ -60,6 +64,8 @@ afterAll(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
   delete process.env.MAISTER_MAX_CONCURRENT_AGENTS;
   await pool.query(`DELETE FROM "hitl_requests"`);
   await pool.query(`DELETE FROM "runs"`);
@@ -83,7 +89,7 @@ async function seedProject(): Promise<string> {
 
 async function seedAgentRun(
   projectId: string,
-  status: string,
+  status: schema.Run["status"],
   opts: { resumeRequestedAt?: Date | null } = {},
 ): Promise<string> {
   const runId = randomUUID();
@@ -129,6 +135,20 @@ async function assignmentsOf(runId: string) {
     })
     .from(schema.executionAssignments)
     .where(eq(schema.executionAssignments.runId, runId));
+}
+
+function loseLeaseBefore(
+  hostId: string,
+  check: "readHostCapacityWaitReason" | "reserveRunHostCapacity",
+): void {
+  const original = capacity[check];
+  vi.spyOn(capacity, check).mockImplementationOnce(async (tx: Db, id: string) => {
+    await pool.query(
+      "UPDATE execution_host_delivery SET closed_at=now() WHERE host_id=$1",
+      [hostId],
+    );
+    return original(tx, id);
+  });
 }
 
 describe("claimAgentResumeSlot — agent idle-resume cap-gate (INV-1)", () => {
@@ -324,10 +344,10 @@ describe("the C3 FIFO key is kept across repeated deferrals (D-M4)", () => {
       [hostId],
     );
     const occupantRunId = await seedAgentRun(projectId, "Running");
-    await testDatabase.db.transaction(async (tx) => {
+    await db.transaction(async (tx) => {
       await declareStageDHostRegistryWriter(tx);
       await mintAssignment(tx, { runId: occupantRunId, hostId, reason: "launch" });
-      const waitReason = await reserveRunHostCapacity(tx as unknown as Db, occupantRunId);
+      const waitReason = await capacity.reserveRunHostCapacity(tx, occupantRunId);
       expect(waitReason).toBeNull();
     });
 
@@ -380,7 +400,7 @@ describe("the C3 FIFO key is kept across repeated deferrals (D-M4)", () => {
     );
     const occupantRunId = await seedAgentRun(projectId, "Running");
 
-    await testDatabase.db.transaction(async (tx) => {
+    await db.transaction(async (tx) => {
       await declareStageDHostRegistryWriter(tx);
       await mintAssignment(tx, {
         runId: occupantRunId,
@@ -388,10 +408,11 @@ describe("the C3 FIFO key is kept across repeated deferrals (D-M4)", () => {
         reason: "launch",
       });
       expect(
-        await reserveRunHostCapacity(tx as unknown as Db, occupantRunId),
+        await capacity.reserveRunHostCapacity(tx, occupantRunId),
       ).toBeNull();
     });
 
+    const recordSuccessAudit = vi.fn(async () => {});
     const response = await respondToHitl(
       {
         runId: parkedRunId,
@@ -404,10 +425,14 @@ describe("the C3 FIFO key is kept across repeated deferrals (D-M4)", () => {
         label: "Operator",
         preauthorizedProjectId: projectId,
       },
-      { db, executionHosts: hosts },
+      { db, executionHosts: hosts, recordSuccessAudit },
     );
 
     expect(response.status).toBe(202);
+    expect(recordSuccessAudit).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      202,
+    );
     expect(await response.json()).toMatchObject({
       ok: true,
       runStatus: "NeedsInputIdle",
@@ -451,7 +476,7 @@ describe("the C3 FIFO key is kept across repeated deferrals (D-M4)", () => {
     );
 
     // Pin the second parked run to the exact same enrolled host (released epoch 1).
-    await testDatabase.db.transaction(async (tx) => {
+    await db.transaction(async (tx) => {
       await declareStageDHostRegistryWriter(tx);
       await mintAssignment(tx, {
         runId: secondRunId,
@@ -467,6 +492,7 @@ describe("the C3 FIFO key is kept across repeated deferrals (D-M4)", () => {
       [hostId],
     );
 
+    const recordSuccessAudit = vi.fn(async () => {});
     const response = await respondToHitl(
       {
         runId: first.runId,
@@ -479,13 +505,20 @@ describe("the C3 FIFO key is kept across repeated deferrals (D-M4)", () => {
         label: "Operator",
         preauthorizedProjectId: projectId,
       },
-      { db, executionHosts: hosts },
+      { db, executionHosts: hosts, recordSuccessAudit },
     );
 
     expect(response.status).toBe(202);
+    expect(recordSuccessAudit).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      202,
+    );
     expect((await rowOf(first.runId)).status).toBe("Running");
 
-    const { rows: slotRows } = await pool.query(
+    const { rows: slotRows } = await pool.query<{
+      assignment_id: string;
+      epoch: number;
+    }>(
       `SELECT r.assignment_id, a.epoch
          FROM execution_host_slot_reservations r
          JOIN execution_assignments a ON a.id = r.assignment_id
@@ -495,12 +528,98 @@ describe("the C3 FIFO key is kept across repeated deferrals (D-M4)", () => {
 
     expect(slotRows).toHaveLength(1);
     expect(slotRows[0]).toMatchObject({ epoch: 2 });
+    expect(startAgentSession).toHaveBeenCalledExactlyOnceWith(first.runId, {
+      db,
+      assignmentId: slotRows[0].assignment_id,
+    });
 
     // The second parked run on the same 1-slot host must now defer instead of over-admitting.
     const secondClaim = await claimAgentResumeSlot(db, secondRunId, hosts);
 
     expect(secondClaim).toEqual({ outcome: "queued" });
     expect((await rowOf(secondRunId)).status).toBe("NeedsInputIdle");
+  });
+
+  it.each(["readHostCapacityWaitReason", "reserveRunHostCapacity"] as const)(
+    "reports a lost outbound lease at %s and keeps the checkpoint for retry",
+    async (stage) => {
+      const projectId = await seedProject();
+      const checkpointAt = new Date("2026-09-26T09:00:00.000Z");
+      const { runId, hitlId } = await parkedWithPermission(
+        projectId,
+        checkpointAt,
+      );
+      await db
+        .update(runs)
+        .set({ checkpointAt, resumeRequestedAt: null })
+        .where(eq(runs.id, runId));
+      const { hostId } = await seedRetainedOutboundOwner(
+        testDatabase.db,
+        runId,
+      );
+      loseLeaseBefore(hostId, stage);
+      const recordSuccessAudit = vi.fn(async () => {});
+      const response = await respondToHitl(
+        { runId, hitlRequestId: hitlId, body: { optionId: "allow" } },
+        {
+          kind: "user",
+          userId: "perm-operator",
+          label: "Operator",
+          preauthorizedProjectId: projectId,
+        },
+        { db, executionHosts: hosts, recordSuccessAudit },
+      );
+
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({
+        code: "EXECUTOR_UNAVAILABLE",
+        details: { reason: "delivery_unavailable" },
+        terminal: false,
+      });
+      expect(recordSuccessAudit).not.toHaveBeenCalled();
+      expect(startAgentSession).not.toHaveBeenCalled();
+      const [answer] = await db
+        .select()
+        .from(schema.hitlRequests)
+        .where(eq(schema.hitlRequests.id, hitlId));
+      expect(answer).toMatchObject({
+        response: { optionId: "allow" },
+        respondedAt: null,
+        lastDeliveryErrorCode: "EXECUTOR_UNAVAILABLE",
+        lastDeliveryErrorReason: "delivery_unavailable",
+      });
+      const [parked] = await db.select().from(runs).where(eq(runs.id, runId));
+      expect(parked).toMatchObject({
+        status: "NeedsInputIdle",
+        checkpointAt,
+        resumeRequestedAt: null,
+      });
+      expect(await assignmentsOf(runId)).toMatchObject([
+        { epoch: 1, state: "released" },
+      ]);
+    },
+  );
+
+  it("queues a background resume if the host goes offline during reservation", async () => {
+    const runId = await seedAgentRun(await seedProject(), "NeedsInputIdle");
+    const { hostId } = await seedRetainedOutboundOwner(testDatabase.db, runId);
+    loseLeaseBefore(hostId, "reserveRunHostCapacity");
+
+    expect(await claimAgentResumeSlot(db, runId, hosts)).toEqual({
+      outcome: "queued",
+    });
+    const queued = await rowOf(runId);
+    expect(queued.status).toBe("NeedsInputIdle");
+    expect(queued.resumeRequestedAt).not.toBeNull();
+    expect(await assignmentsOf(runId)).toMatchObject([
+      { epoch: 1, state: "released" },
+    ]);
+    expect(await claimAgentResumeSlot(db, runId, hosts)).toEqual({
+      outcome: "queued",
+    });
+    expect((await rowOf(runId)).resumeRequestedAt).toEqual(
+      queued.resumeRequestedAt,
+    );
   });
 
   it("Test C (non-regression): interactive respondToHitl still returns HTTP 503 and records delivery failure when placement host is offline", async () => {

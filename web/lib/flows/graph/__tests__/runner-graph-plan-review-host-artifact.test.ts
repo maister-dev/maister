@@ -1,7 +1,12 @@
 import type { CompiledNode } from "@/lib/flows/graph/compile";
 
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
+import { runDirPath } from "@/lib/flows/graph/mutation-check";
 import { createPlanReviewDecisionRequests } from "@/lib/flows/graph/plan-review-decisions";
 
 /**
@@ -55,14 +60,14 @@ type MockDb = {
   transaction: <T>(fn: (tx: MockDb) => Promise<T>) => Promise<T>;
 };
 
-// hitlRequests selects (prior parents, existing parent) return no rows.
+// A second visit sees the open parent captured by the initial pause.
 const mockDb: MockDb = {
   insert: () => ({
-    values: (row) => Promise.resolve(),
+    values: () => Promise.resolve(),
   }),
   select: () => ({
     from: () => ({
-      where: () => Promise.resolve([]),
+      where: () => Promise.resolve(capturedHitlRequests),
     }),
   }),
   update: () => ({
@@ -82,25 +87,21 @@ vi.mock("@/lib/assignments/service", () => ({
   systemCloseActiveAssignmentsForRun: vi.fn(async () => {}),
 }));
 
-vi.mock("@/lib/atomic", () => ({
-  atomicWriteJson: vi.fn(async () => {}),
-}));
-
 vi.mock("@/lib/flows/graph/plan-review-decisions", () => ({
   createPlanReviewDecisionRequests: vi.fn(async () => []),
 }));
 
 vi.mock("@/lib/runs/hitl-create", () => ({
-  createHitlRequest: vi.fn(async (_tx: unknown, values: Record<string, unknown>) => {
-    capturedHitlRequests.push({ ...values });
-  }),
+  createHitlRequest: vi.fn(
+    async (_tx: unknown, values: Record<string, unknown>) => {
+      capturedHitlRequests.push({ ...values });
+    },
+  ),
   createHitlRequestIfAbsent: vi.fn(async () => undefined),
 }));
 
 vi.mock("@/lib/flows/graph/artifact-store", async (importOriginal) => ({
-  ...(await importOriginal<
-    Record<string, unknown>
-  >()),
+  ...(await importOriginal<Record<string, unknown>>()),
   getCurrentArtifact: vi.fn(async (_runId: string, artifactDefId: string) =>
     artifactsByDefId.get(artifactDefId),
   ),
@@ -119,25 +120,6 @@ vi.mock("@/lib/execution-host/runtime-objects", async (importOriginal) => ({
     };
   }),
 }));
-
-// No prior input artifact on disk → always take the creation path.
-vi.mock("node:fs/promises", async (importOriginal) => {
-  const real = await importOriginal<typeof import("node:fs/promises")>();
-
-  return {
-    ...real,
-    access: vi.fn(async () => {
-      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
-    }),
-    readFile: vi.fn(async () => {
-      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
-    }),
-    stat: vi.fn(async () => {
-      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
-    }),
-    unlink: vi.fn(async () => {}),
-  };
-});
 
 const { runReviewHuman } = await import("@/lib/flows/graph/runner-graph");
 
@@ -182,11 +164,24 @@ const makeLoaded = (): any => ({
 });
 
 const baseCtx = {
-  runtimeRoot: "/tmp/test-root",
+  runtimeRoot: "",
   db: mockDb,
   gateAttempt: 1,
   nodeAttemptId: "attempt-1",
 };
+
+function prepareReview() {
+  const loaded = makeLoaded();
+  const node = makePlanReviewNode();
+
+  return {
+    artifact: join(
+      runDirPath(baseCtx.runtimeRoot, loaded.projectSlug, loaded.run.id),
+      "needs-input.json",
+    ),
+    pause: (prompt: string) => runReviewHuman(node, loaded, prompt, baseCtx),
+  };
+}
 
 function validReviewContract(): Record<string, unknown> {
   return {
@@ -201,7 +196,11 @@ function validReviewContract(): Record<string, unknown> {
         id: "runtime",
         question: "Which runtime?",
         options: [
-          { id: "node", label: "Node", consequences: "Use the existing runtime." },
+          {
+            id: "node",
+            label: "Node",
+            consequences: "Use the existing runtime.",
+          },
           { id: "bun", label: "Bun", consequences: "Add a new runtime." },
         ],
         recommendation: "node",
@@ -211,24 +210,25 @@ function validReviewContract(): Record<string, unknown> {
   };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   capturedHitlRequests.length = 0;
-  runtimeObjectBodies.clear();
+  artifactsByDefId.set(reviewArtifact.artifactDefId, reviewArtifact);
+  runtimeObjectBodies.set(
+    "object-review",
+    new TextEncoder().encode(JSON.stringify(validReviewContract())),
+  );
   vi.clearAllMocks();
+  const runtimeRoot = await mkdtemp(join(tmpdir(), "plan-review-host-"));
+
+  baseCtx.runtimeRoot = runtimeRoot;
+
+  return () => rm(runtimeRoot, { recursive: true, force: true });
 });
 
 describe("runReviewHuman plan-review pause on host-owned runs", () => {
   it("pauses from retained execution objects without a web-visible worktree path", async () => {
-    runtimeObjectBodies.set(
-      "object-review",
-      new TextEncoder().encode(JSON.stringify(validReviewContract())),
-    );
-
-    const result = await runReviewHuman(
-      makePlanReviewNode(),
-      makeLoaded(),
+    const result = await prepareReview().pause(
       "Review the implementation plan",
-      baseCtx,
     );
 
     expect(result.needsInput).toBe(true);
@@ -239,24 +239,63 @@ describe("runReviewHuman plan-review pause on host-owned runs", () => {
     };
 
     expect(schema.planReview?.sourceArtifactId).toBe(reviewArtifact.id);
+    expect(vi.mocked(createPlanReviewDecisionRequests).mock.calls).toHaveLength(
+      1,
+    );
+  });
+
+  it("removes the provisional artifact if the initial decision transaction fails", async () => {
+    const { artifact, pause } = prepareReview();
+    const failure = new Error("initial decision transaction rolled back");
+
+    vi.mocked(createPlanReviewDecisionRequests).mockImplementationOnce(
+      async () => {
+        expect(await readFile(artifact, "utf8")).toContain("Initial review");
+        throw failure;
+      },
+    );
+    await expect(pause("Initial review")).rejects.toBe(failure);
+    await expect(readFile(artifact, "utf8")).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
+  it("keeps the open parent's artifact intact across failed and successful decision replay", async () => {
+    const { artifact, pause } = prepareReview();
+
+    await pause("Initial review");
+    const original = await readFile(artifact, "utf8");
+    const reconcile = vi.mocked(createPlanReviewDecisionRequests);
+    const failure = new Error("decision transaction rolled back");
+
+    reconcile.mockRejectedValueOnce(failure);
+    await expect(pause("Failed replay")).rejects.toBe(failure);
+    expect(await readFile(artifact, "utf8")).toBe(original);
+
+    await expect(pause("Successful replay")).resolves.toMatchObject({
+      needsInput: true,
+    });
+    expect(await readFile(artifact, "utf8")).toBe(original);
+    expect(capturedHitlRequests).toHaveLength(1);
+    const parentId = capturedHitlRequests[0]?.id;
+
     expect(
-      vi.mocked(createPlanReviewDecisionRequests).mock.calls,
-    ).toHaveLength(1);
+      reconcile.mock.calls.map(([args]) => args.parentHitlRequestId),
+    ).toEqual([parentId, parentId, parentId]);
   });
 
   it("fails with a typed artifact error when the locator needs a worktree and none exists", async () => {
     artifactsByDefId.set(reviewArtifact.artifactDefId, {
       ...reviewArtifact,
-      locator: { kind: "git-range", baseCommit: "a".repeat(64), headRef: "main" },
+      locator: {
+        kind: "git-range",
+        baseCommit: "a".repeat(64),
+        headRef: "main",
+      },
     });
 
     await expect(
-      runReviewHuman(
-        makePlanReviewNode(),
-        makeLoaded(),
-        "Review the implementation plan",
-        baseCtx,
-      ),
+      prepareReview().pause("Review the implementation plan"),
     ).rejects.toThrow("cannot read its current review artifact");
   });
 });

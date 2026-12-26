@@ -83,24 +83,17 @@ export function LaunchPopoverTrigger({
   );
 }
 
-function useLaunchDialogFocus(
-  dialogId: string,
-  open: boolean,
-  deps: readonly unknown[],
-): void {
-  useEffect(() => {
-    const dialog = document
-      .getElementById(`${dialogId}-title`)
-      ?.closest<HTMLElement>('[role="dialog"]');
+function focusLaunchDialog(dialogId: string): void {
+  const dialog = document
+    .getElementById(`${dialogId}-title`)
+    ?.closest<HTMLElement>('[role="dialog"]');
 
-    if (open && dialog && !dialog.contains(document.activeElement))
-      (
-        dialog.querySelector<HTMLElement>(
-          "button:not([disabled]),select:not([disabled]),input:not([disabled])",
-        ) ?? dialog
-      ).focus();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional trigger dependencies supplied by LaunchPopoverContent
-  }, [dialogId, open, ...deps]);
+  if (!dialog || dialog.contains(document.activeElement)) return;
+  const target = dialog.querySelector<HTMLElement>(
+    "button:not([disabled]),select:not([disabled]),input:not([disabled])",
+  );
+
+  (target ?? dialog).focus();
 }
 
 function useLaunchTrackingActions({
@@ -242,11 +235,9 @@ export function LaunchPopoverContent({
     publicationSelection !== null &&
     publicationSelection === authorizedPublication;
 
-  const closeLaunchRef = useRef<() => void>(() => {});
   const submit = useLaunchSubmit({
     taskId,
     forceRelaunch,
-    scheduleMode,
     setScheduleMode,
     options: opts.options,
     flowId: opts.flowId,
@@ -270,26 +261,28 @@ export function LaunchPopoverContent({
     setBusy,
     setError,
     startTransition,
-    onScheduledSuccess: () => closeLaunchRef.current(),
+    onScheduledSuccess: closeLaunch,
   });
 
-  const closeLaunch = (): void => {
+  function closeLaunch(): void {
     opts.resetOptionsState();
     bindings.resetBindings();
     submit.resetScheduleState();
     setError(null);
     setOpen(false);
     dismissBoardDialog?.();
-  };
-
-  closeLaunchRef.current = closeLaunch;
+  }
 
   const dialogId = useId();
   const openerRef = useRef<HTMLButtonElement | null>(null);
   const disabled =
     !isClient || busy || pending || (Boolean(disabledReason) && !tracking);
 
-  useLaunchDialogFocus(dialogId, open, [
+  useEffect(() => {
+    if (open) focusLaunchDialog(dialogId);
+  }, [
+    dialogId,
+    open,
     tracking,
     opts.loadingOptions,
     opts.optionsError,

@@ -2,6 +2,7 @@
 
 import type { Root } from "react-dom/client";
 
+import { createTranslator } from "next-intl";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +11,9 @@ import {
   COMMENT_SUBMIT_TIMEOUT_MS,
   CommentComposer,
 } from "@/components/social/comment-composer";
+import { buildTaskDetailTranslations } from "@/components/tasks/task-detail-labels";
+import en from "@/messages/en.json";
+import ru from "@/messages/ru.json";
 
 const { router } = vi.hoisted(() => ({
   router: { refresh: vi.fn() },
@@ -17,18 +21,21 @@ const { router } = vi.hoisted(() => ({
 
 vi.mock("next/navigation", () => ({ useRouter: () => router }));
 
-const labels = {
-  placeholder: "Write a comment",
-  submit: "Comment",
-  submitting: "Posting…",
-  hint: "Markdown supported",
-  errorConfig: "Invalid comment",
-  errorForbidden: "Forbidden",
-  errorTimeout: "Timed out; refresh before retrying",
-  errorGeneric: "Could not post",
-  mentionListLabel: "Agents",
-  mentionMatchCount: "$count agents",
-};
+const catalogs = { en, ru };
+let locale: keyof typeof catalogs;
+
+vi.mock("next-intl/server", () => ({
+  getLocale: async () => locale,
+  getTranslations: async (namespace: keyof typeof en | "run.runStatus") =>
+    createTranslator({
+      locale,
+      namespace,
+      messages: catalogs[locale],
+      onError(error) {
+        throw error;
+      },
+    }),
+}));
 
 let root: Root;
 let container: HTMLDivElement;
@@ -39,16 +46,38 @@ beforeEach(() => {
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
+});
+
+async function renderComposer(language: keyof typeof catalogs): Promise<void> {
+  locale = language;
+  const { composerLabels } = await buildTaskDetailTranslations({
+    detail: {
+      task: { status: "Backlog", source: null, triageConfidence: null },
+      totals: {
+        runCount: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+        tokenTotal: 0,
+      },
+      completionRefusal: null,
+    },
+    latestPrNumber: null,
+    qualification: undefined,
+    launchConfig: null,
+  });
+
   act(() =>
     root.render(
       createElement(CommentComposer, {
         slug: "demo",
         taskNumber: 7,
-        labels,
+        labels: composerLabels,
       }),
     ),
   );
-});
+}
 
 afterEach(() => {
   act(() => root.unmount());
@@ -70,6 +99,7 @@ function enterComment(value: string): void {
 
 describe("CommentComposer", () => {
   it("clears the draft and refreshes after a successful post", async () => {
+    await renderComposer("en");
     const fetchMock = vi.fn(async () =>
       Response.json({ comment: { id: "comment-1" } }, { status: 201 }),
     );
@@ -92,26 +122,31 @@ describe("CommentComposer", () => {
     expect(router.refresh).toHaveBeenCalledOnce();
   });
 
-  it("restores the form and shows an API error", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => Response.json({ code: "CRASH" }, { status: 500 })),
-    );
-    act(() => enterComment("keep this draft"));
-    await act(async () => container.querySelector("button")?.click());
+  it.each(["en", "ru"] as const)(
+    "restores the draft and shows the %s API error",
+    async (language) => {
+      await renderComposer(language);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => Response.json({ code: "CRASH" }, { status: 500 })),
+      );
+      act(() => enterComment("keep this draft"));
+      await act(async () => container.querySelector("button")?.click());
 
-    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
-      labels.errorGeneric,
-    );
-    expect(
-      (container.querySelector("textarea") as HTMLTextAreaElement).value,
-    ).toBe("keep this draft");
-    expect(container.querySelector("button")?.hasAttribute("disabled")).toBe(
-      false,
-    );
-  });
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+        catalogs[language].taskDetail.errorGeneric,
+      );
+      expect(
+        (container.querySelector("textarea") as HTMLTextAreaElement).value,
+      ).toBe("keep this draft");
+      expect(container.querySelector("button")?.hasAttribute("disabled")).toBe(
+        false,
+      );
+    },
+  );
 
   it("aborts a hung request and warns about an unknown outcome", async () => {
+    await renderComposer("en");
     vi.useFakeTimers();
     vi.stubGlobal(
       "fetch",
@@ -128,14 +163,14 @@ describe("CommentComposer", () => {
     act(() => container.querySelector("button")?.click());
 
     expect(container.querySelector("button")?.textContent).toContain(
-      labels.submitting,
+      en.taskDetail.composerSubmitting,
     );
     await act(async () => {
       await vi.advanceTimersByTimeAsync(COMMENT_SUBMIT_TIMEOUT_MS);
     });
 
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(
-      labels.errorTimeout,
+      en.taskDetail.composerErrorTimeout,
     );
     expect(
       (container.querySelector("textarea") as HTMLTextAreaElement).value,

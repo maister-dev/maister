@@ -5,7 +5,6 @@
 import { randomUUID } from "node:crypto";
 
 import { and, eq } from "drizzle-orm";
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { seedAcceptedAutomaticQualification } from "@/test-support/automatic-qualification";
@@ -20,7 +19,7 @@ const schema = fullSchema as unknown as Record<string, any>;
 const { tasks } = schema;
 
 let testDatabase: StartedPostgresTestDb;
-let db: NodePgDatabase;
+let db: StartedPostgresTestDb["db"];
 let seq = 0;
 
 beforeAll(async () => {

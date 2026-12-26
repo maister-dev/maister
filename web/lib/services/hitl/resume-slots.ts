@@ -34,10 +34,23 @@ import { takeSchedulerLock } from "@/lib/scheduler/lock";
 type PlacementHost = Awaited<ReturnType<typeof resolveRunPlacementHost>>;
 
 export type AgentIdleSlotClaimResult =
-  | { outcome: "claimed"; assignmentId: string | null }
-  | { outcome: "queued" }
+  | AgentResumeClaim
   | { outcome: "pending-evidence" }
-  | { outcome: "noop" };
+  | { outcome: "unavailable" };
+
+async function queueAgentIdleResume(
+  tx: Db,
+  runId: string,
+): Promise<{ outcome: "queued" }> {
+  await tx
+    .update(runs)
+    .set({
+      resumeRequestedAt: sql`coalesce(${runs.resumeRequestedAt}, clock_timestamp())`,
+    })
+    .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle")));
+
+  return { outcome: "queued" };
+}
 
 /**
  * Shared transactional HPL-02 host-capacity + agent pool cap + SAVEPOINT
@@ -49,10 +62,9 @@ export async function claimAgentIdleSlotInTx(
   opts: {
     runId: string;
     placementHost: PlacementHost;
-    recordSuccessAudit?: (tx: Db) => Promise<void>;
   },
 ): Promise<AgentIdleSlotClaimResult> {
-  const { runId, placementHost, recordSuccessAudit } = opts;
+  const { runId, placementHost } = opts;
   const hostWait = await readHostCapacityWaitReason(tx, placementHost.id);
 
   if (
@@ -60,13 +72,6 @@ export async function claimAgentIdleSlotInTx(
     (await countLiveRuns(tx, "agent")) >=
       (await effectivePoolCap(tx, "agent")).cap
   ) {
-    await tx
-      .update(runs)
-      .set({
-        resumeRequestedAt: sql`coalesce(${runs.resumeRequestedAt}, clock_timestamp())`,
-      })
-      .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle")));
-    await recordSuccessAudit?.(tx);
     if (hostWait) {
       log.debug(
         { runId, hostId: placementHost.id, waitReason: hostWait },
@@ -74,7 +79,9 @@ export async function claimAgentIdleSlotInTx(
       );
     }
 
-    return { outcome: "queued" };
+    return hostWait === "launch_execution_host_unavailable"
+      ? { outcome: "unavailable" }
+      : queueAgentIdleResume(tx, runId);
   }
 
   // ADR-166 D3: the idle wake is a new driver generation, minted inside
@@ -83,7 +90,6 @@ export async function claimAgentIdleSlotInTx(
   await tx.execute(sql`SAVEPOINT agent_idle_resume_claim`);
   const claim = await claimAgentIdleResumeInTransaction(tx, runId, {
     placement: { host: placementHost },
-    ...(recordSuccessAudit ? { recordSuccessAudit } : {}),
   });
 
   if (claim.ok) {
@@ -92,19 +98,14 @@ export async function claimAgentIdleSlotInTx(
     if (capacityWait) {
       await tx.execute(sql`ROLLBACK TO SAVEPOINT agent_idle_resume_claim`);
       await tx.execute(sql`RELEASE SAVEPOINT agent_idle_resume_claim`);
-      await tx
-        .update(runs)
-        .set({
-          resumeRequestedAt: sql`coalesce(${runs.resumeRequestedAt}, clock_timestamp())`,
-        })
-        .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle")));
-      await recordSuccessAudit?.(tx);
       log.warn(
         { runId, hostId: placementHost.id, waitReason: capacityWait },
         "agent idle resume deferred after host capacity reservation refusal",
       );
 
-      return { outcome: "queued" };
+      return capacityWait === "launch_execution_host_unavailable"
+        ? { outcome: "unavailable" }
+        : queueAgentIdleResume(tx, runId);
     }
   }
   await tx.execute(sql`RELEASE SAVEPOINT agent_idle_resume_claim`);
@@ -292,18 +293,12 @@ export async function claimAgentResumeSlot(
         const hostWait = await readHostCapacityWaitReason(tx, placementHost.id);
 
         if (hostWait) {
-          await tx
-            .update(runs)
-            .set({
-              resumeRequestedAt: sql`coalesce(${runs.resumeRequestedAt}, clock_timestamp())`,
-            })
-            .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle")));
           log.debug(
             { runId, hostId: placementHost.id, waitReason: hostWait },
             "agent resume deferred by host capacity or availability",
           );
 
-          return { outcome: "queued" };
+          return queueAgentIdleResume(tx, runId);
         }
         await tx.execute(sql`SAVEPOINT agent_resume_claim`);
         const claim = await claimAgentIdleResumeInTransaction(tx, runId, {
@@ -316,20 +311,12 @@ export async function claimAgentResumeSlot(
           if (capacityWait) {
             await tx.execute(sql`ROLLBACK TO SAVEPOINT agent_resume_claim`);
             await tx.execute(sql`RELEASE SAVEPOINT agent_resume_claim`);
-            await tx
-              .update(runs)
-              .set({
-                resumeRequestedAt: sql`coalesce(${runs.resumeRequestedAt}, clock_timestamp())`,
-              })
-              .where(
-                and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle")),
-              );
             log.warn(
               { runId, hostId: placementHost.id, waitReason: capacityWait },
               "agent resume deferred after host capacity reservation refusal",
             );
 
-            return { outcome: "queued" };
+            return queueAgentIdleResume(tx, runId);
           }
         }
         await tx.execute(sql`RELEASE SAVEPOINT agent_resume_claim`);
@@ -356,6 +343,8 @@ export async function claimAgentResumeSlot(
         placementHost,
       });
 
+      if (idleClaim.outcome === "unavailable")
+        return queueAgentIdleResume(tx, runId);
       return idleClaim.outcome === "pending-evidence"
         ? { outcome: "noop" }
         : idleClaim;

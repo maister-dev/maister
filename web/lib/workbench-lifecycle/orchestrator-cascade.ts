@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { LifecycleRun } from "./types";
+import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 
 import { db } from "./db";
 
@@ -17,14 +18,19 @@ import { db } from "./db";
 // as cascadeOrchestratorIfNeeded.
 export async function cascadeOrchestratorIfNeeded(
   run: Pick<LifecycleRun, "id" | "runKind" | "status" | "taskId">,
+  owner?: {
+    db: ExecutionDb;
+    lockCascadeOwner: (tx: ExecutionDb) => Promise<void>;
+  },
 ): Promise<void> {
   if (run.runKind !== "flow") return;
 
   const { getChildRuns } = await import("@/lib/queries/run");
+  const database = owner?.db ?? db();
   const hasChildren =
     run.status === "WaitingOnChildren"
       ? true
-      : (await getChildRuns(run.id)).length > 0;
+      : (await getChildRuns(run.id, database)).length > 0;
 
   if (!hasChildren) return;
 
@@ -35,6 +41,10 @@ export async function cascadeOrchestratorIfNeeded(
     run.id,
     run.taskId,
     "user_stopped",
-    { db: db(), logLabel: "[workbench.cascade]" },
+    {
+      db: database,
+      lockCascadeOwner: owner?.lockCascadeOwner,
+      logLabel: "[workbench.cascade]",
+    },
   );
 }

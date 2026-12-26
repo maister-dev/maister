@@ -1,11 +1,8 @@
 import "server-only";
 
-import type { SessionUser } from "@/lib/authz";
-import type { Db } from "@/lib/execution-host/db";
-
 import { and, eq } from "drizzle-orm";
 
-import { requireProjectActionForUser } from "@/lib/authz";
+import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { projects as projectRows, tasks } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
@@ -29,21 +26,26 @@ export type ProjectConversationDraftViewResult =
     };
 
 export async function loadProjectConversationDraftView(
-  user: Pick<SessionUser, "id" | "role">,
   slug: string,
   search: ProjectConversationDraftSearch,
-  db: Db = getDb(),
 ): Promise<ProjectConversationDraftViewResult> {
-  const visibleProjects = await getVisibleProjects(user.id, user.role, db);
+  const user = await requireActiveSession();
+  const visibleProjects = await getVisibleProjects(user.id, user.role);
   const project = visibleProjects.find((candidate) => candidate.slug === slug);
 
   if (!project) return { kind: "not_found" };
 
-  await requireProjectActionForUser(user.id, project.id, "operateScratchRun", db);
+  try {
+    await requireProjectAction(project.id, "operateScratchRun");
+  } catch (error) {
+    if (isMaisterError(error) && error.code === "UNAUTHORIZED") {
+      return { kind: "not_found" };
+    }
+    throw error;
+  }
 
   let linkedTask:
-    | { id: string; number: number; projectKey: string }
-    | undefined;
+    { id: string; number: number; projectKey: string } | undefined;
 
   if (search.task !== undefined) {
     if (
@@ -56,7 +58,7 @@ export async function loadProjectConversationDraftView(
 
     if (number > 2_147_483_647) return { kind: "not_found" };
 
-    [linkedTask] = await db
+    [linkedTask] = await getDb()
       .select({
         id: tasks.id,
         number: tasks.number,

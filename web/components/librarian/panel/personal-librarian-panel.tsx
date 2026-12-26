@@ -53,11 +53,13 @@ export function PersonalLibrarianPanel({
   const open = librarian.open && !librarian.suspended;
 
   const state = usePersonalLibrarian({ librarian, open });
+  const { listRef, pendingClientIdRef } = state;
   const presentation = usePanelPresentation({
     librarian,
     active: true,
     onRestoreScroll: state.restoreSavedScroll,
   });
+  const { panelRef, composerRef } = presentation;
   const renderMemoryDisclosure = useConversationMemoryDisclosure(ownerId, {
     onRequestForget: state.setForgetTarget,
     onCurated: state.reconcileCuration,
@@ -72,7 +74,7 @@ export function PersonalLibrarianPanel({
         mode={presentation.mode}
         open={presentation.open}
         panelClass={presentation.panelClass}
-        panelRef={presentation.panelRef}
+        panelRef={panelRef}
       >
         <header className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3">
           <h2 className="m-0 mr-auto text-[14px] font-semibold">
@@ -229,7 +231,7 @@ export function PersonalLibrarianPanel({
         ) : null}
         <div className="relative min-h-0 flex-1">
           <div
-            ref={state.listRef}
+            ref={listRef}
             aria-label={t("transcriptLabel")}
             aria-live="polite"
             className="h-full overflow-y-auto px-4 py-3"
@@ -500,7 +502,7 @@ export function PersonalLibrarianPanel({
             onRemove={state.imagePaste.removeFile}
           />
           <textarea
-            ref={presentation.composerRef}
+            ref={composerRef}
             aria-describedby={
               state.sendBlock ? "librarian-send-reason" : undefined
             }
@@ -514,7 +516,7 @@ export function PersonalLibrarianPanel({
             placeholder={t("composerPlaceholder")}
             value={state.draft}
             onChange={(event) => {
-              state.pendingClientIdRef.current = null;
+              pendingClientIdRef.current = null;
               state.imagePaste.clearError();
               state.setErrorKey(null);
               state.setDraft(event.target.value);

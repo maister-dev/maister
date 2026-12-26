@@ -4351,6 +4351,20 @@ it("IT-RPC-08 IT-EDGE-RPC-07 retained capture has an expiring exclusive fence ev
     sql`UPDATE retained_workspace_captures SET state='uncertain' WHERE workspace_id=${id}`,
   );
   await expect(readClaim()).rejects.toMatchObject(stale);
+  const { POST: drop } = await import("@/app/api/runs/[runId]/drop/route");
+  const response = await drop(
+    new NextRequest(`http://localhost/api/runs/${runId}/drop`, {
+      method: "POST",
+    }),
+    { params: Promise.resolve({ runId }) },
+  );
+
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({
+    code: "CONFLICT",
+    details: { reason: "retained_workspace_capture_pending" },
+  });
+  expect((await readWorkspace()).lifecycleOperationState).toBe("none");
   await expect(
     db.transaction((tx) =>
       mintAssignment(tx, { runId, hostId: host.id, reason: "launch" }),

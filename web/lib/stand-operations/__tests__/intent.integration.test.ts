@@ -46,6 +46,7 @@ import {
 } from "@/test-support/fake-execution-host";
 import { reserveCompanyManualAssignment } from "@/lib/specialist-assignments/company-manual-intake";
 import { submitProjectManualAssignment } from "@/lib/specialist-assignments/project-manual-intake";
+import { loadCompanySpecialistsSettingsView } from "@/lib/specialist-assignments/settings-view";
 import {
   appendSpecialistAssignmentInput,
   cancelSpecialistAssignment,
@@ -55,6 +56,7 @@ import {
 import { MaisterError } from "@/lib/errors";
 import { seedProjectRow } from "@/test-support/execution-host-seed";
 import { initRepo } from "@/test-support/git-fixture";
+import { seedActiveUser } from "@/test-support/librarian-seed";
 import {
   applyMainMigration,
   startMainAndBrainPostgresTestDb,
@@ -1457,6 +1459,39 @@ it("IT-CBO-09 retains the reviewed company stand appointment through a cron clai
       }),
     ).rejects.toMatchObject({ code: "PRECONDITION" });
     const schedule = await createCompanyCronSchedule(db, userId, recurring);
+    const allowed = await loadCompanySpecialistsSettingsView(userId, {}, db);
+
+    expect(allowed.inspectors.map(({ bindingId }) => bindingId)).toContain(
+      binding.specialist.bindingId,
+    );
+    expect(allowed.schedules).toContainEqual(
+      expect.objectContaining({ id: schedule.scheduleId, component_id: "api" }),
+    );
+    expect(allowed.components).toContainEqual(recurring.standInspection);
+
+    // The same appointment must be hidden from a manager without targets:read.
+    const managerNoTargets = await seedActiveUser(db, { role: "member" });
+
+    await createCompanyGrants(db, administratorId, {
+      principalKind: "user",
+      principalId: managerNoTargets,
+      actions: ["specialists:read", "specialists:manage"],
+      idempotencyKey: randomUUID(),
+    });
+    const restricted = await loadCompanySpecialistsSettingsView(
+      managerNoTargets,
+      {},
+      db,
+    );
+
+    expect(restricted.companyId).toBe(owner.companyId);
+    expect(restricted.canManage).toBe(true);
+    expect(restricted.inspectors.map(({ bindingId }) => bindingId)).toContain(
+      binding.specialist.bindingId,
+    );
+    expect(restricted.schedules).toEqual([]);
+    expect(restricted.components).toEqual([]);
+
     const now = new Date(Date.now() + 10 * 60_000);
     const claim = await claimCronAgentAttempt(
       db,

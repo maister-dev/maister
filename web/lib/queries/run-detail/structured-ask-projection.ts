@@ -1,7 +1,7 @@
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
-import type { getRunDetail } from "@/lib/queries/run";
+import type { getRunDetail, RunPendingHitl } from "@/lib/queries/run";
 
 import { and, eq, inArray } from "drizzle-orm";
 
@@ -23,7 +23,9 @@ export type RunStructuredAskProjection = {
 export async function loadRunStructuredAskProjections(
   db: Db,
   userId: string,
-  detail: Pick<RunDetail, "runId" | "projectId" | "pendingHitls">,
+  detail: Pick<RunDetail, "runId" | "projectId"> & {
+    pendingHitls: readonly Pick<RunPendingHitl, "hitlRequestId" | "schema">[];
+  },
 ): Promise<RunStructuredAskProjection> {
   const structuredAskIds = detail.pendingHitls
     .filter(({ schema }) => structuredAskDeclaration(schema) !== undefined)

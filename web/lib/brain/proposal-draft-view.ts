@@ -1,10 +1,8 @@
 import "server-only";
 
-import type { Db } from "@/lib/execution-host/db";
-
 import { eq } from "drizzle-orm";
 
-import { requireProjectActionForUser } from "@/lib/authz";
+import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { isBrainSchemaApplied } from "@/lib/brain/guard";
 import { getBrainProposal } from "@/lib/brain/proposals";
 import { getAuthoredCapability } from "@/lib/catalog/authored-service";
@@ -15,9 +13,9 @@ import { isMaisterError } from "@/lib/errors";
 export async function loadAppliedProposalDraft(
   slug: string,
   proposalId: string,
-  userId: string,
-  db: Db = getDb(),
 ) {
+  const user = await requireActiveSession();
+  const db = getDb();
   const [project] = await db
     .select({ id: projects.id, archivedAt: projects.archivedAt })
     .from(projects)
@@ -27,14 +25,14 @@ export async function loadAppliedProposalDraft(
   if (!project || project.archivedAt) return null;
 
   try {
-    await requireProjectActionForUser(userId, project.id, "readBrain", db);
+    await requireProjectAction(project.id, "readBrain");
 
     if (!(await isBrainSchemaApplied(db))) return null;
 
     return await db.transaction(async (tx) => {
       const proposal = await getBrainProposal(tx, project.id, proposalId, {
         type: "user",
-        id: userId,
+        id: user.id,
       });
 
       if (!proposal.authoredDraftId || proposal.status !== "applied") {

@@ -106,7 +106,7 @@ async function seedAssignedRun(input: {
 }
 
 describe("Phase 3a grant-eligibility SQL & specialist settings views (R4)", () => {
-  it("readAssignmentExecutionSummary classifies all 7 company/project/local_direct host grant states identically", async () => {
+  it("masks ineligible hosts and requires the exact personal offer revision for company and project grants", async () => {
     const companyId = await ensureCompanyId();
     const project = await seedProjectRow(testDb.db);
     const adminId = await seedActiveUser(testDb.db, { role: "admin" });
@@ -254,6 +254,23 @@ describe("Phase 3a grant-eligibility SQL & specialist settings views (R4)", () =
       companyGrantStatus: "revoked",
     });
 
+    // A fresh offer cannot reactivate the grant pinned to withdrawn revision 1.
+    await testDb.db.insert(schema.executionHostCompanyOffers).values({
+      hostId: hostWithdrawn,
+      companyId,
+      revision: 2n,
+      offeredByUserId: ownerActive,
+    });
+    expect(
+      await readAssignmentExecutionSummary(testDb.db, {
+        runId: runWithdrawn,
+        owner: { kind: "company", companyId },
+      }),
+    ).toMatchObject({
+      hostDisplayName: null,
+      companyGrantStatus: "revoked",
+    });
+
     // 5. Disabled owner user -> masked host & revoked
     const hostDisabledOwner = await seedOutboundHost({
       displayName: "Disabled Owner Host",
@@ -384,41 +401,59 @@ describe("Phase 3a grant-eligibility SQL & specialist settings views (R4)", () =
     });
   });
 
-  it("loadCompanySpecialistsSettingsView degrades gracefully to empty inspection lists when targets:read is UNAUTHORIZED", async () => {
-    const companyId = await ensureCompanyId();
+  it("masks a personal project host when the offer is replaced after approval", async () => {
+    const project = await seedProjectRow(testDb.db);
     const adminId = await seedActiveUser(testDb.db, { role: "admin" });
-    const managerNoTargets = await seedActiveUser(testDb.db, {
-      role: "member",
+    const ownerUserId = await seedActiveUser(testDb.db, { role: "member" });
+    const hostId = await seedOutboundHost({
+      displayName: "Personal Project Host",
+      ownerUserId,
     });
+    const offer = {
+      hostId,
+      projectId: project.id,
+      revision: 1n,
+      offeredAt: new Date(),
+    };
 
-    await testDb.db.insert(schema.companyGrants).values([
-      {
-        companyId,
-        principalType: "user",
-        principalId: managerNoTargets,
-        action: "specialists:read",
-        createdBy: adminId,
-      },
-      {
-        companyId,
-        principalType: "user",
-        principalId: managerNoTargets,
-        action: "specialists:manage",
-        createdBy: adminId,
-      },
-    ]);
+    await testDb.db.insert(schema.executionHostProjectOffers).values(offer);
+    await testDb.db.insert(schema.executionHostProjectGrants).values({
+      hostId,
+      projectId: project.id,
+      revision: 1n,
+      offerRevision: offer.revision,
+      approvedByUserId: adminId,
+      repositoryId: "repo-1",
+      sourceRevision: "1",
+      bindingDigest: "a".repeat(64),
+    });
+    const runId = await seedAssignedRun({ projectId: project.id, hostId });
+    const summary = () =>
+      readAssignmentExecutionSummary(testDb.db, {
+        runId,
+        owner: { kind: "project", projectId: project.id },
+      });
 
-    const view = await loadCompanySpecialistsSettingsView(
-      managerNoTargets,
-      {},
-      testDb.db,
-    );
+    expect(await summary()).toMatchObject({
+      hostDisplayName: "Personal Project Host",
+      companyGrantStatus: null,
+    });
+    await testDb.db
+      .update(schema.executionHostProjectOffers)
+      .set({ withdrawnAt: new Date() })
+      .where(eq(schema.executionHostProjectOffers.hostId, hostId));
+    await testDb.db.insert(schema.executionHostProjectOffers).values({
+      ...offer,
+      revision: 2n,
+      offeredAt: new Date(),
+    });
+    expect(await summary()).toMatchObject({
+      hostDisplayName: null,
+      companyGrantStatus: null,
+    });
+  });
 
-    expect(view.companyId).toBe(companyId);
-    expect(view.canManage).toBe(true);
-    expect(view.schedules).toEqual([]);
-    expect(view.components).toEqual([]);
-
+  it("rejects settings access without specialists:read", async () => {
     const unauthorizedUser = await seedActiveUser(testDb.db, {
       role: "member",
     });

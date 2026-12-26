@@ -18,19 +18,19 @@ import {
 } from "@/components/runs/transcript-history/transcript-window-model";
 
 export function useTranscriptScrollAnchor({
-  host,
-  end,
+  host: hostRef,
+  end: endRef,
   readingKey,
-  parentPeekOpen,
-  controller,
-  navigation,
+  parentPeekOpen: parentPeekOpenRef,
+  controller: controllerRef,
+  navigation: navigationRef,
   historyRef,
   errorRef,
-  following,
-  positioned,
-  pendingAnchor,
-  pendingBottom,
-  activeWindow,
+  following: followingRef,
+  positioned: positionedRef,
+  pendingAnchor: pendingAnchorRef,
+  pendingBottom: pendingBottomRef,
+  activeWindow: activeWindowRef,
   refreshRef,
   navigateRef,
   history,
@@ -69,24 +69,24 @@ export function useTranscriptScrollAnchor({
   // Resize and live refresh can precede the native scroll event.
   const canFollowTail = useCallback(
     (owner: HTMLElement): boolean =>
-      !parentPeekOpen.current &&
-      following.current &&
-      (!positioned.current ||
+      !parentPeekOpenRef.current &&
+      followingRef.current &&
+      (!positionedRef.current ||
         Math.abs(owner.scrollTop - scrollPosition.current) < 1),
-    [following, parentPeekOpen, positioned],
+    [followingRef, parentPeekOpenRef, positionedRef],
   );
 
   const scrollOwner = useCallback((): HTMLElement | null => {
-    const nested = host.current?.closest<HTMLElement>(
+    const nested = hostRef.current?.closest<HTMLElement>(
       '[data-testid="run-peek-scroll"]',
     );
     const owner = nested ?? document.scrollingElement;
 
     return owner instanceof HTMLElement ? owner : null;
-  }, [host]);
+  }, [hostRef]);
 
   const viewport = useCallback((): { top: number; bottom: number } => {
-    const nested = host.current?.closest<HTMLElement>(
+    const nested = hostRef.current?.closest<HTMLElement>(
       '[data-testid="run-peek-scroll"]',
     );
     const bounds = nested?.getBoundingClientRect();
@@ -98,22 +98,22 @@ export function useTranscriptScrollAnchor({
         bounds?.bottom ?? window.innerHeight,
       ),
     };
-  }, [host]);
+  }, [hostRef]);
 
   const maybeLoadEarlier = useCallback((): boolean => {
     if (
-      !positioned.current ||
-      !controller.current ||
-      controller.current.signal.aborted ||
+      !positionedRef.current ||
+      !controllerRef.current ||
+      controllerRef.current.signal.aborted ||
       errorRef.current ||
-      navigation.current ||
-      pendingAnchor.current ||
-      pendingBottom.current
+      navigationRef.current ||
+      pendingAnchorRef.current ||
+      pendingBottomRef.current
     )
       return false;
     const bounds = viewport();
-    const tailBounds = end.current?.getBoundingClientRect();
-    const firstMessage = host.current?.querySelector<HTMLElement>(
+    const tailBounds = endRef.current?.getBoundingClientRect();
+    const firstMessage = hostRef.current?.querySelector<HTMLElement>(
       "[data-transcript-message-id]",
     );
     const firstTop = firstMessage?.getBoundingClientRect().top;
@@ -134,31 +134,31 @@ export function useTranscriptScrollAnchor({
 
     return true;
   }, [
-    controller,
-    end,
+    controllerRef,
+    endRef,
     errorRef,
     historyRef,
-    host,
+    hostRef,
     navigateRef,
-    navigation,
-    pendingAnchor,
-    pendingBottom,
-    positioned,
+    navigationRef,
+    pendingAnchorRef,
+    pendingBottomRef,
+    positionedRef,
     viewport,
   ]);
 
   const maybeLoadLater = useCallback((): void => {
     if (
-      !positioned.current ||
+      !positionedRef.current ||
       errorRef.current ||
-      navigation.current ||
-      pendingAnchor.current ||
-      pendingBottom.current ||
+      navigationRef.current ||
+      pendingAnchorRef.current ||
+      pendingBottomRef.current ||
       !historyRef.current.pages.at(-1)?.hasLater
     )
       return;
     const bounds = viewport();
-    const tail = end.current?.getBoundingClientRect().bottom;
+    const tail = endRef.current?.getBoundingClientRect().bottom;
 
     if (
       tail !== undefined &&
@@ -167,14 +167,14 @@ export function useTranscriptScrollAnchor({
     )
       navigateRef.current("later");
   }, [
-    end,
+    endRef,
     errorRef,
     historyRef,
     navigateRef,
-    navigation,
-    pendingAnchor,
-    pendingBottom,
-    positioned,
+    navigationRef,
+    pendingAnchorRef,
+    pendingBottomRef,
+    positionedRef,
     viewport,
   ]);
 
@@ -182,7 +182,7 @@ export function useTranscriptScrollAnchor({
     const owner = scrollOwner();
     const bounds = viewport();
     const element = [
-      ...(host.current?.querySelectorAll<HTMLElement>(
+      ...(hostRef.current?.querySelectorAll<HTMLElement>(
         "[data-transcript-message-id]",
       ) ?? []),
     ].find(
@@ -193,48 +193,49 @@ export function useTranscriptScrollAnchor({
     const id = element?.dataset.transcriptMessageId;
 
     if (owner && element && id) {
-      pendingAnchor.current = {
+      pendingAnchorRef.current = {
         id,
         top: element.getBoundingClientRect().top,
         scroller: owner,
         scrollTop: owner.scrollTop,
       };
     }
-  }, [host, pendingAnchor, scrollOwner, viewport]);
+  }, [hostRef, pendingAnchorRef, scrollOwner, viewport]);
 
   useLayoutEffect(() => {
     const owner = scrollOwner();
     let movedTowardLater = false;
-    const nested = host.current?.closest<HTMLElement>(
+    const nested = hostRef.current?.closest<HTMLElement>(
       '[data-testid="run-peek-scroll"]',
     );
 
     // An unstuck peek can extend below the viewport. Reserve enough trailing
     // space to align its tail within the visible part without scrolling the page.
-    if (host.current) {
-      host.current.style.paddingBottom = nested
+    if (hostRef.current) {
+      hostRef.current.style.paddingBottom = nested
         ? `${Math.max(0, nested.getBoundingClientRect().bottom - window.innerHeight)}px`
         : "";
     }
     // While a child peek is open, its navigation owns the parent scroll.
     if (
-      pendingBottom.current &&
-      (!parentPeekOpen.current || pendingBottom.current === "requested") &&
+      pendingBottomRef.current &&
+      (!parentPeekOpenRef.current ||
+        pendingBottomRef.current === "requested") &&
       owner &&
-      end.current &&
-      (pendingBottom.current === "requested" || canFollowTail(owner))
+      endRef.current &&
+      (pendingBottomRef.current === "requested" || canFollowTail(owner))
     ) {
       const bounds = viewport();
 
       owner.scrollTop +=
-        end.current.getBoundingClientRect().bottom - bounds.bottom;
+        endRef.current.getBoundingClientRect().bottom - bounds.bottom;
       scrollPosition.current = owner.scrollTop;
-      positioned.current = true;
+      positionedRef.current = true;
     } else if (
-      pendingAnchor.current &&
-      owner === pendingAnchor.current.scroller
+      pendingAnchorRef.current &&
+      owner === pendingAnchorRef.current.scroller
     ) {
-      const saved = pendingAnchor.current;
+      const saved = pendingAnchorRef.current;
       const maximum = Math.max(0, owner.scrollHeight - owner.clientHeight);
       const priorScrollTop = Math.min(
         saved.scrollTop ?? owner.scrollTop,
@@ -242,7 +243,7 @@ export function useTranscriptScrollAnchor({
       );
       const movement = owner.scrollTop - priorScrollTop;
       const element = [
-        ...(host.current?.querySelectorAll<HTMLElement>(
+        ...(hostRef.current?.querySelectorAll<HTMLElement>(
           "[data-transcript-message-id]",
         ) ?? []),
       ].find((item) => item.dataset.transcriptMessageId === saved.id);
@@ -252,28 +253,28 @@ export function useTranscriptScrollAnchor({
         // Compensate the layout change while preserving scroll since the capture.
         owner.scrollTop +=
           element.getBoundingClientRect().top - saved.top + movement;
-        if (readingKey) positioned.current = true;
+        if (readingKey) positionedRef.current = true;
       }
       scrollPosition.current = owner.scrollTop;
     }
-    pendingBottom.current = null;
-    pendingAnchor.current = null;
+    pendingBottomRef.current = null;
+    pendingAnchorRef.current = null;
     // Native scroll events can coalesce with a refresh's anchor restoration.
     queueMicrotask(movedTowardLater ? maybeLoadLater : maybeLoadEarlier);
   }, [
     canFollowTail,
-    end,
+    endRef,
     error,
     history,
-    host,
+    hostRef,
     loading,
     maybeLoadEarlier,
     maybeLoadLater,
     notice,
-    parentPeekOpen,
-    pendingAnchor,
-    pendingBottom,
-    positioned,
+    parentPeekOpenRef,
+    pendingAnchorRef,
+    pendingBottomRef,
+    positionedRef,
     readingEarlier,
     readingKey,
     scrollOwner,
@@ -282,7 +283,7 @@ export function useTranscriptScrollAnchor({
 
   useEffect(() => {
     const owner = scrollOwner();
-    const nested = host.current?.closest('[data-testid="run-peek-scroll"]');
+    const nested = hostRef.current?.closest('[data-testid="run-peek-scroll"]');
     const target = nested ? owner : window;
 
     scrollPosition.current = owner?.scrollTop ?? 0;
@@ -294,20 +295,20 @@ export function useTranscriptScrollAnchor({
 
       scrollPosition.current = top;
       if (
-        !positioned.current ||
-        pendingAnchor.current ||
-        pendingBottom.current ||
-        navigation.current
+        !positionedRef.current ||
+        pendingAnchorRef.current ||
+        pendingBottomRef.current ||
+        navigationRef.current
       )
         return;
       const bounds = viewport();
       const cached = historyRef.current;
       const last = cached.pages.at(-1);
       const atEnd =
-        !!end.current &&
-        end.current.getBoundingClientRect().bottom <=
+        !!endRef.current &&
+        endRef.current.getBoundingClientRect().bottom <=
           bounds.bottom + BOTTOM_PX &&
-        end.current.getBoundingClientRect().bottom >= bounds.top;
+        endRef.current.getBoundingClientRect().bottom >= bounds.top;
       const hasLater = !!last?.hasLater;
       const atLatest = atEnd && !hasLater;
 
@@ -316,9 +317,9 @@ export function useTranscriptScrollAnchor({
       // Their delayed native scroll event must not turn off live following.
       if (Math.abs(delta) < 1) return;
 
-      const wasFollowing = following.current;
+      const wasFollowing = followingRef.current;
 
-      following.current = atLatest;
+      followingRef.current = atLatest;
       if (wasFollowing !== atLatest) {
         retainScroll();
         setReadingEarlier(!atLatest);
@@ -328,7 +329,7 @@ export function useTranscriptScrollAnchor({
         publish({ ...cached, newerAvailable: false, liveUpdate: false });
       }
       const visible = [
-        ...(host.current?.querySelectorAll<HTMLElement>(
+        ...(hostRef.current?.querySelectorAll<HTMLElement>(
           "[data-transcript-message-id]",
         ) ?? []),
       ].find((item) => item.getBoundingClientRect().bottom > bounds.top);
@@ -352,20 +353,20 @@ export function useTranscriptScrollAnchor({
       );
       const visibleKey = visiblePage?.window.before ?? null;
 
-      if (visibleKey && visibleKey !== activeWindow.current) {
-        activeWindow.current = visibleKey;
+      if (visibleKey && visibleKey !== activeWindowRef.current) {
+        activeWindowRef.current = visibleKey;
         refreshRef.current();
       }
       if (delta > 0) maybeLoadLater();
     };
 
     const onViewportChange = (): void => {
-      if (nested instanceof HTMLElement && host.current) {
-        host.current.style.paddingBottom = `${Math.max(0, nested.getBoundingClientRect().bottom - window.innerHeight)}px`;
+      if (nested instanceof HTMLElement && hostRef.current) {
+        hostRef.current.style.paddingBottom = `${Math.max(0, nested.getBoundingClientRect().bottom - window.innerHeight)}px`;
       }
-      if (positioned.current && end.current && canFollowTail(owner)) {
+      if (positionedRef.current && endRef.current && canFollowTail(owner)) {
         owner.scrollTop +=
-          end.current.getBoundingClientRect().bottom - viewport().bottom;
+          endRef.current.getBoundingClientRect().bottom - viewport().bottom;
         scrollPosition.current = owner.scrollTop;
       }
     };
@@ -382,19 +383,19 @@ export function useTranscriptScrollAnchor({
       if (nested) window.removeEventListener("scroll", onViewportChange);
     };
   }, [
-    activeWindow,
+    activeWindowRef,
     canFollowTail,
-    end,
-    following,
+    endRef,
+    followingRef,
     historyRef,
-    host,
+    hostRef,
     maybeLoadEarlier,
     maybeLoadLater,
-    navigation,
-    parentPeekOpen,
-    pendingAnchor,
-    pendingBottom,
-    positioned,
+    navigationRef,
+    parentPeekOpenRef,
+    pendingAnchorRef,
+    pendingBottomRef,
+    positionedRef,
     publish,
     readingKey,
     refreshRef,

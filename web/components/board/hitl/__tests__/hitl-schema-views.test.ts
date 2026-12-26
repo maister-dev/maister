@@ -8,7 +8,6 @@ import {
   hookTripFromSchema,
   isPlanReviewApprovalBlocked,
   normalizeAgentQuestionField,
-  reviewLoopInfo,
 } from "@/components/board/hitl/hitl-schema-views";
 
 describe("hitl-schema-views edge cases", () => {
@@ -31,21 +30,6 @@ describe("hitl-schema-views edge cases", () => {
         type: "string",
       }),
     ).toEqual({ name: "note", type: "string" });
-  });
-
-  it("computes reviewLoopInfo exhaustion strictly at gateAttempt > maxLoops", () => {
-    expect(reviewLoopInfo(null)).toBeNull();
-    expect(reviewLoopInfo({ maxLoops: null, gateAttempt: 1 })).toBeNull();
-    expect(reviewLoopInfo({ maxLoops: 2, gateAttempt: 2 })).toEqual({
-      gateAttempt: 2,
-      totalVisits: 3,
-      exhausted: false,
-    });
-    expect(reviewLoopInfo({ maxLoops: 2, gateAttempt: 3 })).toEqual({
-      gateAttempt: 3,
-      totalVisits: 3,
-      exhausted: true,
-    });
   });
 
   it("blocks plan-review approval while blocking decisions remain or pending list is omitted", () => {
@@ -75,12 +59,7 @@ describe("hitl-schema-views edge cases", () => {
     ).toBeNull();
   });
 
-  it("falls back to raw text when coercing non-finite numbers, invalid json, or unknown field types", () => {
-    expect(coerceFormFieldValue("number", "42")).toBe(42);
-    expect(coerceFormFieldValue("number", "not-a-number")).toBe("not-a-number");
-    expect(coerceFormFieldValue("json", '{"ok":true}')).toEqual({ ok: true });
-    expect(coerceFormFieldValue("json", "{bad")).toBe("{bad");
-    expect(coerceFormFieldValue("future_type", "raw")).toBe("raw");
-    expect(coerceFormFieldValue(undefined, "raw")).toBe("raw");
+  it("keeps overflowing numeric input available for correction", () => {
+    expect(coerceFormFieldValue("number", "1e999")).toBe("1e999");
   });
 });

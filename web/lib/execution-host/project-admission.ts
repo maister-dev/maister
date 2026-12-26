@@ -44,6 +44,27 @@ import {
 type Reader = Pick<Db, "select">;
 const log = pino({ name: "project-admission" });
 
+const interactiveDemandSeconds = 120;
+
+/** Refresh the existing demand for an authorized project's resolved runner scope. */
+export async function noteInteractiveRunnerDemand(
+  db: Db,
+  projectId: string,
+  runnerIds: readonly string[],
+): Promise<void> {
+  const ids = [...new Set(runnerIds)];
+
+  if (ids.length === 0) return;
+  await db.execute(sql`
+    INSERT INTO execution_host_interactive_runner_demand AS demand (project_id, runner_id, expires_at)
+    SELECT project.id, runner.id, statement_timestamp() + make_interval(secs => ${interactiveDemandSeconds})
+    FROM projects project JOIN platform_acp_runners runner ON runner.id = ANY(${sql.param(ids)}::text[])
+    WHERE project.id = ${projectId} AND project.archived_at IS NULL AND runner.enabled
+    ON CONFLICT (project_id, runner_id) DO UPDATE SET expires_at = excluded.expires_at
+    WHERE demand.expires_at < statement_timestamp() + interval '90 seconds'
+  `);
+}
+
 export async function readRunnerEvidence(
   db: Reader, lease: ActiveDeliveryLease, demand: PlacementDemand, grantRevision: string,
 ) {

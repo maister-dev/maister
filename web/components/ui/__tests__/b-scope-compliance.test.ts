@@ -338,7 +338,7 @@ const CALL_SITE_EXEMPTIONS: ReadonlySet<string> = new Set([
   // Native radio choices keep browser keyboard behavior in the MCP match list.
   "components/board/panels/mcp-bind-dialogs.tsx:168:native-control:<input",
   // Librarian preserves the native draft caret. Rework keeps native radio navigation.
-  "components/librarian/panel/personal-librarian-panel.tsx:502:native-control:<textarea",
+  "components/librarian/panel/personal-librarian-panel.tsx:504:native-control:<textarea",
   "components/librarian/panel/space-discussion-panel.tsx:348:native-control:<textarea",
   "components/librarian/panel/space-new-panel.tsx:263:native-control:<textarea",
   "components/runs/run-continuation-actions.tsx:645:native-control:<input",

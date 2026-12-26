@@ -59,7 +59,7 @@ export async function getRunDTO(
     projectId: row.projectId ?? projectId,
     status: row.status,
     flowId: row.flowId ?? null,
-    runnerId: row.runnerId ?? "",
+    runnerId: row.runnerId,
     currentStepId: row.currentStepId ?? null,
     startedAt: row.startedAt ?? null,
     finishedAt: row.finishedAt ?? null,

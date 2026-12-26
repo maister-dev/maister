@@ -1456,7 +1456,10 @@ parked-agent permission resumes (`runAgentIdleResume`) share the transactional
 background idle resumes (`claimAgentResumeSlot`), deferring to `202`
 (`NeedsInputIdle`) without burning an epoch when the host is occupied while
 preserving the HTTP `503` (`EXECUTOR_UNAVAILABLE`) retryable response when the
-assigned placement host is offline. The host's
+assigned placement host is offline. Loss of the delivery lease at either the
+capacity check or slot reservation records `delivery_unavailable` on the saved
+answer. Background attempts keep their queue position while the host is offline.
+The host's
 two other 410 reasons — `session_ended` (the child crashed or exited) and
 `permission_not_pending` (a live session with no such deferred) — map to 409
 `session_ended` and 410 `permission_not_pending` above (Implemented). **The

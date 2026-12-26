@@ -8,7 +8,6 @@ import { createServer, type Server } from "node:http";
 import { type AddressInfo } from "node:net";
 
 import { sql } from "drizzle-orm";
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import {
   afterAll,
   afterEach,
@@ -67,7 +66,7 @@ const RETRY_FIRST_BUCKET_MS = 60_000; // backoff.ts RETRY_SCHEDULE_MS[0]
 const JITTER_RATIO = 0.2; // backoff.ts JITTER_RATIO
 
 let testDatabase: StartedPostgresTestDb;
-let db: NodePgDatabase;
+let db: StartedPostgresTestDb["db"];
 
 // ---------------------------------------------------------------------------
 // In-process HTTP stub — a stand-in for a real webhook consumer. Captures every

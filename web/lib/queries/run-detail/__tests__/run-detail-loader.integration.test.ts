@@ -4,8 +4,12 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import * as schema from "@/lib/db/schema";
 import { loadRunStructuredAskProjections } from "@/lib/queries/run-detail/structured-ask-projection";
+import { structuredAskSchema } from "@/lib/structured-ask";
 import { seedProjectRow } from "@/test-support/execution-host-seed";
-import { addProjectMember, seedActiveUser } from "@/test-support/librarian-seed";
+import {
+  addProjectMember,
+  seedActiveUser,
+} from "@/test-support/librarian-seed";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -38,7 +42,7 @@ describe("Phase 4a run-detail structured-ask projection (real Postgres)", () => 
             {
               hitlRequestId: randomUUID(),
               schema: { review: true },
-            } as never,
+            },
           ],
         },
       );
@@ -51,7 +55,7 @@ describe("Phase 4a run-detail structured-ask projection (real Postgres)", () => 
     }
   });
 
-  it("loads declared structuredAsk requests from hitl_requests with bounded queries", async () => {
+  it("projects persisted questions from the requested run only in a single query", async () => {
     const project = await seedProjectRow(testDb.db);
     const userId = await seedActiveUser(testDb.db, { role: "member" });
 
@@ -63,29 +67,39 @@ describe("Phase 4a run-detail structured-ask projection (real Postgres)", () => 
 
     const runId = randomUUID();
     const hitlId = randomUUID();
-
-    await testDb.db.insert(schema.runs).values({
-      id: runId,
-      projectId: project.id,
-      runKind: "flow",
-      status: "NeedsInput",
-      flowVersion: "1.0.0",
-    });
-
-    const askSchema = {
+    const requests = [
+      { id: hitlId, runId },
+      { id: randomUUID(), runId: randomUUID() },
+    ];
+    const askSchema = structuredAskSchema.parse({
       kind: "structured_ask",
       version: 1,
-      fields: [{ id: "choice", kind: "text", label: "Choice", required: true }],
-    };
-
-    await testDb.db.insert(schema.hitlRequests).values({
-      id: hitlId,
-      runId,
-      stepId: "ask-1",
-      kind: "form",
-      prompt: "Pick a choice",
-      schema: askSchema,
+      sections: [
+        {
+          title: "Options",
+          questions: [
+            { id: "choice", type: "text", label: "Choice", required: true },
+          ],
+        },
+      ],
     });
+
+    for (const request of requests) {
+      await testDb.db.insert(schema.runs).values({
+        id: request.runId,
+        projectId: project.id,
+        runKind: "flow",
+        status: "NeedsInput",
+        flowVersion: "1.0.0",
+      });
+      await testDb.db.insert(schema.hitlRequests).values({
+        ...request,
+        stepId: "ask-1",
+        kind: "form",
+        prompt: "Pick a choice",
+        schema: askSchema,
+      });
+    }
 
     const spy = vi.spyOn(testDb.pool, "query");
 
@@ -96,17 +110,17 @@ describe("Phase 4a run-detail structured-ask projection (real Postgres)", () => 
         {
           runId,
           projectId: project.id,
-          pendingHitls: [
-            {
-              hitlRequestId: hitlId,
-              schema: askSchema,
-            } as never,
-          ],
+          pendingHitls: requests.map(({ id }) => ({
+            hitlRequestId: id,
+            schema: { structuredAsk: askSchema },
+          })),
         },
       );
 
-      expect(projection.structuredAskIds).toEqual([hitlId]);
-      expect(spy.mock.calls.length).toBeLessThanOrEqual(3);
+      expect(projection.structuredAskIds).toEqual(requests.map(({ id }) => id));
+      expect([...projection.structuredAsks.keys()]).toEqual([hitlId]);
+      expect(projection.structuredAsks.get(hitlId)?.schema).toEqual(askSchema);
+      expect(spy.mock.calls).toHaveLength(1);
     } finally {
       spy.mockRestore();
     }

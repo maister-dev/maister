@@ -1,10 +1,10 @@
-import type { FlowYamlV1 } from "@/lib/config.schema";
-
 import { describe, expect, it, vi } from "vitest";
+import { stringify } from "yaml";
 
 import {
   createNodeEmitter,
   patchNodeRecord,
+  setNodeAction,
   setNodeActorSource,
   setNodeEnforcement,
   setNodeHooks,
@@ -16,6 +16,7 @@ import {
   setNodeTransitionRow,
   shouldShowOutputRepairControls,
 } from "@/components/flows/node-form/node-patch-helpers";
+import { type FlowYamlV1, nodeSchema } from "@/lib/config.schema";
 
 type NodeDef = NonNullable<FlowYamlV1["nodes"]>[number];
 
@@ -56,6 +57,20 @@ function makeNodeWithUnknownFields(): NodeDef {
 }
 
 describe("node-patch-helpers", () => {
+  it("keeps the parsed node's YAML order when editing a prompt", () => {
+    const node = nodeSchema.parse({
+      id: "build",
+      type: "ai_coding",
+      transitions: { default: "done" },
+      action: { prompt: "original", x_future_action_flag: true },
+      x_future_dsl_field: { version: 99 },
+    });
+
+    expect(stringify(setNodeAction(node, "prompt", "updated"))).toBe(
+      stringify(node).replace("prompt: original", "prompt: updated"),
+    );
+  });
+
   it("round-trips unknown/future Flow DSL keys byte-for-byte across all patchers", () => {
     const base = makeNodeWithUnknownFields();
 

@@ -107,6 +107,66 @@ function librarianImportRule(allowed = []) {
   ];
 }
 
+const presentationFiles = ["app/(app)/**/*.{ts,tsx}", "components/**/*.{ts,tsx}"];
+const presentationRestrictions = [
+  {
+    group: ["drizzle-orm", "drizzle-orm/**"],
+    message: "Move Drizzle queries to the owning server module.",
+  },
+  {
+    regex: "(?:^|/)lib/db/schema(?:/|\\.|$)",
+    allowTypeImports: true,
+    message: "Presentation modules can import only types from the database schema.",
+  },
+];
+const dbClientRestriction = {
+  regex: "(?:^|/)lib/db/client(?:\\.[cm]?[jt]s)?$",
+  message: "Call a server query or domain service instead of importing the database client.",
+};
+
+// Freeze actual route names. A glob here would exempt new siblings too.
+const forwardingRoutes = [
+  "app/(app)/activity/page.tsx",
+  "app/(app)/admin/execution-host/page.tsx",
+  "app/(app)/connect-computer/page.tsx",
+  "app/(app)/inbox/page.tsx",
+  "app/(app)/knowledge/[recordId]/correct/page.tsx",
+  "app/(app)/knowledge/[recordId]/page.tsx",
+  "app/(app)/knowledge/memory/page.tsx",
+  "app/(app)/knowledge/memory/personal/[itemId]/page.tsx",
+  "app/(app)/knowledge/memory/personal/page.tsx",
+  "app/(app)/knowledge/memory/personal/review/[runId]/[cardId]/page.tsx",
+  "app/(app)/knowledge/page.tsx",
+  "app/(app)/knowledge/proposals/[proposalId]/page.tsx",
+  "app/(app)/knowledge/proposals/new/page.tsx",
+  "app/(app)/knowledge/reviews/page.tsx",
+  "app/(app)/knowledge/witnesses/[witnessId]/page.tsx",
+  "app/(app)/layout.tsx",
+  "app/(app)/page.tsx",
+  "app/(app)/product/page.tsx",
+  "app/(app)/product/projects/[slug]/page.tsx",
+  "app/(app)/product/projects/[slug]/requests/[intentId]/page.tsx",
+  "app/(app)/product/shared/[runId]/page.tsx",
+  "app/(app)/product/spaces/[spaceId]/initiatives/[initiativeId]/page.tsx",
+  "app/(app)/product/spaces/[spaceId]/page.tsx",
+  "app/(app)/projects/[slug]/page.tsx",
+  "app/(app)/projects/new/consent/[intentId]/page.tsx",
+  "app/(app)/projects/new/page.tsx",
+  "app/(app)/projects/page.tsx",
+  "app/(app)/runs/[runId]/page.tsx",
+  "app/(app)/runs/page.tsx",
+  "app/(app)/scratch-runs/[runId]/page.tsx",
+  "app/(app)/settings/company-grants/new/page.tsx",
+  "app/(app)/settings/company-grants/page.tsx",
+  "app/(app)/settings/specialists/actions.ts",
+  "app/(app)/spaces/[spaceId]/page.tsx",
+  "app/(app)/specialist-assignments/actions.ts",
+  "app/(app)/specialist-assignments/page.tsx",
+  "app/(app)/work/runs/[runId]/asks/[requestId]/context/page.tsx",
+  "app/(app)/work/runs/[runId]/decisions/[evidenceId]/page.tsx",
+  "app/(app)/work/runs/[runId]/decisions/page.tsx",
+].map((route) => route.replaceAll("[", "[[]"));
+
 export default defineConfig([
   globalIgnores([
     ".now/*",
@@ -348,128 +408,22 @@ export default defineConfig([
     },
   },
   {
-    // R4 Tier 1 presentation-to-persistence guard (global, zero exemptions):
-    // Presentation pages, layouts, components and route actions must never import
-    // Drizzle query builders or runtime table definitions directly. Type-only
-    // schema imports (`import type ... from "@/lib/db/schema"`) remain allowed.
-    files: [
-      "app/(app)/**/*.ts",
-      "app/(app)/**/*.tsx",
-      "components/**/*.ts",
-      "components/**/*.tsx",
-    ],
+    files: presentationFiles,
     ignores: ["**/__tests__/**"],
     rules: {
       "@typescript-eslint/no-restricted-imports": [
         "error",
-        {
-          paths: [
-            {
-              name: "drizzle-orm",
-              message:
-                "R4 boundary: move Drizzle queries into a server-only module under lib/queries/ or the owning domain under lib/.",
-            },
-            {
-              name: "@/lib/db/schema",
-              allowTypeImports: true,
-              message:
-                "R4 boundary: only `import type` from @/lib/db/schema is permitted in presentation modules; move table queries into lib/queries/ or lib/<domain>/.",
-            },
-          ],
-          patterns: [
-            {
-              group: ["drizzle-orm/*"],
-              message:
-                "R4 boundary: move Drizzle queries into a server-only module under lib/queries/ or the owning domain under lib/.",
-            },
-          ],
-        },
+        { patterns: presentationRestrictions },
       ],
     },
   },
   {
-    // R4 Tier 2 presentation-to-persistence guard:
-    // Forbids `@/lib/db/client` across all `components/**` and all migrated
-    // `app/(app)/**` routes. Only the frozen, shrink-only allow-list of 39 pure
-    // `getDb()`-forwarding App Router files below is exempt (zero new entries).
-    files: [
-      "app/(app)/**/*.ts",
-      "app/(app)/**/*.tsx",
-      "components/**/*.ts",
-      "components/**/*.tsx",
-    ],
-    ignores: [
-      "**/__tests__/**",
-      "app/(app)/activity/page.tsx",
-      "app/(app)/admin/execution-host/page.tsx",
-      "app/(app)/connect-computer/page.tsx",
-      "app/(app)/inbox/page.tsx",
-      "app/(app)/knowledge/*/correct/page.tsx",
-      "app/(app)/knowledge/*/page.tsx",
-      "app/(app)/knowledge/memory/page.tsx",
-      "app/(app)/knowledge/memory/personal/*/page.tsx",
-      "app/(app)/knowledge/memory/personal/page.tsx",
-      "app/(app)/knowledge/memory/personal/review/*/*/page.tsx",
-      "app/(app)/knowledge/page.tsx",
-      "app/(app)/knowledge/proposals/*/page.tsx",
-      "app/(app)/knowledge/proposals/new/page.tsx",
-      "app/(app)/knowledge/reviews/page.tsx",
-      "app/(app)/knowledge/witnesses/*/page.tsx",
-      "app/(app)/layout.tsx",
-      "app/(app)/page.tsx",
-      "app/(app)/product/page.tsx",
-      "app/(app)/product/projects/*/page.tsx",
-      "app/(app)/product/projects/*/requests/*/page.tsx",
-      "app/(app)/product/shared/*/page.tsx",
-      "app/(app)/product/spaces/*/initiatives/*/page.tsx",
-      "app/(app)/product/spaces/*/page.tsx",
-      "app/(app)/projects/*/page.tsx",
-      "app/(app)/projects/new/consent/*/page.tsx",
-      "app/(app)/projects/new/page.tsx",
-      "app/(app)/projects/page.tsx",
-      "app/(app)/runs/*/page.tsx",
-      "app/(app)/runs/page.tsx",
-      "app/(app)/scratch-runs/*/page.tsx",
-      "app/(app)/settings/company-grants/new/page.tsx",
-      "app/(app)/settings/company-grants/page.tsx",
-      "app/(app)/settings/specialists/actions.ts",
-      "app/(app)/spaces/*/page.tsx",
-      "app/(app)/specialist-assignments/actions.ts",
-      "app/(app)/specialist-assignments/page.tsx",
-      "app/(app)/work/runs/*/asks/*/context/page.tsx",
-      "app/(app)/work/runs/*/decisions/*/page.tsx",
-      "app/(app)/work/runs/*/decisions/page.tsx",
-    ],
+    files: presentationFiles,
+    ignores: ["**/__tests__/**", ...forwardingRoutes],
     rules: {
       "@typescript-eslint/no-restricted-imports": [
         "error",
-        {
-          paths: [
-            {
-              name: "drizzle-orm",
-              message:
-                "R4 boundary: move Drizzle queries into a server-only module under lib/queries/ or the owning domain under lib/.",
-            },
-            {
-              name: "@/lib/db/client",
-              message:
-                "R4 boundary: presentation modules must call typed server queries/services instead of importing getDb() directly.",
-            },
-            {
-              name: "@/lib/db/schema",
-              allowTypeImports: true,
-              message:
-                "R4 boundary: only `import type` from @/lib/db/schema is permitted in presentation modules; move table queries into lib/queries/ or lib/<domain>/.",
-            },
-          ],
-          patterns: [
-            {
-              group: ["drizzle-orm/*"],
-              message:
-                "R4 boundary: move Drizzle queries into a server-only module under lib/queries/ or the owning domain under lib/.",
-            },
-          ],
-        },
+        { patterns: [...presentationRestrictions, dbClientRestriction] },
       ],
     },
   },
@@ -571,9 +525,13 @@ export default defineConfig([
     },
   },
   {
-    // Agent launch leaves can reach the scheduler through other domains.
+    // Launch and placement leaves can reach the scheduler through other domains.
     // Even one such return path beyond the usual depth cap breaks isolation.
     files: [
+      "lib/execution-host/project-admission.ts",
+      "lib/execution-host/project-placement.ts",
+      "lib/tasks/launch-parent-admission.ts",
+      "lib/tasks/qualification-snapshot.ts",
       "lib/agents/trigger-source.ts",
       "lib/agents/workspace-paths.ts",
       "lib/agents/qualification-policy.ts",
@@ -668,6 +626,9 @@ export default defineConfig([
       "lib/workbench-lifecycle/stop.ts",
       "lib/workbench-lifecycle/stop-dispose.ts",
       "lib/workbench-git/publication.ts",
+      "lib/execution-host/client.ts",
+      "lib/execution-host/client/bound-*.ts",
+      "lib/execution-host/client/context.ts",
       "lib/execution-host/create-intent.ts",
       "lib/execution-host/default-transport.ts",
       "lib/execution-host/events/session-content.ts",

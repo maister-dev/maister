@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { Db } from "@/lib/execution-host/db";
 import type { PromotionHold } from "@/lib/auto-promotion/types";
 
 import { and, eq, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
@@ -24,10 +25,6 @@ import {
 import { DEFAULT_AUTO_PROMOTE_JOB_ID } from "@/lib/scheduler/jobs";
 import { addTaskComment } from "@/lib/social/comments";
 import { diffChangeStats, type DiffChangeStatEntry } from "@/lib/worktree";
-
-// FIXME(any): route + tests pass a minimal drizzle-like fake / a Testcontainers
-// pg client; both expose select/update/transaction.
-type Db = any;
 
 type PromoteFn = typeof promoteRun;
 
@@ -100,7 +97,7 @@ export async function runAutoPromoteJob(
   const candidates = await db
     .select({
       runId: runs.id,
-      projectId: runs.projectId,
+      projectId: projects.id,
       status: runs.status,
       runKind: runs.runKind,
       taskId: runs.taskId,
@@ -187,6 +184,15 @@ export async function runAutoPromoteJob(
     if (!c.baseCommit) {
       summary.skipped += 1;
       log.debug({ runId: c.runId }, "no base commit — skip");
+      continue;
+    }
+
+    if (c.worktreePath === null || c.branch === null) {
+      summary.skipped += 1;
+      log.warn(
+        { runId: c.runId },
+        "no local worktree or branch for diff — skip",
+      );
       continue;
     }
 

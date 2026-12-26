@@ -11,7 +11,7 @@ import type {
   PromotionTrigger,
 } from "@/lib/runs/execution-policy";
 import type { resolveTaskLaunchConfig } from "@/lib/runs/task-launch-config";
-import type { getTaskDetail } from "@/lib/queries/task-detail";
+import type { TaskDetailData } from "@/lib/queries/task-detail";
 import type { loadTaskDetailPageData } from "@/lib/queries/task-detail-page";
 
 import { getLocale, getTranslations } from "next-intl/server";
@@ -19,7 +19,9 @@ import { getLocale, getTranslations } from "next-intl/server";
 import { formatTokenCount } from "@/lib/runs/cost-summary-facts";
 import { expandExecutionPolicy } from "@/lib/runs/execution-policy";
 
-type TaskDetail = NonNullable<Awaited<ReturnType<typeof getTaskDetail>>>;
+type TaskDetail = Pick<TaskDetailData, "totals" | "completionRefusal"> & {
+  task: Pick<TaskDetailData["task"], "status" | "source" | "triageConfidence">;
+};
 type TaskLaunchConfig = Awaited<ReturnType<typeof resolveTaskLaunchConfig>>;
 
 const DELIVERY_STRATEGY_LABEL: Record<string, string> = {
@@ -392,7 +394,7 @@ export async function buildTaskDetailTranslations({
     errorConfig: t("composerErrorConfig"),
     errorForbidden: t("errorForbidden"),
     errorTimeout: t("composerErrorTimeout"),
-    errorGeneric: t("composerGeneric"),
+    errorGeneric: t("errorGeneric"),
     mentionListLabel: t("composerMentionListLabel"),
     mentionMatchCount: t("composerMentionMatchCount"),
   };

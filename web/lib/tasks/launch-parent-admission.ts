@@ -5,7 +5,7 @@ import type { taskLaunchIntents } from "@/lib/db/schema";
 
 import { and, eq } from "drizzle-orm";
 
-import { taskExecutionChildAdmissionProof } from "./qualification-admission";
+import { taskExecutionChildAdmissionProof } from "./qualification-snapshot";
 import { launchRefusal } from "@/lib/tasks/launch-refusal";
 
 import { retryDigest } from "@/lib/agents/retry-digest";

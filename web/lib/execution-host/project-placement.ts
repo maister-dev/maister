@@ -22,11 +22,11 @@ import { taskLaunchPlacementSchema } from "@/lib/tasks/launch-schema";
 import { lockPlacementHost, readActiveDeliveryLease } from "./enrollment/session-lease";
 import { configuredExecutionEndpointForHost } from "./selected-endpoint";
 import { reservedHostOccupancy } from "./host-capacity-evidence";
-import { noteInteractiveRunnerDemand } from "./project-run-readiness";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { z } from "zod";
 import { runnerTransportRefusal } from "./project-readiness-predicate";
 import {
+  noteInteractiveRunnerDemand,
   readRunnerEvidence,
   assessRunnerEvidence,
   assertRetainedProjectDemand,

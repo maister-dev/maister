@@ -15,23 +15,6 @@ import path from "node:path";
 import { eq, sql } from "drizzle-orm";
 
 import {
-  loadProject,
-  resolveScratchBranch,
-  resolveScratchRunner,
-  SCRATCH_LAUNCH_REQUEST_LOCK_SEED,
-  validateLinkedTask,
-} from "./project-launch-helpers";
-import {
-  downgradeNotes,
-  launchResponse,
-  log,
-  QUEUED_DISPATCH_LOCK_SEED,
-  scratchPolicy,
-  storedAttachmentValues,
-  type ScratchRunResponse,
-} from "./service-types";
-
-import {
   loadAddressedRunnerCatalog,
   loadRunnerCatalog,
 } from "@/lib/acp-runners/catalog";
@@ -74,7 +57,10 @@ import {
 } from "@/lib/execution-host/project-preference";
 import { hostForSelection } from "@/lib/execution-host/resolver";
 import { configuredSelectedExecutionEndpoint } from "@/lib/execution-host/selected-endpoint";
-import { observeSelectedWorkspaceRevision, reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation";
+import {
+  observeSelectedWorkspaceRevision,
+  reserveHostWorkspace,
+} from "@/lib/execution-host/workspace-preparation";
 import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
 import { worktreesRoot } from "@/lib/instance-config";
 import { readProductArtifactTarget } from "@/lib/product-workspace/artifact-target";
@@ -128,6 +114,23 @@ import {
 import { requireScratchFileSupport } from "@/lib/scratch-runs/workspace-files";
 import { branchExists } from "@/lib/worktree";
 
+import {
+  downgradeNotes,
+  launchResponse,
+  log,
+  QUEUED_DISPATCH_LOCK_SEED,
+  scratchPolicy,
+  storedAttachmentValues,
+  type ScratchRunResponse,
+} from "./service-types";
+import {
+  loadProject,
+  resolveScratchBranch,
+  resolveScratchRunner,
+  SCRATCH_LAUNCH_REQUEST_LOCK_SEED,
+  validateLinkedTask,
+} from "./project-launch-helpers";
+
 export type StagedLaunchArgs = {
   onAllocation?: (tx: ExecutionDb, runId: string) => Promise<void>;
   body: ScratchLaunchInput;
@@ -172,14 +175,16 @@ async function replayScratchLaunch(
   });
 }
 
-async function resolveLaunchPlacement(args: {
+async function validateLaunchInputs(args: {
   db: ExecutionDb;
   project: Awaited<ReturnType<typeof loadProject>>;
   body: ScratchLaunchInput;
   uploadedFiles: readonly ScratchUploadedFileInput[];
-  hosts: ExecutionHosts;
+  branchSource: ScratchCheckpointBranch | undefined;
+  productSource: Awaited<ReturnType<typeof readProductArtifactTarget>> | null;
 }) {
-  const { db, project, body, uploadedFiles, hosts } = args;
+  const { db, project, body, uploadedFiles, branchSource, productSource } =
+    args;
   const effectivePlacement = await resolveScratchEffectivePlacement(
     db,
     project,
@@ -204,6 +209,83 @@ async function resolveLaunchPlacement(args: {
       ? { [selectedRunnerRow.id]: projectRunnerRevision(selectedRunnerRow) }
       : undefined;
 
+  await validateLinkedTask(db, body.linkedTaskId, project.id);
+  const { catalog, mcpBindings } = await loadScratchCapabilityCatalog(
+    project.id,
+    db,
+  );
+  const policy = scratchPolicy(body);
+  const broadSkillIds = catalog
+    .filter((record) => record.kind === "skill")
+    .map((record) => record.capabilityRefId);
+  const profile = resolveCapabilityProfile({
+    projectId: project.id,
+    executorAgent: executor.agent,
+    mcpBindings,
+    selectedMcpIds: body.capabilities?.mcpIds,
+    selectedSkillIds: broadSkillIds,
+    selectedRuleIds: body.capabilities?.ruleIds,
+    selectedAgentDefinitionIds: body.capabilities?.agentDefinitionIds,
+    selectedRestrictionIds: body.capabilities?.restrictionIds,
+    planMode: policy.planMode,
+    workMode: policy.workMode,
+    reasoningEffort: policy.reasoningEffort,
+    catalog,
+  });
+  const rawPrompt = branchSource ? body.prompt : body.prompt.trim();
+  const hasInitialPrompt =
+    rawPrompt.length > 0 || Boolean(branchSource?.attachmentIds.length);
+
+  if (uploadedFiles.length > 0 && !hasInitialPrompt) {
+    throw new MaisterError(
+      "CONFIG",
+      "An initial prompt is required when attaching files at launch",
+      { details: { reason: "validation_error" } },
+    );
+  }
+  if (productSource && !hasInitialPrompt)
+    throw new MaisterError(
+      "CONFIG",
+      "Describe what to change in the pinned preview",
+    );
+
+  log.debug(
+    {
+      projectId: project.id,
+      runnerId: runnerResolution.runnerId,
+      hasInitialPrompt,
+    },
+    "[FIX] Scratch launch inputs validated before placement",
+  );
+
+  return {
+    placementPolicy,
+    pinnedLocalHostId,
+    executor,
+    runnerResolution,
+    expectedRunnerRevisions,
+    policy,
+    profile,
+    rawPrompt,
+    hasInitialPrompt,
+  };
+}
+
+async function resolveLaunchPlacement(args: {
+  db: ExecutionDb;
+  project: Awaited<ReturnType<typeof loadProject>>;
+  body: ScratchLaunchInput;
+  uploadedFiles: readonly ScratchUploadedFileInput[];
+  hosts: ExecutionHosts;
+  validated: Awaited<ReturnType<typeof validateLaunchInputs>>;
+}) {
+  const { db, project, body, uploadedFiles, hosts, validated } = args;
+  const {
+    placementPolicy,
+    pinnedLocalHostId,
+    runnerResolution,
+    expectedRunnerRevisions,
+  } = validated;
   const maxUploadBytes =
     uploadedFiles.length > 0
       ? Math.max(...uploadedFiles.map((file) => file.bytes.byteLength))
@@ -217,7 +299,7 @@ async function resolveLaunchPlacement(args: {
     ...(hasFilePathAttachment ? { requireWorkspaceFileRef: true } : {}),
   };
   const runnerIds = [runnerResolution.runnerId];
-  let candidate = placementPolicy
+  const candidate = placementPolicy
     ? await prepareInteractiveProjectPlacement(
         db,
         project,
@@ -228,7 +310,7 @@ async function resolveLaunchPlacement(args: {
     : null;
   const selectedHostId =
     candidate?.hostId ?? pinnedLocalHostId ?? project.defaultExecutionHostId;
-  let placementHost = selectedHostId
+  const placementHost = selectedHostId
     ? await hostForSelection(db, selectedHostId, { transport: hosts.transport })
     : await localHost({
         db,
@@ -266,12 +348,8 @@ async function resolveLaunchPlacement(args: {
   }
 
   return {
-    placementPolicy,
-    pinnedLocalHostId,
-    executor,
-    runnerResolution,
+    ...validated,
     runnerIds,
-    expectedRunnerRevisions,
     workspaceDemand,
     hasFilePathAttachment,
     candidate,
@@ -304,42 +382,8 @@ async function buildScratchLaunchDraft(args: {
     hosts,
     placementInfo,
   } = args;
-  const { catalog, mcpBindings } = await loadScratchCapabilityCatalog(
-    project.id,
-    db,
-  );
-  const policy = scratchPolicy(launchArgs.body);
-  const broadSkillIds = catalog
-    .filter((record) => record.kind === "skill")
-    .map((record) => record.capabilityRefId);
-  const profile = resolveCapabilityProfile({
-    projectId: project.id,
-    executorAgent: placementInfo.executor.agent,
-    mcpBindings,
-    selectedMcpIds: launchArgs.body.capabilities?.mcpIds,
-    selectedSkillIds: broadSkillIds,
-    selectedRuleIds: launchArgs.body.capabilities?.ruleIds,
-    selectedAgentDefinitionIds:
-      launchArgs.body.capabilities?.agentDefinitionIds,
-    selectedRestrictionIds: launchArgs.body.capabilities?.restrictionIds,
-    planMode: policy.planMode,
-    workMode: policy.workMode,
-    reasoningEffort: policy.reasoningEffort,
-    catalog,
-  });
-  const rawPrompt = branchSource
-    ? launchArgs.body.prompt
-    : launchArgs.body.prompt.trim();
-  const hasInitialPrompt =
-    rawPrompt.length > 0 || Boolean(branchSource?.attachmentIds.length);
+  const { policy, profile, rawPrompt, hasInitialPrompt } = placementInfo;
 
-  if (uploadedFiles.length > 0 && !hasInitialPrompt) {
-    throw new MaisterError(
-      "CONFIG",
-      "An initial prompt is required when attaching files at launch",
-      { details: { reason: "validation_error" } },
-    );
-  }
   if (branchSource && placementInfo.hostPreparesWorkspace)
     throw new MaisterError(
       "PRECONDITION",
@@ -411,11 +455,6 @@ async function buildScratchLaunchDraft(args: {
 
   const worktreePath = path.join(worktreesRoot(), project.slug, runId);
 
-  if (productSource && !hasInitialPrompt)
-    throw new MaisterError(
-      "CONFIG",
-      "Describe what to change in the pinned preview",
-    );
   if (productSource && placementInfo.hostPreparesWorkspace)
     throw new MaisterError(
       "PRECONDITION",
@@ -531,10 +570,6 @@ async function buildScratchLaunchDraft(args: {
     : null;
 
   return {
-    policy,
-    profile,
-    rawPrompt,
-    hasInitialPrompt,
     branchAdmission,
     checkpoint,
     runId,
@@ -615,16 +650,18 @@ export async function preflightScratchLaunch(
         projectId: project.id,
       })
     : null;
+  const inputs = { db, project, body: args.body, uploadedFiles };
+  const validated = await validateLaunchInputs({
+    ...inputs,
+    branchSource,
+    productSource,
+  });
   const hosts = opts.executionHosts ?? createExecutionHosts({ db });
   const placementInfo = await resolveLaunchPlacement({
-    db,
-    project,
-    body: args.body,
-    uploadedFiles,
+    ...inputs,
+    validated,
     hosts,
   });
-
-  await validateLinkedTask(db, args.body.linkedTaskId, project.id);
 
   const draft = await buildScratchLaunchDraft({
     db,

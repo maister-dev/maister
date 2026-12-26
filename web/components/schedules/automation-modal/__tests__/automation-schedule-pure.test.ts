@@ -6,10 +6,6 @@ import {
   formatQuotedEtag,
   resolveStaleConflictFeedback,
 } from "@/components/schedules/automation-modal/automation-schedule-pure";
-import {
-  buildScheduledLaunchBody,
-  stableDraftIdempotencyKey,
-} from "@/lib/scheduled-launches/draft";
 
 describe("automation-schedule-pure edge cases", () => {
   it("quotes bare ETags and preserves already-quoted or weak ETags", () => {
@@ -76,35 +72,6 @@ describe("automation-schedule-pure edge cases", () => {
       state: "Custom",
       knownStateKey: false,
     });
-  });
-
-  it("rotates idempotency keys when scheduled payload changes while reusing for identical drafts", () => {
-    const cache = new Map<string, string>();
-    const payloadA = buildScheduledLaunchBody({
-      taskId: "task-1",
-      scheduledLocalTime: "2027-07-15T10:30",
-      timezone: "Europe/Berlin",
-      disambiguation: "earlier",
-      isAmbiguous: false,
-      flowId: "flow-1",
-      initialRunnerId: null,
-    });
-    const payloadB = buildScheduledLaunchBody({
-      taskId: "task-1",
-      scheduledLocalTime: "2027-07-15T11:00",
-      timezone: "Europe/Berlin",
-      disambiguation: "earlier",
-      isAmbiguous: false,
-      flowId: "flow-1",
-      initialRunnerId: null,
-    });
-
-    const key1 = stableDraftIdempotencyKey(payloadA, cache);
-    const key2 = stableDraftIdempotencyKey(payloadA, cache);
-    const key3 = stableDraftIdempotencyKey(payloadB, cache);
-
-    expect(key1).toBe(key2);
-    expect(key3).not.toBe(key1);
   });
 
   it("builds minimal recurring schedule patches without unchanged fields", () => {

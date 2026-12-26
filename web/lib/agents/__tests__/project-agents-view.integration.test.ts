@@ -1,62 +1,55 @@
 import { randomUUID } from "node:crypto";
 
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
+import {
+  afterAll,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { loadProjectAgentsPanelData } from "@/lib/agents/project-agents-view";
 import * as schema from "@/lib/db/schema";
-import { seedProjectRow } from "@/test-support/execution-host-seed";
+import { seedAgent, startDelegationCase } from "@/test-support/delegation-seed";
 import {
-  startMainPostgresTestDb,
-  type StartedPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
 } from "@/test-support/pg-container";
 
-let testDb: StartedPostgresTestDb;
+let template: PostgresTestDbTemplate;
 
 beforeAll(async () => {
-  testDb = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "r4_project_agents_view_test",
   });
 }, 180_000);
 
 afterAll(async () => {
-  await testDb?.stop();
+  await template?.stop();
 });
 
 describe("loadProjectAgentsPanelData (R4 Phase 2)", () => {
   it("enforces readBoard vs readRepoFiles redaction, skips divergence queries when forbidden, and projects effective MCPs and flows", async () => {
-    const project = await seedProjectRow(testDb.db, {
-      slug: `agents-panel-${randomUUID().slice(0, 8)}`,
-      name: "Agents Panel Project",
-    });
-    const agentId = `panel-pkg:helper-${randomUUID().slice(0, 8)}`;
-
-    await testDb.db.insert(schema.agents).values({
-      id: agentId,
-      packageName: "panel-pkg",
-      versionLabel: "1.0.0",
-      origin: "authored",
-      name: "Panel Helper",
-      description: "Assists project",
-      workspace: "repo_read",
-      mode: "session",
+    const testDb = await startDelegationCase(template);
+    const { projectId } = testDb;
+    const db = drizzle(testDb.pool, { schema });
+    const agentId = await seedAgent(testDb, {
+      id: "helper",
       triggers: ["manual", "cron"],
-      riskTier: "read_only",
-      sourcePath: "maister-agents/helper.md",
-      enabled: true,
     });
 
-    const linkId = randomUUID();
+    await db
+      .update(schema.agentProjectLinks)
+      .set({ promptOverride: "Use the project-specific instructions." })
+      .where(eq(schema.agentProjectLinks.agentId, agentId));
 
-    await testDb.db.insert(schema.agentProjectLinks).values({
-      id: linkId,
-      projectId: project.id,
-      agentId,
-      enabled: true,
-    });
-
-    await testDb.db.insert(schema.agentSchedules).values({
+    await db.insert(schema.agentSchedules).values({
       id: randomUUID(),
-      projectId: project.id,
+      projectId,
       agentId,
       triggerType: "cron",
       cronExpr: "0 9 * * *",
@@ -64,18 +57,6 @@ describe("loadProjectAgentsPanelData (R4 Phase 2)", () => {
       nextFireAt: new Date("2040-01-01T00:00:00Z"),
       enabled: true,
       requestAtLaunch: "Sensitive repo prompt",
-    });
-
-    await testDb.db.insert(schema.flows).values({
-      id: randomUUID(),
-      projectId: project.id,
-      flowRefId: "demo/flow",
-      source: "git:demo/flow",
-      version: "1.0.0",
-      revision: "rev-1",
-      installedPath: "/tmp/demo-flow",
-      manifest: {},
-      schemaVersion: 1,
     });
 
     const mcpRequirements = [
@@ -91,24 +72,26 @@ describe("loadProjectAgentsPanelData (R4 Phase 2)", () => {
       },
     ];
 
-    const querySpyNoRepo = vi.spyOn(testDb.pool, "query");
-    let noRepoData: Awaited<ReturnType<typeof loadProjectAgentsPanelData>>;
+    const spy = vi.spyOn(testDb.pool, "query");
 
-    try {
-      noRepoData = await loadProjectAgentsPanelData(
-        {
-          projectId: project.id,
-          canReadRepoFiles: false,
-          mcpRequirements,
-        },
-        testDb.db,
+    onTestFinished(() => {
+      spy.mockRestore();
+    });
+    const divergenceQueries = () =>
+      spy.mock.calls.filter(
+        ([query]: [string | { text: string }, ...unknown[]]) =>
+          /prompt_override\s+IS\s+NOT\s+NULL/i.test(
+            typeof query === "string" ? query : query.text,
+          ),
       );
-    } finally {
-      querySpyNoRepo.mockRestore();
-    }
+    const noRepoData = await loadProjectAgentsPanelData(
+      { projectId, canReadRepoFiles: false, mcpRequirements },
+      db,
+    );
 
+    expect(divergenceQueries()).toHaveLength(0);
     expect(noRepoData.availableFlows).toEqual([
-      { id: "demo/flow", label: "demo/flow" },
+      { id: "test-pkg", label: "test-pkg" },
     ]);
     expect(noRepoData.attached).toHaveLength(1);
     expect(noRepoData.attached[0].promptDiverged).toBe(false);
@@ -125,25 +108,27 @@ describe("loadProjectAgentsPanelData (R4 Phase 2)", () => {
 
     const withRepoData = await loadProjectAgentsPanelData(
       {
-        projectId: project.id,
+        projectId,
         canReadRepoFiles: true,
         mcpRequirements,
       },
-      testDb.db,
+      db,
     );
 
+    expect(divergenceQueries()).toHaveLength(1);
+    expect(withRepoData.attached[0].promptDiverged).toBe(true);
     expect(withRepoData.attached[0].schedules[0].requestAtLaunch).toBe(
       "Sensitive repo prompt",
     );
 
     const filtered = await loadProjectAgentsPanelData(
       {
-        projectId: project.id,
+        projectId,
         canReadRepoFiles: false,
         mcpRequirements,
         agentId: "non-existent-agent",
       },
-      testDb.db,
+      db,
     );
 
     expect(filtered.attached).toEqual([]);

@@ -50,6 +50,8 @@ export interface CascadeAbandonOptions {
   db?: Db;
   executionHosts?: ExecutionHosts;
   confirmAddressedChildRetirement?: (child: Run) => Promise<void>;
+  // Renew the initiating operation under its own locks before child mutations.
+  lockCascadeOwner?: (tx: ExecutionDb) => Promise<void>;
 }
 
 async function abandonReceiptBackedChild(
@@ -57,15 +59,20 @@ async function abandonReceiptBackedChild(
   hosts: ExecutionHosts,
   child: Run,
   reason: CascadeReason,
+  lockCascadeOwner: CascadeAbandonOptions["lockCascadeOwner"],
 ): Promise<boolean> {
   if (child.executionAssignmentId !== null) {
     const client = await hosts.forAssignment({
       id: child.executionAssignmentId,
     });
 
-    for (const session of await client.sessionsForRun())
-      if (session.status === "live")
-        await client.deleteSession(session.sessionId);
+    for (const session of await client.sessionsForRun()) {
+      if (session.status !== "live") continue;
+      await client.deleteSession(
+        session.sessionId,
+        lockCascadeOwner ? { assertCommit: lockCascadeOwner } : undefined,
+      );
+    }
   }
 
   if (child.runKind === "flow" && child.parentRunId !== null) {
@@ -79,6 +86,7 @@ async function abandonReceiptBackedChild(
       runId: child.id,
       requested: "Abandoned",
       cascadeParentRunId: child.parentRunId,
+      lockCascadeOwner,
       driverToken: child.flowDriverToken ?? undefined,
       errorCode: null,
       reason: `cascade/${reason}`,
@@ -94,7 +102,11 @@ async function abandonReceiptBackedChild(
     closeOpenHitl: true,
     closeAssignments: { kind: "system", reason: `cascade/${reason}` },
   });
-  const settled = await db.transaction((tx) => prepared.apply(tx));
+  const settled = await db.transaction(async (tx) => {
+    await lockCascadeOwner?.(tx);
+
+    return prepared.apply(tx);
+  });
 
   await prepared.afterCommit(settled);
 
@@ -152,9 +164,26 @@ async function abandonRunSubtree(
   // its TTL. Best-effort + idempotent (revoke-by-name); a no-op for a run that
   // never held an orchestrator token. Runs before the nothing-to-cascade
   // early-return so a childless orchestrator's token is still revoked.
-  await revokeOrchestratorRunTokensForRun(orchestratorRunId, database).catch(
-    () => {},
-  );
+  const { lockCascadeOwner } = opts;
+  const revoke = (db: ExecutionDb): Promise<void> =>
+    revokeOrchestratorRunTokensForRun(orchestratorRunId, db).catch(
+      (error: unknown) => {
+        log.warn(
+          {
+            orchestratorRunId,
+            errorCode: error instanceof MaisterError ? error.code : "unknown",
+          },
+          "[FIX] orchestrator token revocation failed during cascade",
+        );
+      },
+    );
+
+  if (lockCascadeOwner)
+    await (database as ExecutionDb).transaction(async (tx) => {
+      await lockCascadeOwner(tx);
+      await revoke(tx);
+    });
+  else await revoke(database);
 
   const subtreeIds = await getRunSubtreeIds(orchestratorRunId, database);
   const unlaunchedTaskIds = orchestratorTaskId
@@ -215,7 +244,15 @@ async function abandonRunSubtree(
       }
       const child = byId.get(id);
       if (!child) continue;
-      if (await abandonReceiptBackedChild(database, hosts, child, reason)) {
+      if (
+        await abandonReceiptBackedChild(
+          database,
+          hosts,
+          child,
+          reason,
+          lockCascadeOwner,
+        )
+      ) {
         receiptBackedIds.push(id);
         continue;
       }
@@ -240,6 +277,7 @@ async function abandonRunSubtree(
 
   const cascaded: CascadedRunRow[] = await database.transaction(
     async (tx: Db) => {
+      await lockCascadeOwner?.(tx);
       const endedAt = new Date();
       if (retiredAddressedChildren.size) {
         const current = await (tx as ExecutionDb).select({
@@ -413,6 +451,7 @@ export async function cascadeAbandonRunTreeAndStopSessions(
       db: opts.db,
       executionHosts: opts.executionHosts,
       confirmAddressedChildRetirement: opts.confirmAddressedChildRetirement,
+      lockCascadeOwner: opts.lockCascadeOwner,
     },
   );
 

@@ -124,18 +124,22 @@ export async function readAuthorizedProjectRepoFile(
   return { remote, revision, fileState: { kind: "blob", blob } };
 }
 
-export type RunFilePaneReadResult =
+export type RunFilePaneReadResult<Pane> =
   | { kind: "empty" }
   | { kind: "not_found" }
   | { kind: "source_unavailable" }
   | { kind: "invalid_path" }
   | { kind: "remote_unavailable" }
-  | { kind: "blob"; blob: BlobResult };
+  | { kind: "ready"; pane: Pane };
 
-export async function readAuthorizedRunFilePane(
-  input: { runId: string; file: string | null },
+export async function readAuthorizedRunFilePane<Pane>(
+  input: {
+    runId: string;
+    file: string | null;
+    preparePane: (blob: BlobResult, path: string) => Promise<Pane>;
+  },
   db: Db = getDb(),
-): Promise<RunFilePaneReadResult> {
+): Promise<RunFilePaneReadResult<Pane>> {
   const { runId, file } = input;
 
   if (file === null) return { kind: "empty" };
@@ -194,7 +198,11 @@ export async function readAuthorizedRunFilePane(
     maxBytes: workbenchMaxFileBytes(),
   });
 
-  // Post-read TOCTOU disclosure & scratch-read rechecks before returning bytes.
+  // Rendering can suspend (e.g. loading a syntax highlighter). Recheck *after*
+  // it completes so neither rendered content nor clipboard bytes escape on loss
+  // of source or scratch access.
+  const pane = await input.preparePane(blob, file);
+
   try {
     await assertRunKnowledgeDisclosure(db, recipient, runId);
   } catch (error) {
@@ -203,5 +211,5 @@ export async function readAuthorizedRunFilePane(
   }
   if (!(await authorizeScratchRead())) return { kind: "not_found" };
 
-  return { kind: "blob", blob };
+  return { kind: "ready", pane };
 }

@@ -38,7 +38,7 @@ import {
 } from "./fences-and-processes";
 import {
   appendRuntimeEventInTransaction,
-  ensureRuntimeEventStream,
+  ensureRuntimeEventStreamInTransaction,
 } from "./outbox";
 import { HostRuntimeEventError, isUnconfirmedWorkspaceReceipt } from "./types";
 
@@ -587,7 +587,7 @@ function retireReceiptInStore(
       if (row.request_version === 2) {
         if (row.terminal_sequence === null)
           return refuse("terminal_event_unacked");
-        const stream = ensureRuntimeEventStream(db, now);
+        const stream = ensureRuntimeEventStreamInTransaction(db, now);
 
         if (
           stream.acknowledged_through === null ||

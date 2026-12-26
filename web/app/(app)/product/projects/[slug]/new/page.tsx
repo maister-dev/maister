@@ -6,7 +6,6 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { ScratchLauncher } from "@/components/scratch/scratch-launcher";
-import { requireActiveSession } from "@/lib/authz";
 import { loadProjectConversationDraftView } from "@/lib/product-workspace/conversation-draft-view";
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -22,13 +21,11 @@ export default async function ProjectConversationDraft({
   params: Promise<{ slug: string }>;
   searchParams: Promise<{ basedOn?: string; target?: string; task?: string }>;
 }): Promise<ReactElement> {
-  const [user, { slug }, search, t] = await Promise.all([
-    requireActiveSession(),
-    params,
-    searchParams,
+  const [{ slug }, search] = await Promise.all([params, searchParams]);
+  const [view, t] = await Promise.all([
+    loadProjectConversationDraftView(slug, search),
     getTranslations("productWorkspace"),
   ]);
-  const view = await loadProjectConversationDraftView(user, slug, search);
 
   if (view.kind === "not_found") notFound();
 

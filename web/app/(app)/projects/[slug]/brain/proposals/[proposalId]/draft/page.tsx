@@ -5,7 +5,6 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getTranslations } from "next-intl/server";
 
-import { requireActiveSession } from "@/lib/authz";
 import { loadAppliedProposalDraft } from "@/lib/brain/proposal-draft-view";
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -19,11 +18,8 @@ export default async function ProposalDraftPage({
 }: {
   params: Promise<{ slug: string; proposalId: string }>;
 }): Promise<ReactElement> {
-  const [{ slug, proposalId }, user] = await Promise.all([
-    params,
-    requireActiveSession(),
-  ]);
-  const draft = await loadAppliedProposalDraft(slug, proposalId, user.id);
+  const { slug, proposalId } = await params;
+  const draft = await loadAppliedProposalDraft(slug, proposalId);
 
   if (!draft) notFound();
 

@@ -179,17 +179,21 @@ export function runtimeEventPage(
   return rows.map(toHostRuntimeEventRow);
 }
 
-function getRuntimeEventStream(
-  db: DatabaseSync,
-  streamId: string,
-): RuntimeEventStreamDbRow {
-  const streams = db
+function runtimeEventStreams(db: DatabaseSync): RuntimeEventStreamDbRow[] {
+  return db
     .prepare(
       `SELECT stream_id, next_sequence, acknowledged_through, acknowledged_sort_key,
               replay_floor_sequence, replay_floor_sort_key
        FROM runtime_event_streams ORDER BY created_at ASC`,
     )
     .all() as RuntimeEventStreamDbRow[];
+}
+
+function getRuntimeEventStream(
+  db: DatabaseSync,
+  streamId: string,
+): RuntimeEventStreamDbRow {
+  const streams = runtimeEventStreams(db);
 
   if (streams.length !== 1 || streams[0]?.stream_id !== streamId) {
     throw new HostRuntimeEventError(
@@ -201,17 +205,10 @@ function getRuntimeEventStream(
   return streams[0];
 }
 
-export function ensureRuntimeEventStream(
+function findRuntimeEventStream(
   db: DatabaseSync,
-  now: () => Date,
-): RuntimeEventStreamDbRow {
-  const existing = db
-    .prepare(
-      `SELECT stream_id, next_sequence, acknowledged_through, acknowledged_sort_key,
-              replay_floor_sequence, replay_floor_sort_key
-       FROM runtime_event_streams ORDER BY created_at ASC`,
-    )
-    .all() as RuntimeEventStreamDbRow[];
+): RuntimeEventStreamDbRow | undefined {
+  const existing = runtimeEventStreams(db);
 
   if (existing.length > 1) {
     throw new HostRuntimeEventError(
@@ -219,7 +216,17 @@ export function ensureRuntimeEventStream(
       "execution host has more than one runtime event stream",
     );
   }
-  if (existing[0]) return existing[0];
+
+  return existing[0];
+}
+
+export function ensureRuntimeEventStreamInTransaction(
+  db: DatabaseSync,
+  now: () => Date,
+): RuntimeEventStreamDbRow {
+  const existing = findRuntimeEventStream(db);
+
+  if (existing) return existing;
 
   const streamId = randomUUID();
   const createdAt = now().toISOString();
@@ -232,6 +239,23 @@ export function ensureRuntimeEventStream(
   ).run(streamId, createdAt, createdAt);
 
   return getRuntimeEventStream(db, streamId);
+}
+
+function ensureRuntimeEventStream(
+  ctx: HostStateContext,
+): RuntimeEventStreamDbRow {
+  const { db, storage, now } = ctx;
+
+  // Existing streams remain readable after a storage failure. Only a missing
+  // identity needs write headroom and a second lookup under the writer lock.
+  return (
+    findRuntimeEventStream(db) ??
+    storage.write(() =>
+      withImmediateTransaction(db, () =>
+        ensureRuntimeEventStreamInTransaction(db, now),
+      ),
+    )
+  );
 }
 
 export function runtimeEventOutboxStats(
@@ -365,7 +389,7 @@ export function appendRuntimeEventInTransaction(
     limits: RuntimeLimits;
   },
 ): HostRuntimeEventRow {
-  const stream = ensureRuntimeEventStream(db, args.now);
+  const stream = ensureRuntimeEventStreamInTransaction(db, args.now);
   const sequence = parseHostEventSequence(stream.next_sequence);
 
   if (sequence > MAX_HOST_EVENT_SEQUENCE) {
@@ -479,21 +503,7 @@ export function auditRuntimeEventState(db: DatabaseSync): void {
       );
     }
   }
-  const streams = db
-    .prepare(
-      `SELECT stream_id, next_sequence, acknowledged_through, acknowledged_sort_key,
-              replay_floor_sequence, replay_floor_sort_key
-       FROM runtime_event_streams ORDER BY created_at ASC`,
-    )
-    .all() as RuntimeEventStreamDbRow[];
-
-  if (streams.length > 1) {
-    throw new HostRuntimeEventError(
-      "stream_corrupt",
-      "execution host has more than one runtime event stream",
-    );
-  }
-  const stream = streams[0];
+  const stream = findRuntimeEventStream(db);
 
   if (!stream) return;
 
@@ -762,7 +772,7 @@ function pruneAcknowledgedRuntimeEventsInStore(
             ),
           ).toISOString();
     const count = withImmediateTransaction(db, () => {
-      const stream = ensureRuntimeEventStream(db, now);
+      const stream = ensureRuntimeEventStreamInTransaction(db, now);
       const candidates = db
         .prepare(
           `SELECT e.sequence, e.sequence_sort_key, e.encoded_bytes,
@@ -906,14 +916,12 @@ function tryReserveRuntimeFrameInStore(
 
 function runtimeEventsInRangeFromDb(
   db: DatabaseSync,
-  now: () => Date,
+  stream: RuntimeEventStreamDbRow,
   streamId: string,
   after: string,
   through: string,
   limit: number,
 ): ReturnType<HostState["runtimeEventsInRange"]> {
-  const stream = ensureRuntimeEventStream(db, now);
-
   if (stream.stream_id !== streamId)
     return { state: "unavailable", reason: "stream_identity_changed" };
   const lower = parseHostEventSequence(after);
@@ -980,12 +988,12 @@ export function createOutboxStore(
       return appendRuntimeEventsInStore(ctx, inputs);
     },
     nextRuntimeEventPosition() {
-      const stream = ensureRuntimeEventStream(db, now);
+      const stream = ensureRuntimeEventStream(ctx);
 
       return { streamId: stream.stream_id, sequence: stream.next_sequence };
     },
     getRuntimeEventStreamId() {
-      return ensureRuntimeEventStream(db, now).stream_id;
+      return ensureRuntimeEventStream(ctx).stream_id;
     },
     runtimeEventsAfter(streamId, afterSequence, limit = 500) {
       const stream = getRuntimeEventStream(db, streamId);
@@ -1020,7 +1028,7 @@ export function createOutboxStore(
     runtimeEventsInRange(streamId, after, through, limit = 500) {
       return runtimeEventsInRangeFromDb(
         db,
-        now,
+        ensureRuntimeEventStream(ctx),
         streamId,
         after,
         through,
@@ -1062,7 +1070,7 @@ export function createOutboxStore(
     runtimeEventOutboxStats() {
       const stats = runtimeEventOutboxStats(
         db,
-        ensureRuntimeEventStream(db, now).stream_id,
+        ensureRuntimeEventStream(ctx).stream_id,
       );
 
       return {
@@ -1093,7 +1101,7 @@ export function createOutboxStore(
       return Math.max(1, Math.floor(availableRows / FRAME_EVENT_ROWS));
     },
     runtimeEventHealthSnapshot() {
-      const streamId = ensureRuntimeEventStream(db, now).stream_id;
+      const streamId = ensureRuntimeEventStream(ctx).stream_id;
 
       return {
         ...runtimeEventHealthSnapshot(db, streamId, now(), log),
@@ -1113,7 +1121,7 @@ export function createOutboxStore(
       );
     },
     runtimeEventPruneState() {
-      const stream = ensureRuntimeEventStream(db, now);
+      const stream = ensureRuntimeEventStream(ctx);
       const regular = outboxBudgetSnapshot(db).regular;
       const oldest = db
         .prepare(

@@ -181,18 +181,19 @@ operator usually wants the very next worktree op. Composing them server-side
 keeps a single call with a single error path (the project's "one aggregating
 endpoint over a client saga" convention).
 
-Composition is race-free because the stop step is synchronous and commits first:
+The stop step commits first.
 `stopFlowWorkbench` lands a flow run in `Review` (`stop.ts`, re-exported via `service.ts`), the shared
 scratch-stop primitive lands a live scratch run in `Review` when it has a
 worktree (`scratch-runs/state.ts` `dialogStatusAfterSupervisorStop`), and
-`Review` already satisfies `requireActionAllowed(ctx, "archive" | "drop")`. The
-combined op reloads the parked context while preserving the authenticated
-`viewerUserId` (so the subsequent lifecycle claim records `actorUserId`
-consistently with standalone `Archive` / `Drop`), then runs the worktree op and
-returns that op's result.
+`Review` satisfies `requireActionAllowed(ctx, "archive" | "drop")`. The
+combined action checks the parked Run again and passes the authenticated
+user ID to the lifecycle claim as `actorUserId`, just like standalone Archive
+and Drop. The claim uses that ID for authorization and persists the operation,
+attempt, expected status and lease.
 
 - `Stop & archive` (`POST /api/runs/{runId}/stop-archive`, flow + scratch):
-  stop, then `archiveWorkbench` — worktree preserved on disk.
+  stop, preserve recoverable work, then remove the owned worktree and retain
+  the parked Run status.
 - `Stop & drop` (`POST /api/runs/{runId}/stop-drop`, flow): stop, then
   `dropWorkbench` — worktree removed, non-`Done` run → `Abandoned`.
 - Scratch `Stop & drop` is **not** a new route: it reuses
@@ -277,13 +278,17 @@ known free it locks the `runs` row (workspace row first, then run — the sync
 claim's order) and refuses `CONFLICT` `details.reason: busy` unless
 `runs.status` still equals it, so a recover that flipped `Crashed → Running`
 after the admission wins; the recovers in turn refuse while a claim is live
-([`workbench-git.md`](workbench-git.md)). Addressed orchestrator removals
-(`removeAddressedWorkbench`) follow the same discipline: a short `workspaces` →
-`runs` transaction acquires the durable lifecycle claim before cascading
-descendants outside the transaction (finalizing the claim as `failed` on a
-non-transient cascade failure) and replays that claim ID into
-`workspace.preserve` / `workspace.release` disposal settlement so concurrent
-recovers cannot race descendant abandonment.
+([`workbench-git.md`](workbench-git.md)).
+
+For host-owned Flow Drop and Discard, each transaction that abandons
+descendants first locks the parent workspace and Run, verifies the original
+assignment, generation, operation and attempt, and renews the live lease.
+User actions also recheck the project recovery grant. The same checks apply
+when admitting a receipt-backed child's `session.delete` command and before
+issuing or replaying `workspace.preserve` after the cascade. Supervisor calls
+run outside those transactions. If recovery or another claimant takes over,
+the old cascade stops before its next mutation. Completed child retirements
+remain durable.
 
 **(Implemented, ADR-141)** Branch **sync** adds a sixth `lifecycle_operation_name`
 value `"sync"` (TS-only — `lifecycle_operation_name` is plain `text` with no
@@ -361,8 +366,10 @@ exists. Both directions are matrix-tested. See [`branch-sync.md`](branch-sync.md
   For a host-owned Flow, Drop and Discard claim the workspace before retiring
   children. Only after the cascade succeeds can the same live owner enqueue
   `workspace.preserve`. A rejected cascade leaves no new command for recovery
-  and releases the unissued claim for retry. A retry after command issuance
-  reconciles the original receipt and fence.
+  and releases only its own unissued claim for retry. A retry after command
+  issuance reconciles the original receipt and fence for the same operation.
+  An unsettled retained capture returns `409 CONFLICT` with
+  `details.reason = retained_workspace_capture_pending` before claiming.
 - `POST /api/runs/{runId}/stop` terminates a live `runKind=agent` run — kills the
   live supervisor session via `deleteSession` and finalizes it to `Abandoned`
   through `finalizeAgentRun` — instead of raising the old flow-only

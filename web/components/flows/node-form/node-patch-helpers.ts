@@ -11,6 +11,7 @@ import type {
 } from "@/lib/flows/editor/reference-sources";
 import type { TransitionTarget } from "@/lib/flows/graph/transition-target";
 
+import { MaisterError } from "@/lib/errors-core";
 import { compactSparseOutput } from "@/lib/flows/editor/manifest-normalize";
 import { blankDecide } from "@/lib/flows/editor/node-form";
 import {
@@ -127,23 +128,21 @@ export function nodeRunnerIsInlineObject(settings: NodeRecord): boolean {
   return settings.runner !== undefined && typeof settings.runner !== "string";
 }
 
-/**
- * Single typed unknown-field-preserving patch boundary for Flow DSL nodes.
- * Preserves arbitrary/future YAML keys verbatim across discriminated node forms.
- */
+type NodeDraft = NodeRecord & Pick<NodeDef, "id" | "type">;
+
 export function patchNodeRecord(
   node: NodeDef,
-  updater: (rec: NodeRecord) => NodeRecord,
+  updater: (rec: NodeDraft) => NodeDraft,
 ): NodeDef {
-  const next = updater(toNodeRecord(node));
-  // Preserve every key on `next` (including future/unknown Flow DSL keys)
-  // while returning a typed `NodeDef` carrying `id` and `type` from `next`.
-  const skeleton: NodeDef = {
-    id: node.id,
-    type: "human",
-  };
+  const next = updater({ ...node });
 
-  return Object.assign(skeleton, next);
+  if (next.id !== node.id || next.type !== node.type) {
+    throw new MaisterError("CONFIG", "A node edit cannot change its id or type");
+  }
+
+  // In-progress fields can be incomplete. Keep the original discriminant and
+  // YAML key order, and leave full schema validation to the editor boundary.
+  return next as NodeDef;
 }
 
 export function createNodeEmitter(

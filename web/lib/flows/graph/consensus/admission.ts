@@ -21,7 +21,7 @@ import {
   artifactInstances,
 } from "@/lib/db/schema";
 import { parseExecutableStoredFlowManifest } from "@/lib/flows/manifest-parser";
-import { parentAdmissionDigest } from "@/lib/tasks/qualification-admission";
+import { parentAdmissionDigest } from "@/lib/tasks/qualification-snapshot";
 import { taskLaunchInputForRun } from "@/lib/tasks/launch-execution-input";
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { resolveAgentLaunchRuntime } from "@/lib/agents/launch-runtime";

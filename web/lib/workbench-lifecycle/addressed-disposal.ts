@@ -410,6 +410,16 @@ type DisposalClaim = Readonly<{
 type ReservedAddressedDisposal = DisposalClaim & { preserve: ExecutionCommand };
 type PendingCascade = DisposalClaim & { disposition: WorkspaceDisposition };
 
+function requiresDisposalCascade(
+  run: DisposalClaim["run"],
+  owner: AddressedDisposalOwner,
+): boolean {
+  return (
+    run.runKind === "flow" &&
+    (owner.kind === "drop" || owner.kind === "discard")
+  );
+}
+
 async function findPreservation(
   tx: ExecutionDb,
   target: DisposalClaim["target"],
@@ -578,6 +588,12 @@ async function reserveAddressedDisposalInTx(
             replay: {
               attemptId: workspace.lifecycleOperationAttemptId,
               assertOwner: async () => {
+                if (workspace.lifecycleOperationName !== owner.kind)
+                  throw new MaisterError(
+                    "CONFLICT",
+                    "The pending workspace preservation belongs to another operation",
+                    { details: { reason: "busy" } },
+                  );
                 if (
                   resumed.executionAssignmentId !== assignment.id ||
                   resumed.payload.generation !== generation
@@ -631,10 +647,7 @@ async function reserveAddressedDisposalInTx(
           : "empty_verified";
 
     // Even a never-attempted command is dispatchable by recovery after commit.
-    if (
-      run.runKind === "flow" &&
-      (owner.kind === "drop" || owner.kind === "discard")
-    )
+    if (requiresDisposalCascade(run, owner))
       return { ...reserved, disposition };
 
     return {
@@ -719,37 +732,55 @@ async function preserveAfterCascade(
   owner: AddressedDisposalOwner,
   pending: PendingCascade | ReservedAddressedDisposal,
 ): Promise<ReservedAddressedDisposal> {
-  if ("preserve" in pending) {
-    // Earlier versions could enqueue a preserve before child retirement.
-    if (owner.kind === "drop" || owner.kind === "discard")
-      await cascadeOrchestratorIfNeeded(pending.run);
-
+  if ("preserve" in pending && !requiresDisposalCascade(pending.run, owner))
     return pending;
-  }
-  try {
-    await cascadeOrchestratorIfNeeded(pending.run);
-    const preserve = await client.transaction(async (tx) => {
-      await renewDisposalClaim(tx, candidate, owner, pending);
-      if (
-        owner.kind !== "retention_gc" &&
-        owner.actorUserId &&
-        pending.run.projectId &&
-        !(await lockProjectRecoveryGrant(
-          tx,
-          pending.run.projectId,
-          owner.actorUserId,
-        ))
-      )
-        throw new MaisterError(
-          "UNAUTHORIZED",
-          "The project recovery grant changed during child retirement",
-        );
 
-      return insertPreservation(tx, pending, pending.disposition);
+  const lockCascadeOwner = async (tx: ExecutionDb): Promise<void> => {
+    await renewDisposalClaim(tx, candidate, owner, pending);
+    if (
+      owner.kind !== "retention_gc" &&
+      owner.actorUserId &&
+      pending.run.projectId &&
+      !(await lockProjectRecoveryGrant(
+        tx,
+        pending.run.projectId,
+        owner.actorUserId,
+      ))
+    )
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "The project recovery grant changed during child retirement",
+      );
+  };
+
+  try {
+    // Earlier versions could enqueue a preserve before child retirement.
+    // Replays must still fence the cascade and recheck before delivery.
+    await cascadeOrchestratorIfNeeded(pending.run, {
+      db: client,
+      lockCascadeOwner,
     });
 
-    return { ...pending, preserve };
+    return await client.transaction(async (tx) => {
+      await lockCascadeOwner(tx);
+      if ("preserve" in pending) return pending;
+
+      return {
+        ...pending,
+        preserve: await insertPreservation(tx, pending, pending.disposition),
+      };
+    });
   } catch (error) {
+    log.warn(
+      {
+        workspaceId: candidate.id,
+        attemptId: pending.attemptId,
+        replay: "preserve" in pending,
+        errorCode: error instanceof MaisterError ? error.code : "unknown",
+      },
+      "[FIX] addressed disposal stopped during child retirement",
+    );
+    if ("preserve" in pending) throw error;
     await failUnissuedDisposal(client, candidate.id, pending).catch(
       (cause: unknown) => {
         log.warn(

@@ -36,7 +36,7 @@ export function RunTranscriptHistory({
 }): ReactNode {
   const t = useTranslations("runPeek");
   const runT = useTranslations("run");
-  const loader = useTranscriptHistoryLoader({
+  const { host, end, ...loader } = useTranscriptHistoryLoader({
     runId,
     nodeId,
     live,
@@ -84,7 +84,7 @@ export function RunTranscriptHistory({
 
   return (
     <div
-      ref={loader.host}
+      ref={host}
       className="min-w-0 space-y-3 [overflow-anchor:none]"
       data-testid="run-transcript-history"
     >
@@ -216,7 +216,7 @@ export function RunTranscriptHistory({
           </div>
         ) : null}
       </div>
-      <div ref={loader.end} data-testid="transcript-tail" />
+      <div ref={end} data-testid="transcript-tail" />
       {last?.hasLater ? (
         <Button
           data-testid="transcript-later"

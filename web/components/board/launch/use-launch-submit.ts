@@ -27,7 +27,6 @@ import { TASK_LAUNCH_V2_MEDIA_TYPE } from "@/lib/tasks/launch-v2-receipt";
 export function useLaunchSubmit({
   taskId,
   forceRelaunch,
-  scheduleMode,
   setScheduleMode,
   options,
   flowId,
@@ -55,7 +54,6 @@ export function useLaunchSubmit({
 }: {
   taskId: string;
   forceRelaunch: boolean;
-  scheduleMode: boolean;
   setScheduleMode: (value: boolean) => void;
   options: LaunchOptions | null;
   flowId: string;

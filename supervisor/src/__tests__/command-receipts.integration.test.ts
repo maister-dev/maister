@@ -346,6 +346,39 @@ it("IT-RPW-07 IT-EDGE-RPW-04 W07 retains the exact read-only wait witness across
     body: { headSha: git(["-C", workspacePath, "rev-parse", "HEAD"]) },
   });
   expect(await observe(fence, payload)).toMatchObject(fenced);
+
+  // Lose storage after receipt admission and Git observation, just before
+  // persisting the witness. An earlier failure would only exercise admission.
+  const waitId = "d".repeat(64);
+  const state = host.hostState;
+  const insert = state.insertWorkspaceWait;
+  const registration = vi
+    .spyOn(state, "insertWorkspaceWait")
+    .mockImplementationOnce((witness) => {
+      state.reportRuntimeStorageFailure(
+        Object.assign(new Error("no space left"), { code: "ENOSPC" }),
+      );
+
+      insert(witness);
+    });
+
+  try {
+    const refused = await observe(resumed, { ...next, waitId });
+
+    expect(registration).toHaveBeenCalledWith(
+      expect.objectContaining({ waitId }),
+    );
+    expect(refused).toMatchObject({
+      status: 503,
+      body: {
+        code: "EXECUTOR_UNAVAILABLE",
+        details: { reason: "runtime_storage_unavailable" },
+      },
+    });
+    expect(state.getWorkspaceWait(waitId)).toBeNull();
+  } finally {
+    registration.mockRestore();
+  }
 });
 
 it("IT-CBO-02 fences and retains exactly one stand dispatch on the existing command receipt path", async () => {

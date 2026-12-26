@@ -115,7 +115,7 @@ export async function runRepoDeliveryScanJob(input: {
     throw new MaisterError("CONFIG", "repo_delivery_scan now must be a date");
   }
 
-  const db = input.db ?? (getDb() as unknown as RepoDeliveryScanDb);
+  const db = input.db ?? getDb();
   const project = await loadProject(db, input.projectId);
 
   if (project.archived_at !== null) {

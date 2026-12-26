@@ -156,9 +156,7 @@ export type RunDTO = {
   projectId: string;
   status: string;
   flowId: string | null;
-  // Pre-existing wire naming: the OpenAPI documents this as `executorId`. The
-  // ext route serializes this object verbatim; do not rename here.
-  runnerId: string;
+  runnerId: string | null;
   currentStepId: string | null;
   startedAt: Date | null;
   finishedAt: Date | null;

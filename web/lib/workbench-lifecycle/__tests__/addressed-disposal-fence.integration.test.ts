@@ -5,15 +5,20 @@ import { randomUUID } from "node:crypto";
 
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-
-import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import * as schema from "@/lib/db/schema";
 import {
   executionAssignments,
   executionCommands,
-  executionHosts,
   runs,
   workspaces,
 } from "@/lib/db/schema";
@@ -23,19 +28,24 @@ import {
 } from "@/lib/execution-host/assignments";
 import { reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation";
 import * as workspaceRetainedOperation from "@/lib/execution-host/workspace-retained-operation";
-import { removeAddressedWorkbench } from "@/lib/workbench-lifecycle/addressed-disposal";
+import * as runQueries from "@/lib/queries/run";
+import { resumeCrashedRun } from "@/lib/runs/recover";
+import {
+  disposeAddressedWorkbench,
+  removeAddressedWorkbench,
+} from "@/lib/workbench-lifecycle/addressed-disposal";
 import { claimLifecycleOperation } from "@/lib/workbench-lifecycle/claims";
 import * as orchestratorCascade from "@/lib/workbench-lifecycle/orchestrator-cascade";
-import {
-  seedLocalHost,
-  seedProject,
-  seedRun,
-} from "@/test-support/execution-host-seed";
+import { seedProject, seedRun } from "@/test-support/execution-host-seed";
+import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { seedActiveUser } from "@/test-support/librarian-seed";
+import { operationalContractFixture } from "@/test-support/operational-agent";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+
+import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
 
 let testDatabase: StartedPostgresTestDb;
 let typedDb: ExecutionDb;
@@ -74,11 +84,7 @@ async function seedAddressedFlowWorkbench() {
   const db = typedDb;
   const userId = await seedActiveUser(testDatabase.db, { role: "admin" });
   const projectId = await seedProject(testDatabase.db);
-  const { id: hostId } = await seedLocalHost(testDatabase.db);
-  const [host] = await db
-    .select()
-    .from(executionHosts)
-    .where(eq(executionHosts.id, hostId));
+  const { hostId, host, hosts, fake } = await fakeExecutionHosts(db);
   const runId = await seedRun(db, {
     projectId,
     runKind: "flow",
@@ -145,7 +151,17 @@ async function seedAddressedFlowWorkbench() {
     .from(workspaces)
     .where(eq(workspaces.id, workspaceId));
 
-  return { userId, projectId, hostId, runId, workspaceId, handle, workspace };
+  return {
+    userId,
+    projectId,
+    hosts,
+    hostId,
+    fake,
+    runId,
+    workspaceId,
+    handle,
+    workspace,
+  };
 }
 
 function stubRetainedCommandSettlement(handle: string) {
@@ -200,70 +216,262 @@ function stubRetainedCommandSettlement(handle: string) {
     });
 }
 
+async function seedChildDuringDiscovery(
+  projectId: string,
+  runId: string,
+  duringDiscovery: () => Promise<void>,
+): Promise<string> {
+  const childId = await seedRun(typedDb, {
+    projectId,
+    runKind: "flow",
+    status: "Review",
+    rootRunId: runId,
+  });
+
+  await typedDb
+    .update(runs)
+    .set({ parentRunId: runId })
+    .where(eq(runs.id, childId));
+  const discover = runQueries.getRunSubtreeIds;
+
+  vi.spyOn(runQueries, "getRunSubtreeIds").mockImplementationOnce(
+    async (...args) => {
+      const children = await discover(...args);
+
+      expect(children).toEqual([childId]);
+      await duringDiscovery();
+
+      return children;
+    },
+  );
+
+  return childId;
+}
+
+async function expireClaim(workspaceId: string): Promise<void> {
+  await typedDb
+    .update(workspaces)
+    .set({ lifecycleOperationLeaseExpiresAt: new Date(0) })
+    .where(eq(workspaces.id, workspaceId));
+}
+
 describe("addressed workbench removal pre-cascade lifecycle fence", () => {
-  it("acquires a durable lifecycle claim before orchestrator cascade so a concurrent operation gets 409 CONFLICT busy", async () => {
+  it("leaves descendants untouched if recovery acquires the Run while the cascade discovers children", async () => {
     const db = typedDb;
-    const { userId, runId, workspaceId, handle, workspace } =
+    const { userId, runId, workspaceId, workspace, projectId, hosts } =
       await seedAddressedFlowWorkbench();
+    const [flow] = await db
+      .insert(schema.flows)
+      .values({
+        id: randomUUID(),
+        projectId,
+        flowRefId: "verify",
+        source: "github.com/x/verify",
+        version: "v1.0.0",
+        installedPath: "/tmp/flows/verify",
+        manifest: {
+          schemaVersion: 1,
+          name: "verify",
+          nodes: [
+            {
+              id: "verify",
+              type: "check",
+              action: { command: "true" },
+              retry_safe: true,
+              transitions: { success: "done" },
+            },
+          ],
+        },
+        schemaVersion: 1,
+      })
+      .returning();
 
-    stubRetainedCommandSettlement(handle);
+    await db
+      .update(runs)
+      .set({ flowId: flow.id, currentStepId: "verify" })
+      .where(eq(runs.id, runId));
+    const recover = () =>
+      resumeCrashedRun(runId, {
+        db,
+        executionHosts: hosts,
+        runFlow: async () => {},
+      });
 
-    let enteredCascade!: () => void;
-    let releaseCascade!: () => void;
-    const cascadeEntered = new Promise<void>((resolve) => {
-      enteredCascade = resolve;
-    });
-    const cascadeGate = new Promise<void>((resolve) => {
-      releaseCascade = resolve;
-    });
-
-    vi.spyOn(
-      orchestratorCascade,
-      "cascadeOrchestratorIfNeeded",
-    ).mockImplementationOnce(async () => {
-      enteredCascade();
-      await cascadeGate;
-    });
-
-    const removalPromise = removeAddressedWorkbench(
-      db,
-      workspace,
-      "drop",
-      userId,
+    const childId = await seedChildDuringDiscovery(
+      projectId,
+      runId,
+      async () => {
+        expect(await recover()).toEqual({ state: "workspace-busy" });
+        await expireClaim(workspaceId);
+        expect(await recover()).toEqual({ state: "redispatched" });
+      },
     );
 
-    try {
-      await cascadeEntered;
+    await expect(
+      removeAddressedWorkbench(db, workspace, "drop", userId),
+    ).rejects.toMatchObject({ code: "PRECONDITION" });
+    const [parent] = await db.select().from(runs).where(eq(runs.id, runId));
+    const [child] = await db.select().from(runs).where(eq(runs.id, childId));
 
-      const [midCascadeWorkspace] = await db
+    expect(parent.status).toBe("Running");
+    expect(child.status).toBe("Review");
+    expect(
+      await db
         .select()
-        .from(workspaces)
-        .where(eq(workspaces.id, workspaceId));
+        .from(executionCommands)
+        .where(eq(executionCommands.runId, runId)),
+    ).not.toContainEqual(
+      expect.objectContaining({ kind: "workspace.preserve" }),
+    );
+  });
 
-      expect(midCascadeWorkspace.lifecycleOperationState).toBe("claiming");
-      expect(midCascadeWorkspace.lifecycleOperationName).toBe("drop");
-      expect(midCascadeWorkspace.lifecycleOperationAttemptId).toBeTruthy();
+  it("rejects a stale drop without failing the new lifecycle owner or abandoning its children", async () => {
+    const db = typedDb;
+    const { userId, runId, workspaceId, workspace, projectId } =
+      await seedAddressedFlowWorkbench();
+    let attemptId: string | undefined;
 
-      await expect(
-        claimLifecycleOperation({
+    const childId = await seedChildDuringDiscovery(
+      projectId,
+      runId,
+      async () => {
+        await expireClaim(workspaceId);
+        const next = await claimLifecycleOperation({
           database: db,
           runId,
           workspaceId,
           operation: "archive",
           expectedRunStatus: "Crashed",
           actorUserId: userId,
-        }),
-      ).rejects.toMatchObject({
-        code: "CONFLICT",
-        details: { reason: "busy" },
-      });
-    } finally {
-      releaseCascade();
-      await removalPromise.catch(() => {});
-    }
+        });
 
-    const result = await removalPromise;
+        attemptId = next.attemptId;
+      },
+    );
 
+    await expect(
+      removeAddressedWorkbench(db, workspace, "drop", userId),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    const [current] = await db
+      .select()
+      .from(workspaces)
+      .where(eq(workspaces.id, workspaceId));
+    const [child] = await db.select().from(runs).where(eq(runs.id, childId));
+
+    expect(current).toMatchObject({
+      lifecycleOperationState: "claiming",
+      lifecycleOperationName: "archive",
+      lifecycleOperationAttemptId: attemptId,
+    });
+    expect(child.status).toBe("Review");
+  });
+
+  it("does not issue session.delete if the lease expires during child host inventory", async () => {
+    const db = typedDb;
+    const { userId, projectId, runId, workspaceId, hostId, fake, workspace } =
+      await seedAddressedFlowWorkbench();
+    const childId = randomUUID();
+
+    await db.insert(runs).values({
+      id: childId,
+      projectId,
+      parentRunId: runId,
+      rootRunId: runId,
+      status: "Running",
+      runKind: "agent",
+      agentKind: "operational",
+      agentWorkspace: "none",
+      resultContract: operationalContractFixture("none"),
+      flowVersion: "agent",
+      flowRevision: "manual",
+    });
+    await db.transaction((tx) =>
+      mintAssignment(tx, {
+        runId: childId,
+        hostId,
+        reason: "launch",
+      }),
+    );
+    vi.spyOn(fake.transport, "listSessionsForRun").mockImplementationOnce(
+      async (id) => {
+        expect(id).toBe(childId);
+        await expireClaim(workspaceId);
+
+        return [
+          {
+            runId: childId,
+            sessionId: randomUUID(),
+            projectSlug: "fixture",
+            stepId: "agent",
+            pid: 42,
+            monotonicId: 1,
+            status: "live",
+            startedAt: new Date().toISOString(),
+          },
+        ];
+      },
+    );
+
+    await expect(
+      removeAddressedWorkbench(db, workspace, "drop", userId),
+    ).rejects.toThrow("lifecycle operation lease lost");
+    expect(fake.callsOf("deleteSession")).toHaveLength(0);
+    expect(
+      await db
+        .select()
+        .from(executionCommands)
+        .where(eq(executionCommands.runId, childId)),
+    ).toHaveLength(0);
+    const [child] = await db.select().from(runs).where(eq(runs.id, childId));
+
+    expect(child.status).toBe("Running");
+  });
+
+  it("acquires a durable lifecycle claim before orchestrator cascade so a concurrent operation gets 409 CONFLICT busy", async () => {
+    const db = typedDb;
+    const { userId, projectId, runId, workspaceId, handle, workspace } =
+      await seedAddressedFlowWorkbench();
+
+    stubRetainedCommandSettlement(handle);
+
+    const childId = await seedChildDuringDiscovery(
+      projectId,
+      runId,
+      async () => {
+        const [midCascadeWorkspace] = await db
+          .select()
+          .from(workspaces)
+          .where(eq(workspaces.id, workspaceId));
+
+        expect(midCascadeWorkspace.lifecycleOperationState).toBe("claiming");
+        expect(midCascadeWorkspace.lifecycleOperationName).toBe("drop");
+        expect(midCascadeWorkspace.lifecycleOperationAttemptId).toBeTruthy();
+
+        await expect(
+          claimLifecycleOperation({
+            database: db,
+            runId,
+            workspaceId,
+            operation: "archive",
+            expectedRunStatus: "Crashed",
+            actorUserId: userId,
+          }),
+        ).rejects.toMatchObject({
+          code: "CONFLICT",
+          details: { reason: "busy" },
+        });
+      },
+    );
+
+    const result = await removeAddressedWorkbench(
+      db,
+      workspace,
+      "drop",
+      userId,
+    );
+    const [child] = await db.select().from(runs).where(eq(runs.id, childId));
+
+    expect(child.status).toBe("Abandoned");
     expect(result).toMatchObject({
       ok: true,
       runId,
@@ -273,12 +481,27 @@ describe("addressed workbench removal pre-cascade lifecycle fence", () => {
     });
   });
 
-  it("finalizes the pre-acquired lifecycle claim as failed when orchestrator cascade throws a non-transient error", async () => {
+  it("releases an unissued claim after a cascade failure even when an older failed preserve exists", async () => {
     const db = typedDb;
     const { userId, workspaceId, handle, workspace } =
       await seedAddressedFlowWorkbench();
 
-    stubRetainedCommandSettlement(handle);
+    stubRetainedCommandSettlement(handle).mockImplementationOnce(
+      async (tx, command) => {
+        const [failed] = await tx
+          .update(executionCommands)
+          .set({ state: "failed", completedAt: new Date() })
+          .where(eq(executionCommands.id, command.id))
+          .returning();
+
+        return failed;
+      },
+    );
+    await expect(
+      removeAddressedWorkbench(db, workspace, "drop", userId),
+    ).rejects.toThrow(
+      "The supervisor could not preserve the addressed workspace",
+    );
     vi.spyOn(
       orchestratorCascade,
       "cascadeOrchestratorIfNeeded",
@@ -297,10 +520,6 @@ describe("addressed workbench removal pre-cascade lifecycle fence", () => {
     expect(afterFailure.removedAt).toBeNull();
 
     // Reclaimable immediately on retry without waiting for lease timeout.
-    vi.spyOn(
-      orchestratorCascade,
-      "cascadeOrchestratorIfNeeded",
-    ).mockResolvedValueOnce();
     const retryResult = await removeAddressedWorkbench(
       db,
       afterFailure,
@@ -316,27 +535,41 @@ describe("addressed workbench removal pre-cascade lifecycle fence", () => {
     });
   });
 
-  it("replays the pre-claimed attemptId through workspace.preserve and workspace.release to satisfy the Postgres disposal receipt trigger", async () => {
+  it("checks a replay's lease before settling its retained preserve and retries the same command after expiry", async () => {
     const db = typedDb;
     const { userId, runId, workspaceId, handle, workspace } =
       await seedAddressedFlowWorkbench();
 
-    stubRetainedCommandSettlement(handle);
+    const settlement = stubRetainedCommandSettlement(
+      handle,
+    ).mockRejectedValueOnce(new Error("receipt unavailable"));
 
     let preclaimedAttemptId: string | null = null;
 
-    vi.spyOn(
-      orchestratorCascade,
-      "cascadeOrchestratorIfNeeded",
-    ).mockImplementationOnce(async () => {
-      const [ws] = await db
-        .select()
-        .from(workspaces)
-        .where(eq(workspaces.id, workspaceId));
+    vi.spyOn(orchestratorCascade, "cascadeOrchestratorIfNeeded")
+      .mockImplementationOnce(async () => {
+        const [ws] = await db
+          .select()
+          .from(workspaces)
+          .where(eq(workspaces.id, workspaceId));
 
-      preclaimedAttemptId = ws.lifecycleOperationAttemptId;
-    });
+        preclaimedAttemptId = ws.lifecycleOperationAttemptId;
+      })
+      .mockImplementationOnce(() => expireClaim(workspaceId));
 
+    await expect(
+      removeAddressedWorkbench(db, workspace, "drop", userId),
+    ).rejects.toThrow("receipt unavailable");
+    await expect(
+      removeAddressedWorkbench(db, workspace, "drop", userId),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(settlement).toHaveBeenCalledTimes(1);
+    await expect(
+      disposeAddressedWorkbench(db, workspace, {
+        kind: "archive",
+        actorUserId: userId,
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT", details: { reason: "busy" } });
     const result = await removeAddressedWorkbench(
       db,
       workspace,
@@ -361,6 +594,9 @@ describe("addressed workbench removal pre-cascade lifecycle fence", () => {
     const preserve = commands.find((c) => c.kind === "workspace.preserve");
     const release = commands.find((c) => c.kind === "workspace.release");
 
+    expect(
+      commands.filter((c) => c.kind === "workspace.preserve"),
+    ).toHaveLength(1);
     expect(preserve?.payload.claimId).toBe(preclaimedAttemptId);
     expect(release?.payload.claimId).toBe(preclaimedAttemptId);
 

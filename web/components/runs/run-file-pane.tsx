@@ -49,7 +49,28 @@ export async function renderRunFilePane({
     </div>
   );
 
-  const result = await readAuthorizedRunFilePane({ runId, file });
+  const result = await readAuthorizedRunFilePane({
+    runId,
+    file,
+    preparePane: async (blob, path) => {
+      const viewer = await CodeView({ blob, labels, path });
+
+      if (blob.kind !== "text" || blob.content === "") return viewer;
+
+      return (
+        <FilePaneShell
+          content={blob.content}
+          labels={{
+            copy: tWorkbench("files.copy"),
+            copied: tWorkbench("files.copied"),
+          }}
+          path={path}
+        >
+          {viewer}
+        </FilePaneShell>
+      );
+    },
+  });
 
   switch (result.kind) {
     case "empty":
@@ -78,29 +99,7 @@ export async function renderRunFilePane({
           {tWorkbench("files.remoteUnavailable")}
         </div>
       );
-    case "blob": {
-      const path = file ?? "";
-      const viewer = await CodeView({ blob: result.blob, labels, path });
-
-      // Non-empty text gets a copy-to-clipboard header over the viewer (the viewer
-      // itself dispatches Markdown -> rich, else -> Shiki source). Binary, empty,
-      // too-large, and not-found states have nothing to copy.
-      if (result.blob.kind === "text" && result.blob.content !== "") {
-        return (
-          <FilePaneShell
-            content={result.blob.content}
-            labels={{
-              copy: tWorkbench("files.copy"),
-              copied: tWorkbench("files.copied"),
-            }}
-            path={path}
-          >
-            {viewer}
-          </FilePaneShell>
-        );
-      }
-
-      return viewer;
-    }
+    case "ready":
+      return result.pane;
   }
 }

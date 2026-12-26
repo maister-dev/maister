@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { Db } from "@/lib/execution-host/db";
 import type { SQL } from "drizzle-orm";
 
 import { eq, sql } from "drizzle-orm";
@@ -24,7 +25,10 @@ import {
 } from "@/lib/webhooks/backoff";
 import { matchSubscriptions } from "@/lib/webhooks/match";
 import { projectWebhookDataSql } from "@/lib/webhooks/knowledge-policy";
-import { runIdVisibleToViewerSql, scratchRunVisibleSql } from "@/lib/scratch-runs/visibility-sql";
+import {
+  runIdVisibleToViewerSql,
+  scratchRunVisibleSql,
+} from "@/lib/scratch-runs/visibility-sql";
 import {
   claimPersonalSend,
   finishPersonalSend,
@@ -36,6 +40,7 @@ import {
   finalizeEnvelope,
   isWebhookEventType,
   isReferenceEvent,
+  type ReferenceEvent,
   type WebhookEnvelopePayload,
   type WebhookEventType,
 } from "@/lib/webhooks/taxonomy";
@@ -45,9 +50,6 @@ import {
   resolveMaybeEnvRef,
 } from "@/lib/webhooks/signing";
 import { signAndSend, truncate } from "@/lib/webhooks/send";
-
-// FIXME(any): narrow this scheduler injection seam to its database operations.
-type Db = any;
 
 export type WebhookDeliverySummary = {
   skipped?: "disabled";
@@ -91,7 +93,7 @@ export async function runWebhookDeliveryJob(
   const db: Db = input.db ?? getDb();
 
   const rows = await db
-    .select()
+    .select({ webhooksEnabled: platformRuntimeSettings.webhooksEnabled })
     .from(platformRuntimeSettings)
     .where(eq(platformRuntimeSettings.id, "singleton"));
   const webhooksEnabled = rows[0]?.webhooksEnabled !== false;
@@ -172,7 +174,7 @@ export async function runWebhookDeliveryJob(
 
 async function runSkipPass(db: Db, batch: number): Promise<number> {
   return db.transaction(async (tx: Db) => {
-    const result = await tx.execute(sql`
+    const result = await tx.execute<{ id: string }>(sql`
       WITH claimed_events AS (
         SELECT id
         FROM webhook_events
@@ -190,7 +192,7 @@ async function runSkipPass(db: Db, batch: number): Promise<number> {
     if (result.rows.length)
       await tx.execute(sql`UPDATE notification_delivery_receipts SET state='cancelled',reason='webhooks_disabled',updated_at=now()
       WHERE state='queued' AND event_id IN (${sql.join(
-        result.rows.map((r: { id: string }) => sql`${r.id}`),
+        result.rows.map((r) => sql`${r.id}`),
         sql`,`,
       )})`);
 
@@ -467,8 +469,13 @@ async function runFanoutPass(
       const owner = ownerUserIdOf(event.data);
 
       if (owner !== null) {
-        const snapshot =
-          await tx.execute(sql`SELECT * FROM notification_delivery_receipts
+        const snapshot = await tx.execute<{
+          delivery_id: string;
+          target_id: string;
+          connection_id: string;
+          destination_revision: number;
+          intent_revision: number;
+        }>(sql`SELECT * FROM notification_delivery_receipts
           WHERE event_id=${event.id} AND owner_user_id=${owner} AND event_type=${event.type} AND state='queued'`);
 
         for (const item of snapshot.rows) {
@@ -834,12 +841,14 @@ async function processPushDelivery(
   maxAttempts: number,
 ): Promise<"delivered" | "dead" | "retry"> {
   const attemptCount = claimed.attempt_count + 1;
-  const targetResult = await db.execute(sql`
+  const targetResult = await db.execute<
+    Pick<PushTarget, "id" | "endpoint" | "p256dh" | "auth">
+  >(sql`
     SELECT id, endpoint, p256dh, auth
     FROM push_subscriptions
     WHERE id = ${claimed.push_subscription_id}
   `);
-  const target = (targetResult.rows ?? [])[0] as PushTarget | undefined;
+  const [target] = targetResult.rows;
   const evResult = await db.execute(sql`
     SELECT payload, type FROM webhook_events WHERE id = ${claimed.event_id}
   `);
@@ -917,6 +926,26 @@ async function deleteExpiredPushEndpoint(
   );
 }
 
+// Reference events freeze a pointer instead of the ordinary project/run payload.
+type ReferencePayload = Pick<
+  WebhookEnvelopePayload,
+  "apiVersion" | "id" | "occurredAt"
+> & {
+  type: ReferenceEvent;
+  reference: string;
+};
+type FrozenPayload =
+  | ReferencePayload
+  | (Omit<WebhookEnvelopePayload, "type"> & {
+      type: Exclude<WebhookEventType, ReferenceEvent>;
+    });
+
+function isReferencePayload(
+  payload: FrozenPayload,
+): payload is ReferencePayload {
+  return isReferenceEvent(payload.type);
+}
+
 async function processWebhookDelivery(
   db: Db,
   claimed: ClaimedDeliveryRow & { subscription_id: string },
@@ -937,7 +966,12 @@ async function processWebhookDelivery(
   `);
   const sub = (subResult.rows ?? [])[0] as DrainSubRow | undefined;
 
-  const evResult = await db.execute(sql`
+  const evResult = await db.execute<{
+    payload: FrozenPayload | null;
+    type: string;
+    run_id: string | null;
+    is_private_scratch: boolean;
+  }>(sql`
     SELECT
       CASE WHEN e.payload ? 'reference' THEN e.payload ELSE
       jsonb_set(e.payload,'{data}',${projectWebhookDataSql(sql`e.run_id`, sql`e.payload->'data'`)}) END AS payload,
@@ -946,14 +980,7 @@ async function processWebhookDelivery(
       COALESCE(NOT (${runIdVisibleToViewerSql(sql`e.run_id`, null)}), false) AS is_private_scratch
     FROM webhook_events e WHERE e.id = ${claimed.event_id}
   `);
-  const eventRow = (evResult.rows ?? [])[0] as
-    | {
-        payload: WebhookEnvelopePayload | null;
-        type: string;
-        run_id: string | null;
-        is_private_scratch: boolean;
-      }
-    | undefined;
+  const [eventRow] = evResult.rows;
 
   const suppressPrivateDelivery = () => {
     log.debug(
@@ -1003,14 +1030,13 @@ async function processWebhookDelivery(
       eventType !== eventRow.type)
   )
     return suppressPrivateDelivery();
-  const envelope = isReferenceEvent(eventType)
+  const envelope = isReferencePayload(eventRow.payload)
     ? {
         apiVersion: 1,
         id: eventRow.payload.id,
         type: eventType,
         occurredAt: eventRow.payload.occurredAt,
-        reference: (eventRow.payload as unknown as { reference: string })
-          .reference,
+        reference: eventRow.payload.reference,
       }
     : finalizeEnvelope(eventRow.payload, claimed.id, attemptCount);
   const rawBody = JSON.stringify(envelope);

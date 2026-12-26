@@ -355,15 +355,13 @@ review:
 7. **Presentation modules stay free of direct database queries.** Next.js
    pages, layouts, Server Components, and route actions delegate queries and
    mutations to typed `server-only` modules in `web/lib/queries/` or the
-   owning domain under `web/lib/`. `web/eslint.config.mjs` enforces this in two
-   tiers: Tier 1 bans `drizzle-orm`, `drizzle-orm/*`, and non-type
-   `@/lib/db/schema` imports globally across `app/(app)/**` and `components/**`
-   (allowing `import type` from `@/lib/db/schema`); Tier 2 additionally bans
-   `@/lib/db/client` across all `components/**` and migrated `app/(app)/**`
-   routes, with a frozen shrink-only allow-list for the 39 remaining thin
-   `getDb()`-forwarding App Router files.
+   owning domain under `web/lib/`. In `app/(app)/**` and `components/**`,
+   `web/eslint.config.mjs` prohibits Drizzle imports and allows only type
+   imports from the schema barrel and its domain modules. The same rule
+   applies to relative imports and aliases. Only 39 named App Router files
+   may forward `getDb()`. New siblings inherit the restriction.
 8. **Acyclic module boundaries.** `runtime/`, `supervisor/src/`, `mcp/src/`,
-   `web/lib/queries/**`, execution-host transport/receipt/policy leaves, and
+   `web/lib/queries/**`, the execution-host client and transport, receipt and policy leaves, and
    acyclic domain modules carry strict `import-x/no-cycle` guards in
    `web/eslint.config.mjs`, `supervisor/eslint.config.mjs`, and
    `mcp/eslint.config.mjs`. Outer dynamic dispatch paths
