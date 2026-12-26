@@ -197,39 +197,21 @@ export class SessionIsolationSettlementError extends Error {
   }
 }
 
-async function retirePendingNoStartSessionBinding(
-  tx: Db,
+/** The writer and Stop must agree on the exact original attempt, even when
+ * the inventory probe consumed an attempt without sending the create. */
+function sessionNoStartProof(
   command: ExecutionCommand,
+  binding: Binding,
   hostKey: string,
-  options?: Readonly<{ claimToken?: string | null; allowHeld?: boolean }>,
-): Promise<IsolationRetirement> {
+  observedAt: string,
+): IsolationRetirement {
   const { intent, envelope } = readCreateIntent(command, hostKey);
   const admitted = intent.isolationIntent;
 
-  if (!admitted) throw new SessionIsolationSettlementError(command.id);
-  const [binding] = await tx
-    .select()
-    .from(executionIsolationBindings)
-    .where(eq(executionIsolationBindings.commandId, command.id))
-    .for("update");
-
-  const expectedClaim = options?.claimToken ?? null;
   if (
-    expectedClaim !== null &&
-    binding?.claimExpiresAt
-  ) {
-    const { rows: [clock] } = await tx.execute<{ now: Date | string }>(
-      sql`SELECT clock_timestamp() AS now`,
-    );
-    if (binding.claimExpiresAt <= new Date(clock.now))
-      throw new SessionIsolationSettlementError(command.id);
-  }
-
-  if (
+    !admitted ||
     command.retiredAt ||
-    !binding ||
     binding.compactedAt ||
-    binding.claimToken !== expectedClaim ||
     binding.ownerKind !== "acp_session" ||
     binding.commandId !== command.id ||
     binding.executionHostId !== command.executionHostId ||
@@ -250,18 +232,14 @@ async function retirePendingNoStartSessionBinding(
     binding.slotKey !== admitted.owner.slot ||
     binding.sessionName !== (envelope.payload.sessionName ?? "default") ||
     canonicalCommandJson(admitted) !== canonicalCommandJson(binding.isolationIntent) ||
-    !(
-      binding.state === "pending" ||
-      (options?.allowHeld === true && binding.state === "held")
-    ) ||
     binding.executionId ||
+    binding.incarnationId ||
     binding.appliedAt ||
     binding.stopRequestedAt
   )
     throw new SessionIsolationSettlementError(command.id);
 
-  const observedAt = new Date().toISOString();
-  const proof = parseIsolationRetirement({
+  return parseIsolationRetirement({
     version: 1,
     owner: admitted.owner,
     target: admitted.target,
@@ -276,6 +254,79 @@ async function retirePendingNoStartSessionBinding(
       observedAt,
     }),
   });
+}
+
+function isUnsentTerminalSession(command: ExecutionCommand): boolean {
+  return (
+    command.kind === "session.create" &&
+    (command.state === "failed" || command.state === "fenced") &&
+    command.transportState === "not_sent" &&
+    !command.acceptedAt &&
+    !command.terminalEventId &&
+    !command.receiptEvidence &&
+    wasProvenUnsent(command)
+  );
+}
+
+export function matchesUnsentSessionRetirement(
+  command: ExecutionCommand,
+  binding: Binding,
+): boolean {
+  const stored = command.lastError?.isolationRetirement;
+
+  if (!stored || !binding.physicalRetiredAt || !isUnsentTerminalSession(command))
+    return false;
+
+  try {
+    const proof = sessionNoStartProof(
+      command,
+      binding,
+      binding.hostKey,
+      binding.physicalRetiredAt.toISOString(),
+    );
+
+    return matchesStoredIsolationRetirement(binding, proof) &&
+      canonicalCommandJson(stored) === canonicalCommandJson(proof);
+  } catch (error) {
+    if (error instanceof SessionIsolationSettlementError || isMaisterError(error))
+      return false;
+    throw error;
+  }
+}
+
+async function retirePendingNoStartSessionBinding(
+  tx: Db,
+  command: ExecutionCommand,
+  hostKey: string,
+  options?: Readonly<{ claimToken?: string | null; allowHeld?: boolean }>,
+): Promise<IsolationRetirement> {
+  const [binding] = await tx
+    .select()
+    .from(executionIsolationBindings)
+    .where(eq(executionIsolationBindings.commandId, command.id))
+    .for("update");
+
+  const expectedClaim = options?.claimToken ?? null;
+  if (
+    expectedClaim !== null &&
+    binding?.claimExpiresAt
+  ) {
+    const { rows: [clock] } = await tx.execute<{ now: Date | string }>(
+      sql`SELECT clock_timestamp() AS now`,
+    );
+    if (binding.claimExpiresAt <= new Date(clock.now))
+      throw new SessionIsolationSettlementError(command.id);
+  }
+
+  if (
+    !binding ||
+    binding.claimToken !== expectedClaim ||
+    !(binding.state === "pending" ||
+      (options?.allowHeld === true && binding.state === "held"))
+  )
+    throw new SessionIsolationSettlementError(command.id);
+
+  const proof = sessionNoStartProof(command, binding, hostKey, new Date().toISOString());
 
   await tx
     .update(executionIsolationBindings)
@@ -321,14 +372,7 @@ export async function retireUnsentTerminalSessionIsolation(
   command: ExecutionCommand,
   hostKey: string,
 ): Promise<IsolationRetirement> {
-  if (
-    command.kind !== "session.create" ||
-    (command.state !== "failed" && command.state !== "fenced") ||
-    command.transportState !== "not_sent" ||
-    command.acceptedAt ||
-    command.terminalEventId ||
-    !wasProvenUnsent(command)
-  )
+  if (!isUnsentTerminalSession(command))
     throw new SessionIsolationSettlementError(command.id);
 
   return retirePendingNoStartSessionBinding(tx, command, hostKey);
@@ -398,11 +442,7 @@ export async function foldSessionIsolationRetirement(
   // caller's validated claim rather than rejecting our own claim or stranding it.
   if (
     receipt === null &&
-    (command.state === "failed" || command.state === "fenced") &&
-    command.transportState === "not_sent" &&
-    !command.acceptedAt &&
-    !command.terminalEventId &&
-    wasProvenUnsent(command) &&
+    isUnsentTerminalSession(command) &&
     (binding.state === "pending" || binding.state === "held") &&
     !binding.executionId &&
     !binding.appliedAt &&

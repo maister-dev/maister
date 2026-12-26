@@ -12,6 +12,7 @@ import { createServer } from "node:http";
 import { writeFile } from "node:fs/promises";
 
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import pino from "pino";
 import {
   afterAll,
   beforeAll,
@@ -65,6 +66,12 @@ import {
 import { MaisterError } from "@/lib/errors";
 import { mintAssignment, releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { createExecutionHosts } from "@/lib/execution-host/client";
+import {
+  createReceiptRequestDigest,
+  normalizeCommandReceiptV2,
+} from "@/lib/execution-host/command-receipt";
+import { setDefaultTransportForTests } from "@/lib/execution-host/default-transport";
+import { recoverProtectedCreateStops } from "@/lib/execution-host/stop-protected-create";
 import { makeIsolationApplied, makeV2CreateReceipt } from "@/test-support/isolation-create-receipt";
 import { readCreateIntent } from "@/lib/execution-host/create-intent";
 import { UNKNOWN_OUTCOME_DETAIL } from "@/lib/execution-host/contracts";
@@ -95,6 +102,7 @@ import { transferTaskLaunchHostReservation } from "@/lib/execution-host/project-
 import { asExecutionWorkspaceId } from "@/lib/execution-host/types";
 import { rereadTaskAgentIsolationAuthority } from "@/lib/execution-isolation/agent-authority";
 import { resolveAgentTaskLaunchSettings } from "@/lib/tasks/launch-agent-resolution";
+import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { taskIsolationWitness } from "@/lib/tasks/launch-isolation-capture";
 import { taskLaunchPolicyNeutralPreview } from "@/lib/tasks/launch-resolution";
 import { attachFakeCanonicalEventSink, createFakeExecutionHost } from "@/test-support/fake-execution-host";
@@ -2226,6 +2234,99 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
         },
       };
     };
+
+    it("reaches a cancellable create behind a full Stop page and revisits unaddressable peers", async () => {
+      const root = await ownedTempDirectory(resources, "iso-stop-page-");
+      const first = await seedOwnedCreate(database, root);
+      const { host, bootId, storeId } = first;
+      const fake = createFakeExecutionHost({ hostKey: host.hostKey, bootId, storeId });
+      const hosts = createExecutionHosts({
+        db,
+        transport: {
+          ...fake.transport,
+          async createSession() {
+            throw new MaisterError("EXECUTOR_UNAVAILABLE", "Lost create response", {
+              details: { transport: UNKNOWN_OUTCOME_DETAIL },
+            });
+          },
+        },
+      });
+
+      for (let index = 1; index <= 17; index++) {
+        const item = index === 1 ? first : await seedSiblingRunFor(first, index);
+        const client = await hosts.forAssignment(item.assignment);
+
+        await expect(client.createOwnedSession(item.owner, async () => item.payload))
+          .rejects.toMatchObject({ details: { reason: "session_create_pending" } });
+        await claimAddressedRunStop(db, item.assignment.runId, item.fixture.userId);
+      }
+      const [oldest] = await db.select().from(executionCommands).where(and(
+        eq(executionCommands.runId, first.assignment.runId),
+        eq(executionCommands.kind, "session.create"),
+      ));
+      const { envelope, intent } = readCreateIntent(oldest, host.hostKey);
+      const admitted = intent.isolationIntent;
+
+      if (!admitted) throw new Error("Expected a protected create");
+      const hostSessionId = randomUUID();
+      const receipt = {
+        receiptVersion: 2, commandId: oldest.id, kind: "session.create",
+        hostKey: host.hostKey, runId: oldest.runId, assignmentId: first.assignment.id,
+        assignmentEpoch: first.assignment.epoch, hostSessionId: null,
+        requestSchema: "maister.command.request.v2",
+        requestSha256: createReceiptRequestDigest(envelope),
+        receivedAt: oldest.createdAt.toISOString(),
+      };
+      const pending = normalizeCommandReceiptV2({
+        ...receipt, phase: "accepted", httpStatus: 202, terminal: null,
+        pendingCreate: { hostSessionId, storeId, bootId },
+      });
+      const retired = normalizeCommandReceiptV2({
+        ...receipt, phase: "rejected", httpStatus: 409,
+        terminal: {
+          outcomeVersion: 2, status: "failed", eventId: randomUUID(),
+          streamId: randomUUID(), sequence: "0", result: null,
+          error: { code: "PRECONDITION", message: "Cancelled before launch",
+            details: { sessionCreateQuiescence: { version: 1, process: "terminated" } } },
+        },
+        isolationRetirement: {
+          version: 1, owner: admitted.owner, target: admitted.target,
+          policyDigest: admitted.policyDigest, reason: "no_start",
+          evidenceDigest: "a".repeat(64), observedAt: new Date().toISOString(),
+        },
+      });
+      const getCommandReceipt = vi.fn(async (id: string) => {
+        if (id !== oldest.id) return null;
+
+        return fake.callsOf("deleteSession").length ? retired : pending;
+      });
+
+      setDefaultTransportForTests({ ...fake.transport, getCommandReceipt });
+      resources.defer(() => setDefaultTransportForTests(null));
+      const log = pino({ level: "silent" });
+      const sweep = (kind: "agent" | "flow") =>
+        recoverProtectedCreateStops(db, kind, async (reader, claim) => {
+          if (!claim.projectId) throw new Error("Expected a project Stop");
+          await assertTaskLaunchUserAuthority(
+            reader, claim.projectId, claim.requestedBy, ["recoverRun"],
+          );
+        }, log);
+
+      await sweep("agent");
+      expect(getCommandReceipt).toHaveBeenCalledTimes(16);
+      expect(fake.callsOf("deleteSession")).toHaveLength(0);
+      await sweep("flow");
+      await sweep("agent");
+      expect(fake.callsOf("deleteSession").map((call) => call.args[0])).toEqual([hostSessionId]);
+      expect(await db.select().from(executionIsolationBindings)
+        .where(eq(executionIsolationBindings.commandId, oldest.id)))
+        .toMatchObject([{ state: "retired", retirementKind: "no_start" }]);
+      getCommandReceipt.mockClear();
+      await sweep("agent");
+      expect(getCommandReceipt).toHaveBeenCalledTimes(16);
+      expect(getCommandReceipt).not.toHaveBeenCalledWith(oldest.id);
+      expect(fake.callsOf("deleteSession")).toHaveLength(1);
+    });
 
     it("survives DB lock contention and recovery-worker loss with zero duplicate effects", async () => {
       // 7a + 7d. DB lock contention (SKIP LOCKED / lock_timeout) + recovery-worker loss (stale claim expiry)

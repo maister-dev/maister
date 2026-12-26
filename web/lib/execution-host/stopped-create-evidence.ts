@@ -17,9 +17,10 @@ import {
 import {
   matchSessionIsolationRetirement,
   matchesStoredIsolationRetirement,
+  matchesUnsentSessionRetirement,
 } from "./isolation-retirement";
 
-/** A rejected create has no session lifecycle. Only the addressed Stop that
+/** A rejected or unsent create has no session lifecycle. Only the addressed Stop that
  * owns this assignment may substitute its exact pre-application retirement.
  * Earlier epochs can retain checkpointed incarnations and their ACP handles.
  */
@@ -125,14 +126,19 @@ export async function hasRetiredStoppedCreate(
       if (
         command.kind !== "session.create" ||
         (owner?.variant !== "node" && owner?.variant !== "agent") ||
+        !binding ||
+        binding.appliedAt ||
+        binding.incarnationId
+      )
+        return false;
+      if (command.transportState === "not_sent")
+        return matchesUnsentSessionRetirement(command, binding);
+      if (
         command.state !== "failed" ||
         command.attempts < 1 ||
         command.transportState !== "acknowledged" ||
         receipt?.evidenceV2?.phase !== "rejected" ||
-        !hasSessionCreateQuiescence(receipt.evidenceV2.terminal?.error) ||
-        !binding ||
-        binding.appliedAt ||
-        binding.incarnationId
+        !hasSessionCreateQuiescence(receipt.evidenceV2.terminal?.error)
       )
         return false;
       const proof = matchSessionIsolationRetirement(command, binding, receipt);

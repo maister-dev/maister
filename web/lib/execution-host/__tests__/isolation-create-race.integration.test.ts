@@ -7,8 +7,11 @@ import { writeFile } from "node:fs/promises";
 import { and, eq, sql } from "drizzle-orm";
 import { expect, it, onTestFinished, vi } from "vitest";
 
+import { assertAddressedStopExecutionQuiescent } from "@/lib/agents/execution-quiescence";
+import { prepareAgentRunFinalization } from "@/lib/agents/finalization";
 import {
   agentTurns,
+  executionAssignments,
   executionCommands,
   executionIsolationBindings,
   runSessions,
@@ -273,6 +276,38 @@ it("IT-ISO-04 serializes concurrent protected creates and refuses changed input 
         retirementKind: "no_start",
       },
     ]);
+    const identity = { id: assignment.runId, executionAssignmentId: assignment.id };
+    const executionHosts = createExecutionHosts({ db, transport: fake.transport });
+    const [terminal] = await commands();
+
+    for (const modified of [
+      sql`last_error - 'isolationRetirement'`,
+      sql`jsonb_set(last_error, '{isolationRetirement,evidenceDigest}', to_jsonb(repeat('0', 64)))`,
+      sql`jsonb_set(last_error, '{isolationRetirement,owner,commandId}', to_jsonb(gen_random_uuid()))`,
+    ]) {
+      await db.update(executionCommands).set({ lastError: modified })
+        .where(eq(executionCommands.id, terminal.id));
+      await expect(assertAddressedStopExecutionQuiescent(db, identity, executionHosts))
+        .rejects.toMatchObject({ details: { reason: "agent_execution_quiescence_unproven" } });
+      await db.update(executionCommands).set({ lastError: terminal.lastError })
+        .where(eq(executionCommands.id, terminal.id));
+    }
+    await assertAddressedStopExecutionQuiescent(db, identity, executionHosts);
+    const finalization = await prepareAgentRunFinalization(assignment.runId, "Abandoned", {
+      db,
+      executionHosts,
+      reason: "operator",
+      closeOpenHitl: true,
+      assignmentReleaseReason: "stopped",
+      closeAssignments: { kind: "system", reason: "operator stop" },
+    });
+    const outcome = await db.transaction(finalization.apply);
+
+    await finalization.afterCommit(outcome);
+    expect(outcome).toMatchObject({ finalized: true, status: "Abandoned" });
+    expect(await db.select().from(executionAssignments)
+      .where(eq(executionAssignments.id, assignment.id)))
+      .toMatchObject([{ state: "released", releasedReason: "stopped" }]);
   } finally {
     resetResolverForTests();
   }
@@ -507,6 +542,13 @@ it("P1-03 uncertainty control: Attempt 2 SessionInventoryPending after Attempt 1
 
     expect(afterStop.state).toBe("queued");
     expect(bindingAfterStop.state).toBe("pending");
+    await expect(assertAddressedStopExecutionQuiescent(
+      db,
+      { id: assignment.runId, executionAssignmentId: assignment.id },
+      createExecutionHosts({ db, transport: fake.transport }),
+    )).rejects.toMatchObject({
+      details: { reason: "agent_execution_quiescence_unproven" },
+    });
     const { envelope } = readCreateIntent(row, host.hostKey);
     const address = { hostSessionId: randomUUID(), storeId, bootId };
     const accepted = {

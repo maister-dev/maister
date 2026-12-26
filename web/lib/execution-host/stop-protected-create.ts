@@ -15,6 +15,7 @@ import {
   isNull,
   ne,
   or,
+  sql,
 } from "drizzle-orm";
 
 import {
@@ -145,6 +146,13 @@ export async function stopProtectedCreate(
   return deleted.outcome === "terminated" ? "stopped" : "retired";
 }
 
+const CREATE_STOP_BATCH = 16;
+type CreateStopCursor = Readonly<{ requestedAt: string; commandId: string }>;
+const createStopPositions = {
+  agent: new WeakMap<Db, CreateStopCursor>(),
+  flow: new WeakMap<Db, CreateStopCursor>(),
+};
+
 /** Retry one receipt read per interrupted operator Stop, independently of
  * the ready-to-finalize batch. A legacy peer without an address never makes
  * the worker wait for the interactive Stop deadline or spend a ready slot.
@@ -162,11 +170,17 @@ export async function recoverProtectedCreateStops(
   ) => Promise<void>,
   logger: Logger,
 ): Promise<void> {
-  const pending = await db
+  // Walk backwards so new arrivals cannot push an older Stop out of reach.
+  // Keep PostgreSQL timestamp precision across the page boundary.
+  const positions = createStopPositions[kind];
+  const after = positions.get(db);
+  const requestedAt = executionAssignments.addressedStopRequestedAt;
+  const page = await db
     .select({
       command: executionCommands,
       projectId: runs.projectId,
       requestedBy: executionAssignments.addressedStopRequestedBy,
+      requestedAt: sql<string>`${requestedAt}::text`,
     })
     .from(executionAssignments)
     .innerJoin(
@@ -185,7 +199,9 @@ export async function recoverProtectedCreateStops(
       and(
         eq(runs.runKind, kind),
         eq(executionAssignments.state, "active"),
-        isNotNull(executionAssignments.addressedStopRequestedAt),
+        isNotNull(requestedAt),
+        after && sql`(${requestedAt}, ${executionCommands.id}) <
+          (${after.requestedAt}::timestamptz, ${after.commandId})`,
         isNotNull(executionAssignments.addressedStopRequestedBy),
         eq(executionCommands.kind, "session.create"),
         gt(executionCommands.attempts, 0),
@@ -206,11 +222,19 @@ export async function recoverProtectedCreateStops(
         ),
       ),
     )
-    .orderBy(
-      desc(executionAssignments.addressedStopRequestedAt),
-      executionCommands.id,
-    )
-    .limit(16);
+    .orderBy(desc(requestedAt), desc(executionCommands.id))
+    .limit(CREATE_STOP_BATCH + 1);
+  const pending = page.slice(0, CREATE_STOP_BATCH);
+
+  // An overlapping sweep may already have advanced on this database.
+  if (positions.get(db) !== after) return;
+  if (page.length > CREATE_STOP_BATCH) {
+    const last = pending[CREATE_STOP_BATCH - 1]!;
+
+    positions.set(db, { requestedAt: last.requestedAt, commandId: last.command.id });
+  } else {
+    positions.delete(db);
+  }
   if (!pending.length) return;
   const hosts = createExecutionHosts({ db });
 

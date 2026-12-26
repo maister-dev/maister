@@ -15,6 +15,8 @@
 | Review | Regression and current evidence |
 | --- | --- |
 | F1 | An authorized project completion edit without Origin returned 200. C01 now refuses missing or foreign Origin and bearer headers without advancing the revision. Valid edits and unrelated settings still work. Both settings suites passed (9 cases). |
+| F3 | IT-ISO-04 previously stopped at the binding. Continuing to quiescence raised EXECUTOR_UNAVAILABLE for the exact unsent attempt. The expanded case now reaches Abandoned and releases the assignment. A missing, altered or foreign proof and an ambiguous prior send still block finalization. |
+| F4 | With 16 newer unresolved Stops the older address received zero DELETEs. The bounded recovery scan now advances by timestamp and command ID within each worker, reaches that owner once and wraps. Restart can repeat the first page. |
 
 ### Review of the direct master rebase
 
