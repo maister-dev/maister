@@ -271,13 +271,30 @@ export async function projectEnrolledLaunchChoices(
   return { hosts, nextCursor: last && rows.length > hosts.length ? signProjectHostCursor(scope, last) : null };
 }
 
-function storedPlacement(row: LaunchEnvelope): TaskLaunchPlacementPolicy {
+// A receipt reads the original placement and source witness across upgrades.
+// Admission-only columns added later are not part of that read contract.
+const receiptColumns = {
+  id: taskLaunchRequests.id,
+  projectId: taskLaunchRequests.projectId,
+  taskId: taskLaunchRequests.taskId,
+  state: taskLaunchRequests.state,
+  stateVersion: taskLaunchRequests.stateVersion,
+  policyKind: taskLaunchRequests.policyKind,
+  policyHostId: taskLaunchRequests.policyHostId,
+  requestedAt: taskLaunchRequests.requestedAt,
+  sourceDeadline: taskLaunchRequests.sourceDeadline,
+  requestWitness: taskLaunchRequests.requestWitness,
+  terminalWitness: taskLaunchRequests.terminalWitness,
+};
+type ReceiptEnvelope = Pick<LaunchEnvelope, keyof typeof receiptColumns>;
+
+function storedPlacement(row: ReceiptEnvelope): TaskLaunchPlacementPolicy {
   return taskLaunchPlacementSchema.parse(row.policyKind === "pinned"
     ? { kind: "pinned", executionHostId: row.policyHostId }
     : { kind: row.policyKind });
 }
 
-function initialRequestReceipt(row: LaunchEnvelope): Extract<TaskLaunchV2Receipt, { kind: "pendingSource" }> {
+function initialRequestReceipt(row: ReceiptEnvelope): Extract<TaskLaunchV2Receipt, { kind: "pendingSource" }> {
   const requestedRef = row.requestWitness?.requestedRef;
   if (typeof requestedRef !== "string" || !row.sourceDeadline)
     throw new Error("A project launch has no original source request");
@@ -289,7 +306,7 @@ function initialRequestReceipt(row: LaunchEnvelope): Extract<TaskLaunchV2Receipt
   };
 }
 
-async function requestLifecycle(db: Db, row: LaunchEnvelope): Promise<TaskLaunchLifecycle> {
+async function requestLifecycle(db: Db, row: ReceiptEnvelope): Promise<TaskLaunchLifecycle> {
   const { requestedRef, deadline } = initialRequestReceipt(row);
   const project = (
     receipt: TaskLaunchV2Receipt,
@@ -361,7 +378,7 @@ async function requestReceipt(db: Db, row: LaunchEnvelope): Promise<TaskLaunchV2
 
 /** Called only after the current project's launch authority has been checked. */
 export async function activeVersionedTaskLaunch(db: Db, projectId: string, taskId: string): Promise<TaskLaunchLifecycle | null> {
-  const [row] = await db.select({ envelope: taskLaunchRequests }).from(taskLaunchRequests)
+  const [row] = await db.select(receiptColumns).from(taskLaunchRequests)
     .leftJoin(taskLaunchIntents, eq(taskLaunchIntents.id, taskLaunchRequests.id))
     .where(and(
       eq(taskLaunchRequests.projectId, projectId), eq(taskLaunchRequests.taskId, taskId),
@@ -369,7 +386,7 @@ export async function activeVersionedTaskLaunch(db: Db, projectId: string, taskI
       sql`(${taskLaunchRequests.state} IN ('pending_source','held') OR ${taskLaunchRequests.state} = 'accepted'
         AND ${taskLaunchIntents.state} IN ('queued','preparing','run_bound','held'))`,
     )).limit(1);
-  return row ? requestLifecycle(db, row.envelope) : null;
+  return row ? requestLifecycle(db, row) : null;
 }
 
 export async function versionedTaskLaunchForUser(db: Db, requestId: string, userId: string) {
@@ -389,7 +406,7 @@ export async function versionedTaskLaunchForTokenWrite(db: Db, requestId: string
 }
 
 async function readVersionedTaskLaunch(db: Db, requestId: string, authorize: (projectId: string) => Promise<void>) {
-  const [row] = await db.select().from(taskLaunchRequests)
+  const [row] = await db.select(receiptColumns).from(taskLaunchRequests)
     .where(and(eq(taskLaunchRequests.id, requestId), eq(taskLaunchRequests.policyVersion, 2)));
   if (!row) return null;
   try {
