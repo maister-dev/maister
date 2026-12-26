@@ -1,12 +1,28 @@
 # Coding agent isolation on assigned execution hosts
 
-**Branch** `codex/multihost-agent-isolation` · **Created** 2026-12-20 · **Reviewed** 2026-12-22 · **Current base** `177e92cda01b66ce0c01026589dc09595b0497ed` (local master with PRs #78–80, company runner correction and C-09)
+**Branch** `codex/multihost-agent-isolation` · **Created** 2026-12-20 · **Reviewed** 2026-12-22 · **Current base** `a96ab9c77991d1049f3794a23b819ae0cea9a524` (master with R1, R2 and R4)
 
 **Status** Implementation in progress. Start with macOS. Linux has an independent implementation and acceptance phase. Checkboxes record verified tasks. The SDD and TDD rules below apply to all 44 tasks.
 
-**Implementation prerequisite met** [PR #80](https://github.com/maister-dev/maister/pull/80) merged `ai_output_repair_plan`. The isolation branch was rebased onto `b0620f5e3`. Its tree matches `892565c69471d283ba20f98df345f69ecc2247f4`. ADR-252, PostgreSQL 0544, SQLite v31 and Flow 3.18.0 are present.
+**Integration order.** [PR #80](https://github.com/maister-dev/maister/pull/80) brought in AI output repair, ADR-252, PostgreSQL 0544 and Flow 3.18.0. Master `32d7f9cf2` includes the R1 test infrastructure. Master `a96ab9c77` includes R2 and R4 through [PR #82](https://github.com/maister-dev/maister/pull/82) and [PR #83](https://github.com/maister-dev/maister/pull/83). The isolation stack carries the commits above the former R4 base `6f8f180d1`. Review isolation with `git --no-pager diff master...HEAD`. Recheck numbering, the test inventory, contracts and candidate evidence before merging isolation.
+
+**R1 test ownership.** Use individual PostgreSQL clones for independent cases and register transport and process cleanup ahead of clone disposal. The inspector has a dedicated authenticated Playwright project. The external integration gate checks both packaged transports, including the three isolation journeys per transport. Native Darwin and Linux suites have explicit owners outside normal Vitest discovery. Collection alone does not qualify a host.
 
 **Current checkpoint** 28 of 44 tasks are checked. The traceability matrix verifies 9 of 24 requirements at their stated boundaries. Required isolation stays off by default. C1–C4 cover contracts, policy and selected offline scenarios. C5 proves the restricted Codex route and direct project MCP while combined Web-to-Darwin company MCP stays open (`T19`). C6 has a signed developer archive and three supervisors on one Mac. C7 has a Linux harness and unprivileged Linux checks. C8 covers direct offline Flow commands, selected setup commands and operational Runs (including real idle-wake successor resume in `T35`). External `project_token` protected replay (`T34`), installed identity, additional owners, recovery and rollout still have open cases. The owner authorized continued development while installed acceptance is open. No activation, hosted dispatch or release.
+
+### Local verification on the former R2 and R4 stack
+
+The port keeps admission, host session creation, recovery and Run projections in their R4 modules. R2 driver ownership checks apply to both checkpoint and deletion. A PostgreSQL regression reproduced a lost owner at command issuance. The fixed transaction rolls back the checkpoint command before transport. During drain, agent and Flow previews retain the refusal reason and new protected launches are denied.
+
+Local checks ran incrementally. All 57 changed Web integration files passed across the focused runs and complete reruns of corrected suites, including 59 remote agent cases and 71 company context cases. Supervisor passed 628 unit and 216 selected integration cases. MCP passed 1,180 unit and 54 integration cases. The v31/v34 SQLite upgrade, old-reader refusal and reopen check passed against master. Developer Mac checks also covered the standalone Codex harness (5) and signed archive (4).
+
+After the R2 recovery changes, the 15 suites covering launch, recovery, Scratch and workbench operations passed 230 cases. The external gate passed all 572 cases across 39 suites and validated 53 primary IDs. Native Darwin passed 143 Supervisor and 42 Web cases. These counts overlap the file inventory above. The final R4 rebase preserved the production and test sources.
+
+At `77aff9d90`, GET and POST share package preparation outside the read-only settings snapshot. This fixes SQLSTATE 25006 when a preview resolves an installed agent. The two host recovery and MCP suites passed 11 cases, and five neighboring launch suites passed 53. Web passed 486 unit cases across 49 selected files. One production build passed all five changed Playwright specs (12 product scenarios and one authentication setup). The inventory resolves 852 primary IDs across 2,412 test files. Type checks, contract validation, requirement links and documentation structure passed. Scoped lint passed. Full Web lint retained 114 React findings in three unchanged Librarian and transcript files. The clean R4 base had the same 114 plus one launch popover finding. Supervisor and MCP lint passed.
+
+Keep C2, native Linux installation, separate physical hosts, S5.2 and T40 open. A release candidate still needs its own revision-bound evidence.
+
+### Evidence from earlier revisions
 
 **Local work since `29cc19e3f`.** The reviewed MCP profile and three protected session entry points remain opt-in. The signed installed-service gates still require an independent runner.
 
@@ -22,7 +38,7 @@
 
 ## Recommendation
 
-Build on the integrated master. Recover selected code and tests from the **local** `feature/isolated-execution-host` at `4c52f6b4fc59b315366dc8035225a120cd465a18`. Preserve its history and old plan as evidence. Take modules at that revision, including their later fixes. Record provenance in each port commit. Keep the current manager, command owners, host protocols, service layout and stores.
+Use the integrated base above. Recover selected code and tests from the **local** `feature/isolated-execution-host` at `4c52f6b4fc59b315366dc8035225a120cd465a18`. Preserve its history and old plan as evidence. Take modules at that revision, including their later fixes. Record provenance in each port commit. Keep the current manager, command owners, host protocols, service layout and stores.
 
 The first product outcome is a board user launching a coding agent against a real private repository on a selected Mac. Only the selected supervisor can reach it. The agent edits the intended worktree and can reach only the permitted network destinations. Web shows what was enforced, the actual diff and the outcome. Stop, checkpoint and restart preserve ownership until the host proves every descendant retired. If the host cannot enforce this policy, it must refuse the launch. Specify the boundary and its failure cases first. Keep installed macOS acceptance mandatory for release.
 
@@ -131,9 +147,9 @@ The middle revision is the verified tree after PR #80. Recheck before allocating
 
 | Registry | Master at `2c128eb92` | With repair at `892565c69` | Isolation |
 | --- | --- | --- | --- |
-| [Decision index](../../docs/decisions.md) and decision files | ADR-251 | ADR-252, AI output repair and session-aware rework | **ADR-253** if still free at T09. Update the index and decision body together. |
-| [Main PostgreSQL journal](../../web/lib/db/migrations/meta/_journal.json) | 0526–0540 external integrations, 0541–0543 remote operations and company grants | `0544_output_repair_and_rework_session`, index 544, snapshot `0544_snapshot.json` following 0543 | **0545** adds the policy and ownership guards. **0546** checks command expiry. Both follow 0544. Keep the Brain journal separate. |
-| [Supervisor SQLite](../../supervisor/src/host-state.ts) | v31 with v30 integrity and v31 company bindings | Still v31. Verification reuses `command_receipts`. | **v32** reserves native scopes. **v33** retains slots and private ACP checkpoint witnesses. Preserve older migrations and pilot-store refusal. |
+| [Decision index](../../docs/decisions.md) and decision files | ADR-251 | ADR-252, AI output repair and session-aware rework | [ADR-253](../../docs/decisions/adr-253.md) binds isolation to the assigned execution owner. |
+| [Main PostgreSQL journal](../../web/lib/db/migrations/meta/_journal.json) | 0526–0540 external integrations, 0541–0543 remote operations and company grants | `0544_output_repair_and_rework_session`, index 544, snapshot `0544_snapshot.json` following 0543 | **0545** adds the policy and ownership guards. **0546** checks command expiry. **0547** preserves revision floors and compaction guards. **0548** and **0549** cover cancelled setup and workspace run compaction. Keep the Brain journal separate. |
+| [Supervisor SQLite](../../supervisor/src/host-state/schema.ts) | v31 with v30 integrity and v31 company bindings | Still v31. Verification reuses `command_receipts`. | **v32** reserves native scopes. **v33** retains slots and private ACP checkpoint witnesses. **v34** persists MCP façade ownership. Preserve older migrations and pilot-store refusal. |
 | [Flow engine](../../web/lib/flows/engine-version.ts) | 3.17.0 | 3.18.0 for repair and rework declarations | Preserve 3.18.0 and older manifest semantics. Host isolation alone requires no new DSL version. |
 | [Host operations](../../runtime/execution-host-operations.json) | Catalog v1, 85 operations | Catalog v1, 86 operations including `verifyWorkspaceOutputs` with `session.output-verification.v1` | Negotiate an independent isolation capability. Keep the verifier's version and command identity intact. |
 | [Connector hello](../../runtime/execution-host-hello.ts) | Wire v1, up to 96 profile entries | Wire v1, up to 98 entries (69 methods, 23 unique workload tokens and 6 connector capabilities) | Recount the full offer against `MAX_HOST_OPERATIONS = 128`. Test the negotiated subset separately. |
