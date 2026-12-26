@@ -28,10 +28,7 @@ import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer"
 import { resetRegistrarStateForTests } from "@/lib/execution-host/registrar";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
 import { startPromptOwnerWorker } from "@/lib/execution-host/prompt-owner-recovery";
-import {
-  scratchPromptOwners,
-  isYieldedScratchTurn,
-} from "@/lib/scratch-runs/prompt-owner";
+import { isYieldedScratchTurn } from "@/lib/scratch-runs/prompt-owner";
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import { readCreateIntent } from "@/lib/execution-host/create-intent";
 import { completeOwnedScratchCreate } from "@/lib/scratch-runs/create-continuation";
@@ -43,7 +40,10 @@ import {
 } from "@/lib/scratch-runs/prompt-intent";
 import { appendScratchMessage } from "@/lib/scratch-runs/messages";
 import { redriveRunningScratchPrompt } from "@/lib/scratch-runs/dispatch-recovery";
-import { sendScratchPromptAndProjectEvents } from "@/lib/scratch-runs/events";
+import {
+  scratchPromptOwners,
+  sendScratchPromptAndProjectEvents,
+} from "@/lib/scratch-runs/events";
 import {
   failScratchMessageTurn,
   launchScratchRun,

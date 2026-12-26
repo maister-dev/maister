@@ -8,46 +8,21 @@ import type {
   RunnerResolutionTier,
   RunnerSnapshot,
 } from "@/lib/acp-runners/resolve";
-import type { StoredDeliveryPolicy } from "@/lib/runs/delivery-policy";
+import type {
+  LegacyPromotionMode,
+  StoredDeliveryPolicy,
+} from "@/lib/runs/delivery-policy";
 import type { ExecutionPolicy } from "@/lib/runs/execution-policy";
-import type { TaskExecutionChildProof } from "./qualification-types";
 import type { FlowPublicationGrant } from "@/lib/workbench-git/flow-publication-grant";
 import type { CompletionGrant } from "@/lib/auto-promotion/completion-policy";
-import type { TaskLaunchHostSelection } from "@/lib/execution-host/project-preference";
 
-export const TASK_LAUNCH_STATES = [
-  "queued",
-  "preparing",
-  "run_bound",
-  "held",
-  "cancelled",
-  "failed",
-  "settled",
-] as const;
-export type TaskLaunchState = (typeof TASK_LAUNCH_STATES)[number];
-export type TaskLaunchTokenOrigin = Readonly<{
-  version: 1;
-  kind: "token";
-  tokenId: string;
-  tokenKind: "project" | "user" | "agent" | "librarian";
-  projectId: string | null;
-  ownerUserId: string | null;
-  agentId: string | null;
-  boundRunId: string | null;
-  librarianTurnId: string | null;
-}>;
-export type TaskLaunchBasis =
-  | Readonly<{ kind: "manual"; userId: string }>
-  | Readonly<{
-      kind: "automatic";
-      qualificationId: string;
-      qualificationRevision: number;
-      qualificationInputDigest: string;
-      evidenceTarget: string;
-      evidenceSha: string;
-      origin?: TaskLaunchTokenOrigin;
-    }>
-  | Readonly<{ kind: "execution_child"; parent: TaskExecutionChildProof }>;
+export {
+  TASK_LAUNCH_STATES,
+  type TaskLaunchBasis,
+  type TaskLaunchReceipt,
+  type TaskLaunchState,
+  type TaskLaunchTokenOrigin,
+} from "./launch-receipt-types";
 
 export type TaskLaunchCancellationReceipt = Readonly<{
   version: 1;
@@ -206,7 +181,7 @@ type TaskLaunchSettingsBase = Readonly<{
   baseBranch: string;
   baseCommit: string | null;
   targetBranch: string;
-  promotionMode: "local_merge" | "rebase_merge" | "pull_request";
+  promotionMode: LegacyPromotionMode;
   autoPromote: boolean;
   deliveryPolicy: StoredDeliveryPolicy;
   executionPolicy: ExecutionPolicy;
@@ -268,54 +243,3 @@ export type TaskLaunchSettingsV2Snapshot = Omit<
   }>;
 export type TaskLaunchSettingsSnapshot =
   TaskLaunchSettingsV1Snapshot | TaskLaunchSettingsV2Snapshot;
-
-export type TaskLaunchReceipt = Readonly<{
-  schemaVersion: 1;
-  intentId: string;
-  taskId: string;
-  state: TaskLaunchState;
-  stateVersion: number;
-  basis: TaskLaunchBasis["kind"];
-  acceptedAt: string;
-  taskRevision: number;
-  inputRevision: number;
-  settingsDigest: string;
-  runId: string | null;
-  reason: string | null;
-  supersedesIntentId?: string;
-  runStatus?: string;
-  queuePosition?: number;
-  queueReason?: string;
-  executionHostSelection?: TaskLaunchHostSelection;
-  executionHostPlacement?: Readonly<{
-    savedDisplayName: string | null;
-    actual: Readonly<{
-      executionHostId: string;
-      displayName: string;
-      assignmentEpoch: number;
-    }> | null;
-  }>;
-  snapshot: Readonly<{
-    kind: "flow" | "agent";
-    workspace: "none" | "repo_read" | "worktree";
-    flowId: string | null;
-    flowRevisionId: string | null;
-    agentId: string | null;
-    runnerIds: readonly string[];
-    sessions?: ReadonlyArray<
-      Readonly<{
-        sessionName: string;
-        runnerId: string;
-        capabilityAgent: string;
-        model: string;
-      }>
-    >;
-    flowRefId?: string | null;
-    deliveryPolicy?: StoredDeliveryPolicy;
-    baseCommit: string | null;
-    targetBranch: string;
-    promotionMode: TaskLaunchSettingsSnapshot["promotionMode"];
-    autoPromote: boolean;
-  }>;
-  terminalOutcome?: "Done" | "Failed" | "Crashed" | "Abandoned";
-}>;

@@ -511,7 +511,7 @@ a missing/stale file is regenerated on the next node, and **correctness never
 depends on it** — a fresh, cleared, or resumed session reconstructs identical
 state from the ledger + worktree. `brain` is the ONE exception to the
 byte-identical-regeneration claim: it is a live-recall projection computed in
-`runner-graph.ts` and passed into `writeRunContext` as plain data (so
+`runner/attempt-lifecycle.ts` (via `runner-graph.ts`) and passed into `writeRunContext` as plain data (so
 `buildRunContext` stays pure), and its content can change with decay and new
 retains between rewrites; the terminal (post-loop) rewrite preserves the last ambient
 projection, so `run.json` does not drop `brain` at run end. The runner appends a
@@ -1046,8 +1046,12 @@ before card creation.
   [`../system-analytics/flow-studio.md`](flow-studio.md) + ADR-067.
 - Source (Implemented): `web/lib/config.schema.ts` (node/gate schema),
   `web/lib/config.ts` (`loadFlowManifest`),
-  `web/lib/flows/graph/compile.ts`, `web/lib/flows/graph/runner-graph.ts`,
+  `web/lib/flows/graph/compile.ts`, `web/lib/flows/graph/runner-graph.ts`
+  (state-machine facade) + `web/lib/flows/graph/runner/*` (`types.ts`,
+  `graph-utils.ts`, `hitl.ts`, `capabilities.ts`, `node-action.ts`,
+  `output-repair-loop.ts`, `output-repair-state.ts`, `output-repair-turn.ts`,
+  `post-action.ts`, `post-action-artifacts.ts`, `admission.ts`,
+  `attempt-lifecycle.ts`, `transitions.ts`, `terminal.ts`),
   `web/lib/flows/graph/ledger.ts`, `web/lib/flows/graph/gate-store.ts`,
-  `web/lib/flows/graph/gates-exec.ts`, `web/lib/db/schema.ts`
-  (`node_attempts`, `gate_results`).
-```
+  `web/lib/flows/graph/gates-exec.ts`, `web/lib/db/schema.ts` +
+  `web/lib/db/schema/run-attempts-outcomes.ts` (`node_attempts`, `gate_results`).

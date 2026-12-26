@@ -3087,4 +3087,117 @@ describe("supervisor operational integrity capture, advance, and verify endpoint
 
     expect(releaseGen0After.every((s) => s.deletedAt !== null)).toBe(true);
   }, 60_000);
+
+  it("blocks operational workspace quiescence on an accepted workspace.run workload before workspaceProcess.physicalKey is recorded", async () => {
+    const root = await realpath(
+      await mkdtemp(join(tmpdir(), "op-quiescence-accepted-")),
+    );
+
+    roots.push(root);
+    const stateDir = join(root, "state");
+    const wsDir = join(root, "ws");
+
+    await mkdir(wsDir, { recursive: true });
+    const state = openHostState({ stateDir });
+
+    states.push(state);
+    const runId = `run_${randomUUID().slice(0, 8)}`;
+    const assignmentId = randomUUID();
+    const workspaceId = `ws_${"a".repeat(32)}`;
+    const nowIso = new Date().toISOString();
+
+    state.setFence(runId, assignmentId, 1);
+    state.insertWorkspace({
+      id: workspaceId,
+      runId,
+      projectSlug: "proj-q",
+      kind: "directory",
+      path: wsDir,
+      realPath: wsDir,
+      repoPath: null,
+      runDir: join(root, "run-dir"),
+      contextMounts: null,
+      adoptedAt: nowIso,
+      releasedAt: null,
+    });
+    expect(state.checkOperationalWorkspaceQuiescence(workspaceId, "strict")).toEqual({
+      quiescent: true,
+    });
+
+    const commandId = randomUUID();
+
+    state.putReceipt(
+      {
+        commandId,
+        runId,
+        kind: "workspace.run",
+        assignmentId,
+        epoch: 1,
+        hostSessionId: null,
+        requestDigest: "d".repeat(64),
+        requestSchema: "maister.workspace.command.request.v1",
+        requestVersion: 2,
+        hostKey: state.hostKey,
+        eventId: null,
+        phase: "accepted",
+        httpStatus: 202,
+        body: {
+          workspacePhase: "accepted",
+          workspaceTarget: {
+            kind: "workspace",
+            handle: workspaceId,
+            generation: 1,
+          },
+        },
+        receivedAt: nowIso,
+        completedAt: null,
+      },
+      { kind: "new_work" },
+    );
+
+    expect(
+      state.checkOperationalWorkspaceQuiescence(workspaceId, "strict"),
+    ).toEqual({
+      quiescent: false,
+      reason: "workspace_workload_active",
+    });
+    expect(
+      state.checkOperationalWorkspaceQuiescence(workspaceId, "idle_session"),
+    ).toEqual({
+      quiescent: false,
+      reason: "workspace_workload_active",
+    });
+
+    state.putReceipt({
+      commandId,
+      runId,
+      kind: "workspace.run",
+      assignmentId,
+      epoch: 1,
+      hostSessionId: null,
+      requestDigest: "d".repeat(64),
+      requestSchema: "maister.workspace.command.request.v1",
+      requestVersion: 2,
+      hostKey: state.hostKey,
+      eventId: null,
+      phase: "completed",
+      httpStatus: 200,
+      body: {
+        workspacePhase: "completed",
+        workspaceTarget: {
+          kind: "workspace",
+          handle: workspaceId,
+          generation: 1,
+        },
+        workspaceProcessRetired: true,
+        result: { quiescence: "proved" },
+      },
+      receivedAt: nowIso,
+      completedAt: nowIso,
+    });
+
+    expect(state.checkOperationalWorkspaceQuiescence(workspaceId, "strict")).toEqual({
+      quiescent: true,
+    });
+  });
 });

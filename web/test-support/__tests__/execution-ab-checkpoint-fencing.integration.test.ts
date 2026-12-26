@@ -1,22 +1,24 @@
 import path from "node:path";
 
-import { afterAll, beforeAll, expect, it, onTestFinished } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 
 import { readAdapterPrompts } from "@/test-support/adapter-invocations";
 import { captureOwnedAdapterProcess } from "@/test-support/capture-supervisor-process-groups";
-import { poll } from "@/test-support/durable-workers-ledger";
+import { awaitInitialFlowPrompt, poll } from "@/test-support/durable-workers-ledger";
 import {
   invocationFromEnvironment,
   signalInvocationProcess,
 } from "@/test-support/process-invocation";
 import {
   startProductionFaultSuite,
+  type ProductionFaultFixture,
   type ProductionFaultSuite,
 } from "@/test-support/production-fault-fixture";
 import { buildProductionWeb } from "@/test-support/real-web";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 
 let suite: ProductionFaultSuite;
+let stack: ProductionFaultFixture;
 
 beforeAll(async () => {
   const logs =
@@ -31,13 +33,14 @@ afterAll(async () => {
   await suite?.stop();
 }, 90_000);
 
-it("P4: delayed checkpoint ACK reaches its original handler after successor epoch without a current-owner write", async () => {
-  const stack = await suite.startFixture({
+beforeEach(async ({ onTestFinished }) => {
+  stack = await suite.startFixture({
     fixtureArgs: ["--controlled-prompt"],
   });
-
   onTestFinished(() => stack.close());
+}, 120_000);
 
+it("P4: delayed checkpoint ACK reaches its original handler after successor epoch without a current-owner write", async () => {
   try {
     const admission = stack.proxy.arm(
       {
@@ -48,13 +51,17 @@ it("P4: delayed checkpoint ACK reaches its original handler after successor epoc
       "hold-request",
     );
     const runId = await stack.launchFlow();
+    const original = await awaitInitialFlowPrompt(stack.database.db, runId);
     const selected = await admission.awaitReached();
+
+    expect(selected.commandId).toBe(original.id);
+    expect(selected.assignmentEpoch).toBe(original.assignmentEpoch);
     const ack = stack.proxy.arm(
       {
         caseId: "P4-prompt-ACK",
         method: "POST",
         path: /^\/sessions\/[^/]+\/prompts$/,
-        commandId: selected.commandId!,
+        commandId: original.id,
       },
       "hold-response",
     );
@@ -64,7 +71,7 @@ it("P4: delayed checkpoint ACK reaches its original handler after successor epoc
         method: "GET",
         path: /^\/runtime-events$/,
         eventType: "session.command",
-        commandId: selected.commandId!,
+        commandId: original.id,
       },
       "hold-events",
     );
@@ -73,7 +80,7 @@ it("P4: delayed checkpoint ACK reaches its original handler after successor epoc
         caseId: "P4-old-receipt",
         method: "GET",
         path: /^\/commands\/[^/]+$/,
-        commandId: selected.commandId!,
+        commandId: original.id,
       },
       "block-receipts",
     );
@@ -257,7 +264,7 @@ it("P4: delayed checkpoint ACK reaches its original handler after successor epoc
         const result = await stack.database.pool.query<{
           application_state: string;
         }>("SELECT application_state FROM execution_commands WHERE id=$1", [
-          selected.commandId,
+          original.id,
         ]);
 
         return result.rows[0]?.application_state === "superseded" ? true : null;

@@ -1,0 +1,572 @@
+import "server-only";
+
+import type { AdapterId } from "@/lib/acp-runners/adapter-support";
+import type { RunnerSnapshot } from "@/lib/acp-runners/resolve";
+import type { CompanyAgentSessionContext } from "@/lib/agents/company-session-context";
+import type { EffectiveAgentDefinition } from "@/lib/agents/effective";
+import type { AgentMcpServer } from "@/lib/capabilities/agent-map";
+import type { agents, AgentTurn, Project } from "@/lib/db/schema";
+import type { Db as ExecutionDb } from "@/lib/execution-host/db";
+import type { captureTaskAgentPackage } from "@/lib/tasks/launch-agent-definition";
+import type { ConsensusDraftPayload } from "./launch-types";
+import type {
+  SessionCompanyWorkspace,
+  SessionDriverRun,
+} from "./session-workspace-prep";
+
+import { mkdir } from "node:fs/promises";
+
+import { and, eq, isNull } from "drizzle-orm";
+import pino from "pino";
+
+import { getAdapterSupportById } from "@/lib/acp-runners/adapter-support";
+import { lockVaultCutover } from "@/lib/agent-memory-vault/cutover";
+import {
+  stageInstallationAgentMemory,
+  stageProjectAgentMemory,
+} from "@/lib/agent-memory-vault/injection";
+import { buildCompanyAgentPrompt } from "@/lib/agents/company-session-context";
+import { agentFacadeMcpServerForRun } from "@/lib/agents/facade-mcp";
+import { operationalCompletionPrompt } from "@/lib/agents/launch-contract";
+import {
+  packageSkillMaterializationRoots,
+  resolveAgentProfileMcpServers,
+} from "@/lib/agents/profile-mcp";
+import {
+  connectedAgentMcpRefs,
+  retainedProjectAgentProfile,
+} from "@/lib/agents/project-instance-profile";
+import {
+  applyAgentMemoryForLaunch,
+  buildAgentPrompt,
+  consensusAgentDraftPrompt,
+  resolveStandaloneAgentAmbientBlock,
+} from "@/lib/agents/prompt-builder";
+import { operationalAgentRuntimePath } from "@/lib/agents/workspace-paths";
+import { assertNativeRunKnowledgeInputs } from "@/lib/brain/knowledge-execution-access";
+import {
+  materializeAdapterCapabilityHome,
+  materializeOperationalAdapterCapabilityHome,
+} from "@/lib/capabilities/adapter-home";
+import { workspacePackageSkillsPrompt } from "@/lib/capabilities/package-skills";
+import { agentProjectLinks, specialistRunLinks } from "@/lib/db/schema";
+import { MaisterError } from "@/lib/errors";
+import { hookEnvDefaults, resolveHooksConfig } from "@/lib/flows/hooks-config";
+import { retainRunMemoryAuthoring } from "@/lib/memory-authoring/run-context";
+import { formatMemoryAuthoringContext } from "@/lib/memory-authoring/settings";
+import { usesStructuredKnowledgeContext } from "@/lib/run-results/contract";
+import { nativeFindingsCompletionPrompt } from "@/lib/run-results/findings-prompt";
+import { readMediaQuestionVersion } from "@/lib/services/structured-ask-media";
+import { appendSpecialistAssignmentContextPrompt } from "@/lib/specialist-assignments/projection";
+
+const log = pino({
+  name: "agents-launch",
+  level: process.env.LOG_LEVEL ?? "info",
+});
+
+type Agent = typeof agents.$inferSelect;
+
+export type PromptAndCapabilitiesResult = Readonly<{
+  prompt: string;
+  ambientSnapshotId: string | null;
+  profileMcpServers: AgentMcpServer[];
+  hooksConfig: ReturnType<typeof resolveHooksConfig>;
+  packageSkillHome: Awaited<
+    ReturnType<typeof materializeAdapterCapabilityHome>
+  > | null;
+  projectProfile: ReturnType<typeof retainedProjectAgentProfile> | null;
+}>;
+
+export type AssemblePromptAndCapabilitiesArgs = Readonly<{
+  db: ExecutionDb;
+  run: SessionDriverRun;
+  runId: string;
+  assignmentId: string | null;
+  agent: Agent;
+  project: Project | undefined;
+  effective: EffectiveAgentDefinition;
+  snapshot: RunnerSnapshot;
+  workspace: "none" | "repo_read" | "worktree";
+  cwd: string | null;
+  companyContext: CompanyAgentSessionContext | null;
+  companyWorkspace: SessionCompanyWorkspace;
+  draftPayload: ConsensusDraftPayload | null;
+  agentTurn: AgentTurn | undefined;
+  overridePrompt: string | undefined;
+  packageCapture: {
+    current: Awaited<ReturnType<typeof captureTaskAgentPackage>> | null;
+  };
+  onStageChange: (stage: string) => void;
+}>;
+
+async function loadAgentPromptMemory(args: {
+  db: ExecutionDb;
+  run: SessionDriverRun;
+  runId: string;
+  assignmentId: string | null;
+  agent: Agent;
+  project: Project | undefined;
+  companyContext: CompanyAgentSessionContext | null;
+  agentTurn: AgentTurn | undefined;
+  overridePrompt: string | undefined;
+}): Promise<{
+  installationMemory: string | null;
+  memory: { legacy: string | null; vault: string | null };
+}> {
+  const {
+    db,
+    run,
+    runId,
+    assignmentId,
+    agent,
+    project,
+    companyContext,
+    agentTurn,
+    overridePrompt,
+  } = args;
+  const installationMemory =
+    companyContext?.installation && assignmentId && !agentTurn
+      ? await db.transaction((tx: ExecutionDb) =>
+          stageInstallationAgentMemory(
+            tx,
+            assignmentId,
+            runId,
+            Boolean(run.acpSessionId),
+          ),
+        )
+      : null;
+  const memory = companyContext
+    ? { legacy: null, vault: installationMemory }
+    : await db.transaction(async (tx: ExecutionDb) => {
+        if ((await lockVaultCutover(tx)) === null)
+          return {
+            legacy: await applyAgentMemoryForLaunch(
+              tx,
+              run,
+              project!.slug,
+              overridePrompt != null,
+            ),
+            vault: null,
+          };
+        if (agentTurn) return { legacy: null, vault: null };
+        if (!assignmentId)
+          throw new MaisterError(
+            "PRECONDITION",
+            "Agent memory requires an owned session",
+          );
+        const prepared = await stageProjectAgentMemory(
+          tx,
+          {
+            runId,
+            projectId: project!.id,
+            agentId: agent.id,
+            sessionKey: assignmentId,
+          },
+          Boolean(run.acpSessionId),
+        );
+
+        return {
+          legacy: null,
+          vault: prepared.mode === "vault" ? prepared.text : null,
+        };
+      });
+
+  return { installationMemory, memory };
+}
+
+async function resolveSessionProfileMcpServers(args: {
+  db: ExecutionDb;
+  runId: string;
+  project: Project | undefined;
+  effective: EffectiveAgentDefinition;
+  snapshot: RunnerSnapshot;
+  companyContext: CompanyAgentSessionContext | null;
+  projectProfile: ReturnType<typeof retainedProjectAgentProfile> | null;
+}): Promise<AgentMcpServer[]> {
+  const {
+    db,
+    runId,
+    project,
+    effective,
+    snapshot,
+    companyContext,
+    projectProfile,
+  } = args;
+  const connected =
+    project && projectProfile?.additionalMcpRefs.length
+      ? new Set(await connectedAgentMcpRefs(db, project.id))
+      : new Set<string>();
+
+  return companyContext
+    ? []
+    : resolveAgentProfileMcpServers({
+        db,
+        projectId: project!.id,
+        frozenTargets: projectProfile?.mcpTargets,
+        requiredMcpRefs:
+          projectProfile?.packageMcpRefs ??
+          effective.parsed.capabilityProfile?.mcps ??
+          [],
+        capabilityProfile: projectProfile
+          ? {
+              ...effective.parsed.capabilityProfile,
+              mcps: [
+                ...new Set([
+                  ...projectProfile.packageMcpRefs,
+                  ...projectProfile.sharedMcps.map((item) => item.refId),
+                  ...projectProfile.additionalMcpRefs.filter((ref) =>
+                    connected.has(ref),
+                  ),
+                ]),
+              ],
+            }
+          : (effective.parsed.capabilityProfile ?? undefined),
+        capabilityAgent: snapshot.capabilityAgent,
+        execTrust: effective.execTrust,
+        runId,
+      });
+}
+
+export async function assemblePromptAndCapabilities(
+  args: AssemblePromptAndCapabilitiesArgs,
+): Promise<PromptAndCapabilitiesResult> {
+  const {
+    db,
+    run,
+    runId,
+    assignmentId,
+    agent,
+    project,
+    effective,
+    snapshot,
+    workspace,
+    cwd,
+    companyContext,
+    companyWorkspace,
+    draftPayload,
+    agentTurn,
+    overridePrompt,
+    packageCapture,
+    onStageChange,
+  } = args;
+
+  onStageChange("prompt");
+  if (usesStructuredKnowledgeContext(run))
+    await assertNativeRunKnowledgeInputs(db, runId);
+  const { installationMemory, memory } = await loadAgentPromptMemory({
+    db,
+    run,
+    runId,
+    assignmentId,
+    agent,
+    project,
+    companyContext,
+    agentTurn,
+    overridePrompt,
+  });
+  const projectProfile =
+    !companyContext && run.projectAgentProfile
+      ? retainedProjectAgentProfile(run.projectAgentProfile, {
+          projectId: project!.id,
+          agentId: agent.id,
+          packageInstallId: effective.packageInstallId,
+        })
+      : null;
+
+  if (projectProfile)
+    log.info(
+      {
+        runId,
+        agentId: projectProfile.agentId,
+        packageInstallId: projectProfile.packageInstallId,
+        linkRevision: projectProfile.linkRevision,
+        promptOrigin: projectProfile.promptOrigin,
+        personaSha256: projectProfile.promptSha256,
+      },
+      "project agent persona resolved",
+    );
+  const ambient =
+    overridePrompt === undefined && !run.acpSessionId && !agentTurn
+      ? await resolveStandaloneAgentAmbientBlock({
+          db,
+          runId,
+          run,
+          projectSlug: project?.slug ?? null,
+          companyContext,
+        })
+      : null;
+  const basePrompt = companyContext
+    ? [
+        buildCompanyAgentPrompt(companyContext),
+        installationMemory,
+        ambient?.promptBlock,
+      ]
+        .filter(Boolean)
+        .join("\n\n")
+    : await buildAgentPrompt(
+        db,
+        effective.parsed,
+        run,
+        memory?.legacy,
+        memory?.vault,
+        ambient?.promptBlock,
+      );
+  const selectedPrompt =
+    overridePrompt === undefined
+      ? draftPayload
+        ? consensusAgentDraftPrompt(basePrompt, draftPayload)
+        : basePrompt
+      : memory?.vault && !agentTurn
+        ? [memory.vault, overridePrompt].join("\n\n")
+        : overridePrompt;
+  const completionPrompt = nativeFindingsCompletionPrompt(
+    run.resultContract,
+    operationalCompletionPrompt(run, selectedPrompt),
+  );
+
+  // RD7: the agent's capability_profile.mcps resolve through the existing
+  // platform/project catalog (precedence + exec-trust stdio gate) and ride
+  // createSession alongside the facade.
+  const contextPrompt = usesStructuredKnowledgeContext(run)
+    ? await appendSpecialistAssignmentContextPrompt(
+        db,
+        runId,
+        null,
+        completionPrompt,
+      )
+    : completionPrompt;
+  const profileMcpServers = await resolveSessionProfileMcpServers({
+    db,
+    runId,
+    project,
+    effective,
+    snapshot,
+    companyContext,
+    projectProfile,
+  });
+
+  // ADR-108 (M40): explicit agent guardrail hooks. Agent runs carry no
+  // execution-policy preset, so there is no `unattended` auto-arm — only what
+  // the agent definition declares (undefined when it declares none). Resolved
+  // once so it can be both logged and threaded; resolver stays pure. NOTE:
+  // resolved-and-sent ≠ enforced — the supervisor interceptor lands in Phase 2;
+  // until then the session body is accept-and-ignore.
+  const hooksConfig = resolveHooksConfig({
+    hooks: effective.parsed.hooks ?? undefined,
+    preset: undefined,
+    defaults: hookEnvDefaults(),
+  });
+
+  if (hooksConfig) {
+    log.debug(
+      { runId, rules: Object.keys(hooksConfig) },
+      "guardrail hooks resolved (enforcement: Phase 2)",
+    );
+  }
+
+  onStageChange("capability_materialization");
+  await packageCapture.current?.assertCurrentPath();
+  const packageSkillRoots = cwd
+    ? await packageSkillMaterializationRoots(effective, db, run.projectId)
+    : [];
+
+  log.debug(
+    {
+      runId,
+      agentId: agent.id,
+      projectId: project?.id ?? null,
+      companyId: run.companyId ?? null,
+      packageInstallId: effective.packageInstallId,
+      installedPath: effective.installedPath,
+      skillRoots: packageSkillRoots,
+      skillRootCount: packageSkillRoots.length,
+      adapterId: snapshot.adapter,
+      workspace,
+    },
+    "standalone agent package capability inventory resolved",
+  );
+  const redirectsHome =
+    run.agentKind === "operational" &&
+    getAdapterSupportById(snapshot.adapter as AdapterId)?.materialization
+      ?.mode === "home-redirect";
+  const capabilityRoot =
+    cwd && redirectsHome
+      ? (companyWorkspace?.runtimePath ??
+        (project ? operationalAgentRuntimePath(project.slug, runId) : null))
+      : cwd;
+
+  if (capabilityRoot && packageSkillRoots.length > 0 && redirectsHome)
+    await mkdir(capabilityRoot, { recursive: true });
+  const capabilityHomeInput = {
+    agent: snapshot.adapter as AdapterId,
+    worktreePath: cwd,
+    runId,
+    installedPaths: packageSkillRoots,
+    ...(!companyContext &&
+    effective.parsed.capabilityProfile?.skills !== undefined
+      ? { selectedSkills: effective.parsed.capabilityProfile.skills }
+      : {}),
+  };
+  const packageSkillHome =
+    !cwd || !capabilityRoot || packageSkillRoots.length === 0
+      ? null
+      : run.agentKind === "operational"
+        ? await materializeOperationalAdapterCapabilityHome({
+            ...capabilityHomeInput,
+            worktreePath: cwd,
+            runtimePath: capabilityRoot,
+          })
+        : await materializeAdapterCapabilityHome({
+            ...capabilityHomeInput,
+            worktreePath: cwd,
+          });
+  const skillPrompt =
+    packageSkillHome && cwd
+      ? await workspacePackageSkillsPrompt(cwd, runId)
+      : "";
+  const promptWithSkills =
+    skillPrompt && !contextPrompt.startsWith(`${skillPrompt}\n\n`)
+      ? `${skillPrompt}\n\n${contextPrompt}`
+      : contextPrompt;
+  const [knowledgeGrant] =
+    !companyContext && effective.parsed.platformMcp && project?.brainEnabled
+      ? await db
+          .select({
+            read: agentProjectLinks.canReadBrain,
+            write: agentProjectLinks.canWriteBrain,
+          })
+          .from(agentProjectLinks)
+          .where(
+            and(
+              eq(agentProjectLinks.projectId, project.id),
+              eq(agentProjectLinks.agentId, agent.id),
+              eq(agentProjectLinks.enabled, true),
+            ),
+          )
+          .limit(1)
+      : [];
+  const entitled =
+    ambient?.promptBlock ||
+    knowledgeGrant?.read ||
+    knowledgeGrant?.write ||
+    (effective.parsed.platformMcp &&
+      companyContext?.installation?.scopes.includes("knowledge:read"));
+  const prompt = entitled
+    ? `${formatMemoryAuthoringContext(await retainRunMemoryAuthoring(db, runId))}\n\n${promptWithSkills}`
+    : promptWithSkills;
+
+  if (packageCapture.current) {
+    await packageCapture.current.release();
+    packageCapture.current = null;
+  }
+
+  return {
+    prompt,
+    ambientSnapshotId: ambient?.snapshotId ?? null,
+    profileMcpServers,
+    hooksConfig,
+    packageSkillHome,
+    projectProfile,
+  };
+}
+
+export async function buildAgentFacadeMcpServers(args: {
+  run: SessionDriverRun;
+  runId: string;
+  effective: EffectiveAgentDefinition;
+  snapshot: RunnerSnapshot;
+  assignmentId: string;
+  addressedWorkspace: { id: string } | undefined;
+  companyContext: CompanyAgentSessionContext | null;
+  secret: string;
+  queryDb: ExecutionDb;
+}): Promise<AgentMcpServer[]> {
+  const {
+    run,
+    runId,
+    effective,
+    snapshot,
+    assignmentId,
+    addressedWorkspace,
+    companyContext,
+    secret,
+    queryDb,
+  } = args;
+
+  if (!effective.parsed.platformMcp) return [];
+  const facadeServer = await agentFacadeMcpServerForRun(
+    queryDb,
+    runId,
+    secret,
+    companyContext
+      ? addressedWorkspace
+        ? "company"
+        : undefined
+      : "project-run",
+  );
+
+  if (!facadeServer)
+    throw new MaisterError(
+      "PRECONDITION",
+      `Agent Run ${runId} requires the MAIster MCP facade. Build it with pnpm --filter @maister/mcp build or set MAISTER_MCP_FACADE_COMMAND.`,
+    );
+
+  if (!companyContext?.installation) {
+    let mediaOwner: "task" | "specialist" | undefined;
+
+    if (
+      run.projectId &&
+      run.taskId &&
+      process.env.MAISTER_R3_TASK_FILE_QUESTIONS === "1"
+    )
+      mediaOwner = "task";
+    if (
+      (run.projectId || run.companyId) &&
+      !run.taskId &&
+      run.agentKind === "operational" &&
+      process.env.MAISTER_R3_SPECIALIST_FILE_QUESTIONS === "1"
+    ) {
+      const [appointment] = await queryDb
+        .select({ runId: specialistRunLinks.runId })
+        .from(specialistRunLinks)
+        .where(
+          and(
+            eq(specialistRunLinks.runId, runId),
+            isNull(specialistRunLinks.workId),
+          ),
+        )
+        .limit(1);
+
+      if (appointment) mediaOwner = "specialist";
+    }
+    if (
+      mediaOwner &&
+      (await readMediaQuestionVersion(queryDb, assignmentId, snapshot, {
+        domain: mediaOwner,
+      }))
+    )
+      return [
+        {
+          ...facadeServer,
+          env: {
+            ...facadeServer.env,
+            MAISTER_NATIVE_MEDIA_ASK_OWNER: mediaOwner,
+          },
+        },
+      ];
+
+    return [facadeServer];
+  }
+
+  return [
+    {
+      ...facadeServer,
+      env: {
+        ...facadeServer.env,
+        MAISTER_MCP_TOOLSET: "installation",
+        MAISTER_INSTALLATION_SCOPES:
+          companyContext.installation.scopes.join(","),
+      },
+    },
+  ];
+}

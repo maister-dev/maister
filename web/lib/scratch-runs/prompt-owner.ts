@@ -21,6 +21,7 @@ import {
   type AcpContextFailureReason,
 } from "../../../runtime/acp-context-failure";
 
+import { applyRecordedPackageTurn, type PackageTurn } from "./package-turn";
 import {
   markScratchQuestionDelivered,
   settleScratchQuestion,
@@ -65,11 +66,7 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-type PackageTurn = Readonly<{
-  localPackageId: string;
-  postprocessActionId: string;
-  lockGeneration: string;
-}>;
+type WakeQueuedScratchDispatch = (db: Db, runId: string) => void;
 
 export type ScratchPromptOwner =
   | Readonly<{ variant: "initial" }>
@@ -258,6 +255,7 @@ export async function prepareScratchPrompt(input: {
   ref: ScratchOwnerRef;
   command: Readonly<ExecutionCommand>;
   outcome: PromptOwnerOutcome;
+  wakeQueuedScratchDispatch: WakeQueuedScratchDispatch;
 }): Promise<PreparedPromptOwner> {
   const { ref, command, outcome } = input;
   const packageTurn =
@@ -394,25 +392,29 @@ export async function prepareScratchPrompt(input: {
     // turn, and the owner application awaits this hook (C27). The queued row
     // is durable, so a process that dies first leaves it for the next send.
     afterCommit: async () => {
-      const { applyRecordedPackageTurn, wakeQueuedScratchDispatch } =
-        await import("./service");
-
       if (packageTurn) {
         await applyRecordedPackageTurn(input.db, ref.runId, packageTurn);
 
         return;
       }
-      wakeQueuedScratchDispatch(input.db, ref.runId);
+      input.wakeQueuedScratchDispatch(input.db, ref.runId);
     },
   };
 }
 
-export const scratchPromptOwners: PromptOwnerRegistry =
-  createPromptOwnerRegistry([
+export function createScratchPromptOwners(
+  wakeQueuedScratchDispatch: WakeQueuedScratchDispatch,
+): PromptOwnerRegistry {
+  return createPromptOwnerRegistry([
     definePromptOwnerAdapter("scratch_message", async (context) =>
-      prepareScratchPrompt({ ...context, ref: context.owner.ref }),
+      prepareScratchPrompt({
+        ...context,
+        ref: context.owner.ref,
+        wakeQueuedScratchDispatch,
+      }),
     ),
   ]);
+}
 
 export class ScratchPromptContinuationPending extends MaisterError {
   constructor(commandId: string, cause: unknown) {
@@ -476,13 +478,11 @@ export async function waitForScratchPrompt(
   db: Db,
   client: BoundClient,
   commandId: string,
+  owners: PromptOwnerRegistry,
   signal?: AbortSignal,
 ): Promise<ScratchPromptResult | null> {
   try {
-    return await client.waitForPrompt(
-      { commandId },
-      { owners: scratchPromptOwners, signal },
-    );
+    return await client.waitForPrompt({ commandId }, { owners, signal });
   } catch (cause) {
     const [command] = await db
       .select({

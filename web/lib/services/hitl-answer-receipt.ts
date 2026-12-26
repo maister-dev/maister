@@ -1,7 +1,7 @@
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
-import type { HitlActor } from "@/lib/services/hitl";
+import type { HitlActor } from "./hitl/types";
 import type { HitlRequest } from "@/lib/db/schema";
 
 import { randomUUID } from "node:crypto";

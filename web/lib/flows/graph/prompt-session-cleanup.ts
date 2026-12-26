@@ -16,6 +16,38 @@ import {
 } from "@/lib/db/schema";
 import { PromptOwnerInvariantError } from "@/lib/execution-host/prompt-owners";
 
+import {
+  assertFlowDriverClaim,
+  assertFlowDriverCommit,
+  FlowDriverClaimLost,
+  type FlowDriverClaim,
+} from "./driver-claim";
+
+/** A retained delete is independently deliverable after issuance. Fence both
+ * admission and commit on the root client, even on the same assignment epoch. */
+export async function deleteFlowPromptSession(
+  client: BoundClient,
+  sessionId: string,
+  claim: FlowDriverClaim | undefined,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  if (!claim) {
+    await client.deleteSession(sessionId);
+
+    return;
+  }
+  await client.deleteSession(sessionId, {
+    assertCommit: async (tx) => {
+      if (signal?.aborted) throw new FlowDriverClaimLost(claim);
+      await assertFlowDriverClaim(tx, claim);
+    },
+    onIssued: async (tx) => {
+      if (signal?.aborted) throw new FlowDriverClaimLost(claim);
+      await assertFlowDriverCommit(tx, claim);
+    },
+  });
+}
+
 /** Resume the post-application cleanup lost with a caller's stack. The exact
  * source incarnation is authoritative; never delete today's logical session
  * by looking up only the run/session name after a successor has replaced it.
@@ -24,6 +56,8 @@ export async function closeAppliedFlowPromptSession(
   db: Db,
   client: BoundClient,
   commandId: string,
+  claim?: FlowDriverClaim,
+  signal?: AbortSignal,
 ): Promise<void> {
   const [command] = await db
     .select()
@@ -72,7 +106,7 @@ export async function closeAppliedFlowPromptSession(
     throw new PromptOwnerInvariantError("flow_prompt_cleanup_incarnation");
   if (["exited", "crashed", "lost", "deleted"].includes(incarnation.state))
     return;
-  await client.deleteSession(command.targetSessionId);
+  await deleteFlowPromptSession(client, command.targetSessionId, claim, signal);
 }
 
 /** ADR-175: did `command` run under a generation that has since been retired,

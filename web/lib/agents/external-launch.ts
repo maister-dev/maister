@@ -1,27 +1,27 @@
 import "server-only";
 
-import type { RunnerResolution } from "@/lib/acp-runners/resolve";
 import type { Db } from "@/lib/execution-host/db";
 import type { ExtCtx } from "@/lib/tokens/ext-handler";
-import type { BindingTarget } from "./binding-review";
-import type { LoadedAgentContext } from "./launch";
 
 import { and, eq, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import pino from "pino";
 
-import { bindingChanged, lockBindingImpact } from "./binding-review";
-import { assertExternalRetryAuthority } from "./retry-ownership";
+import { bindingChanged } from "./binding-review";
 import { withAllocationLock } from "./event-claims";
 import {
-  agentLaunchRevision,
   previewAgentRuntime,
   publicAgentConfiguration,
-  resolveExternalRunner,
 } from "./external-catalog";
+import {
+  assertExternalAgentDispatch,
+  externalAgentRevision,
+  fenceExternalAgent,
+  inspectExternalAgentRuntime,
+} from "./external-dispatch-guard";
 import { agentError } from "./external-http";
-import { isAgentLaunchError, launchAgentRun, loadAgentContext } from "./launch";
+import { launchAgentRun } from "./launch";
 
 import { getDb } from "@/lib/db/client";
 import { tasks, taskLaunchRequests } from "@/lib/db/schema";
@@ -84,49 +84,7 @@ const issuer = (actor: ExtCtx["actor"]) => {
   };
 };
 
-function revision(context: LoadedAgentContext, runner: RunnerResolution) {
-  const { link, effective } = context;
-
-  return agentLaunchRevision(
-    effective,
-    {
-      linkId: link.id,
-      linkRevision: link.linkRevision,
-      schedulesRevision: link.schedulesRevision,
-      config: link.config,
-    },
-    true,
-    runner.runnerId,
-    contentDigest(runner.runnerSnapshot),
-  );
-}
-
-async function inspectRuntime(db: Db, target: BindingTarget, expected: string) {
-  const context = await loadAgentContext(db, {
-    ...target,
-    trigger: { source: "manual" },
-  });
-  const { policy, resolution } = await resolveExternalRunner(db, context);
-
-  if (revision(context, resolution) !== expected) bindingChanged();
-
-  return { context, policy, resolution };
-}
-
-async function fence(tx: Db, target: BindingTarget, expected: string) {
-  await lockBindingImpact(tx, target);
-  await tx.execute(
-    sql`SELECT id FROM platform_runtime_settings WHERE id='singleton' FOR SHARE`,
-  );
-  const current = await inspectRuntime(tx, target, expected);
-
-  await tx.execute(
-    sql`SELECT id FROM platform_acp_runners WHERE id=${current.resolution.runnerId} FOR SHARE`,
-  );
-  const { resolution } = await resolveExternalRunner(tx, current.context);
-
-  if (revision(current.context, resolution) !== expected) bindingChanged();
-}
+export { assertExternalAgentDispatch };
 
 export async function assertExternalAgentIntent(db: Db, intentId: string) {
   const {
@@ -151,61 +109,11 @@ export async function assertExternalAgentIntent(db: Db, intentId: string) {
     ["agents:launch", "runs:launch"],
     ["launchRun"],
   );
-  await fence(
+  await fenceExternalAgent(
     db,
     { projectId, agentId: id.parse(op.agent_id) },
     id.parse(op.revision),
   );
-}
-
-export async function assertExternalAgentDispatch(
-  db: Db,
-  runId: string,
-): Promise<void> {
-  await db.transaction(async (tx) => {
-    const {
-      rows: [retry],
-    } = await tx.execute<{ id: string }>(
-      sql`SELECT id FROM agent_retry_intents WHERE created_run_id=${runId}`,
-    );
-
-    if (retry) await assertExternalRetryAuthority(tx, retry.id);
-    const {
-      rows: [row],
-    } =
-      await tx.execute(sql`SELECT r.project_id,r.source_agent_id,o.actor_user_id,
-      substring(o.integration_scope_key from 7) AS token_id,o.projection->>'agentRevision' AS revision,t.project_id AS binding
-      FROM runs r JOIN external_operations o ON o.project_id=r.project_id AND o.operation_kind='externalAgentLaunch'
-      AND ((o.native_receipt_kind='run' AND o.native_receipt_id=r.id)
-      OR (o.native_receipt_kind='task_launch' AND o.native_receipt_id=r.task_launch_intent_id))
-      LEFT JOIN project_tokens t ON t.id=substring(o.integration_scope_key from 7)
-      WHERE r.id=${runId}`);
-
-    if (!row) return;
-    const projectId = id.parse(row.project_id);
-
-    await lockPublicProjectAuthority(
-      tx,
-      {
-        kind: row.binding ? "U" : "P",
-        tokenId: id.parse(row.token_id),
-        ownerUserId: id.parse(row.actor_user_id),
-      },
-      projectId,
-      ["agents:launch"],
-      ["launchRun"],
-    );
-    try {
-      await fence(
-        tx,
-        { projectId, agentId: id.parse(row.source_agent_id) },
-        id.parse(row.revision),
-      );
-    } catch (error) {
-      if (isAgentLaunchError(error)) bindingChanged();
-      throw error;
-    }
-  });
 }
 
 function handoff(slug: string) {
@@ -319,11 +227,12 @@ export async function agentStartResponse(
         const input = parsed.data;
         const task = "taskId" in input ? input : null;
         const inspect = async (connection: Db) => {
-          const { context: current, policy } = await inspectRuntime(
-            connection,
-            target,
-            input.effectiveRevision,
-          );
+          const { context: current, policy } =
+            await inspectExternalAgentRuntime(
+              connection,
+              target,
+              input.effectiveRevision,
+            );
 
           if (
             !task &&
@@ -433,7 +342,7 @@ export async function agentStartResponse(
                   ["runs:launch"],
                   ["launchRun"],
                 );
-              await fence(tx, target, input.effectiveRevision);
+              await fenceExternalAgent(tx, target, input.effectiveRevision);
               const { httpStatus, ...receipt } = await bindExternalOperation(
                 tx,
                 claim,
@@ -521,7 +430,8 @@ export async function agentStartResponse(
                   bind: async (tx, nativeId, current, runner) => {
                     if (
                       nativeId !== runId ||
-                      revision(current, runner) !== input.effectiveRevision
+                      externalAgentRevision(current, runner) !==
+                        input.effectiveRevision
                     )
                       bindingChanged();
                     await bind(tx, nativeId);

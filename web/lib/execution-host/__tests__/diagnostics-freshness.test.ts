@@ -31,14 +31,14 @@ const FRESHNESS_CLASSES: Record<string, FreshnessClass> = {
   "app/(app)/settings/page.tsx": "fresh",
   "app/api/admin/acp-runners/route.ts": "fresh",
   "app/api/admin/acp-runners/[runnerId]/route.ts": "fresh",
+  "lib/agents/admission.ts": "fresh",
   "lib/agents/company-agent-launch.ts": "fresh",
   "lib/agents/company-flow-launch.ts": "fresh",
   "lib/agents/company-remote-workspace.ts": "fresh",
-  "lib/agents/launch.ts": "fresh",
   "lib/execution-host/client.ts": "fresh",
   "lib/execution-host/owned-session-create.ts": "fresh",
   "lib/execution-host/registrar.ts": "fresh",
-  "lib/flows/graph/runner-graph.ts": "fresh",
+  "lib/flows/graph/runner/capabilities.ts": "fresh",
   "lib/services/runs.ts": "fresh",
 };
 

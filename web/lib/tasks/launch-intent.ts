@@ -5,6 +5,7 @@ import type { TaskLaunchServerSource } from "./launch-server-source";
 import type { ProjectAction } from "@/lib/authz";
 import type { DomainEventActor } from "@/lib/domain-events/outbox";
 import type { Db } from "@/lib/execution-host/db";
+import type { TaskLaunchAuditContext } from "./launch-receipt-types";
 import type { InteractiveTaskLaunchPrincipal } from "./admission-types";
 import type {
   TaskLaunchReceipt,
@@ -166,9 +167,7 @@ export type LaunchAcceptanceAuthority = Readonly<{
   recordSuccessAudit?: (db: Db, receipt: TaskLaunchReceipt) => Promise<void>;
 }>;
 
-export type TaskLaunchAuditContext = Readonly<{
-  recordSuccessAudit: (db: Db, receipt: TaskLaunchReceipt) => Promise<void>;
-}>;
+export type { TaskLaunchAuditContext };
 
 export function taskLaunchPayloadDigest(
   authority: LaunchAcceptanceAuthority,

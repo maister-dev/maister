@@ -1410,7 +1410,7 @@ existing permanent command tombstone and cannot reactivate that command. The
 existing private state directory and Node 24 runtime provide storage and gating;
 no new service, mount, environment variable or port is required.
 
-The file carries a `PRAGMA user_version` (currently 29)
+The file carries a `PRAGMA user_version` (currently 31)
 that gates in-place migrations at open: a version-0 store (inline
 `UNIQUE (run_id, real_path)`, which blocked re-adoption after a release) is
 rebuilt under the partial index with every row kept; a fresh store starts at
@@ -1484,12 +1484,14 @@ supervisor/
 ├── vitest.workspace.ts            # unit | integration split
 ├── src/
 │   ├── main.ts                    # Fastify boot, pino logger, graceful shutdown
-│   ├── http-api.ts                # 6 routes + error handler (zod → 409, SupervisorError → status)
+│   ├── http-api.ts                # Fastify route composition barrel + re-exported helpers
+│   ├── http-api/                  # domain route registrars, command runner, prompt engine, session-create, diagnostics-probe, context, types
 │   ├── spawn.ts                   # child_process.spawn dispatch; line-buffered stdout
 │   ├── heartbeat.ts               # exit/error → session.exited/crashed + orphan watcher
 │   ├── cost.ts                    # lenient JSON-parse → usage.recorded event
 │   ├── registry.ts                # in-memory Map + per-session event ring buffer
-│   ├── host-state.ts              # (Implemented — ADR-166) node:sqlite state store: identity, fences, handles, receipts
+│   ├── host-state.ts              # (Implemented — ADR-166) public barrel & openHostState entrypoint over node:sqlite store
+│   ├── host-state/                # SQLite schema/migrations, context, bindings, fences-and-processes, outbox, pruner, receipts, runtime-files-and-objects, workspaces, types
 │   ├── execution-fence.ts         # (Implemented — ADR-166) envelope fence rules + lower-epoch eviction
 │   ├── command-receipts.ts        # (Implemented — ADR-166) receipt lookup / replay / in-flight join
 │   ├── workspace-registry.ts      # (Implemented — ADR-166) POST /workspaces/adopt validation + handle resolution

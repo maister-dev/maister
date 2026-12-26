@@ -481,7 +481,7 @@ focused rerun succeeds. Use `pnpm test:stage-ab-lane` and
 `pnpm test:external-collection` to check the owners and rejection controls.
 
 The Linux inventory has 84 Web A/B files, 39 External, 742 remainder,
-ten isolation and one preflight. Darwin omits the Linux driver. Recompute
+eleven isolation and one preflight. Darwin omits the Linux driver. Recompute
 these numbers with `pnpm --silent test:inventory` when adding suites.
 Use `pnpm validate:requirements` for all registered groups, including groups
 outside the two standalone validation scripts. In CI the documentation
@@ -1288,11 +1288,18 @@ The runner passes exactly its selected file list to Vitest and
 `validateLaneReport`. The validator rejects absent, duplicate, unexpected,
 empty, skipped and failed suites or cases. The `--shard` selector applies to
 the Web lane. macOS isolation runs `--part 1/6` through `--part 6/6` serially
-on separate VMs. A full macOS `isolation` run selects all nine suites.
+on separate VMs. A full macOS `isolation` run selects all ten suites.
 The hosted Intel profile sets `MAISTER_PROJECTION_CONCURRENCY=1` to reduce
 background use of the shared database pool during foreground calls.
 
-The macOS split keeps each owning suite whole. Part 5 runs the upload,
+The macOS split keeps each owning suite whole. The W06/W08 wait cases share
+part 3's Web build with the durable workers. The wait suite uses a dedicated
+PostgreSQL container with a volume and a fresh database per case. It verifies
+the parked Run after the preparation prompt is applied, before the signal or
+stop scenario begins. In part 2, D2a and D2b arm the proxy before launch and
+start the request deadline once the Run's first session create is durable.
+The held request or ACK must match that command ID and assignment epoch.
+Part 5 runs the upload,
 receipt and replay partitions. Part 6 runs AT-16 kernel isolation and P4
 checkpoint fencing. Every Intel part uses the `cold-no-maps` profile to
 compile production Web with `TURBO_TASKS_AVAILABLE_PARALLELISM=2` while the
@@ -1315,8 +1322,8 @@ and Web process.
 | Part | Owning suites | Required cases |
 | --- | --- | --- |
 | 1 | Process cleanup | 15 |
-| 2 | Process death | 8 |
-| 3 | Durable-worker boot, durable-worker concurrency, capability finalization | 10 + 3 + 1 = 14 |
+| 2 | Process death | 6 |
+| 3 | Condition waits, durable-worker boot, durable-worker concurrency, capability finalization | 2 + 10 + 3 + 1 = 16 |
 | 4 | Scratch dispatch | 10 |
 | 5 | Upload, receipt and replay partitions | 5 |
 | 6 | AT-16 kernel isolation and P4 checkpoint fencing | 4 + 1 = 5 |
@@ -1338,7 +1345,7 @@ including runtime cleanup and all uploads. It downloads the six validated
 report artifacts and rejects missing or duplicate stages, altered hashes, wrong source/run,
 non-Intel or wrong-Node evidence, failures/skips, cleanup failure, or incomplete
 case-name sets. Its `execution-isolation-combined` artifact records six separate
-preflights and the exact disjoint nine-suite/57-case union. Failed aggregation
+preflights and the exact disjoint ten-suite/57-case union. Failed aggregation
 retains a failed receipt; a green part cannot substitute for a missing part.
 The actual hosted duration and remaining headroom still require inspection of
 all six jobs and their timing diagnostics after owner push.
@@ -1384,18 +1391,21 @@ receipt is logged. This job does not collect V8 coverage; other jobs and the
 Linux driver environment retain their existing configuration. These semantics
 follow the [pinned Node module-cache contract](https://nodejs.org/download/release/v24.19.0/docs/api/module.html#module-compile-cache).
 
-The 15-minute setup step allocates 540 of its 780 startup seconds to the
-first `colima start`, including a possible guest restart during Docker setup.
-Recovery is allowed once before `READY` for a startup timeout with a
-Lima guest SSH warning about a DHCP lease deadline (stopping the profile with
-a 45-second bound first), a startup timeout after Colima restarts its guest
-during Docker startup without reaching `READY` again (deleting the profile
-with a 45-second bound first), or a transient image-download transport failure
-(`connection reset by peer`, `connection timed out`, `i/o timeout`, or
-`TLS handshake timeout`), followed by one bounded 240-second restart.
-Each command allows 10 seconds for forced termination. A different failure,
-failed stop/delete or failed second boot fails setup. Preflight and test
-execution are never retried.
+The 15-minute setup step allows 540 seconds for the first `colima start`.
+Only the following conditions permit one recovery attempt.
+
+- If Lima times out waiting for SSH with a DHCP lease deadline and no later
+  `READY`, stop the profile within 45 seconds and restart it within 240 seconds.
+- If the guest reaches `READY`, starts Docker and restarts the same instance
+  but times out before the next `READY`, preserve the provisioned disk and
+  its Docker group membership. Stop the profile within 45 seconds and resume
+  it within 285 seconds total, including the stop.
+- A transient image-download failure before the first `READY` permits a
+  240-second retry for `connection reset by peer`, `connection timed out`,
+  `i/o timeout` or `TLS handshake timeout`.
+
+Each timeout allows 10 seconds for forced termination. Any other failure,
+failed stop or failed recovery fails setup. Preflight and tests never retry.
 
 Provisioning traces the downloaded pins, resolved
 profile and status JSON; `DOCKER_HOST` uses Colima's reported host socket URI,
@@ -1437,7 +1447,7 @@ check or local ARM run is not hosted proof.
 S5.2 acceptance requires four complete web shard reports, both runtime and
 supervisor legs, and all six green macOS isolation parts plus their combined gate on the same
 pushed commit. Each part must supply its separate preflight and outer suite
-report; together they must contain exactly all nine suites and 57 required
+report. Together they must contain exactly all ten suites and 57 required
 cases, including the original six suites/40 cases, ten dispatch controls,
 the R18 accepted-launch worker restart, Darwin helper retirement, the W06/W08
 durable Flow wait restart and queued-stop controls, AC03 dependency restart and AC11 capability finalization.
@@ -1696,7 +1706,7 @@ sequenceDiagram
 | LNX-07 | Parent death during startup, readiness or an active probe closes the namespace, including detached/TERM-resistant descendants, before exit-sweep containment | Outer watchdog and kernel parent/PID-reaper chain; LI-parent/LI-kill |
 | LNX-08 | Restart cannot clear or widen its frozen isolation policy; probes use that policy, explicit invocation, registered child, bounded typed output and successful app exit | RealWeb restart and owned probe seam; I3; LI-refusal/LI-parent |
 | LNX-09 | Every exit/cancellation attempts all owned reclaimers; any survivor discovered before containment fails; finalization refuses live/reused/unreadable runners or replaced authority | releaseInvocation; O1; O2-runner and Linux finalizer crash-window controls |
-| LNX-10 | Discovery, mandatory files and exact titles agree on Darwin 9/57 and Linux 10/61, with a separate preflight. Pending, skipped, duplicate and extra cases fail the report. | Platform manifest and validateLaneReport; existing report-rejection controls |
+| LNX-10 | Discovery, mandatory files and exact titles agree on Darwin 10/57 and Linux 11/61, with a separate preflight. Pending, skipped, duplicate and extra cases fail the report. | Platform manifest and validateLaneReport; existing report-rejection controls |
 | LNX-11 | Removing enforcement produces a reached private read and a failed negative assertion; restored full source passes with zero leaks | I1 falsification; complete Linux/Darwin lane reports |
 | LNX-12 | Ubuntu 24.04 amd64 at both exact Nodes qualifies locally before any prospective hosting amendment; hosted evidence is exact owner-pushed SHA and independently validated artifacts within fixed budgets | Local qualification gate, owner-push checkpoint and hosted report/timing audit |
 
@@ -1772,7 +1782,7 @@ runner uses Vitest project `integration`; no placeholder/todo cases are active.
 All five Linux controls are implemented and pass their native owning suite,
 including nested mounts, invalid restart, acquisition cancellation and process
 lifecycle cuts. The full selector requires 61 Linux cases and 57 Darwin cases,
-each with a separate preflight. Darwin CI runs parts of 15, 8, 14, 10, 5 and 5 cases. Linux parts
+each with a separate preflight. Darwin CI runs parts of 15, 6, 16, 10, 5 and 5 cases. Linux parts
 and unknown platforms refuse selection. The
 [final native qualification](../../.ai-factory/plans/s53a-linux-isolation.md#final-native-qualification)
 binds the corrective code to its whole-code SHA256 and exact reports. Native
@@ -1814,6 +1824,8 @@ A14 is not applicable, and the existing workflow is unchanged.
 | `test-support/__tests__/execution-ab-partitions.integration.test.ts` | P3-live: cut a partial live frame; reconnect from the exclusive cursor without a gap or duplicated effect | Existing; both platforms |
 | `test-support/__tests__/execution-ab-partitions.integration.test.ts` | P3-replay: cut replay of a durably completed command; replay resumes without a gap or duplicated effect | Existing; both platforms |
 | `test-support/__tests__/execution-ab-checkpoint-fencing.integration.test.ts` | P4: delayed checkpoint ACK reaches its original handler after successor epoch without a current-owner write | Existing; both platforms |
+| `test-support/__tests__/execution-ab-condition-wait.integration.test.ts` | W06/W08 keeps a parked Flow across web and supervisor death and replays its external signal once | Existing; both platforms |
+| `test-support/__tests__/execution-ab-condition-wait.integration.test.ts` | W06/W08 stops a queued condition wait continuation before its next node runs | Existing; both platforms |
 | `test-support/__tests__/execution-ab-process-death.integration.test.ts` | D2a: supervisor restart before create effect reissues the original durable intent once | Existing; both platforms |
 | `test-support/__tests__/execution-ab-process-death.integration.test.ts` | D2b: supervisor restart after create commit folds its receipt without another create | Existing; both platforms |
 | `test-support/__tests__/execution-ab-process-death.integration.test.ts` | D4: web dies after durable create ACK and before first host prompt; restart sends one prompt | Existing; both platforms |

@@ -1,6 +1,6 @@
 import "server-only";
 
-import type { LoadedAgentContext } from "./launch";
+import type { LoadedAgentContext } from "./launch-types";
 import type { TokenActor } from "@/lib/tokens/verify";
 import type { Db } from "@/lib/execution-host/db";
 import type { AgentConfigParam } from "./definition";
@@ -13,11 +13,8 @@ import { validateInstanceConfig } from "./config";
 import { agentIdentity } from "./admin-shared";
 import { resolveEffectiveAgentDefinition } from "./effective";
 import { getProjectAgentsView } from "./project-links";
-import {
-  loadAgentContext,
-  resolveRunnerForAgent,
-  isAgentLaunchError,
-} from "./launch";
+import { loadAgentContext, resolveRunnerForAgent } from "./launch-runtime";
+import { isAgentLaunchError } from "./launch-types";
 
 import { loadAddressedRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { isMaisterError, MaisterError } from "@/lib/errors";

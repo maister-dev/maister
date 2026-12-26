@@ -38,6 +38,10 @@ import {
 import pino from "pino";
 
 import {
+  sharedAgentWorktreeBranchName,
+  sharedAgentWorktreePath,
+} from "@/lib/agents/workspace-paths";
+import {
   childObligationCounts,
   hasUnobservedChildOutcome,
 } from "@/lib/orchestrator/child-obligations";
@@ -1856,7 +1860,6 @@ export async function recoverOrphanSharedTrees(
 ): Promise<number> {
   const db = opts.db ?? getDb();
   const worktreesFor = opts.listWorktrees ?? listWorktrees;
-  const { sharedAgentWorktreePath } = await import("@/lib/agents/launch");
 
   const projectRows: Array<{
     id: string;
@@ -1930,7 +1933,10 @@ export async function recoverOrphanSharedTrees(
           id: randomUUID(),
           runId: earliest.id,
           projectId: project.id,
-          branch: `${project.branchPrefix ?? "maister/"}agents/${rootRunId}`,
+          branch: sharedAgentWorktreeBranchName({
+            prefix: project.branchPrefix,
+            rootRunId,
+          }),
           worktreePath,
           parentRepoPath: project.repoPath,
           baseBranch: project.mainBranch,
@@ -2664,7 +2670,7 @@ export async function runReconcileSweep(
           // M34: finalizeAgentRun owns the agent terminal choke point —
           // token revoke + emits + agent-pool promote. Lazy import keeps the
           // pure classifier importable standalone.
-          const { finalizeAgentRun } = await import("@/lib/agents/launch");
+          const { finalizeAgentRun } = await import("@/lib/agents/finalization");
           // `agent-session-gone` names what the SWEEP noticed. When this
           // process also recorded WHY the run lost its observer, the terminal
           // status carries that instead of only its own classification — that
@@ -2797,6 +2803,7 @@ export async function runReconcileSweep(
 
           const { applied } = await markScratchCrashed({
             db,
+            executionHosts: hosts,
             runId: cand.runId,
             err: new MaisterError("CRASH", `reconcile: ${reason}`, {
               details: { reason: causeReason(reason) },
@@ -2963,7 +2970,7 @@ export async function runReconcileSweep(
             reason: "orphaned_child",
           });
         } else if (agent?.kind === "operational") {
-          const { finalizeAgentRun } = await import("@/lib/agents/launch");
+          const { finalizeAgentRun } = await import("@/lib/agents/finalization");
           const result = await finalizeAgentRun(cand.runId, "Abandoned", {
             db,
             executionHosts: hosts,

@@ -11,6 +11,7 @@ import { activeMemberForCase } from "./_seed/account";
 import { loadBrowserBase, type E2EUserFixture } from "./_seed/fixtures";
 import { PLATFORM_DEFAULT_RUNNER_ID } from "./_seed/run-session";
 import { scenarioNamespace } from "./_seed/scenario-namespace";
+import { pressBoardActionDuringCheckout } from "./helpers/board-checkout";
 
 const BRANCH = "maister/e2e-assignments";
 
@@ -250,40 +251,10 @@ test("assignment queue actions: take over → release → claim stay consistent 
   const release = inbox.getByRole("button", { name: "Release", exact: true });
   const claim = inbox.getByRole("button", { name: "Claim", exact: true });
 
-  // The page observes checkout state asynchronously. Hold just that read
-  // until the assignment control can receive a real pointer press.
-  const checkout = Promise.withResolvers<void>();
-
-  await page.route(
-    `**/api/projects/${fx.slug}/persist-config?view=workflow`,
-    async (route) => {
-      await checkout.promise;
-      await route.continue();
-    },
-    { times: 1 },
+  await postAssignment("take-over", () =>
+    pressBoardActionDuringCheckout(takeOver, fx.slug),
   );
-  try {
-    await page.goto(`/projects/${fx.slug}`);
-    await expect(
-      page.getByRole("heading", { name: "HITL inbox" }),
-    ).toBeVisible();
-    await expect(takeOver).toBeEnabled();
-    await takeOver.hover();
-    await postAssignment("take-over", async () => {
-      await page.mouse.down();
-      try {
-        checkout.resolve();
-        await expect(
-          page.getByRole("main").getByTestId("config-persist-status"),
-        ).toBeVisible();
-      } finally {
-        await page.mouse.up();
-      }
-    });
-  } finally {
-    checkout.resolve();
-  }
-
+  await expect(page.getByRole("heading", { name: "HITL inbox" })).toBeVisible();
   await expect(release).toBeVisible();
   await postAssignment("release", () => release.click());
   await expect(claim).toBeVisible();

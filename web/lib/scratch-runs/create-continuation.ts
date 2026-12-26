@@ -18,6 +18,7 @@ import {
   readScratchPromptIntent,
 } from "./prompt-intent";
 import { sendScratchPromptAndProjectEvents } from "./events";
+import { postProcessRecoveredPackageTurn } from "./package-turn";
 import { scratchPromptOperationKey } from "./prompt-owner";
 
 import { hitlRequests, runMessages, runs, scratchRuns } from "@/lib/db/schema";
@@ -349,8 +350,6 @@ export async function dispatchOwnedScratchCreatePrompt(
   });
 
   if (owner.variant === "package_scratch" && result.stopReason === "end_turn") {
-    const { postProcessRecoveredPackageTurn } = await import("./service");
-
     await postProcessRecoveredPackageTurn(db, owner.scratchRunId, owner);
   }
 

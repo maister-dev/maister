@@ -1619,6 +1619,11 @@ See [the governing contract](waits.md).
   [`scratch-runs.md`](scratch-runs.md), [`agents.md`](agents.md),
   [`workspaces.md`](workspaces.md).
 - Source (Implemented): `web/lib/execution-host/*`,
-  `web/lib/supervisor-client.ts`, `supervisor/src/{host-state,
-execution-fence, command-receipts, workspace-registry, workspace-roots}.ts`,
-  `supervisor/src/http-api.ts`, `supervisor/src/types.ts`.
+  `web/lib/supervisor-client.ts`, `supervisor/src/host-state.ts` (facade) +
+  `supervisor/src/host-state/*` (`bindings.ts`, `context.ts`,
+  `fences-and-processes.ts`, `outbox.ts`, `pruner.ts`, `receipts.ts`,
+  `runtime-files-and-objects.ts`, `schema.ts`, `types.ts`, `workspaces.ts`),
+  `supervisor/src/{execution-fence, command-receipts, workspace-registry, workspace-roots}.ts`,
+  `supervisor/src/http-api.ts` (facade) + `supervisor/src/http-api/*`
+  (`command-runner.ts`, `context.ts`, `diagnostics-probe.ts`, `prompt-engine.ts`,
+  `routes-*.ts`, `session-create.ts`, `types.ts`), `supervisor/src/types.ts`.

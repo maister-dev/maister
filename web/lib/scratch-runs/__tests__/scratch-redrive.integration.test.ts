@@ -57,8 +57,8 @@ vi.mock("@/lib/db/client", () => ({
 }));
 // A process death between a queue conversion's commit and its detached wake.
 // Only a wake reached through this module from outside it can be dropped — the
-// recovery fold's. A live refusal's own call is internal, and the prompt
-// owner's `afterCommit` loads the module from inside `importOriginal`'s graph.
+// recovery fold's. Live refusal and the prompt owner's `afterCommit` both
+// use the internal dispatcher directly.
 const { wake } = vi.hoisted(() => ({
   wake: { suppressed: false, dropped: [] as string[] },
 }));

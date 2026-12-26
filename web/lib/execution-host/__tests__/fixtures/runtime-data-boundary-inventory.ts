@@ -236,7 +236,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
-      "lib/flows/graph/runner-graph.ts",
+      "lib/flows/graph/runner/capabilities.ts",
       "repository-worktree",
       "Prepare the selected skill view for the current Run and node attempt.",
       [
@@ -454,10 +454,13 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
-      "lib/agents/launch.ts",
+      "lib/agents/admission.ts",
       "repository-worktree",
       "Agent preparation writes only its owned checkout or runtime overlay under the durable workspace fence",
-      [["launchAgentRunWithAdmission", "node:fs/promises.mkdir", "write"]],
+      [
+        ["runAdmissionAllocation", "node:fs/promises.mkdir", "write"],
+        ["activateOrWakeAdmittedRun", "node:fs/promises.mkdir", "write"],
+      ],
     ),
     ...classified(
       "lib/capabilities/materialize-bundle.ts",
@@ -1490,14 +1493,31 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       [["resolveFlowBoundAgent", "node:fs/promises.readFile", "read"]],
     ),
     ...classified(
-      "lib/agents/launch.ts",
+      "lib/agents/session-prompt-assembly.ts",
+      "repository-worktree",
+      "worktree, repository, package and capability materialization on the shared checkout — Stage C repository cut",
+      [["assemblePromptAndCapabilities", "node:fs/promises.mkdir", "write"]],
+    ),
+    ...classified(
+      "lib/agents/session-workspace-prep.ts",
       "repository-worktree",
       "worktree, repository, package and capability materialization on the shared checkout — Stage C repository cut",
       [
-        ["packageSkillMaterializationRoots", "node:fs/promises.stat", "stat"],
-
-        ["prepareAndDispatch", "node:fs/promises.mkdir", "write"],
-        ["prepareAndDispatch", "node:fs/promises.lstat", "stat"],
+        ["prepareLocalWorkspaceCheckout", "node:fs/promises.mkdir", "write"],
+        ["prepareLocalWorkspaceCheckout", "node:fs/promises.lstat", "stat"],
+      ],
+    ),
+    ...classified(
+      "lib/agents/profile-mcp.ts",
+      "repository-worktree",
+      "worktree, repository, package and capability materialization on the shared checkout — Stage C repository cut",
+      [["packageSkillMaterializationRoots", "node:fs/promises.stat", "stat"]],
+    ),
+    ...classified(
+      "lib/agents/prompt-builder.ts",
+      "repository-worktree",
+      "worktree, repository, package and capability materialization on the shared checkout — Stage C repository cut",
+      [
         [
           "applyAgentMemoryForLaunch",
           "lib/atomic.ts#atomicWriteText",
@@ -2144,28 +2164,37 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
-      "lib/flows/graph/runner-graph.ts",
+      "lib/flows/graph/runner/attempt-lifecycle.ts",
+      "manager-flow-state",
+      "flow-engine state the manager owns: installed package content, authored packages, run inputs/outputs under .maister/<slug>/runs",
+      [
+        [
+          "syncAttemptBaselineAndStartHead",
+          "lib/flows/graph/mutation-check.ts#captureNodeStartHead",
+          "wrapper",
+        ],
+      ],
+    ),
+    ...classified(
+      "lib/flows/graph/runner/post-action-artifacts.ts",
+      "manager-flow-state",
+      "flow-engine state the manager owns: installed package content, authored packages, run inputs/outputs under .maister/<slug>/runs",
+      [["captureFileDeclaredArtifact", "node:fs/promises.stat", "stat"]],
+    ),
+    ...classified(
+      "lib/flows/graph/runner/hitl.ts",
       "manager-flow-state",
       "flow-engine state the manager owns: installed package content, authored packages, run inputs/outputs under .maister/<slug>/runs",
       [
         ["tryReadInputArtifact", "node:fs/promises.readFile", "read"],
-        ["escalateAutoRetryExhaustion", "node:fs/promises.unlink", "remove"],
         ["runReviewHuman", "node:fs/promises.unlink", "remove"],
-        ["runFormCollect", "node:fs/promises.unlink", "remove"],
-        ["runGraph", "node:fs/promises.stat", "stat"],
+        ["writeNeedsInputAndPersistHitl", "node:fs/promises.unlink", "remove"],
         [
-          "escalateAutoRetryExhaustion",
+          "writeNeedsInputAndPersistHitl",
           "lib/atomic.ts#atomicWriteJson",
           "wrapper",
         ],
-        ["runReviewHuman", "lib/atomic.ts#atomicWriteJson", "wrapper"],
         ["runFormCollect", "lib/config.ts#readHitlFormSchemaDoc", "wrapper"],
-        ["runFormCollect", "lib/atomic.ts#atomicWriteJson", "wrapper"],
-        [
-          "runGraph",
-          "lib/flows/graph/mutation-check.ts#captureNodeStartHead",
-          "wrapper",
-        ],
       ],
     ),
     ...classified(
@@ -2786,13 +2815,13 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
-      "lib/runs/promote.ts",
+      "lib/runs/promote/pull-request.ts",
       "repository-worktree",
       "Inspect the recorded Run worktree's merge base before preparing the promoted change.",
       [
         [
           "promotePullRequestSideEffect",
-          "lib/worktree.ts#inspectDeliveryBase",
+          "lib/worktree/branches.ts#inspectDeliveryBase",
           "wrapper",
         ],
       ],
@@ -2801,7 +2830,13 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       "lib/runs/sync-target.ts",
       "repository-worktree",
       "Inspect the recorded candidate and target branches before synchronizing the Run checkout.",
-      [["syncRunTarget", "lib/worktree.ts#inspectDeliveryBase", "wrapper"]],
+      [
+        [
+          "syncRunTarget",
+          "lib/worktree/branches.ts#inspectDeliveryBase",
+          "wrapper",
+        ],
+      ],
     ),
     ...classified(
       "lib/repo-source.ts",
@@ -2930,12 +2965,19 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
-      "lib/scratch-runs/service.ts",
+      "lib/scratch-runs/branch-publish.ts",
+      "repository-worktree",
+      "Branch history upload re-publication reads verified files staged in the restored local worktree.",
+      [
+        ["publishScratchBranchHistory", "lib/scratch-runs/branch-history.ts#readStagedBranchUploads", "wrapper"],
+      ],
+    ),
+    ...classified(
+      "lib/scratch-runs/project-launch-local.ts",
       "repository-worktree",
       "A checkpoint branch launches in a new local Git worktree and consumes verified files staged in that worktree.",
       [
-        ["launchScratchRunStaged", "lib/scratch-runs/branch-history.ts#assertScratchBranchFiles", "wrapper"],
-        ["publishScratchBranchHistory", "lib/scratch-runs/branch-history.ts#readStagedBranchUploads", "wrapper"],
+        ["launchLocalScratchAndStartSession", "lib/scratch-runs/branch-history.ts#assertScratchBranchFiles", "wrapper"],
       ],
     ),
     ...classified(
@@ -2974,7 +3016,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       [["ensureLocalGateChatBaseline", "node:child_process.execFile", "spawn", "git"]],
     ),
     ...classified(
-      "lib/services/hitl.ts",
+      "lib/services/hitl/plan-review.ts",
       "manager-flow-state",
       "form/HITL input artifacts (input-<step>.json) written for the runner under the web's runtime root",
       [
@@ -2993,8 +3035,13 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
           "lib/atomic.ts#atomicWriteJson",
           "wrapper",
         ],
-        ["handleFormHumanResponse", "lib/atomic.ts#atomicWriteJson", "wrapper"],
       ],
+    ),
+    ...classified(
+      "lib/services/hitl/form-human.ts",
+      "manager-flow-state",
+      "form/HITL input artifacts (input-<step>.json) written for the runner under the web's runtime root",
+      [["handleFormHumanResponse", "lib/atomic.ts#atomicWriteJson", "wrapper"]],
     ),
     ...classified(
       "lib/services/runs.ts",
@@ -3057,7 +3104,7 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       ],
     ),
     ...classified(
-      "lib/workbench-lifecycle/service.ts",
+      "lib/workbench-lifecycle/deps.ts",
       "repository-worktree",
       "worktree, repository, package and capability materialization on the shared checkout — Stage C repository cut",
       [["worktreeExists", "node:fs/promises.access", "stat"]],
@@ -3219,8 +3266,16 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       "repository-worktree",
       "Resolve the local project source revision for a Brain indexing job.",
       [
-        ["processGlobSourceIndexJob", "lib/worktree.ts#inspectSourceCommit", "wrapper"],
-        ["processSourceIndexJob", "lib/worktree.ts#inspectSourceCommit", "wrapper"],
+        [
+          "processGlobSourceIndexJob",
+          "lib/worktree/branches.ts#inspectSourceCommit",
+          "wrapper",
+        ],
+        [
+          "processSourceIndexJob",
+          "lib/worktree/branches.ts#inspectSourceCommit",
+          "wrapper",
+        ],
       ],
     ),
     ...classified(
@@ -3228,47 +3283,157 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       "repository-worktree",
       "Check whether a tracked local Brain file or directory exists at the reviewed commit.",
       [
-        ["visit", "lib/worktree.ts#verifyTrackedPathAbsent", "wrapper"],
-        ["readBrainSourceContent", "lib/worktree.ts#verifyTrackedPathAbsent", "wrapper"],
+        [
+          "visit",
+          "lib/worktree/branches.ts#verifyTrackedPathAbsent",
+          "wrapper",
+        ],
+        [
+          "readBrainSourceContent",
+          "lib/worktree/branches.ts#verifyTrackedPathAbsent",
+          "wrapper",
+        ],
       ],
     ),
     ...classified(
-      "lib/worktree.ts",
+      "lib/worktree/git-exec.ts",
       "repository-worktree",
       "git/worktree operations the manager keeps until the Stage C repository cut",
       [
-        ["pushBranch", "node:child_process.execFile", "spawn", "git"],
-        ["fetchRemote", "node:child_process.execFile", "spawn", "git"],
-        ["remoteBranchHead", "node:child_process.execFile", "spawn", "git"],
-        ["pruneWorktrees", "node:child_process.execFile", "spawn", "git"],
         ["streamGitTruncatedTo", "node:child_process.spawn", "spawn", "git"],
         ["withTempIndexCopy", "node:fs/promises.mkdtemp", "write"],
         ["withTempIndexCopy", "node:fs/promises.copyFile", "write"],
         ["withTempIndexCopy", "node:fs/promises.rm", "remove"],
-        ["verifyPreviewWorktreePath", "node:fs/promises.realpath", "stat"],
-        ["readLocalWorktreeSnapshot", "node:fs/promises.utimes", "write"],
-        [
-          "readLocalWorktreeSnapshot",
-          "../runtime/git-preview-objects.ts#isolatedGitPreviewObjects",
-          "wrapper",
-        ],
         [
           "withIntentToAddTempIndex",
           "node:child_process.execFile",
           "spawn",
           "git",
         ],
+        ["pathExists", "node:fs/promises.access", "stat"],
+      ],
+    ),
+    ...classified(
+      "lib/worktree/branches.ts",
+      "repository-worktree",
+      "git/worktree operations the manager keeps until the Stage C repository cut",
+      [
+        ["resolveBaseRef", "node:child_process.execFile", "spawn", "git"],
+        ["resolveRefSha", "node:child_process.execFile", "spawn", "git"],
+      ],
+    ),
+    ...classified(
+      "lib/worktree/working-tree.ts",
+      "repository-worktree",
+      "git/worktree operations the manager keeps until the Stage C repository cut",
+      [
+        [
+          "writeRescueRef",
+          "lib/worktree/git-exec.ts#withTempIndexCopy",
+          "wrapper",
+        ],
+      ],
+    ),
+    ...classified(
+      "lib/worktree/diff.ts",
+      "repository-worktree",
+      "git/worktree operations the manager keeps until the Stage C repository cut",
+      [
+        [
+          "diffRunWorkspace",
+          "lib/worktree/git-exec.ts#streamGitTruncatedTo",
+          "wrapper",
+        ],
+        [
+          "diffRange",
+          "lib/worktree/git-exec.ts#streamGitTruncatedTo",
+          "wrapper",
+        ],
+        [
+          "diffRangeBounded",
+          "lib/worktree/git-exec.ts#streamGitTruncatedTo",
+          "wrapper",
+        ],
+        [
+          "logRangeBounded",
+          "lib/worktree/git-exec.ts#streamGitTruncatedTo",
+          "wrapper",
+        ],
+        [
+          "diffWorkingTree",
+          "lib/worktree/git-exec.ts#withIntentToAddTempIndex",
+          "wrapper",
+        ],
+        [
+          "diffWorkingTree",
+          "lib/worktree/git-exec.ts#streamGitTruncatedTo",
+          "wrapper",
+        ],
         ["diffWorkingTree", "node:child_process.execFile", "spawn", "git"],
+        [
+          "diffWorkingTreeChangeStats",
+          "lib/worktree/git-exec.ts#withIntentToAddTempIndex",
+          "wrapper",
+        ],
         [
           "diffWorkingTreeChangeStats",
           "node:child_process.execFile",
           "spawn",
           "git",
         ],
-        ["resolveBaseRef", "node:child_process.execFile", "spawn", "git"],
-        ["resolveRefSha", "node:child_process.execFile", "spawn", "git"],
-        ["readBlob", "node:child_process.execFile", "spawn", "git"],
-        ["pathExists", "node:fs/promises.access", "stat"],
+      ],
+    ),
+    ...classified(
+      "lib/worktree/preview.ts",
+      "repository-worktree",
+      "git/worktree operations the manager keeps until the Stage C repository cut",
+      [
+        ["verifyPreviewWorktreePath", "node:fs/promises.realpath", "stat"],
+        [
+          "readLocalWorktreeSnapshot",
+          "lib/worktree/git-exec.ts#withTempIndexCopy",
+          "wrapper",
+        ],
+        ["readLocalWorktreeSnapshot", "node:fs/promises.utimes", "write"],
+        [
+          "readLocalWorktreeSnapshot",
+          "../runtime/git-preview-objects.ts#isolatedGitPreviewObjects",
+          "wrapper",
+        ],
+      ],
+    ),
+    ...classified(
+      "lib/worktree/tree.ts",
+      "repository-worktree",
+      "git/worktree operations the manager keeps until the Stage C repository cut",
+      [["readBlob", "node:child_process.execFile", "spawn", "git"]],
+    ),
+    ...classified(
+      "lib/worktree/lifecycle.ts",
+      "repository-worktree",
+      "git/worktree operations the manager keeps until the Stage C repository cut",
+      [["pruneWorktrees", "node:child_process.execFile", "spawn", "git"]],
+    ),
+    ...classified(
+      "lib/worktree/remotes.ts",
+      "repository-worktree",
+      "git/worktree operations the manager keeps until the Stage C repository cut",
+      [
+        ["pushBranch", "node:child_process.execFile", "spawn", "git"],
+        ["fetchRemote", "node:child_process.execFile", "spawn", "git"],
+        ["remoteBranchHead", "node:child_process.execFile", "spawn", "git"],
+      ],
+    ),
+    ...classified(
+      "lib/worktree/sync.ts",
+      "repository-worktree",
+      "git/worktree operations the manager keeps until the Stage C repository cut",
+      [
+        [
+          "resolveActiveSyncState",
+          "lib/worktree/git-exec.ts#pathExists",
+          "wrapper",
+        ],
         ["hasConflictMarkers", "node:child_process.execFile", "spawn", "git"],
       ],
     ),
@@ -3769,7 +3934,7 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
   ...wrappers("lib/tasks/launch-capture-path.ts", "manager-flow-state", [
     ["assertManagedCapturePath", true],
   ]),
-  ...wrappers("lib/agents/launch.ts", "repository-worktree", [
+  ...wrappers("lib/agents/admission.ts", "repository-worktree", [
     ["launchAcceptedTaskAgentRun", false],
   ]),
   ...wrappers("lib/capabilities/materialize-bundle.ts", "repository-worktree", [
@@ -3998,12 +4163,18 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
   ...wrappers("lib/agents/flow-binding.ts", "repository-worktree", [
     ["resolveFlowBoundAgent", false],
   ]),
-  ...wrappers("lib/agents/launch.ts", "repository-worktree", [
+  ...wrappers("lib/agents/admission.ts", "repository-worktree", [
     ["launchAgentRun", false],
     ["launchConsensusDraftAgentRun", false],
-    ["reworkChildRun", false],
-    ["sendAgentMessage", false],
-    ["startAgentSession", false],
+  ]),
+  ...wrappers("lib/agents/session-prompt-assembly.ts", "repository-worktree", [
+    ["assemblePromptAndCapabilities", false],
+  ]),
+  ...wrappers("lib/agents/session-workspace-prep.ts", "repository-worktree", [
+    ["prepareLocalWorkspaceCheckout", false],
+  ]),
+  ...wrappers("lib/agents/profile-mcp.ts", "repository-worktree", [
+    ["packageSkillMaterializationRoots", false],
   ]),
   ...wrappers("lib/agents/preparation-resource.ts", "repository-worktree", [
     ["canonicalPreparationPath", true],
@@ -4198,9 +4369,12 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["ensureRunContextExcluded", false],
     ["isRunContextWriteSafe", false],
   ]),
-  ...wrappers("lib/flows/graph/runner-graph.ts", "manager-flow-state", [
+  ...wrappers("lib/flows/graph/runner/post-action-artifacts.ts", "manager-flow-state", [
+    ["captureAndRecordNodeArtifacts", false],
+  ]),
+  ...wrappers("lib/flows/graph/runner/hitl.ts", "manager-flow-state", [
+    ["escalateAutoRetryExhaustion", false],
     ["runFormCollect", false],
-    ["runGraph", false],
     ["runReviewHuman", false],
   ]),
   ...wrappers("lib/flows/graph/workspace-checkpoint.ts", "repository-worktree", [
@@ -4444,33 +4618,41 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["readWorktreeProvenanceForPromotion", false],
     ["readWorktreeProvenanceMetadata", false],
   ]),
-  ...wrappers("lib/worktree.ts", "repository-worktree", [
-    ["abortSyncOperation", false],
-    ["diffRange", false],
-    ["diffRangeBounded", false],
-    ["diffRunWorkspace", false],
+  ...wrappers("lib/worktree/git-exec.ts", "repository-worktree", [
+    ["pathExists", true],
+    ["streamGitTruncatedTo", true],
+    ["withIntentToAddTempIndex", true],
+    ["withTempIndexCopy", true],
+  ]),
+  ...wrappers("lib/worktree/branches.ts", "repository-worktree", [
+    ["inspectDeliveryBase", true],
+    ["inspectSourceCommit", true],
+    ["resolveBaseRef", false],
+    ["resolveRefSha", false],
+    ["verifyTrackedPathAbsent", true],
+  ]),
+  ...wrappers("lib/worktree/diff.ts", "repository-worktree", [
     ["diffWorkingTree", false],
+    ["diffWorkingTreeChangeStats", false],
+  ]),
+  ...wrappers("lib/worktree/preview.ts", "repository-worktree", [
     ["readLocalCommittedWorkspace", false],
     ["readLocalWorktreeChangePreview", false],
     ["readLocalWorktreeMedia", false],
-    ["diffWorkingTreeChangeStats", false],
-    ["fetchRemote", false],
-    ["forceWithLeasePush", false],
-    ["hasConflictMarkers", false],
-    ["inspectDeliveryBase", true],
-    ["logRangeBounded", false],
-    ["pruneWorktrees", false],
-    ["pushBranch", false],
+  ]),
+  ...wrappers("lib/worktree/tree.ts", "repository-worktree", [
     ["readBlob", false],
-    ["remoteBranchExists", false],
+  ]),
+  ...wrappers("lib/worktree/lifecycle.ts", "repository-worktree", [
+    ["pruneWorktrees", false],
+  ]),
+  ...wrappers("lib/worktree/remotes.ts", "repository-worktree", [
+    ["fetchRemote", false],
+    ["pushBranch", false],
     ["remoteBranchHead", false],
-    ["inspectSourceCommit", true],
-    ["verifyTrackedPathAbsent", true],
-    ["resolveBaseRef", false],
-    ["resolveRefSha", false],
-    ["restoreWorktreeToCommit", false],
-    ["syncOperationInProgress", false],
-    ["writeRescueRef", false],
+  ]),
+  ...wrappers("lib/worktree/sync.ts", "repository-worktree", [
+    ["hasConflictMarkers", false],
   ]),
   ...wrappers("../runtime/operational-integrity.ts", "repository-worktree", [
     ["captureOperationalBaselineCore", false],

@@ -1,7 +1,7 @@
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
-import type { LaunchAgentRunInput } from "@/lib/agents/launch";
+import type { LaunchAgentRunInput } from "@/lib/agents/launch-types";
 import type { LaunchRunInput } from "@/lib/services/runs";
 import type { TaskLaunchReceipt } from "./launch-types";
 

@@ -11,6 +11,7 @@ import {
   discardWorkbench,
   dropWorkbench,
   exportWorkbenchBranch,
+  snapshotWorkbenchCommit,
   stopFlowWorkbench,
   stopThenArchive,
   stopThenDrop,
@@ -908,6 +909,56 @@ describe("workbench lifecycle service", () => {
       } finally {
         restore();
       }
+    });
+  });
+
+  it("stopThenArchive and stopThenDrop preserve sessionUser.id as actorUserId on the post-stop removal claim", async () => {
+    const running = context({ run: { ...context().run, status: "Running" } });
+    const reviewWithoutViewer = context({
+      run: { ...context().run, status: "Review" },
+      viewerUserId: undefined,
+    });
+
+    const dArchive = deps(running);
+
+    vi.mocked(dArchive.loadContext)
+      .mockResolvedValueOnce(running)
+      .mockResolvedValueOnce(reviewWithoutViewer);
+    await stopThenArchive("run-1", { deps: dArchive });
+    expect(dArchive.claimLifecycleOperation).toHaveBeenCalledWith(
+      expect.objectContaining({ operation: "archive", actorUserId: "user-1" }),
+    );
+
+    const dDrop = deps(running);
+
+    vi.mocked(dDrop.loadContext)
+      .mockResolvedValueOnce(running)
+      .mockResolvedValueOnce(reviewWithoutViewer);
+    await stopThenDrop("run-1", { deps: dDrop });
+    expect(dDrop.claimLifecycleOperation).toHaveBeenCalledWith(
+      expect.objectContaining({ operation: "drop", actorUserId: "user-1" }),
+    );
+  });
+
+  it("snapshotWorkbenchCommit preserves original git error when failed-claim finalization throws", async () => {
+    const d = deps(context());
+
+    vi.mocked(d.statusPorcelain).mockResolvedValue(" M file.ts\n");
+    vi.mocked(d.snapshotDirtyWorktree).mockRejectedValueOnce(
+      new MaisterError("CONFLICT", "git index locked"),
+    );
+    vi.mocked(d.finalizeLifecycleOperation).mockRejectedValueOnce(
+      new MaisterError("CONFLICT", "lifecycle claim already lost"),
+    );
+
+    await expect(
+      snapshotWorkbenchCommit("run-1", {
+        commitMessage: "wip snapshot",
+        deps: d,
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: "git index locked",
     });
   });
 });

@@ -41,10 +41,10 @@ import {
 } from "@/lib/db/schema";
 import {
   agentWorkdirPath,
+  agentWorktreeBranchName,
   sharedAgentWorktreePath,
   agentReadOnlyWorkdirPath,
 } from "@/lib/agents/workspace-paths";
-import { agentWorktreeBranchName } from "@/lib/agents/launch";
 import { findSharedTreeWorkspace } from "@/lib/runs/shared-tree";
 import { runtimeRoot } from "@/lib/runtime-root";
 import { worktreesRoot } from "@/lib/instance-config";

@@ -447,7 +447,7 @@ export async function runPass2(db: Db): Promise<number> {
 
   await runWithConcurrency(candidates, PER_PASS_CONCURRENCY, async (row) => {
     if (row.runKind === "agent") {
-      const { finalizeAgentRun } = await import("@/lib/agents/launch");
+      const { finalizeAgentRun } = await import("@/lib/agents/finalization");
       const result = await finalizeAgentRun(row.id, "Abandoned", {
         db,
         reason: "ttl",
@@ -2177,7 +2177,7 @@ async function actBudgetTerminateRun(
   // tick, so notified.terminate is never read); pre-stamping before a finalize
   // that can lose the status race would strand the run.
   if (candidate.runKind === "agent") {
-    const { finalizeAgentRun } = await import("@/lib/agents/launch");
+    const { finalizeAgentRun } = await import("@/lib/agents/finalization");
     const result = await finalizeAgentRun(candidate.id, "Failed", {
       db,
       reason: "budget_breach",
@@ -2208,10 +2208,12 @@ async function actBudgetTerminateRun(
   // error_code=BUDGET_EXCEEDED. markScratchCrashed's own CAS is the idempotency
   // — no budget_state pre-stamp (terminal status is never re-evaluated).
   if (candidate.runKind === "scratch") {
-    const { markScratchCrashed } = await import("@/lib/scratch-runs/service");
+    const { markScratchCrashed } =
+      await import("@/lib/scratch-runs/crash-and-retry");
 
     const { applied } = await markScratchCrashed({
       db,
+      executionHosts: hosts,
       runId: candidate.id,
       err: new MaisterError("BUDGET_EXCEEDED", budgetBreachPrompt(verdict), {
         details: { reason: "budget_breach" },
@@ -2474,10 +2476,12 @@ async function actBudgetTerminateTree(
   }
 
   if (candidate.runKind === "scratch") {
-    const { markScratchCrashed } = await import("@/lib/scratch-runs/service");
+    const { markScratchCrashed } =
+      await import("@/lib/scratch-runs/crash-and-retry");
 
     const { applied } = await markScratchCrashed({
       db,
+      executionHosts: hosts,
       runId: candidate.id,
       err: new MaisterError("BUDGET_EXCEEDED", budgetBreachPrompt(verdict), {
         details: { reason: "budget_breach" },

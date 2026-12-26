@@ -37,7 +37,8 @@ import { prepareContextMounts } from "@/lib/context-mounts/launch";
 import { isMaisterError } from "@/lib/errors";
 import { runFlow } from "@/lib/flows/runner";
 import { fakeGraphHosts } from "@/test-support/fake-execution-host";
-import { commitFile, listWorktrees } from "@/lib/worktree";
+import { commitWorktreeFile } from "@/test-support/git-remote-fixture";
+import { listWorktrees } from "@/lib/worktree";
 import {
   schema,
   seedGraphRun,
@@ -103,7 +104,7 @@ async function createSiblingProject(): Promise<SiblingRepo> {
   createdPaths.push(repoPath);
   await git(repoPath, "init", "-q", "-b", "main");
   await writeFile(join(repoPath, "CONTRACT.md"), "CONTRACT-V1\n");
-  await commitFile({
+  await commitWorktreeFile({
     repo: repoPath,
     file: "CONTRACT.md",
     message: "contract",

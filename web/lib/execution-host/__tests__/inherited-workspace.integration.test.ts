@@ -57,6 +57,7 @@ import {
   releaseAssignmentForRun,
 } from "../assignments";
 import { createExecutionHosts } from "../client";
+import { recoverExecutionCommands } from "../recovery";
 import { canonicalLifecycleProjector } from "../events/lifecycle-projector";
 import {
   startRuntimeEventConsumer,
@@ -120,6 +121,8 @@ import {
   workspaces,
 } from "@/lib/db/schema";
 import { closeDb } from "@/lib/db/client";
+import { MaisterError } from "@/lib/errors";
+import * as orchestratorCascade from "@/lib/workbench-lifecycle/orchestrator-cascade";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { reserveHistoricalHostWorkspace } from "@/test-support/historical-host-workspace";
 
@@ -3859,6 +3862,7 @@ it("C-10 Drop preserves dirty retained work before abandoning the Run", async ()
   const {
     db,
     runId,
+    projectId,
     readWorkspace,
     supervisor: owningHost,
   } = await prepareWorkspaceFixture();
@@ -3921,6 +3925,66 @@ it("C-10 Drop preserves dirty retained work before abandoning the Run", async ()
       }),
       params,
     );
+  // Recovery sees committed commands from a different connection while teardown waits.
+  const sweepDuringCascade = async () => {
+    const workspace = await readWorkspace();
+
+    return {
+      operation: workspace.lifecycleOperationName,
+      state: workspace.lifecycleOperationState,
+      sweep: await recoverExecutionCommands({ db }),
+    };
+  };
+  let observed: Awaited<ReturnType<typeof sweepDuringCascade>> | undefined;
+  const cascade = vi
+    .spyOn(orchestratorCascade, "cascadeOrchestratorIfNeeded")
+    .mockImplementationOnce(async () => {
+      observed = await sweepDuringCascade();
+      throw new MaisterError(
+        "CONFLICT",
+        "Child teardown still has an active owner",
+        { details: { reason: "cascade_child_unsettled" } },
+      );
+    })
+    .mockImplementationOnce(async () => {
+      await db.execute(sql`UPDATE project_members SET role='viewer'
+        WHERE project_id=${projectId} AND user_id=${session.userId}`);
+    });
+
+  try {
+    const refused = await send();
+
+    expect(await refused.json()).toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "cascade_child_unsettled" },
+    });
+    expect(refused.status).toBe(409);
+    expect(observed).toMatchObject({
+      operation: "drop",
+      state: "claiming",
+      sweep: { redelivered: 0, errors: [] },
+    });
+    expect((await readWorkspace()).lifecycleOperationState).toBe("failed");
+    const revoked = await send();
+
+    expect(revoked.status).toBe(403);
+    expect(await revoked.json()).toMatchObject({ code: "UNAUTHORIZED" });
+  } finally {
+    cascade.mockRestore();
+    await db.execute(sql`UPDATE project_members SET role='member'
+      WHERE project_id=${projectId} AND user_id=${session.userId}`);
+  }
+  expect(await recoverExecutionCommands({ db })).toMatchObject({
+    redelivered: 0,
+    errors: [],
+  });
+  expect(await listCommandsForRun(db, runId)).not.toContainEqual(
+    expect.objectContaining({ kind: "workspace.preserve" }),
+  );
+  expect(await readWorkspace()).toMatchObject({
+    lifecycleOperationState: "failed",
+    removedAt: null,
+  });
   const response = await send();
   const outcome = await response.json();
 

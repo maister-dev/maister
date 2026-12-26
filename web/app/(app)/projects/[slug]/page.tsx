@@ -495,7 +495,7 @@ export default async function ProjectBoardPage({
 
   const configBanner =
     tab !== "settings" && isAdmin ? (
-      <div className={tab === "brain" ? "mt-3" : "mb-2"}>
+      <div className={panel || tab === "brain" ? "mt-3" : "mb-2"}>
         <ConfigPersistBanner
           key={slug}
           actorUserId={user.id}
@@ -684,14 +684,14 @@ export default async function ProjectBoardPage({
               />
             </section>
           ) : null}
-          {/* Keep late checkout status below the actionable inbox. */}
-          {configBanner}
           <NativeProjectBoard
             canAct={canAct}
             data={panel.board}
             platformStatus={panel.platformStatus}
             slug={slug}
           />
+          {/* Late checkout status must not move inbox or board actions during a press. */}
+          {configBanner}
         </section>
       ) : null}
 

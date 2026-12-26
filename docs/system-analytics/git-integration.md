@@ -55,7 +55,7 @@ PR creation** for `pull_request` promotion (**Implemented**) — see
   to the configured remote via the host git credential helper (no MAIster
   secret). Used by `pull_request` promotion before PR creation.
 - **Workbench lifecycle git helpers (`listRemotes`, `headCommit`,
-  `localBranchExists`, `remoteBranchExists`, `createBranchAtHead`)** —
+  `localBranchHead`, `remoteBranchHead`, `createBranchAtHead`)** —
   **Implemented**. Used by workbench snapshot/handoff/export actions.
   They validate remote and branch names before invoking git, keep the current
   MAIster worktree on its server-owned run branch, and never create or update a
@@ -698,11 +698,12 @@ See [the governing contract](waits.md).
   refspec publish `internal:public` with an explicit-SHA lease, PR open with
   `draft`, PR finalize outside promotion.
 - Source: `web/lib/repo-source.ts`; **(Implemented)** `web/lib/worktree.ts`
-  (`pushBranch`), `web/lib/runs/pr-adapter.ts`; **(Implemented)**
-  `web/lib/worktree.ts` (`listRemotes`, `headCommit`, branch collision helpers,
-  `createBranchAtHead`); **(Implemented, ADR-093)** `web/lib/repo-source.ts`
+  (facade) + `web/lib/worktree/*` (`remotes.ts`: `pushBranch`, `listRemotes`,
+  `remoteBranchHead`; `branches.ts`: `headCommit`, `localBranchHead`,
+  `createBranchAtHead`, branch collision helpers),
+  `web/lib/runs/pr-adapter.ts`; **(Implemented, ADR-093)** `web/lib/repo-source.ts`
   (`classifyGitError`, token/askpass clone, `detectGhAuth`),
   `web/lib/git-remotes.ts`, `web/app/api/projects/[slug]/remotes/route.ts`;
   **(Implemented, ADR-140)** `web/lib/runs/pr-adapter.ts` (`getPrState`);
   **(Implemented, ADR-141)** `web/lib/runs/sync-target.ts`,
-  `web/lib/runs/promote.ts` (`ai_rebase_merge`).
+  `web/lib/runs/promote.ts` (facade) + `web/lib/runs/promote/*` (`ai_rebase_merge`).

@@ -190,6 +190,44 @@ async function observeRunChanges(page: Page, runId: string): Promise<void> {
   }, runId);
 }
 
+async function expectRunStreamReady(page: Page): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const state = window as typeof window & {
+          transcriptRunChanges: { ready: boolean };
+        };
+
+        return state.transcriptRunChanges.ready;
+      }),
+    )
+    .toBe(true);
+}
+
+test("an empty agent transcript follows its first live message", async ({
+  fixture,
+  page,
+}) => {
+  const { agentRunId } = fixture;
+
+  await withE2EDb((pool) =>
+    pool.query("DELETE FROM run_messages WHERE run_id=$1", [agentRunId]),
+  );
+  await observeRunChanges(page, agentRunId);
+  await page.goto(`/runs/${agentRunId}`);
+  await expect(history(page)).toContainText("No conversation has been recorded.");
+  await expectRunStreamReady(page);
+  await withE2EDb((pool) =>
+    pool.query(
+      "INSERT INTO run_messages(id,run_id,sequence,role,content) VALUES($1,$2,1,'assistant','First live message')",
+      [randomUUID(), agentRunId],
+    ),
+  );
+  await expect(
+    history(page).getByText("First live message", { exact: true }),
+  ).toBeInViewport();
+});
+
 for (const surface of ["agent", "node"] as const) {
   test(`${surface} history publishes a slow initial response during live updates without concurrent reloads`, async ({
     fixture,
@@ -240,17 +278,7 @@ for (const surface of ["agent", "node"] as const) {
       await expect(history(page)).not.toContainText(
         "No conversation has been recorded.",
       );
-      await expect
-        .poll(() =>
-          page.evaluate(() => {
-            const state = window as typeof window & {
-              transcriptRunChanges: { ready: boolean };
-            };
-
-            return state.transcriptRunChanges.ready;
-          }),
-        )
-        .toBe(true);
+      await expectRunStreamReady(page);
       await withE2EDb((pool) =>
         pool.query("UPDATE run_messages SET content=$1 WHERE run_id=$2", [
           updated,

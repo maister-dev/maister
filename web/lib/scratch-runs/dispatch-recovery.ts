@@ -13,6 +13,7 @@ import {
 } from "./prompt-intent";
 import { lockScratchRunRows } from "./turn-completion";
 import { sendScratchPromptAndProjectEvents } from "./events";
+import { postProcessRecoveredPackageTurn } from "./package-turn";
 
 import { executionCommands, runs, scratchRuns } from "@/lib/db/schema";
 
@@ -129,8 +130,6 @@ export async function redriveRunningScratchPrompt(
     signal,
   });
   if ("localPackageId" in intent.owner.ref) {
-    const { postProcessRecoveredPackageTurn } = await import("./service");
-
     await postProcessRecoveredPackageTurn(db, runId, intent.owner.ref);
   }
 }

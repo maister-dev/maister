@@ -380,7 +380,7 @@ function messageOf(err: unknown): string {
 // (workbench-lifecycle stopAgentAfterAuth) uses for agent-kind runs — which
 // flips the run terminal, bulk-revokes its `agent-run:<runId>` tokens, and
 // frees the agent pool slot. Dynamic import mirrors defaultJudgeSpawn (judges/
-// launch.ts) and keeps @/lib/agents/launch out of this module's static graph.
+// launch.ts) and keeps @/lib/agents/finalization out of this module's static graph.
 async function stopReapedJudgeRun(
   runId: string,
   d: Db,
@@ -420,7 +420,7 @@ async function stopReapedJudgeRun(
   }
 
   try {
-    const { finalizeAgentRun } = await import("@/lib/agents/launch");
+    const { finalizeAgentRun } = await import("@/lib/agents/finalization");
 
     await finalizeAgentRun(runId, "Abandoned", {
       db: d,

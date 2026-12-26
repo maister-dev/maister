@@ -6,6 +6,7 @@ import type { ScratchExecution } from "./events";
 import type { ScratchCreateContinuation } from "./create-continuation";
 import type { Db } from "@/lib/execution-host/db";
 import type { ScratchCreateOwner } from "@/lib/execution-host/create-owner-contract";
+import type { ExecutionHosts } from "@/lib/execution-host/client";
 
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -17,6 +18,13 @@ import pino from "pino";
 import { MAX_OBJECT_RESPONSE_BYTES } from "../../../runtime/object-transfer-windows";
 import { normalizeWorkspaceRelativeFilePath } from "../../../runtime/repository-path";
 
+import {
+  assembleScratchAmbientContext,
+  persistScratchAmbientSnapshotInTx,
+} from "./ambient-service";
+import { publishScratchBranchHistory } from "./branch-publish";
+import { failScratchMessageTurn, markScratchCrashed } from "./crash-and-retry";
+import { wakeQueuedScratchDispatch } from "./events";
 import { lockScratchRunRows } from "./turn-completion";
 import { throwScratchFileCapabilityRefusal } from "./workspace-files";
 
@@ -221,6 +229,7 @@ function sanitizePreCreateError(err: unknown): MaisterError {
 
 async function blockPreCreateRun(args: {
   db: Db;
+  executionHosts: ExecutionHosts | undefined;
   runId: string;
   assignmentId: string;
   leaseToken: string | null;
@@ -245,9 +254,9 @@ async function blockPreCreateRun(args: {
   if (!assignment || assignment.addressedStopRequestedAt !== null) {
     return false;
   }
-  const { markScratchCrashed } = await import("@/lib/scratch-runs/service");
   const { applied } = await markScratchCrashed({
-    db: args.db as never,
+    db: args.db,
+    executionHosts: args.executionHosts,
     runId: args.runId,
     expectedAssignmentId: args.assignmentId,
     err: sanitizePreCreateError(args.err),
@@ -310,7 +319,7 @@ export async function claimLocalScratchCreate(
 type CreateOptions = Readonly<{
   db?: Db;
   leaseToken: string;
-  executionHosts?: ReturnType<typeof createExecutionHosts>;
+  executionHosts?: ExecutionHosts;
   /** Deterministic test barrier invoked inside payload preparation before admission. */
   onBeforePreparePayload?: () => Promise<void>;
 }>;
@@ -318,6 +327,7 @@ type CreateOptions = Readonly<{
 type PreparedScratchPrompt = Readonly<{
   outcome: "prepared";
   execution: ScratchExecution;
+  executionHosts: ExecutionHosts;
   createOwner: ScratchCreateOwner;
   sessionId: string;
   continuation: ScratchCreateContinuation;
@@ -425,6 +435,7 @@ export async function prepareOwnedScratchCreate(
     ) {
       const blocked = await blockPreCreateRun({
         db,
+        executionHosts: hosts,
         runId,
         assignmentId: row.assignment.id,
         leaseToken: activeLeaseToken,
@@ -472,6 +483,7 @@ export async function prepareOwnedScratchCreate(
     ) {
       const blocked = await blockPreCreateRun({
         db,
+        executionHosts: hosts,
         runId,
         assignmentId: row.assignment.id,
         leaseToken: activeLeaseToken,
@@ -494,6 +506,7 @@ export async function prepareOwnedScratchCreate(
   if (!runnerSnapshot) {
     const blocked = await blockPreCreateRun({
       db,
+      executionHosts: hosts,
       runId,
       assignmentId: row.assignment.id,
       leaseToken: activeLeaseToken,
@@ -618,9 +631,6 @@ export async function prepareOwnedScratchCreate(
     await assertActiveScratchPreCreateLease(db, leaseCheck);
 
     if (intent.local?.branchContext && row.worktreePath && row.parentRepoPath) {
-      const { publishScratchBranchHistory } =
-        await import("@/lib/scratch-runs/service");
-
       await publishScratchBranchHistory({
         db,
         client,
@@ -648,9 +658,6 @@ export async function prepareOwnedScratchCreate(
     // persistence runs atomically inside the fenced admission transaction.
     if (intent.hasInitialPrompt && intent.messageId) {
       await assertActiveScratchPreCreateLease(db, leaseCheck);
-      const { assembleScratchAmbientContext } =
-        await import("@/lib/scratch-runs/service");
-
       ambientBundle = await assembleScratchAmbientContext({
         db: db as never,
         runId,
@@ -681,6 +688,7 @@ export async function prepareOwnedScratchCreate(
           );
           const blocked = await blockPreCreateRun({
             db,
+            executionHosts: hosts,
             runId,
             assignmentId: row.assignment.id,
             leaseToken: activeLeaseToken,
@@ -736,6 +744,7 @@ export async function prepareOwnedScratchCreate(
     ) {
       const blocked = await blockPreCreateRun({
         db,
+        executionHosts: hosts,
         runId,
         assignmentId: row.assignment.id,
         leaseToken: activeLeaseToken,
@@ -952,8 +961,6 @@ export async function prepareOwnedScratchCreate(
             ambientBundle.facts.length > 0 &&
             intent.messageId
           ) {
-            const { persistScratchAmbientSnapshotInTx } =
-              await import("@/lib/scratch-runs/service");
             const snapshotId = await persistScratchAmbientSnapshotInTx(tx, {
               runId,
               projectId: row.project.id,
@@ -1075,6 +1082,7 @@ export async function prepareOwnedScratchCreate(
 
     const blocked = await blockPreCreateRun({
       db,
+      executionHosts: hosts,
       runId,
       assignmentId: row.assignment.id,
       leaseToken: activeLeaseToken,
@@ -1118,10 +1126,7 @@ export async function prepareOwnedScratchCreate(
   }
 
   if (!intent.hasInitialPrompt || !completedCreate?.payload) {
-    const { wakeQueuedScratchDispatch } =
-      await import("@/lib/scratch-runs/service");
-
-    wakeQueuedScratchDispatch(db as never, runId, hosts);
+    wakeQueuedScratchDispatch(db, runId, hosts);
 
     return {
       outcome: "dispatched",
@@ -1133,6 +1138,7 @@ export async function prepareOwnedScratchCreate(
   return {
     outcome: "prepared",
     execution: { client, admin },
+    executionHosts: hosts,
     createOwner,
     sessionId: session.sessionId,
     continuation: completedCreate,
@@ -1154,9 +1160,6 @@ async function drivePreparedPrompt(
       continuation,
     );
   } catch (err) {
-    const { failScratchMessageTurn } =
-      await import("@/lib/scratch-runs/service");
-
     await failScratchMessageTurn({
       db,
       runId: createOwner.scratchRunId,
@@ -1164,6 +1167,7 @@ async function drivePreparedPrompt(
         continuation.kind === "initial" ? continuation.sourceMessageId : null,
       hostSessionId: sessionId,
       isLocalPackageAssistant: false,
+      executionHosts: ready.executionHosts,
       err,
     });
     throw err;
@@ -1213,7 +1217,7 @@ export async function recoverOwnedScratchCreate(
 export async function recoverExpiredScratchPreCreateClaims(
   db: Db,
   opts: {
-    executionHosts?: ReturnType<typeof createExecutionHosts>;
+    executionHosts?: ExecutionHosts;
     runId?: string;
     limit?: number;
     now?: Date;
@@ -1435,6 +1439,7 @@ export async function recoverExpiredScratchPreCreateClaims(
     if (decision.kind === "deadline_expired") {
       const blocked = await blockPreCreateRun({
         db,
+        executionHosts: opts.executionHosts,
         runId: item.runId,
         assignmentId: decision.assignmentId,
         leaseToken: decision.leaseToken,

@@ -10,6 +10,7 @@ import type { TaskLaunchHostSelection } from "@/lib/execution-host/project-prefe
 
 import { and, eq } from "drizzle-orm";
 
+import { loadAgentContext } from "@/lib/agents/launch-runtime";
 import { taskLaunchOptionsSchema } from "./launch-schema";
 import { taskLaunchPreview, taskLaunchPreviewState } from "./launch-preview";
 import {
@@ -147,7 +148,6 @@ export async function taskLaunchOptionsSnapshot(
     trigger: { source: "manual" as const },
     db,
   };
-  const { loadAgentContext } = await import("@/lib/agents/launch");
   const context = await loadAgentContext(db, launchInput);
   const { settings, settingsToken } = await (async () => {
     if (!context.effective.parsed.flow) {

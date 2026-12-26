@@ -119,6 +119,7 @@ export const laneSuites = {
     "test-support/__tests__/execution-ab-isolation.integration.test.ts",
     "test-support/__tests__/execution-ab-checkpoint-fencing.integration.test.ts",
     "test-support/__tests__/execution-ab-process-death.integration.test.ts",
+    "test-support/__tests__/execution-ab-condition-wait.integration.test.ts",
     // P0-2: the four durable workers in the production boot. Same shape as
     // AT-16 — `next build` plus two process trees — so the same serial slice.
     "test-support/__tests__/durable-workers-boot.integration.test.ts",
@@ -144,8 +145,9 @@ export function webShardFiles(files, shardIndex, shardCount) {
 
 // Cleanup controls, process death and scratch dispatch each need their own
 // cold-build budget. Keep P4 with AT-16 on part 6 so the receipt and replay
-// partitions in part 5 have time to run. Scratch diagnostics stay on part 4.
-const isolationPartRanges = [[0, 1], [4, 5], [5, 8], [8, 9], [1, 2], [2, 4]];
+// partitions in part 5 have time to run. Condition waits share part 3's
+// production build with durable workers. Scratch diagnostics stay on part 4.
+const isolationPartRanges = [[0, 1], [4, 5], [5, 9], [9, 10], [1, 2], [2, 4]];
 export const isolationPartCount = isolationPartRanges.length;
 
 export function isolationPartFiles(part) {
@@ -307,9 +309,11 @@ export const requiredIsolationCases = {
   "test-support/__tests__/execution-ab-checkpoint-fencing.integration.test.ts": [
     "P4: delayed checkpoint ACK reaches its original handler after successor epoch without a current-owner write"
   ],
-  "test-support/__tests__/execution-ab-process-death.integration.test.ts": [
+  "test-support/__tests__/execution-ab-condition-wait.integration.test.ts": [
     "W06/W08 keeps a parked Flow across web and supervisor death and replays its external signal once",
     "W06/W08 stops a queued condition wait continuation before its next node runs",
+  ],
+  "test-support/__tests__/execution-ab-process-death.integration.test.ts": [
     "D2a: supervisor restart before create effect reissues the original durable intent once",
     "D2b: supervisor restart after create commit folds its receipt without another create",
     "D4: web dies after durable create ACK and before first host prompt; restart sends one prompt",

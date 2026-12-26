@@ -1,3 +1,4 @@
+import type { TaskExecutionChildProof } from "./launch-receipt-types";
 import type { TaskLaunchInputV2Snapshot } from "./launch-types";
 import type { ConsensusDraftAdmissionSnapshot } from "@/lib/flows/graph/consensus/admission";
 
@@ -42,16 +43,7 @@ export type TaskQualificationRouting = {
     baseBranch: string | null;
   };
 };
-export type TaskExecutionChildProof = {
-  version: 1;
-  parentRunId: string;
-  parentTaskId: string | null;
-  parentAdmissionDigest: string;
-  parentLegacy: boolean;
-  planRevision: string;
-  childInputDigest: string;
-  relationId: string | null;
-};
+export type { TaskExecutionChildProof };
 export type TaskCarrierInputWitness = Readonly<{
   inputSnapshot: TaskLaunchInputV2Snapshot;
   inputDigest: string;

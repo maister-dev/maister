@@ -2,16 +2,17 @@ import "server-only";
 
 import type { ProjectAssignmentAdmission } from "@/lib/specialist-assignments/project-admission";
 import type { Db } from "@/lib/execution-host/db";
-import type { LaunchAgentRunInput, LoadedAgentContext } from "./launch";
+import type { LaunchAgentRunInput, LoadedAgentContext } from "./launch-types";
 import type {
   TaskLaunchServerSource,
   TaskLaunchServerSourceSnapshot,
 } from "@/lib/tasks/launch-server-source";
-import type { AgentExecutionPolicyRecommendation } from "@/lib/db/schema";
 
 import { and, eq } from "drizzle-orm";
 
 import { buildAgentActivitySnapshot } from "./activity-snapshot";
+import { buildAgentFlowLaunchOverlay } from "./flow-agent-launch";
+import { loadAgentContext } from "./launch-runtime";
 import { assertScheduledRequestMatches } from "./scheduled-request-store";
 import { resolveScheduledRequestFlowRevision } from "./scheduled-request-flow";
 import { retryDigest } from "./retry-guards";
@@ -145,19 +146,8 @@ async function agentTaskSourceSnapshot(
       parentRunId: input.parentRunId ?? null,
       assignment: input.specialistAssignment,
     });
-  const instance = context.link
-    .executionPolicyOverride as AgentExecutionPolicyRecommendation | null;
-  const recommended = context.effective.parsed.recommended?.executionPolicy;
-  const autoApply = instance?.autoApply ?? recommended?.autoApply;
-  const onBudgetBreach =
-    instance?.onBudgetBreach ?? recommended?.onBudgetBreach;
-  const agentPolicyOverlay: AgentExecutionPolicyRecommendation | null =
-    autoApply || onBudgetBreach
-      ? {
-          ...(autoApply ? { autoApply } : {}),
-          ...(onBudgetBreach ? { onBudgetBreach } : {}),
-        }
-      : null;
+  const { agentPolicyOverlay, declaredBranchBase: branchBase } =
+    buildAgentFlowLaunchOverlay(context);
   const scheduledFlowRevisionId =
     flow && scheduledRequestSnapshot?.requestAtLaunch
       ? await resolveScheduledRequestFlowRevision(db, flow)
@@ -228,10 +218,6 @@ async function agentTaskSourceSnapshot(
     attemptId: reservation?.attemptId ?? null,
     ...(agentWorkspace ? { agentWorkspace } : {}),
   };
-  const branchBase =
-    context.link.branchBase ??
-    context.effective.parsed.recommended?.branch_base ??
-    null;
 
   return {
     version: 1,
@@ -277,7 +263,6 @@ export async function resolveAgentFlowTaskLaunchSource(
   db: Db,
   input: AgentFlowLaunchInput,
 ): Promise<TaskLaunchServerSource | null> {
-  const { loadAgentContext } = await import("./launch");
   const context = await loadAgentContext(db, input);
 
   if (context.effective.parsed.kind !== "code_delivery")
@@ -296,7 +281,6 @@ export async function createStandaloneAgentTaskLaunchSource(
   db: Db,
   input: AgentFlowLaunchInput,
 ): Promise<TaskLaunchServerSource> {
-  const { loadAgentContext } = await import("./launch");
   const context = await loadAgentContext(db, input);
 
   if (

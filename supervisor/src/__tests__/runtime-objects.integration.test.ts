@@ -63,6 +63,19 @@ async function tempRoot(): Promise<string> {
   return root;
 }
 
+async function restart(host: BootedHost): Promise<BootedHost> {
+  await host.stop();
+  booted.splice(booted.indexOf(host), 1);
+  const restarted = await bootHost({
+    runtimeRoot: host.runtimeRoot,
+    stateDir: host.stateDir,
+  });
+
+  booted.push(restarted);
+
+  return restarted;
+}
+
 async function oversizedUploadStatus(url: string): Promise<number> {
   return new Promise((resolveStatus, reject) => {
     const upload = request(url, {
@@ -244,14 +257,8 @@ describe("runtime object transport", () => {
           payload: expect.objectContaining({ objectId, state: expectedState }),
         }),
       );
-      await host.stop();
-      booted.splice(booted.indexOf(host), 1);
-      const restarted = await bootHost({
-        runtimeRoot: host.runtimeRoot,
-        stateDir: host.stateDir,
-      });
+      const restarted = await restart(host);
 
-      booted.push(restarted);
       expect(restarted.hostState.getRuntimeObject(objectId)?.state).toBe(
         expectedState,
       );
@@ -566,14 +573,25 @@ describe("runtime object transport", () => {
     }
   });
 
-  it("rolls back missing/corrupt state when its durable outbox write fails", async () => {
+  it.each([
+    {
+      failure: "its durable outbox write fails",
+      inject: `CREATE TRIGGER fail_object_state BEFORE INSERT ON runtime_event_outbox
+        WHEN json_extract(NEW.envelope_json, '$.eventType') = 'runtime_object.state'
+        BEGIN SELECT RAISE(ABORT, 'injected object evidence failure'); END;`,
+    },
+    {
+      failure: "the outbox has multiple streams",
+      inject: `INSERT INTO runtime_event_streams
+        (stream_id, next_sequence, created_at, updated_at)
+        VALUES ('duplicate', '0', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+    },
+  ])("rolls back missing/corrupt state when $failure", async ({ inject }) => {
     const { host, object, objectId } = await integrityObject();
     const db = new DatabaseSync(join(host.stateDir, "state.sqlite"));
 
     try {
-      db.exec(`CREATE TRIGGER fail_object_state BEFORE INSERT ON runtime_event_outbox
-        WHEN json_extract(NEW.envelope_json, '$.eventType') = 'runtime_object.state'
-        BEGIN SELECT RAISE(ABORT, 'injected object evidence failure'); END;`);
+      db.exec(inject);
       await unlink(object.privatePath);
       const response = await fetch(
         `${host.url}/runtime-objects/${objectId}/content`,
@@ -589,15 +607,15 @@ describe("runtime object transport", () => {
       );
       expect(host.hostState.runtimeStorageAvailable()).toBe(false);
       expect(
-        host.hostState
-          .pendingRuntimeEvents(host.hostState.getRuntimeEventStreamId())
-          .map((event) => event.envelope),
-      ).not.toContainEqual(
-        expect.objectContaining({
-          eventType: "runtime_object.state",
-          payload: expect.objectContaining({ objectId, state: "missing" }),
-        }),
-      );
+        db
+          .prepare(
+            `SELECT 1 FROM runtime_event_outbox
+              WHERE json_extract(envelope_json, '$.eventType') = 'runtime_object.state'
+                AND json_extract(envelope_json, '$.payload.objectId') = ?
+                AND json_extract(envelope_json, '$.payload.state') = 'missing'`,
+          )
+          .get(objectId),
+      ).toBeUndefined();
     } finally {
       db.close();
     }
@@ -695,13 +713,11 @@ describe("runtime object transport", () => {
       `${host.url}/sessions`,
       envelope("session.create", fence, payload),
     );
-    const wrongKind = await postJson(
-      `${host.url}/sessions`,
-      envelope("session.create", fence, {
-        ...payload,
-        capabilityProfileObjectId: capabilityInstructionsObjectId,
-      }),
-    );
+    const invalidCreate = envelope("session.create", fence, {
+      ...payload,
+      capabilityProfileObjectId: capabilityInstructionsObjectId,
+    });
+    const wrongKind = await postJson(`${host.url}/sessions`, invalidCreate);
 
     expect(created.status).toBe(201);
     expect(wrongKind.status).toBe(409);
@@ -715,6 +731,21 @@ describe("runtime object transport", () => {
       envelope("session.delete", fence, {}),
       "DELETE",
     );
+    const restarted = await restart(host);
+    const commandId = invalidCreate.command.id;
+
+    expect(restarted.hostState.getReceipt(commandId)).toMatchObject({
+      phase: "rejected",
+      body: {
+        details: {
+          reason: "command_invariant_conflict",
+          sessionCreateQuiescence: { version: 1, process: "not_started" },
+        },
+      },
+    });
+    expect(
+      restarted.hostState.sessionProcessesForRun(runId),
+    ).not.toContainEqual(expect.objectContaining({ commandId }));
   });
 
   it("allocates host-private output paths and seals typed objects into the prompt receipt", async () => {
@@ -1257,19 +1288,6 @@ describe("runtime object crash-gap recovery", () => {
       headers,
       body: payload,
     });
-  }
-
-  async function restart(host: BootedHost): Promise<BootedHost> {
-    await host.stop();
-    booted.splice(booted.indexOf(host), 1);
-    const restarted = await bootHost({
-      runtimeRoot: host.runtimeRoot,
-      stateDir: host.stateDir,
-    });
-
-    booted.push(restarted);
-
-    return restarted;
   }
 
   function exists(path: string): Promise<boolean> {

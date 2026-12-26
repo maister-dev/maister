@@ -10,7 +10,7 @@ import pino from "pino";
 
 import { PRODUCT_ARTIFACT_SCOPE, RUN_ATTACHMENT_PUBLISH_SCOPE } from "./artifact-publisher";
 
-import { agentFacadeMcpServerForRun } from "@/lib/agents/launch";
+import { agentFacadeMcpServerForRun } from "@/lib/agents/facade-mcp";
 import { projectTokens, runs, scratchRuns } from "@/lib/db/schema";
 import { lockCurrentSessionAssignment } from "@/lib/execution-host/session-binding";
 import { readDataPlaneMediaCapability } from "@/lib/services/structured-ask-media";

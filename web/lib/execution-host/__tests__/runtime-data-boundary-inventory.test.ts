@@ -189,7 +189,7 @@ describe("D10 operation-scoped filesystem ownership", () => {
   it(
     "fails when a host-runtime read is injected into an already classified mixed file",
     () => {
-      const source = "lib/services/hitl.ts";
+      const source = "lib/services/hitl/form-human.ts";
       const original = readFileSync(resolve(WEB_DIR, source), "utf8");
       const injected =
         `import { readFile as injectedHostRead } from "node:fs/promises";\n` +
@@ -210,7 +210,7 @@ describe("D10 operation-scoped filesystem ownership", () => {
   it(
     "fails when a path-generic wrapper is called from a new site in a classified file",
     () => {
-      const source = "lib/services/hitl.ts";
+      const source = "lib/services/hitl/form-human.ts";
       const original = readFileSync(resolve(WEB_DIR, source), "utf8");
       const injected =
         original +

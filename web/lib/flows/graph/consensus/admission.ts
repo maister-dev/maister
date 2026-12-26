@@ -24,7 +24,7 @@ import { parseExecutableStoredFlowManifest } from "@/lib/flows/manifest-parser";
 import { parentAdmissionDigest } from "@/lib/tasks/qualification-admission";
 import { taskLaunchInputForRun } from "@/lib/tasks/launch-execution-input";
 import { retryDigest } from "@/lib/agents/retry-guards";
-import { resolveAgentLaunchRuntime } from "@/lib/agents/launch";
+import { resolveAgentLaunchRuntime } from "@/lib/agents/launch-runtime";
 import { MaisterError } from "@/lib/errors";
 
 const identifier = z.string().min(1).max(256);

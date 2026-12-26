@@ -2,11 +2,19 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 import type { ParsedAgentDefinition } from "@/lib/agents/definition";
+import type { TaskQualificationMode } from "@/lib/tasks/qualification-types";
 
 import { eq, sql } from "drizzle-orm";
 
 import { projects } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+
+export function effectiveTaskQualificationPolicy(project: {
+  taskQualificationBaseline: TaskQualificationMode;
+  taskQualificationOverride: TaskQualificationMode | null;
+}): TaskQualificationMode {
+  return project.taskQualificationOverride ?? project.taskQualificationBaseline;
+}
 
 export async function assertAgentQualificationPolicy(
   db: Db,

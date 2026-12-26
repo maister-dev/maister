@@ -214,8 +214,10 @@ filters, and Clear filters removes it. Flow inspector selection keeps using
 
 ### Transcript viewport (Implemented)
 
-Main and child transcripts keep their scroll owners. Earlier history loading,
-errors and retries appear at the top boundary. Jump remains inside the
+Main and child transcripts keep their scroll owners. An empty transcript leaves
+the viewport in place so a pointer press on a Run action can finish. The first
+live message opens at the latest position. Earlier history loading, errors and
+retries appear at the top boundary. Jump remains inside the
 transcript on both axes, including when the transcript enters the viewport near
 its bottom edge, and resumes follow-tail. A retained later page and a live message
 arrival have distinct announcements. Inserting controls and messages keeps the

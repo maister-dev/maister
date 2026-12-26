@@ -55,3 +55,24 @@ export function companyAgentRuntimePath(
 ): string {
   return `${companyAgentWorkdirPath(companyId, runId)}-runtime`;
 }
+
+function branchSafeSegment(value: string): string {
+  return value.replace(/[^A-Za-z0-9_.-]+/g, "-").replace(/^-+|-+$/g, "");
+}
+
+export function agentWorktreeBranchName(input: {
+  prefix: string;
+  agentId: string;
+  runId: string;
+}): string {
+  const safeAgentId = branchSafeSegment(input.agentId);
+
+  return `${input.prefix}agent-${safeAgentId}-${input.runId.slice(0, 8)}`;
+}
+
+export function sharedAgentWorktreeBranchName(input: {
+  prefix?: string | null;
+  rootRunId: string;
+}): string {
+  return `${input.prefix ?? "maister/"}agents/${input.rootRunId}`;
+}

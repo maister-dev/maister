@@ -294,7 +294,7 @@ The board is a horizontally scrollable set of columns:
   to the selected package install. The count does not replace the existing
   server authorization or trust request.
 
-The board shows configuration status below the HITL inbox and above the task board. This keeps assignment actions under the pointer when checkout status arrives during a click.
+Configuration status appears below the HITL inbox and task board. A late checkout result leaves both assignment and launch controls under the pointer during a click.
 
 Board action buttons, HITL response fields, and configuration review controls use the shared primitives. New-task and project-token dialogs use a scrollable body with their actions in a separate footer. The new-task dialog focuses the title field and preserves the draft when a request fails.
 

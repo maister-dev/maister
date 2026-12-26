@@ -4,20 +4,33 @@ Drizzle ORM schema, client factory, and migration runner.
 
 ## Workflow
 
-### 1. Edit `schema.ts`
+### 1. Edit `lib/db/schema/*.ts`
 
-Add tables, columns, or indexes in `lib/db/schema.ts`. Use Drizzle's
-`pgTable` builder. Server-only — never import from a Client Component.
+Add tables, columns, or indexes in the owning domain module under
+`lib/db/schema/*.ts` (internal shared helpers live in `lib/db/schema/shared.ts`
+and are not re-exported). Use Drizzle's `pgTable` builder.
 
-### 2. Generate a migration
+`lib/db/schema.ts` is the public barrel re-exporting the 23 strictly acyclic
+domain modules (retained as a `.ts` file rather than `schema/index.ts` for
+`drizzle.config.ts` compatibility). **Do NOT add `import "server-only"`** to
+`lib/db/schema.ts` or `lib/db/schema/*.ts` — unshimmed `drizzle-kit` CLI
+commands (`db:generate`, `drizzle-kit check`) load `schema.ts` directly.
+Application code still treats DB schema/client modules as server-only and must
+never import them from a Client Component.
+
+### 2. Generate a migration and refresh the ERD
+
+Run from the repository root:
 
 ```bash
-pnpm db:generate
+pnpm --filter maister-web db:generate
+pnpm --filter maister-web db:erd
 ```
 
-Reads `schema.ts`, diffs it against the snapshot, writes a new SQL file
-under `lib/db/migrations/`. Never hand-edit committed migrations — generate
-a new one if you need to change shape.
+`db:generate` reads `schema.ts`, diffs it against the snapshot, and writes a new
+SQL file under `lib/db/migrations/`. `db:erd` regenerates `docs/db/erd.dbml`
+(`pnpm --filter maister-web db:erd --check` verifies parity). Never hand-edit committed migrations —
+generate a new one if you need to change shape.
 
 ### 3. Apply migrations
 
@@ -25,7 +38,7 @@ Run against the local Postgres in docker compose:
 
 ```bash
 docker compose up postgres -d
-DB_URL=postgres://maister:maister@localhost:5432/maister pnpm db:migrate
+DB_URL=postgres://maister:maister@localhost:5432/maister pnpm --filter maister-web db:migrate
 ```
 
 The runner exits 1 if `DB_URL` is missing or does not point at Postgres.
@@ -34,7 +47,7 @@ Migrations and the runtime always use Postgres.
 ### 4. Seed (optional)
 
 ```bash
-pnpm db:seed
+pnpm --filter maister-web db:seed
 ```
 
 Idempotent: re-runs recreate or update platform runtime defaults, then are

@@ -40,7 +40,8 @@ import {
   type ContextMountGcMarker,
 } from "@/lib/gc/context-mount-gc";
 import { runSchedulerTick } from "@/lib/scheduler/tick-service";
-import { addDetachedWorktree, commitFile, listWorktrees } from "@/lib/worktree";
+import { addDetachedWorktree, listWorktrees } from "@/lib/worktree";
+import { commitWorktreeFile } from "@/test-support/git-remote-fixture";
 import { schema } from "@/test-support/graph-run-seed";
 import {
   startMainPostgresTestDb,
@@ -140,7 +141,7 @@ async function createMountFixture(
 
   await git(siblingRepo, "init", "-q", "-b", "main");
   await writeFile(join(siblingRepo, "README.md"), "sibling\n");
-  await commitFile({
+  await commitWorktreeFile({
     repo: siblingRepo,
     file: "README.md",
     message: "sibling base",

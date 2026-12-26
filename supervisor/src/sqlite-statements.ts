@@ -29,6 +29,9 @@ export function reuseSqliteStatements(
   // The state store calls only these members; the cast keeps every store
   // signature on the native `DatabaseSync` type.
   const wrapped = {
+    get isOpen() {
+      return database.isOpen;
+    },
     get isTransaction() {
       return database.isTransaction;
     },

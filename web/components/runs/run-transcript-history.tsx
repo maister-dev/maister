@@ -570,7 +570,9 @@ export function RunTranscriptHistory({
         previousAttempt.current = latest.attemptId;
         const cached = historyRef.current;
 
-        if (!cached.pages.length || attemptChanged) {
+        // An empty page has no cursor to refresh and no message to scroll to.
+        // The first live message still needs initial positioning.
+        if (!cached.pages.some((page) => page.messages.length) || attemptChanged) {
           if (attemptChanged) {
             revision.current++;
             releaseNavigation();
@@ -622,7 +624,10 @@ export function RunTranscriptHistory({
           liveCatchup.current = false;
           setReadingEarlier(restored !== null);
           pendingAnchor.current = restored;
-          pendingBottom.current = restored ? null : "automatic";
+          const empty = firstPage.messages.length === 0;
+
+          if (empty) positioned.current = false;
+          pendingBottom.current = restored || empty ? null : "automatic";
           latestObserved.current = latest.messages.at(-1);
           publish({
             pages: [firstPage],

@@ -3,7 +3,7 @@ import type { AgentActivitySnapshot } from "@/lib/agents/activity-types";
 import type { EffectiveAgentDefinition } from "@/lib/agents/effective";
 import type { RunnerSnapshot } from "@/lib/acp-runners/resolve";
 import type { AgentWorkspace } from "@/lib/db/schema";
-import type { LaunchAgentRunInput } from "@/lib/agents/launch";
+import type { LaunchAgentRunInput } from "@/lib/agents/launch-types";
 import type { ParsedAgentDefinition } from "@/lib/agents/definition";
 import type { OperationalCompletion } from "@/lib/agents/kind";
 
