@@ -560,6 +560,25 @@ it("IT-EDGE-ISO-15 binds, validates, and retries session.checkpoint isolationBin
           .where(eq(executionCommands.id, id))
       )[0];
 
+    // Losing the caller's lease after issuance rolls back even the queued command.
+    const leaseLost = new MaisterError("CONFLICT", "Checkpoint owner changed");
+    const admitCheckpoint = vi.fn(async (_tx: Db) => {});
+    let issuedId: string | undefined;
+
+    await expect(
+      client.checkpoint(sessionId, {
+        assertCommit: admitCheckpoint,
+        onIssued: async (tx, commandId) => {
+          expect(admitCheckpoint.mock.calls[0]?.[0]).toBe(tx);
+          issuedId = commandId;
+          throw leaseLost;
+        },
+      }),
+    ).rejects.toBe(leaseLost);
+    expect(issuedId).toBeDefined();
+    expect(await readEffect(issuedId!)).toBeUndefined();
+    expect(checkpointSession).not.toHaveBeenCalled();
+
     // 1. Live checkpoint attaches isolationBinding, stores digest only, and validates before send.
     await expect(client.checkpoint(sessionId)).resolves.toMatchObject({
       alreadyCheckpointed: false,

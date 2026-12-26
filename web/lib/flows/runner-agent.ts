@@ -87,7 +87,9 @@ import {
   type FlowDriverClaim,
 } from "./graph/driver-claim";
 import {
+  checkpointFlowPromptSession,
   closeAppliedFlowPromptSession,
+  deleteFlowPromptSession,
   recoverCheckpointablePromptSession,
 } from "./graph/prompt-session-cleanup";
 import { settleCrashedPermissionPark } from "./graph/permission-park-crash";
@@ -1293,12 +1295,19 @@ async function reattachNodePrompt(
 
     if (keptSession && ctx.keepOpenForRepair)
       return { ...result, appliedCommandId: existing.id, keptSession };
-    await releaseKeptSession(keptSession, {
-      runId: ctx.runId,
-      nodeAttemptId: owner.nodeAttemptId,
-    });
+    await releaseKeptSession(
+      keptSession,
+      { runId: ctx.runId, nodeAttemptId: owner.nodeAttemptId },
+      { claim: ctx.flowDriverClaim, signal: ctx.signal },
+    );
   } else {
-    await closeAppliedFlowPromptSession(db, bound.client, existing.id);
+    await closeAppliedFlowPromptSession(
+      db,
+      bound.client,
+      existing.id,
+      ctx.flowDriverClaim,
+      ctx.signal,
+    );
   }
 
   return { ...result, appliedCommandId: existing.id };
@@ -1505,12 +1514,12 @@ export function resolveRepairDispatchPrompt(
 /**
  * ADR-252 (T13): tears down a kept live ACP session, preserving PR #77's
  * `requireConfirmedTeardown` contract by yielding `FlowPromptContinuationPending`
- * when a host-owned session delete fails without fencing or driver-claim loss.
+ * when host-owned session teardown fails without fencing or driver-claim loss.
  */
 export async function releaseKeptSession(
   kept: KeptAgentSession | null | undefined,
   meta?: { runId?: string; nodeId?: string; nodeAttemptId?: string },
-  opts?: { deleteOnly?: boolean },
+  opts?: { claim?: FlowDriverClaim; signal?: AbortSignal; deleteOnly?: boolean },
 ): Promise<void> {
   if (!kept) return;
   const shouldCheckpoint = !opts?.deleteOnly && Boolean(kept.checkpointOnComplete);
@@ -1526,11 +1535,16 @@ export async function releaseKeptSession(
     "releaseKeptSession",
   );
   try {
-    if (shouldCheckpoint) {
-      await kept.execution.client.checkpoint(kept.hostSessionId);
-    } else {
-      await kept.execution.client.deleteSession(kept.hostSessionId);
-    }
+    const teardown = shouldCheckpoint
+      ? checkpointFlowPromptSession
+      : deleteFlowPromptSession;
+
+    await teardown(
+      kept.execution.client,
+      kept.hostSessionId,
+      opts?.claim,
+      opts?.signal,
+    );
   } catch (err) {
     if (isFencedError(err) || isFlowDriverClaimLost(err)) {
       log.info(
@@ -2993,11 +3007,16 @@ async function runNewSession(
         returningNodeCompletion && isHostOwnedSessionWorkspace(ctx, client);
 
       try {
-        if (checkpointOnTeardown) {
-          await client.checkpoint(session.hostSessionId);
-        } else {
-          await client.deleteSession(session.hostSessionId);
-        }
+        const teardown = checkpointOnTeardown
+          ? checkpointFlowPromptSession
+          : deleteFlowPromptSession;
+
+        await teardown(
+          client,
+          session.hostSessionId,
+          ctx.flowDriverClaim,
+          ctx.signal,
+        );
       } catch (err) {
         if (isFlowDriverClaimLost(err)) throw err;
         if (isFencedError(err) && ctx.flowDriverClaim) throw err;

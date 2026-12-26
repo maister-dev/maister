@@ -1,8 +1,6 @@
 import "server-only";
 
-import { readRetainedIsolationDemand, requiresIsolation } from "@/lib/execution-host/operation-demand";
-import { refuseUnqualifiedCompanion } from "@/lib/execution-isolation/preflight";
-
+import type { Db } from "@/lib/execution-host/db";
 import type { ClaudeNativePermissions } from "../../../../../runtime/claude-native-permissions";
 import type {
   AddressedPackageSkill,
@@ -67,6 +65,11 @@ import { nodeAttempts } from "@/lib/db/schema";
 import { hasFailedCoordinatorWake } from "@/lib/domain-events/coordinator-wake-intent";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { isFencedError } from "@/lib/execution-host";
+import {
+  readRetainedIsolationDemand,
+  requiresIsolation,
+} from "@/lib/execution-host/operation-demand";
+import { refuseUnqualifiedCompanion } from "@/lib/execution-isolation/preflight";
 import { capabilityBearingSettings } from "@/lib/flows/enforcement";
 import { prepareContextMounts } from "@/lib/context-mounts/launch";
 import { artifactInlineMaxBytes } from "@/lib/instance-config";

@@ -590,21 +590,22 @@ export function createBoundSessionMethods(
         envelope,
       });
     },
-    async checkpoint(sessionId) {
-      const issued = await ctx.issue(db, "session.checkpoint", {}, sessionId);
-
-      return ctx.deliver<Record<string, never>, CheckpointResult>(
-        issued,
-        async (env) => {
-          await assertFollowUpIsolation(db, issued.row, env);
-
-          return transport.checkpointSession(
+    checkpoint(sessionId, options) {
+      // The immediate delivery path checks follow-up isolation after each claim.
+      return ctx.immediate<Record<string, never>, CheckpointResult>(
+        "session.checkpoint",
+        {},
+        (env) =>
+          transport.checkpointSession(
             sessionId,
-            env as CommandEnvelope<Record<string, never>>,
+            env,
             ctx.timeoutFor("session.checkpoint"),
-          );
+          ),
+        {
+          targetSessionId: sessionId,
+          assertCommit: options?.assertCommit,
+          onIssued: options?.onIssued,
         },
-        { targetSessionId: sessionId },
       );
     },
     async deleteSession(sessionId, options) {

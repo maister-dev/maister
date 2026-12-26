@@ -63,7 +63,7 @@ import { refusalReason } from "./types";
 
 import { nodeAttempts } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
-import { isFencedError } from "@/lib/execution-host/deliverer";
+import { isFencedError } from "@/lib/execution-host/deliverer-policy";
 import { isProjectionTransactionUnavailable } from "@/lib/execution-host/events/projection-transaction";
 import { isHostPressuredError } from "@/lib/execution-host/host-pressure";
 import { nodeOutputMaxBytes } from "@/lib/instance-config";
@@ -482,17 +482,19 @@ export async function executeRepairLoopTurn(
         if (ctx.repairLoopActive) {
           ctx.state.keptSession = session;
         } else {
-          await releaseKeptSession(session, {
-            runId: ctx.runId,
-            nodeId: node.id,
-            nodeAttemptId,
-          });
+          await releaseKeptSession(
+            session,
+            { runId: ctx.runId, nodeId: node.id, nodeAttemptId },
+            opts.driver,
+          );
         }
       } else {
         await closeAppliedFlowPromptSession(
           db,
           (await ensureExecution()).client,
           completedAction.commandId,
+          opts.driver?.claim,
+          opts.driver?.signal,
         );
       }
     }
@@ -1249,11 +1251,11 @@ export async function evaluateAndDecideRepairTurn(
     const toRelease = ctx.state.keptSession;
 
     ctx.state.keptSession = null;
-    await releaseKeptSession(toRelease, {
-      runId: ctx.runId,
-      nodeId: ctx.args.node.id,
-      nodeAttemptId,
-    });
+    await releaseKeptSession(
+      toRelease,
+      { runId: ctx.runId, nodeId: ctx.args.node.id, nodeAttemptId },
+      opts.driver,
+    );
     ctx.outcome.kind = "proceed_validated";
 
     return "break";

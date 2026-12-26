@@ -15,7 +15,6 @@ import type {
 import type { ExecutionPolicy } from "@/lib/runs/execution-policy";
 import type { FlowPublicationGrant } from "@/lib/workbench-git/flow-publication-grant";
 import type { CompletionGrant } from "@/lib/auto-promotion/completion-policy";
-import type { TaskLaunchHostSelection } from "@/lib/execution-host/project-preference";
 import type { StoredIsolationDecision } from "@/lib/db/isolation-storage-types";
 
 export {

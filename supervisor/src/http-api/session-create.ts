@@ -199,10 +199,12 @@ async function prepareSessionSpawn(
     workspace: WorkspaceResolution;
     admission?: QualifiedProtectedCreateLaunch;
     workloadOrigin: string | string[] | undefined;
-    onSpawn: () => void;
-    outputObjectIds: Set<string>;
+    outputObjectIds: ReadonlySet<string>;
   },
-) {
+): Promise<{
+  spawnOptions: SpawnSessionOptions;
+  protectedOptions: Awaited<ReturnType<typeof offlineSessionOptions>> | undefined;
+}> {
   const { sessionId, parsed, workspace, admission, outputObjectIds } = args;
   const driver = ctx.opts.offlineIsolation;
   const request = parsed.payload;
@@ -263,9 +265,9 @@ async function prepareSessionSpawn(
       { details: { reason: "isolation_unavailable" } },
     );
 
-  try {
-    args.onSpawn();
-    const spawned = await spawnSession({
+  return {
+    protectedOptions,
+    spawnOptions: {
       sessionId,
       hostState: ctx.hostState,
       registry: ctx.registry,
@@ -293,20 +295,8 @@ async function prepareSessionSpawn(
         outputPaths,
         outputObjectIds: [...outputObjectIds],
       },
-    });
-
-    return { spawned, protectedOptions };
-  } catch (error) {
-    try {
-      await protectedOptions?.closeMcp();
-    } catch (cleanup) {
-      throw new AggregateError(
-        [error, cleanup],
-        "Protected ACP startup and MCP cleanup failed",
-      );
-    }
-    throw error;
-  }
+    },
+  };
 }
 
 async function cleanupFailedAcpHandshake(
@@ -694,29 +684,40 @@ export async function handleCreateSession(
           }),
         ),
       );
-      let launch: Awaited<ReturnType<typeof allocateAndSpawnSession>>;
+      let launch: Awaited<ReturnType<typeof prepareSessionSpawn>> | undefined;
+      let spawned: Awaited<ReturnType<typeof spawnSession>>;
 
       try {
-        launch = await allocateAndSpawnSession(ctx, {
+        launch = await prepareSessionSpawn(ctx, {
           sessionId,
           parsed,
           workspace,
           admission,
           workloadOrigin,
-          onSpawn: () => {
-            processState.phase = "unknown";
-          },
           outputObjectIds,
         });
+
+        // Only the spawn itself can invalidate proof that no child started.
+        processState.phase = "unknown";
+        spawned = await spawnSession(launch.spawnOptions);
       } catch (error) {
-        await ctx.runtimeObjects.discardPendingOutputs({
-          objectIds: [...outputObjectIds],
-          hostSessionId: sessionId,
-        });
+        try {
+          await launch?.protectedOptions?.closeMcp();
+        } catch (cleanup) {
+          throw new AggregateError(
+            [error, cleanup],
+            "Protected ACP startup and MCP cleanup failed",
+          );
+        } finally {
+          await ctx.runtimeObjects.discardPendingOutputs({
+            objectIds: [...outputObjectIds],
+            hostSessionId: sessionId,
+          });
+        }
         throw error;
       }
 
-      const { spawned, protectedOptions } = launch;
+      const { protectedOptions } = launch;
       let handshake: Awaited<ReturnType<typeof attachCostAndHandshake>>;
 
       try {
@@ -785,6 +786,14 @@ export async function handleCreateSession(
         throw new UnstartedSessionProcessError(error);
       if (processState.phase === "unknown" || !isSupervisorError(error))
         throw error;
+      ctx.logger.debug(
+        {
+          commandId: parsed.envelope.command.id,
+          code: error.code,
+          process: processState.phase,
+        },
+        "[FIX] session create rejection has quiescence evidence",
+      );
       throw new SupervisorError(error.code, error.message, {
         cause: error,
         details: {

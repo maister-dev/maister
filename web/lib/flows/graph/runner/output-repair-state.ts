@@ -71,7 +71,7 @@ import {
 
 import { nodeAttempts } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
-import { isFencedError, isUnknownOutcome } from "@/lib/execution-host";
+import { isFencedError, isUnknownOutcome } from "@/lib/execution-host/deliverer-policy";
 import { isProjectionTransactionUnavailable } from "@/lib/execution-host/events/projection-transaction";
 
 export type OutputRepairPlanReviewState = {
@@ -200,8 +200,12 @@ export async function dropKeptSession(ctx: RepairLoopContext): Promise<void> {
   if (!toClose) return;
   await releaseKeptSession(
     toClose,
-    { runId: ctx.runId, nodeId: ctx.args.node.id, nodeAttemptId: ctx.args.nodeAttemptId },
-    { deleteOnly: true },
+    {
+      runId: ctx.runId,
+      nodeId: ctx.args.node.id,
+      nodeAttemptId: ctx.args.nodeAttemptId,
+    },
+    { ...ctx.args.opts.driver, deleteOnly: true },
   );
 }
 

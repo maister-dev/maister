@@ -2,6 +2,7 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 import type { BoundClient } from "@/lib/execution-host/client";
+import type { SessionCommandFence } from "@/lib/execution-host/client/types";
 import type { ExecutionCommand, RunSessionIncarnation } from "@/lib/db/schema";
 import type { AgentExecution, KeptAgentSession } from "../runner-agent";
 import type { NodePromptOwner } from "./node-prompt-owner";
@@ -19,6 +20,51 @@ import {
 import { PromptOwnerInvariantError } from "@/lib/execution-host/prompt-owners";
 import { asHostSessionId } from "@/lib/execution-host/types";
 
+import {
+  assertFlowDriverClaim,
+  assertFlowDriverCommit,
+  FlowDriverClaimLost,
+  type FlowDriverClaim,
+} from "./driver-claim";
+
+/** A retained command is independently deliverable after issuance. Fence both
+ * admission and commit on the root client, even on the same assignment epoch. */
+function sessionCommandFence(
+  claim: FlowDriverClaim,
+  signal: AbortSignal | undefined,
+): SessionCommandFence {
+  return {
+    assertCommit: async (tx) => {
+      if (signal?.aborted) throw new FlowDriverClaimLost(claim);
+      await assertFlowDriverClaim(tx, claim);
+    },
+    onIssued: async (tx) => {
+      if (signal?.aborted) throw new FlowDriverClaimLost(claim);
+      await assertFlowDriverCommit(tx, claim);
+    },
+  };
+}
+
+export async function deleteFlowPromptSession(
+  client: BoundClient,
+  sessionId: string,
+  claim: FlowDriverClaim | undefined,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  if (claim) await client.deleteSession(sessionId, sessionCommandFence(claim, signal));
+  else await client.deleteSession(sessionId);
+}
+
+export async function checkpointFlowPromptSession(
+  client: BoundClient,
+  sessionId: string,
+  claim: FlowDriverClaim | undefined,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  if (claim) await client.checkpoint(sessionId, sessionCommandFence(claim, signal));
+  else await client.checkpoint(sessionId);
+}
+
 export async function closeAppliedFlowPromptSession(
   db: Db,
   client: BoundClient,
@@ -28,7 +74,13 @@ export async function closeAppliedFlowPromptSession(
 ): Promise<void> {
   const source = await appliedPromptSession(db, client, commandId);
 
-  if (source) await client.deleteSession(source.incarnation.hostSessionId);
+  if (source)
+    await deleteFlowPromptSession(
+      client,
+      source.incarnation.hostSessionId,
+      claim,
+      signal,
+    );
 }
 
 /** Restore the original checkpoint obligation without addressing a successor. */

@@ -114,6 +114,11 @@ export type RuntimeObjectDeleteOptions = {
 
 export type UploadReader = (offset: number, length: number) => Promise<Uint8Array>;
 
+export type SessionCommandFence = {
+  assertCommit: (tx: Db) => Promise<void>;
+  onIssued?: (tx: Db, commandId: string) => Promise<void>;
+};
+
 export interface BoundClient {
   readonly assignment: ExecutionAssignment;
   readonly host: ExecutionHost;
@@ -192,12 +197,12 @@ export interface BoundClient {
   sessionsForRun(): Promise<SupervisorSessionRecord[]>;
   cancelPrompt(
     sessionId: HostSessionId | string,
-    options?: {
-      assertCommit: (tx: Db) => Promise<void>;
-      onIssued?: (tx: Db, commandId: string) => Promise<void>;
-    },
+    options?: SessionCommandFence,
   ): Promise<{ cancelled: boolean }>;
-  checkpoint(sessionId: HostSessionId | string): Promise<CheckpointResult>;
+  checkpoint(
+    sessionId: HostSessionId | string,
+    options?: SessionCommandFence,
+  ): Promise<CheckpointResult>;
   prepareQuestionCheckpoint(
     tx: Db,
     sessionId: string,
@@ -205,10 +210,7 @@ export interface BoundClient {
   ): Promise<{ commandId: string; deliver: () => Promise<void> }>;
   deleteSession(
     sessionId: HostSessionId | string,
-    options?: {
-      assertCommit: (tx: Db) => Promise<void>;
-      onIssued?: (tx: Db, commandId: string) => Promise<void>;
-    },
+    options?: SessionCommandFence,
   ): Promise<{ outcome: DeleteSessionOutcome }>;
   reserveRuntimeObject(
     payload: ReserveRuntimeObjectPayload,

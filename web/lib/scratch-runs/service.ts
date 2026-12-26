@@ -18,14 +18,16 @@ export {
   stopScratchWorkbench,
 } from "./lifecycle-control";
 export {
-  applyRecordedPackageTurn,
   launchLocalPackageAssistant,
   launchLocalPackageAssistantStaged,
   listLocalPackageAssistantRunners,
-  postProcessRecoveredPackageTurn,
   sendLocalPackageAssistantMessage,
 } from "./local-package-assistant";
 export { sendScratchUserMessage } from "./message-append";
+export {
+  applyRecordedPackageTurn,
+  postProcessRecoveredPackageTurn,
+} from "./package-turn";
 export {
   launchCheckpointBranchUntilReady,
   launchScratchRun,
@@ -33,11 +35,8 @@ export {
   launchScratchUntilReady,
 } from "./project-launch";
 export { SCRATCH_LAUNCH_REQUEST_LOCK_SEED } from "./project-launch-helpers";
-export {
-  dispatchQueuedScratchMessages,
-  queueScratchRecoverMessageBehind,
-  wakeQueuedScratchDispatch,
-} from "./queued-dispatch";
+export { dispatchQueuedScratchMessages, wakeQueuedScratchDispatch } from "./events";
+export { queueScratchRecoverMessageBehind } from "./queued-dispatch";
 export {
   assertLocalPackageAssistantActor,
   type InterruptScratchRunResult,
