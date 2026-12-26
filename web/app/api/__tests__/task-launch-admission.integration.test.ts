@@ -2,12 +2,12 @@ import type { Db } from "@/lib/execution-host/db";
 import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 
 import { randomUUID } from "node:crypto";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import Ajv from "ajv";
 import { NextRequest } from "next/server";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
 import launchContract from "../../../../runtime/task-launch-v2.schema.json";
 import { POST } from "@/app/api/task-launch-intents/route";
@@ -57,7 +57,9 @@ import { acceptVersionedInteractiveTaskLaunch, findVersionedScheduledTaskLaunch,
 import { TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE, TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchV2ReceiptSchema } from "@/lib/tasks/launch-v2-receipt";
 import { loadScheduledTaskLaunchScope } from "@/lib/scheduled-launches/launch-authority";
 import { eq, sql } from "drizzle-orm";
-import { mkdtempReal } from "@/test-support/worktree-test-root";
+import { resetResolverForTests } from "@/lib/execution-host/resolver";
+import { startIsolationDatabaseCase } from "@/test-support/isolation-case";
+import { ownedTempDirectory } from "@/test-support/worktree-test-root";
 import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
 import {
   seedTaskLaunchFixture,
@@ -65,12 +67,13 @@ import {
   type TaskLaunchFixture,
 } from "@/test-support/task-launch-admission";
 import {
-  declareCurrentTestDatabaseWriter,
-  startMainPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 
 const { setDefaultTransportForTests } = transports;
+let template: PostgresTestDbTemplate;
 let database: StartedPostgresTestDb;
 let root: string;
 let fixture: TaskLaunchFixture;
@@ -105,22 +108,31 @@ vi.mock("@/lib/authz", async (original) => ({
 }));
 
 beforeAll(async () => {
-  database = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "task_launch_http",
   });
-  await declareCurrentTestDatabaseWriter(database);
-  root = await mkdtempReal("task-launch-http-");
+}, 180_000);
+afterAll(async () => template?.stop());
+
+beforeEach(async () => {
+  const scope = await startIsolationDatabaseCase(template);
+
+  database = scope.database;
+  root = await ownedTempDirectory(scope.resources, "task-launch-http-");
+  scope.resources.defer(() => {
+    vi.unstubAllEnvs();
+    setDefaultTransportForTests(null);
+    resetResolverForTests();
+  });
+  sessionActive = true;
+  sessionUserId = null;
+  seq = 0;
   fixture = await seedTaskLaunchFixture(database, root);
   const { hostId, fake } = await fakeExecutionHosts(database.db);
   fixtureHostId = hostId;
   fixtureTransport = fake.transport;
   vi.stubEnv("MAISTER_WORKTREES_ROOT", path.join(root, "worktrees"));
   vi.stubEnv("MAISTER_RUNTIME_ROOT", path.join(root, "runtime"));
-}, 180_000);
-afterAll(async () => {
-  await database?.stop();
-  if (root) await rm(root, { recursive: true, force: true });
-  vi.unstubAllEnvs();
 });
 
 async function body() {
@@ -1916,9 +1928,11 @@ it("IT-ISO-02 and IT-ISO-04 promote the original agent decisions once and refuse
     isolationRevision: sql`${platformRuntimeSettings.isolationRevision} + 1`,
     isolationPolicy: { toolIds: ["codex"], limits: { timeoutMs: 120_000 } },
   }).where(eq(platformRuntimeSettings.id, "singleton")));
-  await db.update(projects).set({
-    isolationRevision: sql`${projects.isolationRevision} + 1`, isolationPolicy: null,
-  }).where(eq(projects.id, projectId));
+  // The CLI-only Flow supports legacy placement. Require protection
+  // explicitly to exercise refusal on this unqualified direct host.
+  await editIsolationForTest((tx) => tx.update(projects).set({
+    isolationRevision: 1n, isolationPolicy: { required: true, network: "none" },
+  }).where(eq(projects.id, projectId)));
   const [host] = await db.select().from(executionHosts).where(eq(executionHosts.id, fixtureHostId));
   vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
   vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
@@ -1992,6 +2006,9 @@ it("IT-ISO-02 and IT-ISO-04 promote the original agent decisions once and refuse
       ...incomplete, ...selection, expectedSettingsToken: unsupported.settingsToken,
     }, randomUUID())).rejects.toMatchObject({ details: { reason: "launch_isolation_unavailable" } });
     expect((await pool.query("SELECT id FROM task_launch_requests WHERE task_id=$1", [incomplete.taskId])).rowCount).toBe(0);
+    await editIsolationForTest((tx) => tx.update(projects).set({
+      isolationRevision: 2n, isolationPolicy: null,
+    }).where(eq(projects.id, projectId)));
     const first = await reserve();
     await reconcilePendingTaskLaunchSources(db);
     const accepted = await first.read();
@@ -2412,6 +2429,25 @@ it("T16 freezes an offline Flow slot through board preview and source promotion"
     ).rows[0];
 
   try {
+    // A qualified host remains visible during drain, but cannot take new work.
+    await editIsolationForTest((tx) => tx.update(platformRuntimeSettings)
+      .set({ isolationAdmissionState: "drain" })
+      .where(eq(platformRuntimeSettings.id, "singleton")));
+    const draining = await previewRequest(flowId);
+
+    expect(draining.preview.isolation.slots).toMatchObject([{
+      class: "isolated", eligible: false, reason: "launch_isolation_unavailable",
+    }]);
+    const drainedSubmission = await draining.submit();
+
+    expect(drainedSubmission.status).toBe(409);
+    expect(await drainedSubmission.json()).toMatchObject({
+      details: { reason: "launch_isolation_unavailable" },
+    });
+    await editIsolationForTest((tx) => tx.update(platformRuntimeSettings)
+      .set({ isolationAdmissionState: "active" })
+      .where(eq(platformRuntimeSettings.id, "singleton")));
+
     const unsupported = await previewRequest(commandFlowId);
     expect(unsupported.preview).toMatchObject({
       isolation: { slots: [{ eligible: false }] },

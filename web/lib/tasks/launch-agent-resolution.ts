@@ -25,7 +25,7 @@ import { and, eq, isNotNull } from "drizzle-orm";
 
 import { launchRefusal, taskLaunchSelectedConfiguration } from "@/lib/tasks/launch-refusal";
 import { loadTaskQualificationInput } from "./qualification";
-import { taskIsolationRevisionFence } from "./launch-isolation";
+import { canCaptureTaskIsolation, taskIsolationRevisionFence } from "./launch-isolation";
 import { taskIsolationMetadataToken } from "./launch-isolation-capture";
 import { captureConcurrentTaskLaunchRelaunchSource } from "./launch-continuation";
 import { assertStoredTaskLaunchServerSource } from "./launch-server-source";
@@ -858,7 +858,7 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
   );
   let isolationDecision =
     authorization &&
-    currentIsolationSettings.admissionState !== "prepare" &&
+    canCaptureTaskIsolation(currentIsolationSettings, identity.id) &&
     !(await projectNeedsDependencySetup(db, project.id))
       ? offlineAgentIsolationDecision(currentIsolationSettings, {
           slotKey: "default",

@@ -25,7 +25,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { normalizePublicationOrigin } from "../../../runtime/workspace-publication";
 
 import { captureConcurrentTaskLaunchRelaunchSource } from "./launch-continuation";
-import { flowIsolationPreviewSlots, taskIsolationRevisionFence, type TaskIsolationPreviewSlot } from "./launch-isolation";
+import { canCaptureTaskIsolation, flowIsolationPreviewSlots, taskIsolationRevisionFence, type TaskIsolationPreviewSlot } from "./launch-isolation";
 import { resolveTaskLaunchCapabilities } from "./launch-capabilities";
 import { selectedTaskLaunchRevision } from "./launch-package-selection";
 import { captureTaskLaunchFlowAssets } from "./launch-flow-assets";
@@ -797,7 +797,7 @@ async function offlineFlowIsolationCapture(
     db,
   );
   if (
-    settings.admissionState === "prepare" ||
+    !canCaptureTaskIsolation(settings, runner.id) ||
     (await projectNeedsDependencySetup(db, project.id))
   )
     return null;

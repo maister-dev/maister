@@ -32,6 +32,25 @@ import { flowCompanionRefusal, requireProtectedRunnerReadiness, type ProtectedCo
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { compileManifest } from "@/lib/flows/graph/compile";
 
+/**
+ * Keep the settings fence in a draining preview, but do not mint a required
+ * decision. The preview reports the limiting layer and admission refuses it.
+ * Optional work still needs its normal capture during drain.
+ */
+export function canCaptureTaskIsolation(
+  settings: LoadedRunnerIsolationSettings,
+  runnerId: string,
+): boolean {
+  if (settings.admissionState === "prepare") return false;
+  if (settings.admissionState === "active") return true;
+
+  return !(
+    settings.platform.policy?.required ||
+    settings.project?.policy?.required ||
+    settings.runners.get(runnerId)?.policy?.required
+  );
+}
+
 export async function taskIsolationRevisionFence(
   db: Db,
   projectId: string,
