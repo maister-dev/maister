@@ -9,6 +9,17 @@ vi.mock("@/lib/acp-runners/catalog", () => ({
   loadFlowRunnerBindings,
   loadProjectPlatformRunnerDefaults,
 }));
+vi.mock(import("@/lib/acp-runners/isolation-settings"), async (original) => ({
+  ...(await original()),
+  loadRunnerIsolationSettings: async ({ projectId, runnerIds }) => ({
+    admissionState: "active" as const,
+    platform: { revision: 1, policy: null },
+    project: projectId ? { id: projectId, revision: 2, policy: null } : null,
+    runners: new Map(
+      runnerIds.map((id) => [id, { id, revision: 3, policy: null }]),
+    ),
+  }),
+}));
 vi.mock("@/lib/flows/graph/consensus/roles", async (original) => {
   const roles =
     await original<typeof import("@/lib/flows/graph/consensus/roles")>();
@@ -211,6 +222,21 @@ describe("launchConsensusDraftRuns", () => {
     expect(inserts[0]).toMatchObject({
       runKind: "agent",
       executionDataPlaneMode: "canonical_events_v1",
+      isolationCaptureVersion: 1,
+      isolationDecisions: {
+        slots: [
+          {
+            slot: "default",
+            runnerId: "runner-codex",
+            required: false,
+            sourceRevisions: {
+              project: { id: "project-1", revision: 2 },
+              runner: { id: "runner-codex", revision: 3 },
+            },
+          },
+        ],
+        workspace: null,
+      },
       agentId: null,
       status: "Pending",
       parentRunId: "parent-run",

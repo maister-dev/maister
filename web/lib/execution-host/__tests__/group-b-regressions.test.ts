@@ -800,7 +800,9 @@ describe("Group B review regressions", () => {
     const inserted: ExecutionCommand[] = [];
 
     const tx = {
-      execute: vi.fn(async () => ({ rows: [{ role: "admin" }] })),
+      execute: vi.fn(async () => ({
+        rows: [{ role: "admin", must_change_password: false, has_local_password: true }],
+      })),
       insert: (table: unknown) => ({
         values: (values: Partial<ExecutionCommand>) => ({
           returning: async () => {
