@@ -21,6 +21,7 @@ import {
   waitForTaskLaunchRun,
 } from "./_seed/task-launch";
 import { STUB_HOST_KEY } from "./_seed/stub-supervisor";
+import { pressBoardActionDuringCheckout } from "./helpers/board-checkout";
 
 const CRON_HEADER = "X-Maister-Cron-Token";
 const CRON_TOKEN = process.env.MAISTER_CRON_TOKEN ?? "e2e-cron-token-change-me";
@@ -107,16 +108,17 @@ test("execution-host contract: board launch places the run; checkpoint + resume 
   const fx = loadExecutionProject();
 
   // ---- U1: launch from the board. -------------------------------------
-  await page.goto(`/projects/${fx.projectSlug}`);
-
   const launchControl = page
     .getByRole("region", { name: "Task board", exact: true })
     .getByText("Execution host contract")
     .locator("xpath=ancestor::article")
     .getByRole("button", { name: "Launch", exact: true });
 
-  await expect(launchControl).toBeVisible();
-  await expect(launchControl).toBeEnabled();
+  await pressBoardActionDuringCheckout(launchControl, fx.projectSlug);
+
+  const dialog = page.getByTestId("task-launch-dialog");
+
+  await expect(dialog).toBeVisible();
 
   const launchResponse = page.waitForResponse(
     (response) =>
@@ -124,11 +126,6 @@ test("execution-host contract: board launch places the run; checkpoint + resume 
       response.request().method() === "POST",
   );
 
-  await launchControl.click();
-
-  const dialog = page.getByTestId("task-launch-dialog");
-
-  await expect(dialog).toBeVisible();
   const createRun = dialog.getByRole("button", {
     name: "Launch",
     exact: true,

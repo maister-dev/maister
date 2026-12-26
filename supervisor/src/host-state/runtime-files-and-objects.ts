@@ -178,19 +178,15 @@ function failRuntimeObjectInStore(
   nextState: "missing" | "corrupt",
 ): HostRuntimeObjectRow {
   const { db, storage, limits, hostKey, bootId, log, now } = ctx;
+  let result: HostRuntimeObjectRow | null;
 
   try {
-    return storage.write(() => {
+    result = storage.write(() => {
       db.exec("BEGIN IMMEDIATE");
       try {
         const object = getRuntimeObject(id);
 
-        if (!object)
-          throw new HostRuntimeEventError(
-            "stream_corrupt",
-            "runtime object failure has no intent",
-          );
-        if (object.state !== "available") {
+        if (object?.state !== "available") {
           db.exec("COMMIT");
 
           return object;
@@ -243,12 +239,6 @@ function failRuntimeObjectInStore(
       }
     });
   } catch (error) {
-    if (
-      error instanceof HostRuntimeEventError &&
-      error.reason === "stream_corrupt"
-    ) {
-      throw error;
-    }
     const failure = new HostRuntimeEventError(
       "runtime_storage_unavailable",
       "runtime object failure evidence could not be persisted",
@@ -258,6 +248,15 @@ function failRuntimeObjectInStore(
     storage.reportFailure(failure);
     throw failure;
   }
+  // Only a missing intent is a read refusal. Corruption during the outbox
+  // append means the host could not persist failure evidence.
+  if (!result)
+    throw new HostRuntimeEventError(
+      "stream_corrupt",
+      "runtime object failure has no intent",
+    );
+
+  return result;
 }
 
 export function createRuntimeFilesAndObjectsStore(

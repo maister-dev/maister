@@ -47,6 +47,15 @@ export function lockProjectRepositoryReadGrant(
   return lockProjectGrant(db, projectId, userId, ["readRepoFiles"], sql`TRUE`);
 }
 
+/** Recovering retained work is permitted even after project archival. */
+export function lockProjectRecoveryGrant(
+  db: Connection,
+  projectId: string,
+  userId: string,
+): Promise<boolean> {
+  return lockProjectGrant(db, projectId, userId, ["recoverRun"], sql`TRUE`);
+}
+
 export function lockProjectWriteGrant(
   db: Connection,
   projectId: string,

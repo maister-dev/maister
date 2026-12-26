@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { WorkspaceDisposition } from "../../../runtime/workspace-prepare";
 import type {
   ExecutionCommand,
   Workspace,
@@ -59,6 +60,7 @@ import {
   settleRetainedWorkspaceCommand,
 } from "@/lib/execution-host/workspace-retained-operation";
 import { gcAgeDays, gcArchivePush } from "@/lib/instance-config";
+import { lockProjectRecoveryGrant } from "@/lib/project-action-authority";
 import { WORKTREE_TTL_RUN_STATUSES } from "@/lib/runs/run-status-sets";
 import { scratchGitIsShared } from "@/lib/scratch-runs/project-git-visibility";
 import {
@@ -392,28 +394,78 @@ async function lockAddressedDisposalRun(
   return { ...run, runKind: run.runKind };
 }
 
-type ReservedAddressedDisposal =
-  | Readonly<{ completed: AddressedDisposalReceipt }>
-  | Readonly<{
-      completed?: undefined;
-      target: {
-        runId: string;
-        hostId: string;
-        targetSessionId: string;
-        assignmentId: string;
-        assignmentEpoch: number;
-      };
-      preserve: ExecutionCommand;
-      run: Awaited<ReturnType<typeof lockAddressedDisposalRun>>;
-      generation: number;
-      attemptId: string;
-    }>;
+type DisposalClaim = Readonly<{
+  target: {
+    runId: string;
+    hostId: string;
+    targetSessionId: string;
+    assignmentId: string;
+    assignmentEpoch: number;
+  };
+  run: Awaited<ReturnType<typeof lockAddressedDisposalRun>>;
+  generation: number;
+  attemptId: string;
+}>;
+
+type ReservedAddressedDisposal = DisposalClaim & { preserve: ExecutionCommand };
+type PendingCascade = DisposalClaim & { disposition: WorkspaceDisposition };
+
+async function findPreservation(
+  tx: ExecutionDb,
+  target: DisposalClaim["target"],
+  attemptId: string | null,
+): Promise<ExecutionCommand | undefined> {
+  if (!attemptId) return undefined;
+  const rows = await tx
+    .select()
+    .from(executionCommands)
+    .where(
+      and(
+        eq(executionCommands.runId, target.runId),
+        eq(executionCommands.executionHostId, target.hostId),
+        eq(executionCommands.targetSessionId, target.targetSessionId),
+        eq(executionCommands.kind, "workspace.preserve"),
+      ),
+    );
+
+  return rows.find((row) => row.payload.claimId === attemptId);
+}
+
+async function insertPreservation(
+  tx: ExecutionDb,
+  claim: DisposalClaim,
+  disposition: WorkspaceDisposition,
+): Promise<ExecutionCommand> {
+  const { target, attemptId, generation } = claim;
+
+  return insertCommand(tx, {
+    ...target,
+    kind: "workspace.preserve",
+    maxAttempts: 3,
+    driverless: true,
+    payload: {
+      generation,
+      claimId: attemptId,
+      fence: await nextRetainedWorkspaceFence(
+        tx,
+        target.hostId,
+        target.targetSessionId,
+      ),
+      disposition,
+      quiescenceId: attemptId,
+    },
+  });
+}
 
 async function reserveAddressedDisposalInTx(
   client: ExecutionDb,
   candidate: Workspace,
   owner: AddressedDisposalOwner,
-): Promise<ReservedAddressedDisposal> {
+): Promise<
+  | { completed: AddressedDisposalReceipt }
+  | ReservedAddressedDisposal
+  | PendingCascade
+> {
   const runId = candidate.runId;
 
   return client.transaction(async (tx) => {
@@ -498,19 +550,17 @@ async function reserveAddressedDisposalInTx(
           details: { reason: "retained_workspace_capture_pending" },
         },
       );
-    const rows = await tx
-      .select()
-      .from(executionCommands)
-      .where(
-        and(
-          eq(executionCommands.runId, runId),
-          eq(executionCommands.executionHostId, hostId),
-          eq(executionCommands.targetSessionId, handle),
-          eq(executionCommands.kind, "workspace.preserve"),
-        ),
-      );
-    const resumed = rows.find(
-      (row) => row.payload.claimId === workspace.lifecycleOperationAttemptId,
+    const target = {
+      runId,
+      hostId,
+      targetSessionId: handle,
+      assignmentId: assignment.id,
+      assignmentEpoch: assignment.epoch,
+    };
+    const resumed = await findPreservation(
+      tx,
+      target,
+      workspace.lifecycleOperationAttemptId,
     );
     const claim = await claimLifecycleOperation({
       database: tx,
@@ -541,82 +591,186 @@ async function reserveAddressedDisposalInTx(
           }
         : {}),
     });
-    const target = {
-      runId,
-      hostId,
-      targetSessionId: handle,
-      assignmentId: assignment.id,
-      assignmentEpoch: assignment.epoch,
-    };
-    let preserve: ExecutionCommand;
+    const reserved = { target, run, generation, attemptId: claim.attemptId };
 
     if (resumed && resumed.payload.claimId === claim.attemptId) {
-      preserve = resumed;
-    } else {
-      const [preparation] = await tx
-        .select({ payload: executionCommands.payload })
-        .from(executionCommands)
-        .where(
-          and(
-            eq(executionCommands.kind, "workspace.prepare"),
-            eq(executionCommands.runId, runId),
-            eq(executionCommands.targetSessionId, workspace.id),
-            eq(
-              executionCommands.executionAssignmentId,
-              workspace.preparationAssignmentId ?? "",
-            ),
-            eq(executionCommands.executionHostId, hostId),
-            eq(executionCommands.state, "succeeded"),
-          ),
-        );
-      const mode = preparation?.payload.mode;
-
-      if (
-        mode !== "ownWorktree" &&
-        mode !== "readOnlyCheckout" &&
-        mode !== "emptyDirectory"
-      )
-        throw new MaisterError(
-          "CONFLICT",
-          "The original workspace allocation cannot be verified",
-        );
-      const disposition =
-        mode === "ownWorktree"
-          ? "archive"
-          : mode === "readOnlyCheckout"
-            ? "clean_verified"
-            : "empty_verified";
-
-      preserve = await insertCommand(tx, {
-        ...target,
-        kind: "workspace.preserve",
-        maxAttempts: 3,
-        driverless: true,
-        payload: {
-          generation,
-          claimId: claim.attemptId,
-          fence: await nextRetainedWorkspaceFence(tx, hostId, handle),
-          disposition,
-          quiescenceId: claim.attemptId,
-        },
-      });
+      return { ...reserved, preserve: resumed };
     }
+    const [preparation] = await tx
+      .select({ payload: executionCommands.payload })
+      .from(executionCommands)
+      .where(
+        and(
+          eq(executionCommands.kind, "workspace.prepare"),
+          eq(executionCommands.runId, runId),
+          eq(executionCommands.targetSessionId, workspace.id),
+          eq(
+            executionCommands.executionAssignmentId,
+            workspace.preparationAssignmentId ?? "",
+          ),
+          eq(executionCommands.executionHostId, hostId),
+          eq(executionCommands.state, "succeeded"),
+        ),
+      );
+    const mode = preparation?.payload.mode;
+
+    if (
+      mode !== "ownWorktree" &&
+      mode !== "readOnlyCheckout" &&
+      mode !== "emptyDirectory"
+    )
+      throw new MaisterError(
+        "CONFLICT",
+        "The original workspace allocation cannot be verified",
+      );
+    const disposition: WorkspaceDisposition =
+      mode === "ownWorktree"
+        ? "archive"
+        : mode === "readOnlyCheckout"
+          ? "clean_verified"
+          : "empty_verified";
+
+    // Even a never-attempted command is dispatchable by recovery after commit.
+    if (
+      run.runKind === "flow" &&
+      (owner.kind === "drop" || owner.kind === "discard")
+    )
+      return { ...reserved, disposition };
 
     return {
-      target,
-      preserve,
-      run,
-      generation,
-      attemptId: claim.attemptId,
-    } as const;
+      ...reserved,
+      preserve: await insertPreservation(tx, reserved, disposition),
+    };
   });
+}
+
+async function renewDisposalClaim(
+  tx: ExecutionDb,
+  candidate: Workspace,
+  owner: AddressedDisposalOwner,
+  claim: DisposalClaim,
+): Promise<void> {
+  const [workspace] = await tx
+    .select()
+    .from(workspaces)
+    .where(eq(workspaces.id, candidate.id))
+    .for("update");
+
+  if (!workspace)
+    throw new MaisterError("CONFLICT", "The addressed workspace disappeared");
+  const run = await lockAddressedDisposalRun(tx, workspace, owner);
+
+  if (
+    run.id !== claim.run.id ||
+    run.status !== claim.run.status ||
+    run.projectId !== claim.run.projectId ||
+    run.executionAssignmentId !== claim.target.assignmentId ||
+    workspace.removedAt ||
+    workspace.executionHostId !== claim.target.hostId ||
+    workspace.executionWorkspaceId !== claim.target.targetSessionId ||
+    workspace.workspaceGeneration !== claim.generation ||
+    workspace.lifecycleOperationName !== owner.kind ||
+    workspace.lifecycleOperationAttemptId !== claim.attemptId
+  )
+    throw new MaisterError("CONFLICT", "The addressed disposal claim changed");
+  await renewLifecycleOperationLease({
+    database: tx,
+    workspaceId: candidate.id,
+    attemptId: claim.attemptId,
+  });
+}
+
+async function failUnissuedDisposal(
+  client: ExecutionDb,
+  workspaceId: string,
+  pending: PendingCascade,
+): Promise<void> {
+  await client.transaction(async (tx) => {
+    const [owned] = await tx
+      .select({ id: workspaces.id })
+      .from(workspaces)
+      .where(
+        and(
+          eq(workspaces.id, workspaceId),
+          eq(workspaces.lifecycleOperationAttemptId, pending.attemptId),
+          eq(workspaces.lifecycleOperationState, "claiming"),
+        ),
+      )
+      .for("update");
+
+    // A lost commit acknowledgement leaves a durable command for recovery.
+    if (
+      !owned ||
+      (await findPreservation(tx, pending.target, pending.attemptId))
+    )
+      return;
+    await finalizeLifecycleOperation({
+      database: tx,
+      workspaceId,
+      attemptId: pending.attemptId,
+      state: "failed",
+    });
+  });
+}
+
+async function preserveAfterCascade(
+  client: ExecutionDb,
+  candidate: Workspace,
+  owner: AddressedDisposalOwner,
+  pending: PendingCascade | ReservedAddressedDisposal,
+): Promise<ReservedAddressedDisposal> {
+  if ("preserve" in pending) {
+    // Earlier versions could enqueue a preserve before child retirement.
+    if (owner.kind === "drop" || owner.kind === "discard")
+      await cascadeOrchestratorIfNeeded(pending.run);
+
+    return pending;
+  }
+  try {
+    await cascadeOrchestratorIfNeeded(pending.run);
+    const preserve = await client.transaction(async (tx) => {
+      await renewDisposalClaim(tx, candidate, owner, pending);
+      if (
+        owner.kind !== "retention_gc" &&
+        owner.actorUserId &&
+        pending.run.projectId &&
+        !(await lockProjectRecoveryGrant(
+          tx,
+          pending.run.projectId,
+          owner.actorUserId,
+        ))
+      )
+        throw new MaisterError(
+          "UNAUTHORIZED",
+          "The project recovery grant changed during child retirement",
+        );
+
+      return insertPreservation(tx, pending, pending.disposition);
+    });
+
+    return { ...pending, preserve };
+  } catch (error) {
+    await failUnissuedDisposal(client, candidate.id, pending).catch(
+      (cause: unknown) => {
+        log.warn(
+          {
+            workspaceId: candidate.id,
+            attemptId: pending.attemptId,
+            errorCode: cause instanceof MaisterError ? cause.code : "unknown",
+          },
+          "[FIX] could not reconcile unissued addressed disposal",
+        );
+      },
+    );
+    throw error;
+  }
 }
 
 async function settlePreservationAndInsertRelease(
   client: ExecutionDb,
   candidate: Workspace,
   owner: AddressedDisposalOwner,
-  reserved: Extract<ReservedAddressedDisposal, { completed?: undefined }>,
+  reserved: ReservedAddressedDisposal,
 ) {
   const runId = candidate.runId;
   const preservation = await settleRetainedWorkspaceCommand(
@@ -657,30 +811,7 @@ async function settlePreservationAndInsertRelease(
       "The addressed preservation receipt is inconsistent",
     );
   const release = await client.transaction(async (tx) => {
-    const [workspace] = await tx
-      .select()
-      .from(workspaces)
-      .where(eq(workspaces.id, candidate.id))
-      .for("update");
-
-    if (!workspace)
-      throw new MaisterError("CONFLICT", "The addressed workspace disappeared");
-    const run = await lockAddressedDisposalRun(tx, workspace, owner);
-
-    if (
-      run.status !== reserved.run.status ||
-      run.executionAssignmentId !== reserved.target.assignmentId ||
-      workspace.lifecycleOperationAttemptId !== reserved.attemptId
-    )
-      throw new MaisterError(
-        "CONFLICT",
-        "The archive claim changed before release",
-      );
-    await renewLifecycleOperationLease({
-      database: tx,
-      workspaceId: candidate.id,
-      attemptId: reserved.attemptId,
-    });
+    await renewDisposalClaim(tx, candidate, owner, reserved);
     const actions = await tx
       .select()
       .from(executionCommands)
@@ -722,7 +853,7 @@ async function settleReleaseAndRecordDrop(
   client: ExecutionDb,
   candidate: Workspace,
   owner: AddressedDisposalOwner,
-  reserved: Extract<ReservedAddressedDisposal, { completed?: undefined }>,
+  reserved: ReservedAddressedDisposal,
   settled: Awaited<ReturnType<typeof settlePreservationAndInsertRelease>>,
 ): Promise<AddressedDisposalReceipt> {
   const runId = candidate.runId;
@@ -824,12 +955,10 @@ export async function disposeAddressedWorkbench(
   candidate: Workspace,
   owner: AddressedDisposalOwner,
 ): Promise<AddressedDisposalReceipt> {
-  const reserved = await reserveAddressedDisposalInTx(client, candidate, owner);
+  const claim = await reserveAddressedDisposalInTx(client, candidate, owner);
 
-  if (reserved.completed) return reserved.completed;
-  if (owner.kind === "drop" || owner.kind === "discard") {
-    await cascadeOrchestratorIfNeeded(reserved.run);
-  }
+  if ("completed" in claim) return claim.completed;
+  const reserved = await preserveAfterCascade(client, candidate, owner, claim);
   const settled = await settlePreservationAndInsertRelease(
     client,
     candidate,
@@ -837,7 +966,13 @@ export async function disposeAddressedWorkbench(
     reserved,
   );
 
-  return settleReleaseAndRecordDrop(client, candidate, owner, reserved, settled);
+  return settleReleaseAndRecordDrop(
+    client,
+    candidate,
+    owner,
+    reserved,
+    settled,
+  );
 }
 
 export async function removeAddressedWorkbench(

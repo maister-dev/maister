@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { Db } from "@/lib/execution-host/db";
 import type { CapabilityCatalogRecord } from "@/lib/capabilities/types";
 import type {
   MaterializationPlan,
@@ -17,7 +18,7 @@ import type {
 } from "../../runner-agent";
 import type { CompiledNode } from "../compile";
 import type { RestrictionPathSet } from "../mutation-check";
-import type { Db, LoadedRun, RunnerExecutor } from "../runner-core";
+import type { LoadedRun, RunnerExecutor } from "../runner-core";
 
 import { hookEnvDefaults, resolveHooksConfig } from "../../hooks-config";
 import {

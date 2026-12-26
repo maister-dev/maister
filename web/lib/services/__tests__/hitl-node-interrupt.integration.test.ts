@@ -138,7 +138,13 @@ async function seedProject(slug: string): Promise<string> {
 // parked attempt the operator interrupted.
 async function seedParkedRun(
   projectId: string,
-  opts: { priorOperatorRestarts?: number } = {},
+  opts: {
+    priorOperatorRestarts?: number;
+    gate?: Pick<
+      typeof schemaModule.hitlRequests.$inferInsert,
+      "kind" | "prompt" | "schema"
+    >;
+  } = {},
 ): Promise<{ runId: string; hitlRequestId: string; parkedAttemptId: string }> {
   const runId = randomUUID();
   const executorId = randomUUID();
@@ -201,13 +207,15 @@ async function seedParkedRun(
     id: hitlRequestId,
     runId,
     stepId: INTERRUPTED,
-    kind: "node_interrupt",
-    prompt: "You interrupted implement mid-turn.",
-    schema: {
+    ...(opts.gate ?? {
       kind: "node_interrupt",
-      nodeId: INTERRUPTED,
-      decisions: ["resume", "restart_node", "restart_from", "stop"],
-    },
+      prompt: "You interrupted implement mid-turn.",
+      schema: {
+        kind: "node_interrupt",
+        nodeId: INTERRUPTED,
+        decisions: ["resume", "restart_node", "restart_from", "stop"],
+      },
+    }),
     response: null,
     respondedAt: null,
   });
@@ -718,6 +726,74 @@ describe("node_interrupt — resume under host pressure (ADR-183 amendment 2026-
     return host.id;
   }
 
+  it("does not wake a stopped interrupt from a stale sweep or a later operator resume", async () => {
+    const projectId = await seedProject("ni-stale-sweep");
+    const { runId, hitlRequestId } = await seedParkedRun(projectId, {
+      gate: {
+        kind: "node_interrupt",
+        prompt: "Host paused",
+        schema: { kind: "node_interrupt", cause: "host_pressure" },
+      },
+    });
+    const sweepConnection = await pool.connect();
+    const sweepDb = drizzle(sweepConnection, { schema: schemaModule });
+    const {
+      rows: [sweeper],
+    } = await sweepConnection.query<{ pid: number }>(
+      "SELECT pg_backend_pid() pid",
+    );
+    let sweep: ReturnType<typeof resumeHostPausedInterrupts> | undefined;
+
+    try {
+      await db.transaction(async (tx) => {
+        await tx.execute(
+          sql`SELECT id FROM runs WHERE id=${runId} FOR NO KEY UPDATE`,
+        );
+        // Hold the committed-answer / pending-stop boundary. The sweep still reads
+        // the pre-commit candidate and must recheck the winner under its lock.
+        await tx
+          .update(schemaModule.hitlRequests)
+          .set({ respondedAt: new Date(), response: { optionId: "stop" } })
+          .where(eq(schemaModule.hitlRequests.id, hitlRequestId));
+        sweep = resumeHostPausedInterrupts(sweepDb, {
+          autoResume: true,
+          executionHosts: hosts,
+        });
+        await poll(
+          async () => {
+            const result = await tx.execute<{ blocked: boolean }>(
+              sql`SELECT pg_backend_pid()=ANY(pg_blocking_pids(${sweeper.pid})) blocked`,
+            );
+
+            return result.rows[0]?.blocked ? true : null;
+          },
+          5000,
+          "stale sweep reached the operator's Run lock",
+          25,
+        );
+      });
+      expect(await sweep).toEqual({
+        resumed: 0,
+        redriven: 0,
+        resumeFailures: [],
+      });
+      await expect(
+        respondToHitl(
+          { runId, hitlRequestId, body: { optionId: "resume" } },
+          userActor,
+          { db, executionHosts: hosts },
+        ),
+      ).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(runFlow).not.toHaveBeenCalled();
+      expect((await getHitl(hitlRequestId)).response).toEqual({
+        optionId: "stop",
+      });
+    } finally {
+      await Promise.allSettled(sweep ? [sweep] : []);
+      sweepConnection.release(true);
+    }
+  });
+
   // Review P3b: a deferred claim said `resume-in-progress`, although the
   // contract's `resume-queued` means exactly "answered, waiting for a slot".
   it("a resume the fence defers answers resume-queued", async () => {
@@ -1211,10 +1287,15 @@ it.each(["stop", "resume"] as const)(
   30000,
 );
 
-it("lets a real public assignment claim finish before HITL restart closes it and upgrades its Run lock", async () => {
-  const projectId = await seedProject("ni-public-claim-restart");
-  const { runId, hitlRequestId, parkedAttemptId } =
-    await seedParkedRun(projectId);
+async function answerWhileClaiming(args: {
+  projectId: string;
+  runId: string;
+  hitlRequestId: string;
+  nodeAttemptId?: string;
+  actionKind: "node_interrupt" | "infra_recovery" | "hook_trip";
+  optionId: "restart_node" | "retry" | "abandon" | "resume";
+}): Promise<number> {
+  const { projectId, runId, hitlRequestId, actionKind, optionId } = args;
   const userId = await seedActiveUser(db);
 
   await addProjectMember(db, { projectId, userId, role: "member" });
@@ -1229,25 +1310,23 @@ it("lets a real public assignment claim finish before HITL restart closes it and
     projectId,
     runId,
     hitlRequestId,
-    nodeAttemptId: parkedAttemptId,
-    actionKind: "node_interrupt",
-    title: "Claim before restart",
+    nodeAttemptId: args.nodeAttemptId,
+    actionKind,
+    title: "Claim before response",
   });
   const claimConnection = await pool.connect();
-  const restartConnection = await pool.connect();
+  const answerConnection = await pool.connect();
   const claimDb = drizzle(claimConnection, { schema: schemaModule });
-  const restartDb = drizzle(restartConnection, { schema: schemaModule });
+  const answerDb = drizzle(answerConnection, { schema: schemaModule });
   const [{ pid: claimPid }] = (
     await claimConnection.query<{ pid: number }>("SELECT pg_backend_pid() pid")
   ).rows;
-  const [{ pid: restartPid }] = (
-    await restartConnection.query<{ pid: number }>(
-      "SELECT pg_backend_pid() pid",
-    )
+  const [{ pid: answerPid }] = (
+    await answerConnection.query<{ pid: number }>("SELECT pg_backend_pid() pid")
   ).rows;
 
   await claimConnection.query("SET statement_timeout='10s'");
-  await restartConnection.query("SET statement_timeout='10s'");
+  await answerConnection.query("SET statement_timeout='10s'");
   let assignmentLocked = false;
   const claimMayProceed = Promise.withResolvers<void>();
   const claimed = claimDb
@@ -1269,7 +1348,7 @@ it("lets a real public assignment claim finish before HITL restart closes it and
       (value) => ({ status: "fulfilled" as const, value }),
       (reason: unknown) => ({ status: "rejected" as const, reason }),
     );
-  let restarted: Promise<PromiseSettledResult<unknown>> | null = null;
+  let answered: Promise<PromiseSettledResult<Response>> | null = null;
 
   try {
     await poll(
@@ -1278,10 +1357,10 @@ it("lets a real public assignment claim finish before HITL restart closes it and
       "public claim owns its assignment row",
       25,
     );
-    restarted = respondToHitl(
-      { runId, hitlRequestId, body: { optionId: "restart_node" } },
+    answered = respondToHitl(
+      { runId, hitlRequestId, body: { optionId } },
       { kind: "user", userId, label: "Assignment claimant" },
-      { db: restartDb, executionHosts: hosts },
+      { db: answerDb, executionHosts: hosts },
     ).then(
       (value) => ({ status: "fulfilled" as const, value }),
       (reason: unknown) => ({ status: "rejected" as const, reason }),
@@ -1290,7 +1369,7 @@ it("lets a real public assignment claim finish before HITL restart closes it and
       async () => {
         const result = await pool.query<{ blocked: boolean }>(
           "SELECT $1::int=ANY(pg_blocking_pids($2::int)) blocked",
-          [claimPid, restartPid],
+          [claimPid, answerPid],
         );
 
         return result.rows[0]?.blocked ? true : null;
@@ -1300,27 +1379,21 @@ it("lets a real public assignment claim finish before HITL restart closes it and
       25,
     );
     claimMayProceed.resolve();
-    const [claimResult, restartResult] = await Promise.all([
-      claimed,
-      restarted,
-    ]);
+    const [claimResult, answerResult] = await Promise.all([claimed, answered]);
 
     if (claimResult.status === "rejected") throw claimResult.reason;
-    if (restartResult.status === "rejected") throw restartResult.reason;
+    if (answerResult.status === "rejected") throw answerResult.reason;
     expect(claimResult.value).toMatchObject({
       status: "claimed",
       assigneeActorId: actor.id,
     });
-    expect(restartResult.value).toMatchObject({ status: 202 });
     const [closed] = await db
       .select()
       .from(schemaModule.assignments)
       .where(eq(schemaModule.assignments.id, assignment.id));
 
     expect(closed.status).toBe("cancelled");
-    expect((await getAttempt(parkedAttemptId)).decision).toBe(
-      "operator_interrupt",
-    );
+    expect((await getHitl(hitlRequestId)).response).toMatchObject({ optionId });
     const events = await db
       .select({
         kind: schemaModule.assignmentEvents.eventKind,
@@ -1333,10 +1406,92 @@ it("lets a real public assignment claim finish before HITL restart closes it and
       { kind: "claimed", actorId: actor.id },
     ]);
     expect(events.filter((e) => e.kind === "system_closed")).toHaveLength(1);
+
+    return answerResult.value.status;
   } finally {
     claimMayProceed.resolve();
-    await Promise.all([claimed, ...(restarted ? [restarted] : [])]);
+    await Promise.all([claimed, ...(answered ? [answered] : [])]);
     claimConnection.release(true);
-    restartConnection.release(true);
+    answerConnection.release(true);
   }
+}
+
+it("lets a real public assignment claim finish before HITL restart closes it and upgrades its Run lock", async () => {
+  const projectId = await seedProject("ni-public-claim-restart");
+  const { runId, hitlRequestId, parkedAttemptId } =
+    await seedParkedRun(projectId);
+
+  expect(
+    await answerWhileClaiming({
+      projectId,
+      runId,
+      hitlRequestId,
+      nodeAttemptId: parkedAttemptId,
+      actionKind: "node_interrupt",
+      optionId: "restart_node",
+    }),
+  ).toBe(202);
+  expect((await getAttempt(parkedAttemptId)).decision).toBe(
+    "operator_interrupt",
+  );
+}, 30000);
+
+it.each(["retry", "abandon"] as const)(
+  "serializes infra_recovery %s with the public claim and its Run foreign key",
+  async (optionId) => {
+    const projectId = await seedProject(`infra-claim-${optionId}`);
+    const { runId, hitlRequestId } = await seedParkedRun(projectId, {
+      gate: {
+        kind: "infra_recovery",
+        prompt: "Infrastructure unavailable",
+        schema: {
+          kind: "infra_recovery",
+          code: "EXECUTOR_UNAVAILABLE",
+          attempts: 1,
+          decisions: ["retry", "abandon"],
+        },
+      },
+    });
+
+    expect(
+      await answerWhileClaiming({
+        projectId,
+        runId,
+        hitlRequestId,
+        actionKind: "infra_recovery",
+        optionId,
+      }),
+    ).toBe(optionId === "retry" ? 202 : 200);
+    expect((await getRun(runId)).status).toBe(
+      optionId === "retry" ? "NeedsInput" : "Failed",
+    );
+    expect(runFlow).toHaveBeenCalledTimes(optionId === "retry" ? 1 : 0);
+  },
+  30000,
+);
+
+it("serializes hook_trip resume with the public claim and its Run foreign key", async () => {
+  const projectId = await seedProject("hook-claim-resume");
+  const { runId, hitlRequestId } = await seedParkedRun(projectId, {
+    gate: {
+      kind: "hook_trip",
+      prompt: "Guardrail tripped",
+      schema: {
+        kind: "hook_trip",
+        rule: "repetition",
+        decisions: ["resume", "abort"],
+      },
+    },
+  });
+
+  expect(
+    await answerWhileClaiming({
+      projectId,
+      runId,
+      hitlRequestId,
+      actionKind: "hook_trip",
+      optionId: "resume",
+    }),
+  ).toBe(202);
+  expect(runFlow).toHaveBeenCalledWith(runId);
 }, 30000);

@@ -663,14 +663,15 @@ async function handleLocalScratchLaunchError(args: {
     throw err;
   }
 
-  await markScratchCrashed({ db, runId, err }).catch((markErr) =>
-    log.error(
-      {
-        runId,
-        markErr: markErr instanceof Error ? markErr.message : String(markErr),
-      },
-      "failed to mark scratch run crashed",
-    ),
+  await markScratchCrashed({ db, runId, executionHosts: hosts, err }).catch(
+    (markErr) =>
+      log.error(
+        {
+          runId,
+          markErr: markErr instanceof Error ? markErr.message : String(markErr),
+        },
+        "failed to mark scratch run crashed",
+      ),
   );
   throw err;
 }

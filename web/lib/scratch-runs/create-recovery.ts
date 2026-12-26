@@ -11,6 +11,8 @@ import {
   dispatchOwnedScratchCreatePrompt,
 } from "./create-continuation";
 import { rollbackScratchClaim } from "./respawn";
+import { failScratchMessageTurn, markScratchCrashed } from "./crash-and-retry";
+import { wakeQueuedScratchDispatch } from "./events";
 
 import { executionCommands, runs, scratchRuns } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
@@ -121,11 +123,10 @@ export async function redriveOwnedScratchCreate(
       continuation?.kind === "initial" ||
       continuation?.kind === "package_initial"
     ) {
-      const { markScratchCrashed } = await import("./service");
-
       await markScratchCrashed({
         db,
         runId,
+        executionHosts: hosts,
         expectedAssignmentId: execution.client.assignment.id,
         err: error,
       });
@@ -163,11 +164,10 @@ export async function redriveOwnedScratchCreate(
     );
   } catch (error) {
     if (signal?.aborted) return;
-    const { failScratchMessageTurn } = await import("./service");
-
     await failScratchMessageTurn({
       db,
       runId,
+      executionHosts: hosts,
       messageId:
         continuation.kind === "initial" ? continuation.sourceMessageId : null,
       hostSessionId: session.sessionId,
@@ -177,8 +177,6 @@ export async function redriveOwnedScratchCreate(
     throw error;
   }
   if (!continuation.payload) {
-    const { wakeQueuedScratchDispatch } = await import("./service");
-
     wakeQueuedScratchDispatch(db, runId, hosts);
   }
 }

@@ -11,8 +11,23 @@ import { isWorkspaceSourceRef } from "../../../runtime/workspace-prepare";
 
 import { domainEvents, runs, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { requireLocalProjectPath } from "@/lib/project-source";
-import { resolveVisibleProjectBase } from "@/lib/scratch-runs/project-git-visibility";
+
+export type WorkspaceRefInput = {
+  agentId: string;
+  projectId: string;
+  workspaceRef: string;
+  taskQualificationSnapshot?: TaskQualificationLaunchSnapshot | null;
+  trigger: {
+    source: AgentTriggerSource;
+    eventId?: number | bigint | null;
+    payload?: Record<string, unknown> | null;
+  };
+};
+
+type RefResolver = (ref: string) => Promise<string>;
+type WorkspaceRefResolution =
+  | { observeRevision: RefResolver }
+  | { resolveLocalBase: RefResolver; observeRevision?: undefined };
 
 // Resolve `workspace_ref` to a committish (v1, owner decision 8):
 // - a literal value is a branch/ref name resolved against the local repo;
@@ -24,20 +39,7 @@ type WorkspaceRefDb = Pick<ExecutionDb, "select">;
 
 export async function resolveWorkspaceRefCommittish(
   dbHandle: ExecutionDb | NodePgDatabase,
-  args: {
-    agentId: string;
-    projectId: string;
-    workspaceRef: string;
-    taskQualificationSnapshot?: TaskQualificationLaunchSnapshot | null;
-    repoPath: string | null;
-    observeRevision?: (ref: string) => Promise<string>;
-    resolveLocalBase?: (ref: string) => Promise<string>;
-    trigger: {
-      source: AgentTriggerSource;
-      eventId?: number | bigint | null;
-      payload?: Record<string, unknown> | null;
-    };
-  },
+  args: WorkspaceRefInput & WorkspaceRefResolution,
 ): Promise<string> {
   if (args.workspaceRef === "task_target") {
     if (args.taskQualificationSnapshot?.role !== "qualifier") {
@@ -189,21 +191,5 @@ export async function resolveWorkspaceRefCommittish(
     return args.observeRevision(normalizedRef);
   }
 
-  const resolveLocalBase =
-    args.resolveLocalBase ??
-    ((targetRef: string) =>
-      resolveVisibleProjectBase(
-        {
-          db: dbHandle as ExecutionDb,
-          projectId: args.projectId,
-          repoPath: requireLocalProjectPath(
-            args.repoPath,
-            "agents/resolve-workspace-ref",
-          ),
-          viewerUserId: null,
-        },
-        targetRef,
-      ));
-
-  return resolveLocalBase(ref);
+  return args.resolveLocalBase(ref);
 }

@@ -29,7 +29,6 @@ import {
   deliverBusyScratchSteer,
   prepareBusyScratchSteer,
 } from "./message-steer";
-import { wakeQueuedScratchDispatch } from "./queued-dispatch";
 import {
   assertLocalPackageAssistantActor,
   loadScratchRows,
@@ -90,6 +89,7 @@ import {
 import {
   normalizeScratchPrompt,
   sendScratchPromptAndProjectEvents,
+  wakeQueuedScratchDispatch,
 } from "@/lib/scratch-runs/events";
 import {
   assembleScratchTurnPrompt,

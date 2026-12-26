@@ -13,7 +13,7 @@ import type { AgentExecution } from "../../runner-agent";
 import type { CompiledNode } from "../compile";
 import type { RestrictionPathSet } from "../mutation-check";
 import type { ResolvedPlanReviewObjectIds } from "../plan-review-artifact";
-import type { Db } from "../runner-core";
+import type { Db } from "@/lib/execution-host/db";
 import type {
   ResumeClassification,
   RunnerGraphEnv,

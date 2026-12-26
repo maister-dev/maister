@@ -1,8 +1,9 @@
 import "server-only";
 
+import type { Db } from "@/lib/execution-host/db";
 import type { NodeAttempt, Run as RunRow } from "@/lib/db/schema";
 import type { CompiledNode, FlowGraph } from "../compile";
-import type { Db, LoadedRun } from "../runner-core";
+import type { LoadedRun } from "../runner-core";
 
 import { and, eq, isNotNull } from "drizzle-orm";
 

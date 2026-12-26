@@ -21,10 +21,8 @@ import * as schema from "@/lib/db/schema";
 import { promoteNextPending } from "@/lib/scheduler";
 import { runSchedulerTick } from "@/lib/scheduler/tick-service";
 import { recordHostPressureRefusal } from "@/lib/execution-host/host-pressure";
-import {
-  admitScratchPrompt,
-  scratchPromptOwners,
-} from "@/lib/scratch-runs/prompt-owner";
+import { admitScratchPrompt } from "@/lib/scratch-runs/prompt-owner";
+import { scratchPromptOwners } from "@/lib/scratch-runs/events";
 import { applyPromptOwner } from "@/lib/execution-host/prompt-owner-application";
 import { releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { waitForPromptIncarnation } from "@/lib/execution-host/prompt-incarnation";

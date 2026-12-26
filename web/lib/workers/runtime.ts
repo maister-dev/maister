@@ -22,7 +22,7 @@ import { startFlowContinuationWorker } from "@/lib/flows/graph/continuation-work
 import { createConsensusDraftPromptOwners } from "@/lib/flows/graph/consensus/draft-prompt-owner";
 import { flowPromptOwners } from "@/lib/flows/graph/prompt-owner";
 import { librarianPromptOwners } from "@/lib/librarian/prompt-owner";
-import { scratchPromptOwners } from "@/lib/scratch-runs/prompt-owner";
+import { scratchPromptOwners } from "@/lib/scratch-runs/events";
 import { syncPromptOwners } from "@/lib/runs/sync-prompt-owner";
 import { gateChatPromptOwners } from "@/lib/services/gate-chat-prompt-owner";
 import { spaceDiscussionPromptOwners } from "@/lib/spaces/scoped-turns";

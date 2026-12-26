@@ -1,5 +1,7 @@
 import "server-only";
 
+import type { Db } from "@/lib/execution-host/db";
+import type { HitlDb } from "@/lib/services/hitl/types";
 import type { FormSettings, SessionPolicy } from "@/lib/config.schema";
 import type { MaisterErrorCode } from "@/lib/errors";
 import type pino from "pino";
@@ -25,7 +27,6 @@ import {
   asError,
   isCompanyFlowRun,
   requireRepositoryFlowRun,
-  type Db,
   type LoadedRun,
 } from "../runner-core";
 import {
@@ -51,7 +52,6 @@ import {
   type PlanReviewParentHistory,
   type PlanReviewParentSchema,
   type RespondedHitl,
-  type TransactionalDb,
 } from "./types";
 
 import { createHitlAssignmentForRun } from "@/lib/assignments/service";
@@ -89,8 +89,8 @@ export async function runInTransaction<T>(
   db: Db,
   fn: (tx: Db) => Promise<T>,
 ): Promise<T> {
-  if (typeof (db as { transaction?: unknown }).transaction === "function") {
-    return (db as TransactionalDb).transaction(fn);
+  if (typeof db.transaction === "function") {
+    return db.transaction(fn);
   }
 
   return fn(db);
@@ -428,7 +428,7 @@ export async function runReviewHuman(
   ctx: {
     runtimeRoot: string;
     worktreePath?: string;
-    db: Db;
+    db: HitlDb;
     gateAttempt: number;
     // forcePause (rework-exhaustion escalate): always create the HITL pause,
     // bypassing the B2/B3 auto-pass short-circuit below. The machine is stuck
@@ -439,6 +439,7 @@ export async function runReviewHuman(
   },
 ): Promise<NodeResult> {
   const startedAt = Date.now();
+  const db = ctx.db as Db;
   const dir = runDirPath(ctx.runtimeRoot, loaded.projectSlug, loaded.run.id);
   const inputPath = path.join(dir, `input-${node.id}.json`);
   const existing = await tryReadInputArtifact(inputPath);
@@ -487,7 +488,11 @@ export async function runReviewHuman(
     };
   }
 
-  const planReview = await loadPlanReviewParentSchema(node, loaded, ctx);
+  const planReview = await loadPlanReviewParentSchema(node, loaded, {
+    runtimeRoot: ctx.runtimeRoot,
+    worktreePath: ctx.worktreePath,
+    db,
+  });
   const isPlanReview = planReview !== undefined;
 
   // B2/B3 (execution-policy human-gate auto-pass + on-stuck routing): under the
@@ -512,7 +517,7 @@ export async function runReviewHuman(
     );
     const evidenceReady =
       safeDefault !== undefined
-        ? (await assertEvidenceReady(loaded.run.id, "review", ctx.db)).ready
+        ? (await assertEvidenceReady(loaded.run.id, "review", db)).ready
         : false;
     const disposition = resolveHumanGateDisposition({
       humanGate,
@@ -552,7 +557,7 @@ export async function runReviewHuman(
         detail: { nodeId: node.id, onStuck: "ship_with_warning" },
       });
       await emitRunEscalated({
-        db: ctx.db,
+        db,
         scope: graphDomainEventScope(loaded),
         runId: loaded.run.id,
         taskId: loaded.run.taskId ?? null,
@@ -591,7 +596,7 @@ export async function runReviewHuman(
       detail: { nodeId: node.id, onStuck },
     });
     await emitRunEscalated({
-      db: ctx.db,
+      db,
       scope: graphDomainEventScope(loaded),
       runId: loaded.run.id,
       taskId: loaded.run.taskId ?? null,
@@ -666,7 +671,7 @@ export async function runReviewHuman(
   const addressedStatus = addressedWorkspace
     ? await import("@/lib/execution-host/workspace-preparation")
         .then(({ readAddressedWorkspaceStatus }) =>
-          readAddressedWorkspaceStatus(ctx.db, addressedWorkspace),
+          readAddressedWorkspaceStatus(db, addressedWorkspace),
         )
         .catch((error: unknown) => {
           graphLog.warn(
@@ -722,7 +727,7 @@ export async function runReviewHuman(
 
   const existingPlanReviewParent = planReview
     ? (
-        await ctx.db
+        await db
           .select({ id: hitlRequests.id, schema: hitlRequests.schema })
           .from(hitlRequests)
           .where(
@@ -746,7 +751,7 @@ export async function runReviewHuman(
 
   if (existingPlanReviewParent && planReview) {
     await writeNeedsInputAndPersistHitl({
-      db: ctx.db,
+      db,
       needsInputPath,
       payload: needsInputPayload,
       persist: async (tx: Db) => {
@@ -786,7 +791,7 @@ export async function runReviewHuman(
   const hitlRequestId = randomUUID();
 
   await writeNeedsInputAndPersistHitl({
-    db: ctx.db,
+    db,
     needsInputPath,
     payload: needsInputPayload,
     persist: async (tx: Db) => {
@@ -881,12 +886,13 @@ export async function runFormCollect(
   settings: FormSettings,
   ctx: {
     runtimeRoot: string;
-    db: Db;
+    db: HitlDb;
     nodeAttemptId?: string;
     graph: FlowGraph;
   },
 ): Promise<NodeResult> {
   const startedAt = Date.now();
+  const db = ctx.db as Db;
   const dir = runDirPath(ctx.runtimeRoot, loaded.projectSlug, loaded.run.id);
   const inputPath = path.join(dir, `input-${node.id}.json`);
   const existing = await tryReadInputArtifact(inputPath);
@@ -931,7 +937,7 @@ export async function runFormCollect(
   const schema = storeHumanAskForm(
     v2
       ? await bindFormAuthorMedia(
-          ctx.db,
+          db,
           loaded.run.id,
           document,
           settings.form_attachment_bindings ?? {},
@@ -955,7 +961,7 @@ export async function runFormCollect(
   const criticality = settings.criticality ?? null;
 
   await writeNeedsInputAndPersistHitl({
-    db: ctx.db,
+    db,
     needsInputPath,
     payload: {
       nodeId: node.id,

@@ -1820,6 +1820,60 @@ nodes:
 }
 
 describe("deferred-release on a failure path (ADR-097 T5.6)", () => {
+  it("tears down a failed retained package turn through the recovering execution hosts", async () => {
+    const pkg = await createLocalPackage({
+      name: `assistant-redrive-${randomUUID().slice(0, 8)}`,
+      createdBy: userId,
+      db: testDatabase.db,
+    });
+    const sessionId = await lockLocalPackage(pkg.id, "assistant-redrive");
+    const create = vi.spyOn(fake.transport, "createSession").mockImplementation(
+      async ({ fence }) => {
+        throw new SessionInventoryPending(
+          fence.runId,
+          new MaisterError("EXECUTOR_UNAVAILABLE", "Inventory is unproven", {
+            details: { reason: "session_inventory_unproven" },
+          }),
+        );
+      },
+    );
+    const accepted = await launchLocalPackageAssistant({
+      body: { localPackageId: pkg.id, sessionId, prompt: "go" },
+      userId,
+    }).finally(() => create.mockRestore());
+
+    expect(accepted.status.dialogStatus).toBe("Starting");
+    // Make the retained create eligible for its next delivery attempt.
+    await db
+      .update(schemaModule.executionCommands)
+      .set({ nextAttemptAt: new Date(0) })
+      .where(
+        and(
+          eq(schemaModule.executionCommands.runId, accepted.runId),
+          eq(schemaModule.executionCommands.kind, "session.create"),
+        ),
+      );
+    supervisorMock.sendPrompt.mockRejectedValue(
+      new Error("redrive turn failed"),
+    );
+    const forRun = vi.fn(hosts.forRun);
+
+    await expect(
+      redriveOwnedScratchCreate(testDatabase.db, accepted.runId, {
+        ...hosts,
+        forRun,
+      }),
+    ).rejects.toThrow(/redrive turn failed/);
+    expect(forRun).toHaveBeenCalledWith(accepted.runId, { teardown: true });
+    expect(supervisorMock.deleteSession).toHaveBeenCalledWith("sup-1");
+    const [run] = await db
+      .select({ status: schemaModule.runs.status })
+      .from(schemaModule.runs)
+      .where(eq(schemaModule.runs.id, accepted.runId));
+
+    expect(run.status).toBe("Crashed");
+  });
+
   it("a launch turn failure tears down the supervisor session (releasing any deferred)", async () => {
     const pkg = await createLocalPackage({
       name: `assistant-fail-${randomUUID().slice(0, 8)}`,

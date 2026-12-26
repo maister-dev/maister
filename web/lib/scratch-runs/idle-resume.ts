@@ -492,6 +492,7 @@ export async function driveScratchIdleResume(args: {
       await failScratchMessageTurn({
         db,
         runId,
+        executionHosts: hosts,
         // Only a row that never owned a message-key command may go back to
         // the queue: the launch row (sent under its generation's own key). A
         // `prompted` message row already owns `scratch_message:message:<id>`,

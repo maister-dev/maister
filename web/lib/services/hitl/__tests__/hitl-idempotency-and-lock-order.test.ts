@@ -86,7 +86,10 @@ describe("HITL idempotency conflict checks and canonical lock order", () => {
                   runId: "run-1",
                   kind: "node_interrupt",
                   respondedAt: new Date("2026-01-01T00:00:00Z"),
-                  response: { optionId: "restart", workspacePolicy: "keep" },
+                  response: {
+                    optionId: "restart_node",
+                    workspacePolicy: "keep",
+                  },
                 },
               ],
             };
@@ -133,7 +136,8 @@ describe("HITL idempotency conflict checks and canonical lock order", () => {
           where: () => {
             if (table === runs) {
               return {
-                for: async () => {
+                for: async (mode: string) => {
+                  expect(mode).toBe("no key update");
                   lockOrder.push("runs");
 
                   return [{ id: "run-1", status: "Running" }];

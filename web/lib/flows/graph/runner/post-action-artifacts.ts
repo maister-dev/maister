@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { Db } from "@/lib/execution-host/db";
 import type { NodeOutput } from "@/lib/config.schema";
 import type { DeclaredAiWorkspaceFile } from "@/lib/execution-host/workspace-output-verification-control";
 import type { CompiledNode } from "../compile";
@@ -7,7 +8,7 @@ import type {
   PlanReviewOutputBindings,
   ResolvedPlanReviewObjectIds,
 } from "../plan-review-artifact";
-import type { Db, LoadedRun } from "../runner-core";
+import type { LoadedRun } from "../runner-core";
 
 import { stat } from "node:fs/promises";
 import path from "node:path";
@@ -317,7 +318,7 @@ export function createOutputArtifactRecorder(args: {
       }
     }
 
-    await db.transaction(async (tx: Db) => {
+    await db.transaction(async (tx) => {
       if (opts.driver) {
         if (
           validity === "current" &&
@@ -385,7 +386,7 @@ export function createOutputArtifactRecorder(args: {
       driverClaim: claim,
     });
 
-    await db.transaction(async (tx: Db) => {
+    await db.transaction(async (tx) => {
       await media.authorize(tx);
       await recordSealedArtifact(tx, produces, media, validity);
     });

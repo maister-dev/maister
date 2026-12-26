@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { Db } from "@/lib/execution-host/db";
 import type {
   NodeAttempt,
   NodeAttemptOutputContract,
@@ -28,7 +29,6 @@ import type {
   ResolvedPlanReviewObjectIds,
 } from "../plan-review-artifact";
 import type {
-  Db,
   LoadedRun,
   LoadedRunSession,
   RunnerExecutor,
@@ -71,7 +71,7 @@ import {
 
 import { nodeAttempts } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
-import { isFencedError } from "@/lib/execution-host";
+import { isFencedError } from "@/lib/execution-host/deliverer";
 import { isProjectionTransactionUnavailable } from "@/lib/execution-host/events/projection-transaction";
 
 export type OutputRepairPlanReviewState = {
@@ -197,11 +197,15 @@ export async function dropKeptSession(ctx: RepairLoopContext): Promise<void> {
 
   ctx.state.keptSession = null;
   if (!toClose) return;
-  await releaseKeptSession(toClose, {
-    runId: ctx.runId,
-    nodeId: ctx.args.node.id,
-    nodeAttemptId: ctx.args.nodeAttemptId,
-  });
+  await releaseKeptSession(
+    toClose,
+    {
+      runId: ctx.runId,
+      nodeId: ctx.args.node.id,
+      nodeAttemptId: ctx.args.nodeAttemptId,
+    },
+    ctx.args.opts.driver,
+  );
 }
 
 export async function closeAndEmitRepairState(

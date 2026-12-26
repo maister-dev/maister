@@ -2,7 +2,7 @@ import "server-only";
 
 import type { HitlRequest, Run } from "@/lib/db/schema";
 import type { Db } from "@/lib/execution-host/db";
-import type { HitlActor } from "./hitl/types";
+import type { HitlActor, RecoveryIdentity } from "./hitl/types";
 
 import { and, desc, eq } from "drizzle-orm";
 
@@ -23,12 +23,7 @@ import { tokenHasScope } from "@/lib/tokens/scopes";
 
 import { isSpecialPlanReview } from "./personal-hitl-review";
 
-export type RecoveryIdentity = {
-  tokenId: string;
-  ownerUserId: string;
-  acceptedId: string;
-  original: HitlRequest;
-};
+export type { RecoveryIdentity };
 
 type Owner = Pick<Run, "id" | "status" | "projectId" | "currentStepId" | "executionAssignmentId">;
 

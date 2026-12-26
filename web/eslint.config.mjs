@@ -348,20 +348,13 @@ export default defineConfig([
     },
   },
   {
-    // Strict zero-cycle enforcement (both static and dynamic imports) for
-    // acyclic R2 domains and leaf/core modules with zero outer-dispatcher paths.
+    // Check both static and dynamic imports up to eight edges. Some modules
+    // still reach outer dispatchers on longer paths across domains.
     files: [
       "lib/worktree.ts",
       "lib/worktree/**",
       "lib/db/schema.ts",
       "lib/db/schema/**",
-      "lib/agents/trigger-source.ts",
-      "lib/agents/workspace-paths.ts",
-      "lib/agents/qualification-policy.ts",
-      "lib/agents/launch-types.ts",
-      "lib/agents/launch-runtime.ts",
-      "lib/agents/facade-mcp.ts",
-      "lib/agents/workspace-ref.ts",
       "lib/agents/retry-types.ts",
       "lib/agents/admission-types.ts",
       "lib/agents/profile-mcp.ts",
@@ -396,11 +389,43 @@ export default defineConfig([
     },
   },
   {
+    // Agent launch leaves can reach the scheduler through other domains.
+    // Even one such return path beyond the usual depth cap breaks isolation.
+    files: [
+      "lib/agents/trigger-source.ts",
+      "lib/agents/workspace-paths.ts",
+      "lib/agents/qualification-policy.ts",
+      "lib/agents/launch-types.ts",
+      "lib/agents/launch-runtime.ts",
+      "lib/agents/facade-mcp.ts",
+      "lib/agents/workspace-ref.ts",
+    ],
+    rules: {
+      "import-x/no-cycle": ["error", { ignoreExternal: true }],
+    },
+  },
+  {
+    // Outer dispatchers may load Scratch lazily. Returning to its facade
+    // from inside the package would also bypass the static cycle check.
+    files: ["lib/scratch-runs/*.ts"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector:
+            'ImportExpression[source.value="./service"], ImportExpression[source.value="@/lib/scratch-runs/service"]',
+          message: "Use the Scratch owner directly or inject its callback.",
+        },
+      ],
+    },
+  },
+  {
     // Enforce zero static import cycles on facades and modules reached via
     // intentional outer dynamic `await import(...)` dispatchers (e.g.
     // scheduler/recovery/gc/sync-target/runs-stop/runner), tracked for R3.
     files: [
       "lib/agents/launch.ts",
+      "lib/agents/workspace-ref-local.ts",
       "lib/agents/admission.ts",
       "lib/agents/admission-worktree.ts",
       "lib/agents/admission-persist.ts",
@@ -434,6 +459,13 @@ export default defineConfig([
       "lib/scratch-runs/lifecycle-control.ts",
       "lib/scratch-runs/idle-resume.ts",
       "lib/scratch-runs/owned-create-dispatch.ts",
+      "lib/scratch-runs/package-turn.ts",
+      "lib/scratch-runs/events.ts",
+      "lib/scratch-runs/prompt-owner.ts",
+      "lib/scratch-runs/prompt-assembly.ts",
+      "lib/scratch-runs/create-continuation.ts",
+      "lib/scratch-runs/create-recovery.ts",
+      "lib/scratch-runs/dispatch-recovery.ts",
       "lib/scratch-runs/question-facade.ts",
       "lib/runs/promote.ts",
       "lib/runs/promote/addressed.ts",
@@ -467,7 +499,6 @@ export default defineConfig([
       "import-x/no-cycle": [
         "error",
         {
-          maxDepth: 8,
           ignoreExternal: true,
           allowUnsafeDynamicCyclicDependency: true,
         },

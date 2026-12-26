@@ -26,9 +26,11 @@ import type { RunResultContract } from "@/lib/run-results/types";
 import type { PoolCapFence } from "@/lib/scheduler";
 import type { DelegatedWorkRequest } from "@/lib/specialist-assignments/delegated-intake";
 import type { ProjectAssignmentAdmission } from "@/lib/specialist-assignments/project-admission";
-import type { TaskLaunchAuditContext } from "@/lib/tasks/launch-intent";
+import type {
+  TaskLaunchAuditContext,
+  TaskLaunchReceipt,
+} from "@/lib/tasks/launch-receipt-types";
 import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
-import type { TaskLaunchReceipt } from "@/lib/tasks/launch-types";
 
 import { MaisterError, type MaisterErrorCode } from "@/lib/errors";
 

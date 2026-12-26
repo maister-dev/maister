@@ -1,11 +1,43 @@
 import "server-only";
 
+import pino from "pino";
+
 import {
   appendPackageSkillsPrompt,
   workspacePackageSkillsPrompt,
 } from "@/lib/capabilities/package-skills";
 import { MaisterError } from "@/lib/errors";
-import { normalizeScratchPrompt } from "@/lib/scratch-runs/events";
+import { type AdapterId } from "@/lib/acp-runners/adapter-support";
+import { normalizeCapabilityTokens } from "@/lib/capabilities/token-normalizer";
+
+const log = pino({
+  name: "scratch-events",
+  level: process.env.LOG_LEVEL ?? "info",
+});
+
+/**
+ * Normalize canonical capability tokens in a scratch prompt to the run's runner
+ * wire form (FR-E2). Web-side only — the supervisor forwards the result
+ * verbatim. A capability the runner cannot honor is degraded + WARNed (FR-E5),
+ * never a hard fail. No-op on token-free text (verbatim-forward).
+ */
+export function normalizeScratchPrompt(
+  rawPrompt: string,
+  agent: AdapterId | string | null | undefined,
+  meta: { runId: string },
+): string {
+  const resolved = (agent ?? "claude") as AdapterId;
+  const { text, warnings } = normalizeCapabilityTokens(rawPrompt, resolved);
+
+  if (warnings.length > 0) {
+    log.warn(
+      { runId: meta.runId, agent: resolved, warnings },
+      "[capability-tokens] referenced capability not available on runner — proceeding",
+    );
+  }
+
+  return text;
+}
 
 /**
  * Discriminated Scratch workspace model separating Web-local worktrees

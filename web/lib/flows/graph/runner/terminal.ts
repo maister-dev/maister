@@ -2,7 +2,8 @@ import "server-only";
 
 import type { ResultStatus, RunResultContract } from "@/lib/run-results/types";
 import type { SQL } from "drizzle-orm";
-import type { Db, RunFlowOptions } from "../runner-core";
+import type { Db } from "@/lib/execution-host/db";
+import type { RunFlowOptions } from "../runner-core";
 import type { RunnerGraphEnv, RunnerTraversalState } from "./admission";
 
 import { and, eq, inArray, isNull, or } from "drizzle-orm";
@@ -83,13 +84,10 @@ export async function promoteAfterExit(
   }
 }
 
-type ReturnedRunRow = {
-  projectId: string | null;
-  taskId: string | null;
-  flowId: string;
-  runKind: "task_flow" | "company_flow";
-  parentRunId: string | null;
-};
+type ReturnedRunRow = Pick<
+  typeof runs.$inferSelect,
+  "projectId" | "taskId" | "flowId" | "runKind" | "parentRunId"
+>;
 
 type ProjectTerminalTransitionArgs = {
   db: Db;
@@ -105,7 +103,7 @@ type ProjectTerminalTransitionArgs = {
 async function applyProjectTerminalTransition(
   args: ProjectTerminalTransitionArgs,
 ): Promise<boolean> {
-  return args.db.transaction(async (tx: Db): Promise<boolean> => {
+  return args.db.transaction(async (tx): Promise<boolean> => {
     const rows = await tx
       .update(runs)
       .set(args.runSet)
@@ -323,7 +321,7 @@ async function settleProjectSuccessOrResultExit(args: {
     });
     log2.warn({}, "runGraph ended Failed — required public result missing");
   } else if (terminal.exit === "done_result_only") {
-    await db.transaction(async (tx: Db) => {
+    await db.transaction(async (tx) => {
       const row = await finalizeFlowRunDoneResultOnly(tx, {
         runId,
         endedAt,
@@ -422,7 +420,7 @@ export async function settleTerminalRun(args: {
   ) {
     const { settleFlowNodeQuestionWait } =
       await import("@/lib/services/flow-node-question");
-    const held = await db.transaction((tx: Db) =>
+    const held = await db.transaction((tx) =>
       settleFlowNodeQuestionWait(tx, runId, opts.driver!.claim.assignmentId!),
     );
 
@@ -495,7 +493,7 @@ export async function settleTerminalRun(args: {
     if (settled === "already_decided") return;
   } else if (classifiedFailure) {
     const input = classifiedFailure;
-    const settled = await db.transaction((tx: Db) =>
+    const settled = await db.transaction((tx) =>
       finalizeClassifiedFlowFailure(tx, {
         runId,
         projectId: loaded.run.projectId,

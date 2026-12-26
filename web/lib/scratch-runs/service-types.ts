@@ -18,8 +18,6 @@ import type {
   HostAdminClient,
   PromptStopReason,
 } from "@/lib/execution-host";
-import type { ScratchExecution } from "./events";
-import type { ScratchWorkspaceTarget } from "./prompt-assembly";
 import type { ScratchUploadedFileInput } from "@/lib/scratch-runs/types";
 import type { ScratchVisibility } from "@/lib/scratch-runs/visibility-contract";
 import type { FlowAssistantFocus } from "@/lib/studio/flow-assistant/context";
@@ -32,6 +30,11 @@ import { createHash, randomUUID } from "node:crypto";
 
 import { eq } from "drizzle-orm";
 import pino from "pino";
+
+import {
+  toScratchWorkspaceTarget,
+  type ScratchWorkspaceTarget,
+} from "./prompt-assembly";
 
 import { getDb } from "@/lib/db/client";
 import { localPackages, runs, scratchRuns, workspaces } from "@/lib/db/schema";
@@ -180,9 +183,14 @@ export type InterruptScratchRunResult = {
   dialogStatus: ScratchDialogStatus;
 };
 
-// ADR-097 / ADR-245: discriminate Web-local workspaces (non-null local paths)
-// from host-owned supervisor workspaces (`worktreePath: null`, `parentRepoPath: null`).
-export type ScratchWorkspaceLike = ScratchWorkspaceTarget;
+// ADR-166: a scratch turn talks to the host through the client bound to the
+// run's execution assignment (prompt, permission input) and the host-scoped
+// admin stream. Callers that already hold a binding pass it; the default binds
+// the run's active assignment on the local host.
+export type ScratchExecution = {
+  client: BoundClient;
+  admin: HostAdminClient;
+};
 
 export function launchResponse(args: {
   runId: string;
@@ -498,34 +506,11 @@ export async function loadScratchRows(db: ExecutionDb, runId: string) {
     );
   }
 
-  let workspace: ScratchWorkspaceLike;
+  let workspace: ScratchWorkspaceTarget;
   const row = workspaceRows[0];
 
   if (row) {
-    if (row.ownershipKind === "host_owned") {
-      workspace = {
-        ownershipKind: "host_owned",
-        worktreePath: null,
-        parentRepoPath: null,
-        executionHostId: row.executionHostId ?? null,
-        executionWorkspaceId: row.executionWorkspaceId ?? null,
-        workspaceGeneration: row.workspaceGeneration ?? null,
-        removedAt: row.removedAt,
-      };
-    } else {
-      if (!row.worktreePath || !row.parentRepoPath) {
-        throw new MaisterError(
-          "PRECONDITION",
-          `local workspace is missing required paths: ${runId}`,
-        );
-      }
-      workspace = {
-        ownershipKind: "local",
-        worktreePath: row.worktreePath,
-        parentRepoPath: row.parentRepoPath,
-        removedAt: row.removedAt,
-      };
-    }
+    workspace = toScratchWorkspaceTarget(row, runId);
   } else if (run.localPackageId) {
     const pkgRows = await db
       .select()
@@ -607,5 +592,3 @@ export async function deleteScratchSupervisorSessionIfLive(
     throw err;
   }
 }
-
-export type { ScratchExecution };

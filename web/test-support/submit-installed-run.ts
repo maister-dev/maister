@@ -33,8 +33,7 @@ export async function submitInstalledRun(
       .locator("xpath=ancestor::article")
       .getByRole("button", { name: "Launch", exact: true });
     const dialog = page.getByTestId("task-launch-dialog");
-    // The board enables Launch after hydration. Keyboard activation stays on
-    // the selected card even when the configuration banner shifts its position.
+    // Keyboard activation requires the hydrated Launch control.
     await expect(launchButton).toBeEnabled({ timeout: 15_000 });
     await launchButton.press("Enter");
     await expect(dialog).toBeVisible({ timeout: 15_000 });

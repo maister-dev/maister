@@ -2,8 +2,8 @@
 
 Branch: `aif_plan_full_r2`
 Created: 2026-12-23
-Revised: 2026-12-25 (Rebased linearly onto `master` `32d7f9cf2` at `4d7546880`; full Tier-2 core qualification recorded at tree-equivalent pre-rebase `bfb6e7cf2` plus post-rebase verification on `4d7546880`)
-Status: Implemented & locally qualified across Tier 1 and Tier 2 core suites (see §9 for exact executed commands, counts, and remaining Tier 2 remainder/E2E & Tier 3–6 hosted CI gates)
+Revised: 2026-12-26 (local review fixes over `0baa69cba`, based on `master` `32d7f9cf2`)
+Status: Implementation complete. Qualification remains open. §9 separates earlier checks at `bfb6e7cf2` and `4d7546880` from the review worktree, outstanding baseline measurements and unexecuted lanes.
 
 ## Settings
 
@@ -22,7 +22,7 @@ Rationale: Skipped by user ("Roadmap linkage: skip. Do not modify ROADMAP.md or 
 
 This plan defines a behavior-preserving, incrementally verifiable refactoring of MAIster's ten largest production modules (76,790 lines combined) and the directly coupled dependency cycles, duplication, type-safety escapes, and structural boundaries around them.
 
-All measurements below were collected via reproducible TypeScript AST analysis across 6,382 repository files on the current checkout.
+The original structural baseline at `00487e595` covered 6,382 files. Section 9 gives the narrower scope and results of the review-time checks.
 
 ### 1.1 Primary Module Structural Baseline
 
@@ -155,7 +155,7 @@ Every phase that moves code out of a primary file MUST co-update these static in
 
 ---
 
-## 3. Commit Plan (19 Verified Checkpoints) & Dependency-Aware Rollback Matrix
+## 3. Commit Plan (19 Planned Checkpoints) & Dependency-Aware Rollback Matrix
 
 Each high-risk phase separates mechanical extraction from deduplication/type-tightening and splits the heaviest orchestration boundaries into smaller independently verifiable checkpoints.
 
@@ -214,11 +214,11 @@ Freeze a reproducible structural, dependency-cycle, public-API compatibility, ex
 #### Explicit Steps & Tasks
 - [x] **Task 1.1 — Environment & Execution-Paired Test Inventory Baseline**: Capture clean starting commit SHA, Node/pnpm/OS/Docker versions, run `pnpm runtime:check`, and capture:
   1. Static tracked inventory: `pnpm --silent test:inventory > <evidence>/baseline-test-inventory.json`.
-  2. Baseline Vitest case execution JSON reports for `web` unit, `supervisor` unit, and `supervisor` integration (`--reporter=json --outputFile=<evidence>/baseline-<suite>.json`) so Phase 12 can pair actual execution reports through `node scripts/test-inventory.mjs --reference <baseline> --report <final>` (proving real case execution parity, not just file discovery).
+  2. Capture Vitest discovery and execution JSON for Web unit and Supervisor unit and integration at `00487e595`. Pair each discovery with its own execution using §5.2. Compare the successful case identities across revisions separately, preserving repeated titles and mapping replacements in §9.
   - *Logging*: retain stdout/stderr JSON receipts in `<evidence>/`; log exact revision, platform, and worker caps (`MAISTER_TEST_MAX_WORKERS`, `NODE_OPTIONS`).
-- [x] **Task 1.2 — Retain Reproducible Structural & Dependency Analyzer**: Package the TypeScript AST analyzer (`<evidence>/r2-ast-check.mjs` + `r2-ast-config.json`) supporting two modes: `--capture <out.json>` and `--compare <baseline.json> --check-dirs <refactored-dirs>`. Capture `<evidence>/baseline-ast.json` (per-file LOC/code LOC, top functions LOC/CC/cognitive/nesting, mutable globals, `any`/`as unknown as`, fan-in/fan-out, static/dynamic/type-only graphs resolving `@/` aliases & barrel re-exports, Tarjan SCCs), `<evidence>/baseline-api-inventory.json` (every exported runtime/type symbol, overload, class, and runtime identity across all 10 primary files), and `<evidence>/baseline-schema-meta.json` (`Object.keys(mainSchema)` = 354 runtime keys + normalized `getTableConfig` for all 335 tables).
+- [ ] **Task 1.2 — Retain Reproducible Structural & Dependency Analyzer**: Package the TypeScript AST analyzer (`<evidence>/r2-ast-check.mjs` + `r2-ast-config.json`) supporting two modes: `--capture <out.json>` and `--compare <baseline.json> --check-dirs <refactored-dirs>`. Capture `<evidence>/baseline-ast.json` (per-file LOC/code LOC, top functions LOC/CC/cognitive/nesting, mutable globals, `any`/`as unknown as`, fan-in/fan-out, static/dynamic/type-only graphs resolving `@/` aliases & barrel re-exports, Tarjan SCCs), `<evidence>/baseline-api-inventory.json` (every exported runtime/type symbol, overload, class, and runtime identity across all 10 primary files), and `<evidence>/baseline-schema-meta.json` (`Object.keys(mainSchema)` = 354 runtime keys + normalized `getTableConfig` for all 335 tables).
   - *Logging*: record exact analyzer version, file count, and runtime in `<evidence>/baseline-meta.json`.
-- [x] **Task 1.3 — Complete Performance, Build & Transactional Query-Count Baseline**: Run matched baseline observations via `node scripts/observe-tests.mjs` covering **every** metric required in the Phase 12 comparison table:
+- [ ] **Task 1.3 — Complete Performance, Build & Transactional Query-Count Baseline**: Run matched baseline observations via `node scripts/observe-tests.mjs` covering **every** metric required in the Phase 12 comparison table:
   1. `NODE_OPTIONS=--max-old-space-size=8192 pnpm --filter maister-web typecheck` (3 warm runs)
   2. `pnpm --filter @maister/supervisor typecheck` (3 warm runs)
   3. `pnpm --filter maister-web build` (1 cold + 1 warm run)
@@ -227,8 +227,10 @@ Freeze a reproducible structural, dependency-cycle, public-API compatibility, ex
   6. `pnpm --filter @maister/supervisor test:integration` (1 warm baseline run)
   7. Representative Web Postgres integration probes (`lib/db/__tests__/schema.integration.test.ts`, `lib/flows/graph/__tests__/output-repair.integration.test.ts`, `lib/agents/__tests__/launch-worktree-modes.integration.test.ts`, `lib/services/__tests__/hitl.integration.test.ts`, `lib/runs/__tests__/promote-shared-tree.integration.test.ts`) + capture hot-path SQL query counts inside critical transactions (agent admission tx, HITL permission claim tx, scratch append tx, promote finalize tx, graph node-close tx) into `<evidence>/baseline-query-counts.json` using PostgreSQL `pg_stat_statements` or query-counter instrumentation on the isolated test DB.
   - *Logging*: retain `resources.json` per observation; explicitly record any pre-existing failing case with base-SHA proof.
-- [x] **Task 1.4 — Freeze Regression Thresholds & Checkpoint Gate Script**: Write `<evidence>/baseline-thresholds.json`: typecheck & production build wall time `<= +10%`, peak RSS `<= +10%`, unit/integration median runtime `<= +10%`, transactional SQL query count delta `<= 0` on measured hot paths, `0` new static/dynamic/type cycles in refactored directories, `0` dropped test cases/requirement IDs, and `0` schema/ERD drift.
+- [ ] **Task 1.4 — Freeze Regression Thresholds & Checkpoint Gate Script**: Write `<evidence>/baseline-thresholds.json`: typecheck & production build wall time `<= +10%`, peak RSS `<= +10%`, unit/integration median runtime `<= +10%`, transactional SQL query count delta `<= 0` on measured hot paths, `0` new static/dynamic/type cycles in refactored directories, `0` dropped test cases/requirement IDs, and `0` schema/ERD drift.
   - *Logging*: store frozen thresholds and exact comparison invocation in `<evidence>/baseline-thresholds.json`.
+
+**Evidence status.** The original private analyzer, checkpoint receipts, frozen threshold file and matched benchmark series are unavailable in this checkout. The numeric criteria above remain in force. A review-time source scan cannot establish the full historical results.
 
 #### Exact Validation Commands
 ```bash
@@ -670,7 +672,7 @@ flowchart LR
   - *Logging*: preserve `AgentLaunchError` structured `details` and `publicAgentLaunchMessage` redaction semantics.
 - [x] **Task 5.3**: Extract `web/lib/agents/launch-runtime.ts` (`loadAgentContext`, `resolveRunnerForAgent`, `resolveAgentContextExecutionPolicy`, `resolveAgentLaunchRuntime`) using typed `ExecutionDb`. Switch `consensus/admission.ts:27`, `consensus/roles.ts:32`, `consensus/agent-slots.ts:63`, `tasks/launch-agent-execution.ts:483`, `tasks/launch-agent-resolution.ts:684`, `tasks/launch-options.ts:150`, `agents/flow-launch-authority.ts:280,299`, `external-catalog.ts`, `external-event-sources.ts`, and `retry-preparation.ts` to static imports from `@/lib/agents/launch-runtime`. Update `web/lib/flows/graph/consensus/__tests__/roles.test.ts:10` mock path.
   - *Logging*: preserve existing structured context-loading refusal reasons and debug/warn logs.
-- [x] **Task 5.4**: Extract `web/lib/agents/facade-mcp.ts` (`agentFacadeMcpServer`, `agentFacadeMcpServerForRun`) and `web/lib/agents/workspace-ref.ts` (`resolveWorkspaceRefCommittish`). Switch `scratch-runs/knowledge-credential.ts:120`, `flows/runner-agent.ts:2267`, `flows/graph/runner-graph.ts`, `product-workspace/scratch-publication-capability.ts`, `scratch-runs/question-facade.ts`, and `tasks/launch-agent-resolution.ts:718,916` to static imports. Run `<evidence>/r2-ast-check.mjs` proving `web/lib/agents/launch.ts` participates in **0 static runtime SCCs** and all 7 extracted leaves have **0 static/dynamic/type cycles**!
+- [x] **Task 5.4**: Extract `web/lib/agents/facade-mcp.ts` (`agentFacadeMcpServer`, `agentFacadeMcpServerForRun`) and `web/lib/agents/workspace-ref.ts` (`resolveWorkspaceRefCommittish`). Switch `scratch-runs/knowledge-credential.ts:120`, `flows/runner-agent.ts:2267`, `flows/graph/runner-graph.ts`, `product-workspace/scratch-publication-capability.ts`, `scratch-runs/question-facade.ts`, and `tasks/launch-agent-resolution.ts:718,916` to static imports. Keep the default local Git reader in `workspace-ref-local.ts` for the public launch API. Task resolution supplies its scoped resolver to the leaf. Verify zero static runtime cycles through `launch.ts` and zero cycles through the seven leaves in the runtime graph (including dynamic imports) and the separate type-only graph. Report the combined graph independently in §9.
   - *Logging*: preserve facade MCP token-scope diagnostic logs and workspace-ref resolution error details.
 
 #### Regression Witnesses & Exact Validation Commands
@@ -976,7 +978,7 @@ pnpm --filter maister-web test:integration \
 ### Phase 8 — Scratch Lifecycle (`web/lib/scratch-runs/service.ts`)
 
 #### Objective
-Decompose `web/lib/scratch-runs/service.ts` (7,284 LOC, 37 exports) into 10 acyclic domain modules alongside existing siblings in `web/lib/scratch-runs/`, cleanly separate project-bound Scratch Runs from the project-independent Studio / Local-Package Assistant, break 5 of 6 dynamic reverse-cycle imports from `owned-create-dispatch.ts -> service.ts`, eliminate all 4 `any` annotations and repeated status/prompt/failure boilerplate, and preserve exact async-generator behavior across **Addressed, Local, and Replay** launch paths, ADR-245 provisional upload receipts, B2/B3/B6/T26/T28 guards, and ALL 7 `vi.mock("@/lib/scratch-runs/service")` contracts.
+Decompose `web/lib/scratch-runs/service.ts` (7,284 LOC, 37 exports) into acyclic domain modules alongside existing siblings in `web/lib/scratch-runs/`, cleanly separate project-bound Scratch Runs from the project-independent Studio / Local-Package Assistant, break all 6 dynamic reverse-cycle imports from `owned-create-dispatch.ts -> service.ts`, eliminate all 4 `any` annotations and repeated status/prompt/failure boilerplate, and preserve exact async-generator behavior across **Addressed, Local, and Replay** launch paths, ADR-245 provisional upload receipts, B2/B3/B6/T26/T28 guards, and ALL 7 `vi.mock("@/lib/scratch-runs/service")` contracts.
 
 #### Current Implementation Findings
 - Five functions account for >4,000 lines: `launchScratchRunStaged` (1,609 LOC, async generator), `appendScratchUserMessage` (760 LOC), `dispatchQueuedScratchMessages` (615 LOC), `launchLocalPackageAssistantStaged` (569 LOC, async generator), and `stopAuthorizedScratch` (460 LOC).
@@ -985,8 +987,8 @@ Decompose `web/lib/scratch-runs/service.ts` (7,284 LOC, 37 exports) into 10 acyc
   2. **Addressed Launch (`effectivePlacement.addressed`)**: yields `precondition` -> `workspace_preparing` -> **returns `Pending` immediately** (does NOT continue to `materializing`/`spawning`/`session_ready`!).
   3. **Local Launch**: yields `precondition` -> `worktree_created` -> `materializing` -> `spawning` -> `session_ready` (and returns early without yielding `session_ready` if `startLocalSession()` returns null because a durable dispatch owner retained the launch, L3024).
   - **Rule**: Never force Addressed, Local, and Replay paths through a single uniform progress-yield pipeline; preserve each branch's exact yield/return semantics!
-- **Reverse dynamic-import cycle**: `owned-create-dispatch.ts` has 6 dynamic imports of `@/lib/scratch-runs/service`; extracting `ambient-service.ts`, `crash-and-retry.ts`, and `branch-publish.ts` eliminates 5 of those 6 cleanly with static imports.
-- **Mock contract trap (ALL 7 `vi.mock("@/lib/scratch-runs/service")` suites)**: `scratch-redrive.integration.test.ts` intercepts `wakeQueuedScratchDispatch` via `vi.mock("@/lib/scratch-runs/service")`. Keep external callers invoking `wakeQueuedScratchDispatch` via `@/lib/scratch-runs/service`, and explicitly run **all 7** mocked suites in Phase 8 validation!
+- **Reverse imports**: remove all six dynamic imports from `owned-create-dispatch.ts` to the service. The prompt registry and queue wake share one composition site in `events.ts`. A callback supplies the sender to `queued-dispatch.ts`. Package replay uses `package-turn.ts` directly.
+- **Mock coverage**: the external recovery fold calls the service facade. `scratch-redrive.integration.test.ts` drops that wake and checks restart behavior. Live turns and the prompt owner use the internal dispatcher. Keep the seven facade mock suites in Phase 8 verification.
 - **Duplication**:
   - `groundedFlowAssistantPrompt` (L4342) and `followUpFlowAssistantPrompt` (L4356) are byte-for-byte identical.
   - `launchResponse({...})` 13-field object literal repeated 7× in `launchScratchRunStaged`; `localPackageAssistantResponse` 3× in `launchLocalPackageAssistantStaged`.
@@ -1017,7 +1019,7 @@ Decompose `web/lib/scratch-runs/service.ts` (7,284 LOC, 37 exports) into 10 acyc
 - Verify GREEN baseline before Commit 10 across `scratch-phase3/4/5-lifecycle`, `scratch-placement` (Addressed `Pending` return after `workspace_preparing`), `scratch-redrive`, `scratch-input-delivery`, and all 7 `vi.mock("@/lib/scratch-runs/service")` suites.
 
 #### Explicit Extraction Tasks
-- [x] **Task 8.1**: Extract `service-types.ts`, `ambient-service.ts`, `crash-and-retry.ts`, and `branch-publish.ts` using strict `ExecutionDb` (eliminating all 4 `any` annotations). Switch 5 of the 6 dynamic imports in `owned-create-dispatch.ts` (and `pending-recovery.ts`, `idle-resume.ts`, `keepalive-sweeper.ts`) to static imports from those leaf modules; keep `wakeQueuedScratchDispatch` routed via `@/lib/scratch-runs/service` for `scratch-redrive.integration.test.ts`.
+- [x] **Task 8.1**: Extract `service-types.ts`, `ambient-service.ts`, `crash-and-retry.ts`, and `branch-publish.ts` using strict `ExecutionDb` (eliminating all 4 `any` annotations). Import each owner directly in `owned-create-dispatch.ts` and pass the selected execution hosts through pre-create, prompt failure, idle resume and recovery cleanup.
   - *Logging*: preserve `pino({ name: "scratch-service" })` logger and all crash, retryable-turn, and provisional-cleanup structured logs.
 - [x] **Task 8.2**: Extract `project-launch-helpers.ts`, `project-launch.ts` (decomposing `launchScratchRunStaged` while strictly preserving Addressed `Pending`-after-`workspace_preparing`, Local `session_ready` / retained-no-yield, and zero-yield Replay branches), and `local-package-assistant.ts` (unifying `groundedFlowAssistantPrompt`/`followUpFlowAssistantPrompt` and reusing `failScratchMessageTurn`).
   - *Logging*: preserve stage-progress diagnostics, placement refusal retry logs, and assistant action-log writes.
@@ -1026,7 +1028,7 @@ Decompose `web/lib/scratch-runs/service.ts` (7,284 LOC, 37 exports) into 10 acyc
 
 #### Regression Witnesses & Exact Validation Commands
 ```bash
-node <evidence>/r2-ast-check.mjs --compare <evidence>/baseline-ast.json --check-dirs web/lib/scratch-runs/service-types.ts,web/lib/scratch-runs/ambient-service.ts,web/lib/scratch-runs/crash-and-retry.ts,web/lib/scratch-runs/branch-publish.ts,web/lib/scratch-runs/project-launch-helpers.ts,web/lib/scratch-runs/project-launch.ts,web/lib/scratch-runs/local-package-assistant.ts,web/lib/scratch-runs/message-append.ts,web/lib/scratch-runs/queued-dispatch.ts,web/lib/scratch-runs/lifecycle-control.ts
+node <evidence>/r2-ast-check.mjs --compare <evidence>/baseline-ast.json --check-dirs web/lib/scratch-runs
 pnpm --filter maister-web typecheck
 pnpm --filter maister-web exec eslint lib/scratch-runs
 # Unit tests INCLUDING all unit vi.mock("@/lib/scratch-runs/service") suites:
@@ -1061,7 +1063,7 @@ pnpm --filter maister-web test:integration \
 ```
 
 #### Measurable Acceptance Criteria, Risk & Rollback
-- **Acceptance**: `web/lib/scratch-runs/service.ts` <= 150 LOC facade; Project Scratch and Studio Local-Package Assistant separated cleanly; 5 of 6 `owned-create-dispatch.ts -> service.ts` dynamic reverse cycles removed; 0 new cycles verified by AST gate; `any` count drops 4 -> 0; Addressed / Local / Replay generator semantics preserved verbatim; `runtime-data-boundary-inventory.test.ts`, **all 7** `vi.mock("@/lib/scratch-runs/service")` suites, and all 16 integration suites pass GREEN -> GREEN.
+- **Acceptance**: `web/lib/scratch-runs/service.ts` <= 150 LOC facade; Project Scratch and Studio Local-Package Assistant separated cleanly; all 6 `owned-create-dispatch.ts -> service.ts` dynamic reverse cycles removed; 0 new cycles verified by AST gate; `any` count drops 4 -> 0; Addressed / Local / Replay generator semantics preserved verbatim; `runtime-data-boundary-inventory.test.ts`, **all 7** `vi.mock("@/lib/scratch-runs/service")` suites, and all 16 integration suites pass GREEN -> GREEN.
 - **Risks**: Breaking `scratch-redrive.integration.test.ts` spy on `wakeQueuedScratchDispatch` (explicitly guarded); altering Addressed vs Local vs Replay generator yield timing (explicitly preserved & verified).
 - **Dependencies**: Phase 5–7 recommended before Phase 8.
 - **Rollback**: Commit 10 independently revertible.
@@ -1236,7 +1238,7 @@ Incrementally decompose MAIster's highest-complexity orchestrator — `web/lib/f
 - **Closure state decomposition**: `runGraph`'s implicit closure splits cleanly into 4 explicit typed records (`GraphRunEnv`, `GraphTraversalState`, `NodeAttemptContext`, `OutputRepairLoopState`).
 - **ADR-252 & fencing invariants**:
   - `db` (fenced via `flowDriverDatabase`) vs `rootDb` (unfenced, strictly for operations outliving the lease or crossing runs).
-  - Inside `output_repair`, driver fencing MUST set `keptSession = null` **without** calling `releaseKeptSession`.
+  - A driver that has lost ownership must yield its kept session. Recheck the driver at deletion admission and commit, even if the assignment epoch is unchanged. An active stop or budget owner handles retirement as defined in [EDGE-AOR-06](../../docs/system-analytics/ai-output-repair.md).
   - `output_repair` preserves `node_attempts` row and advances `action_prompt_ordinal`; proved pre-accept Tier 1 loss advances `action_prompt_ordinal` WITHOUT incrementing `usedTurns`; Tier 2 -> Tier 3 fallback locks `dispatchMode = "fresh_fallback"` + `fallbackPromptSha256` before `createOwnedSession`; `context_exhausted` / `max_output_tokens` NEVER enter repair; `declaredAiFiles` fail closed (`workspace_host_owned_required`) on legacy local worktrees and promote atomically via `recordFiles("current")` BEFORE `pre_finish.gates`; `fresh-attempt` restores `snapshot^` via `verifiedAttemptCheckpoint`, filters prior attempts out of `reduceLedger`, and locks `sessionPolicy` to `new_session`.
   - Pre-rewind `closeCoordinatorDelegation` (L7287, L8471) MUST commit orchestrator token revocation BEFORE Git rewind.
   - `web/scripts/smoke-stage-d-web-replicas.ts:297` asserts logger name `"flow-runner-graph"` and exact log strings (`driver-yielded`, `runGraph top-level error`, `node action threw`, `auto_retry`) — preserve verbatim across all extracted submodules.
@@ -1488,14 +1490,14 @@ Decompose the 20,237-line `web/lib/db/schema.ts` (335 `pgTable` declarations, **
 Reconcile all public API inventories, measure **both facades and extracted implementation modules** against Phase 1 baselines, complete remaining audited dead-code dispositions, install permanent scoped `import-x/no-cycle` ESLint rules over all refactored domains, update current engineering documentation and ownership maps, compare full before-and-after structural, query-count, and performance metrics, and execute the complete Tier 2 local qualification matrix with execution-paired `test:inventory --reference ... --report ...` verification.
 
 #### Explicit Consolidation Tasks
-- [x] **Task 12.1 — Reconcile Inventories, Extracted-Module Metrics & Dead-Code Dispositions**: Re-run `<evidence>/r2-ast-check.mjs --compare <evidence>/baseline-ast.json` across the entire refactored tree. Confirm 100% preserved active public API signatures, overloads, types, error classes, and runtime identities across all 10 facades. Produce complete structural metrics for **both** the 10 facades **and** all extracted implementation modules (largest extracted file/function, cyclomatic/cognitive complexity, max nesting, fan-in/fan-out, mutable state, `any`/`as unknown as`). Finalize disposition of Phase 2's test-only `commitFile` (migrate the 4 integration tests to `web/test-support/git-remote-fixture.ts` and remove from `worktree/working-tree.ts`, OR explicitly document retention) and Phase 4's audited constants/`getCompanyBinding` only where proven zero compatibility obligation.
+- [ ] **Task 12.1 — Reconcile Inventories, Extracted-Module Metrics & Dead-Code Dispositions**: Re-run `<evidence>/r2-ast-check.mjs --compare <evidence>/baseline-ast.json` across the entire refactored tree. Confirm 100% preserved active public API signatures, overloads, types, error classes, and runtime identities across all 10 facades. Produce complete structural metrics for **both** the 10 facades **and** all extracted implementation modules (largest extracted file/function, cyclomatic/cognitive complexity, max nesting, fan-in/fan-out, mutable state, `any`/`as unknown as`). Finalize disposition of Phase 2's test-only `commitFile` (migrate the 4 integration tests to `web/test-support/git-remote-fixture.ts` and remove from `worktree/working-tree.ts`, OR explicitly document retention) and Phase 4's audited constants/`getCompanyBinding` only where proven zero compatibility obligation.
   - *Logging*: write `<evidence>/post-r2-ast.json` and full before/after diff table.
-- [x] **Task 12.2 — Permanent Automated Cycle & Boundary Lint Guards**: Configured scoped `import-x/no-cycle` (`error`, `{ maxDepth: 8, ignoreExternal: true }`) rules using the **already-installed** `eslint-plugin-import-x` in `web/eslint.config.mjs` and `supervisor/eslint.config.mjs` across all refactored domains:
-  - In `web/eslint.config.mjs` (**two-tier enforcement**, tightened in `f543835cb` & `bd57ae917`):
-    - **Strict full-cycle block** (static + dynamic, no `allowUnsafeDynamicCyclicDependency`): `lib/worktree.ts`, `lib/worktree/**/*.ts`, `lib/db/schema.ts`, `lib/db/schema/**/*.ts`, `lib/services/hitl.ts`, `lib/services/hitl/**/*.ts`, `lib/agents/{trigger-source,workspace-paths,qualification-policy,launch-types,launch-runtime,facade-mcp,workspace-ref,execution-binding,persistent-park,external-dispatch-guard,prompt-builder,profile-mcp,admission-types,retry-preparation}.ts`, `lib/scratch-runs/pending-recovery.ts`, `lib/workbench-git/publication.ts`, `lib/runs/promote/{types,policy,queries,local-merge}.ts`, `lib/workbench-lifecycle/{types,policy,context,claims,git-ops,orchestrator-cascade,removal,db,budget-park}.ts`, `lib/flows/graph/runner/{types,graph-utils,hitl,capabilities}.ts`.
-    - **Static-only cycle block** (`allowUnsafeDynamicCyclicDependency: true` strictly for orchestrator facades/leaves reached by outer dynamic dispatchers such as `scheduler.ts`, `reconcile.ts`, `runs/stop.ts`, `flows/runner.ts`, `scratch-runs/owned-create-dispatch.ts`): `lib/agents/{launch,session-consumer,interactive-turns,flow-agent-launch,session-driver,session-retained-turn,session-consensus-draft,session-prompt-assembly,session-workspace-prep,admission,admission-worktree,admission-persist}.ts`, `lib/scratch-runs/{service,service-types,ambient-service,crash-and-retry,branch-publish,project-launch-helpers,project-launch-persist,project-launch-local,project-launch,local-package-assistant,message-steer,message-append,queued-dispatch,lifecycle-control}.ts`, `lib/runs/promote.ts`, `lib/runs/promote/{addressed,pull-request,scratch}.ts`, `lib/workbench-lifecycle/{service,addressed-disposal,deps,stop,stop-dispose}.ts`, `lib/flows/graph/runner-graph.ts`, `lib/flows/graph/runner/{admission,attempt-lifecycle,node-action,output-repair-loop,output-repair-state,output-repair-turn,post-action,post-action-artifacts,transitions,terminal}.ts`. *(Note: `lib/scratch-runs/knowledge-credential.ts` sits in the pre-existing R3 `brain/knowledge-disclosure` static cycle and is excluded from the R2 block.)*
-  - In `supervisor/eslint.config.mjs`: `src/host-state.ts`, `src/host-state/**/*.ts`, `src/http-api.ts`, `src/http-api/**/*.ts`.
-  - Verified zero ESLint errors via read-only `exec eslint --quiet .` across both packages.
+- [x] **Task 12.2 — Permanent cycle and boundary lint guards**. The authoritative file lists are in `web/eslint.config.mjs` and `supervisor/eslint.config.mjs`. Both use `import-x/no-cycle` with external packages excluded.
+  - The seven Phase 5 leaves have unbounded runtime checks including dynamic imports. Other strict Web groups and the Supervisor groups use depth 8.
+  - Outer dispatchers and their callees, including `execution-binding.ts`, `prompt-builder.ts` and the local Git adapter, use the unbounded Web rule with `allowUnsafeDynamicCyclicDependency`. Scratch also rejects lazy imports of its service facade within the package.
+  - These rules do not prove type-only or full dynamic acyclicity. Measure those graphs separately with aliases, re-exports and implementation modules included. See §9 for the observed scope.
+  - Use `exec eslint --fix-dry-run .` for Web CI parity. Its lint script applies import sorting and checks the resulting source again. A single `--quiet` pass missed the resulting cycles through execution-host recovery. Supervisor runs `exec eslint .`.
+
 - [x] **Task 12.3 — Engineering Documentation & Ownership Reference Updates**: Update ONLY current architecture and ownership docs (NEVER rewrite historical ADRs or historical plans!):
   - `docs/architecture.md`: update component table rows for `http-api` (`supervisor/src/http-api.ts` + `http-api/*`), `host-state` (`supervisor/src/host-state.ts` + `host-state/*`), `lib/db/schema` (`web/lib/db/schema.ts` + `schema/*`, 335 tables), `lib/worktree` (`web/lib/worktree.ts` + `worktree/*`), and `lib/flows/runner`.
   - `docs/database-schema.md` & `web/lib/db/README.md`: document the `web/lib/db/schema/*.ts` domain structure and `web/lib/db/schema.ts` public barrel (explicitly noting no `import "server-only"` for Drizzle CLI compatibility) while preserving exact `db:generate` and `db:erd` workflows.
@@ -1505,10 +1507,10 @@ Reconcile all public API inventories, measure **both facades and extracted imple
   - Relevant `docs/system-analytics/*.md` **Linked artifacts** sections (`agents.md`, `hitl.md`, `scratch-runs.md`, `workspaces.md`, `workbench-lifecycle.md`, `flow-graph.md`, `ai-output-repair.md`, `execution-hosts.md`): add concise pointers to the new submodule directories alongside retained facade entrypoints.
   - **ADR assessment**: No new ADR is required solely for behavior-preserving internal file decomposition; record this explicitly in Phase 12 sign-off.
   - *Logging*: verify zero broken links or ERD/contract drift via `pnpm validate:docs:all` and `pnpm validate:contracts`.
-- [x] **Task 12.4 — Local Qualification Executed & Remaining External Boundary**: Verified all cross-package typechecks, read-only `eslint --quiet .`, docs/contracts/requirements/schema/ERD/canonical-SQL validators, full unit suites (`web` `1,116/1,116`, `supervisor` `60/60`, `mcp` `6/6`), `maister-web` production build, full `supervisor` integration (`69/69`) + `supervisor` Stage A/B (`21/21`), `mcp` build + stdio contract (`19` scopes) + integration (`2/2`), `stand-connector` integration (`9/9`), full `web` Stage A/B (`84/84`, `1,298` tests), full `web` External (`39/39`, `550` tests, `53` collection IDs), and `38` targeted owning PostgreSQL integration suites (`17` domain-wide + `21` promote/workbench/flow remainder, `483` tests) at pre-rebase `bfb6e7cf2`, then rebased linearly onto `master` (`32d7f9cf2`, tip `4d7546880` with byte-identical R2 tree) and re-verified `validate:docs:all`, `validate:contracts`, read-only `eslint --quiet .`, all 4 package `typecheck`s, `test:stage-ab-lane` (`77/77`), `browser-failure` + `migration-journal-integrity` + `runtime-data-boundary-inventory` (`30/30`), and `4` `master`-overlapping PostgreSQL integration suites (`abandon`, `prompt-owners`, `local-package-assistant`, `schema`: `77/77`, `0` leaks) on `darwin/arm64` (`Node 26.13.1`, `Docker 29.4.2`). Remaining unexecuted Tier 2 (`test:integration:remainder` beyond the targeted suites, Playwright E2E acceptance lanes) and Tier 3–6 (`test:integration:isolation`, native supervisor install, Docker split-user/Stage D replica images, hosted Linux/Windows CI on Node 24/26, live-provider `QL-*`) gates are recorded explicitly in §9 below.
+- [ ] **Task 12.4 — Complete local qualification**. Historical runs verified all cross-package typechecks, read-only `eslint --quiet .`, docs/contracts/requirements/schema/ERD/canonical-SQL validators, full unit suites (`web` `1,116/1,116`, `supervisor` `60/60`, `mcp` `6/6`), `maister-web` production build, full `supervisor` integration (`69/69`) + `supervisor` Stage A/B (`21/21`), `mcp` build + stdio contract (`19` scopes) + integration (`2/2`), `stand-connector` integration (`9/9`), full `web` Stage A/B (`84/84`, `1,298` tests), full `web` External (`39/39`, `550` tests, `53` collection IDs), and `38` targeted owning PostgreSQL integration suites (`17` domain-wide + `21` promote/workbench/flow remainder, `483` tests) at pre-rebase `bfb6e7cf2`, then rebased linearly onto `master` (`32d7f9cf2`, tip `4d7546880` for the rebased branch) and re-verified `validate:docs:all`, `validate:contracts`, read-only `eslint --quiet .`, all 4 package `typecheck`s, `test:stage-ab-lane` (`77/77`), `browser-failure` + `migration-journal-integrity` + `runtime-data-boundary-inventory` (`30/30`), and `4` `master`-overlapping PostgreSQL integration suites (`abandon`, `prompt-owners`, `local-package-assistant`, `schema`: `77/77`, `0` leaks) on `darwin/arm64` (`Node 26.13.1`, `Docker 29.4.2`). Remaining unexecuted Tier 2 (`test:integration:remainder` beyond the targeted suites, Playwright E2E acceptance lanes) and Tier 3–6 (`test:integration:isolation`, native supervisor install, Docker split-user/Stage D replica images, hosted Linux/Windows CI on Node 24/26, live-provider `QL-*`) gates are recorded explicitly in §9 below.
 
 #### Commit Checkpoint
-- **Commit 19** (after Tasks 12.1–12.4 pass all Docker-free, doc/contract, read-only lint, typecheck, execution-paired inventory, and Tier 2 regression gates).
+- **Commit 19 qualification remains open** (after Tasks 12.1–12.4 pass all Docker-free, doc/contract, read-only lint, typecheck, execution-paired inventory, and Tier 2 regression gates).
 
 ---
 
@@ -1543,12 +1545,12 @@ pnpm test:stage-ab-lane
 pnpm test:external-collection
 pnpm test:supervisor-onboarding
 pnpm --filter maister-web db:erd --check
-pnpm --filter maister-web exec drizzle-kit check
+DB_URL=postgres://test:test@localhost:5432/maister pnpm --filter maister-web exec drizzle-kit check
 pnpm --filter maister-web db:canonical-sql --check
 
 # 2. Package Typecheck, Read-Only Lint (NEVER --fix!) & Production Build (Docker-free)
 NODE_OPTIONS=--max-old-space-size=8192 pnpm --filter maister-web typecheck
-pnpm --filter maister-web exec eslint .
+pnpm --filter maister-web exec eslint --fix-dry-run .
 pnpm --filter @maister/supervisor typecheck
 pnpm --filter @maister/supervisor exec eslint .
 pnpm --filter @maister/mcp typecheck
@@ -1557,26 +1559,31 @@ pnpm --filter @maister/mcp verify:stdio-contract
 pnpm --filter @maister/stand-connector typecheck
 pnpm --filter maister-web build
 
-# 3. Unit Suites (Docker-free) + JSON Execution Reports for test:inventory Parity
-pnpm --filter maister-web exec vitest run --project unit --reporter=default --reporter=json --outputFile=<evidence>/final-web-unit.json
-pnpm --filter @maister/supervisor exec vitest run --project unit --reporter=default --reporter=json --outputFile=<evidence>/final-supervisor-unit.json
+# 3. Run steps 3–5 once per checkout with a separate absolute evidence directory.
+# Capture executable discovery, including parameterized and generated cases.
+pnpm --filter maister-web exec vitest list --project unit --no-staticParse --json="$evidence/web-list.json"
+pnpm --filter @maister/supervisor exec vitest list --project unit --no-staticParse --json="$evidence/sup-list.json"
+pnpm --filter @maister/supervisor exec vitest list --project integration --no-staticParse --json="$evidence/int-list.json"
+pnpm --filter maister-web test:unit --reporter=default --reporter=json --outputFile="$evidence/web.json"
+pnpm --filter @maister/supervisor test:unit --reporter=default --reporter=json --outputFile="$evidence/sup.json"
 pnpm --filter @maister/mcp test:unit
 
 # 4. Supervisor, MCP & Stand Connector Integration + Execution JSON Report
-pnpm --filter @maister/supervisor exec vitest run --project integration --reporter=default --reporter=json --outputFile=<evidence>/final-supervisor-integration.json
+pnpm --filter @maister/supervisor test:integration
+# Copy the successful lane-complete reportPath into "$evidence/int.json".
 pnpm --filter @maister/supervisor test:integration:ab
 pnpm --filter @maister/mcp test:integration
 pnpm --filter @maister/stand-connector test:integration
 
-# 5. Execution-Paired Inventory & Case Parity Check (proves real case execution, not static file list!)
+# 5. Compare discovery to actual passing cases on the same checkout.
 node scripts/test-inventory.mjs \
-  --reference <evidence>/baseline-web-unit.json \
-  --report <evidence>/final-web-unit.json \
-  --reference <evidence>/baseline-supervisor-unit.json \
-  --report <evidence>/final-supervisor-unit.json \
-  --reference <evidence>/baseline-supervisor-integration.json \
-  --report <evidence>/final-supervisor-integration.json \
-  > <evidence>/final-test-inventory.json
+  --reference "$evidence/web-list.json" \
+  --report "$evidence/web.json" \
+  --reference "$evidence/sup-list.json" \
+  --report "$evidence/sup.json" \
+  --reference "$evidence/int-list.json" \
+  --report "$evidence/int.json" \
+  > "$evidence/test-inventory.json"
 
 # 6. Web Integration Partitions (Mutually Exclusive Owners, Docker Required)
 pnpm --filter maister-web test:integration:ab
@@ -1635,25 +1642,25 @@ R2 is complete ONLY when:
 1. All 10 primary modules are decomposed along their true domain boundaries with thin compatibility facades preserving all public exports, overloads, types, error prototypes, and runtime singletons — AND extracted implementation modules themselves exhibit genuine complexity reduction (not merely moved monoliths).
 2. Confirmed dead code is removed with evidence; unresolved candidates are explicitly documented with disposition proof.
 3. Unnecessary syntactic and semantic duplication is eliminated without conflating distinct domain contracts (exact `NETWORK_GIT_ENV`, 4 host-state workload predicates, Addressed/Local/Replay Scratch generators, 3-way Promotion settlement, 8-variant repair outcomes, independent `finalizeCompanyFlowRun`).
-4. Reusable pure domain decisions are separated from transactions and external side effects; lock orders and atomic transaction boundaries remain intact (`reserveHostWorkspace` inside tx, nested `storage.write` preserved in `failRuntimeObject`).
-5. `web/lib/agents/launch.ts` is in 0 static runtime SCCs (Cycle A & Cycle B eliminated); all 6 type-only cycles into `launch.ts`, the 5 `owned-create-dispatch -> scratch-runs/service` cycles, `session-driver <-> external-launch`, and `workbench-lifecycle <-> runs/stop` are eliminated; **zero new static, dynamic, or type cycles** exist across all extracted modules; scoped `import-x/no-cycle` guards are green.
+4. Keep workspace reservation inside its transaction and maintain Run → HITL lock order. `failRuntimeObject` commits the state change and outbox evidence in one SQLite write. Only a missing intent is a read refusal.
+5. `web/lib/agents/launch.ts` is in 0 static runtime SCCs (Cycle A & Cycle B eliminated); all 6 type-only cycles into `launch.ts`, all 6 `owned-create-dispatch -> scratch-runs/service` reverse imports, `session-driver <-> external-launch`, and `workbench-lifecycle <-> runs/stop` are eliminated; **zero new static, dynamic, or type cycles** exist across all extracted modules; scoped `import-x/no-cycle` guards are green.
 6. All 133 `any` and 24 `as unknown as` escapes across the 10 primary modules are eliminated (or explicitly justified inline with `// FIXME(any):` where strictly required by external fake-DB test boundaries).
 7. `web/lib/db/schema.ts` decomposition proves zero physical DB change, zero migration/journal drift, exact **354 runtime exports** / **200 TypeScript type exports**, unshimmed Drizzle CLI compatibility (no `import "server-only"`), byte-for-byte identical `docs/db/erd.dbml`, clean `db:canonical-sql --check`, and zero `getTableConfig` diff across all 335 tables.
 8. All static guardrails (`runtime-data-boundary-inventory.test.ts` with preserved `pathGeneric: true` caller coverage, `diagnostics-freshness.test.ts`, `admission-incarnation-sites.test.ts`, `confidence-advisory.test.ts` over full `lib/services/hitl/`, `hitl-single-writer.test.ts`, and `scripts/execution-host-stage-d-contracts.test.mjs`) pass with exact updated ownership paths and preserved negative-control assertions.
-9. Execution-paired `node scripts/test-inventory.mjs --reference ... --report ...` confirms zero lost, renamed, or skipped test cases and zero dropped requirement IDs; all required Tier 1 & Tier 2 validation commands pass GREEN -> GREEN using read-only `exec eslint .`, with Tier 3–6 qualification explicitly demarcated by revision, platform, and scope.
+9. Require exact discovery/execution parity per checkout, zero skipped cases and zero lost requirement IDs. Any baseline case identity absent from the final execution requires an explicit replacement witness and review. Report every rename. All Tier 1 and Tier 2 gates must pass, with Tier 3–6 qualified separately by revision and platform.
 10. Current engineering docs accurately point to the new module owners (`pnpm validate:docs:all` and `pnpm validate:contracts` pass).
 11. Performance, memory, build, and transactional query-count measurements confirm no material regression against Phase 1 thresholds.
 12. The final before-and-after report explicitly evaluates whether an experienced engineer can read, review, modify, and extend each subsystem locally without reconstructing thousands of intertwined lines.
 
-### Final Before-and-After Comparison Table (Measured on `bfb6e7cf2` & rebased `4d7546880` over `master` `32d7f9cf2`, `darwin/arm64`, `Node 26.13.1`, `Docker 29.4.2`)
+### Historical comparison (Measured on `bfb6e7cf2` & rebased `4d7546880` over `master` `32d7f9cf2`, `darwin/arm64`, `Node 26.13.1`, `Docker 29.4.2`)
 
 | Dimension | Baseline (`00487e595`) | Post-R2 (`4d7546880` / `bfb6e7cf2`) | Delta / Evidence |
 |---|---:|---:|---|
 | Primary facades LOC (10 files) | 76,790 LOC total (max 20,237 / 9,432) | **1,169 LOC** total (19–294 LOC each; all <= 300 LOC) | `-75,621` facade LOC (`-98.5%`) across 158 cohesive domain files |
 | **Extracted implementation modules**: largest function LOC / CC / Cog / nesting | `runGraph`: 6,418 LOC / CC 1,092 / Cog 2,438 / depth 8 | `executeNodeAction`: **498 LOC** / CC **46** / Cog **53** / depth **3** (`runner/node-action.ts`) | `-92.2%` max function LOC, `-95.8%` CC, `-97.8%` Cog; every R2 function <= 500 LOC |
 | Mutable module-level state across facades + extracted modules | 14 baseline sites | Explicit singletons & read-only sets only (`repoPromotionLocks`, `interruptResumeBackoff`, immutable sets) | Zero hidden mutable singletons introduced |
-| Static runtime SCCs touching primary scope / repo largest static SCC | 1 (254-node SCC on `launch.ts`) / 254 | **0** / **221** (pre-existing R3 `brain`/`scheduler`/`execution-host` SCC) | `web/lib/agents/launch.ts` removed from all static SCCs; `0` intra-domain static/full SCCs across all 8 refactored subdirectories |
-| Full (static+dynamic) cycles touching primary scope | 515-node SCC (5 primary modules) | **0** intra-domain cycles; outer dynamic dispatchers remain in 530-node R3 full SCC | Strict full-cycle ESLint rules cover 19+ strictly acyclic leaves/domains; static-only ESLint rules cover outer-dispatched orchestrators |
+| Static runtime SCCs | 254-node SCC containing `launch.ts` | 221-node SCC containing `workspace-ref.ts` | The launch facade left the cycle, but the local Git reader still linked a Phase 5 leaf to the scheduler. |
+| Runtime graph including dynamic imports | 515-node SCC | 530-node SCC | The pre-fix Scratch directory contained a 16-module cycle missed by the selected-file scan. |
 | Public exports preserved (Runtime / Type) | 574 runtime / 344 type (918 total) | **564 runtime / 338 type** (100% of active API preserved verbatim) | AST parity audit (`00487e595 -> bfb6e7cf2`): exact match on 7 facades; only 10 confirmed dead values & 6 confirmed dead types removed on `worktree`, `http-api`, `host-state` |
 | Dead code removed | 0 | **10 values + 6 types + `HostState.getCompanyBinding` + duplicate local helpers** | `isGitRepo`, `showFileAtHead`, `commitFile` (+2 types), `localBranchExists` (+type), `remoteBranchExists` (+type), `InputBody`, `CheckpointResponse`, 5 `*_RUNTIME_EVENT_OUTBOX_*`/`*_GRACE_MS` constants, `getCompanyBinding`, `runDir`, `baseShaSchema`, `followUpFlowAssistantPrompt`, constant-`false` `aiFilesPromoted` |
 | Duplication eliminated | 18+ cross-module & intra-module clusters | Consolidated under single domain owners | Distinct domain contracts preserved verbatim (`NETWORK_GIT_ENV`, 4 host-state workload predicates, Addressed/Local/Replay Scratch, 3-way Promotion, 8-variant repair union, independent `finalizeCompanyFlowRun`) |
@@ -1664,6 +1671,28 @@ R2 is complete ONLY when:
 | Supervisor, MCP, Stand Connector & Web PostgreSQL integration (local `darwin/arm64`) | Baseline | **100% PASS** (`0` failures, `0` leaks) | `supervisor test:integration` (`69/69`, `564` tests, `69.75s`) + `test:integration:ab` (`21/21`, `241` tests, `35.72s`); `mcp test:integration` (`2/2`, `53` tests); `stand-connector test:integration` (`9/9`); `web test:integration:ab` (`84/84`, `1,298` tests, `24m52s`); `web test:integration:external` (`39/39`, `550` tests, `53` IDs, `3m06s`); `38` targeted owning Web PostgreSQL suites (`17` domain-wide `236/236` + `21` promote/workbench/flow `247/247`) |
 | Physical DB schema, `erd.dbml` & canonical SQL diff | 335 main tables / 354 runtime exports / 363 ERD tables | **0 SQL / 0 journal / 0 DBML / 0 canonical diff** | `drizzle-kit check` PASS, `db:erd --check` (`363` tables), `db:canonical-sql --check` (`340` files current over `541` main + `19` brain migrations), `schema.integration.test.ts` & `canonical-sql.integration.test.ts` PASS |
 | Remaining unexecuted qualification boundary | — | Explicit Tier 2 remainder/E2E & Tier 3–6 hosted CI | Unexecuted locally: full `web test:integration:remainder` beyond the 38 targeted suites, `web test:integration:isolation`, Playwright E2E lanes (`test:e2e*`), Docker split-user / Stage D replica images (Tier 4), hosted Linux/Windows CI & Node 24 matrix (Tier 5), and live-provider `QL-*` suites (Tier 6). Matched `observe-tests.mjs` 3-run median query-count benchmarks were not captured on a clean `00487e595` baseline checkout; supervisor 3-run RSS variance (`4.41–4.78 GiB`, `0` leaks) is documented in `.ai-factory/patches/2026-12-25-01.12.md`. |
+
+---
+
+### Review verification on 2026-12-26
+
+The local worktree includes the review fixes over `0baa69cba` on macOS arm64 with Node 26.13.1. The baseline is a separate clean checkout of `00487e595`. Both revisions ran discovery and execution through `scripts/test-inventory.mjs` as described in §5.2.
+
+| Suite | Baseline passed / declared | Worktree passed / declared | Added identities | Replaced identities |
+|---|---:|---:|---:|---:|
+| Web unit | 10,714 / 10,714 | 10,767 / 10,767 | 54 | 1 |
+| Supervisor unit | 603 / 603 | 612 / 612 | 9 | 0 |
+| Supervisor integration | 563 / 563 | 565 / 565 | 2 | 0 |
+
+Comparing multisets by file, project and structured title preserves repeated names. The one missing baseline title in `admission-incarnation-sites.test.ts` named `lib/agents/launch.ts`. Both `session-retained-turn.ts` and `session-consumer.ts` now run its unchanged shared allow-list assertion. Those two identities are included in the 54 additions. All 828 primary test IDs remain present. This ID check is separate from executing each requirement's owning suite.
+
+The dependency scan covered 2,375 production TypeScript files under `web/lib`, `supervisor/src` and `runtime`, resolving relative imports, `@/`, re-exports and literal dynamic imports. No changed module belonged to a cycle wholly inside any of the ten domains. The Scratch directory's 16-module runtime cycle is gone. The largest cross-domain static runtime component fell from 221 to 220 modules. The largest component including dynamic imports remains 530. None of the seven Phase 5 leaves participates in either runtime graph's cycles or a pure type-only cycle. The mixed graph including type edges still has a 936-module component. Existing unrelated Agent cycles and cross-domain components remain in §10's scope.
+
+The typed graph runner uses the execution-host database type internally and the existing HITL boundary type for form and review entrypoints. The legacy `runner-core.ts` public database alias remains outside the extraction. A schema AST check against `master` matched all 567 declarations after normalizing exports and type-only import syntax. Drizzle metadata and all 340 canonical SQL files passed their checks.
+
+Across 27 selected Web integration files, 591 distinct cases passed after counting repeated suites once. These cover contested HITL decisions, addressed disposal, Flow repair and takeover, launch, reconciliation, Scratch redrive and worker startup. The first production boot overlapped a second test invocation rebuilding `.next` and failed before case execution. A fresh isolated build passed all 10 boot cases. Web and Supervisor typechecks and read-only lint passed. The contract, documentation and requirement validators, 77 Stage A/B harness tests and 10 Stage D contract tests passed. See the [review patch](../patches/2026-12-26-12.06.md) for the fault scenarios.
+
+**Still open.** The remaining Web partitions and browser lanes, including Firefox, need verification for Tier 2. Full historical checkpoint evidence, comparable three-run resource measurements and transactional SQL counts are still missing. The additional locks and post-cascade transaction for safe disposal require measurement under §6. No Tier 3–6 result is inferred from these runs.
 
 ---
 
@@ -1693,7 +1722,7 @@ This register records substantial functions, dependency clusters, and existing b
 
 ### 10.3 Observed Non-Blocking Quirks & Deferred Optimizations (Explicitly Excluded From R2 Pure-Refactoring Commits)
 
-1. **`supervisor/src/host-state.ts#failRuntimeObject` (L3541)**: Preserved verbatim during pure Phase 4 extraction (`759bab009`); subsequently fixed with RED -> GREEN characterization in dedicated bugfix commit `4d7546880` (`applyRuntimeObjectUpdate` inside `BEGIN IMMEDIATE`, eliminating the nested `storage.write` and ensuring `stream_corrupt` reads do not trip `storage.reportFailure`).
+1. **`failRuntimeObject`** uses the single-write update introduced in `4d7546880`. A missing intent returns `stream_corrupt` without degrading storage. Any failure while appending evidence rolls back and marks storage unavailable, including corruption of the event stream.
 2. **`supervisor/src/host-state.ts#insertWorkspaceWait` (L3391)**: Preserved verbatim during pure Phase 4 extraction (`759bab009`); subsequently wrapped in `storage.write(...)` with RED -> GREEN test coverage in dedicated bugfix commit `4d7546880`.
-3. **`web/lib/workbench-lifecycle/service.ts` (`stopThenArchive` / `stopThenDrop` & `removeAddressedWorkbench` L2080)**: Preserved verbatim during pure Phase 9B extraction (`98fe94286`); subsequently fixed with RED -> GREEN characterization in dedicated bugfix commit `4d7546880` (re-attaching `viewerUserId` on `parkedCtx`, removing autocommit `FOR UPDATE NOWAIT`, and running `cascadeOrchestratorIfNeeded` after transactional disposal reservation).
+3. **Addressed disposal** preserves the parking actor and transactional reservation from `4d7546880`. A Flow drop or discard reserves the claim, retires children and then rechecks ownership and authority before issuing a recoverable preservation command.
 4. **`web/lib/services/hitl.ts#runAgentIdleResume` vs `claimAgentResumeSlot`**: Subtle capacity-check difference between idle permission resume and direct agent resume. Preserved verbatim in Phase 7; never unify without dedicated domain-contract review.

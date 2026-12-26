@@ -10,12 +10,13 @@ import { claimAndResumeAgentRun, scheduleResume } from "./resume-slots";
 import {
   isRecord,
   lockHitlRow,
+  lockHitlRunForAssignmentClose,
   log,
   terminalizeHitlRunFailedInTx,
 } from "./shared";
 
 import { systemCloseActiveAssignmentsForRun } from "@/lib/assignments/service";
-import { hitlRequests, runs } from "@/lib/db/schema";
+import { hitlRequests } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { isMaisterErrorCode } from "@/lib/errors-core";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
@@ -53,13 +54,7 @@ export async function handleInfraRecoveryResponse(args: {
   }
 
   const outcome = await db.transaction(async (tx) => {
-    // Canonical lock order: runs -> hitl_requests (matches permission, review,
-    // budget, and node_interrupt handlers).
-    const lockedRunRows = await tx
-      .select({ status: runs.status })
-      .from(runs)
-      .where(eq(runs.id, runId))
-      .for("update");
+    const runStatus = await lockHitlRunForAssignmentClose(tx, runId);
     const locked = await lockHitlRow(tx, hitlRequestId);
 
     if (!locked) {
@@ -80,8 +75,7 @@ export async function handleInfraRecoveryResponse(args: {
 
       return {
         transition: "already-delivered",
-        runStatus:
-          (lockedRunRows[0]?.status as string | undefined) ?? runRow.status,
+        runStatus,
       } as const;
     }
 
@@ -202,11 +196,7 @@ export async function handleHookTripResponse(args: {
   const isAgent = runRow.runKind === "agent";
 
   const outcome = await db.transaction(async (tx) => {
-    await tx
-      .select({ id: runs.id })
-      .from(runs)
-      .where(eq(runs.id, runId))
-      .for("update");
+    const runStatus = await lockHitlRunForAssignmentClose(tx, runId);
     const locked = await lockHitlRow(tx, hitlRequestId);
 
     if (!locked) {
@@ -225,14 +215,9 @@ export async function handleHookTripResponse(args: {
           "CONFLICT",
           "hook_trip already has a different decision",
         );
-      const [r] = await tx
-        .select({ status: runs.status })
-        .from(runs)
-        .where(eq(runs.id, runId));
-
       return {
         transition: "already-delivered",
-        runStatus: (r?.status as string | undefined) ?? runRow.status,
+        runStatus,
       } as const;
     }
 

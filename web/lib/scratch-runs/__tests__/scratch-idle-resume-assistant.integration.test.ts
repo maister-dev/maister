@@ -360,6 +360,45 @@ describe("a parked assistant run resumes only through the ADR-097 gate (C5)", ()
     }
   });
 
+  it("a failed idle re-prompt retires the resumed session on its selected host", async () => {
+    const parked = await parkedAssistant({ lockHeld: true });
+    const forRun = vi.fn(parked.hosts.forRun);
+
+    parked.fake.setPromptBehavior(async () => {
+      throw new Error("resumed package turn failed");
+    });
+    const response = await answerAs(
+      { ...parked, hosts: { ...parked.hosts, forRun } },
+      parked.ownerId,
+    );
+
+    expect(response.status).toBe(202);
+    await expect
+      .poll(() => stateOf(parked), { timeout: 30_000 })
+      .toMatchObject({ status: "Crashed", resumePlacements: 1 });
+    expect(forRun).toHaveBeenCalledWith(parked.runId, { teardown: true });
+    const [teardown] = await db
+      .select({
+        state: schema.executionCommands.state,
+        target: schema.executionCommands.targetSessionId,
+        session: schema.runSessions.hostSessionId,
+      })
+      .from(schema.executionCommands)
+      .innerJoin(
+        schema.runSessions,
+        eq(schema.runSessions.runId, schema.executionCommands.runId),
+      )
+      .where(
+        and(
+          eq(schema.executionCommands.runId, parked.runId),
+          eq(schema.executionCommands.kind, "session.delete"),
+        ),
+      );
+
+    expect(teardown.state).toBe("succeeded");
+    expect(teardown.target).toBe(teardown.session);
+  });
+
   it("the freed-slot gate leaves a queued assistant resume queued while its edit lock is not held", async () => {
     const parked = await parkedAssistant({ lockHeld: false, answered: true });
 

@@ -88,6 +88,7 @@ const BASE_WORKSPACE = {
   baseCommit: "a".repeat(40),
   removedAt: null,
   lifecycleOperationAttemptId: ATTEMPT_ID,
+  lifecycleOperationName: "archive",
   retainedFence: 1,
 } as never;
 
@@ -309,6 +310,16 @@ describe("addressed workbench disposal ordering and lease renewal", () => {
     });
 
     expect(renewLeaseMock).toHaveBeenCalledTimes(2);
+    expect(insertCmdMock).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      expect.objectContaining({ kind: "workspace.release" }),
+    );
+    expect(renewLeaseMock.mock.invocationCallOrder[0]).toBeLessThan(
+      insertCmdMock.mock.invocationCallOrder[0],
+    );
+    expect(renewLeaseMock.mock.invocationCallOrder[1]).toBeLessThan(
+      recordDropMock.mock.invocationCallOrder[0],
+    );
     expect(renewLeaseMock).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({

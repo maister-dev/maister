@@ -2803,6 +2803,7 @@ export async function runReconcileSweep(
 
           const { applied } = await markScratchCrashed({
             db,
+            executionHosts: hosts,
             runId: cand.runId,
             err: new MaisterError("CRASH", `reconcile: ${reason}`, {
               details: { reason: causeReason(reason) },

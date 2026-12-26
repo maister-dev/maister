@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { Db } from "@/lib/execution-host/db";
 import type { ClaudeNativePermissions } from "../../../../../runtime/claude-native-permissions";
 import type {
   AddressedPackageSkill,
@@ -24,7 +25,7 @@ import type {
 import type { CompiledNode, FlowGraph } from "../compile";
 import type { FlowDriverClaim } from "../driver-claim";
 import type { PlanReviewOutputBindings } from "../plan-review-artifact";
-import type { Db, LoadedRun } from "../runner-core";
+import type { LoadedRun } from "../runner-core";
 
 import { and, eq } from "drizzle-orm";
 

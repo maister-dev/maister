@@ -85,11 +85,12 @@ start=(colima --profile maister-s52 start
 # Retry only a DHCP stall, a stalled mid-start Docker VM restart, or a transient
 # image download failure before READY.
 boot_log="$runtime_dir/colima-start.log"
-# Cold Docker provisioning can require two VZ boots. Share the original
-# 780 seconds across the first start and the single eligible recovery.
+# Cold Docker provisioning can require two VZ boots. Reserve 540 seconds
+# for the first start and at most 45 + 240 for the single eligible recovery.
 if ! gtimeout --signal=TERM --kill-after=10s 540s "${start[@]}" 2>&1 | tee "$boot_log"; then
   statuses=("${PIPESTATUS[@]}")
   if test "${statuses[1]}" -ne 0; then exit "${statuses[1]}"; fi
+  recovery=(240s "${start[@]}")
   if test "${statuses[0]}" -eq 124 && awk '
     /Failed to wait for the guest SSH server/ && /dhcp\/leases.*context deadline exceeded/ { stalled = 1 }
     /READY\. Run/ { stalled = 0 }
@@ -98,13 +99,19 @@ if ! gtimeout --signal=TERM --kill-after=10s 540s "${start[@]}" 2>&1 | tee "$boo
     printf '::warning::Lima timed out waiting for guest DHCP and SSH. Restarting the job-owned Colima profile once.\n' >&2
     gtimeout --signal=TERM --kill-after=10s 45s colima --profile maister-s52 stop --force
   elif test "${statuses[0]}" -eq 124 && awk '
-    /Sending SIGINT to hostagent/ { restarting = 1; restarted = 0 }
-    restarting && /Using the existing instance/ { restarted = 1 }
-    /READY\. Run/ { restarting = 0; restarted = 0 }
-    END { exit !restarted }
+    /READY\. Run/ { phase = "ready" }
+    phase == "ready" && /starting \.\.\..*context=docker/ { phase = "docker" }
+    phase == "docker" && /Sending SIGINT to hostagent/ { phase = "stopping" }
+    phase == "stopping" && /Using the existing instance/ { phase = "restarting" }
+    END { exit (phase != "restarting") }
   ' "$boot_log"; then
-    printf '::warning::Colima timed out after restarting its guest during Docker startup. Recreating the job-owned Colima profile once.\n' >&2
-    gtimeout --signal=TERM --kill-after=10s 45s colima --profile maister-s52 delete --force
+    printf '::warning::Colima timed out restarting its guest during Docker startup. Resuming the provisioned profile once.\n' >&2
+    # Preserve Docker group membership on disk. A fresh profile would need
+    # both boots again. Let the warm start use any unused stop time.
+    recovery=(285s bash -exc '
+      gtimeout --signal=TERM --kill-after=10s 45s colima --profile maister-s52 stop --force
+      exec "$@"
+    ' bash "${start[@]}")
   elif test "${statuses[0]}" -eq 1 && awk '
     /error during image download/ && /connection reset by peer|connection timed out|i\/o timeout|TLS handshake timeout/ { interrupted = 1 }
     /READY\. Run/ { ready = 1 }
@@ -114,7 +121,7 @@ if ! gtimeout --signal=TERM --kill-after=10s 540s "${start[@]}" 2>&1 | tee "$boo
   else
     exit "${statuses[0]}"
   fi
-  gtimeout --signal=TERM --kill-after=10s 240s "${start[@]}"
+  gtimeout --signal=TERM --kill-after=10s "${recovery[@]}"
 fi
 status_json="$(colima --profile maister-s52 status --json)"
 printf 'colima_status=%s\n' "$status_json"

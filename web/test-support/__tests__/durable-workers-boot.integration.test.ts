@@ -792,7 +792,7 @@ describe("P0-2 durable workers in the production web boot", () => {
         import("@/lib/flows/graph/prompt-owner"),
         import("@/lib/flows/graph/consensus/draft-prompt-owner"),
         import("@/lib/agents/prompt-owner"),
-        import("@/lib/scratch-runs/prompt-owner"),
+        import("@/lib/scratch-runs/events"),
         import("@/lib/runs/sync-prompt-owner"),
         import("@/lib/services/gate-chat-prompt-owner"),
       ]);
@@ -846,7 +846,7 @@ describe("P0-2 durable workers in the production web boot", () => {
       const [{ applyPromptOwner }, { scratchPromptOwners }] = await Promise.all(
         [
           import("@/lib/execution-host/prompt-owner-application"),
-          import("@/lib/scratch-runs/prompt-owner"),
+          import("@/lib/scratch-runs/events"),
         ],
       );
 

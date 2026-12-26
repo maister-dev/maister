@@ -6,7 +6,7 @@ import type { AgentExecution } from "../../runner-agent";
 import type { CompiledNode } from "../compile";
 import type { DecideVerdict } from "../decide-eval";
 import type { StructuredOutputOutcome } from "../node-output";
-import type { Db } from "../runner-core";
+import type { Db } from "@/lib/execution-host/db";
 import type { TerminalFailureReason } from "../transition-target";
 import type { AttemptActionStageOutcome } from "./attempt-lifecycle";
 import type { RunnerGraphEnv, RunnerTraversalState } from "./admission";

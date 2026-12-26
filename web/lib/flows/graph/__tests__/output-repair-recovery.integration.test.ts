@@ -5,7 +5,7 @@ import type { HostSessionId, SupervisorEvent } from "@/lib/execution-host";
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { closeDb } from "@/lib/db/client";
@@ -15,9 +15,17 @@ import {
   isProvedPreAcceptSessionLoss,
 } from "@/lib/flows/graph/action-resume";
 import { compactDeficiencyRecord } from "@/lib/flows/graph/output-repair";
+import {
+  claimFlowDriver,
+  releaseFlowDriverClaim,
+  type FlowDriverClaim,
+} from "@/lib/flows/graph/driver-claim";
 import { FlowPromptContinuationPending } from "@/lib/flows/graph/prompt-owner";
 import { releaseKeptSession } from "@/lib/flows/runner-agent";
 import { runFlow } from "@/lib/flows/runner";
+import { claimBudgetTermination } from "@/lib/runs/budget-termination";
+import { runSweepTick } from "@/lib/runs/keepalive-sweeper";
+import * as stream from "@/lib/runs/run-stream-event";
 import {
   createFakeExecutionHost,
   fakeExecutionHosts,
@@ -364,10 +372,10 @@ describe("Phase 3 — AI output repair recovery, teardown, and Stop boundaries",
     expect(finalAttempts[0].outputRepair?.status).toBe("repaired");
   }, 60_000);
 
-  it("IT-EDGE-AOR-06 halts repair authorization on active budget termination and tears down kept session", async () => {
-    const seeded = await seedRun({
+  function seedRepairRun(name: string): Promise<SeededGraphRun> {
+    return seedRun({
       schemaVersion: 1,
-      name: "repair-budget-stop",
+      name,
       compat: { engine_min: "3.18.0" },
       nodes: [
         {
@@ -382,6 +390,102 @@ describe("Phase 3 — AI output repair recovery, teardown, and Stop boundaries",
         },
       ],
     });
+  }
+
+  it.each(["stream append", "delete issuance"] as const)(
+    "IT-EDGE-AOR-06 yields a repaired session to a same-assignment successor at %s",
+    async (boundary) => {
+      const { runId } = await seedRepairRun("repair-driver-takeover");
+      const { hosts, fake } = await fakeExecutionHosts(db, { runId });
+      const execution = await hosts.executionFor(runId);
+      const assignmentId = execution.client.assignment.id;
+      let prompts = 0;
+
+      fake.setPromptBehavior(async (ctx) => {
+        fake.pushEvent(ctx.sessionId, {
+          type: "session.update",
+          sessionId: ctx.sessionId,
+          monotonicId: 1,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: {
+              type: "text",
+              text: ++prompts === 1 ? "missing" : block({ verdict: "ok" }),
+            },
+          },
+        });
+
+        return { stopReason: "end_turn", meta: null };
+      });
+
+      let successor: FlowDriverClaim | null = null;
+      const takeOver = async (): Promise<void> => {
+        await db
+          .update(schema.runs)
+          .set({
+            flowDriverLeaseExpiresAt: sql`clock_timestamp() - interval '1 second'`,
+          })
+          .where(eq(schema.runs.id, runId));
+        successor = await claimFlowDriver(db, { runId, assignmentId });
+      };
+      const append = stream.appendManagerRunStreamEvent;
+      const publish = vi
+        .spyOn(stream, "appendManagerRunStreamEvent")
+        .mockImplementation(async (database, input) => {
+          if (
+            boundary === "stream append" &&
+            input.runId === runId &&
+            input.event.type === "node.output_repair.round_completed"
+          )
+            await takeOver();
+
+          return append(database, input);
+        });
+      const remove = execution.client.deleteSession;
+      const deletion = vi
+        .spyOn(execution.client, "deleteSession")
+        .mockImplementation(async (id, options) => {
+          if (boundary === "delete issuance") await takeOver();
+
+          return remove(id, options);
+        });
+
+      try {
+        await runFlow(runId, { db, executionHosts: hosts, execution });
+        expect(prompts).toBe(2);
+        expect((await getAttempts(runId))[0].outputRepair?.status).toBe(
+          "repaired",
+        );
+        expect(successor).toMatchObject({
+          assignmentId,
+          token: (await getRun(runId)).flowDriverToken,
+        });
+        expect(deletion).toHaveBeenCalledTimes(
+          boundary === "stream append" ? 0 : 1,
+        );
+        expect(fake.callsOf("deleteSession")).toHaveLength(0);
+        expect(
+          await db
+            .select({ id: schema.executionCommands.id })
+            .from(schema.executionCommands)
+            .where(
+              and(
+                eq(schema.executionCommands.runId, runId),
+                eq(schema.executionCommands.kind, "session.delete"),
+              ),
+            ),
+        ).toHaveLength(0);
+      } finally {
+        publish.mockRestore();
+        deletion.mockRestore();
+        if (successor) await releaseFlowDriverClaim(db, successor);
+      }
+    },
+    60_000,
+  );
+
+  it("IT-EDGE-AOR-06 halts repair authorization on active budget termination and tears down kept session", async () => {
+    const seeded = await seedRepairRun("repair-budget-stop");
     const fake = createFakeExecutionHost();
     const prompts: string[] = [];
 
@@ -396,43 +500,29 @@ describe("Phase 3 — AI output repair recovery, teardown, and Stop boundaries",
           content: { type: "text", text: "missing" },
         },
       } as SupervisorEvent);
-      // Plant an active budget termination before post-action evaluation calls authorizeOutputRepair.
-      const [runRow] = await db
-        .select()
-        .from(schema.runs)
-        .where(eq(schema.runs.id, seeded.runId));
-
-      await db
-        .update(schema.runs)
-        .set({
-          budgetState: {
-            termination: {
-              scope: "run",
-              limitKind: "tokens",
-              limit: 100,
-              observed: 200,
-              assignmentId: runRow.executionAssignmentId,
-              driverToken: runRow.flowDriverToken,
-              nodeId: "impl",
-              nodeAttemptId: ctx.envelope.payload.nodeAttemptId ?? randomUUID(),
-              requestedAt: new Date().toISOString(),
-            },
-          },
-        } as never)
-        .where(eq(schema.runs.id, seeded.runId));
+      await claimBudgetTermination(db, {
+        runId: seeded.runId,
+        nodeId: "impl",
+        scope: "run",
+        meter: "tokens",
+        limit: 100,
+        current: 200,
+        assignmentId: ctx.envelope.fence.assignmentId,
+        sessionId: ctx.sessionId,
+      });
 
       return { stopReason: "end_turn", meta: null };
     });
 
-    const { hosts } = await fakeExecutionHosts(db, { fake, runId: seeded.runId });
+    const { hosts } = await fakeExecutionHosts(db, {
+      fake,
+      runId: seeded.runId,
+    });
 
     await runFlow(seeded.runId, { db, executionHosts: hosts });
 
     const attempts = await getAttempts(seeded.runId);
-    const [finalRun] = await db
-      .select()
-      .from(schema.runs)
-      .where(eq(schema.runs.id, seeded.runId));
+    const finalRun = await getRun(seeded.runId);
     const [inc] = await db
       .select()
       .from(schema.runSessionIncarnations)
@@ -443,8 +533,29 @@ describe("Phase 3 — AI output repair recovery, teardown, and Stop boundaries",
     expect(prompts).toHaveLength(1);
     expect(attempts[0].actionPromptOrdinal).toBe(0);
     expect(finalRun.status).toBe("Running");
+    expect(finalRun.budgetState?.termination?.sessionId).toBe(
+      inc.hostSessionId,
+    );
+    expect(fake.callsOf("deleteSession")).toHaveLength(0);
+    expect(
+      await db
+        .select({ id: schema.executionEvents.id })
+        .from(schema.executionEvents)
+        .where(
+          and(
+            eq(schema.executionEvents.runId, seeded.runId),
+            eq(schema.executionEvents.eventType, "node.output_repair.stopped"),
+          ),
+        ),
+    ).toHaveLength(0);
 
-    // Re-verifying authorizeOutputRepair directly against the same budget-terminated run returns stopped/budget_breached.
+    // The unscoped authorization gate must independently refuse dispatch.
+    const deficiencies = [
+      compactDeficiencyRecord({
+        code: "structured_missing",
+        summary: "missing",
+      }),
+    ];
     const budgetAuth = await db.transaction((tx) =>
       authorizeOutputRepair(tx, {
         runId: seeded.runId,
@@ -463,14 +574,29 @@ describe("Phase 3 — AI output repair recovery, teardown, and Stop boundaries",
           recordedAt: new Date().toISOString(),
           errorCode: "CONFIG",
           summary: "missing",
-          deficiencies: [compactDeficiencyRecord({ code: "structured_missing", summary: "missing" })],
+          deficiencies,
         },
-        deficiencies: [compactDeficiencyRecord({ code: "structured_missing", summary: "missing" })],
-        pendingPrompt: { round: 1, deltaText: "x", deltaSha256: "a".repeat(64) },
+        deficiencies,
+        pendingPrompt: {
+          round: 1,
+          deltaText: "x",
+          deltaSha256: "a".repeat(64),
+        },
       }),
     );
 
-    expect(budgetAuth).toEqual({ outcome: "stopped", reason: "budget_breached" });
+    expect(budgetAuth).toEqual({
+      outcome: "stopped",
+      reason: "budget_breached",
+    });
+    await runSweepTick({ db, executionHosts: hosts });
+    expect(fake.callsOf("deleteSession").map((call) => call.args[0])).toEqual([
+      inc.hostSessionId,
+    ]);
+    expect((await getRun(seeded.runId)).status).toBe("Failed");
+    expect((await getAttempts(seeded.runId))[0].errorCode).toBe(
+      "BUDGET_EXCEEDED",
+    );
   }, 60_000);
 
   it("IT-EDGE-AOR-04 reattaches an already-accepted live_reuse repair command after restart even if its source incarnation later exited", async () => {

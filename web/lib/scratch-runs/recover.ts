@@ -458,6 +458,7 @@ export async function recoverScratchRun({
         await markScratchCrashed({
           db,
           runId,
+          executionHosts: hosts,
           err,
         }).catch((markErr) =>
           log.error(

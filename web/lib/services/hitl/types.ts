@@ -10,7 +10,13 @@ import type {
 import type { Db } from "@/lib/execution-host/db";
 import type { HitlClosedReason } from "@/lib/hitl-closed-answer";
 import type { PublicCredential } from "@/lib/tokens/verify";
-import type { RecoveryIdentity } from "../hitl-delivery-recovery";
+
+export type RecoveryIdentity = {
+  tokenId: string;
+  ownerUserId: string;
+  acceptedId: string;
+  original: HitlRequest;
+};
 
 export type HitlBoundaryDb = {
   select: (...args: never[]) => unknown;

@@ -546,6 +546,14 @@ export async function failScratchMessageTurn(args: {
   // idempotent on an already-gone session. Project scratch runs keep their
   // prior behavior (supervisor purge on the natural session exit).
   if (args.isLocalPackageAssistant) {
+    log.debug(
+      {
+        runId,
+        hostSessionId: args.hostSessionId,
+        injectedHosts: !!args.executionHosts,
+      },
+      "[FIX] releasing failed assistant turn on its execution host",
+    );
     await deleteScratchSupervisorSessionIfLive(
       args.hostSessionId,
       runId,

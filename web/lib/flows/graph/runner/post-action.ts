@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { Db } from "@/lib/execution-host/db";
 import type { SessionPolicy, WorkspacePolicy } from "@/lib/config.schema";
 import type { NodeAttempt, NodeAttemptOutputContract } from "@/lib/db/schema";
 import type { DeclaredAiWorkspaceFile } from "@/lib/execution-host/workspace-output-verification-control";
@@ -9,7 +10,7 @@ import type { CompiledNode, FlowGraph } from "../compile";
 import type { DecideVerdict } from "../decide-eval";
 import type { RestrictionPathSet } from "../mutation-check";
 import type { StructuredOutputOutcome } from "../node-output";
-import type { Db, LoadedRun, LoadedRunSession } from "../runner-core";
+import type { LoadedRun, LoadedRunSession } from "../runner-core";
 import type { TerminalFailureReason } from "../transition-target";
 
 import { eq } from "drizzle-orm";

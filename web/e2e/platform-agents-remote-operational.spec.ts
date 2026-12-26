@@ -653,16 +653,42 @@ test.describe("E2E-ROE-06 remote operational Slice S1 UX, localization, redactio
     await context.addCookies([
       { name: "NEXT_LOCALE", value: "en", url: baseURL! },
     ]);
-    await page.goto(`/runs/${doneExhaustedRunId}`);
-    const retryRespPromise = page.waitForResponse(
-      (res) =>
-        res.url().includes(`/api/runs/${doneExhaustedRunId}/operational/cleanup/retry`) &&
-        res.request().method() === "POST",
+    const transcript = Promise.withResolvers<void>();
+    const main = page.getByTestId("run-shell-main").filter({ visible: true });
+    const retry = main.getByRole("button", {
+      name: "Retry workspace cleanup",
+      exact: true,
+    });
+    const history = main.getByTestId("agent-run-transcript");
+    const retryPath = `/api/runs/${doneExhaustedRunId}/operational/cleanup/retry`;
+
+    // An empty transcript arriving during the press must not scroll the action
+    // away from the pointer. Deliver the real response between down and up.
+    await page.route(
+      `**/api/runs/${doneExhaustedRunId}/transcript*`,
+      async (route) => {
+        await transcript.promise;
+        await route.continue();
+      },
     );
-    await page
-      .getByRole("button", { name: "Retry workspace cleanup" })
-      .click();
-    const retryResp = await retryRespPromise;
+    try {
+      await page.goto(`/runs/${doneExhaustedRunId}`);
+      await expect(history.getByRole("status")).toContainText("Loading");
+      await expect(retry).toBeEnabled();
+      await retry.hover();
+      await page.mouse.down();
+    } finally {
+      transcript.resolve();
+    }
+    await expect(history).toContainText("No conversation has been recorded.");
+    const [retryResp] = await Promise.all([
+      page.waitForResponse(
+        (res) => res.url().endsWith(retryPath) && res.request().method() === "POST",
+      ),
+      page.mouse.up(),
+    ]);
+
+    expect(retryResp.request().postDataJSON()).toEqual({ expectedRevision: 6 });
     expect(retryResp.status()).toBe(202);
     expect(await retryResp.json()).toMatchObject({
       state: "armed",

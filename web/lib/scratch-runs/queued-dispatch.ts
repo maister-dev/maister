@@ -3,7 +3,7 @@ import "server-only";
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type { ExecutionHosts } from "@/lib/execution-host";
 import type { ScratchPromptIntent } from "./prompt-intent";
-import type { ScratchExecution } from "./events";
+import type { ScratchPromptOwner, ScratchPromptResult } from "./prompt-owner";
 
 import { and, asc, eq, sql } from "drizzle-orm";
 
@@ -18,6 +18,7 @@ import {
   log,
   scratchExecution,
   type ScratchDb,
+  type ScratchExecution,
 } from "./service-types";
 
 import { authorizeRunsKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
@@ -49,7 +50,6 @@ import {
   rebindScratchTurnUploadsForEpoch,
   type ScratchQuestionRebind,
 } from "@/lib/scratch-runs/epoch-rebind";
-import { sendScratchPromptAndProjectEvents } from "@/lib/scratch-runs/events";
 import { scratchStepId } from "@/lib/scratch-runs/launch";
 import { appendScratchMessage } from "@/lib/scratch-runs/messages";
 import {
@@ -785,30 +785,19 @@ async function claimQueuedScratchMessageTx(args: {
   };
 }
 
-/** Detached: a dispatch awaits the whole next turn, and no caller of this
- * waits for it (ADR-182 C27). */
-export function wakeQueuedScratchDispatch(
-  db: ScratchDb,
-  runId: string,
-  executionHosts?: ExecutionHosts,
-): void {
-  void dispatchQueuedScratchMessages(db, runId, executionHosts).catch(
-    (err: unknown) =>
-      log.warn(
-        {
-          runId,
-          code: isMaisterError(err) ? err.code : "UNKNOWN",
-          err: err instanceof Error ? err.message : String(err),
-        },
-        "scratch-queued-dispatch-failed",
-      ),
-  );
-}
+type QueuedPromptSender = (
+  input: ScratchPromptIntent["payload"] & {
+    runId: string;
+    sessionId: string;
+    execution: ScratchExecution;
+    owner: ScratchPromptOwner;
+    signal?: AbortSignal;
+  },
+) => Promise<ScratchPromptResult>;
 
-/**
- * ADR-182 D-D3: send the oldest queued message as the next turn.
- */
-export async function dispatchQueuedScratchMessages(
+/** ADR-182 D-D3: send the oldest queued message as the next turn. */
+export async function dispatchQueuedScratchTurn(
+  sendPrompt: QueuedPromptSender,
   dbInput: ScratchDb,
   runId: string,
   executionHosts?: ExecutionHosts,
@@ -928,7 +917,13 @@ export async function dispatchQueuedScratchMessages(
       claim.skipped === "candidate_changed",
     );
     if (claim.skipped === "candidate_changed") {
-      return dispatchQueuedScratchMessages(db, runId, executionHosts, opts);
+      return dispatchQueuedScratchTurn(
+        sendPrompt,
+        db,
+        runId,
+        executionHosts,
+        opts,
+      );
     }
     if (claim.skipped === "sender_unauthorized") {
       if (opts.source === "redrive") {
@@ -965,7 +960,7 @@ export async function dispatchQueuedScratchMessages(
       : "scratch-queued-message-dispatched",
   );
   try {
-    await sendScratchPromptAndProjectEvents({
+    await sendPrompt({
       runId,
       sessionId: claim.hostSessionId,
       ...claim.intent.payload,

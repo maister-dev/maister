@@ -84,6 +84,27 @@ export function assertStructuredAskBodyKeys(
   }
 }
 
+/** Lock the Run before the request. Assignment event inserts still need FK
+ * KEY SHARE while the responder waits for a public assignment claim to finish. */
+export async function lockHitlRunForAssignmentClose(
+  tx: Db,
+  runId: string,
+): Promise<Run["status"]> {
+  const [run] = await tx
+    .select({ status: runs.status })
+    .from(runs)
+    .where(eq(runs.id, runId))
+    .for("no key update");
+
+  if (!run) throw new MaisterError("PRECONDITION", `Run not found: ${runId}`);
+  log.debug(
+    { runId, status: run.status },
+    "[FIX] locked HITL Run before assignment close",
+  );
+
+  return run.status;
+}
+
 // Acquire a row-level lock on the HITL request row inside a transaction.
 export async function lockHitlRow(
   tx: Db,

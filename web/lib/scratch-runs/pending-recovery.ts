@@ -1042,6 +1042,7 @@ export async function recoverLocalPendingScratchRuns(
           const { applied } = await markScratchCrashed({
             db,
             runId: row.runId,
+            executionHosts: opts.executionHosts,
             expectedAssignmentId: row.assignmentId,
             preCreateFence: {
               mode: row.stage,

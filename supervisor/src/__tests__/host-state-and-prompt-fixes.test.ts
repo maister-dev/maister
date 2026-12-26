@@ -1,7 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -117,6 +117,31 @@ describe("host-state and async prompt error-handling fixes", () => {
 
     expect(reopened.hostKey).toBe(realKey);
     reopened.close();
+  });
+
+  it("closes SQLite when startup inventory fails after identity and audits succeed", () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "maister-host-inventory-"));
+    const objectRoot = join(stateDir, "runtime-objects");
+
+    tempDirs.push(stateDir);
+    writeFileSync(objectRoot, "");
+    const closeSpy = vi.spyOn(DatabaseSync.prototype, "close");
+
+    try {
+      expect(() => openHostState({ stateDir })).toThrow(
+        expect.objectContaining({
+          reason: "runtime_storage_unavailable",
+          cause: expect.objectContaining({
+            message: "runtime inventory root is not a private directory",
+          }),
+        }),
+      );
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      closeSpy.mockRestore();
+    }
+    unlinkSync(objectRoot);
+    openHostState({ stateDir }).close();
   });
 
   it("runAsyncPromptCommand translates HostRuntimeEventError to EXECUTOR_UNAVAILABLE (503) instead of generic ACP_PROTOCOL", async () => {

@@ -604,6 +604,9 @@ test("isolation CI parts retain the complete disjoint whole-suite inventory", ()
   assert.deepEqual(parts[1].files, [
     "test-support/__tests__/execution-ab-process-death.integration.test.ts",
   ], "the measured long-running process death suite needs its own budget");
+  assert.ok(parts[2].files.includes(
+    "test-support/__tests__/execution-ab-condition-wait.integration.test.ts",
+  ), "Flow wait recovery shares the server-only build with durable workers");
   assert.deepEqual(parts[3].files, [
     "lib/scratch-runs/__tests__/dispatch-window.integration.test.ts",
   ], "scratch dispatch and its cold build need their own budget");
@@ -615,7 +618,7 @@ test("isolation CI parts retain the complete disjoint whole-suite inventory", ()
     "test-support/__tests__/execution-ab-checkpoint-fencing.integration.test.ts",
   ], "AT-16 and P4 use a separate budget from the receipt and replay partitions");
   assert.deepEqual(parts.flatMap(({ files }) => files).sort(), [...laneSuites.isolation].sort());
-  assert.deepEqual(parts.map(({ files }) => files.flatMap((file) => isolationCaseTitles(file, "darwin")).length), [15, 8, 14, 10, 5, 5]);
+  assert.deepEqual(parts.map(({ files }) => files.flatMap((file) => isolationCaseTitles(file, "darwin")).length), [15, 6, 16, 10, 5, 5]);
   assert.deepEqual(parseLaneInvocation(["isolation"], "darwin"), { slice: "isolation", files: laneSuites.isolation });
   for (const args of [["isolation", "--part", "0/6"], ["isolation", "--part", "7/6"],
     ["isolation", "--part", "1/5"], ["web", "--part", "1/6"], ["supervisor", "--part", "1/6"]])

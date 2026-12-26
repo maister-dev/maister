@@ -60,6 +60,7 @@ import type {
   WorkspaceOutputVerificationResponse,
 } from "../../../../runtime/workspace-output-verification";
 import { isUnknownOutcome } from "@/lib/execution-host/deliverer";
+import { isProjectionTransactionUnavailable } from "@/lib/execution-host/events/projection-transaction";
 import { ADMISSIBLE_PROMPT_INCARNATION_STATES } from "@/lib/execution-host/session-binding";
 import { nodeOutputMaxBytes } from "@/lib/instance-config";
 import { notifyOutputRepairChanged } from "@/lib/runs/peek-wake";
@@ -633,6 +634,12 @@ export async function emitOutputRepairStreamEvent(
       event: { type, data },
     });
   } catch (err) {
+    if (
+      isFlowDriverClaimLost(err) ||
+      isFencedError(err) ||
+      isProjectionTransactionUnavailable(err)
+    )
+      throw err;
     log.warn(
       {
         runId,

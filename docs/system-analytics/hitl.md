@@ -425,16 +425,23 @@ pending. The client renders what it is given and never re-derives availability;
 a surface that did not receive a matrix degrades to the generic JSON responder
 rather than guessing the option set.
 
-Node-interrupt restart, stop and resume claims lock the owning Run with
-`FOR NO KEY UPDATE` before their HITL, attempt or assignment rows. This serializes
-owner changes while allowing public assignment-event foreign-key `KEY SHARE`
-locks to finish. Restart closes and holds every active human assignment before
+Responses to `node_interrupt`, `infra_recovery` and `hook_trip` lock the owning
+Run with `FOR NO KEY UPDATE` before the request, attempt or assignment. This
+serializes owner changes while allowing a concurrent public claim to finish
+its assignment-event foreign-key `KEY SHARE` lock. A node interrupt restart
+closes and holds every active human assignment before
 placement upgrades the Run lock to `FOR UPDATE`. The initial lock still conflicts
 with session-create ACK projection's `FOR UPDATE`. A restart commits its selected
 response,
 `Reworked` attempt, cursor and successor assignment together; filesystem and
 host effects remain outside this transaction. An already advanced attempt still
 refuses the stale interrupt rather than creating another restart.
+
+An operator's `resume` retry can wake the Run only when the recorded answer
+is also `resume`. A different decision returns `CONFLICT`. The host-pressure
+sweep rechecks open candidates under the same lock and skips any already
+answered request. Its separate recovery pass re-drives only a recorded
+`resume` on the latest request for the Run's current step.
 
 | Option | Effect | Availability |
 | --- | --- | --- |

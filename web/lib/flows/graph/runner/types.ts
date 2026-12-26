@@ -21,6 +21,7 @@ import type {
 import type { RunDomainEventScope } from "@/lib/domain-events/outbox";
 import type { MaisterError, MaisterErrorCode } from "@/lib/errors";
 import type { CapabilityBundleContent } from "@/lib/execution-host/capability-profile";
+import type { Db } from "@/lib/execution-host/db";
 import type { SessionEnforcementProfile } from "@/lib/flows/enforcement-profile";
 import type { EmitWebhookEventInput } from "@/lib/webhooks/outbox";
 import type { WorkspaceIntegrityLimit } from "@/lib/agents/operational-diagnostics";
@@ -49,7 +50,6 @@ import pino from "pino";
 
 import {
   isCompanyFlowRun,
-  type Db,
   type LoadedRun,
   type LoadedRunSession,
   type RunFlowOptions,
@@ -72,10 +72,6 @@ export const HARD_NODE_EXECUTION_CEILING = 500;
 
 // T4: the form_schema doc version this runner collects against.
 export const FORM_SCHEMA_VERSION = 1;
-
-export type TransactionalDb = Db & {
-  transaction: <T>(fn: (tx: Db) => Promise<T>) => Promise<T>;
-};
 
 export type NodeResult = StepResult & {
   needsInput?: boolean;

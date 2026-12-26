@@ -1,5 +1,6 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { AcpConnection } from "../acp-connection";
+import type { SpawnSessionOptions } from "../spawn";
 import type {
   ExecutorAgent,
   RuntimeObjectOutputBinding,
@@ -149,17 +150,16 @@ function collectOutputBindings(
   return outputObjectIds;
 }
 
-async function allocateAndSpawnSession(
+async function prepareSessionSpawn(
   ctx: HttpApiContext,
   args: {
     sessionId: string;
     parsed: ParsedCommand<StartSessionRequest>;
     workspace: WorkspaceResolution;
-    mcpServers: Awaited<ReturnType<typeof workloadMcpServer>>[];
-    outputObjectIds: Set<string>;
+    outputObjectIds: ReadonlySet<string>;
   },
-) {
-  const { sessionId, parsed, workspace, mcpServers, outputObjectIds } = args;
+): Promise<SpawnSessionOptions> {
+  const { sessionId, parsed, workspace, outputObjectIds } = args;
   const request = parsed.payload;
   const outputPaths: Partial<
     Record<RuntimeObjectOutputBinding["envName"], string>
@@ -197,34 +197,31 @@ async function allocateAndSpawnSession(
     : null;
 
   return {
-    mcpServers,
-    spawned: await spawnSession({
-      sessionId,
-      hostState: ctx.hostState,
-      registry: ctx.registry,
-      killGraceMs: ctx.killGraceMs,
-      runtimeEventPublisher: ctx.runtimeEvents,
-      request,
-      workspace,
-      createdBy: {
-        commandId: parsed.envelope.command.id,
-        assignmentId: parsed.envelope.fence.assignmentId,
-        assignmentEpoch: parsed.envelope.fence.assignmentEpoch,
-      },
-      logger: ctx.logger,
-      producerPauseBound: {
-        maxMs: ctx.producerPauseMaxMs,
-        onExceeded: (pausedMs) => ctx.parkPausedProducer(sessionId, pausedMs),
-      },
-      binaryOverride: ctx.opts.spawnOverrides?.binary,
-      preArgs: ctx.opts.spawnOverrides?.preArgs,
-      runtimeObjectEnv: {
-        capabilityProfilePath: capabilityProfile?.path,
-        capabilityInstructionsPath: capabilityInstructions?.path,
-        outputPaths,
-        outputObjectIds: [...outputObjectIds],
-      },
-    }),
+    sessionId,
+    hostState: ctx.hostState,
+    registry: ctx.registry,
+    killGraceMs: ctx.killGraceMs,
+    runtimeEventPublisher: ctx.runtimeEvents,
+    request,
+    workspace,
+    createdBy: {
+      commandId: parsed.envelope.command.id,
+      assignmentId: parsed.envelope.fence.assignmentId,
+      assignmentEpoch: parsed.envelope.fence.assignmentEpoch,
+    },
+    logger: ctx.logger,
+    producerPauseBound: {
+      maxMs: ctx.producerPauseMaxMs,
+      onExceeded: (pausedMs) => ctx.parkPausedProducer(sessionId, pausedMs),
+    },
+    binaryOverride: ctx.opts.spawnOverrides?.binary,
+    preArgs: ctx.opts.spawnOverrides?.preArgs,
+    runtimeObjectEnv: {
+      capabilityProfilePath: capabilityProfile?.path,
+      capabilityInstructionsPath: capabilityInstructions?.path,
+      outputPaths,
+      outputObjectIds: [...outputObjectIds],
+    },
   };
 }
 
@@ -477,16 +474,16 @@ export async function handleCreateSession(
         let spawned: Awaited<ReturnType<typeof spawnSession>>;
 
         try {
-          createProcess = "unknown";
-          const allocated = await allocateAndSpawnSession(ctx, {
+          const spawnOptions = await prepareSessionSpawn(ctx, {
             sessionId,
             parsed,
             workspace,
-            mcpServers,
             outputObjectIds,
           });
 
-          spawned = allocated.spawned;
+          // Only the spawn itself can invalidate proof that no child started.
+          createProcess = "unknown";
+          spawned = await spawnSession(spawnOptions);
         } catch (error) {
           await ctx.runtimeObjects.discardPendingOutputs({
             objectIds: [...outputObjectIds],
@@ -558,6 +555,14 @@ export async function handleCreateSession(
       } catch (error) {
         if (createProcess === "unknown" || !isSupervisorError(error))
           throw error;
+        ctx.logger.debug(
+          {
+            commandId: parsed.envelope.command.id,
+            code: error.code,
+            process: createProcess,
+          },
+          "[FIX] session create rejection has quiescence evidence",
+        );
         throw new SupervisorError(error.code, error.message, {
           cause: error,
           details: {

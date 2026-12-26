@@ -7,7 +7,7 @@ import type {
   OutputRepairDeficiencyInput,
 } from "../output-repair";
 import type { RepairPreservedOutput } from "../repair-feedback";
-import type { Db } from "../runner-core";
+import type { Db } from "@/lib/execution-host/db";
 import type { RepairLoopContext } from "./output-repair-state";
 import type { NodeResult } from "./types";
 
@@ -56,7 +56,7 @@ import { refusalReason } from "./types";
 
 import { nodeAttempts } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
-import { isFencedError } from "@/lib/execution-host";
+import { isFencedError } from "@/lib/execution-host/deliverer";
 import { isProjectionTransactionUnavailable } from "@/lib/execution-host/events/projection-transaction";
 import { isHostPressuredError } from "@/lib/execution-host/host-pressure";
 import { nodeOutputMaxBytes } from "@/lib/instance-config";
@@ -419,6 +419,8 @@ export async function executeRepairLoopTurn(
         db,
         (await ensureExecution()).client,
         completedAction.commandId,
+        opts.driver?.claim,
+        opts.driver?.signal,
       );
     }
     result = {

@@ -52,7 +52,7 @@ import {
   agentWorkdirPath,
   sharedAgentWorktreesDirectory,
 } from "./workspace-paths";
-import { resolveWorkspaceRefCommittish } from "./workspace-ref";
+import { resolveWorkspaceRefCommittish } from "./workspace-ref-local";
 
 import { loadAddressedRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { maxAgentChainDepth } from "@/lib/instance-config";
@@ -127,7 +127,7 @@ import { loadTaskQualificationInput } from "@/lib/tasks/qualification";
 import { qualificationSource } from "@/lib/tasks/qualification-source";
 import { resolveBaseCommit, statusPorcelain } from "@/lib/worktree";
 
-export { resolveWorkspaceRefCommittish } from "./workspace-ref";
+export { resolveWorkspaceRefCommittish };
 
 const log = pino({
   name: "agents-launch",

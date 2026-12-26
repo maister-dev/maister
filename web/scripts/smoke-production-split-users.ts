@@ -642,6 +642,7 @@ ${adapterScript}EOF
       .getByRole("button", { name: launchLabel, exact: true })
       .click({ timeout: 30_000 });
     const dialog = page.getByTestId("task-launch-dialog");
+    await expect(dialog).toBeVisible();
     if (selectedHost) {
       const picker = dialog
         .locator('button[aria-haspopup="listbox"]')

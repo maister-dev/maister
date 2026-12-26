@@ -3,6 +3,7 @@ import "server-only";
 import type { NoProgressDiagnostics } from "@/lib/runs/no-progress-diagnostics";
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type { ScratchDialogStatus } from "@/lib/db/schema";
+import type { ScratchDb, ScratchExecution } from "./service-types";
 
 import { randomUUID } from "node:crypto";
 
@@ -22,17 +23,21 @@ import pino from "pino";
 import { canonicalCommandJson } from "../../../runtime/command-json";
 
 import {
+  createScratchPromptOwners,
   ScratchPromptQuarantined,
   waitForScratchPrompt,
   type ScratchPromptResult,
   type ScratchPromptOwner,
 } from "./prompt-owner";
+import { markScratchPromptRetryable } from "./crash-and-retry";
+import { dispatchQueuedScratchTurn } from "./queued-dispatch";
 import { admitFrozenScratchPrompt } from "./prompt-intent";
 import { lockScratchRunRows } from "./turn-completion";
 import { recordRunMemoryAuthoringDelivery } from "@/lib/memory-authoring/run-context";
 import { currentBudgetTermination } from "@/lib/runs/budget-termination";
 import { createHitlRequest } from "@/lib/runs/hitl-create";
 import { getDb } from "@/lib/db/client";
+import { isMaisterError } from "@/lib/errors";
 import { waitForPromptIncarnation } from "@/lib/execution-host/prompt-incarnation";
 import * as schemaModule from "@/lib/db/schema";
 import { appendScratchMessage } from "@/lib/scratch-runs/messages";
@@ -47,18 +52,16 @@ import {
   encodePermissionPayload,
 } from "@/lib/scratch-runs/transcript";
 import {
+  createExecutionHosts,
+  type ExecutionHosts,
   type PromptContentBlock,
   type SupervisorEvent,
 } from "@/lib/execution-host";
-import {
-  createExecutionHosts,
-  type BoundClient,
-  type HostAdminClient,
-} from "@/lib/execution-host";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
-import { type AdapterId } from "@/lib/acp-runners/adapter-support";
-import { normalizeCapabilityTokens } from "@/lib/capabilities/token-normalizer";
+
+export { normalizeScratchPrompt } from "./prompt-assembly";
+export type { ScratchExecution } from "./service-types";
 
 const {
   hitlRequests,
@@ -74,40 +77,7 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-/**
- * Normalize canonical capability tokens in a scratch prompt to the run's runner
- * wire form (FR-E2). Web-side only — the supervisor forwards the result
- * verbatim. A capability the runner cannot honor is degraded + WARNed (FR-E5),
- * never a hard fail. No-op on token-free text (verbatim-forward).
- */
-export function normalizeScratchPrompt(
-  rawPrompt: string,
-  agent: AdapterId | string | null | undefined,
-  meta: { runId: string },
-): string {
-  const resolved = (agent ?? "claude") as AdapterId;
-  const { text, warnings } = normalizeCapabilityTokens(rawPrompt, resolved);
-
-  if (warnings.length > 0) {
-    log.warn(
-      { runId: meta.runId, agent: resolved, warnings },
-      "[capability-tokens] referenced capability not available on runner — proceeding",
-    );
-  }
-
-  return text;
-}
-
 type DbClientLike = any;
-
-// ADR-166: a scratch turn talks to the host through the client bound to the
-// run's execution assignment (prompt, permission input) and the host-scoped
-// admin stream. Callers that already hold a binding pass it; the default binds
-// the run's active assignment on the local host.
-export type ScratchExecution = {
-  client: BoundClient;
-  admin: HostAdminClient;
-};
 
 export async function bindScratchExecution(
   db: DbClientLike,
@@ -1159,6 +1129,46 @@ function startScratchEventConsumer(args: {
   };
 }
 
+// Both live and recovered prompts use the same after-commit dispatch.
+export const scratchPromptOwners = createScratchPromptOwners(
+  wakeQueuedScratchDispatch,
+);
+
+/** Detached: a dispatch awaits the whole next turn, and no caller of this
+ * waits for it (ADR-182 C27). */
+export function wakeQueuedScratchDispatch(
+  db: ScratchDb,
+  runId: string,
+  executionHosts?: ExecutionHosts,
+): void {
+  void dispatchQueuedScratchMessages(db, runId, executionHosts).catch(
+    (err: unknown) =>
+      log.warn(
+        {
+          runId,
+          code: isMaisterError(err) ? err.code : "UNKNOWN",
+          err: err instanceof Error ? err.message : String(err),
+        },
+        "scratch-queued-dispatch-failed",
+      ),
+  );
+}
+
+export function dispatchQueuedScratchMessages(
+  db: ScratchDb,
+  runId: string,
+  executionHosts?: ExecutionHosts,
+  opts: { source?: "redrive"; signal?: AbortSignal } = {},
+): ReturnType<typeof dispatchQueuedScratchTurn> {
+  return dispatchQueuedScratchTurn(
+    sendScratchPromptAndProjectEvents,
+    db,
+    runId,
+    executionHosts,
+    opts,
+  );
+}
+
 type ScratchPromptSend = {
   runId: string;
   sessionId: string;
@@ -1187,8 +1197,6 @@ export async function sendScratchPromptAndProjectEvents(
     // it fails here — once its events stopped projecting — instead of
     // yielding forever. Every caller then treats it as yielded.
     if (err instanceof ScratchPromptQuarantined) {
-      const { markScratchPromptRetryable } = await import("./service");
-
       await markScratchPromptRetryable({
         db: args.db ?? getDb(),
         runId: args.runId,
@@ -1270,6 +1278,7 @@ async function sendAndProjectScratchPrompt(
       db,
       execution.client,
       handle.commandId,
+      scratchPromptOwners,
       args.signal,
     )) ?? { stopReason: "end_turn", meta: null };
   } finally {

@@ -349,6 +349,11 @@ exists. Both directions are matrix-tested. See [`branch-sync.md`](branch-sync.md
   `preserveWorktree` succeeds.
 - `POST /api/runs/{runId}/drop` calls preserve before remove and records removal
   only after owned removal succeeds and the run-status CAS still matches.
+  For a host-owned Flow, Drop and Discard claim the workspace before retiring
+  children. Only after the cascade succeeds can the same live owner enqueue
+  `workspace.preserve`. A rejected cascade leaves no new command for recovery
+  and releases the unissued claim for retry. A retry after command issuance
+  reconciles the original receipt and fence.
 - `POST /api/runs/{runId}/stop` terminates a live `runKind=agent` run — kills the
   live supervisor session via `deleteSession` and finalizes it to `Abandoned`
   through `finalizeAgentRun` — instead of raising the old flow-only

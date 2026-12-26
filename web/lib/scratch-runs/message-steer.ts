@@ -7,7 +7,7 @@ import type { scratchPromptContentBlocks } from "@/lib/scratch-runs/attachments"
 
 import { and, desc, eq } from "drizzle-orm";
 
-import { wakeQueuedScratchDispatch } from "./queued-dispatch";
+import { wakeQueuedScratchDispatch } from "./events";
 import { log, type ScratchMessageDelivery } from "./service-types";
 
 import { executionCommands, runMessages } from "@/lib/db/schema";

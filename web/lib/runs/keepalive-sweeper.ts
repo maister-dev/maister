@@ -2213,6 +2213,7 @@ async function actBudgetTerminateRun(
 
     const { applied } = await markScratchCrashed({
       db,
+      executionHosts: hosts,
       runId: candidate.id,
       err: new MaisterError("BUDGET_EXCEEDED", budgetBreachPrompt(verdict), {
         details: { reason: "budget_breach" },
@@ -2480,6 +2481,7 @@ async function actBudgetTerminateTree(
 
     const { applied } = await markScratchCrashed({
       db,
+      executionHosts: hosts,
       runId: candidate.id,
       err: new MaisterError("BUDGET_EXCEEDED", budgetBreachPrompt(verdict), {
         details: { reason: "budget_breach" },

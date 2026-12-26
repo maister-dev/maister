@@ -726,7 +726,6 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
           agentId: selection.agentId,
           projectId: project.id,
           workspaceRef: declaredRef,
-          repoPath: project.repoPath,
           ...(project.sourceKind === "remote"
             ? {
                 observeRevision: async (ref: string) =>
@@ -938,7 +937,6 @@ export async function resolveTaskLaunchBase(
       agentId: request.agentId ?? "",
       projectId: project.id,
       workspaceRef,
-      repoPath: project.repoPath,
       trigger: settings.serverExecution
         ? storedTaskAgentLaunchTrigger(settings.serverExecution)
         : { source: "manual" },

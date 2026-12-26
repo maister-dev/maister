@@ -13,7 +13,13 @@ import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 
 import { claimGraphResumeSlot, scheduleResume } from "./resume-slots";
-import { assertHumanHitlActor, lockHitlRow, log } from "./shared";
+import {
+  assertHumanHitlActor,
+  isRecord,
+  lockHitlRow,
+  lockHitlRunForAssignmentClose,
+  log,
+} from "./shared";
 
 import { systemCloseActiveAssignmentsForRun } from "@/lib/assignments/service";
 import { hitlRequests, nodeAttempts, runs, workspaces } from "@/lib/db/schema";
@@ -106,19 +112,6 @@ export async function claimNodeInterruptResume(
   return claim;
 }
 
-/** Conflict with ACK's FOR UPDATE while allowing assignment-event FK KEY SHARE.
- * Restart closes and holds human assignments before placement upgrades this lock. */
-async function lockNodeInterruptRun(
-  tx: LaunchDb,
-  runId: string,
-): Promise<void> {
-  await tx
-    .select({ id: runs.id })
-    .from(runs)
-    .where(eq(runs.id, runId))
-    .for("no key update");
-}
-
 /** ADR-183 D-M2: the `resume` answer to a `node_interrupt`, extracted so the
  * operator's route and the sweep's auto-resume apply the SAME transition. */
 export async function applyNodeInterruptResume(
@@ -138,7 +131,7 @@ export async function applyNodeInterruptResume(
   const db = dbInput as LaunchDb;
   const { runId, hitlRequestId, actor } = args;
   const answered = await db.transaction(async (tx) => {
-    await lockNodeInterruptRun(tx, runId);
+    await lockHitlRunForAssignmentClose(tx, runId);
     const locked = await lockHitlRow(tx, hitlRequestId);
 
     if (!locked || locked.runId !== runId || locked.kind !== "node_interrupt") {
@@ -147,7 +140,22 @@ export async function applyNodeInterruptResume(
         `node_interrupt request not found: ${hitlRequestId}`,
       );
     }
-    if (locked.respondedAt) return "already-delivered" as const;
+    if (locked.respondedAt) {
+      if (!isRecord(locked.response) || locked.response.optionId !== "resume") {
+        log.info(
+          { runId, hitlRequestId, actorType: actor.type },
+          "[FIX] node interrupt resume lost to a different decision",
+        );
+        if (actor.type === "user") {
+          throw new MaisterError(
+            "CONFLICT",
+            `node_interrupt request ${hitlRequestId} was already answered with a different decision`,
+          );
+        }
+      }
+
+      return "already-delivered" as const;
+    }
     const cause =
       (locked.schema as { cause?: unknown } | null)?.cause === "host_pressure"
         ? "host_pressure"
@@ -169,7 +177,12 @@ export async function applyNodeInterruptResume(
 
     return "resume" as const;
   });
-  const claim = await claimNodeInterruptResume(db, runId, args.executionHosts);
+  // A stale open candidate must never wake a Run. The sweep's second query
+  // re-drives only the latest answered resume on the current step.
+  const claim =
+    actor.type === "system" && answered === "already-delivered"
+      ? "noop"
+      : await claimNodeInterruptResume(db, runId, args.executionHosts);
   const [run] = await db
     .select({ status: runs.status })
     .from(runs)
@@ -245,13 +258,14 @@ export async function resumeHostPausedInterrupts(
     for (const row of open) {
       if (!interruptResumeBackoff.due(row.hitlRequestId)) continue;
       try {
-        await applyNodeInterruptResume(db, {
+        const outcome = await applyNodeInterruptResume(db, {
           runId: row.runId,
           hitlRequestId: row.hitlRequestId,
           actor: { type: "system" },
           executionHosts: opts.executionHosts,
         });
         interruptResumeBackoff.succeeded(row.hitlRequestId);
+        if (outcome.transition === "already-delivered") continue;
         summary.resumed += 1;
         log.info(
           {
@@ -308,25 +322,17 @@ export async function resumeHostPausedInterrupts(
 
 async function handleNodeInterruptStop(params: {
   db: LaunchDb;
-  runRow: Run;
   runId: string;
   hitlRequestId: string;
   optionId: string;
   startedAt: number;
   recordSuccessAudit?: (db: LaunchDb, statusCode: number) => Promise<void>;
 }): Promise<NextResponse> {
-  const {
-    db,
-    runRow,
-    runId,
-    hitlRequestId,
-    optionId,
-    startedAt,
-    recordSuccessAudit,
-  } = params;
+  const { db, runId, hitlRequestId, optionId, startedAt, recordSuccessAudit } =
+    params;
 
   const outcome = await db.transaction(async (tx) => {
-    await lockNodeInterruptRun(tx, runId);
+    const runStatus = await lockHitlRunForAssignmentClose(tx, runId);
     const locked = await lockHitlRow(tx, hitlRequestId);
 
     if (!locked) {
@@ -344,14 +350,9 @@ async function handleNodeInterruptStop(params: {
           `node_interrupt request ${hitlRequestId} was already answered with a different decision`,
         );
       }
-      const [r] = await tx
-        .select({ status: runs.status })
-        .from(runs)
-        .where(eq(runs.id, runId));
-
       return {
         transition: "already-delivered",
-        runStatus: (r?.status as string | undefined) ?? runRow.status,
+        runStatus,
       } as const;
     }
 
@@ -505,7 +506,6 @@ async function resolveNodeInterruptRestartContext(params: {
 
 async function claimNodeInterruptRestartInTx(params: {
   db: LaunchDb;
-  runRow: Run;
   runId: string;
   hitlRequestId: string;
   optionId: string;
@@ -521,7 +521,6 @@ async function claimNodeInterruptRestartInTx(params: {
 }) {
   const {
     db,
-    runRow,
     runId,
     hitlRequestId,
     optionId,
@@ -537,7 +536,7 @@ async function claimNodeInterruptRestartInTx(params: {
   } = params;
 
   return db.transaction(async (tx) => {
-    await lockNodeInterruptRun(tx, runId);
+    const runStatus = await lockHitlRunForAssignmentClose(tx, runId);
     const locked = await lockHitlRow(tx, hitlRequestId);
 
     if (!locked) {
@@ -547,10 +546,6 @@ async function claimNodeInterruptRestartInTx(params: {
       );
     }
     if (locked.respondedAt) {
-      const [r] = await tx
-        .select({ status: runs.status })
-        .from(runs)
-        .where(eq(runs.id, runId));
       const stored = (locked.response ?? {}) as {
         optionId?: string;
         workspacePolicy?: string;
@@ -559,7 +554,7 @@ async function claimNodeInterruptRestartInTx(params: {
 
       return {
         transition: "already-delivered",
-        runStatus: (r?.status as string | undefined) ?? runRow.status,
+        runStatus,
         sameDecision:
           stored.optionId === optionId &&
           stored.workspacePolicy === effectiveWorkspacePolicy &&
@@ -689,7 +684,6 @@ export async function handleNodeInterruptResponse(args: {
   const {
     db,
     hitlRow,
-    runRow,
     body,
     runId,
     hitlRequestId,
@@ -717,7 +711,6 @@ export async function handleNodeInterruptResponse(args: {
   if (optionId === "stop") {
     return handleNodeInterruptStop({
       db,
-      runRow,
       runId,
       hitlRequestId,
       optionId,
@@ -863,7 +856,6 @@ export async function handleNodeInterruptResponse(args: {
 
   const outcome = await claimNodeInterruptRestartInTx({
     db,
-    runRow,
     runId,
     hitlRequestId,
     optionId,

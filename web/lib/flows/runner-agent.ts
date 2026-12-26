@@ -68,7 +68,10 @@ import {
   isFlowDriverClaimLost,
   type FlowDriverClaim,
 } from "./graph/driver-claim";
-import { closeAppliedFlowPromptSession } from "./graph/prompt-session-cleanup";
+import {
+  closeAppliedFlowPromptSession,
+  deleteFlowPromptSession,
+} from "./graph/prompt-session-cleanup";
 import { settleCrashedPermissionPark } from "./graph/permission-park-crash";
 import {
   handleFlowPermission,
@@ -1259,7 +1262,13 @@ async function reattachNodePrompt(
       new PromptOwnerInvariantError("node_permission_pending"),
     );
 
-  await closeAppliedFlowPromptSession(db, bound.client, existing.id);
+  await closeAppliedFlowPromptSession(
+    db,
+    bound.client,
+    existing.id,
+    ctx.flowDriverClaim,
+    ctx.signal,
+  );
 
   return { ...result, appliedCommandId: existing.id };
 }
@@ -1470,6 +1479,7 @@ export function resolveRepairDispatchPrompt(
 export async function releaseKeptSession(
   kept: KeptAgentSession | null | undefined,
   meta?: { runId?: string; nodeId?: string; nodeAttemptId?: string },
+  driver?: { claim: FlowDriverClaim; signal: AbortSignal },
 ): Promise<void> {
   if (!kept) return;
   log.debug(
@@ -1482,13 +1492,21 @@ export async function releaseKeptSession(
     "releaseKeptSession",
   );
   try {
-    await kept.execution.client.deleteSession(kept.hostSessionId);
+    await deleteFlowPromptSession(
+      kept.execution.client,
+      kept.hostSessionId,
+      driver?.claim,
+      driver?.signal,
+    );
   } catch (err) {
-    if (
-      kept.requireConfirmedTeardown &&
-      !isFencedError(err) &&
-      !isFlowDriverClaimLost(err)
-    ) {
+    if (isFencedError(err) || isFlowDriverClaimLost(err)) {
+      log.info(
+        { ...meta, sessionId: kept.sessionId },
+        "[FIX] kept-session teardown yielded to the current owner",
+      );
+      throw err;
+    }
+    if (kept.requireConfirmedTeardown) {
       log.warn(
         {
           ...meta,
@@ -2950,13 +2968,16 @@ async function runNewSession(
         returningNodeCompletion && isHostOwnedSessionWorkspace(ctx, client);
 
       try {
-        await client.deleteSession(session.hostSessionId);
+        await deleteFlowPromptSession(
+          client,
+          session.hostSessionId,
+          ctx.flowDriverClaim,
+          ctx.signal,
+        );
       } catch (err) {
-        if (
-          requireConfirmedTeardown &&
-          !isFencedError(err) &&
-          !isFlowDriverClaimLost(err)
-        ) {
+        if (isFlowDriverClaimLost(err)) throw err;
+        if (isFencedError(err) && ctx.flowDriverClaim) throw err;
+        if (requireConfirmedTeardown && !isFencedError(err)) {
           log.warn(
             {
               err: err instanceof Error ? err.message : String(err),

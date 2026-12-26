@@ -421,7 +421,6 @@ export async function allocateLocalWorktreeIfNeeded(
               projectId: input.projectId,
               workspaceRef: ctx.effective.parsed.workspaceRef,
               taskQualificationSnapshot,
-              repoPath: ctx.project.repoPath,
               observeRevision,
               trigger: input.trigger,
             })

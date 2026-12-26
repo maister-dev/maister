@@ -24,6 +24,7 @@ export type OwnerKind =
 export type PromptCommandRow = {
   id: string;
   runId: string;
+  assignmentEpoch: number;
   targetSessionId: string | null;
   state: string;
   applicationState: string;
@@ -36,6 +37,7 @@ export type PromptCommandRow = {
 const promptColumns = () => ({
   id: executionCommands.id,
   runId: executionCommands.runId,
+  assignmentEpoch: executionCommands.assignmentEpoch,
   targetSessionId: executionCommands.targetSessionId,
   state: executionCommands.state,
   applicationState: executionCommands.applicationState,
@@ -79,6 +81,36 @@ export async function promptCommandsForRun(
         eq(executionCommands.kind, "session.prompt"),
       ),
     );
+}
+
+/** A bound Run can still be preparing its workspace and creating a session.
+ * Start the wire deadline only once the initial prompt has a durable target. */
+export async function awaitInitialFlowPrompt(
+  db: NodePgDatabase,
+  runId: string,
+): Promise<PromptCommandRow> {
+  return poll(
+    async () => {
+      const prompts = await promptCommandsForRun(db, runId);
+      const [prompt] = prompts;
+
+      if (!prompt) return null;
+      if (
+        prompts.length !== 1 ||
+        prompt.assignmentEpoch !== 1 ||
+        prompt.ownerKind !== "flow_node_attempt" ||
+        !prompt.targetSessionId ||
+        ["failed", "fenced"].includes(prompt.state)
+      )
+        throw new Error(
+          `Invalid initial Flow prompt for Run ${runId}: count=${prompts.length}, command=${prompt.id}, epoch=${prompt.assignmentEpoch}, owner=${prompt.ownerKind}, target=${prompt.targetSessionId}, state=${prompt.state}`,
+        );
+
+      return prompt;
+    },
+    90_000,
+    `initial Flow prompt bound to the first host session for Run ${runId}`,
+  );
 }
 
 export async function promptCommandsForKind(
