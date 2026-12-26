@@ -877,6 +877,28 @@ test("IT-ISO-12 cache scoping by (projectId, toolFamily, trustLevel) shares only
   }
 });
 
+// The grant and listener check ownership independently. The child's EOF does
+// not order either abort event or the upstream service's socket close events.
+async function assertListenerClosed(
+  grantSignal: AbortSignal,
+  listenerSignal: AbortSignal,
+  serviceSockets: ReadonlySet<Socket>,
+): Promise<void> {
+  const signal = AbortSignal.timeout(1_000);
+
+  await Promise.all([
+    ...[grantSignal, listenerSignal]
+      .filter((owner) => !owner.aborted)
+      .map((owner) => once(owner, "abort", { signal })),
+    ...Array.from(serviceSockets, (socket) =>
+      once(socket, "close", { signal }),
+    ),
+  ]);
+  assert.equal(grantSignal.aborted, true);
+  assert.equal(listenerSignal.aborted, true);
+  assert.equal(serviceSockets.size, 0);
+}
+
 test(
   "IT-ISO-12 Seatbelt enforces read-only tool, scoped cache, and permitted temporary listener while denying sibling and closing on revocation",
   { timeout: 20_000 },
@@ -1125,14 +1147,16 @@ test(
       );
       assert.ok(listener.refusals() >= 1);
       assert.equal(serviceConnections, 2);
+      assert.equal(serviceSockets.size, 2);
+      assert.equal(own.signal.aborted, false);
+      assert.equal(listener.signal.aborted, false);
 
-      // Revoke the grant while the confined child is still alive: active + idle connections close immediately.
+      // The confined child must lose both connections before the grant's natural expiry.
       ownCurrent = false;
       await ownProbe.waitForOutput(/^closed active=1 idle=1$/mu);
       await ownProbe.waitForOutput(/^post-revoke=[1-9][0-9]*$/mu);
-      assert.equal(own.signal.aborted, true);
-      assert.equal(listener.signal.aborted, true);
-      assert.equal(serviceSockets.size, 0);
+      await assertListenerClosed(own.signal, listener.signal, serviceSockets);
+      assert.ok(Date.now() < Date.parse(ownOwner.intent.expiresAt));
       await assert.rejects(own.verify(ownOwner), /grant ownership/u);
 
       // Teardown refuses while scope_empty retirement is unconfirmed (child is still running).
@@ -1351,9 +1375,11 @@ test(
       // Grant expires naturally while child holds active and idle listener connections.
       await probe.waitForOutput(/^closed active=1 idle=1$/mu);
       await probe.waitForOutput(/^post-revoke=[1-9][0-9]*$/mu);
-      assert.equal(grants.signal.aborted, true);
-      assert.equal(listener.signal.aborted, true);
-      assert.equal(serviceSockets.size, 0);
+      await assertListenerClosed(
+        grants.signal,
+        listener.signal,
+        serviceSockets,
+      );
       await assert.rejects(grants.verify(owner), /grant ownership/u);
 
       // Wait for scope_empty retirement before cache deletion.
