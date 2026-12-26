@@ -14,8 +14,13 @@ import {
   RunStreamValueProvider,
 } from "@/components/runs/run-stream-provider";
 import { RunWorkbenchStreamProvider } from "@/components/runs/run-workbench-stream-provider";
+import { AssignmentStreamProvider } from "@/components/specialist-assignments/assignment-stream-provider";
+import { AssignmentLiveRefresh } from "@/components/specialist-assignments/assignment-live-refresh";
 import messages from "@/messages/en.json";
 import messagesRu from "@/messages/ru.json";
+
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
+vi.mock("next-intl", () => ({ useTranslations: () => (key: string) => key }));
 
 function withChildren<P extends { children?: ReactNode }>(
   Component: ComponentType<P>,
@@ -31,11 +36,13 @@ function withChildren<P extends { children?: ReactNode }>(
 
 class Stream {
   static active: Stream | undefined;
+  static opened = 0;
   onmessage: ((event: MessageEvent<string>) => void) | null = null;
   onerror: (() => void) | null = null;
   close = vi.fn();
 
   constructor(readonly url: string) {
+    Stream.opened++;
     Stream.active = this;
   }
 
@@ -53,9 +60,106 @@ afterEach(() => {
   act(() => root?.unmount());
   div?.remove();
   Stream.active = undefined;
+  Stream.opened = 0;
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
+
+it.each([null, "company-active"])(
+  "follows late retirement of a terminal company Run on one assignment stream alongside %s",
+  async (liveRunId) => {
+    vi.useFakeTimers();
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("EventSource", Stream);
+    const held: RunIsolationProjection = {
+      version: 1,
+      slots: [
+        {
+          slotKey: "slot-company",
+          class: "isolated",
+          status: "verified",
+          os: "darwin",
+          workspace: "none",
+          retirement: "held",
+          limitingLayer: null,
+          action: "retry_verification",
+        },
+      ],
+    };
+    const verified: RunIsolationProjection = {
+      version: 1,
+      slots: [{ ...held.slots[0]!, retirement: "verified", action: null }],
+    };
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ isolation: held }))
+      .mockResolvedValueOnce(Response.json({ isolation: verified }));
+
+    vi.stubGlobal("fetch", read);
+    div = document.createElement("div");
+    document.body.append(div);
+    root = createRoot(div);
+    const anchor = liveRunId ?? "company-run";
+
+    act(() =>
+      root?.render(
+        withChildren(
+          AssignmentStreamProvider,
+          {
+            assignmentId: "assignment",
+            liveRunId,
+            retirementRunIds: ["company-run"],
+          },
+          [
+            createElement(AssignmentLiveRefresh, {
+              key: "refresh",
+              assignmentId: "assignment",
+              revision: 2,
+              runId: liveRunId,
+            }),
+            createElement(RunIsolationInspector, {
+              key: "company-run",
+              runId: "company-run",
+              initial: held,
+              labels: messages.run.isolation,
+              canRetryVerification: true,
+            }),
+          ],
+        ),
+      ),
+    );
+    const source = Stream.active!;
+
+    expect(source.url).toContain(`/api/runs/${anchor}/peek/stream?`);
+    expect(source.url).toContain("isolation=1");
+    expect(source.url).toContain("isolationAssignment=assignment");
+    await act(async () =>
+      source.emit({
+        type: "peek.ready",
+        anchorRunId: anchor,
+        selectedRunId: null,
+        selectionState: "none",
+      }),
+    );
+    expect(div.textContent).toContain("Scope held pending proof");
+    expect(source.close).not.toHaveBeenCalled();
+    await act(async () =>
+      source.emit({
+        type: "inspector.changed",
+        runId: anchor,
+        kind: "isolation",
+      }),
+    );
+    expect(div.textContent).toContain("Scope retirement verified");
+    expect(div.textContent).not.toContain("Retry verification");
+    expect(read.mock.calls.map(([url]) => url)).toEqual([
+      "/api/runs/company-run/isolation",
+      "/api/runs/company-run/isolation",
+    ]);
+    expect(Stream.opened).toBe(1);
+    expect(source.close).toHaveBeenCalledTimes(liveRunId ? 0 : 1);
+  },
+);
 
 it("refreshes mixed isolation history on the shared stream and clears evidence across denial and reconnect", async () => {
   vi.useFakeTimers();
@@ -124,6 +228,7 @@ it("refreshes mixed isolation history on the shared stream and clears evidence a
       runId: "run-1",
       initial,
       labels: messages.run.isolation,
+      canRetryVerification: true,
     }),
   };
 
@@ -200,6 +305,53 @@ it("refreshes mixed isolation history on the shared stream and clears evidence a
     "Choose a host that supports the requested protection.",
   );
   expect(div.textContent).not.toContain("macOS");
+
+  const retryable: RunIsolationProjection = {
+    version: 1,
+    slots: [
+      {
+        ...verified.slots[1]!,
+        retirement: "held",
+        action: "retry_verification",
+      },
+    ],
+  };
+  act(() =>
+    Stream.active?.emit({
+      type: "inspector.changed",
+      runId: "run-1",
+      kind: "isolation",
+    }),
+  );
+  await act(async () =>
+    requests[4].resolve(Response.json({ isolation: retryable })),
+  );
+  expect(div.textContent).toContain("macOS");
+  expect(div.querySelector("button")?.textContent).toBe("Retry verification");
+  const beforeHide = Stream.active;
+  const visibility = (value: DocumentVisibilityState): void => {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value,
+    });
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+  };
+
+  visibility("hidden");
+  expect(beforeHide?.close).toHaveBeenCalledOnce();
+  visibility("visible");
+  expect(Stream.active).not.toBe(beforeHide);
+  expect(div.textContent).not.toContain("macOS");
+  expect(div.querySelector("button")).toBeNull();
+  act(() => Stream.active?.emit(ready));
+  expect(div.textContent).toContain("Checking isolation evidence");
+  expect(div.querySelector("button")).toBeNull();
+  await act(async () =>
+    requests[5].resolve(new Response(null, { status: 404 })),
+  );
+  expect(div.textContent).toContain("Isolation evidence unavailable");
+  expect(div.textContent).not.toContain("macOS");
+  expect(div.querySelector("button")).toBeNull();
 });
 
 function expectNoLeakedHostPathsOrPolicy(
@@ -814,31 +966,56 @@ it("UI-P2-1 prevents late GET or late POST responses from overwriting newer veri
   );
   expect(div.textContent).toContain("Scope held pending proof");
 
+  // A pending verification is relevant only until a newer projection settles it.
+  act(() => div?.querySelector("button")?.click());
+  await act(async () =>
+    requests
+      .at(-1)!
+      .deferred.resolve(Response.json({ isolation: held }, { status: 202 })),
+  );
+  expect(div.textContent).toContain(
+    messages.run.isolation.retryVerificationPending,
+  );
+  await renderStream({ isolationTick: 2 });
+  await act(async () =>
+    requests.at(-1)!.deferred.resolve(Response.json({ isolation: verified })),
+  );
+  expect(div.textContent).toContain("Scope retirement verified");
+  expect(div.textContent).not.toContain(
+    messages.run.isolation.retryVerificationPending,
+  );
+  await renderStream({ isolationTick: 3 });
+  await act(async () =>
+    requests.at(-1)!.deferred.resolve(Response.json({ isolation: held })),
+  );
+  expect(div.textContent).not.toContain(
+    messages.run.isolation.retryVerificationPending,
+  );
+
   // 3. Start manual POST retry (gen N), then newer GET arrives & returns 403 refusal (gen N+1).
   // Late POST resolving with 200 verified MUST NOT restore proof after authorization refusal!
   const container = div;
 
   if (!container) throw new Error("Expected rendered inspector container");
   act(() => container.querySelector("button")!.click());
-  expect(requests).toHaveLength(4);
-  expect(requests[3]?.method).toBe("POST");
+  const latePost = requests.at(-1)!;
 
-  await renderStream({ isolationTick: 2, status: "open", liveness: "live" });
-  expect(requests).toHaveLength(5);
-  expect(requests[4]?.method).toBe("GET");
+  expect(latePost.method).toBe("POST");
+  await renderStream({ isolationTick: 4, status: "open", liveness: "live" });
+  expect(requests.at(-1)?.method).toBe("GET");
 
   await act(async () =>
-    requests[4]!.deferred.resolve(new Response(null, { status: 403 })),
+    requests.at(-1)!.deferred.resolve(new Response(null, { status: 403 })),
   );
   expect(div.textContent).toContain("Isolation evidence unavailable");
   expect(div.textContent).not.toContain("Scope held pending proof");
 
   await act(async () =>
-    requests[3]!.deferred.resolve(Response.json({ isolation: verified })),
+    latePost.deferred.resolve(Response.json({ isolation: verified })),
   );
   expect(div.textContent).toContain("Isolation evidence unavailable");
   expect(div.textContent).not.toContain("Scope retirement verified");
-});
+};);
 
 it("UI-P3 renders one Run-wide Retry button for authorized operators and hides it for read-only viewers", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

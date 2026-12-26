@@ -16,3 +16,14 @@ export type RunIsolationProjection = Readonly<{
   version: 1;
   slots: readonly RunIsolationSlot[];
 }>;
+
+export function awaitsIsolationRetirement(
+  projection: RunIsolationProjection,
+): boolean {
+  return projection.slots.some(
+    ({ retirement }) =>
+      retirement === "active" ||
+      retirement === "pending" ||
+      retirement === "held",
+  );
+}

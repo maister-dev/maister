@@ -17,7 +17,10 @@ import {
 } from "@/lib/authz";
 import { streamAbortSignal } from "@/lib/api/stream-abort-signal";
 import { readRunIsolationProjection } from "@/lib/execution-isolation/run-projection";
-import { RUN_ISOLATION_CHANGED } from "@/lib/execution-isolation/run-projection-contract";
+import {
+  awaitsIsolationRetirement,
+  RUN_ISOLATION_CHANGED,
+} from "@/lib/execution-isolation/run-projection-contract";
 import { authorizePeekRun } from "@/lib/runs/peek-read-model";
 import { getDb } from "@/lib/db/client";
 import { assertCompanyRunReadAccess } from "@/lib/agents/company-run-read-access";
@@ -553,12 +556,7 @@ function canonicalRunEventStream(input: {
               input.run.id,
             );
 
-            followsIsolationRetirement = isolation.slots.some(
-              ({ retirement }) =>
-                retirement === "active" ||
-                retirement === "pending" ||
-                retirement === "held",
-            );
+            followsIsolationRetirement = awaitsIsolationRetirement(isolation);
           }
           if (isolationChanged)
             await authorizePeekRun(input.userId, input.run.id);

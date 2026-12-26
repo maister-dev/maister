@@ -8,7 +8,6 @@ import { getFormatter, getTranslations } from "next-intl/server";
 import { MessageImageAttachments } from "@/components/attachments/message-image-attachments";
 import { RunIsolationInspector } from "@/components/runs/run-isolation-inspector";
 import { buildRunIsolationInspectorLabels } from "@/components/runs/run-isolation-labels";
-import { RunStreamProvider } from "@/components/runs/run-stream-provider";
 import { RunRecoverActions } from "@/components/runs/run-recover-actions";
 import { WorkspaceIntegrityNotice } from "@/components/runs/workspace-integrity-notice";
 import { AssignmentAcceptanceForm } from "@/components/specialist-assignments/assignment-acceptance-form";
@@ -21,12 +20,15 @@ import { AssignmentKnowledge } from "@/components/specialist-assignments/assignm
 import { AssignmentLifecycle } from "@/components/specialist-assignments/assignment-lifecycle";
 import { AssignmentLiveRefresh } from "@/components/specialist-assignments/assignment-live-refresh";
 import { AssignmentStatusPill } from "@/components/specialist-assignments/assignment-status-pill";
+import { AssignmentStreamProvider } from "@/components/specialist-assignments/assignment-stream-provider";
 import { AssignmentWork } from "@/components/specialist-assignments/assignment-work";
 import { StandOperationControls } from "@/components/specialist-assignments/operation-controls";
 import { PageHeader } from "@/components/ui/page-header";
 import { hasActiveGlobalRole, requireActiveSession } from "@/lib/authz";
 import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
 import { isMaisterError } from "@/lib/errors";
+import { awaitsIsolationRetirement } from "@/lib/execution-isolation/run-projection-contract";
+import { isLiveRunStatus } from "@/lib/runs/live-inspector";
 import { loadSpecialistAssignmentDetailView } from "@/lib/specialist-assignments/detail-page-view";
 
 const receiptTime = { dateStyle: "medium", timeStyle: "short" } as const;
@@ -108,7 +110,16 @@ export default async function SpecialistAssignmentPage({
     actor.id ??
     t(`actorKind.${actor.kind}`);
 
-  const primaryLiveRun = live ? (runs.at(0) ?? null) : null;
+  const primaryLiveRun = live
+    ? runs.find((run) => isLiveRunStatus(run.status))
+    : null;
+  const retirementRunIds = runs.flatMap(({ id }) => {
+    const isolation = runIsolationById[id];
+
+    return isolation && awaitsIsolationRetirement(isolation.projection)
+      ? [id]
+      : [];
+  });
   const content = (
     <section className="mx-auto flex w-full max-w-5xl flex-col gap-5">
       <PageHeader
@@ -501,7 +512,9 @@ export default async function SpecialistAssignmentPage({
                       />
                     </div>
                   ))}
-                  {isolation?.projection.slots.length ? (
+                  {isolation &&
+                  (isolation.projection.slots.length ||
+                    primaryLiveRun?.id === run.id) ? (
                     <div className="basis-full pt-2">
                       <RunIsolationInspector
                         canRetryVerification={isolation.canRetryVerification}
@@ -520,14 +533,13 @@ export default async function SpecialistAssignmentPage({
     </section>
   );
 
-  return primaryLiveRun ? (
-    <RunStreamProvider
-      runId={primaryLiveRun.id}
-      runStatus={primaryLiveRun.status}
+  return (
+    <AssignmentStreamProvider
+      assignmentId={assignment.id}
+      liveRunId={primaryLiveRun?.id ?? null}
+      retirementRunIds={retirementRunIds}
     >
       {content}
-    </RunStreamProvider>
-  ) : (
-    content
+    </AssignmentStreamProvider>
   );
 }

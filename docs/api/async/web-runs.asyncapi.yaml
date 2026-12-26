@@ -243,6 +243,12 @@ channels:
         with kind `isolation`. Each tick rechecks current Run and source
         visibility. Refresh the authorized isolation snapshot on ready and
         after each tick. The tick carries only the authorized anchor identity.
+        An optional `isolationAssignment` with `isolation=1` also accepts
+        isolation wakes from Runs visible on that specialist assignment at
+        subscription time. Recheck assignment membership and the affected
+        Run before emitting the same anchor-only tick. Lost access closes
+        the stream with `peek.resync`. The assignment refreshes outstanding
+        retirement snapshots over their individual authorized GET routes.
         *(Implemented — ADR-233)* Project-scoped `private` scratch runs restrict
         peek subscription and `authorizePeekRun` to `created_by_user_id` (even vs
         global admins, failing closed with `404 run_unavailable`), and close /

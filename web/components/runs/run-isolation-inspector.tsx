@@ -18,8 +18,11 @@ import { Button } from "@/components/ui/button";
 import { StatusChip, type StatusChipTone } from "@/components/ui/status-chip";
 import {
   InspectorVisibilityContext,
+  SharedIsolationStreamContext,
   useRunPageStream,
 } from "@/components/runs/run-stream-provider";
+import { awaitsIsolationRetirement } from "@/lib/execution-isolation/run-projection-contract";
+import { subscribeDocumentVisibility } from "@/lib/sse-visibility";
 
 export type RunIsolationInspectorLabels = {
   heading: string;
@@ -101,12 +104,17 @@ export function RunIsolationInspector({
   canRetryVerification = false,
 }: Props): ReactElement | null {
   const visible = useContext(InspectorVisibilityContext);
+  const [documentHidden, setDocumentHidden] = useState(false);
+  const pageStream = useRunPageStream(runId, false);
+  const shared = useContext(SharedIsolationStreamContext);
+  const subscription = shared?.runIds.includes(runId) ? shared : null;
+  const onRetired = subscription?.onRetired;
   const {
     isolationTick = 0,
     status,
     liveness,
     error: streamError,
-  } = useRunPageStream(runId, false);
+  } = subscription?.stream ?? pageStream;
   const initialKey = JSON.stringify(initial);
   const committedContext = useRef({ runId, initialKey });
   const [projection, setProjection] = useState<ProjectionState | null>(null);
@@ -129,10 +137,23 @@ export function RunIsolationInspector({
   const pendingFocusRestore = useRef(false);
 
   const streamDisconnected =
-    status === "closed" &&
-    (liveness === "reconnecting" ||
-      liveness === "disconnected" ||
-      Boolean(streamError));
+    documentHidden ||
+    (status === "closed" &&
+      (liveness === "reconnecting" ||
+        liveness === "disconnected" ||
+        Boolean(streamError)));
+
+  // The stream intentionally closes without a transport error on tab hide.
+  // Invalidate proof even for terminal assignment cards without a live socket.
+  useEffect(
+    () =>
+      subscribeDocumentVisibility({
+        onHide: () => setDocumentHidden(true),
+        onShow: () => setDocumentHidden(false),
+        syncInitialHidden: true,
+      }),
+    [],
+  );
 
   useEffect(() => {
     if (retrying || !pendingFocusRestore.current) return;
@@ -174,6 +195,7 @@ export function RunIsolationInspector({
     readControllerRef.current?.abort();
     readControllerRef.current = null;
     lastAppliedGenRef.current = ++requestGenRef.current;
+    setRetryFeedback(null);
     setProjection((current) => (current?.needsReauth ? current : null));
   }, [runId, initialKey]);
 
@@ -240,6 +262,11 @@ export function RunIsolationInspector({
       }
 
       if (!signal.aborted && generation >= lastAppliedGenRef.current) {
+        if (
+          options.reconnected ||
+          !value?.slots.some((slot) => slot.action === "retry_verification")
+        )
+          setRetryFeedback(null);
         if (startedInitialKey !== committedContext.current.initialKey) {
           if (options.reconnected) {
             lastAppliedGenRef.current = generation;
@@ -287,8 +314,10 @@ export function RunIsolationInspector({
   }
 
   useEffect(() => {
-    if (!visible || status !== "open") return;
+    if (!visible || streamDisconnected) return;
     const reconnected = wasDisconnectedRef.current;
+
+    if (status !== "open" && !(reconnected && liveness === "closed")) return;
     const prevTick =
       lastFetchedTickRef.current?.runId === runId
         ? lastFetchedTickRef.current.tick
@@ -298,7 +327,7 @@ export function RunIsolationInspector({
     if (!reconnected && !tickAdvanced) return;
 
     return startSnapshotRead({ tick: isolationTick, reconnected });
-  }, [isolationTick, runId, status, visible]);
+  }, [isolationTick, liveness, runId, status, streamDisconnected, visible]);
 
   async function handleRetryVerification(
     trigger: HTMLElement | null,
@@ -416,12 +445,26 @@ export function RunIsolationInspector({
         : projection.value
       : initial;
 
+  useEffect(() => {
+    if (
+      evidence &&
+      !awaitsIsolationRetirement(evidence) &&
+      evidence.slots.some((slot) => slot.retirement === "verified")
+    )
+      onRetired?.(runId);
+  }, [evidence, onRetired, runId]);
+
   if (evidence?.slots.length === 0) return null;
 
   const hasRetryableSlot = Boolean(
     evidence?.slots.some((slot) => slot.action === "retry_verification"),
   );
-  const activeFeedback = retryFeedback?.runId === runId ? retryFeedback : null;
+  const activeFeedback =
+    !streamDisconnected &&
+    !projection?.needsReauth &&
+    retryFeedback?.runId === runId
+      ? retryFeedback
+      : null;
 
   return (
     <section

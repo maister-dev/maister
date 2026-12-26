@@ -1,4 +1,5 @@
 import type { Db } from "@/lib/execution-host/db";
+import type { CommandReceiptV2 } from "../../../runtime/command-evidence";
 import type {
   IsolationApplied,
   IsolationCapability,
@@ -10,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { register } from "node:module";
 import { fileURLToPath } from "node:url";
 
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 
 import { isolationCapabilityDigest } from "../../../runtime/execution-isolation";
@@ -28,6 +29,8 @@ import {
 
 import * as schema from "@/lib/db/schema";
 import {
+  agents,
+  agentTurns,
   executionAssignments,
   executionCommands,
   executionHosts,
@@ -35,7 +38,7 @@ import {
   platformRuntimeSettings,
   projects,
   runs,
-  scratchRuns,
+  runSessions,
   workspaces,
 } from "@/lib/db/schema";
 import {
@@ -72,6 +75,7 @@ const capability: IsolationCapability = {
 const capabilityDigest = isolationCapabilityDigest(capability);
 
 type InspectorContext = Readonly<{
+  agentId: string;
   host: Pick<typeof executionHosts.$inferSelect, "id" | "hostKey">;
   project: Pick<typeof projects.$inferSelect, "id" | "isolationRevision">;
   platformRevision: bigint;
@@ -80,7 +84,7 @@ type InspectorContext = Readonly<{
 
 async function seedProtectedCreate(
   db: Db,
-  { host, project, platformRevision, userId }: InspectorContext,
+  { agentId, host, project, platformRevision, userId }: InspectorContext,
 ) {
   const { mintAssignment } = await import("@/lib/execution-host/assignments");
   const { storeCreateIntent } =
@@ -121,9 +125,11 @@ async function seedProtectedCreate(
   await db.insert(runs).values({
     id: runId,
     projectId: project.id,
-    runKind: "scratch",
+    runKind: "agent",
+    agentId,
+    agentWorkspace: "none",
     status: "Pending",
-    flowVersion: "scratch",
+    flowVersion: "agent",
     flowRevision: "manual",
     createdByUserId: userId,
     isolationCaptureVersion: 1,
@@ -150,14 +156,6 @@ async function seedProtectedCreate(
       workspace: null,
     },
   });
-  await db.insert(scratchRuns).values({
-    runId,
-    projectId: project.id,
-    createdByUserId: userId,
-    initialPrompt: "fixture",
-    baseBranch: "main",
-    baseCommit: "abc1234",
-  });
   const assignment = await db.transaction((tx) =>
     mintAssignment(tx, {
       runId,
@@ -166,6 +164,24 @@ async function seedProtectedCreate(
     }),
   );
   const assignmentId = asAssignmentId(assignment.id);
+  const runSessionId = randomUUID();
+  const turnId = randomUUID();
+
+  await db
+    .insert(runSessions)
+    .values({ id: runSessionId, runId, sessionName: "default" });
+  await db.insert(agentTurns).values({
+    id: turnId,
+    runId,
+    ordinal: 0,
+    logicalKey: "initial",
+    variant: "initial",
+    prompt: "Inspect the assigned isolation scope.",
+    state: "claimed",
+    executionAssignmentId: assignmentId,
+    assignmentEpoch: assignment.epoch,
+    runSessionId,
+  });
 
   await db
     .update(executionAssignments)
@@ -241,7 +257,7 @@ async function seedProtectedCreate(
       assignmentEpoch: assignment.epoch,
     },
     payload: {
-      stepId: "scratch",
+      stepId: "agent",
       sessionName: "default",
       executionWorkspaceId: handle,
       executor: { agent: "codex", model: "fixture" },
@@ -254,16 +270,9 @@ async function seedProtectedCreate(
     supersedesCommandId: null,
     sessionFallback: false,
     owner: {
-      variant: "scratch",
-      scratchRunId: runId,
-      turnId: assignmentId,
+      variant: "agent",
+      turnId,
       promptOrdinal: 0,
-    },
-    continuation: {
-      version: 1,
-      kind: "initial",
-      sourceMessageId: null,
-      payload: null,
     },
   });
   const { bindingId } = await db.transaction(async (tx) => {
@@ -291,7 +300,7 @@ async function seedProtectedCreate(
     return { bindingId };
   });
 
-  return { runId, commandId, assignmentId, isolationIntent, bindingId };
+  return { runId, commandId, assignmentId, isolationIntent, bindingId, turnId };
 }
 
 export type ProtectedInspectorSeedCase = {
@@ -421,6 +430,21 @@ async function seedProtectedRunInspectorHistory(
         )
       `);
       const cases: ProtectedInspectorSeedCase[] = [];
+      const agentId = `${projectSlug}:inspector`;
+
+      await db.insert(agents).values({
+        id: agentId,
+        packageName: projectSlug,
+        versionLabel: "v1.0.0",
+        origin: "authored",
+        name: "Protected inspector",
+        description: "Inspect execution isolation without repository access.",
+        workspace: "none",
+        mode: "session",
+        triggers: ["manual"],
+        riskTier: "read_only",
+        sourcePath: "maister-agents/inspector.md",
+      });
 
       for (const status of [
         "requested",
@@ -429,6 +453,7 @@ async function seedProtectedRunInspectorHistory(
         "held",
       ] as const) {
         const created = await seedProtectedCreate(db, {
+          agentId,
           host,
           project: projectRow,
           platformRevision: currentSettings.isolationRevision,
@@ -452,7 +477,7 @@ async function seedProtectedRunInspectorHistory(
             appliedAt: new Date().toISOString(),
           };
 
-          await db.transaction((tx) =>
+          const ack = await db.transaction((tx) =>
             applyCreateAck(tx, {
               runId,
               commandId,
@@ -467,6 +492,8 @@ async function seedProtectedRunInspectorHistory(
               },
             }),
           );
+          if (ack !== "applied")
+            throw new Error("Protected agent create ACK was not applied");
           if (status === "verified") {
             await db
               .update(executionIsolationBindings)
@@ -498,6 +525,10 @@ async function seedProtectedRunInspectorHistory(
             .where(eq(executionIsolationBindings.id, bindingId));
         }
         await db
+          .update(agentTurns)
+          .set({ state: "superseded", completedAt: new Date() })
+          .where(eq(agentTurns.id, created.turnId));
+        await db
           .update(runs)
           .set({ status: "Done", endedAt: new Date() })
           .where(eq(runs.id, runId));
@@ -524,7 +555,112 @@ async function seedProtectedRunInspectorHistory(
   });
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+/** Re-enter the production receipt fold after the browser has subscribed. */
+async function retireHeldAgent(
+  projectSlug: string,
+  runId: string,
+): Promise<void> {
+  const { createReceiptRequestDigest, normalizeCommandReceiptV2 } =
+    await import("@/lib/execution-host/command-receipt");
+  const { readCreateIntent } =
+    await import("@/lib/execution-host/create-intent");
+  const { foldSessionIsolationRetirement } =
+    await import("@/lib/execution-host/isolation-retirement");
+
+  if (!/^e2e-protected-inspector-[a-f0-9]{20}$/.test(projectSlug))
+    throw new Error("Invalid inspector project namespace");
+  await withE2EDb(async (pool) => {
+    const root = drizzle(pool, { schema });
+
+    await root.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
+      const [held] = await tx
+        .select({
+          command: executionCommands,
+          binding: executionIsolationBindings,
+        })
+        .from(executionCommands)
+        .innerJoin(
+          executionIsolationBindings,
+          eq(executionIsolationBindings.commandId, executionCommands.id),
+        )
+        .innerJoin(runs, eq(runs.id, executionCommands.runId))
+        .innerJoin(projects, eq(projects.id, runs.projectId))
+        .where(
+          and(
+            sql`current_database() = 'maister_e2e'`,
+            eq(projects.slug, projectSlug),
+            eq(runs.id, runId),
+            eq(runs.runKind, "agent"),
+            eq(executionIsolationBindings.state, "held"),
+          ),
+        );
+
+      if (!held?.binding.executionId)
+        throw new Error(
+          "Missing held agent execution in the disposable database",
+        );
+      const { command, binding } = held;
+      const { envelope, intent } = readCreateIntent(command, STUB_HOST_KEY);
+      const admitted = intent.isolationIntent;
+
+      if (!admitted) throw new Error("Expected protected agent create intent");
+      const receipt = normalizeCommandReceiptV2({
+        receiptVersion: 2,
+        commandId: command.id,
+        kind: "session.create",
+        hostKey: STUB_HOST_KEY,
+        runId,
+        assignmentId: command.executionAssignmentId,
+        assignmentEpoch: command.assignmentEpoch,
+        hostSessionId: null,
+        requestSchema: "maister.command.request.v2",
+        requestSha256: createReceiptRequestDigest(envelope),
+        receivedAt: command.createdAt.toISOString(),
+        phase: "completed",
+        httpStatus: 201,
+        terminal: {
+          outcomeVersion: 2,
+          status: "succeeded",
+          eventId: randomUUID(),
+          streamId: randomUUID(),
+          sequence: "1",
+          result: { retired: true },
+          error: null,
+        },
+        isolationRetirement: {
+          version: 1,
+          owner: admitted.owner,
+          target: admitted.target,
+          policyDigest: admitted.policyDigest,
+          executionId: held.binding.executionId,
+          reason: "scope_empty",
+          evidenceDigest: "d".repeat(64),
+          observedAt: new Date().toISOString(),
+        },
+      } satisfies CommandReceiptV2);
+      const outcome = await foldSessionIsolationRetirement(tx, {
+        host: {
+          id: binding.executionHostId,
+          hostKey: STUB_HOST_KEY,
+          storeId: STUB_STORE_ID,
+        },
+        commandId: command.id,
+        receipt,
+      });
+
+      if (outcome !== "retired")
+        throw new Error(`Unexpected retirement outcome: ${outcome}`);
+    });
+  });
+}
+
+if (
+  process.argv[1] === fileURLToPath(import.meta.url) &&
+  process.argv[2] === "--retire-agent"
+) {
+  await retireHeldAgent(process.argv[3]!, process.argv[4]!);
+} else if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [namespace, userId] = process.argv.slice(2);
 
   if (!namespace || !/^[a-f0-9]{20}$/.test(namespace) || !userId) {

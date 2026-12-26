@@ -24301,6 +24301,15 @@ paths:
           required: false
           description: Include content-free isolation invalidations for the authorized anchor Run. Refresh the Run isolation snapshot on reconnect.
           schema: { type: string, enum: ["1"] }
+        - name: isolationAssignment
+          in: query
+          required: false
+          description: |
+            Requires isolation=1. The anchor must belong to the currently readable
+            specialist assignment. Visible linked Runs share the anchor's isolation
+            tick. Recheck the assignment and affected Run before delivery.
+            An unavailable assignment or unrelated anchor returns 404.
+          schema: { type: string, minLength: 1, maxLength: 128 }
         - name: graph
           in: query
           required: false

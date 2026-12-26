@@ -4,7 +4,12 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 
-import { test as base, expect, type Page } from "@playwright/test";
+import {
+  test as base,
+  expect,
+  type Page,
+  type Request,
+} from "@playwright/test";
 import { z } from "zod";
 
 import { singleValue, withE2EDb } from "./_seed/db";
@@ -305,6 +310,24 @@ test("E2E-ISO-11 protected history isolated invocation", async ({
       await page
         .context()
         .addCookies([{ name: "NEXT_LOCALE", value: "ru", url: baseURL! }]);
+      const streams: string[] = [];
+      const trackStream = (request: Request): void => {
+        if (
+          request.resourceType() === "eventsource" &&
+          new URL(request.url()).pathname.startsWith(`/api/runs/${runId}/`)
+        )
+          streams.push(request.url());
+      };
+      const readSnapshot = () =>
+        page.waitForResponse(
+          (res) =>
+            new URL(res.url()).pathname === `/api/runs/${runId}/isolation` &&
+            res.request().method() === "GET" &&
+            res.ok(),
+        );
+      const initialSnapshot = status === "held" ? readSnapshot() : null;
+
+      if (status === "held") page.on("request", trackStream);
       await page.reload();
       const russianMain = visibleMain(page);
 
@@ -350,6 +373,9 @@ test("E2E-ISO-11 protected history isolated invocation", async ({
 
       // Exercise RU retry click + SSE replay retiring the held binding live.
       if (status === "held") {
+        await initialSnapshot;
+        expect(streams).toHaveLength(1);
+        expect(new URL(streams[0]!).searchParams.get("isolation")).toBe("1");
         const ruRetryButton = russian.getByRole("button", {
           name: "Повторить проверку",
           exact: true,
@@ -374,32 +400,18 @@ test("E2E-ISO-11 protected history isolated invocation", async ({
         );
         await expect(ruRetryButton).toBeFocused();
 
-        await withE2EDb(async (pool) => {
-          const client = await pool.connect();
+        const settled = readSnapshot();
 
-          try {
-            await client.query("BEGIN");
-            await client.query("SET LOCAL maister.isolation_writer = 'v1'");
-            await client.query(
-              `UPDATE execution_isolation_bindings
-                  SET state = 'retired',
-                      hold_reason = NULL,
-                      retirement_kind = 'scope_empty',
-                      retirement_digest = $2,
-                      physical_retired_at = now(),
-                      next_retry_at = NULL
-                WHERE run_id = $1`,
-              [runId, "d".repeat(64)],
-            );
-            await client.query(
-              `SELECT pg_notify('maister_run_inspector',
-                 jsonb_build_object('kind', 'isolation', 'runId', $1::text, 'sharedRoot', NULL)::text)`,
-              [runId],
-            );
-            await client.query("COMMIT");
-          } finally {
-            client.release();
-          }
+        await promisify(execFile)(process.execPath, [
+          "--import",
+          "tsx",
+          "e2e/_seed/protected-run-inspector.ts",
+          "--retire-agent",
+          seedState.projectSlug,
+          runId,
+        ]);
+        expect(await (await settled).json()).toMatchObject({
+          isolation: { slots: [{ retirement: "verified", action: null }] },
         });
         await expect(
           russian.getByText("Завершение изолированной среды подтверждено", {
@@ -409,6 +421,9 @@ test("E2E-ISO-11 protected history isolated invocation", async ({
         await expect(
           russian.getByRole("button", { name: "Повторить проверку" }),
         ).toHaveCount(0);
+        await expect(russian.getByRole("status")).toHaveCount(0);
+        expect(streams).toHaveLength(1);
+        page.off("request", trackStream);
       }
     }
   } finally {

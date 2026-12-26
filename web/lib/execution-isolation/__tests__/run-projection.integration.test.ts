@@ -37,6 +37,7 @@ import {
 } from "@/lib/db/schema";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { mintAssignment } from "@/lib/execution-host/assignments";
+import { holdClaimedIsolationRetirement } from "@/lib/execution-host/isolation-retirement";
 import { storeCreateIntent } from "@/lib/execution-host/create-intent";
 import { redactPayload } from "@/lib/execution-host/redact";
 import { persistSessionIsolation } from "@/lib/execution-host/session-isolation";
@@ -48,6 +49,7 @@ import {
 import { readRunIsolationProjection } from "@/lib/execution-isolation/run-projection";
 import { readRunIsolationProjectionForViewer } from "@/lib/execution-isolation/run-projection-access";
 import { getRunDetail } from "@/lib/queries/run";
+import { notifyRunIsolationChanged } from "@/lib/runs/peek-wake";
 import { readAssignmentRunsIsolation } from "@/lib/specialist-assignments/workspace-view";
 import {
   seedLocalHost,
@@ -63,7 +65,21 @@ import {
 import { insertActivePrincipal } from "@/test-support/active-principal";
 import { seedCompanySpecialistPackage } from "@/test-support/remote-company";
 
-vi.mock("@/lib/db/client", () => ({ getDb: () => database.db }));
+const session = vi.hoisted(() => ({ id: "" }));
+
+vi.mock("@/lib/authz", async (original) => ({
+  ...(await original<typeof import("@/lib/authz")>()),
+  requireActiveSession: async () => session,
+}));
+vi.mock("@/lib/db/client", async (original) => ({
+  ...(await original<typeof import("@/lib/db/client")>()),
+  getDb: () => database.db,
+  createDbNotificationClient: async () => {
+    const { Client } = await import("pg");
+
+    return new Client({ connectionString: database.databaseUrl });
+  },
+}));
 
 function slotAlias(runId: string, internalSlotKey: string): string {
   const alias = createHash("sha256")
@@ -1214,15 +1230,61 @@ it("R2-17 authorizes and projects real projectless company specialist and compan
       ],
     });
 
-    // Transition binding to held and verify operator vs read-only viewer vs outsider via
-    // the exact specialist-assignments/[assignmentId] page loader.
+    const { GET: subscribe } =
+      await import("@/app/api/runs/[runId]/peek/stream/route");
+    const openAssignment = (assignmentId: string) =>
+      subscribe(
+        new Request(
+          `http://localhost/api/runs/${specReserved.runId}/peek/stream?isolation=1&isolationAssignment=${assignmentId}`,
+        ),
+        { params: Promise.resolve({ runId: specReserved.runId }) },
+      );
+
+    session.id = viewerUser.id;
+    expect((await openAssignment(flowAssignment.assignmentId)).status).toBe(
+      404,
+    );
+    const stream = await openAssignment(specialistAssignment.assignmentId);
+
+    expect(stream.status).toBe(200);
+    const reader = stream.body!.getReader();
+
+    onTestFinished(async () => {
+      await reader.cancel();
+    });
+    const frame = async (): Promise<unknown> => {
+      const { done, value } = await reader.read();
+
+      if (done) throw new Error("Assignment stream ended before expected wake");
+
+      return JSON.parse(new TextDecoder().decode(value).replace(/^data: /, ""));
+    };
+
+    expect(await frame()).toMatchObject({
+      type: "peek.ready",
+      anchorRunId: specReserved.runId,
+    });
+    const claimToken = randomUUID();
+
     await db
       .update(executionIsolationBindings)
       .set({
-        state: "held",
-        holdReason: "receipt_unavailable",
+        claimToken,
+        claimExpiresAt: new Date(Date.now() + 60_000),
       })
       .where(eq(executionIsolationBindings.id, bindingId));
+    await notifyRunIsolationChanged(db, flowReserved.runId);
+    await holdClaimedIsolationRetirement(db, {
+      bindingId,
+      claimToken,
+      holdReason: "receipt_unavailable",
+      now: new Date(),
+    });
+    expect(await frame()).toEqual({
+      type: "inspector.changed",
+      kind: "isolation",
+      runId: specReserved.runId,
+    });
 
     const ownerStub = { owner: { kind: "company" as const, companyId: company.id } };
     const runIds = [specReserved.runId, flowReserved.runId];
@@ -1357,6 +1419,9 @@ it("R2-17 authorizes and projects real projectless company specialist and compan
     );
 
     expect(revokedViewerViews[specReserved.runId]).toBeUndefined();
+    await notifyRunIsolationChanged(db, specReserved.runId);
+    expect(await frame()).toEqual({ type: "peek.resync", reason: "transport" });
+    expect((await reader.read()).done).toBe(true);
   } finally {
     await rm(pkg.tmpDir, { recursive: true, force: true });
   }

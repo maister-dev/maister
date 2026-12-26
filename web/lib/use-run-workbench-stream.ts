@@ -70,7 +70,13 @@ export function useRunWorkbenchStream(
     graph = false,
     inspector = true,
     isolation = false,
-  }: { graph?: boolean; inspector?: boolean; isolation?: boolean } = {},
+    isolationAssignment,
+  }: {
+    graph?: boolean;
+    inspector?: boolean;
+    isolation?: boolean;
+    isolationAssignment?: string;
+  } = {},
 ): WorkbenchStream {
   const [prevChannel, setPrevChannel] = useState({ anchor, selected });
   const [state, setState] = useState<WorkbenchState>(() =>
@@ -144,6 +150,8 @@ export function useRunWorkbenchStream(
       if (inspector) query.set("inspector", "1");
       if (graph) query.set("graph", "1");
       if (isolation) query.set("isolation", "1");
+      if (isolationAssignment)
+        query.set("isolationAssignment", isolationAssignment);
       const es = new EventSource(
         `/api/runs/${encodeURIComponent(anchor)}/peek/stream?${query}`,
       );
@@ -316,7 +324,15 @@ export function useRunWorkbenchStream(
       clearTimer();
       closeActive();
     };
-  }, [anchor, selected, connection, graph, inspector, isolation]);
+  }, [
+    anchor,
+    selected,
+    connection,
+    graph,
+    inspector,
+    isolation,
+    isolationAssignment,
+  ]);
 
   return useMemo(() => {
     const shared = {
