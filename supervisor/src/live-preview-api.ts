@@ -144,11 +144,11 @@ export function registerLivePreviewApi(app: FastifyInstance, state: HostState, w
                   truncated: grant.truncated,
                   rejectedReason: grant.rejectedReason ?? null,
                 },
-                "live-preview-permission-grant-refused",
+                "[FIX] live-preview-permission-grant-refused",
               );
               throw refusal(
                 grant.truncated
-                  ? "Live preview workspace exceeded the maximum permission normalization entry limit"
+                  ? "Live preview workspace exceeded the permission normalization depth or entry limit"
                   : grant.rejectedReason === "multiply_linked_file"
                     ? "Live preview workspace contains a multiply linked file"
                     : "Live preview workspace failed permission confinement checks",

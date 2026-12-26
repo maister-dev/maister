@@ -287,7 +287,7 @@ const MAX_PREVIEW_PERMISSION_WALK_DEPTH = 128;
 export type LinuxPreviewPermissionGrantResult = Readonly<{
   granted: boolean;
   truncated: boolean;
-  rejectedReason?: "multiply_linked_file" | "ancestor_changed";
+  rejectedReason?: "multiply_linked_file" | "ancestor_changed" | "permission_io";
 }>;
 
 /**
@@ -314,6 +314,7 @@ export async function grantLinuxPreviewReadAccess(
   if (!opts?.force && process.platform !== "linux")
     return { granted: false, truncated: false };
   const euid = process.geteuid?.();
+  const ioFailure = { granted: false, truncated: false, rejectedReason: "permission_io" } as const;
   const maxEntries = opts?.maxEntries ?? MAX_PREVIEW_PERMISSION_WALK_ENTRIES;
   const useProcSelfFd = process.platform === "linux";
   const dirFlags =
@@ -584,7 +585,7 @@ export async function grantLinuxPreviewReadAccess(
             entries = await readdir(dirPath);
           }
         } catch {
-          continue;
+          return ioFailure;
         }
 
         for (const name of entries) {
@@ -601,52 +602,23 @@ export async function grantLinuxPreviewReadAccess(
           }
           visited++;
 
-          let entryHandle;
+          const childPath = useProcSelfFd
+            ? `/proc/self/fd/${dirHandle.fd}/${name}`
+            : join(dirPath, name);
+          const childLink = await lstat(childPath, { bigint: true });
 
-          try {
-            if (useProcSelfFd) {
-              entryHandle = await open(
-                `/proc/self/fd/${dirHandle.fd}/${name}`,
-                openFlags,
-              );
-            } else {
-              const childPath = join(dirPath, name);
-              const childLink = await lstat(childPath, { bigint: true });
-
-              if (childLink.isSymbolicLink()) continue;
-              const liveDirReal = await realpath(dirPath);
-
-              if (liveDirReal !== expectedDirRealPath) {
-                return {
-                  granted: false,
-                  truncated: false,
-                  rejectedReason: "ancestor_changed",
-                };
-              }
-              entryHandle = await open(childPath, openFlags);
-              const openedInfo = await entryHandle.stat({ bigint: true });
-
-              if (
-                openedInfo.dev !== childLink.dev ||
-                openedInfo.ino !== childLink.ino
-              ) {
-                await entryHandle.close();
-
-                return {
-                  granted: false,
-                  truncated: false,
-                  rejectedReason: "ancestor_changed",
-                };
-              }
-            }
-          } catch {
-            // Skips symlinks (ELOOP), vanished entries (ENOENT), or inaccessible/special nodes.
-            continue;
-          }
+          // Never open special nodes. Keep O_NOFOLLOW and compare the pinned
+          // inode as the entry can change between lstat and open.
+          if (!childLink.isDirectory() && !childLink.isFile()) continue;
+          if (!useProcSelfFd && await realpath(dirPath) !== expectedDirRealPath)
+            return { granted: false, truncated: false, rejectedReason: "ancestor_changed" };
+          const entryHandle = await open(childPath, openFlags);
 
           try {
             const info = await entryHandle.stat({ bigint: true });
 
+            if (info.dev !== childLink.dev || info.ino !== childLink.ino)
+              return { granted: false, truncated: false, rejectedReason: "ancestor_changed" };
             if (info.dev !== rootDev || info.isSymbolicLink()) continue;
             if (euid !== undefined && Number(info.uid) !== euid) continue;
             const mode = Number(info.mode) & 0o7777;
@@ -655,12 +627,12 @@ export async function grantLinuxPreviewReadAccess(
               const target = ((mode & 0o0777) & ~0o022) | 0o055;
 
               if (mode !== target) await entryHandle.chmod(target);
-              if (dir.segments.length < MAX_PREVIEW_PERMISSION_WALK_DEPTH) {
-                queue.push({
-                  segments: [...dir.segments, name],
-                  inos: [...dir.inos, info.ino],
-                });
-              }
+              if (dir.segments.length >= MAX_PREVIEW_PERMISSION_WALK_DEPTH)
+                return { granted: true, truncated: true };
+              queue.push({
+                segments: [...dir.segments, name],
+                inos: [...dir.inos, info.ino],
+              });
             } else if (info.isFile()) {
               if (info.nlink !== 1n) {
                 return {
@@ -675,8 +647,6 @@ export async function grantLinuxPreviewReadAccess(
 
               if (mode !== target) await entryHandle.chmod(target);
             }
-          } catch {
-            continue;
           } finally {
             await entryHandle.close();
           }
@@ -688,6 +658,9 @@ export async function grantLinuxPreviewReadAccess(
     }
 
     return { granted: true, truncated };
+  } catch (error) {
+    if (error instanceof Error && "code" in error) return ioFailure;
+    throw error;
   } finally {
     if (rootHandle) await rootHandle.close().catch(() => {});
     await parentHandle.close().catch(() => {});

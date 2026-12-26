@@ -4,6 +4,7 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  open,
   rename,
   rm,
   stat,
@@ -14,7 +15,7 @@ import { createServer, type RequestListener, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   isLivePreviewStatReadableByContainer,
@@ -56,6 +57,22 @@ async function listenUnix(handler: RequestListener): Promise<string> {
 }
 
 describe("requestUnixHttp (F15 live preview readiness & buffering)", () => {
+  it("encodes Unicode readiness routes once and preserves encoded query delimiters", async () => {
+    const requests: string[] = [];
+    const socketPath = await listenUnix((req, res) => {
+      requests.push(req.url!);
+      res.end();
+    });
+    const encoded = "/%D0%B4%D0%B0?%D0%BC=%D0%BD%26%3D";
+
+    for (const path of ["/да?м=н%26%3D", encoded]) {
+      await requestUnixHttp({
+        socketPath, path, method: "GET", headersOnly: true, signal: AbortSignal.timeout(2000),
+      });
+    }
+    expect(requests).toEqual([encoded, encoded]);
+  });
+
   it("resolves headersOnly readiness probes immediately on streaming responses without waiting for EOF", async () => {
     let serverClosedResolve!: () => void;
     const serverClosed = new Promise<void>((resolve) => {
@@ -308,6 +325,45 @@ describe("R2-07 Linux live preview container readability under UMask=0077", () =
     expect((await stat(join(managedWorktree, "top.txt"))).mode & 0o777).toBe(
       0o644,
     );
+  });
+
+  it("reports a truncated grant when the directory depth prevents inspecting a file", async () => {
+    const root = await mkdtemp(join(tmpdir(), "maister-lp-depth-"));
+
+    tempDirs.push(root);
+    const worktree = join(root, "worktree");
+    const deep = join(worktree, "d/".repeat(129));
+    await mkdir(deep, { recursive: true, mode: 0o700 });
+    await writeFile(join(deep, "private.html"), "deep", { mode: 0o600 });
+    const result = await grantLinuxPreviewReadAccess(worktree, { force: true });
+
+    expect(result.truncated).toBe(true);
+  });
+
+  it("refuses a partial grant when a pinned file cannot be made readable", async () => {
+    const root = await mkdtemp(join(tmpdir(), "maister-lp-chmod-"));
+
+    tempDirs.push(root);
+    const worktree = join(root, "worktree");
+    await mkdir(worktree);
+    await chmod(worktree, 0o755);
+    const file = join(worktree, "private.html");
+    await writeFile(file, "private", { mode: 0o600 });
+    const handle = await open(file);
+    const prototype: typeof handle = Object.getPrototypeOf(handle);
+    await handle.close();
+    const denied = vi.spyOn(prototype, "chmod").mockRejectedValueOnce(
+      Object.assign(new Error("read-only filesystem"), { code: "EROFS" }),
+    );
+
+    try {
+      const result = await grantLinuxPreviewReadAccess(worktree, { force: true });
+
+      expect(result).toEqual({ granted: false, truncated: false, rejectedReason: "permission_io" });
+      expect((await stat(file)).mode & 0o777).toBe(0o600);
+    } finally {
+      denied.mockRestore();
+    }
   });
 
   it("R4-02: rejects multiply linked files without broadening the linked host inode", async () => {

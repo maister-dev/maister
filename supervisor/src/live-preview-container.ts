@@ -207,11 +207,12 @@ export function requestUnixHttp(input: {
     if (input.body !== undefined && !("content-length" in headers)) {
       headers["content-length"] = String(input.body.byteLength);
     }
+    const target = new URL(input.path, "http://localhost");
     const req = httpRequest(
       {
         agent: false,
         socketPath: input.socketPath,
-        path: input.path,
+        path: target.pathname + target.search,
         method: input.method,
         headers,
         signal: input.signal,
