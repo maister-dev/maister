@@ -14,8 +14,8 @@ import {
   workspaces,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { requiresIsolation } from "@/lib/execution-host/operation-demand";
 import { configuredSelectedExecutionEndpoint } from "@/lib/execution-host/selected-endpoint";
+import { requiresIsolation } from "@/lib/execution-isolation/policy-helpers";
 
 type AgentFacadeToolset =
   | "project-run"
