@@ -4,7 +4,6 @@ import {
   chmod,
   copyFile,
   mkdir,
-  readFile,
   rename,
   rm,
   stat,
@@ -50,7 +49,17 @@ async function ensureCompiled(input: {
     .update("\0")
     .update(input.flags.join("\0"));
 
-  for (const source of sources) hash.update("\0").update(await readFile(source));
+  // Hash each translation unit after clang resolves its transitive includes.
+  // Linker flags such as -lbsm are unused only during preprocessing.
+  for (const source of sources) {
+    const { stdout } = await execute(
+      input.compiler,
+      [...input.flags, "-E", "-P", "-Qunused-arguments", source],
+      { timeout: input.timeoutMs, encoding: "buffer", maxBuffer: 16 * 1024 * 1024 },
+    );
+
+    hash.update("\0").update(stdout);
+  }
   const digest = hash.digest("hex");
 
   const existing = inFlight.get(digest);

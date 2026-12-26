@@ -45,6 +45,38 @@ after(() => {
   if (root !== undefined) rmSync(root, { recursive: true });
 });
 
+test("the shared native cache recompiles when only a transitive header changes", () => {
+  const entry = join(root, "cache-test.c");
+  const header = join(root, "value.h");
+  const helper = source("./darwin-test-binaries.ts");
+  const cache = join(root, "cache");
+  writeFileSync(entry, '#include "wrapper.h"\nint main(void) { return VALUE; }\n');
+  writeFileSync(join(root, "wrapper.h"), '#include "value.h"\n');
+
+  function build() {
+    const script = `
+      const { compileDarwinBinary } = require(process.argv[1]);
+      compileDarwinBinary({ source: process.argv[2] }).then(path => process.stdout.write(path));
+    `;
+    const result = spawnSync(process.execPath, ["--import", "tsx", "-e", script, helper, entry], {
+      env: { ...process.env, MAISTER_DARWIN_TEST_BINARY_CACHE_DIR: cache },
+      encoding: "utf8", timeout: 20_000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  }
+
+  writeFileSync(header, "#define VALUE 1\n");
+  const first = build();
+  assert.equal(spawnSync(first).status, 1);
+  assert.equal(build(), first);
+  writeFileSync(header, "#define VALUE 2\n");
+  const changed = build();
+  assert.equal(spawnSync(changed).status, 2);
+  assert.notEqual(changed, first);
+});
+
 function compile(input, output) {
   const result = spawnSync(
     "/usr/bin/xcrun",

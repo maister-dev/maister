@@ -774,14 +774,9 @@ async function startProbe(
   } catch (cause) {
     try {
       await dispose();
-      // A cancelled session can release its pending owner only after exclusive
-      // channel allocation, successful service cleanup and no launchd attempt.
-      if (
-        !bootstrapAttempted &&
-        owned?.output === "session" &&
-        deadline?.signal.aborted &&
-        cause === deadline.signal.reason
-      )
+      // Exclusive channel allocation succeeded before this try block. After
+      // complete cleanup, absence of a bootstrap attempt proves no launch.
+      if (!bootstrapAttempted && owned?.output === "session")
         owned.owner.lifecycle?.recordPreflightNoStart?.(owned.owner);
     } catch (cleanup) {
       throw new AggregateError(

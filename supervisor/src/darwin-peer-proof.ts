@@ -56,26 +56,26 @@ async function bindPeers(
   proofLifetime: () => AbortSignal,
 ): Promise<DarwinScopePeers> {
   const { verifier, monitorPid, inspectMonitor, signal } = input;
-  const binding = proofLifetime();
-
-  binding.throwIfAborted();
+  // Registration runs behind the launch gate. Its owner revokes the service
+  // on Stop or deadline expiry. Only subsequent requests get a per-peer budget.
+  signal.throwIfAborted();
   if (
     process.platform !== "darwin" ||
     !Number.isSafeInteger(monitorPid) ||
     monitorPid <= 1 ||
-    (await inspect(binding)) !== monitorPid
+    (await inspect(signal)) !== monitorPid
   )
     throw unavailable();
   const binary = await verifyExecutableIdentity(verifier.path, verifier);
   const { stdout } = await execute(binary, ["monitor", String(monitorPid)], {
     env: {},
-    signal: binding,
+    signal,
     killSignal: "SIGKILL",
     maxBuffer: 64,
   });
   const identity = /^([1-9][0-9]{0,9}) ([1-9][0-9]{0,19})\n$/u.exec(stdout);
 
-  if (!identity || (await inspect(binding)) !== monitorPid) throw unavailable();
+  if (!identity || (await inspect(signal)) !== monitorPid) throw unavailable();
   signal.throwIfAborted();
   const [, generation, coalition] = identity;
 

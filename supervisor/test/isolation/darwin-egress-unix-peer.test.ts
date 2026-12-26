@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { captureDarwinExecutableIdentity } from "../../src/darwin-executable-identity";
-import { bindDarwinPrivateGate } from "../../src/darwin-peer-proof";
+import { bindDarwinPrivateGate, bindDarwinScopePeers } from "../../src/darwin-peer-proof";
 import { compileDarwinBinary } from "./darwin-test-binaries";
 
 const execute = promisify(execFile);
@@ -174,23 +174,40 @@ test(
         signal: lifetime.signal,
         channels: { control, io, errors },
       };
-      let firstInspection = true;
-      const pinned = await bindDarwinPrivateGate({
+      const startup = AbortSignal.any([lifetime.signal, AbortSignal.timeout(8000)]);
+      // Both gate and service registration can encounter the same slow launchd inspection.
+      const initialInspection = delay(1700, binding.monitorPid);
+      const slowBinding = {
         ...binding,
-        signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(8000)]),
-        async inspectMonitor() {
-          if (firstInspection) {
-            firstInspection = false;
-            // A slow launchd inspection consumes startup time, not an egress request.
-            await delay(1700);
-          }
-
-          return binding.monitorPid;
-        },
-      });
+        signal: startup,
+        inspectMonitor: () => initialInspection,
+      };
+      let stallRequests = false;
+      const [pinned, services] = await Promise.all([
+        bindDarwinPrivateGate(slowBinding),
+        bindDarwinScopePeers({
+          ...slowBinding,
+          inspectMonitor: () => stallRequests ? delay(1700, binding.monitorPid) : initialInspection,
+        }),
+      ]);
 
       assert.equal(pinned.coalitionId, coalition);
       await pinned.confirm();
+      assert.equal(services.coalitionId, coalition);
+      assert.equal(await services.unix(descendant, lifetime.signal), true);
+      stallRequests = true;
+      await Promise.all([services.tcp, services.unix].map((prove) =>
+        assert.rejects(prove(descendant, lifetime.signal), /Cannot confirm the native workload scope/u),
+      ));
+      assert.equal(startup.aborted, false);
+      const cancelled = new AbortController();
+      const pendingBind = bindDarwinScopePeers({
+        ...binding,
+        signal: cancelled.signal,
+        inspectMonitor: () => new Promise(() => {}),
+      });
+      cancelled.abort();
+      await assert.rejects(pendingBind, /Cannot confirm the native workload scope/u);
       for (const channel of ["control", "io", "errors"] as const) {
         await assert.rejects(
           bindDarwinPrivateGate({

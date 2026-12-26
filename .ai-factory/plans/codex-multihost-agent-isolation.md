@@ -1,10 +1,10 @@
 # Coding agent isolation on assigned execution hosts
 
-**Branch** `codex/multihost-agent-isolation` · **Created** 2026-12-20 · **Reviewed** 2026-12-26 · **Current base** `a96ab9c77991d1049f3794a23b819ae0cea9a524` (master with R1, R2 and R4)
+**Branch** `codex/multihost-agent-isolation` · **Created** 2026-12-20 · **Reviewed** 2026-12-26 · **Current base** `1e4f228a0bf3a43da15712654a8e448a57fddbb8` (master with R1, R2 and R4)
 
 **Status** Implementation in progress. Start with macOS. Linux has an independent implementation and acceptance phase. Checkboxes record verified tasks. The SDD and TDD rules below apply to all 44 tasks.
 
-**Integration order.** [PR #80](https://github.com/maister-dev/maister/pull/80) brought in AI output repair, ADR-252, PostgreSQL 0544 and Flow 3.18.0. Master `32d7f9cf2` includes the R1 test infrastructure. Master `a96ab9c77` includes R2 and R4 through [PR #82](https://github.com/maister-dev/maister/pull/82) and [PR #83](https://github.com/maister-dev/maister/pull/83). The isolation stack carries the commits above the former R4 base `6f8f180d1`. Review isolation with `git --no-pager diff master...HEAD`. Recheck numbering, the test inventory, contracts and candidate evidence before merging isolation.
+**Integration order.** [PR #80](https://github.com/maister-dev/maister/pull/80) brought in AI output repair, ADR-252, PostgreSQL 0544 and Flow 3.18.0. Master `32d7f9cf2` includes the R1 test infrastructure. Master `a96ab9c77` includes R2 and R4 through [PR #82](https://github.com/maister-dev/maister/pull/82) and [PR #83](https://github.com/maister-dev/maister/pull/83). The isolation stack carries the commits above the former R4 base `6f8f180d1`. The follow-up merge `87b26d651` includes the common Run-before-host lock order for HITL idle and wait claims. Both the direct lock check and the interactive regression remain. All 65 HITL and state-transition checks passed. Review isolation with `git --no-pager diff master...HEAD`. Recheck numbering, the test inventory, contracts and candidate evidence before merging isolation.
 
 **R1 test ownership.** Use individual PostgreSQL clones for independent cases and register transport and process cleanup ahead of clone disposal. The inspector has a dedicated authenticated Playwright project. The external integration gate checks both packaged transports, including the three isolation journeys per transport. Native Darwin and Linux suites have explicit owners outside normal Vitest discovery. Collection alone does not qualify a host.
 
@@ -23,6 +23,9 @@
 | F6 | Missing setup output and a conflicting completion marker lost confirmed retirement. Both now reject without publishing, preserve the original native proof across restart and leave a foreign marker alone. All 28 setup and receipt cases passed. |
 | F15 | Successful and failed protected Flow installs previously retained trees after release. Verified disposition now removes private setup data and mutexes for that workspace generation. Four native and seven release cases passed. Older flat directories cannot prove generation ownership and remain fenced. |
 | F7 | The Unix relay returned gzip bytes without encoding and admitted an oversized decoded body. Streaming gzip, deflate and Brotli decoding now bounds wire and decoded bytes separately. Thirteen unit and seven integration cases passed. |
+| F11 | A 1.7 s monitor inspection failed initial peer registration at 1.5 s. Service registration now uses the owner lifetime. Later requests retain their per-peer budget. Cancellation and slow registration are tested separately. |
+| F12 | An oversized socket before bootstrap left an accepted receipt and a hold across restart. Exclusive allocation, no attempted bootstrap and successful cleanup now produce no_start. The regression checks actual hold records, replay, reopen and compaction. A legacy releaseWorkspace refusal alone cannot establish a hold on ownWorktree. |
+| F13 | A header-only edit previously reused a stale test binary. Hashing preprocessed translation units covers transitive headers. Three distinct compiler clients now observe the edit. The four focused Darwin suites passed 42 cases on Node 24. |
 
 ### Review of the direct master rebase
 

@@ -51,6 +51,7 @@ import { captureDarwinExecutableIdentity } from "../../src/darwin-executable-ide
 import { captureDarwinMcpShim } from "../../src/darwin-owned-mcp";
 import { openHostState, workspaceProjectBindingDigest } from "../../src/host-state";
 import { DEFAULT_KILL_GRACE_MS } from "../../src/http-api/types";
+import { workspaceIsolationKey } from "../../src/isolation-store";
 import { ProtectedSessionCreateResultSchema } from "../../src/runtime-events";
 import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root";
 import { executeWorkspaceGit, repositoryGitPolicy } from "../../src/workspace-source";
@@ -147,6 +148,7 @@ for (const scenario of [
   "checkpoint across supervisor boots",
   "explicit fresh fallback after rejected resume",
   "before native start",
+  "overlong gate socket before bootstrap",
   "after handshake",
   "Stop before launchd bootstrap",
   "Stop in an unknown driver",
@@ -162,12 +164,14 @@ for (const scenario of [
       const freshFallback =
         scenario === "explicit fresh fallback after rejected resume";
       const coldStop = scenario === "Stop before cold gate connection";
+      const longSocket = scenario === "overlong gate socket before bootstrap";
       const preflightStop =
         scenario === "Stop before launchd bootstrap" ||
         scenario === "Stop in an unknown driver";
       const checkpointed =
         scenario === "checkpoint across supervisor boots" || freshFallback;
       const root = await realpath(await mkdtemp("/tmp/ms-http."));
+      const fixtureRoot = longSocket ? join(root, "x".repeat(48)) : root;
       const homeRoot = join(root, "homes");
       const stateDir = join(root, "db");
       const workloadSocket = join(root, "workload.sock");
@@ -176,6 +180,7 @@ for (const scenario of [
       let state = openHostState({ stateDir });
       let host: BootedHost | undefined;
       let gateReachedAuthorization = false;
+      let preflightFailure: unknown;
       let controlDenialPath: string | undefined;
       let releaseGate: () => void = () => {};
       const gateBarrier = new Promise<void>((resolve) => {
@@ -185,10 +190,11 @@ for (const scenario of [
 
       try {
         await mkdir(homeRoot, { mode: 0o700 });
+        if (longSocket) await mkdir(fixtureRoot, { mode: 0o700 });
         const [worktree, fixture, installedRelease, homeParent] =
           await Promise.all([
             createDarwinOfflineWorktree(root),
-            createDarwinOfflineAcpFixture(root),
+            createDarwinOfflineAcpFixture(fixtureRoot),
             fixtureSupervisorRelease(root),
             assertCanonicalDirectoryNoFollow(homeRoot),
           ]);
@@ -238,6 +244,12 @@ for (const scenario of [
             },
             async start(input: Parameters<typeof fixture.start>[0]) {
               launches++;
+
+              if (longSocket)
+                return fixture.start(input).catch((cause: unknown) => {
+                  preflightFailure = cause;
+                  throw cause;
+                });
 
               if (preflightStop) {
                 if (!input.signal.aborted) await once(input.signal, "abort");
@@ -296,6 +308,20 @@ for (const scenario of [
             },
           },
         };
+
+        async function restart(current: BootedHost): Promise<BootedHost> {
+          await current.stop();
+          host = undefined;
+          const oldBoot = state.bootId;
+
+          state.close();
+          state = openHostState({ stateDir });
+          assert.notEqual(oldBoot, state.bootId);
+          capability = { ...capability, bootId: state.bootId };
+          capabilityDigest = isolationCapabilityDigest(capability);
+
+          return bootHost({ ...options, hostState: state });
+        }
 
         host = await bootHost(options);
         if (scenario === "apply and replay") {
@@ -581,6 +607,29 @@ for (const scenario of [
         }
         const created = await creating;
 
+        if (longSocket) {
+          assert.ok(preflightFailure instanceof Error);
+          assert.match(preflightFailure.message, /Darwin fixture socket path is too long/u);
+          assert.equal((await readdir(fixtureRoot)).some((name) => name.startsWith("owned.")), false);
+          assert.deepEqual(state.sessionProcessesForRun(fence.runId), []);
+          assert.equal(state.isolation.getCommand(commandId)?.registered_at, null);
+          assert.equal(state.isolation.hasCommandHold(commandId), false);
+          const rejected = await readReceipt(host, commandId);
+
+          assert.equal(rejected.phase, "rejected");
+          assert.equal(rejected.isolationRetirement?.reason, "no_start");
+          const replay = await postJson(host.url + "/sessions", create);
+
+          assert.equal(replay.status, created.status);
+          assert.equal(replay.headers.get(REPLAYED_HEADER), "true");
+          assert.equal(launches, 1);
+          host = await restart(host);
+          assert.deepEqual((await readReceipt(host, commandId)).isolationRetirement, rejected.isolationRetirement);
+          assert.equal(state.isolation.hasWorkspaceHold(workspaceIsolationKey(workspace.realPath)), false);
+          await verifyRetiredCreate(host, commandId, "no_start");
+
+          return;
+        }
         if (scenario !== "apply and replay" && !checkpointed) {
           assert.notEqual(created.status, 201);
           assert.equal(launches, scenario === "before native start" ? 0 : 1);
@@ -706,16 +755,7 @@ for (const scenario of [
             state.isolation.getCommand(commandId)?.retirement_kind,
             "scope_empty",
           );
-          await host.stop();
-          host = undefined;
-          const oldBoot = state.bootId;
-
-          state.close();
-          state = openHostState({ stateDir });
-          assert.notEqual(oldBoot, state.bootId);
-          capability = { ...capability, bootId: state.bootId };
-          capabilityDigest = isolationCapabilityDigest(capability);
-          host = await bootHost({ ...options, hostState: state });
+          host = await restart(host);
           const next = (acpSessionId?: string) => {
             const id = randomUUID();
 
