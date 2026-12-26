@@ -82,8 +82,10 @@ copy and status handling, use the [error taxonomy](docs/error-taxonomy.md).
 Route admission through the existing scheduler. It serializes capacity claims
 across projects and accounts for separate Flow/scratch, agent and Librarian
 pools, plus selected-host capacity where applicable. Preserve each entry
-point's queue or refusal behavior. Resuming work must reacquire its slot.
-See the [scheduler](web/lib/scheduler.ts) and [admission contract](docs/system-analytics/task-launch-admission.md).
+point's queue or refusal behavior. Resuming parked work must reacquire both its
+pool slot and per-host slot reservation (`HPL-02`).
+See the [scheduler](web/lib/scheduler.ts) ([modules](web/lib/scheduler/)) and
+[admission contract](docs/system-analytics/task-launch-admission.md).
 
 ### 5. Platform ACP runners
 
@@ -143,6 +145,11 @@ records the conditions behind the measurement.
 - Keep changes focused and follow the existing package style. Reserve comments
   for invariants or non-obvious decisions. Justify an unavoidable `any` with
   `// FIXME(any):`.
+- Respect the enforced ESLint boundaries: presentation modules stay free of
+  direct Drizzle/`getDb()` access (`web/eslint.config.mjs`), and acyclic
+  domains (`web/lib/queries/**`, `supervisor/src/`, `mcp/src/`, `runtime/`)
+  carry strict `import-x/no-cycle` guards. Never mask a cycle with a fake
+  dynamic `import()`. Use read-only `exec eslint --quiet .` during verification.
 - Add user-visible web copy in English and Russian together. Use the shared
   UI controls, accessible interaction patterns and translation boundaries in
   the [web conventions](web/CLAUDE.md).

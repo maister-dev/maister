@@ -328,7 +328,10 @@ These components are implemented unless the status column says otherwise:
 
 ## Dependency rules
 
-Enforced by review today; a CI gate is Phase 2. The current rules:
+Enforced automatically where noted via ESLint (`web/eslint.config.mjs`,
+`supervisor/eslint.config.mjs`, `mcp/eslint.config.mjs`), production client
+builds, and source-sensitive unit guards; remaining invariants are checked by
+review:
 
 1. **`web/lib/` is server-only by default.** Server modules in `web/lib/` import
    `"server-only"` at the top, except explicitly client-safe modules
