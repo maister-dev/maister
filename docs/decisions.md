@@ -2847,7 +2847,7 @@ Full record: [`decisions/adr-252.md`](decisions/adr-252.md)
 
 ### ADR-253: Bind workload isolation to the assigned execution owner
 
-**Status:** Partially implemented (9 of 24 traceability requirements `Implemented`; 15 rows remain `Planned`, production protection disabled by default)
+**Status:** Partially implemented (8 of 24 traceability requirements `Implemented`, 16 `Planned`, production protection disabled by default)
 **Date:** 2026-12-21
 
 Full record: [`decisions/adr-253.md`](decisions/adr-253.md)

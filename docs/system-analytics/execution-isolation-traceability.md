@@ -1,6 +1,6 @@
 # Execution isolation traceability
 
-**Implemented 9 of 24 requirements.** This matrix connects the
+**Implemented 8 of 24 requirements.** This matrix connects the
 [execution isolation design](execution-isolation.md) to the
 [acceptance map](../../.ai-factory/plans/codex-multihost-agent-isolation.md#acceptance-map-for-the-specification),
 [owning tasks](../../.ai-factory/plans/codex-multihost-agent-isolation.md#tasks)
@@ -28,7 +28,7 @@ may have partial evidence in the implementation plan.
 | EDGE-ISO-13 | [Retirement with surviving descendants](execution-isolation.md#edge-cases) · [example](execution-isolation.md#lost-reply-checkpoint-and-re-entry) | T08, T27, T37 | `IT-EDGE-ISO-13` · Host. Observe a detached descendant before outer teardown under lost monitor, cancel and restart. Verify the hold and later positive retirement independently. | Planned |
 | EDGE-ISO-14 | [Revision and stale preview races](execution-isolation.md#edge-cases) · [example](execution-isolation.md#board-launch-and-refusal) | T10, T12a, T15 | `IT-EDGE-ISO-14` · Stores. Race two SQL writers with controlled barriers. Clear and re-set the same value. An older token refuses with no new admission effect. | Implemented |
 | EDGE-ISO-15 | [Proof divergence and lost reply](execution-isolation.md#edge-cases) · [example](execution-isolation.md#lost-reply-checkpoint-and-re-entry) | T03, T15, T37 | `IT-EDGE-ISO-15` · Web. Use event-first, ACK-first and lost-201 delivery through the projector and receipt reader. Compare incarnation counts and observed prompt effects. | Implemented |
-| EDGE-ISO-16 | [Stale delivery or incompatible peer](execution-isolation.md#edge-cases) · [example](execution-isolation.md#board-launch-and-refusal) | T12, T23 | `IT-EDGE-ISO-16` · Matrix. Use local direct, addressed direct, WSS and HTTPS poll controls. Vary boot, driver, method token and lease between selection and effect. Observe zero protected creates and one permitted legacy create on the selected host. See [delivery evidence](#delivery-evidence) for the separate replay boundary. | Implemented |
+| EDGE-ISO-16 | [Stale delivery or incompatible peer](execution-isolation.md#edge-cases) · [example](execution-isolation.md#board-launch-and-refusal) | T12, T23 | `IT-EDGE-ISO-16` · Matrix. Use local direct, addressed direct, WSS and HTTPS poll controls. Vary boot, driver, method token and lease between selection and effect. Observe zero protected creates and one permitted legacy create on the selected host. See [delivery evidence](#delivery-evidence) for the separate replay boundary. | Planned |
 | EDGE-ISO-17 | [Unqualified companion refusal](execution-isolation.md#edge-cases) · [example](execution-isolation.md#commands-and-independent-authorities) | T14a, T29, T30 | `IT-EDGE-ISO-17` · Web. Real script and adapter markers show zero effects across unqualified helpers, probes, setup and commands. A pre-provisioned control reaches the gate. | Planned |
 | EDGE-ISO-18 | [Physical roots and ref races](execution-isolation.md#edge-cases) · [example](execution-isolation.md#board-launch-and-refusal) | T07, T14, T26, T31 | `IT-EDGE-ISO-18` · Host. Race real Git and filesystem effects against root substitution, a sibling object and a concurrent legitimate ref update. Confirm the peer path, object and OIDs survive. | Planned |
 | EDGE-ISO-19 | [Corrective execution and verification](execution-isolation.md#edge-cases) · [example](execution-isolation.md#lost-reply-checkpoint-and-re-entry) | T16, T20, T28, T37 | `IT-EDGE-ISO-19` · Web with real Host. Run each correction mode on a real supervisor. Drop a verification reply and compare prompt ordinal, HOME and workspace ownership and prior sealed-object readback. | Planned |
@@ -83,6 +83,7 @@ cases claim delivery and call the outbound transport directly. Each
 case also creates a legacy session on the same peer. Native protected
 execution on outbound hosts remains unavailable.
 
+EDGE-ISO-16 remains Planned while its owner T23 is open.
 Four additional second-replica cases recover lost 201 and file verification
 replies for legacy Runs with a null capture version. Protected lost-201
 recovery through a second replica remains open. It requires a supported

@@ -2,7 +2,7 @@
 
 **Partially implemented.** The [implementation plan](../../.ai-factory/plans/codex-multihost-agent-isolation.md)
 defines the release checkpoints and the [traceability matrix](execution-isolation-traceability.md)
-tracks the 9 Implemented and 15 Planned requirements. The [settings API](../api/web.openapi.yaml)
+tracks the 8 Implemented and 16 Planned requirements. The [settings API](../api/web.openapi.yaml)
 stores versioned restrictions on the platform, a runner or a project, while writes
 that require protection return `409 isolation_settings_unavailable` until installed-host
 qualification closes.
@@ -207,6 +207,17 @@ pins host-selected binaries and allocates a fresh directory per execution.
 It establishes no policy-selected tool grant. A [live preview relay](../../supervisor/src/live-preview-container.ts)
 checks the container incarnation, lease, service port and deadline. Expiry
 closes a live stream and an unused listener even when container cleanup is late.
+
+For an interrupted operator Stop, Web [rechecks pending protected creates](../../web/lib/execution-host/stop-protected-create.ts)
+in a separate bounded batch. A peer without a temporary address keeps its
+hold and leaves the normal finalization batch available. Before the first
+handshake, a Flow node or a resumed agent can have a rejected create and
+no incarnation for the new assignment. The [Stop evidence check](../../web/lib/execution-host/stopped-create-evidence.ts)
+requires a matching operator request, acknowledged rejection and durable
+retirement of every create in that assignment, with no applied binding,
+follow-up effect or live incarnation. Checkpointed handles from earlier
+epochs remain historical evidence. The ordinary finalization rules still
+apply outside operator Stop.
 
 For a manual, one-off project [operational agent](../../web/lib/agents/operational-isolation.ts),
 the direct Darwin fixture admits a repository-free directory, a pinned
