@@ -2467,6 +2467,31 @@ ${body}
     }
   }, 180_000);
 
+  async function firstRetrySweepAt(db: Db, intentId: string): Promise<Date> {
+    // PostgreSQL stores microseconds. A Date decoded directly from due_at
+    // can still be earlier than the instant matched by due_at <= sweepAt.
+    const [intent] = await db
+      .select({
+        dueMs:
+          sql`ceil(extract(epoch FROM ${agentRetryIntents.dueAt}) * 1000)`.mapWith(
+            Number,
+          ),
+      })
+      .from(agentRetryIntents)
+      .where(eq(agentRetryIntents.id, intentId));
+
+    if (!intent) throw new Error(`Missing retry intent ${intentId}`);
+
+    return new Date(intent.dueMs);
+  }
+
+  async function expectOneRetryAt(db: Db, sweepAt: Date): Promise<void> {
+    await expect(runAgentRetryAdmissionSweep(db, sweepAt)).resolves.toEqual({
+      processed: 1,
+      errors: [],
+    });
+  }
+
   it("T30 enables host-owned project specialist replacement retries (including pre-prepare and local_direct on remote project), fences unsettled workspace commands & post-prompt retries, serializes concurrent CAS, and disposes abandoned host-owned allocations via stageCPreserve/stageCRelease", async () => {
     const db = database.db as unknown as Db;
     await ensureEnrollmentOrigin();
@@ -2601,11 +2626,15 @@ ${body}
     expect(losses).toHaveLength(1);
 
     // 1c. Sweep launches successor replacement Run on Host B with continuation link
-    const sweep1 = await runAgentRetryAdmissionSweep(db);
-    expect(sweep1.errors).toEqual([]);
     const winnerIntentId = (
       wins[0] as PromiseFulfilledResult<{ retryIntentId: string }>
     ).value.retryIntentId;
+    const sweepAt = await firstRetrySweepAt(db, winnerIntentId);
+
+    await expect(
+      runAgentRetryAdmissionSweep(db, new Date(sweepAt.getTime() - 1)),
+    ).resolves.toEqual({ processed: 0, errors: [] });
+    await expectOneRetryAt(db, sweepAt);
     const [launchedIntent] = await db
       .select()
       .from(agentRetryIntents)
@@ -2663,8 +2692,12 @@ ${body}
       previewFingerprint: prePrepOpts.previewFingerprint,
       runnerId,
     });
-    const sweep2 = await runAgentRetryAdmissionSweep(db);
-    expect(sweep2.errors).toEqual([]);
+    const prePrepSweepAt = await firstRetrySweepAt(
+      db,
+      prePrepAccepted.retryIntentId,
+    );
+
+    await expectOneRetryAt(db, prePrepSweepAt);
     const [prePrepLaunched] = await db
       .select()
       .from(agentRetryIntents)
@@ -2811,6 +2844,7 @@ ${body}
       expect(outPhysical.realPath).toBeTruthy();
 
       const outIntentId = randomUUID();
+      const outDueAt = new Date();
       await db.insert(agentRetryIntents).values({
         id: outIntentId,
         projectId: project.id,
@@ -2830,7 +2864,7 @@ ${body}
         createdRunId: null,
         state: "refused",
         refusalReason: "retry_context_changed",
-        dueAt: new Date(Date.now() - 1000),
+        dueAt: outDueAt,
         allocation: {
           version: 1,
           generation: 1,
@@ -2855,13 +2889,12 @@ ${body}
           disposition: "armed",
           revision: 1,
           attempts: 0,
-          dueAt: new Date(Date.now() - 1000).toISOString(),
+          dueAt: outDueAt.toISOString(),
           errorCode: null,
         },
       });
 
-      const outSweep = await runAgentRetryAdmissionSweep(db);
-      expect(outSweep.errors).toEqual([]);
+      await expectOneRetryAt(db, outDueAt);
       const [disposedOut] = await db
         .select()
         .from(agentRetryIntents)
@@ -2933,6 +2966,7 @@ ${body}
       const prePreserveCmdId = randomUUID();
       const prePreserveIssuedAt = new Date().toISOString();
       const retryIntentId = randomUUID();
+      const retryDueAt = new Date();
       await db.insert(agentRetryIntents).values({
         id: retryIntentId,
         projectId: project.id,
@@ -2953,7 +2987,7 @@ ${body}
         state: "refused",
         refusalReason: "retry_context_changed",
         leaseFence: 3,
-        dueAt: new Date(Date.now() - 1000),
+        dueAt: retryDueAt,
         allocation: {
           version: 1,
           generation: 1,
@@ -2981,7 +3015,7 @@ ${body}
           disposition: "armed",
           revision: 2,
           attempts: 1,
-          dueAt: new Date(Date.now() - 1000).toISOString(),
+          dueAt: retryDueAt.toISOString(),
           errorCode: "retry_cleanup_timeout",
         },
       });
@@ -3011,8 +3045,7 @@ ${body}
       });
       // Now run the sweep — claimDueIntent increments leaseFence 3 -> 4, yet disposal MUST replay
       // preserveCommandId at preserveFence=1 (no 409 command_digest_mismatch) and complete release!
-      const retrySweep = await runAgentRetryAdmissionSweep(db);
-      expect(retrySweep.errors).toEqual([]);
+      await expectOneRetryAt(db, retryDueAt);
       const [disposedRetry] = await db
         .select()
         .from(agentRetryIntents)
@@ -3194,6 +3227,7 @@ ${body}
 
     // Seed a refused retry intent with armed host_owned allocation (createdRunId = null)
     const abandonedIntentId = randomUUID();
+    const abandonedDueAt = new Date();
     await db.insert(agentRetryIntents).values({
       id: abandonedIntentId,
       projectId: project.id,
@@ -3213,7 +3247,7 @@ ${body}
       createdRunId: null,
       state: "refused",
       refusalReason: "retry_context_changed",
-      dueAt: new Date(Date.now() - 1000),
+      dueAt: abandonedDueAt,
       allocation: {
         version: 1,
         generation: 1,
@@ -3238,13 +3272,12 @@ ${body}
         disposition: "armed",
         revision: 1,
         attempts: 0,
-        dueAt: new Date(Date.now() - 1000).toISOString(),
+        dueAt: abandonedDueAt.toISOString(),
         errorCode: null,
       },
     });
 
-    const disposeSweep = await runAgentRetryAdmissionSweep(db);
-    expect(disposeSweep.errors).toEqual([]);
+    await expectOneRetryAt(db, abandonedDueAt);
     const [disposedIntent] = await db
       .select()
       .from(agentRetryIntents)
@@ -3291,8 +3324,12 @@ ${body}
         previewFingerprint: directOpts.previewFingerprint,
         runnerId,
       });
-      const sweep5 = await runAgentRetryAdmissionSweep(db);
-      expect(sweep5.errors).toEqual([]);
+      const directSweepAt = await firstRetrySweepAt(
+        db,
+        directAccepted.retryIntentId,
+      );
+
+      await expectOneRetryAt(db, directSweepAt);
       const [directLaunched] = await db
         .select()
         .from(agentRetryIntents)

@@ -32,6 +32,7 @@
 | F2–F3 follow-up | Ordinary owned direct creates have no isolation binding. Delayed and unavailable inventory previously stranded Stop. Check the exact stored intent and host, command, epoch, fence and proven non-delivery. Mismatched IDs and lost POST responses stay blocked. Seventeen targeted integration cases passed including protected finalization and legacy delivery. |
 | IT-ISO-12 | The cold native run failed an immediate abort assertion. Reproduced with the listener observing revocation before the grant. The test now observes both aborts and the upstream closes within a shared second after child EOF, checks the live connections before revocation and rules out natural expiry. Three cold Node 24 runs passed 5/5 each. |
 | Company Flow fixture | The broad run timed out during a six-launch scenario. A focused run also reproduced duplicate memory-authoring revision 1 after teardown deleted the settings singleton. Restore only the owned runner, split manual, refusal and trigger cases and wait for released drivers. Five focused cases and the entire 50-case integration file passed. |
+| T30 retry fixture | T30 left the winning retry accepted. A sweep at the decoded Date reproduced zero claims due to PostgreSQL microseconds. Check zero claims one millisecond before eligibility and exactly one at the first representable eligible instant. All 15 remote Intake cases passed. |
 
 ### Review of the direct master rebase
 
