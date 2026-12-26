@@ -17,6 +17,8 @@ import { startAgentSession } from "@/lib/agents/launch";
 import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { claimAgentResumeSlot, respondToHitl } from "@/lib/services/hitl";
+import { claimAgentIdleSlotInTx } from "@/lib/services/hitl/resume-slots";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import {
@@ -26,7 +28,7 @@ import {
 } from "@/lib/execution-host/assignments";
 import type { Db } from "@/lib/execution-host/db";
 import * as capacity from "@/lib/execution-host/host-capacity";
-import { resetResolverForTests } from "@/lib/execution-host/resolver";
+import { resetResolverForTests, resolveRunPlacementHost } from "@/lib/execution-host/resolver";
 import { seedRetainedOutboundOwner } from "@/test-support/retained-outbound-host";
 import {
   startMainPostgresTestDb,
@@ -154,6 +156,56 @@ function loseLeaseBefore(
 }
 
 describe("claimAgentResumeSlot — agent idle-resume cap-gate (INV-1)", () => {
+  it("lets checkpoint ingest finish updating its host while an idle permission wake waits on the Run", async () => {
+    const runId = await seedAgentRun(await seedProject(), "NeedsInputIdle");
+    const { hostId } = await seedRetainedOutboundOwner(testDatabase.db, runId);
+
+    resetResolverForTests();
+    const placementHost = await resolveRunPlacementHost(db, runId, {
+      transport: hosts.transport,
+    });
+    const ingest = await pool.connect();
+
+    try {
+      await ingest.query("BEGIN");
+      // A batch locks the Run for event sequencing, then updates host liveness.
+      const { rows: [owner] } = await ingest.query<{ pid: number }>(
+        "SELECT pg_backend_pid() AS pid FROM runs WHERE id = $1 FOR NO KEY UPDATE",
+        [runId],
+      );
+      const wake = db.transaction(async (tx) => {
+        await takeSchedulerLock(tx);
+
+        return claimAgentIdleSlotInTx(tx, { runId, placementHost });
+      });
+
+      try {
+        await expect.poll(async () => {
+          const { rows: [result] } = await pool.query<{ blocked: boolean }>(
+            `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+              WHERE $1 = ANY(pg_blocking_pids(pid))) AS blocked`,
+            [owner.pid],
+          );
+
+          return result.blocked;
+        }).toBe(true);
+        // Observe the competing lock without relying on PostgreSQL's choice
+        // of deadlock victim.
+        const { rows } = await ingest.query<{ id: string }>(
+          "SELECT id FROM execution_hosts WHERE id = $1 FOR NO KEY UPDATE SKIP LOCKED",
+          [hostId],
+        );
+
+        expect(rows).toEqual([{ id: hostId }]);
+      } finally {
+        await ingest.query("ROLLBACK");
+        await expect(wake).resolves.toMatchObject({ outcome: "claimed" });
+      }
+    } finally {
+      ingest.release();
+    }
+  });
+
   it("claims the parked Agent on the original enrolled supervisor", async () => {
     const runId = await seedAgentRun(await seedProject(), "NeedsInputIdle");
     const { hostId } = await seedRetainedOutboundOwner(testDatabase.db, runId);
