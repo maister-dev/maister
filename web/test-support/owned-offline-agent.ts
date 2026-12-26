@@ -9,7 +9,9 @@ import { eq } from "drizzle-orm";
 
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 
+import { runnerCatalogEntry } from "@/lib/acp-runners/catalog";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
+import { snapshotRunner } from "@/lib/acp-runners/resolve";
 import {
   runnerExecutorInput,
   runnerSupervisorInput,
@@ -55,27 +57,57 @@ type NativeHostFixture = Readonly<{
   ) => Promise<void>;
 }>;
 
+async function seedActiveAgentProject(
+  database: StartedPostgresTestDb,
+  root: string,
+  native?: NativeHostFixture,
+) {
+  const fixture = await seedOfflineAgentProject(database, root);
+
+  await native?.prepareSource(fixture);
+  await database.db
+    .update(platformRuntimeSettings)
+    .set({ isolationAdmissionState: "active" })
+    .where(eq(platformRuntimeSettings.id, "singleton"));
+
+  return fixture;
+}
+
 export async function seedOwnedCreate(
   database: StartedPostgresTestDb,
   root: string,
   native?: NativeHostFixture,
 ) {
-  const db = database.db as unknown as Db;
-  const fixture = await seedOfflineAgentProject(database, root);
-  const { projectId, runnerId } = fixture;
+  const fixture = await seedActiveAgentProject(database, root, native);
 
-  await native?.prepareSource(fixture);
-  await db
-    .update(platformRuntimeSettings)
-    .set({ isolationAdmissionState: "active" })
-    .where(eq(platformRuntimeSettings.id, "singleton"));
-  await db
+  await database.db
     .update(projects)
     .set({
       isolationRevision: 1n,
       isolationPolicy: { required: true, network: "none" },
     })
-    .where(eq(projects.id, projectId));
+    .where(eq(projects.id, fixture.projectId));
+
+  return seedPreparedAgentCreate(database, fixture, native);
+}
+
+export async function seedOrdinaryOwnedCreate(
+  database: StartedPostgresTestDb,
+  root: string,
+) {
+  return seedPreparedAgentCreate(
+    database,
+    await seedActiveAgentProject(database, root),
+  );
+}
+
+async function seedPreparedAgentCreate(
+  database: StartedPostgresTestDb,
+  fixture: OfflineProject,
+  native?: NativeHostFixture,
+) {
+  const db = database.db as unknown as Db;
+  const { projectId, runnerId } = fixture;
   const captured = await fixture.preview();
   const { runId, host, intentId, baseCommit } = await seedOfflineAgentRun(
     database,
@@ -153,13 +185,16 @@ export async function seedOwnedCreate(
     id: runId,
   });
 
-  if (!authority) throw new Error("Missing offline agent authority");
+  if (!authority && captured.isolationCapture?.slots[0]?.required)
+    throw new Error("Missing offline agent authority");
 
   // Retain readiness for this exact runner. No new probe is launched.
   const [runner] = await db
     .select()
     .from(platformAcpRunners)
     .where(eq(platformAcpRunners.id, runnerId));
+  const snapshot =
+    authority?.runner ?? snapshotRunner(runnerCatalogEntry(runner));
   const [row] = await db
     .select()
     .from(executionHosts)
@@ -297,7 +332,7 @@ export async function seedOwnedCreate(
     runId,
     sessionName: "default",
     runnerId,
-    runnerSnapshot: authority.runner,
+    runnerSnapshot: snapshot,
   });
   await db.insert(agentTurns).values({
     id: turnId,
@@ -324,8 +359,8 @@ export async function seedOwnedCreate(
     payload: {
       stepId: "agent",
       sessionName: "default",
-      runner: runnerSupervisorInput({ snapshot: authority.runner }),
-      executor: runnerExecutorInput(authority.runner),
+      runner: runnerSupervisorInput({ snapshot }),
+      executor: runnerExecutorInput(snapshot),
     },
   };
 }

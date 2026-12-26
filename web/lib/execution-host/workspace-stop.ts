@@ -370,10 +370,17 @@ export async function claimAddressedRunStop(
           : protectedSessionCreate
             ? await foldUnsentSessionIsolationRetirement(tx, target, host.hostKey)
             : undefined;
+        // Inventory may have consumed an attempt without sending a create. Keep
+        // its proven transport state when replacing the deferral with Stop.
+        const unsentCreate = target.kind === "session.create" && !!target.createIntent;
         const transitioned = await markFailed(tx, target.id, target.attempts, {
           code: "CONFLICT",
           reason,
-          details: { reason, ...(isolationRetirement && { transport: "not_sent" }) },
+          details: {
+            reason,
+            ...((isolationRetirement || unsentCreate) && { transport: "not_sent" }),
+            ...(unsentCreate && { commandId: target.id }),
+          },
           ...(isolationRetirement && { isolationRetirement }),
         }, isolationRetirement ? { transportState: "not_sent" } : undefined);
         if (isolationRetirement && !transitioned.changed) throw stopChanged();

@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { ExecutionCommand } from "@/lib/db/schema";
 import type { Db } from "./db";
 
 import { and, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
@@ -8,17 +9,63 @@ import { hasSessionCreateQuiescence } from "../../../runtime/session-create-quie
 import {
   executionAssignments,
   executionCommands,
+  executionHosts,
   executionIsolationBindings,
   runs,
   runSessionIncarnations,
   runSessions,
 } from "@/lib/db/schema";
+import { isMaisterError } from "@/lib/errors";
 
+import { readCreateIntent } from "./create-intent-contract";
 import {
   matchSessionIsolationRetirement,
   matchesStoredIsolationRetirement,
   matchesUnsentSessionRetirement,
 } from "./isolation-retirement";
+import { wasProvenUnsent } from "./outbound-command-continuity";
+
+/** Direct inventory can outlive the assignment. Ordinary creates have no
+ * isolation binding, so require the exact local pre-POST fence and its intent. */
+function matchesOrdinaryCreateFence(
+  command: ExecutionCommand,
+  hostKey: string,
+): boolean {
+  const details = command.lastError?.details;
+
+  if (
+    command.attempts < 1 ||
+    !wasProvenUnsent(command) ||
+    command.retiredAt ||
+    command.receiptEvidence ||
+    command.terminalEventId ||
+    command.result ||
+    command.lastError?.isolationRetirement ||
+    command.lastError?.code !== "CONFLICT" ||
+    !details ||
+    typeof details !== "object" ||
+    !("reason" in details) ||
+    !("commandId" in details) ||
+    details.commandId !== command.id
+  )
+    return false;
+  const fenced =
+    command.state === "fenced" && details.reason === "assignment_fenced";
+  const stopped =
+    command.state === "failed" &&
+    details.reason === "addressed_stop_before_session_delivery" &&
+    command.lastError.reason === details.reason;
+
+  if (!fenced && !stopped) return false;
+  try {
+    const { intent } = readCreateIntent(command, hostKey);
+
+    return !intent.isolationIntent;
+  } catch (error) {
+    if (isMaisterError(error)) return false;
+    throw error;
+  }
+}
 
 /** A rejected or unsent create has no session lifecycle. Only the addressed Stop that
  * owns this assignment may substitute its exact pre-application retirement.
@@ -82,9 +129,21 @@ export async function hasRetiredStoppedCreate(
   if (effect) return false;
 
   const commands = await db
-    .select({ command: executionCommands, binding: executionIsolationBindings })
+    .select({
+      command: executionCommands,
+      binding: executionIsolationBindings,
+      epoch: executionAssignments.epoch,
+      hostId: executionHosts.id,
+      hostKey: executionHosts.hostKey,
+      hostKind: executionHosts.kind,
+      runKind: runs.runKind,
+    })
     .from(executionAssignments)
     .innerJoin(runs, eq(runs.id, executionAssignments.runId))
+    .innerJoin(
+      executionHosts,
+      eq(executionHosts.id, executionAssignments.executionHostId),
+    )
     .innerJoin(
       executionCommands,
       eq(executionCommands.executionAssignmentId, executionAssignments.id),
@@ -119,18 +178,28 @@ export async function hasRetiredStoppedCreate(
 
   return (
     commands.length > 0 &&
-    commands.every(({ command, binding }) => {
+    commands.every((row) => {
+      const { command, binding } = row;
       const receipt = command.receiptEvidence;
       const owner = command.createIntent?.owner;
 
       if (
         command.kind !== "session.create" ||
-        (owner?.variant !== "node" && owner?.variant !== "agent") ||
-        !binding ||
-        binding.appliedAt ||
-        binding.incarnationId
+        command.runId !== run.id ||
+        command.executionHostId !== row.hostId ||
+        command.assignmentEpoch !== row.epoch ||
+        (owner?.variant !== "node" && owner?.variant !== "agent")
       )
         return false;
+      if (!binding)
+        return (
+          row.hostKind === "local_direct" &&
+          (owner.variant === "node"
+            ? row.runKind === "flow"
+            : row.runKind === "agent") &&
+          matchesOrdinaryCreateFence(command, row.hostKey)
+        );
+      if (binding.appliedAt || binding.incarnationId) return false;
       if (command.transportState === "not_sent")
         return matchesUnsentSessionRetirement(command, binding);
       if (

@@ -15,10 +15,16 @@ import { resetResolverForTests } from "../../resolver";
 import { asAssignmentId, asCommandId } from "../../types";
 import { claimAddressedRunStop } from "../../workspace-stop";
 import { createLocalDirectTransport } from "../local-direct";
-import { assertAddressedStopBindingsQuiescent } from "@/lib/agents/execution-quiescence";
+import {
+  assertAddressedStopBindingsQuiescent,
+  assertAddressedStopExecutionQuiescent,
+} from "@/lib/agents/execution-quiescence";
 import { executionCommands } from "@/lib/db/schema";
 import { createFakeExecutionHost } from "@/test-support/fake-execution-host";
-import { seedOwnedCreate } from "@/test-support/owned-offline-agent";
+import {
+  seedOrdinaryOwnedCreate,
+  seedOwnedCreate,
+} from "@/test-support/owned-offline-agent";
 import {
   declareCurrentTestDatabaseWriter,
   startMainPostgresTestDb,
@@ -74,9 +80,15 @@ function sendInventory(response: ServerResponse): void {
     .end("[]");
 }
 
-it.each(["first delivery", "lost reply"] as const)(
-  "IT-ISO-04 fences a protected POST when Stop commits during direct inventory (%s)",
-  async (scenario) => {
+it.each([
+  ["protected", "first delivery", seedOwnedCreate],
+  ["protected", "lost reply", seedOwnedCreate],
+  ["ordinary", "first delivery", seedOrdinaryOwnedCreate],
+  ["ordinary", "lost reply", seedOrdinaryOwnedCreate],
+  ["ordinary", "inventory deferred", seedOrdinaryOwnedCreate],
+] as const)(
+  "IT-ISO-04 fences %s POST when Stop commits at direct inventory (%s)",
+  async (mode, scenario, seed) => {
     const resources = new AsyncDisposableStack();
 
     onTestFinished(() => resources.disposeAsync());
@@ -91,7 +103,7 @@ it.each(["first delivery", "lost reply"] as const)(
     resources.defer(resetResolverForTests);
     const { db } = database;
     const { fixture, host, bootId, storeId, assignment, owner, payload } =
-      await seedOwnedCreate(database, root);
+      await seed(database, root);
     const fake = createFakeExecutionHost({
       hostKey: host.hostKey,
       bootId,
@@ -104,6 +116,12 @@ it.each(["first delivery", "lost reply"] as const)(
         request.method === "GET" &&
         request.url === `/sessions?runId=${assignment.runId}`
       ) {
+        if (scenario === "inventory deferred") {
+          response
+            .writeHead(200, { "content-type": "application/json" })
+            .end("[]");
+          return;
+        }
         if (scenario === "lost reply" && !posts) return sendInventory(response);
         stop = claimAddressedRunStop(db, assignment.runId, fixture.userId);
         void stop.then(
@@ -126,10 +144,11 @@ it.each(["first delivery", "lost reply"] as const)(
     const direct = createLocalDirectTransport({
       endpoint: { url, hostKey: host.hostKey },
     });
-    const client = await createExecutionHosts({
+    const hosts = createExecutionHosts({
       db,
       transport: { ...fake.transport, createSession: direct.createSession },
-    }).forAssignment(assignment);
+    });
+    const client = await hosts.forAssignment(assignment);
     const create = () => client.createOwnedSession(owner, async () => payload);
     const sessionCreate = eq(executionCommands.kind, "session.create");
     const identity = {
@@ -152,6 +171,13 @@ it.each(["first delivery", "lost reply"] as const)(
     }
     const [outcome] = await Promise.allSettled([create()]);
 
+    if (scenario === "inventory deferred") {
+      expect(outcome).toMatchObject({
+        status: "rejected",
+        reason: { details: { reason: "session_create_pending" } },
+      });
+      stop = claimAddressedRunStop(db, assignment.runId, fixture.userId);
+    }
     expect(await stop).toMatchObject({ alreadyStopped: false });
     expect(posts).toBe(scenario === "lost reply" ? 1 : 0);
     const commands = await db
@@ -176,19 +202,49 @@ it.each(["first delivery", "lost reply"] as const)(
       ).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
       return;
     }
-    expect(outcome).toMatchObject({
-      status: "rejected",
-      reason: { code: "CONFLICT", details: { reason: "assignment_fenced" } },
-    });
+    if (scenario === "first delivery")
+      expect(outcome).toMatchObject({
+        status: "rejected",
+        reason: { code: "CONFLICT", details: { reason: "assignment_fenced" } },
+      });
+    const reason =
+      scenario === "inventory deferred"
+        ? "addressed_stop_before_session_delivery"
+        : "assignment_fenced";
+
     expect(commands).toMatchObject([
       {
-        state: "fenced",
+        state: scenario === "inventory deferred" ? "failed" : "fenced",
         attempts: 1,
         transportState: "not_sent",
-        lastError: { isolationRetirement: { reason: "no_start" } },
+        lastError: {
+          details: { reason, transport: "not_sent", commandId: commands[0].id },
+        },
       },
     ]);
-    await assertAddressedStopBindingsQuiescent(db, identity);
+    if (mode === "protected")
+      expect(commands[0].lastError).toMatchObject({
+        isolationRetirement: { reason: "no_start" },
+      });
+    else {
+      expect(commands[0].createIntent).not.toHaveProperty("isolationIntent");
+      expect(commands[0].lastError).not.toHaveProperty("isolationRetirement");
+    }
+    await assertAddressedStopExecutionQuiescent(db, identity, hosts);
+    if (mode === "ordinary") {
+      await db
+        .update(executionCommands)
+        .set({
+          lastError: {
+            ...commands[0].lastError,
+            details: { reason, transport: "not_sent", commandId: "unrelated" },
+          },
+        })
+        .where(sessionCreate);
+      await expect(
+        assertAddressedStopBindingsQuiescent(db, identity),
+      ).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
+    }
   },
 );
 
