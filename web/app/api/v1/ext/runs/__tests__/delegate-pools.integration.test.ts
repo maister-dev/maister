@@ -35,12 +35,18 @@ import {
 //
 // The scheduler is deliberately NOT mocked here (unlike the flow-arm suite):
 // the whole point is the real admission + promote path. Session spawn is stubbed
-// at the supervisor seam and via promoteNextPending's injected `runFlow`.
+// at the session driver and via promoteNextPending's injected `runFlow`.
 
 let template: PostgresTestDbTemplate;
 let pool: Pool;
 let db: NodePgDatabase;
 let ctx: DelegationSeedCtx;
+
+const dispatchAgent = vi.hoisted(() =>
+  vi.fn<typeof import("@/lib/agents/session-driver").startAgentSession>(
+    async () => undefined,
+  ),
+);
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 vi.mock("@/lib/supervisor-client", async (importOriginal) => {
@@ -59,10 +65,10 @@ vi.mock("@/lib/flows/runner", async (importOriginal) => {
 
   return { ...actual, runFlow: vi.fn(async () => undefined) };
 });
-vi.mock("@/lib/agents/session", async (importOriginal) => {
-  const actual = await importOriginal<Record<string, unknown>>();
+vi.mock("@/lib/agents/session-driver", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/agents/session-driver")>();
 
-  return { ...actual, startAgentSession: vi.fn(async () => undefined) };
+  return { ...actual, startAgentSession: dispatchAgent };
 });
 
 let issueOrchestratorRunToken: typeof import("@/lib/agents/tokens").issueOrchestratorRunToken;
@@ -93,6 +99,7 @@ let parentRunId: string;
 let secret: string;
 
 beforeEach(async () => {
+  dispatchAgent.mockClear();
   ctx = await startGitDelegationCase(template);
   db = ctx.db;
   pool = ctx.pool;
@@ -227,5 +234,6 @@ describe("delegated children draw their own pool (ADR-163 REQ-17)", () => {
 
     // The flow pool is full and the agent pool is not — the agent child starts.
     expect(await statusOf(childRunId)).toBe("Running");
+    expect(dispatchAgent.mock.calls.map(([id]) => id)).toEqual([childRunId]);
   }, 60_000);
 });
