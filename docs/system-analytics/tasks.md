@@ -369,11 +369,10 @@ merged (the run-level machine is owned by [`branch-sync.md`](branch-sync.md)).
 Its board-axis consequences:
 
 - **Derived column.** `deriveStage` (`web/lib/board.ts`) keys the card's column
-  on the latest run status, so the card moves from **InDelivery**/**Done** back
-  to **OnReview**. `InDelivery` is only a worktree-presence approximation —
-  `deriveStage` returns `InDelivery` for a `Done` run whose worktree still
-  exists and `Done` once it is GC'd; reopen supersedes both by returning the run
-  to `Review`.
+  on the latest run status. A completed task with a successful run stays in
+  **Done** even with a retained workspace. For unresolved tasks with a successful
+  run, the card stays in **InDelivery** until workspace removal. Reopening
+  returns the run to **Review** and the card to **OnReview**.
 - **Board status.** The task re-enters the `InFlight` bucket (its latest run is
   `Review` again). Reopen is the one path by which a `Done` task leaves
   the `Done` board status; it returns to `InFlight`, never to `Backlog` (the
@@ -389,7 +388,7 @@ Its board-axis consequences:
 
 ```mermaid
 flowchart TD
-    Done["latest run Done · task Done · card InDelivery or Done"] --> Reopen{"reopen: PR open or conflicted"}
+    Done["latest run Done · task Done · card Done"] --> Reopen{"reopen: PR open or conflicted"}
     Reopen -->|"run Done to Review, task Done to InFlight"| Review["latest run Review · task InFlight"]
     Review --> Card["deriveStage returns OnReview column"]
     Review --> Regate["getOpenRelationBlockers sees counterpart in InFlight, dependents re-gate as blocked"]
