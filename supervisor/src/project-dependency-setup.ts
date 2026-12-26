@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import {
   lstat,
   mkdir,
+  open,
   readFile,
   rename,
   rm,
@@ -54,22 +55,6 @@ function invalid(): never {
     "PRECONDITION",
     "Invalid sealed dependency setup material",
   );
-}
-
-function canCompleteSetup(
-  isolation: ReturnType<typeof qualifyProtectedProjectSetup>,
-): boolean {
-  try {
-    isolation.assertCompletionAuthority();
-
-    return true;
-  } catch (error) {
-    // The process is already retired. Expired authority disallows publishing
-    // its output, but does not invalidate its proof of retirement.
-    if (error instanceof SupervisorError && error.code === "PRECONDITION")
-      return false;
-    throw error;
-  }
 }
 
 function readFiles(bytes: Buffer, scriptDigest: string) {
@@ -433,14 +418,30 @@ async function applySetup(
           if (result.processOutcome !== "exited" || result.exitCode !== 0)
             return await rejectSetup(true);
         }
-        let fingerprint: string;
+        const completePath = join(generation, "complete");
+        let createdMarker = false;
 
+        // A retired process stays retired even if its output cannot be verified
+        // or published. Keep receipt writes outside this filesystem boundary.
         try {
-          ({ fingerprint } = await inspectSetupFiles(cwd));
+          const { fingerprint } = await inspectSetupFiles(cwd);
+
+          isolation?.assertCompletionAuthority();
+          const file = await open(completePath, "wx", 0o400);
+
+          createdMarker = true;
+          try {
+            await file.writeFile(fingerprint);
+            await file.sync();
+          } finally {
+            await file.close();
+          }
+          isolation?.assertCompletionAuthority();
         } catch (error) {
+          if (createdMarker) await unlink(completePath);
           if (
-            error instanceof SupervisorError &&
-            error.code === "PRECONDITION"
+            (error instanceof SupervisorError && error.code === "PRECONDITION") ||
+            (protectedResult && error instanceof Error && "syscall" in error)
           ) {
             return await rejectSetup(
               true,
@@ -449,23 +450,9 @@ async function applySetup(
           }
           throw error;
         }
-        const completePath = join(generation, "complete");
-
-        if (isolation && protectedResult && !canCompleteSetup(isolation))
-          return await rejectSetup(true, protectedResult.completion.retirement);
-        await writeFile(completePath, fingerprint, {
-          flag: "wx",
-          mode: 0o400,
-          flush: true,
-        });
         let receipt: ProjectReceipt;
 
         try {
-          if (isolation && protectedResult && !canCompleteSetup(isolation)) {
-            await unlink(completePath);
-
-            return await rejectSetup(true, protectedResult.completion.retirement);
-          }
           receipt = complete(protectedResult?.completion);
         } catch (error) {
           await unlink(completePath).catch(() => undefined);

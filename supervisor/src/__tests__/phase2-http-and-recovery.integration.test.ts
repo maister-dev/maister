@@ -17,7 +17,9 @@ import { existsSync } from "node:fs";
 import {
   access,
   mkdir,
+  readFile,
   realpath,
+  rename,
   stat,
   writeFile,
 } from "node:fs/promises";
@@ -1591,6 +1593,8 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
 
   it.each([
     "db_failure",
+    "missing_material",
+    "marker_collision",
     "expired_before_marker",
     "expired_after_marker",
   ] as const)("project-dependency-setup rolls back completion on %s", async (failure) => {
@@ -1750,7 +1754,7 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
 
         return capability;
       },
-      async run({ register, assertReleaseAuthority }) {
+      async run({ directory, register, assertReleaseAuthority }) {
         launches++;
         register({
           driver: "darwin_seatbelt",
@@ -1758,6 +1762,10 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
           monitorPid: 888,
         });
         assertReleaseAuthority();
+        if (failure === "missing_material")
+          await rename(directory.realPath, directory.realPath + "-moved");
+        if (failure === "marker_collision")
+          await writeFile(completePath, "foreign marker", { flag: "wx" });
         if (failure === "expired_before_marker")
           expiredAt = new Date(baseFields.deadline);
 
@@ -1788,6 +1796,9 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
       });
       expect(state.isolation.hasOperationHold(operationId)).toBe(false);
       expect(state.isolation.hasWorkspaceHold(physicalKey)).toBe(false);
+      const running = join(state.stateDirReal!, "dependency-setups", physicalKey, "running");
+
+      expect(existsSync(running)).toBe(false);
       await expect(
         applyProtectedProjectSetup(state, claim, intent, driver),
       ).resolves.toEqual(receipt);
@@ -1799,10 +1810,15 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
       ).resolves.toEqual(receipt);
     }
     expect(launches).toBe(1);
-    expect(markerObserved).toBe(failure !== "expired_before_marker");
-    await expect(access(completePath)).rejects.toMatchObject({
-      code: "ENOENT",
-    });
+    expect(markerObserved).toBe(
+      failure !== "expired_before_marker" && failure !== "missing_material",
+    );
+    if (failure === "marker_collision")
+      expect(await readFile(completePath, "utf8")).toBe("foreign marker");
+    else
+      await expect(access(completePath)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
   });
 
   it("wires protectedMcpProbe through registerWorkloadProjectBindings for POST /v1/projects/:id/mcp-probe", async () => {

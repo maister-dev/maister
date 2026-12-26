@@ -20,6 +20,8 @@
 | F2 | A Stop committed during session inventory previously reached POST. The direct clients now recheck attempt, authority and the owner after inventory. No POST is sent on the first refusal. A lost previous response retains reconciliation. The six integration files passed 57 cases. |
 | F5 | The selected pair disappeared from versioned options despite an accepted pinned intent. Both direct hosts remain visible in prepare, active and drain. The two-Supervisor control confirmed the second pin at admission. All 27 admission tests passed. |
 | F9 | An older options response restored choices after pagination returned 403. Revocation now invalidates both pending reads. The four UI suites passed 45 cases. |
+| F6 | Missing setup output and a conflicting completion marker lost confirmed retirement. Both now reject without publishing, preserve the original native proof across restart and leave a foreign marker alone. All 28 setup and receipt cases passed. |
+| F15 | Successful and failed protected Flow installs previously retained trees after release. Verified disposition now removes private setup data and mutexes for that workspace generation. Four native and seven release cases passed. Older flat directories cannot prove generation ownership and remain fenced. |
 
 ### Review of the direct master rebase
 

@@ -22,7 +22,10 @@ const execute = promisify(execFile);
 export const offlineEdit = "Darwin offline ACP edit\n";
 export const offlineEditPath = "offline-edit.txt";
 
-export async function createDarwinOfflineWorktree(root: string): Promise<
+export async function createDarwinOfflineWorktree(
+  root: string,
+  checkout = join(root, "checkout"),
+): Promise<
   Readonly<{
     repo: string;
     checkout: string;
@@ -30,7 +33,6 @@ export async function createDarwinOfflineWorktree(root: string): Promise<
   }>
 > {
   const repo = join(root, "repo");
-  const checkout = join(root, "checkout");
 
   async function git(...args: string[]): Promise<string> {
     return (

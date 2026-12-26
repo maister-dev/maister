@@ -15,7 +15,7 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 
@@ -57,6 +57,23 @@ import { compileDarwinBinary } from "./darwin-test-binaries";
 const sha256 = (value: string): string =>
   createHash("sha256").update(value).digest("hex");
 
+async function setupWorkspace(root: string) {
+  const managed = join(root, ".maister", "managed-workspaces");
+  const repositories = join(managed, "repositories");
+  const runs = join(managed, "runs");
+
+  await mkdir(repositories, { recursive: true, mode: 0o700 });
+  await mkdir(runs, { mode: 0o700 });
+
+  return createDarwinOfflineWorktree(repositories, join(runs, "checkout"));
+}
+
+async function installationWitnesses(root: string): Promise<string[]> {
+  const files = await readdir(root, { recursive: true });
+
+  return files.filter((file) => file.endsWith("/install-witness.txt")).map((file) => join(root, file));
+}
+
 for (const fixture of [
   "missing_driver",
   "qualified",
@@ -77,6 +94,7 @@ for (const fixture of [
   "addressed_cli",
   "addressed_setup",
   "addressed_setup_failed",
+  "addressed_setup_held",
   "addressed_setup_tampered",
   "addressed_missing_artifact",
   "addressed_cancel",
@@ -100,7 +118,8 @@ for (const fixture of [
       let host: BootedHost | undefined;
 
       try {
-        const workspace = await createDarwinOfflineWorktree(root);
+        const flowSetup = fixture.startsWith("addressed_setup");
+        const workspace = flowSetup ? await setupWorkspace(root) : await createDarwinOfflineWorktree(root);
         const commandId = randomUUID();
         const runId = randomUUID();
         const assignmentId = randomUUID();
@@ -144,7 +163,6 @@ for (const fixture of [
         const assets = fixture === "unqualified_assets" || fixture === "addressed_assets";
         const slow = fixture === "timeout" || fixture === "cancelled" ||
           fixture === "addressed_cancel" || fixture === "owner_revoked";
-        const flowSetup = fixture.startsWith("addressed_setup");
         const plain =
           flowSetup || fixture === "offline_gate" || fixture === "offline_requirement";
         const workload =
@@ -478,7 +496,7 @@ for (const fixture of [
                     root, gate, shell, verifier, ...input,
                     // Drop proof after a real launch. Losing the gate binary
                     // before bootstrap now proves no_start unambiguously.
-                    ...(fixture === "addressed_ambiguous" && {
+                    ...((fixture === "addressed_ambiguous" || fixture === "addressed_setup_held") && {
                       recordRetirement(evidence) {
                         lostRetirement = evidence.kind;
                         throw new Error("Injected loss of native retirement evidence");
@@ -545,6 +563,33 @@ for (const fixture of [
             await waitFor(() => state.getReceipt(commandId)?.eventId !== null, 3000);
             const response = await send(commandPath);
             const settled = response.json();
+            const workspaceRoute = `/v1/workspaces/${handle}`;
+            const owner = {
+              kind: "workspaceOperation", hostKey: state.hostKey, workspaceHandle: handle,
+              workspaceGeneration: 1, claimId: randomUUID(), fence: 1,
+            };
+            const dispositionId = randomUUID();
+            const disposition = { generation: 1, disposition: "archive", quiescenceId: randomUUID() };
+            const preserve = async () => {
+              const accepted = await send(workspaceRoute + "/preserve", {
+                workspaceProtocol: 1, owner, payload: disposition,
+                command: { id: dispositionId, kind: "workspace.preserve", issuedAt },
+              });
+              assert.equal(accepted.statusCode, 202, accepted.body);
+              await waitFor(() => state.getReceipt(dispositionId)?.eventId != null, 3000);
+
+              return (await send(`/v1/commands/${dispositionId}`)).json();
+            };
+            assert.ok(state.stateDirReal);
+            const installs = join(state.stateDirReal, "protected-flow-setup");
+            if (fixture === "addressed_setup_held") {
+              assert.equal(settled.phase, "indeterminate", response.body);
+              assert.equal(state.isolation.getCommand(commandId)?.phase, "held");
+              assert.equal((await preserve()).refusal.details.reason, "workspace_writer_active");
+              const [witness] = await installationWitnesses(installs);
+              assert.equal(await readFile(witness, "utf8"), "installed");
+              return;
+            }
             assert.equal(settled.phase, tampered ? "rejected" : "completed", response.body);
             assert.equal(parseIsolationRetirement(settled.isolationRetirement).reason, tampered ? "no_start" : "scope_empty");
             assert.equal(launches, tampered ? 0 : 1);
@@ -556,13 +601,10 @@ for (const fixture of [
             assert.equal(settled.result.outputState, failed ? "unavailable" : "sealed");
             assert.equal(settled.result.setupReused, undefined);
             assert.deepEqual(settled.result.objects, []);
-            assert.ok(state.stateDirReal);
-            const installs = join(state.stateDirReal, "protected-flow-setup");
-            const revisions = (await readdir(installs, { withFileTypes: true })).filter(({ name }) => /^[a-f0-9]{64}$/u.test(name));
-            assert.equal(revisions.length, 1);
-            assert.equal(revisions[0].isDirectory(), true);
-            const installation = join(installs, revisions[0].name);
-            const witness = join(installation, WORKSPACE_FLOW_ASSET_DIRECTORY, "install-witness.txt");
+            const witnesses = await installationWitnesses(installs);
+            assert.equal(witnesses.length, 1);
+            const [witness] = witnesses;
+            const installation = dirname(dirname(witness));
             assert.equal(await readFile(witness, "utf8"), "installed");
             assert.equal(existsSync(join(installation, "complete")), !failed);
             assert.equal(existsSync(join(root, ".maister", "flow-setup")), false);
@@ -586,6 +628,7 @@ for (const fixture of [
             assert.equal(await readFile(witness, "utf8"), "installed");
             assert.equal(launches, 1);
 
+            let siblingWitness: string | undefined;
             if (!failed) {
               const next = { runId: randomUUID(), assignmentId: randomUUID() };
               const nextHandle = "ws_" + "b".repeat(32);
@@ -626,11 +669,35 @@ for (const fixture of [
               assert.equal(nextReceipt.json().phase, "completed", nextReceipt.body);
               assert.equal(nextReceipt.json().result.outputState, "sealed");
               assert.equal(launches, 2);
-              const [secondName] = (await readdir(installs)).filter((name) =>
-                /^[a-f0-9]{64}$/u.test(name) && name !== revisions[0].name);
-              assert.ok(secondName);
-              assert.equal(await readFile(join(installs, secondName, WORKSPACE_FLOW_ASSET_DIRECTORY, "install-witness.txt"), "utf8"), "installed");
+              siblingWitness = (await installationWitnesses(installs)).find((path) => path !== witness);
+              assert.ok(siblingWitness);
+              assert.equal(await readFile(siblingWitness, "utf8"), "installed");
+            }
 
+            const archive = await preserve();
+            assert.equal(archive.phase, "completed", JSON.stringify(archive));
+            assert.equal(await readFile(witness, "utf8"), "installed");
+            const releaseId = randomUUID();
+            const release = await addressedHost.app.inject({
+              method: "DELETE", url: workspaceRoute, headers,
+              payload: {
+                workspaceProtocol: 1, owner,
+                command: { id: releaseId, kind: "workspace.release", issuedAt },
+                payload: { ...disposition, dispositionId, proof: archive.result.proof },
+              },
+            });
+            assert.equal(release.statusCode, 202, release.body);
+            await waitFor(() => state.getReceipt(releaseId)?.eventId != null, 3000);
+            const released = await send(`/v1/commands/${releaseId}`);
+            assert.equal(released.json().phase, "completed", released.body);
+            assert.equal(existsSync(installation), false);
+            assert.equal(existsSync(installation + ".mutex.sqlite"), false);
+            assert.equal((await send(route, request)).headers["x-maister-command-replayed"], "true");
+            assert.deepEqual((await send(commandPath)).json(), settled);
+            assert.equal(launches, failed ? 1 : 2);
+
+            if (siblingWitness) {
+              assert.equal(await readFile(siblingWitness, "utf8"), "installed");
               await addressedHost.stop();
               host = undefined;
               const originalBoot = state.bootId;
@@ -647,7 +714,8 @@ for (const fixture of [
               assert.equal(replay.headers["x-maister-command-replayed"], "true");
               const stored = await host.app.inject({ method: "GET", url: commandPath, headers });
               assert.deepEqual(stored.json(), settled);
-              assert.equal(await readFile(witness, "utf8"), "installed");
+              assert.equal(existsSync(installation), false);
+              assert.equal(await readFile(siblingWitness, "utf8"), "installed");
             }
             return;
           }

@@ -39,6 +39,7 @@ import {
   WorkspaceGitEffectUnconfirmed,
 } from "./workspace-git-checkpoint";
 import { executeWorkspaceGit, executeWorkspaceGitBytes, nativeGitPath } from "./workspace-source";
+import { protectedFlowSetupDirectory } from "./workspace-paths";
 import { observePreparedGitHead } from "./workspace-status";
 
 export type ArchiveService = Readonly<{
@@ -1044,6 +1045,19 @@ export async function releaseArchivedWorkspace(
         },
         "deleted exclusive host-private operational worktree branch",
       );
+    }
+    // The exclusive disposition claim excludes live or unverified workloads.
+    // Keep setup data and duplicate-install fences until this exact release.
+    if (preparationMode === "ownWorktree" && input.state.stateDirReal) {
+      const setupDirectory = protectedFlowSetupDirectory({
+        stateDir: input.state.stateDirReal, storeId: input.state.storeId,
+        runId: workspace.runId, handle, generation,
+      });
+
+      input.assertOwner();
+      await removeReadOnlyDirectoryTree(setupDirectory);
+      if (await present(setupDirectory))
+        throw new WorkspaceGitEffectUnconfirmed("The host could not prove removal of protected Flow setup data");
     }
     deferredPruneCaches = await cleanupRunRuntimeSubdirs(
       input,

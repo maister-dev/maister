@@ -600,7 +600,8 @@ export async function runWorkspaceWorkload(
     if (isSetup && setupSource && qualifiedCommand) {
       const stateDir = state.stateDirReal;
       if (!stateDir) isolationUnavailable();
-      result = await runProtectedFlowSetup(setupSource, stateDir,
+      const allocation = { stateDir, storeId: state.storeId, runId: owner.runId, handle, generation: payload.generation };
+      result = await runProtectedFlowSetup(setupSource, allocation,
         (cwd, identity) => execute(cwd, undefined, identity), assertOwner);
       assertOwner();
       if (result.retired && result.processOutcome === "exited" &&

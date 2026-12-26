@@ -13,7 +13,7 @@ import {
   realpath,
   writeFile,
 } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 import {
   isWorkspaceInputPath,
@@ -23,7 +23,7 @@ import {
 } from "../../runtime/workspace-input-policy";
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 
-import { privateDirectory } from "./prepare-owned-workspace";
+import { privateDirectory, protectedFlowSetupDirectory, type SetupAllocation } from "./workspace-paths";
 import { assertCanonicalDirectoryNoFollow } from "./workspace-file-root";
 import { withSqliteFileLock } from "./sqlite-file-lock";
 import { SupervisorError } from "./types";
@@ -240,16 +240,16 @@ export type ProtectedFlowSetupIdentity = Readonly<{
 }>;
 
 export function protectedFlowSetupRoot(
-  stateDir: string,
+  allocation: SetupAllocation,
   identity: ProtectedFlowSetupIdentity,
   owner: WorkspaceAssignmentOwner,
 ): string {
-  return join(stateDir, "protected-flow-setup", workspaceEvidenceDigest({ ...identity, owner }));
+  return join(protectedFlowSetupDirectory(allocation), workspaceEvidenceDigest({ ...identity, owner }));
 }
 
 export async function runProtectedFlowSetup(
   source: SetupSource,
-  stateDir: string,
+  allocation: SetupAllocation,
   effect: (cwd: string, identity: ProtectedFlowSetupIdentity) => Promise<ProcessResult>,
   assertOwner: () => void,
 ): Promise<ProcessResult> {
@@ -258,10 +258,19 @@ export async function runProtectedFlowSetup(
     revision: source.revision,
     assetDigest: await workspaceFlowAssetDigest(source.inputDirectory, source.manifestDigest),
   };
-  const root = protectedFlowSetupRoot(stateDir, identity, source.owner);
-  await privateDirectory(stateDir, "protected-flow-setup");
+  const root = protectedFlowSetupRoot(allocation, identity, source.owner);
+  const parent = await privateDirectory(allocation.stateDir, "protected-flow-setup");
+  await privateDirectory(parent, basename(dirname(root)));
 
   return withSqliteFileLock(root, async () => {
+    // Older developer stores used a flat owner key. The directory still
+    // fences a second install but has no allocation proof for safe deletion.
+    const legacy = await lstat(join(parent, basename(root))).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (legacy)
+      throw unavailable("The protected Flow setup revision already has an install owner");
     assertOwner();
     try {
       await mkdir(root, { mode: 0o700 });

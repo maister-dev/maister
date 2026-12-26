@@ -136,7 +136,11 @@ export function qualifyDarwinWorkspaceCommand(
         adopted.realPath !== checkout.realPath ||
         (flowSetup && (!state.stateDirReal ||
           flowSetup.projectSlug !== adopted.projectSlug ||
-          cwd !== join(protectedFlowSetupRoot(state.stateDirReal, flowSetup, request.owner), WORKSPACE_FLOW_ASSET_DIRECTORY))) ||
+          !address ||
+          cwd !== join(protectedFlowSetupRoot({
+            stateDir: state.stateDirReal, storeId: state.storeId, runId,
+            handle: address.handle, generation: address.generation,
+          }, flowSetup, request.owner), WORKSPACE_FLOW_ASSET_DIRECTORY))) ||
         execution?.generation !== request.payload.generation ||
         execution.operationClaimId !== null ||
         execution.materializationGeneration !==
