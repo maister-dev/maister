@@ -44,6 +44,7 @@ import { workspaceEvidenceDigest } from "../../../../../runtime/workspace-prepar
 import { DIRECT_CAPABILITY_EVIDENCE_MAX_AGE_MS } from "../../capability-evidence";
 import { applyOutboundCapabilityRefresh } from "../../capability-refresh";
 import { createExecutionHosts } from "../../client";
+import { claimDelivering } from "../../commands";
 import { storeCreateIntent } from "../../create-intent";
 import {
   ensureAdditionalExecutionDataPlane,
@@ -75,7 +76,6 @@ import {
 import {
   asAssignmentId,
   asCommandId,
-  asExecutionWorkspaceId,
 } from "../../types";
 import { outputVerificationCommandId } from "../../workspace-output-verification-control";
 import { configuredAdditionalExecutionEndpoints } from "../../selected-endpoint";
@@ -88,6 +88,7 @@ import {
   registerApplicationLifecycle,
   resetApplicationLifecycleForTests,
 } from "@/lib/server-lifecycle";
+import { rereadTaskAgentIsolationAuthority } from "@/lib/execution-isolation/agent-authority";
 import { resolveBaseCommit } from "@/lib/worktree";
 import { taskIsolationWitness } from "@/lib/tasks/launch-isolation-capture";
 import { resolveAgentTaskLaunchSettings } from "@/lib/tasks/launch-agent-resolution";
@@ -97,6 +98,7 @@ import {
   agentTurns,
   executionAssignments,
   executionCommands,
+  executionIsolationBindings,
   executionHostCredentials,
   executionHostDelivery,
   executionHostEnrollments,
@@ -669,12 +671,18 @@ async function attachOutboundWssChannel(
   return socket;
 }
 
+type MatrixProject = Awaited<ReturnType<typeof seedOfflineAgentProject>>;
+type MatrixHost = Readonly<{
+  hostId: string;
+  hostKey: string;
+  runtimeRoot: string;
+  directTarget: ReturnType<typeof createLocalDirectTransport>;
+}>;
+
 async function seedOfflineAgentRunOnHost(
   database: StartedPostgresTestDb,
-  fixture: Awaited<ReturnType<typeof seedOfflineAgentProject>>,
-  captured: Awaited<
-    ReturnType<Awaited<ReturnType<typeof seedOfflineAgentProject>>["preview"]>
-  >,
+  fixture: MatrixProject,
+  captured: Awaited<ReturnType<MatrixProject["preview"]>>,
   hostId: string,
 ) {
   if (!captured.isolationCapture) {
@@ -820,7 +828,189 @@ async function seedOfflineAgentRunOnHost(
     });
   });
 
-  return { runId, intentId: id, baseCommit };
+  return { runId, intentId: id, baseCommit, isolationCapture: captured.isolationCapture };
+}
+
+async function prepareMatrixAgent(
+  database: StartedPostgresTestDb,
+  fixture: MatrixProject,
+  { hostId, hostKey, runtimeRoot, directTarget }: MatrixHost,
+) {
+  const db: Db = database.db;
+  const { projectId, userId } = fixture;
+
+  await db
+    .update(platformRuntimeSettings)
+    .set({ isolationAdmissionState: "active" });
+  await db
+    .update(projects)
+    .set({
+      isolationRevision: 1n,
+      isolationPolicy: { required: true, network: "none" },
+    })
+    .where(eq(projects.id, projectId));
+  const captured = await fixture.preview();
+  const { runId, intentId, baseCommit, isolationCapture } =
+    await seedOfflineAgentRunOnHost(database, fixture, captured, hostId);
+  const assignment = await db.transaction(async (tx) => {
+    await declareStageDPlacementWriter(tx);
+
+    return mintAssignment(tx, {
+      runId,
+      hostId,
+      reason: "launch",
+    });
+  });
+
+  const wsDir = join(runtimeRoot, "workspaces", runId);
+
+  await mkdir(wsDir, { recursive: true });
+  const adopted = await directTarget.adoptWorkspace(
+    buildEnvelope({
+      commandId: randomUUID(),
+      kind: "workspace.adopt",
+      hostKey,
+      runId,
+      assignmentId: assignment.id,
+      assignmentEpoch: assignment.epoch,
+      payload: {
+        runId,
+        projectSlug: projectId,
+        kind: "directory",
+        path: wsDir,
+      },
+    }),
+  );
+  const wsRowId = randomUUID();
+  const inputDigest = workspaceEvidenceDigest([]);
+
+  await db.insert(workspaces).values({
+    id: wsRowId,
+    runId,
+    projectId,
+    branch: "fixture",
+    baseCommit,
+    ownershipKind: "host_owned",
+    executionHostId: hostId,
+    executionWorkspaceId: null,
+    workspaceGeneration: 1,
+    workspaceMaterializationGeneration: null,
+    preparationAssignmentId: assignment.id,
+    workspaceInputDigest: inputDigest,
+  });
+  await db.insert(workspaceInputCaptures).values({
+    workspaceId: wsRowId,
+    files: [],
+    contentDigest: inputDigest,
+    originUserId: userId,
+  });
+  await db
+    .update(executionAssignments)
+    .set({ executionWorkspaceId: adopted.executionWorkspaceId })
+    .where(eq(executionAssignments.id, assignment.id));
+  await db
+    .update(workspaces)
+    .set({ executionWorkspaceId: adopted.executionWorkspaceId })
+    .where(eq(workspaces.id, wsRowId));
+  await db.insert(executionCommands).values({
+    id: randomUUID(),
+    runId,
+    executionAssignmentId: assignment.id,
+    executionHostId: hostId,
+    assignmentEpoch: assignment.epoch,
+    kind: "workspace.materialize",
+    targetSessionId: adopted.executionWorkspaceId,
+    state: "succeeded",
+    maxAttempts: 3,
+    completedAt: new Date(),
+    payload: {
+      generation: 1,
+      manifestDigest: inputDigest,
+      objects: [],
+    },
+    result: {
+      generation: 1,
+      inputGeneration: 1,
+      manifestDigest: inputDigest,
+    },
+  });
+  await db
+    .update(workspaces)
+    .set({ workspaceMaterializationGeneration: 1 })
+    .where(eq(workspaces.id, wsRowId));
+  await db.transaction(async (tx) => {
+    await declareStageDPlacementWriter(tx);
+    await tx.insert(taskLaunchHostReservations).values({
+      intentId,
+      runId,
+      hostId,
+      pool: "agent",
+      state: "provisional",
+      witness: {},
+    });
+    await tx
+      .update(taskLaunchIntents)
+      .set({
+        preparationIdentity: {
+          version: 4,
+          kind: "agent",
+          workspace: "worktree",
+          runId,
+          taskAttemptNumber: 1,
+          executionHostId: hostId,
+          parentRepoPath: null,
+          worktreePath: null,
+          runtimePath: null,
+          branch: "fixture",
+          baseCommit,
+          resourceId: workspaceEvidenceDigest([
+            projectId,
+            hostId,
+            runId,
+          ]),
+          incarnationId: randomUUID(),
+          inputDigest: captured.rawMetadata,
+          settingsDigest: captured.metadataToken,
+        },
+        preparationPhase: "reserved",
+      })
+      .where(eq(taskLaunchIntents.id, intentId));
+    for (const preparationPhase of [
+      "checkout_ready",
+      "materializing",
+      "materialized",
+    ] as const) {
+      await tx
+        .update(taskLaunchIntents)
+        .set({ preparationPhase })
+        .where(eq(taskLaunchIntents.id, intentId));
+    }
+    const [boundProtectedAssignment] = await tx
+      .select()
+      .from(executionAssignments)
+      .where(eq(executionAssignments.id, assignment.id));
+
+    await transferTaskLaunchHostReservation(tx, boundProtectedAssignment);
+    await tx
+      .update(taskLaunchIntents)
+      .set({
+        preparationPhase: "run_bound",
+        state: "run_bound",
+        stateVersion: 3,
+        runId,
+        originalRunId: runId,
+        leaseToken: null,
+        leaseExpiresAt: null,
+      })
+      .where(eq(taskLaunchIntents.id, intentId));
+    await tx
+      .update(runs)
+      .set({ status: "Running" })
+      .where(eq(runs.id, runId));
+  });
+  await seedCreateOwner(db, runId, fixture.runnerId, assignment);
+
+  return { runId, assignment, adopted, isolationCapture };
 }
 
 async function seedLegacyRunForHost(
@@ -970,127 +1160,55 @@ async function seedLegacyRunForHost(
   };
 }
 
-async function seedOutboundProtectedRun(
+async function seedCreateOwner(
   db: Db,
-  opts: {
-    projectId: string;
-    userId: string;
-    hostId: string;
-    hostKey: string;
+  runId: string,
+  runnerId: string,
+  assignment: Pick<typeof executionAssignments.$inferSelect, "id" | "epoch">,
+): Promise<void> {
+  const runSessionId = randomUUID();
+
+  await db.insert(runSessions).values({
+    id: runSessionId,
+    runId,
+    sessionName: "default",
+    runnerId,
+  });
+  await db.insert(agentTurns).values({
+    id: assignment.id,
+    runId,
+    runSessionId,
+    ordinal: 0,
+    variant: "initial",
+    logicalKey: "initial",
+    prompt: "matrix",
+    state: "claimed",
+    executionAssignmentId: assignment.id,
+    assignmentEpoch: assignment.epoch,
+  });
+}
+
+async function seedOutboundProtectedRun(
+  database: StartedPostgresTestDb,
+  fixture: MatrixProject,
+  opts: MatrixHost & Readonly<{
     bootId: string;
     storeId: string;
-    runnerId: string;
     capabilityDigest: string;
-    workspaceDir: string;
-  },
+  }>,
 ) {
-  const now = new Date();
-  const runId = randomUUID();
-  const commandId = asCommandId(randomUUID());
-  const workspaceId = asExecutionWorkspaceId(
-    `ws_${randomUUID().replaceAll("-", "")}`,
-  );
-  const policy: EffectiveIsolationPolicy = {
-    version: 1,
-    workspace: "worktree",
-    network: "none",
-    destinationIds: [],
-    serviceIds: [],
-    toolIds: [],
-    mcpIds: [],
-    readOnlyRootIds: [],
-    writableRootIds: [],
-    hardLimits: [],
-    limits: {
-      timeoutMs: 60_000,
-      memoryBytes: 1_073_741_824,
-      cpuMillicores: 1000,
-      processes: 16,
-    },
-  };
-  const policyDigest = isolationPolicyDigest(policy);
-  const authorityDigest = "b".repeat(64);
-  const slots = [
-    {
-      version: 1,
-      slot: "default",
-      runnerId: opts.runnerId,
-      required: true,
-      policy,
-      policyDigest,
-      sourceRevisions: {
-        platform: 0,
-        project: { id: opts.projectId, revision: 1 },
-        runner: { id: opts.runnerId, revision: 0 },
-        authorityDigest,
-      },
-    },
-  ] as const;
-
-  await db
-    .insert(platformRuntimeSettings)
-    .values({ id: "singleton" })
-    .onConflictDoNothing();
-  await db
-    .update(platformRuntimeSettings)
-    .set({ isolationAdmissionState: "active" });
-  await db
-    .update(projects)
-    .set({ isolationRevision: 1n, isolationPolicy: { required: true } })
-    .where(eq(projects.id, opts.projectId));
-
-  await mkdir(opts.workspaceDir, { recursive: true });
-  await db.insert(runs).values({
-    id: runId,
-    projectId: opts.projectId,
-    createdByUserId: opts.userId,
-    runKind: "agent",
-    agentKind: "code_delivery",
-    agentWorkspace: "worktree",
-    status: "Running",
-    flowVersion: "fixture",
-    flowRevision: "manual",
-    isolationCaptureVersion: 1,
-    isolationDecisions: { workspace: null, slots: [...slots] },
-  });
-  const assignment = await db.transaction((tx) =>
-    mintAssignment(tx, { runId, hostId: opts.hostId, reason: "launch" }),
-  );
+  const db: Db = database.db;
+  const { runId, assignment, adopted, isolationCapture } =
+    await prepareMatrixAgent(database, fixture, opts);
+  const workspaceId = adopted.executionWorkspaceId;
   const assignmentId = asAssignmentId(assignment.id);
+  const { slots } = isolationCapture;
+  const { policy, policyDigest, sourceRevisions } = slots[0];
 
-  await db
-    .update(executionAssignments)
-    .set({ executionWorkspaceId: workspaceId })
-    .where(eq(executionAssignments.id, assignmentId));
-  const wsRowId = randomUUID();
-  const inputDigest = workspaceEvidenceDigest([]);
-
-  await db.insert(workspaces).values({
-    id: wsRowId,
-    runId,
-    projectId: opts.projectId,
-    branch: "fixture",
-    ownershipKind: "host_owned",
-    executionHostId: opts.hostId,
-    executionWorkspaceId: null,
-    workspaceGeneration: 1,
-    workspaceMaterializationGeneration: null,
-    preparationAssignmentId: assignmentId,
-    workspaceInputDigest: inputDigest,
-  });
-  await db.insert(workspaceInputCaptures).values({
-    workspaceId: wsRowId,
-    files: [],
-    contentDigest: inputDigest,
-    originUserId: opts.userId,
-  });
-  await db
-    .update(workspaces)
-    .set({
-      executionWorkspaceId: workspaceId,
-      workspaceMaterializationGeneration: 1,
-    })
-    .where(eq(workspaces.id, wsRowId));
+  expect(await rereadTaskAgentIsolationAuthority(db, { kind: "run", id: runId }))
+    .toMatchObject({ authority: { authorityDigest: sourceRevisions.authorityDigest } });
+  const now = new Date();
+  const commandId = asCommandId(randomUUID());
   const isolationIntent = {
     version: 1,
     owner: {
@@ -1110,7 +1228,7 @@ async function seedOutboundProtectedRun(
     },
     policy,
     policyDigest,
-    authorityDigest,
+    authorityDigest: sourceRevisions.authorityDigest,
     expiresAt: new Date(now.getTime() + 60_000).toISOString(),
   } as const;
 
@@ -1147,8 +1265,8 @@ async function seedOutboundProtectedRun(
         kind: "session.create",
         maxAttempts: 3,
         createdAt: now,
-        state: "delivering",
-        attempts: 1,
+        state: "queued",
+        attempts: 0,
         payload: redactPayload("session.create", envelope.payload),
         createIntent: storeCreateIntent({
           envelope,
@@ -1171,9 +1289,9 @@ async function seedOutboundProtectedRun(
     PlacementDemand,
     "isolation" | "runnerIds" | "sessionRunners"
   > = {
-    isolation: { workspace: null, slots: [...slots] },
-    runnerIds: [opts.runnerId],
-    sessionRunners: { default: opts.runnerId },
+    isolation: isolationCapture,
+    runnerIds: [fixture.runnerId],
+    sessionRunners: { default: fixture.runnerId },
   };
 
   return { runId, assignment, commandId, workspaceId, envelope, demand };
@@ -1310,32 +1428,17 @@ async function runDirectDeliveryVariationCase(
       projectSlug: projectId,
     });
 
-    await db
-      .update(platformRuntimeSettings)
-      .set({ isolationAdmissionState: "active" });
-    await db
-      .update(projects)
-      .set({
-        isolationRevision: 1n,
-        isolationPolicy: { required: true, network: "none" },
-      })
-      .where(eq(projects.id, projectId));
-
     const [runner] = await db
       .select()
       .from(platformAcpRunners)
       .where(eq(platformAcpRunners.id, runnerId));
-    const captured = await fixture.preview();
-    const {
-      runId: protectedRunId,
-      intentId,
-      baseCommit,
-    } = await seedOfflineAgentRunOnHost(
-      database,
-      fixture,
-      captured,
-      hostRow.id,
-    );
+    const { runId: protectedRunId, assignment, adopted, isolationCapture } =
+      await prepareMatrixAgent(database, fixture, {
+        hostId: hostRow.id,
+        hostKey: targetId.hostKey,
+        runtimeRoot: targetSup.runtimeRoot,
+        directTarget,
+      });
     const [seededHost] = await db
       .select()
       .from(executionHosts)
@@ -1362,205 +1465,15 @@ async function runDirectDeliveryVariationCase(
       .select()
       .from(executionHosts)
       .where(eq(executionHosts.id, hostRow.id));
-    const assignment = await db.transaction(async (tx) => {
-      await declareStageDPlacementWriter(tx);
-
-      return mintAssignment(tx, {
-        runId: protectedRunId,
-        hostId: hostRow.id,
-        reason: "launch",
-      });
-    });
-
-    const wsDir = join(
-      targetSup.runtimeRoot,
-      "workspaces",
-      protectedRunId,
-    );
-
-    await mkdir(wsDir, { recursive: true });
-    const adopted = await directTarget.adoptWorkspace(
-      buildEnvelope({
-        commandId: randomUUID(),
-        kind: "workspace.adopt",
-        hostKey: targetId.hostKey,
-        runId: protectedRunId,
-        assignmentId: assignment.id,
-        assignmentEpoch: assignment.epoch,
-        payload: {
-          runId: protectedRunId,
-          projectSlug: projectId,
-          kind: "directory",
-          path: wsDir,
-        },
-      }),
-    );
-    const wsRowId = randomUUID();
-    const inputDigest = workspaceEvidenceDigest([]);
-
-    await db.insert(workspaces).values({
-      id: wsRowId,
-      runId: protectedRunId,
-      projectId,
-      branch: "fixture",
-      baseCommit,
-      ownershipKind: "host_owned",
-      executionHostId: hostRow.id,
-      executionWorkspaceId: null,
-      workspaceGeneration: 1,
-      workspaceMaterializationGeneration: null,
-      preparationAssignmentId: assignment.id,
-      workspaceInputDigest: inputDigest,
-    });
-    await db.insert(workspaceInputCaptures).values({
-      workspaceId: wsRowId,
-      files: [],
-      contentDigest: inputDigest,
-      originUserId: userId,
-    });
-    await db
-      .update(executionAssignments)
-      .set({ executionWorkspaceId: adopted.executionWorkspaceId })
-      .where(eq(executionAssignments.id, assignment.id));
-    await db
-      .update(workspaces)
-      .set({ executionWorkspaceId: adopted.executionWorkspaceId })
-      .where(eq(workspaces.id, wsRowId));
-    await db.insert(executionCommands).values({
-      id: randomUUID(),
-      runId: protectedRunId,
-      executionAssignmentId: assignment.id,
-      executionHostId: hostRow.id,
-      assignmentEpoch: assignment.epoch,
-      kind: "workspace.materialize",
-      targetSessionId: adopted.executionWorkspaceId,
-      state: "succeeded",
-      maxAttempts: 3,
-      completedAt: new Date(),
-      payload: {
-        generation: 1,
-        manifestDigest: inputDigest,
-        objects: [],
-      },
-      result: {
-        generation: 1,
-        inputGeneration: 1,
-        manifestDigest: inputDigest,
-      },
-    });
-    await db
-      .update(workspaces)
-      .set({ workspaceMaterializationGeneration: 1 })
-      .where(eq(workspaces.id, wsRowId));
-    await db.transaction(async (tx) => {
-      await declareStageDPlacementWriter(tx);
-      await tx.insert(taskLaunchHostReservations).values({
-        intentId,
-        runId: protectedRunId,
-        hostId: hostRow.id,
-        pool: "agent",
-        state: "provisional",
-        witness: {},
-      });
-      await tx
-        .update(taskLaunchIntents)
-        .set({
-          preparationIdentity: {
-            version: 4,
-            kind: "agent",
-            workspace: "worktree",
-            runId: protectedRunId,
-            taskAttemptNumber: 1,
-            executionHostId: hostRow.id,
-            parentRepoPath: null,
-            worktreePath: null,
-            runtimePath: null,
-            branch: "fixture",
-            baseCommit,
-            resourceId: workspaceEvidenceDigest([
-              projectId,
-              hostRow.id,
-              protectedRunId,
-            ]),
-            incarnationId: randomUUID(),
-            inputDigest: captured.rawMetadata,
-            settingsDigest: captured.metadataToken,
-          },
-          preparationPhase: "reserved",
-        })
-        .where(eq(taskLaunchIntents.id, intentId));
-      for (const preparationPhase of [
-        "checkout_ready",
-        "materializing",
-        "materialized",
-      ] as const) {
-        await tx
-          .update(taskLaunchIntents)
-          .set({ preparationPhase })
-          .where(eq(taskLaunchIntents.id, intentId));
-      }
-      const [boundProtectedAssignment] = await tx
-        .select()
-        .from(executionAssignments)
-        .where(eq(executionAssignments.id, assignment.id));
-
-      await transferTaskLaunchHostReservation(tx, boundProtectedAssignment);
-      await tx
-        .update(taskLaunchIntents)
-        .set({
-          preparationPhase: "run_bound",
-          state: "run_bound",
-          stateVersion: 3,
-          runId: protectedRunId,
-          originalRunId: protectedRunId,
-          leaseToken: null,
-          leaseExpiresAt: null,
-        })
-        .where(eq(taskLaunchIntents.id, intentId));
-      await tx
-        .update(runs)
-        .set({ status: "Running" })
-        .where(eq(runs.id, protectedRunId));
-    });
-    const runSessionId = randomUUID();
     const [snapshotHost] = await db
       .select()
       .from(executionHosts)
       .where(eq(executionHosts.id, hostRow.id));
 
-    await db.insert(runSessions).values({
-      id: runSessionId,
-      runId: protectedRunId,
-      sessionName: "default",
-      runnerId,
-    });
-    await db.insert(agentTurns).values({
-      id: assignment.id,
-      runId: protectedRunId,
-      runSessionId,
-      ordinal: 0,
-      variant: "initial",
-      logicalKey: "initial",
-      prompt: "matrix",
-      state: "claimed",
-      executionAssignmentId: assignment.id,
-      assignmentEpoch: assignment.epoch,
-    });
-    await db
-      .update(platformRuntimeSettings)
-      .set({ isolationAdmissionState: "active" });
-    await db
-      .update(projects)
-      .set({
-        isolationRevision: 1n,
-        isolationPolicy: { required: true, network: "none" },
-      })
-      .where(eq(projects.id, projectId));
-
     const selectionDemand: PlacementDemand = {
       projectId,
       runnerIds: [runnerId],
-      isolation: captured.isolationCapture,
+      isolation: isolationCapture,
     };
 
     expect(
@@ -1898,6 +1811,7 @@ async function runOutboundDeliveryVariationCase(
       expiresAt: new Date(Date.now() + 180_000),
     });
 
+    const outboundCreates = vi.spyOn(directB, "createSession");
     const outboundTransport = createOutboundExecutionHostTransport(
       seeded.hostId,
       gateway,
@@ -2018,20 +1932,14 @@ async function runOutboundDeliveryVariationCase(
       projectSlug: projectId,
     });
 
-    const protectedRun = await seedOutboundProtectedRun(db, {
-      projectId,
-      userId,
+    const protectedRun = await seedOutboundProtectedRun(database, fixture, {
       hostId: seeded.hostId,
       hostKey: idB.hostKey,
       bootId: idB.bootId,
       storeId: idB.storeId,
-      runnerId,
       capabilityDigest: workspaceEvidenceDigest(isolation),
-      workspaceDir: join(
-        supB.runtimeRoot,
-        "workspaces",
-        `prot-${randomUUID()}`,
-      ),
+      runtimeRoot: supB.runtimeRoot,
+      directTarget: directB,
     });
 
     const [hostBefore] = await db
@@ -2045,6 +1953,12 @@ async function runOutboundDeliveryVariationCase(
         projectId,
       }),
     ).toMatchObject({ reason: null });
+
+    // Low-level transport checks take a delivery lease. Boot and driver go through the queued owner.
+    if (variation === "method_token" || variation === "lease") {
+      const claim = await claimDelivering(db, protectedRun.commandId, 0);
+      expect(claim.changed).toBe(true);
+    }
 
     // Mutate between selection and effect.
     if (variation === "boot") {
@@ -2061,30 +1975,6 @@ async function runOutboundDeliveryVariationCase(
         .update(executionHostDelivery)
         .set({ bootId: newBootId })
         .where(eq(executionHostDelivery.hostId, seeded.hostId));
-
-      await expect(
-        assertRetainedProjectDemand(
-          db,
-          protectedRun.runId,
-          seeded.hostId,
-          undefined,
-          { isFirstEffect: true },
-        ),
-      ).rejects.toMatchObject({
-        code: "EXECUTOR_UNAVAILABLE",
-        details: { reason: "isolation_unavailable" },
-      });
-      const [genRow] = await db
-        .select({ generation: executionHostDelivery.generation })
-        .from(executionHostDelivery)
-        .where(eq(executionHostDelivery.hostId, seeded.hostId));
-
-      if (genRow) {
-        await db
-          .update(executionHostProjectGrants)
-          .set({ bindingAckGeneration: genRow.generation })
-          .where(eq(executionHostProjectGrants.hostId, seeded.hostId));
-      }
     } else if (variation === "driver") {
       const incompatibleIsolation = makeDirectIsolationCapability({
         ...idB,
@@ -2104,30 +1994,6 @@ async function runOutboundDeliveryVariationCase(
       });
 
       expect(refresh).toMatchObject({ applied: true });
-
-      await expect(
-        assertRetainedProjectDemand(
-          db,
-          protectedRun.runId,
-          seeded.hostId,
-          undefined,
-          { isFirstEffect: true },
-        ),
-      ).rejects.toMatchObject({
-        code: "EXECUTOR_UNAVAILABLE",
-        details: { reason: "isolation_unavailable" },
-      });
-      const [genRow] = await db
-        .select({ generation: executionHostDelivery.generation })
-        .from(executionHostDelivery)
-        .where(eq(executionHostDelivery.hostId, seeded.hostId));
-
-      if (genRow) {
-        await db
-          .update(executionHostProjectGrants)
-          .set({ bindingAckGeneration: genRow.generation })
-          .where(eq(executionHostProjectGrants.hostId, seeded.hostId));
-      }
     } else if (variation === "method_token") {
       const opsWithoutIsolation = effectiveOperations.filter(
         (op) => op !== EXECUTION_ISOLATION,
@@ -2147,29 +2013,6 @@ async function runOutboundDeliveryVariationCase(
           transport: "not_sent",
         },
       });
-      await expect(
-        assertRetainedProjectDemand(
-          db,
-          protectedRun.runId,
-          seeded.hostId,
-          undefined,
-          { isFirstEffect: true },
-        ),
-      ).rejects.toMatchObject({
-        code: "EXECUTOR_UNAVAILABLE",
-        details: { reason: "isolation_unavailable" },
-      });
-      const [genRow] = await db
-        .select({ generation: executionHostDelivery.generation })
-        .from(executionHostDelivery)
-        .where(eq(executionHostDelivery.hostId, seeded.hostId));
-
-      if (genRow) {
-        await db
-          .update(executionHostProjectGrants)
-          .set({ bindingAckGeneration: genRow.generation })
-          .where(eq(executionHostProjectGrants.hostId, seeded.hostId));
-      }
     } else {
       await db
         .update(executionHostDelivery)
@@ -2304,32 +2147,69 @@ async function runOutboundDeliveryVariationCase(
           }
         })();
       }
-
-      await expect(
-        assertRetainedProjectDemand(
-          db,
-          protectedRun.runId,
-          seeded.hostId,
-          undefined,
-          { isFirstEffect: true },
-        ),
-      ).rejects.toMatchObject({
-        code: "EXECUTOR_UNAVAILABLE",
-        details: { reason: "isolation_unavailable" },
-      });
-      const [genRow] = await db
-        .select({ generation: executionHostDelivery.generation })
-        .from(executionHostDelivery)
-        .where(eq(executionHostDelivery.hostId, seeded.hostId));
-
-      if (genRow) {
-        await db
-          .update(executionHostProjectGrants)
-          .set({ bindingAckGeneration: genRow.generation })
-          .where(eq(executionHostProjectGrants.hostId, seeded.hostId));
-      }
     }
 
+    await expect(
+      assertRetainedProjectDemand(
+        db,
+        protectedRun.runId,
+        seeded.hostId,
+        undefined,
+        { isFirstEffect: true },
+      ),
+    ).rejects.toMatchObject({
+      code: "EXECUTOR_UNAVAILABLE",
+      details: { reason: "isolation_unavailable" },
+    });
+    const [genRow] = await db
+      .select({ generation: executionHostDelivery.generation })
+      .from(executionHostDelivery)
+      .where(eq(executionHostDelivery.hostId, seeded.hostId));
+
+    if (genRow) {
+      await db
+        .update(executionHostProjectGrants)
+        .set({ bindingAckGeneration: genRow.generation })
+        .where(eq(executionHostProjectGrants.hostId, seeded.hostId));
+    }
+
+    if (variation === "boot" || variation === "driver") {
+      const client = await createExecutionHosts({ db }).forAssignment({
+        ...protectedRun.assignment,
+        executionWorkspaceId: protectedRun.workspaceId,
+      });
+      const onAdmitted = vi.fn(async () => undefined);
+      await expect(
+        client.createOwnedSession(
+          { variant: "agent", turnId: protectedRun.assignment.id, promptOrdinal: 0 },
+          async () => {
+            throw new Error("An admitted create must reuse its frozen payload");
+          },
+          { onAdmitted },
+        ),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "isolation_unavailable" },
+      });
+      expect(onAdmitted).toHaveBeenCalledOnce();
+      const [settled] = await db
+        .select({
+          attempts: executionCommands.attempts,
+          transport: executionCommands.transportState,
+          state: executionIsolationBindings.state,
+          retirementKind: executionIsolationBindings.retirementKind,
+        })
+        .from(executionCommands)
+        .innerJoin(executionIsolationBindings, eq(executionIsolationBindings.commandId, executionCommands.id))
+        .where(eq(executionCommands.id, protectedRun.commandId));
+      expect(settled).toEqual({
+        attempts: 0,
+        transport: "not_sent",
+        state: "retired",
+        retirementKind: "no_start",
+      });
+    }
+    expect(outboundCreates).not.toHaveBeenCalled();
     // Zero relay rows & zero host sessions for the refused protected Run.
     expect(
       await db
@@ -2339,7 +2219,7 @@ async function runOutboundDeliveryVariationCase(
     ).toHaveLength(0);
     expect(await directB.listSessionsForRun(protectedRun.runId)).toEqual([]);
 
-    // Legacy control on the exact same mutated outbound host succeeds!
+    // The same peer must still receive the permitted legacy command.
     const legacyClient = await createExecutionHosts({ db }).forAssignment(
       legacy.assignment,
     );
@@ -2357,6 +2237,9 @@ async function runOutboundDeliveryVariationCase(
       }),
     );
 
+    expect(outboundCreates).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ fence: expect.objectContaining({ runId: legacy.runId }) }),
+    );
     expect(legacyCreated.sessionId).toBeTruthy();
     expect(await directB.listSessionsForRun(legacy.runId)).toHaveLength(1);
   } finally {
@@ -3823,7 +3706,7 @@ async function runSecondReplicaRecoveryCase(
 
 describe("IT-EDGE-ISO-16 second-replica recovery in Web=no-repo, A=no-repo, B=authorized, C=ineligible topology", () => {
   it.each(["local_direct", "addressed_direct"] as const)(
-    "IT-EDGE-ISO-16 recovers lost 201 create and file verification replies via second replica over direct %s with 1 effect on B and 0 on A/C",
+    "IT-EDGE-ISO-16 recovers legacy lost 201 create and file verification replies via second replica over direct %s with 1 effect on B and 0 on A/C",
     async (transport) => {
       await runSecondReplicaRecoveryCase(transport);
     },
@@ -3831,7 +3714,7 @@ describe("IT-EDGE-ISO-16 second-replica recovery in Web=no-repo, A=no-repo, B=au
   );
 
   it.each(["wss", "https_poll"] as const)(
-    "IT-EDGE-ISO-16 recovers lost 201 create and file verification replies via second replica over outbound %s with 1 effect on B and 0 on A/C",
+    "IT-EDGE-ISO-16 recovers legacy lost 201 create and file verification replies via second replica over outbound %s with 1 effect on B and 0 on A/C",
     async (transport) => {
       await runSecondReplicaRecoveryCase(transport);
     },

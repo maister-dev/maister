@@ -28,7 +28,7 @@ may have partial evidence in the implementation plan.
 | EDGE-ISO-13 | [Retirement with surviving descendants](execution-isolation.md#edge-cases) · [example](execution-isolation.md#lost-reply-checkpoint-and-re-entry) | T08, T27, T37 | `IT-EDGE-ISO-13` · Host. Observe a detached descendant before outer teardown under lost monitor, cancel and restart. Verify the hold and later positive retirement independently. | Planned |
 | EDGE-ISO-14 | [Revision and stale preview races](execution-isolation.md#edge-cases) · [example](execution-isolation.md#board-launch-and-refusal) | T10, T12a, T15 | `IT-EDGE-ISO-14` · Stores. Race two SQL writers with controlled barriers. Clear and re-set the same value. An older token refuses with no new admission effect. | Implemented |
 | EDGE-ISO-15 | [Proof divergence and lost reply](execution-isolation.md#edge-cases) · [example](execution-isolation.md#lost-reply-checkpoint-and-re-entry) | T03, T15, T37 | `IT-EDGE-ISO-15` · Web. Use event-first, ACK-first and lost-201 delivery through the projector and receipt reader. Compare incarnation counts and observed prompt effects. | Implemented |
-| EDGE-ISO-16 | [Stale delivery or incompatible peer](execution-isolation.md#edge-cases) · [example](execution-isolation.md#board-launch-and-refusal) | T12, T23 | `IT-EDGE-ISO-16` · Matrix. Use local direct, addressed direct, WSS and HTTPS poll controls. Vary boot, driver, method token and lease between selection and effect. Confirm refusal and a permitted legacy control. | Implemented |
+| EDGE-ISO-16 | [Stale delivery or incompatible peer](execution-isolation.md#edge-cases) · [example](execution-isolation.md#board-launch-and-refusal) | T12, T23 | `IT-EDGE-ISO-16` · Matrix. Use local direct, addressed direct, WSS and HTTPS poll controls. Vary boot, driver, method token and lease between selection and effect. Observe zero protected creates and one permitted legacy create on the selected host. See [delivery evidence](#delivery-evidence) for the separate replay boundary. | Implemented |
 | EDGE-ISO-17 | [Unqualified companion refusal](execution-isolation.md#edge-cases) · [example](execution-isolation.md#commands-and-independent-authorities) | T14a, T29, T30 | `IT-EDGE-ISO-17` · Web. Real script and adapter markers show zero effects across unqualified helpers, probes, setup and commands. A pre-provisioned control reaches the gate. | Planned |
 | EDGE-ISO-18 | [Physical roots and ref races](execution-isolation.md#edge-cases) · [example](execution-isolation.md#board-launch-and-refusal) | T07, T14, T26, T31 | `IT-EDGE-ISO-18` · Host. Race real Git and filesystem effects against root substitution, a sibling object and a concurrent legitimate ref update. Confirm the peer path, object and OIDs survive. | Planned |
 | EDGE-ISO-19 | [Corrective execution and verification](execution-isolation.md#edge-cases) · [example](execution-isolation.md#lost-reply-checkpoint-and-re-entry) | T16, T20, T28, T37 | `IT-EDGE-ISO-19` · Web with real Host. Run each correction mode on a real supervisor. Drop a verification reply and compare prompt ordinal, HOME and workspace ownership and prior sealed-object readback. | Planned |
@@ -71,6 +71,24 @@ may have partial evidence in the implementation plan.
   and Windows or remote refusal qualification stay with their `QL-*` gates.
   [Repair traceability](ai-output-repair-traceability.md)
 
+## Delivery evidence
+
+The [delivery matrix](../../web/lib/execution-host/transports/__tests__/isolation-delivery-matrix.integration.test.ts)
+covers sixteen refusal cases across four transports. For WSS and HTTPS
+polling, boot and driver changes invalidate the retained placement demand.
+The test re-enters `createOwnedSession` with a queued protected command
+owned by the task and observes `not_sent`, zero attempts, a retired
+`no_start` binding and no create at the peer. The method-token and lease
+cases claim delivery and call the outbound transport directly. Each
+case also creates a legacy session on the same peer. Native protected
+execution on outbound hosts remains unavailable.
+
+Four additional second-replica cases recover lost 201 and file verification
+replies for legacy Runs with a null capture version. Protected lost-201
+recovery through a second replica remains open. It requires a supported
+transport, a protected admission, one effect at the assigned host and
+matching applied and retirement evidence.
+
 ## Acceptance rules
 
 Use the [qualification lanes](../../.ai-factory/plans/codex-multihost-agent-isolation.md#commands-and-evidence).
@@ -80,8 +98,11 @@ parameterized title, retain a separate result for each required OS, install
 identity, transport or failure condition. Native receipts match the candidate
 SHA, artifact and observed process identity. Unavailable fixtures leave an
 open result. Windows and unqualified combinations have refusal coverage only.
-An installer smoke test or a single-machine fixture leaves the two-machine
-release qualification open.
+The required [`execution-darwin-isolation` job](../../.github/workflows/ci.yml)
+runs the Supervisor and Web `test:isolation:darwin` suites on Intel macOS
+with Node 24 and a Docker runtime for PostgreSQL. C2 separately requires
+the installed system service under the workload identity. The two-machine
+release qualification also requires an independent physical host.
 
 The [historical crosswalk](../../.ai-factory/plans/codex-multihost-agent-isolation.md#what-survives-the-old-plan)
 preserves the donor families. ISO-07 now covers destination enforcement and
