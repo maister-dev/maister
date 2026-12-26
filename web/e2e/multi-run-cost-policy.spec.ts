@@ -12,8 +12,8 @@ type SeededMultiRunTask = {
 
 async function seedMultiRunTask(): Promise<SeededMultiRunTask> {
   const fx = loadReviewBoard();
-  const idSuffix = randomUUID().slice(0, 8);
-  const taskId = `task-multi-${idSuffix}`;
+  const taskId = randomUUID();
+  const idSuffix = taskId.slice(0, 8);
   const firstRunId = `run-multi-${idSuffix}-1`;
   const secondRunId = `run-multi-${idSuffix}-2`;
   const title = `Multi-run policy task ${idSuffix}`;
