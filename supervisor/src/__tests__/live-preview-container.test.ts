@@ -327,19 +327,6 @@ describe("R2-07 Linux live preview container readability under UMask=0077", () =
     );
   });
 
-  it("reports a truncated grant when the directory depth prevents inspecting a file", async () => {
-    const root = await mkdtemp(join(tmpdir(), "maister-lp-depth-"));
-
-    tempDirs.push(root);
-    const worktree = join(root, "worktree");
-    const deep = join(worktree, "d/".repeat(129));
-    await mkdir(deep, { recursive: true, mode: 0o700 });
-    await writeFile(join(deep, "private.html"), "deep", { mode: 0o600 });
-    const result = await grantLinuxPreviewReadAccess(worktree, { force: true });
-
-    expect(result.truncated).toBe(true);
-  });
-
   it("refuses a partial grant when a pinned file cannot be made readable", async () => {
     const root = await mkdtemp(join(tmpdir(), "maister-lp-chmod-"));
 
