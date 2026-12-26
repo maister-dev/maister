@@ -70,6 +70,7 @@ export async function createDarwinOfflineWorktree(root: string): Promise<
 }
 
 type OfflineFixtureLaunch = Readonly<{
+  gate?: DarwinExecutableIdentity;
   owner: DarwinOwnedScopeOwner;
   intent: IsolationIntent;
   launch: ProtectedCodexSessionLaunch;
@@ -140,6 +141,7 @@ export async function createDarwinOfflineAcpFixture(
     executableIdentity,
     outsideFile,
     async start({
+      gate = gateIdentity,
       owner,
       intent,
       launch,
@@ -174,8 +176,8 @@ export async function createDarwinOfflineAcpFixture(
       await writeFile(profilePath, profile.source, { flag: "wx", mode: 0o600 });
 
       return startOwnedDarwinSessionProbe({
-        gatePath,
-        gateIdentity,
+        gatePath: gate.path,
+        gateIdentity: gate,
         gatePeerVerifier: verifierIdentity,
         executable,
         executableIdentity,

@@ -100,6 +100,7 @@ export type DarwinOwnedCommandEnvironment = Readonly<{
 
 export type DarwinOwnedScopeDeadline = Readonly<{
   signal: AbortSignal;
+  observationSignal: AbortSignal;
   expiresAtMs: number;
   remainingMs: () => number;
 }>;
@@ -135,10 +136,13 @@ export function createDarwinOwnedScopeDeadline(
     return remaining;
   }
 
+  const observationSignal = AbortSignal.timeout(remainingMs());
+
   return {
     expiresAtMs,
     remainingMs,
-    signal: AbortSignal.any([signal, AbortSignal.timeout(remainingMs())]),
+    observationSignal,
+    signal: AbortSignal.any([signal, observationSignal]),
   };
 }
 
@@ -455,6 +459,7 @@ export async function authorizeDarwinOwnedScope(
     | DarwinOwnedProtectedEnvironment
     | DarwinOwnedFacadeEnvironment
     | DarwinOwnedCommandEnvironment,
+  observeRegistration?: (scope: DarwinOwnedScopeRegistration) => Promise<void>,
 ): Promise<DarwinOwnedScopeRegistration> {
   const command =
     environment && "commandIntent" in environment ? environment : undefined;
@@ -511,15 +516,21 @@ export async function authorizeDarwinOwnedScope(
     rejectCancelled(signal.reason);
   };
 
-  signal.addEventListener("abort", abort, { once: true });
   try {
     if (control.destroyed || control.readableEnded) close();
+    // After bootstrap, Stop still needs the authenticated monitor's identity
+    // to retire a closed gate. Only observation may outlive cancellation.
+    const observation = observeRegistration
+      ? AbortSignal.any([deadline.observationSignal, lost.signal])
+      : signal;
     const scope = readRegistration(
-      await readRegistrationFrame(control, signal),
+      await readRegistrationFrame(control, observation),
       owner.reservation,
     );
 
+    await observeRegistration?.(scope);
     signal.throwIfAborted();
+    signal.addEventListener("abort", abort, { once: true });
     await Promise.race([owner.registerScope(scope), cancelled]);
     signal.throwIfAborted();
     await Promise.race([recheckExecutable(), cancelled]);

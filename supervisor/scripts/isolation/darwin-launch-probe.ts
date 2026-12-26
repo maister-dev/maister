@@ -349,9 +349,9 @@ async function startProbe(
       workingDirectory,
       environment: owned ? {} : (input.env ?? {}),
     });
-    // An owned launch has one absolute deadline covering bootstrap, peer
-    // authentication and authorization. Cancellation must reach the listeners too.
-    const startup = deadline?.signal ?? AbortSignal.timeout(startBudgetMs);
+    // A stopped bootstrap still needs authenticated evidence of its closed gate.
+    // This observation is bounded by the original absolute launch deadline.
+    const startup = deadline?.observationSignal ?? AbortSignal.timeout(startBudgetMs);
     const [io, errors, controlSocket] = await Promise.all(
       channels.map((channel) => acceptGateChannel(channel, startup)),
     );
@@ -380,13 +380,13 @@ async function startProbe(
         verifier: owned.gatePeerVerifier,
         monitorPid,
         inspectMonitor,
-        signal: deadline.signal,
+        signal: startup,
         channels: { control: controlSocket, io, errors },
       });
       coalitionId = privateGate.coalitionId;
       if ((await inspectMonitor()) !== monitorPid)
         throw new Error("The Darwin owned gate launchd job changed");
-      deadline.signal.throwIfAborted();
+      startup.throwIfAborted();
       gateChannelsConfirmed = true;
     }
 
@@ -487,45 +487,8 @@ async function startProbe(
             await privateGate?.confirm();
           },
           async registerScope(scope) {
-            const { pid } = await inspectOriginalDarwinDeveloperService(
-              recoveryAddress,
-              scope.registration.witness.scopeKey,
-            );
-
-            if (
-              pid !== scope.registration.witness.monitorPid ||
-              (privateGate &&
-                privateGate.coalitionId !==
-                  scope.registration.witness.scopeKey) ||
-              !(await verifyLiveGateUid(pid, uid)) ||
-              !(await verifyLiveGateUid(scope.workerPid, uid))
-            )
-              throw new Error(
-                "Darwin native scope does not match its launchd job and workload UID",
-              );
-            cleanupProof = async () => {
-              if (controlSocket.bytesWritten !== 0) return;
-              const terminal = await waitForTerminal(retirementBudgetMs);
-
-              assertExpectedRetirementExit(terminal, 137);
-              revokeScopeServices();
-              await closeScopeServices(scopeServices);
-              recordVerifiedRetirement(scope, terminal);
-              retirementConfirmed = true;
-            };
-            if (owned.owner.hostSessionId) {
-              await retainDeveloperDarwinOwnedRecovery(
-                recoveryAddress,
-                {
-                  hostSessionId: owned.owner.hostSessionId,
-                  target: owned.owner.target,
-                  workspaceRoot: owned.owner.workspace,
-                },
-                scope,
-              );
-              recoveryRecorded = true;
-            }
             await owned.owner.registerScope(scope);
+            deadline.signal.throwIfAborted();
             const inspectMonitor = async () =>
               (
                 await inspectOriginalDarwinDeveloperService(
@@ -558,6 +521,46 @@ async function startProbe(
         owned.protectedEnvironment ??
           owned.facadeEnvironment ??
           owned.commandEnvironment,
+        async (scope) => {
+          const { pid } = await inspectOriginalDarwinDeveloperService(
+            recoveryAddress,
+            scope.registration.witness.scopeKey,
+          );
+
+          if (
+            pid !== scope.registration.witness.monitorPid ||
+            privateGate?.coalitionId !== scope.registration.witness.scopeKey ||
+            !(await verifyLiveGateUid(pid, uid)) ||
+            !(await verifyLiveGateUid(scope.workerPid, uid))
+          )
+            throw new Error(
+              "Darwin native scope does not match its launchd job and workload UID",
+            );
+          cleanupProof = async () => {
+            if (controlSocket.bytesWritten !== 0) return;
+            const terminal = await waitForTerminal(retirementBudgetMs);
+
+            assertExpectedRetirementExit(terminal, 137);
+            revokeScopeServices();
+            await closeScopeServices(scopeServices);
+            recordVerifiedRetirement(scope, terminal);
+            retirementConfirmed = true;
+          };
+          // Finish this write before cleanup can remove the recovery record.
+          // No service binding or registration is needed for a cancelled gate.
+          if (owned.owner.hostSessionId && !deadline.signal.aborted) {
+            await retainDeveloperDarwinOwnedRecovery(
+              recoveryAddress,
+              {
+                hostSessionId: owned.owner.hostSessionId,
+                target: owned.owner.target,
+                workspaceRoot: owned.owner.workspace,
+              },
+              scope,
+            );
+            recoveryRecorded = true;
+          }
+        },
       );
       application = "C";
     }

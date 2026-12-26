@@ -38,10 +38,12 @@ import {
   type BootedHost,
 } from "../../src/__tests__/_fixtures/boot-host";
 import { materializeEmptyInputs } from "../fixtures/darwin-offline-workspace";
+import { compileColdDarwinGate } from "./darwin-test-binaries";
 import { REPLAYED_HEADER } from "../../src/command-receipts";
 import { executeWorkloadControl } from "../../src/connector/read-dispatch";
 import { captureDarwinExecutableIdentity } from "../../src/darwin-executable-identity";
 import { openHostState } from "../../src/host-state";
+import { DEFAULT_KILL_GRACE_MS } from "../../src/http-api/types";
 import { ProtectedSessionCreateResultSchema } from "../../src/runtime-events";
 import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root";
 import { executeWorkspaceGit, repositoryGitPolicy } from "../../src/workspace-source";
@@ -139,6 +141,7 @@ for (const scenario of [
   "explicit fresh fallback after rejected resume",
   "before native start",
   "after handshake",
+  "Stop before cold gate connection",
   "Stop before gate authorization",
 ] as const)
   test(
@@ -149,6 +152,7 @@ for (const scenario of [
       assert.ok(process.arch === "arm64" || process.arch === "x64");
       const freshFallback =
         scenario === "explicit fresh fallback after rejected resume";
+      const coldStop = scenario === "Stop before cold gate connection";
       const checkpointed =
         scenario === "checkpoint across supervisor boots" || freshFallback;
       const root = await realpath(await mkdtemp("/tmp/ms-http."));
@@ -179,6 +183,9 @@ for (const scenario of [
         const workspace = await assertCanonicalDirectoryNoFollow(
           worktree.checkout,
         );
+        const coldGate = coldStop
+          ? await captureDarwinExecutableIdentity(await compileColdDarwinGate(join(root, "cold-gate")))
+          : undefined;
         let capability = {
           ...fixtureIsolationCapability(state),
           osVersion: release(),
@@ -189,6 +196,7 @@ for (const scenario of [
         let launches = 0;
         const options = {
           runtimeRoot: root,
+          ...(coldStop && { killGraceMs: DEFAULT_KILL_GRACE_MS }),
           hostState: state,
           spawnOverrides: {},
           installedRelease,
@@ -218,6 +226,19 @@ for (const scenario of [
             },
             async start(input: Parameters<typeof fixture.start>[0]) {
               launches++;
+
+              if (coldGate)
+                return fixture.start({
+                  ...input,
+                  gate: coldGate,
+                  owner: {
+                    ...input.owner,
+                    async assertCurrent() {
+                      gateReachedAuthorization = true;
+                      await input.owner.assertCurrent();
+                    },
+                  },
+                });
 
               if (scenario === "Stop before gate authorization")
                 return fixture.start({
@@ -367,6 +388,35 @@ for (const scenario of [
           assert.equal(launches, 0);
         }
         creating = postJson(host.url + "/sessions", create);
+        if (coldStop) {
+          await waitFor(() => {
+            const scope = state.isolation.getCommand(commandId);
+
+            return !!scope && existsSync(join(root, `owned.${scope.execution_id}`, "launch.err"));
+          }, 10_000);
+          const pending = await readReceipt(host, commandId);
+          assert.equal(state.isolation.getCommand(commandId)?.phase, "pending");
+          assert.ok(pending.pendingCreate);
+          const stopped = await postJson(
+            `${host.url}/sessions/${pending.pendingCreate.hostSessionId}`,
+            envelope("session.delete", fence),
+            "DELETE",
+          );
+          const cancelled = await creating;
+
+          assert.equal(stopped.status, 204, JSON.stringify(stopped.body));
+          assert.notEqual(cancelled.status, 201);
+          assert.equal(gateReachedAuthorization, false);
+          assert.equal(state.isolation.getCommand(commandId)?.applied_digest, null);
+          assert.deepEqual(state.sessionProcessesForRun(fence.runId), []);
+          assert.equal(state.isolation.hasCommandHold(commandId), false);
+          assert.equal((await readReceipt(host, commandId)).pendingCreate, undefined);
+          await verifyRetiredCreate(host, commandId, "no_start");
+          assert.equal(await readFile(join(worktree.checkout, offlineEditPath), "utf8"), "original\n");
+          assert.equal((await readdir(root)).some((name) => name.startsWith("owned.")), false);
+
+          return;
+        }
         if (scenario === "Stop before gate authorization") {
           await waitFor(() => gateReachedAuthorization, 10_000);
           const scope = state.isolation.getCommand(commandId);

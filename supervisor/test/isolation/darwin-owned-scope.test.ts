@@ -52,7 +52,7 @@ import { prepareSeatbeltProfile } from "../../src/seatbelt-profile";
 import { createOwnedDarwinSessionProcess } from "../../src/session-process";
 import { reconcileRunSessionProcesses } from "../../src/session-process-ownership";
 import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root";
-import { compileDarwinBinary } from "./darwin-test-binaries";
+import { compileColdDarwinGate, compileDarwinBinary } from "./darwin-test-binaries";
 
 const execute = promisify(execFile);
 
@@ -175,19 +175,7 @@ test(
         "a cold launchd gate connects within its owned deadline before the first effect",
         async () => {
           const control = await fixture("cold");
-          const coldGate = join(root, "cold-gate");
-          const startup = join(root, "cold-start.c");
-
-          // Delay main in the actual signed-by-clang gate, before any socket connects.
-          await writeFile(startup, [
-            "#include <unistd.h>",
-            "__attribute__((constructor)) static void cold_start(void) { sleep(3); }",
-          ].join("\n"));
-          await compileDarwinBinary({
-            source: new URL("../../native/maister-seatbelt-exec.c", import.meta.url),
-            flags: ["-Wall", "-Wextra", "-Werror", startup],
-            output: coldGate,
-          });
+          const coldGate = await compileColdDarwinGate(join(root, "cold-gate"));
           const probe = await startOwnedDarwinIsolationProbe({
             ...control.input,
             timeoutMs: 10_000,

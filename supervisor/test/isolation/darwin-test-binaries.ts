@@ -19,6 +19,7 @@ const inFlight = new Map<string, Promise<string>>();
 
 export type CompileDarwinBinaryInput = Readonly<{
   source: string | URL;
+  additionalSources?: readonly URL[];
   output?: string;
   flags?: readonly string[];
   compiler?: string;
@@ -34,22 +35,23 @@ function cacheRoot(): string {
 
 async function ensureCompiled(input: {
   sourcePath: string;
+  additionalSources: readonly string[];
   flags: readonly string[];
   compiler: string;
   timeoutMs: number;
 }): Promise<string> {
-  const sourceBytes = await readFile(input.sourcePath);
-  const digest = createHash("sha256")
+  const sources = [input.sourcePath, ...input.additionalSources];
+  const hash = createHash("sha256")
     .update(process.platform)
     .update("\0")
     .update(process.arch)
     .update("\0")
     .update(input.compiler)
     .update("\0")
-    .update(input.flags.join("\0"))
-    .update("\0")
-    .update(sourceBytes)
-    .digest("hex");
+    .update(input.flags.join("\0"));
+
+  for (const source of sources) hash.update("\0").update(await readFile(source));
+  const digest = hash.digest("hex");
 
   const existing = inFlight.get(digest);
 
@@ -73,7 +75,7 @@ async function ensureCompiled(input: {
     try {
       await execute(
         input.compiler,
-        [...input.flags, input.sourcePath, "-o", temporary],
+        [...input.flags, ...sources, "-o", temporary],
         { timeout: input.timeoutMs },
       );
       await chmod(temporary, 0o755);
@@ -105,6 +107,7 @@ export async function compileDarwinBinary(
   const timeoutMs = input.timeoutMs ?? 20_000;
   const cached = await ensureCompiled({
     sourcePath,
+    additionalSources: (input.additionalSources ?? []).map((url) => fileURLToPath(url)),
     flags,
     compiler,
     timeoutMs,
@@ -117,4 +120,12 @@ export async function compileDarwinBinary(
   await chmod(input.output, 0o755);
 
   return input.output;
+}
+
+export function compileColdDarwinGate(output: string): Promise<string> {
+  return compileDarwinBinary({
+    source: new URL("../../native/maister-seatbelt-exec.c", import.meta.url),
+    additionalSources: [new URL("../fixtures/darwin-cold-gate.c", import.meta.url)],
+    output,
+  });
 }
