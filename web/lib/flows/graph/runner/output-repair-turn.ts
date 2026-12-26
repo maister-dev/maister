@@ -38,7 +38,10 @@ import {
 } from "../output-repair-runtime";
 import { planReviewOutputBindings } from "../plan-review-artifact";
 import { FlowPromptContinuationPending } from "../prompt-owner";
-import { closeAppliedFlowPromptSession } from "../prompt-session-cleanup";
+import {
+  closeAppliedFlowPromptSession,
+  recoverCheckpointablePromptSession,
+} from "../prompt-session-cleanup";
 import { buildCorrectivePrompt } from "../repair-feedback";
 import { asError, isCompanyFlowRun } from "../runner-core";
 import { FlowWorkloadContinuationPending, ProtectedFlowWorkloadRefused } from "../../addressed-workload";
@@ -464,7 +467,27 @@ export async function executeRepairLoopTurn(
 
           return { kind: "control", control: "break" };
         }
-        ctx.state.keptSession = retained.session;
+        ctx.state.keptSession = retained.session && {
+          ...retained.session,
+          checkpointOnComplete: ctx.args.checkpointOnComplete,
+        };
+      } else if (completedAction.result.ok && ctx.args.checkpointOnComplete) {
+        const session = await recoverCheckpointablePromptSession(
+          db,
+          await ensureExecution(),
+          completedAction.commandId,
+          { nodeAttemptId, promptOrdinal: completedAction.promptOrdinal },
+        );
+
+        if (ctx.repairLoopActive) {
+          ctx.state.keptSession = session;
+        } else {
+          await releaseKeptSession(session, {
+            runId: ctx.runId,
+            nodeId: node.id,
+            nodeAttemptId,
+          });
+        }
       } else {
         await closeAppliedFlowPromptSession(
           db,

@@ -4,6 +4,8 @@ const {
   events,
   persistMock,
   releaseKeptMock,
+  recoverCheckpointMock,
+  recoverVerificationMock,
   emitEventMock,
   evaluateOutputsMock,
   executeNodeActionMock,
@@ -11,6 +13,8 @@ const {
   events: [] as string[],
   persistMock: vi.fn(),
   releaseKeptMock: vi.fn(),
+  recoverCheckpointMock: vi.fn(),
+  recoverVerificationMock: vi.fn(),
   emitEventMock: vi.fn(),
   evaluateOutputsMock: vi.fn(),
   executeNodeActionMock: vi.fn(),
@@ -25,6 +29,7 @@ vi.mock("@/lib/flows/graph/output-repair-runtime", async (importOriginal) => {
   return {
     ...actual,
     persistOutputRepairState: persistMock,
+    recoverOutputVerificationSession: recoverVerificationMock,
     emitOutputRepairStreamEvent: emitEventMock,
     evaluateAiAttemptOutputs: evaluateOutputsMock,
   };
@@ -40,6 +45,10 @@ vi.mock("@/lib/flows/runner-agent", async (importOriginal) => {
   };
 });
 
+vi.mock("@/lib/flows/graph/prompt-session-cleanup", () => ({
+  recoverCheckpointablePromptSession: recoverCheckpointMock,
+}));
+
 vi.mock("@/lib/flows/graph/runner/node-action", async (importOriginal) => {
   const actual =
     await importOriginal<
@@ -53,6 +62,7 @@ vi.mock("@/lib/flows/graph/runner/node-action", async (importOriginal) => {
 });
 
 import { MaisterError } from "@/lib/errors";
+import { outputVerificationCommandId } from "@/lib/execution-host/workspace-output-verification-control";
 import { FlowDriverClaimLost } from "@/lib/flows/graph/driver-claim";
 import { executeNodeWithOutputRepair } from "@/lib/flows/graph/runner/output-repair-loop";
 import {
@@ -73,6 +83,25 @@ const TEST_CLAIM = {
   assignmentId: "assign-1",
   assignmentEpoch: 1,
   token: "lease-1",
+};
+
+const nonRecoverableEval = {
+  structuredOutput: { ok: false, reason: "schema_unresolvable" },
+  classified: {
+    ok: false,
+    recoverable: false,
+    primaryErrorCode: "CONFIG",
+    deficiencyCodes: ["schema_unresolvable"],
+    deficiencies: [
+      {
+        code: "schema_unresolvable",
+        recoverable: false,
+        summary: "schema missing",
+      },
+    ],
+  },
+  truncated: false,
+  retainedStructuredOutput: null,
 };
 
 function makeKeptSession() {
@@ -151,6 +180,7 @@ function makeLoopArgs(): ExecuteNodeWithOutputRepairArgs {
     nodeAttemptNumber: 1,
     attemptCheckpointRef: null,
     attemptResumeSessionId: undefined,
+    checkpointOnComplete: false,
     nodeSessionName: "default",
     nodeSession: undefined,
     nodeExecutor: { agent: "claude" } as never,
@@ -233,12 +263,10 @@ describe("output repair fence ordering before kept-session teardown", () => {
 
   beforeEach(() => {
     events.length = 0;
-    persistMock.mockReset().mockImplementation(async () => {
-      events.push("persist");
-    });
-    releaseKeptMock.mockReset().mockImplementation(async () => {
-      events.push("releaseKeptSession");
-    });
+    persistMock.mockReset();
+    releaseKeptMock.mockReset();
+    recoverCheckpointMock.mockReset();
+    recoverVerificationMock.mockReset();
     emitEventMock.mockReset().mockResolvedValue(undefined);
     evaluateOutputsMock.mockReset();
     executeNodeActionMock.mockReset();
@@ -383,25 +411,147 @@ describe("output repair fence ordering before kept-session teardown", () => {
   });
 
   it.each([
-    {
-      exit: "repaired",
-      outcome: "proceed_validated",
-      stdout: "fixed",
-      evaluated: {
-        structuredOutput: { ok: true },
-        classified: {
-          ok: true,
-          recoverable: true,
-          deficiencyCodes: [],
-          deficiencies: [],
+    { stage: "applied prompt", outcome: "proceed_validated", teardown: "checkpoint" },
+    { stage: "verification", outcome: "proceed_validated", teardown: "checkpoint" },
+    { stage: "verification", outcome: "fail_terminal", teardown: "delete" },
+  ])(
+    "recovers a protected session after $stage and waits for $outcome persistence before $teardown",
+    async ({ stage, outcome, teardown }) => {
+      const args = makeLoopArgs();
+      const commandId = "prompt-1";
+      const hostSessionId = "host-session-1";
+      const client = {
+        checkpoint: vi.fn(async () => events.push("checkpoint")),
+        deleteSession: vi.fn(async () => events.push("delete")),
+      };
+      const execution = { client };
+      const session = { hostSessionId, execution, appliedCommandId: commandId };
+      const pendingVerification = stage === "verification" ? {
+        commandId: outputVerificationCommandId({
+          nodeAttemptId: args.nodeAttemptId,
+          mode: "verify",
+          promptOrdinal: 1,
+        }),
+        mode: "verify" as const,
+        promptOrdinal: 1,
+        requestDigest: "1".repeat(64),
+        startedAt: "2026-01-01T00:00:00.000Z",
+      } : null;
+
+      recoverVerificationMock.mockResolvedValue({ session });
+      recoverCheckpointMock.mockResolvedValue({ ...session, checkpointOnComplete: true });
+      const actual = await vi.importActual<typeof import("@/lib/flows/runner-agent")>(
+        "@/lib/flows/runner-agent",
+      );
+      releaseKeptMock.mockImplementation(actual.releaseKeptSession);
+      evaluateOutputsMock.mockResolvedValue(
+        outcome === "fail_terminal"
+          ? nonRecoverableEval
+          : { structuredOutput: { ok: true }, classified: { ok: true } },
+      );
+      persistMock.mockImplementation(async () => events.push("persist"));
+
+      const result = await executeNodeWithOutputRepair({
+        ...args,
+        loaded: {
+          ...args.loaded,
+          workspace: { ownershipKind: "host_owned" } as never,
         },
-        truncated: false,
-        retainedStructuredOutput: null,
-      },
+        ensureExecution: async () => execution as never,
+        checkpointOnComplete: true,
+        completedAction: {
+          version: 1,
+          commandId,
+          promptOrdinal: 1,
+          result: { ok: true, stdout: "fixed", vars: {} },
+          originalOutput: { kind: "absent" },
+        },
+        lastForNode: {
+          ...args.lastForNode!,
+          outputRepairSnapshot: { schemaVersion: 1, pendingVerification },
+        },
+      });
+
+      expect(result.kind).toBe(outcome);
+      expect(events).toEqual(["persist", teardown]);
+      if (outcome === "fail_terminal") {
+        expect(client.deleteSession).toHaveBeenCalledWith(hostSessionId);
+        expect(releaseKeptMock.mock.calls[0][2]).toEqual({ deleteOnly: true });
+      } else {
+        expect(client.checkpoint).toHaveBeenCalledWith(hostSessionId);
+      }
+      expect(executeNodeActionMock).not.toHaveBeenCalled();
     },
-    {
-      exit: "non-recoverable",
-      outcome: "fail_terminal",
+  );
+
+  it("evaluateAndDecideRepairTurn repaired exit persists before releasing and skips release on fence", async () => {
+    const okEval = {
+      structuredOutput: { ok: true },
+      classified: {
+        ok: true,
+        recoverable: true,
+        deficiencyCodes: [],
+        deficiencies: [],
+      },
+      truncated: false,
+      retainedStructuredOutput: null,
+    };
+
+    evaluateOutputsMock.mockResolvedValue(okEval);
+    persistMock.mockImplementation(async () => {
+      events.push("persist");
+    });
+    releaseKeptMock.mockImplementation(async () => {
+      events.push("releaseKeptSession");
+    });
+
+    const ownerCtx = makeContext();
+    const control = await evaluateAndDecideRepairTurn(ownerCtx, {
+      ok: true,
+      stdout: "fixed",
+      vars: {},
+    });
+
+    expect(control).toBe("break");
+    expect(ownerCtx.outcome.kind).toBe("proceed_validated");
+    expect(events).toEqual(["persist", "releaseKeptSession"]);
+    expect(persistMock).toHaveBeenCalledWith(
+      ownerCtx.args.db,
+      expect.objectContaining({ driverClaim: TEST_CLAIM }),
+    );
+
+    events.length = 0;
+    const fencedCtx = makeContext();
+
+    persistMock.mockImplementation(async () => {
+      events.push("persist");
+      throw new FlowDriverClaimLost(TEST_CLAIM);
+    });
+
+    await expect(
+      evaluateAndDecideRepairTurn(fencedCtx, {
+        ok: true,
+        stdout: "fixed",
+        vars: {},
+      }),
+    ).rejects.toBeInstanceOf(FlowDriverClaimLost);
+
+    expect(events).toEqual(["persist"]);
+    expect(releaseKeptMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("evaluateAndDecideRepairTurn non-recoverable exit persists before releasing and skips release on fence", async () => {
+    evaluateOutputsMock.mockResolvedValue(nonRecoverableEval);
+    persistMock.mockImplementation(async () => {
+      events.push("persist");
+    });
+    releaseKeptMock.mockImplementation(async () => {
+      events.push("releaseKeptSession");
+    });
+
+    const ownerCtx = makeContext();
+    const control = await evaluateAndDecideRepairTurn(ownerCtx, {
+      ok: true,
       stdout: "bad",
       evaluated: {
         structuredOutput: { ok: false, reason: "schema_unresolvable" },

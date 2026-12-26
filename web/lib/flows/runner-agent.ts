@@ -88,7 +88,7 @@ import {
 } from "./graph/driver-claim";
 import {
   closeAppliedFlowPromptSession,
-  deleteFlowPromptSession,
+  recoverCheckpointablePromptSession,
 } from "./graph/prompt-session-cleanup";
 import { settleCrashedPermissionPark } from "./graph/permission-park-crash";
 import {
@@ -1283,13 +1283,23 @@ async function reattachNodePrompt(
       new PromptOwnerInvariantError("node_permission_pending"),
     );
 
-  await closeAppliedFlowPromptSession(
-    db,
-    bound.client,
-    existing.id,
-    ctx.flowDriverClaim,
-    ctx.signal,
-  );
+  if (result.ok && ctx.checkpointOnComplete) {
+    const keptSession = await recoverCheckpointablePromptSession(
+      db,
+      bound,
+      existing.id,
+      owner,
+    );
+
+    if (keptSession && ctx.keepOpenForRepair)
+      return { ...result, appliedCommandId: existing.id, keptSession };
+    await releaseKeptSession(keptSession, {
+      runId: ctx.runId,
+      nodeAttemptId: owner.nodeAttemptId,
+    });
+  } else {
+    await closeAppliedFlowPromptSession(db, bound.client, existing.id);
+  }
 
   return { ...result, appliedCommandId: existing.id };
 }
