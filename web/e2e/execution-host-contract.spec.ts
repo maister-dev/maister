@@ -583,7 +583,10 @@ test("E2E-ISO-11 Run inspector reloads and refreshes retained isolation evidence
       const authorized = await observer.request.get(evidencePath);
 
       expect(authorized.status(), await authorized.text()).toBe(200);
-      expect(await authorized.json()).toEqual({ isolation: projection });
+      expect(await authorized.json()).toEqual({
+        isolation: projection,
+        canRetryVerification: true,
+      });
       await viewer.goto(runPath);
       const viewerMain = visibleMain(viewer);
 

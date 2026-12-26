@@ -33,6 +33,7 @@
 | IT-ISO-12 | The cold native run failed an immediate abort assertion. Reproduced with the listener observing revocation before the grant. The test now observes both aborts and the upstream closes within a shared second after child EOF, checks the live connections before revocation and rules out natural expiry. Three cold Node 24 runs passed 5/5 each. |
 | Company Flow fixture | The broad run timed out during a six-launch scenario. A focused run also reproduced duplicate memory-authoring revision 1 after teardown deleted the settings singleton. Restore only the owned runner, split manual, refusal and trigger cases and wait for released drivers. Five focused cases and the entire 50-case integration file passed. |
 | T30 retry fixture | T30 left the winning retry accepted. A sweep at the decoded Date reproduced zero claims due to PostgreSQL microseconds. Check zero claims one millisecond before eligibility and exactly one at the first representable eligible instant. All 15 remote Intake cases passed. |
+| F17 and browser fixtures | E2E-ISO-11 caught the missing permission field in its expected envelope. Assert the exact member response including `canRetryVerification`. The four focused Playwright cases passed. IT-OPL-02 also exposed a project cascade deadlocking with a consumer claim. Delete the four fixture consumers first in the same transaction. Both scenarios passed in the second full browser invocation. |
 
 ### Review of the direct master rebase
 

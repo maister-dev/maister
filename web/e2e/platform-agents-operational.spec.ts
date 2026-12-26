@@ -17,7 +17,7 @@ import {
   E2E_HOLD_TURN_MARKER,
   STUB_SESSIONS_DIR,
 } from "./_seed/stub-supervisor";
-import { withE2EDb, seedDefaultRunSession } from "./_seed/db";
+import { withE2EDb, withE2ETransaction, seedDefaultRunSession } from "./_seed/db";
 import { seedOperationalStopAgent } from "./_seed/operational-stop-agent";
 import {
   insertOperationalHistory,
@@ -208,9 +208,14 @@ test.describe("operational results, history and attention", () => {
     });
   });
   test.afterAll(async () => {
-    await withE2EDb(async (pool) => {
-      await pool.query("DELETE FROM projects WHERE id=$1", [projectId]);
-      await pool.query("DELETE FROM agents WHERE id=$1", [agentId]);
+    await withE2ETransaction(async (client) => {
+      // Match the projector's consumer-before-Run lock order during cascade.
+      await client.query(
+        "DELETE FROM execution_event_consumers WHERE run_id = ANY($1::text[])",
+        [[successId, performedId, failedId, codeId]],
+      );
+      await client.query("DELETE FROM projects WHERE id=$1", [projectId]);
+      await client.query("DELETE FROM agents WHERE id=$1", [agentId]);
     });
   });
 
