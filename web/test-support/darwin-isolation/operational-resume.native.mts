@@ -17,6 +17,8 @@ import { assertOperationalDispatchIntegrity } from "@/lib/agents/operational-con
 import {
   admitAgentTurnPrompt,
   admitInitialAgentPrompt,
+  agentPromptOwners,
+  waitForAgentPrompt,
 } from "@/lib/agents/prompt-owner";
 import { authorizeAgentPermissionResume } from "@/lib/agents/permission-resume";
 import {
@@ -40,6 +42,9 @@ import {
 import { agentPermissionResumeSchema } from "@/lib/execution-host/agent-permission-handoff";
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import { readCreateIntent } from "@/lib/execution-host/create-intent";
+import { ensurePrimaryExecutionDataPlane } from "@/lib/execution-host/event-plane";
+import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
+import { recordHostPressureSample } from "@/lib/execution-host/host-pressure";
 import { runRemoteOperationalVerify } from "@/lib/execution-host/operational-integrity";
 import { foldProtectedCreateReceipt } from "@/lib/execution-host/protected-create-receipt";
 import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
@@ -115,6 +120,30 @@ it("T35 performs positive same-host protected operational resume and completes c
       await assertOperationalDispatchIntegrity(db, runId, {
         verifyPhase: "pre_create", assignmentId: assignment.id,
       });
+      const primaryResource = eq(operationalWorkspaceResources.id, originalResource.id);
+      const unavailable = {
+        code: "PRECONDITION", details: { reason: "isolation_unavailable" },
+      };
+
+      // Even after a clean V3 observation, the live primary must match at dispatch.
+      for (const drift of [
+        { workspaceGeneration: originalResource.workspaceGeneration! + 1 },
+        { hostStoreId: randomUUID() },
+        { removedAt: new Date() },
+      ]) {
+        await db.update(operationalWorkspaceResources).set(drift).where(primaryResource);
+        await expect(client.createOwnedSession(owner, async () => request))
+          .rejects.toMatchObject(unavailable);
+        await expect(readOfflineAdmission(db, assignment, { mode: "follow_up" }))
+          .rejects.toMatchObject(unavailable);
+        expect(await creates()).toEqual([]);
+        expect(host.launches()).toBe(0);
+        await db.update(operationalWorkspaceResources).set({
+          workspaceGeneration: originalResource.workspaceGeneration,
+          hostStoreId: originalResource.hostStoreId,
+          removedAt: originalResource.removedAt,
+        }).where(primaryResource);
+      }
       await expect(client.createOwnedSession(owner, async () => ({
         ...request, resumeSessionId: "unqualified-checkpoint-handle",
       }))).rejects.toMatchObject({
@@ -548,6 +577,9 @@ it("T35 refuses protected operational resume on drifted baseline, dirty pre_resu
 
 for (const workspaceMode of ["none", "repo_read", "worktree"] as const) {
   it(`T35 F11 resumes protected operational agent through real claimAgentIdleResumeInTransaction successor assignment (${workspaceMode})`, async () => {
+    vi.stubEnv("MAISTER_EVENT_OUTBOX_LOW_ROWS", "4");
+    vi.stubEnv("MAISTER_EVENT_OUTBOX_SOFT_ROWS", "24");
+    vi.stubEnv("MAISTER_EVENT_OUTBOX_HARD_ROWS", "4000");
     await withNativeBoardHost(
       `native_operational_idle_wake_${workspaceMode}`,
       seedTaskLaunchFixture,
@@ -631,13 +663,25 @@ for (const workspaceMode of ["none", "repo_read", "worktree"] as const) {
         const checkout = host.checkoutPath(initialAdmission.target.workspace.id);
         const physical = await lstat(checkout, { bigint: true });
 
-        const client1 = await createExecutionHosts({ db }).forAssignment(assignment1);
+        const hosts = createExecutionHosts({ db });
+        const client1 = await hosts.forAssignment(assignment1);
+        const samplePressure = async () => {
+          const status = await hosts.local().platformStatus();
+
+          if (status.kind !== "ready" || !status.health.stream || !status.health.host)
+            throw new Error("Missing host outbox sample");
+          return recordHostPressureSample({
+            db,
+            hostKey: status.health.host.hostKey,
+            stream: status.health.stream,
+          });
+        };
         const turn1 = await db.transaction((tx) =>
           admitAgentGenerationTurn(tx, {
             runId,
             assignmentId: assignment1.id,
             variant: "initial",
-            prompt: expectedPrompt,
+            prompt: `${expectedPrompt} pressure-on-initial-prompt`,
           }),
         );
         const owner1 = {
@@ -662,6 +706,8 @@ for (const workspaceMode of ["none", "repo_read", "worktree"] as const) {
           owner1,
           async () => request,
         );
+        // Hold runtime ACKs until the real supervisor parks the producer.
+        await stopRuntimeEventConsumers();
         const promptHandle1 = await client1.prompt(
           original.hostSessionId,
           { stepId: "agent", prompt: turn1.prompt },
@@ -670,28 +716,25 @@ for (const workspaceMode of ["none", "repo_read", "worktree"] as const) {
               admitAgentTurnPrompt(tx, client1, original.hostSessionId, turn1.id),
           },
         );
-        expect(
-          (
-            await client1.waitForPrompt(promptHandle1, {
-              signal: AbortSignal.timeout(15_000),
-            })
-          ).stopReason,
-        ).toBe("end_turn");
+        await expect.poll(() => host.processPhases(runId), { timeout: 15_000 })
+          .toEqual(["released"]);
+        expect(await samplePressure()).toMatchObject({ transition: "entered" });
+        expect(await ensurePrimaryExecutionDataPlane({
+          db, refreshDirectRunners: false,
+        })).toMatchObject({ status: "registered" });
+        await waitForAgentPrompt(db, client1, promptHandle1.commandId, AbortSignal.timeout(15_000));
+        expect(await db.select().from(executionCommands)
+          .where(eq(executionCommands.id, promptHandle1.commandId))).toMatchObject([{
+          state: "failed",
+          applicationState: "applied",
+          lastError: { details: { reason: "session_checkpointed", cause: "outbox_pressure" } },
+        }]);
         const [turn1After] = await db
           .select({ state: agentTurns.state })
           .from(agentTurns)
           .where(eq(agentTurns.id, turn1.id));
-        if (turn1After?.state !== "applied") {
-          await db
-            .update(agentTurns)
-            .set({ state: "applied", completedAt: new Date() })
-            .where(eq(agentTurns.id, turn1.id));
-        }
+        expect(turn1After?.state).toBe("applied");
 
-        expect(await client1.checkpoint(original.sessionId)).toMatchObject({
-          sessionId: original.sessionId,
-          alreadyCheckpointed: false,
-        });
         await vi.waitFor(
           async () => {
             const [incarnation] = await db
@@ -712,14 +755,18 @@ for (const workspaceMode of ["none", "repo_read", "worktree"] as const) {
           errors: [],
         });
 
-        // Park the Run and release assignment1 as parked (real idle park transition).
-        await db.transaction(async (tx) => {
-          await tx
-            .update(runs)
-            .set({ status: "NeedsInputIdle", checkpointAt: new Date() })
-            .where(eq(runs.id, runId));
-          await releaseAssignmentForRun(tx, runId, "parked");
+        const [parked] = await db.select().from(runs).where(eq(runs.id, runId));
+        expect(parked).toMatchObject({
+          status: "NeedsInputIdle",
+          checkpointAt: expect.any(Date),
+          resumeRequestedAt: expect.any(Date),
         });
+        expect(await db.select().from(executionAssignments)
+          .where(eq(executionAssignments.id, assignment1.id))).toMatchObject([
+          { state: "released", releasedReason: "parked" },
+        ]);
+        await expect.poll(samplePressure, { timeout: 10_000 })
+          .toMatchObject({ transition: "cleared" });
 
         const [savedHost] = await db
           .select()
@@ -855,14 +902,11 @@ for (const workspaceMode of ["none", "repo_read", "worktree"] as const) {
           (
             await client2.waitForPrompt(promptHandle2, {
               signal: AbortSignal.timeout(15_000),
+              owners: agentPromptOwners,
             })
           ).stopReason,
         ).toBe("end_turn");
 
-        expect(await client2.checkpoint(resumed.sessionId)).toMatchObject({
-          sessionId: resumed.sessionId,
-          alreadyCheckpointed: false,
-        });
         await vi.waitFor(
           async () => {
             const [incarnation] = await db
@@ -873,43 +917,24 @@ for (const workspaceMode of ["none", "repo_read", "worktree"] as const) {
               executionAssignmentId: assignment2.id,
               assignmentEpoch: assignment2.epoch,
               acpSessionId: original.acpSessionId,
-              state: "checkpointed",
+              state: "exited",
             });
           },
           { timeout: 10_000, interval: 100 },
         );
         expect(host.processPhases(runId)).toEqual(["released", "released"]);
         expect(await recoverExecutionCommands({ db })).toMatchObject({
-          folded: 1,
+          folded: 0,
           redelivered: 0,
           errors: [],
         });
 
-        const final = await finalizeAgentRun(runId, "Done", {
-          db,
-          expectedAssignmentId: assignment2.id,
-          finalText: [
-            "```json maister:output",
-            JSON.stringify({
-              schemaVersion: 1,
-              outcome: "success",
-              summary: `Verified successor idle-wake resume (${workspaceMode})`,
-              coverage: { state: "complete", remainingKnown: 0 },
-              counts: {
-                scanned: 1,
-                attempted: 1,
-                completed: 1,
-                failed: 0,
-                skipped: 0,
-                created: 0,
-              },
-              references: [],
-              diagnostics: [],
-            }),
-            "```",
-          ].join("\n"),
-        });
-        expect(final).toMatchObject({ finalized: true, status: "Done" });
+        expect(await db.select().from(executionCommands)
+          .where(eq(executionCommands.id, promptHandle2.commandId))).toMatchObject([
+          { state: "succeeded", applicationState: "applied" },
+        ]);
+        expect(await db.select().from(agentTurns).where(eq(agentTurns.id, resumeTurn.id)))
+          .toMatchObject([{ state: "applied", commandId: promptHandle2.commandId }]);
         const afterDispose = await vi.waitUntil(
           async () => {
             const [run] = await db.select().from(runs).where(eq(runs.id, runId));
@@ -917,13 +942,14 @@ for (const workspaceMode of ["none", "repo_read", "worktree"] as const) {
           },
           { timeout: 15_000, interval: 100 },
         );
+        expect(afterDispose.status).toBe("Done");
         expect(afterDispose.operationalCleanup).toMatchObject({
           state: "released",
           errorCode: null,
         });
         await expect(lstat(checkout)).rejects.toMatchObject({ code: "ENOENT" });
       },
-      workspaceMode === "repo_read" ? { repoRead: true } : {},
+      { producerPauseMaxMs: 500, ...(workspaceMode === "repo_read" && { repoRead: true }) },
     );
   }, 120_000);
 }

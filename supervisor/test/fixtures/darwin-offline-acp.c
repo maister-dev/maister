@@ -236,7 +236,7 @@ static int verify_read_only_permission(const char *session_id) {
 }
 
 static int run_prompt(long id, const char *outside, unsigned short port, const char *workload_socket,
-                      const char *request, const char *session_id) {
+                      const char *request, const char *session_id, int resumed) {
     const int repository_free = strstr(request, "verify-repository-free") != NULL;
     const int repo_read = strstr(request, "verify-pinned-repository") != NULL;
     const int operational_worktree = strstr(request, "verify-operational-worktree") != NULL;
@@ -262,6 +262,17 @@ static int run_prompt(long id, const char *outside, unsigned short port, const c
                        unlink("offline-edit.txt") != 0) {
                 return 125;
             }
+        }
+        if (!resumed && strstr(request, "pressure-on-initial-prompt") != NULL) {
+            // The manager withholds ACKs. Let the real producer pause bound
+            // checkpoint this process before it can complete the first turn.
+            for (int i = 0; i < 64; i++) {
+                if (printf("{\"jsonrpc\":\"2.0\",\"method\":\"session/update\","
+                           "\"params\":{\"sessionId\":\"%s\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\","
+                           "\"content\":{\"type\":\"text\",\"text\":\"Progress %d\"}}}}\n",
+                           session_id, i) < 0 || fflush(stdout) != 0) return 125;
+            }
+            for (;;) pause();
         }
         if (strstr(request, "hold-operational-prompt") != NULL) {
             if (write_home_file("operational-prompt.fixture", "ready\n") != 0) return 125;
@@ -318,6 +329,7 @@ int main(int argc, char **argv) {
     char request[65536];
     char session_id[session_id_size];
     int stage = 0;
+    int resumed = 0;
 
     while (fgets(request, sizeof(request), stdin) != NULL) {
         // The ACP SDK emits compact JSON and numeric request IDs.
@@ -353,11 +365,12 @@ int main(int argc, char **argv) {
                 status = refuse_checkpoint_resume(id);
             } else {
                 stage = 2;
+                resumed = 1;
                 status = respond(id, "{}");
             }
         } else if (stage == 2 && strstr(request, "\"method\":\"session/prompt\"") != NULL &&
             matches_session(request, session_id)) {
-            status = run_prompt(id, argv[1], (unsigned short)port, workload_socket, request, session_id);
+            status = run_prompt(id, argv[1], (unsigned short)port, workload_socket, request, session_id, resumed);
         } else {
             return 125;
         }

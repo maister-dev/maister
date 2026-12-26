@@ -52,6 +52,7 @@ export declare function bootNativeHost(
   observation?: NativeHostObservation,
   projectMcp?: NativeProjectMcp,
   repoRead?: true,
+  producerPauseMaxMs?: number,
 ): Promise<NativeHost>;
 
 export type NativeReceiptHost = Pick<

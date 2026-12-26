@@ -51,6 +51,7 @@ export const bootNativeHost: typeof NativeEntry = async (
   observation,
   projectMcp,
   repoRead,
+  producerPauseMaxMs,
 ) => {
   assert.equal(process.platform, "darwin");
   const homeRoot = join(root, "homes");
@@ -75,6 +76,7 @@ export const bootNativeHost: typeof NativeEntry = async (
     const supervisor = await bootHost({
       runtimeRoot: root,
       hostState: state,
+      producerPauseMaxMs,
       spawnOverrides: {},
       installedRelease,
       verifiedIsolation: () => capability,

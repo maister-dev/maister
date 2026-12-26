@@ -156,6 +156,7 @@ export async function withNativeBoardHost<T extends NativeProject>(
     observe?: NativeHostObservation;
     projectMcp?: Omit<NativeProjectMcp, "projectId">;
     repoRead?: true;
+    producerPauseMaxMs?: number;
   }> = {},
 ): Promise<void> {
   if (process.platform !== "darwin") throw new Error("Darwin only");
@@ -185,6 +186,7 @@ export async function withNativeBoardHost<T extends NativeProject>(
     const supervisor = await bootNativeHost(
       root, runnerId, options.observe,
       options.projectMcp && { ...options.projectMcp, projectId }, options.repoRead,
+      options.producerPauseMaxMs,
     );
 
     host = supervisor;
