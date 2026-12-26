@@ -133,6 +133,7 @@ export const bootNativeHost: typeof NativeEntry = async (
       offlineEditPath,
       outsideFile: acp.outsideFile,
       launches: () => launches,
+      nextRuntimeEventPosition: () => state.nextRuntimeEventPosition(),
       outputVerification(commandId) {
         const receipt = state.getReceipt(commandId);
 

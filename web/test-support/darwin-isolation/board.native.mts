@@ -18,7 +18,7 @@ import { expect, it, vi } from "vitest";
 import { WORKSPACE_PUBLISH_OPERATION } from "../../../runtime/workspace-prepare";
 import { bootNativeHost } from "#darwin-host";
 import { withNativeBoardHost } from "./board-host.mts";
-import { verifyNativeRetirement } from "./retirement.mts";
+import { verifyNativeRetirement, waitForNativeRunEvents } from "./retirement.mts";
 
 import { POST as archiveWorkbench } from "@/app/api/runs/[runId]/archive/route";
 import { POST as dropRunRoute } from "@/app/api/runs/[runId]/drop/route";
@@ -186,24 +186,9 @@ async function archiveReviewedCheckout(runId: string): Promise<void> {
       }),
       { params: Promise.resolve({ runId }) },
     );
-  let outcome:
-    { status: number; body: { code?: string; message?: string } } | undefined;
+  const archive = await requestArchive();
 
-  await vi.waitUntil(
-    async () => {
-      const archive = await requestArchive();
-
-      outcome = { status: archive.status, body: await archive.json() };
-      return !(
-        outcome.status === 409 &&
-        outcome.body.code === "CONFLICT" &&
-        outcome.body.message === "The Run is being changed by another operation"
-      );
-    },
-    { timeout: 5_000, interval: 100 },
-  );
-
-  expect(outcome).toMatchObject({
+  expect({ status: archive.status, body: await archive.json() }).toMatchObject({
     status: 200,
     body: {
       operation: "archive",
@@ -362,6 +347,7 @@ it("T16 reviews an isolated board edit on the selected Darwin host and archives 
       await git(archiveRepository, "worktree", "add", "--detach", sibling, baseCommit);
       await writeFile(join(sibling, host.offlineEditPath), siblingEdit);
 
+      await waitForNativeRunEvents(db, runId, executionHostId, host.nextRuntimeEventPosition());
       await verifyReviewRefusals(db, runId, assignmentId, {
         head: await git(checkout, "rev-parse", "HEAD"),
         fingerprint: "sha256:" + review.sha256,
@@ -463,6 +449,7 @@ it("T16 publishes reviewed protected source to one approved local branch", async
       });
 
       expect(source).toMatchObject({ baseCommit: head, files: [] });
+      await waitForNativeRunEvents(db, runId, executionHostId, host.nextRuntimeEventPosition());
       const send = () => promoteRun(
         new NextRequest(`http://localhost/api/runs/${runId}/promote`, {
           method: "POST",
@@ -850,6 +837,7 @@ it("T23 applies one protected Board edit on Darwin peer B with independent A and
         commands.filter(({ kind }) => kind === "workspace.release"),
       ).toEqual([]);
       await verifyNativeRetirement(db, host, runId);
+      await waitForNativeRunEvents(db, runId, executionHostId, host.nextRuntimeEventPosition());
       await archiveReviewedCheckout(runId);
       await verifyArchiveSettlement(db, workspace, assignment.id);
       await expect(lstat(checkout)).rejects.toMatchObject({ code: "ENOENT" });
@@ -1292,29 +1280,10 @@ it("T24 cancels an active Board Run on Darwin peer B and holds its workspace unt
             }),
             { params: Promise.resolve({ runId }) },
           );
-        let dropAfterRetirement:
-          | { status: number; body: { code?: string; message?: string } }
-          | undefined;
+        await waitForNativeRunEvents(db, runId, executionHostId, host.nextRuntimeEventPosition());
+        const response = await requestDrop();
 
-        await vi.waitUntil(
-          async () => {
-            const response = await requestDrop();
-
-            dropAfterRetirement = {
-              status: response.status,
-              body: await response.json(),
-            };
-            return !(
-              dropAfterRetirement.status === 409 &&
-              dropAfterRetirement.body.code === "CONFLICT" &&
-              dropAfterRetirement.body.message ===
-                "The Run is being changed by another operation"
-            );
-          },
-          { timeout: 5_000, interval: 100 },
-        );
-
-        expect(dropAfterRetirement).toMatchObject({
+        expect({ status: response.status, body: await response.json() }).toMatchObject({
           status: 200,
           body: {
             ok: true,

@@ -9,6 +9,7 @@ export type NativeHost = Readonly<{
   offlineEditPath: string;
   outsideFile: string;
   launches: () => number;
+  nextRuntimeEventPosition: () => { streamId: string; sequence: string };
   checkoutPath: (handle: string) => string;
   outputVerification: (commandId: string) => unknown;
   registerCheckout: (

@@ -1,19 +1,57 @@
 import type { NativeHost } from "#darwin-host";
 import type { Db } from "@/lib/execution-host/db";
 
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, gte, sql } from "drizzle-orm";
 import pino from "pino";
 import { expect } from "vitest";
 
 import {
   executionCommands,
+  executionEventConsumers,
+  executionEventStreams,
   executionHosts,
   executionIsolationBindings,
   runSessionIncarnations,
 } from "@/lib/db/schema";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
+import { CANONICAL_PROJECTION_CONSUMERS } from "@/lib/execution-host/events/projection-consumers";
 import { foldProtectedCreateReceipt } from "@/lib/execution-host/protected-create-receipt";
 import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
+
+/**
+ * Ingest locks the Run even for stale epochs, which never reach a projector.
+ * Before a NOWAIT operation, wait for both the captured host outbox and the
+ * lifecycle projector to finish their transactions without repeating the action.
+ */
+export async function waitForNativeRunEvents(
+  db: Db,
+  runId: string,
+  executionHostId: string,
+  next: ReturnType<NativeHost["nextRuntimeEventPosition"]>,
+): Promise<void> {
+  const cursor = executionEventConsumers;
+  const stream = executionEventStreams;
+  const through = BigInt(next.sequence) - 1n;
+
+  await expect
+    .poll(
+      () => db
+        .select({ state: cursor.state, owner: cursor.claimOwner })
+        .from(cursor)
+        .innerJoin(stream, and(
+          eq(stream.executionHostId, executionHostId),
+          eq(stream.streamId, next.streamId),
+          gte(stream.lastAckConfirmedSequence, through),
+        ))
+        .where(and(
+          eq(cursor.runId, runId),
+          eq(cursor.consumerName, CANONICAL_PROJECTION_CONSUMERS.lifecycle),
+          eq(cursor.lastRunSequence, cursor.maxAvailableSequence),
+        )),
+      { timeout: 5_000 },
+    )
+    .toEqual([{ state: "ready", owner: null }]);
+}
 
 /** Observe the actual exit on both sides before replaying the original create receipt. */
 export async function verifyNativeRetirement(

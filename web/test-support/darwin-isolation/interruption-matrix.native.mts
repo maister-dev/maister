@@ -93,7 +93,7 @@ import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 
 import { withNativeBoardHost } from "./board-host.mts";
-import { verifyNativeRetirement } from "./retirement.mts";
+import { verifyNativeRetirement, waitForNativeRunEvents } from "./retirement.mts";
 
 const execute = promisify(execFile);
 const webRoot = resolve(import.meta.dirname, "../..");
@@ -979,7 +979,10 @@ process.on("message", async (msg) => {
       if (retiredScope?.command_id) {
         state.recoverReleasedSessionProcess(retiredScope.command_id);
       }
-      process.send?.({ kind: "retired", ok: true, executionId: msg.executionId });
+      process.send?.({
+        kind: "retired", ok: true, executionId: msg.executionId,
+        ...state.nextRuntimeEventPosition(),
+      });
     } catch (err) {
       process.send?.({ kind: "retired", ok: false, error: err instanceof Error ? err.message : String(err) });
     }
@@ -1655,6 +1658,11 @@ it(
         physicalRetiredAt: expect.any(Date),
         holdReason: null,
       });
+      const { streamId, sequence } = retiredAck;
+
+      if (typeof streamId !== "string" || typeof sequence !== "string")
+        throw new Error("Missing restarted Supervisor event position");
+      await waitForNativeRunEvents(db, assignment.runId, host.id, { streamId, sequence });
 
       const allowedDrop = await dropRunRoute(
         new Request(`http://localhost/api/runs/${assignment.runId}/drop`, {
