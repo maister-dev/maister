@@ -336,6 +336,61 @@ function readPendingReservation(
   return { commandId, physicalKey, scope: { ...scope }, receipt };
 }
 
+function reserveWorkspace(
+  state: HostState,
+  runId: string,
+  workspaceId: string,
+  commandId: string,
+  workspaceIsolationKey: (path: string) => string,
+): { executionId: string; physicalKey: string } {
+  const fence = state.getFence(runId);
+  const workspace = state.getWorkspace(workspaceId);
+  assert.ok(fence && workspace);
+  const { assignmentId, epoch } = fence;
+  const physicalKey = workspaceIsolationKey(workspace.realPath);
+  const executionId = randomUUID();
+
+  state.putReceipt(
+    {
+      commandId,
+      runId,
+      assignmentId,
+      epoch,
+      kind: "workspace.run",
+      hostKey: state.hostKey,
+      hostSessionId: null,
+      phase: "accepted",
+      requestDigest: digest,
+      eventId: null,
+      httpStatus: 202,
+      body: { workspaceTarget: { kind: "workspace", handle: workspaceId, generation: 1 } },
+      receivedAt: stamp,
+      completedAt: null,
+    },
+    { kind: "new_work" },
+    {
+      executionId,
+      owner: {
+        kind: "workspace_command",
+        commandId,
+        runId,
+        assignmentId,
+        epoch,
+      },
+      workspace: { handle: workspaceId, generation: 1 },
+      physical: { key: physicalKey, generation: 1 },
+      driver:
+        process.platform === "linux" ? "linux_bwrap" : "darwin_seatbelt",
+      capabilityDigest: "b".repeat(64),
+      authorityDigest: "c".repeat(64),
+      policyDigest: "d".repeat(64),
+      requestDigest: digest,
+      nextRetryAt: stamp,
+    },
+  );
+  return { executionId, physicalKey };
+}
+
 async function retainCandidateReservation(): Promise<void> {
   assert.equal(HOST_STATE_SCHEMA_VERSION, 34);
   const { workspaceIsolationKey } = (await import(
@@ -347,52 +402,40 @@ async function retainCandidateReservation(): Promise<void> {
   const state = openHostState(options);
 
   try {
-    const { workspaceId, runId } = witness;
-    const commandId = randomUUID();
-    const fence = state.getFence(runId);
-    const workspace = state.getWorkspace(workspaceId);
-    assert.ok(fence && workspace);
-    const { assignmentId, epoch } = fence;
-    const physicalKey = workspaceIsolationKey(workspace.realPath);
-    const executionId = randomUUID();
+    // The v31 process still owns its checkout. A new protected reservation
+    // must neither displace that owner nor leave an accepted receipt behind.
+    const blockedId = randomUUID();
 
-    state.putReceipt(
-      {
-        commandId,
-        runId,
-        assignmentId,
-        epoch,
-        kind: "workspace.run",
-        hostKey: state.hostKey,
-        hostSessionId: null,
-        phase: "accepted",
-        requestDigest: digest,
-        eventId: null,
-        httpStatus: 202,
-        body: {},
-        receivedAt: stamp,
-        completedAt: null,
-      },
-      { kind: "new_work" },
-      {
-        executionId,
-        owner: {
-          kind: "workspace_command",
-          commandId,
-          runId,
-          assignmentId,
-          epoch,
-        },
-        workspace: { handle: workspaceId, generation: 1 },
-        physical: { key: physicalKey, generation: 1 },
-        driver:
-          process.platform === "linux" ? "linux_bwrap" : "darwin_seatbelt",
-        capabilityDigest: "b".repeat(64),
-        authorityDigest: "c".repeat(64),
-        policyDigest: "d".repeat(64),
-        requestDigest: digest,
-        nextRetryAt: stamp,
-      },
+    assert.throws(
+      () => reserveWorkspace(state, witness.runId, witness.workspaceId, blockedId, workspaceIsolationKey),
+      /already owns this physical workspace/u,
+    );
+    assert.equal(state.getReceipt(blockedId), null);
+    assert.equal(state.isolation.getCommand(blockedId), null);
+
+    const runId = randomUUID();
+    const workspaceId = "ws_" + "e".repeat(32);
+    const candidateRun = join(fixture, "candidate-run");
+    const path = join(candidateRun, "workspace");
+
+    await mkdir(path, { recursive: true });
+    state.setFence(runId, randomUUID(), 1);
+    state.insertWorkspace({
+      id: workspaceId,
+      runId,
+      projectSlug: "operational-fixture",
+      kind: "directory",
+      path,
+      realPath: path,
+      repoPath: null,
+      runDir: candidateRun,
+      adoptedAt: stamp,
+      releasedAt: null,
+      contextMounts: null,
+    });
+    const commandId = randomUUID();
+    const { executionId, physicalKey } = reserveWorkspace(
+      state, runId, workspaceId, commandId, workspaceIsolationKey,
     );
     const retained = readPendingReservation(state, commandId, physicalKey);
     assert.equal(retained.scope.execution_id, executionId);
