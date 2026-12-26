@@ -3,6 +3,7 @@
 import type {
   RunIsolationProjection,
   RunIsolationSlot,
+  RunIsolationSnapshot,
 } from "@/lib/execution-isolation/run-projection-contract";
 import type { ReactElement } from "react";
 
@@ -55,6 +56,7 @@ type ProjectionState = {
   initialKey: string;
   /** `undefined` = authorized refresh in flight (e.g. post-reconnect reauth); `null` = unavailable/refused. */
   value: RunIsolationProjection | null | undefined;
+  canRetryVerification: boolean;
   needsReauth: boolean;
 };
 
@@ -101,7 +103,7 @@ export function RunIsolationInspector({
   runId,
   initial,
   labels,
-  canRetryVerification = false,
+  canRetryVerification: initialCanRetry = false,
 }: Props): ReactElement | null {
   const visible = useContext(InspectorVisibilityContext);
   const [documentHidden, setDocumentHidden] = useState(false);
@@ -115,7 +117,7 @@ export function RunIsolationInspector({
     liveness,
     error: streamError,
   } = subscription?.stream ?? pageStream;
-  const initialKey = JSON.stringify(initial);
+  const initialKey = JSON.stringify([initial, initialCanRetry]);
   const committedContext = useRef({ runId, initialKey });
   const [projection, setProjection] = useState<ProjectionState | null>(null);
   const [retrying, setRetrying] = useState(false);
@@ -214,6 +216,7 @@ export function RunIsolationInspector({
       runId,
       initialKey: committedContext.current.initialKey,
       value: null,
+      canRetryVerification: false,
       needsReauth: true,
     });
   }, [runId, streamDisconnected]);
@@ -236,12 +239,14 @@ export function RunIsolationInspector({
         runId,
         initialKey: startedInitialKey,
         value: undefined,
+        canRetryVerification: false,
         needsReauth: true,
       });
     }
 
     async function read(): Promise<void> {
       let value: RunIsolationProjection | null = null;
+      let canRetry = false;
 
       try {
         const response = await fetch(
@@ -250,12 +255,13 @@ export function RunIsolationInspector({
         );
 
         if (response.ok) {
-          const { isolation } = (await response.json()) as {
-            isolation?: RunIsolationProjection;
-          };
+          const { isolation, canRetryVerification } =
+            (await response.json()) as Partial<RunIsolationSnapshot>;
 
-          if (isolation?.version === 1 && Array.isArray(isolation.slots))
+          if (isolation?.version === 1 && Array.isArray(isolation.slots)) {
             value = isolation;
+            canRetry = canRetryVerification === true;
+          }
         }
       } catch {
         // Hide the earlier proof when the authorized snapshot cannot be read.
@@ -264,6 +270,7 @@ export function RunIsolationInspector({
       if (!signal.aborted && generation >= lastAppliedGenRef.current) {
         if (
           options.reconnected ||
+          !canRetry ||
           !value?.slots.some((slot) => slot.action === "retry_verification")
         )
           setRetryFeedback(null);
@@ -283,6 +290,7 @@ export function RunIsolationInspector({
                     runId,
                     initialKey: committedContext.current.initialKey,
                     value: null,
+                    canRetryVerification: false,
                     needsReauth: false,
                   },
             );
@@ -299,6 +307,7 @@ export function RunIsolationInspector({
           runId,
           initialKey: startedInitialKey,
           value,
+          canRetryVerification: canRetry,
           needsReauth: false,
         });
       }
@@ -374,8 +383,11 @@ export function RunIsolationInspector({
             runId,
             initialKey: startedInitialKey,
             value: null,
+            canRetryVerification: false,
             needsReauth: false,
           });
+          // A denied mutation may leave the reader's access intact.
+          if (response.status !== 401) startSnapshotRead({});
         } else if (response.status === 409) {
           // Scope may no longer be held; refresh authoritative projection.
           startSnapshotRead({});
@@ -406,6 +418,7 @@ export function RunIsolationInspector({
           runId,
           initialKey: startedInitialKey,
           value: isolation,
+          canRetryVerification,
           needsReauth: false,
         });
         // A concurrent worker can settle the last held scope before the
@@ -446,6 +459,9 @@ export function RunIsolationInspector({
   const hasProjectionForContext =
     projection?.runId === runId &&
     (projection.initialKey === initialKey || projection.needsReauth);
+  const canRetryVerification = hasProjectionForContext
+    ? projection.canRetryVerification
+    : initialCanRetry;
   const evidence: RunIsolationProjection | null | undefined = streamDisconnected
     ? null
     : hasProjectionForContext

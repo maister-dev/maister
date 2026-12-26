@@ -17,6 +17,11 @@ export type RunIsolationProjection = Readonly<{
   slots: readonly RunIsolationSlot[];
 }>;
 
+export type RunIsolationSnapshot = Readonly<{
+  isolation: RunIsolationProjection;
+  canRetryVerification: boolean;
+}>;
+
 export function awaitsIsolationRetirement(
   projection: RunIsolationProjection,
 ): boolean {

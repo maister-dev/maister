@@ -153,7 +153,7 @@ vi.mock("@/lib/review-comments/run-diff-source", () => ({
   getReviewGateThreadCounts: getReviewGateThreadCountsMock,
 }));
 vi.mock("@/lib/execution-isolation/run-projection-access", () => ({
-  readRunIsolationProjectionForViewer: readIsolationForViewerMock,
+  readRunIsolationSnapshotForViewer: readIsolationForViewerMock,
 }));
 vi.mock("@/lib/brain/injected-memory-read", () => ({
   loadRunInjectedMemoryForViewer: loadRunInjectedMemoryForViewerMock,
@@ -233,7 +233,10 @@ describe("loadRunDetailLayoutData invariants (ADR-071 D5, readRepoFiles, TOCTOU)
     });
     loadRunTimingsMock.mockResolvedValue(new Map());
     getRunChangeSummaryMock.mockResolvedValue({ files: [] });
-    readIsolationForViewerMock.mockResolvedValue({ version: 1, slots: [] });
+    readIsolationForViewerMock.mockResolvedValue({
+      isolation: { version: 1, slots: [] },
+      canRetryVerification: false,
+    });
     loadRunInjectedMemoryForViewerMock.mockResolvedValue({ blocks: [] });
     loadRunManifestMock.mockResolvedValue(null);
     loadLatestRunSyncAttemptMock.mockResolvedValue(null);

@@ -47,7 +47,7 @@ import {
   asExecutionWorkspaceId,
 } from "@/lib/execution-host/types";
 import { readRunIsolationProjection } from "@/lib/execution-isolation/run-projection";
-import { readRunIsolationProjectionForViewer } from "@/lib/execution-isolation/run-projection-access";
+import { readRunIsolationSnapshotForViewer } from "@/lib/execution-isolation/run-projection-access";
 import { getRunDetail } from "@/lib/queries/run";
 import { notifyRunIsolationChanged } from "@/lib/runs/peek-wake";
 import { readAssignmentRunsIsolation } from "@/lib/specialist-assignments/workspace-view";
@@ -66,6 +66,12 @@ import { insertActivePrincipal } from "@/test-support/active-principal";
 import { seedCompanySpecialistPackage } from "@/test-support/remote-company";
 
 const session = vi.hoisted(() => ({ id: "" }));
+const getCompanyReceipt = vi.hoisted(() => vi.fn(async (): Promise<null> => null));
+
+vi.mock("@/lib/execution-host/default-transport", async (original) => ({
+  ...(await original<typeof import("@/lib/execution-host/default-transport")>()),
+  transportForExecutionHost: () => ({ getCommandReceipt: getCompanyReceipt }),
+}));
 
 vi.mock("@/lib/authz", async (original) => ({
   ...(await original<typeof import("@/lib/authz")>()),
@@ -722,6 +728,82 @@ it("projects workspace_command bindings onto the workspace_command slot and neve
     });
 }, 120_000);
 
+async function verifyCompanyRetryContention(runId: string, userId: string): Promise<void> {
+  const { POST } = await import("@/app/api/runs/[runId]/isolation/retry-verification/route");
+  const origin = "http://localhost:3999";
+
+  session.id = userId;
+  vi.stubEnv("AUTH_URL", origin);
+  const retry = () => POST(
+    new Request(`${origin}/api/runs/${runId}/isolation/retry-verification`, {
+      method: "POST",
+      headers: { origin },
+    }),
+    { params: Promise.resolve({ runId }) },
+  );
+
+  expect((await retry()).status).toBe(202);
+  expect(getCompanyReceipt).toHaveBeenCalledOnce();
+  const holder = await database.pool.connect();
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
+  const lockRun = async (): Promise<void> => {
+    await holder.query("BEGIN");
+    const locked = await holder.query("SELECT id FROM runs WHERE id=$1 FOR UPDATE NOWAIT", [runId]);
+
+    expect(locked.rowCount).toBe(1);
+    // A regression must unblock the request before the test releases the pool.
+    watchdog = setTimeout(() => void holder.query("ROLLBACK"), 5_000);
+  };
+
+  try {
+    for (const phase of ["before lookup", "during lookup"]) {
+      getCompanyReceipt.mockClear();
+      if (phase === "before lookup") await lockRun();
+      else getCompanyReceipt.mockImplementationOnce(async () => {
+        await lockRun();
+
+        return null;
+      });
+
+      try {
+        const response = await retry();
+
+        expect(response.status, phase).toBe(503);
+        expect(await response.json()).toEqual({
+          code: "EXECUTOR_UNAVAILABLE",
+          reason: "isolation_verification_busy",
+          message: "Run content could not be loaded",
+        });
+        expect(getCompanyReceipt).toHaveBeenCalledTimes(phase === "before lookup" ? 0 : 1);
+      } finally {
+        clearTimeout(watchdog);
+        await holder.query("ROLLBACK");
+      }
+    }
+  } finally {
+    holder.release();
+  }
+
+  getCompanyReceipt.mockImplementationOnce(async () => {
+    const revoked = await database.db.update(companyGrants)
+      .set({ revokedAt: new Date() })
+      .where(and(eq(companyGrants.principalId, userId), eq(companyGrants.action, "assignments:recover")))
+      .returning({ id: companyGrants.id });
+
+    expect(revoked).toHaveLength(1);
+
+    return null;
+  });
+  const denied = await retry();
+
+  expect(denied.status).toBe(403);
+  expect(await denied.json()).not.toHaveProperty("isolation");
+  const fresh = await readRunIsolationSnapshotForViewer(database.db, userId, runId);
+
+  expect(fresh.canRetryVerification).toBe(false);
+  expect(fresh.isolation.slots[0]?.retirement).toBe("held");
+}
+
 it("R2-17 authorizes and projects real projectless company specialist and company Flow Runs through the specialist assignment UI loader", async () => {
   const db: Db = database.db;
   const existingCompanies = await db.select().from(companies).limit(1);
@@ -882,7 +964,7 @@ it("R2-17 authorizes and projects real projectless company specialist and compan
     // proving why specialist-assignments/[assignmentId] must own their isolation UI.
     expect(await getRunDetail(flowReserved.runId)).toBeNull();
 
-    const flowProjectionForViewer = await readRunIsolationProjectionForViewer(
+    const { isolation: flowProjectionForViewer } = await readRunIsolationSnapshotForViewer(
       db,
       viewerUser.id,
       flowReserved.runId,
@@ -1208,7 +1290,7 @@ it("R2-17 authorizes and projects real projectless company specialist and compan
     });
 
     // Verified isolated projection for company specialist Run (workspace: "none").
-    const verifiedSpec = await readRunIsolationProjectionForViewer(
+    const { isolation: verifiedSpec } = await readRunIsolationSnapshotForViewer(
       db,
       operatorUser.id,
       specReserved.runId,
@@ -1334,9 +1416,32 @@ it("R2-17 authorizes and projects real projectless company specialist and compan
     );
     expect(viewerViews[flowReserved.runId]?.canRetryVerification).toBe(false);
 
+    const { GET: snapshot } = await import("@/app/api/runs/[runId]/isolation/route");
+    const heldRun = specReserved.runId;
+
+    for (const [userId, canRetryVerification] of [
+      [operatorUser.id, true],
+      [viewerUser.id, false],
+    ] as const) {
+      session.id = userId;
+      const response = await snapshot(
+        new Request(`http://localhost/api/runs/${heldRun}/isolation`),
+        { params: Promise.resolve({ runId: heldRun }) },
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        isolation: viewerViews[heldRun]?.projection,
+        canRetryVerification,
+      });
+    }
+
+    await verifyCompanyRetryContention(specReserved.runId, operatorUser.id);
+    session.id = viewerUser.id;
+
     // Unauthorized non-member receives zero disclosure.
     await expect(
-      readRunIsolationProjectionForViewer(
+      readRunIsolationSnapshotForViewer(
         db,
         outsiderUser.id,
         specReserved.runId,
@@ -1404,7 +1509,7 @@ it("R2-17 authorizes and projects real projectless company specialist and compan
       .where(eq(runs.id, specReserved.runId));
 
     await expect(
-      readRunIsolationProjectionForViewer(
+      readRunIsolationSnapshotForViewer(
         db,
         viewerUser.id,
         specReserved.runId,

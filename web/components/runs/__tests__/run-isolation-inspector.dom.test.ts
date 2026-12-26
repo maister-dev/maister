@@ -3,7 +3,9 @@
 import type {
   RunIsolationProjection,
   RunIsolationSlot,
+  RunIsolationSnapshot,
 } from "@/lib/execution-isolation/run-projection-contract";
+import type { PeekFrame } from "@/lib/runs/peek-stream-contract";
 import type { ComponentType, ReactElement, ReactNode } from "react";
 import type { Root } from "react-dom/client";
 
@@ -68,83 +70,106 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it.each([null, "company-active"])(
-  "follows late retirement of a terminal company Run on one assignment stream alongside %s",
-  async (liveRunId) => {
-    vi.useFakeTimers();
-    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-    vi.stubGlobal("EventSource", Stream);
-    const held: RunIsolationProjection = {
-      version: 1,
-      slots: [
-        {
-          slotKey: "slot-company",
-          class: "isolated",
-          status: "verified",
-          os: "darwin",
-          workspace: "none",
-          retirement: "held",
-          limitingLayer: null,
-          action: "retry_verification",
-        },
-      ],
-    };
-    const verified: RunIsolationProjection = {
-      version: 1,
-      slots: [{ ...held.slots[0]!, retirement: "verified", action: null }],
-    };
-    const read = vi
-      .fn()
-      .mockResolvedValueOnce(Response.json({ isolation: held }))
-      .mockResolvedValueOnce(Response.json({ isolation: verified }));
+const companyHeld: RunIsolationProjection = {
+  version: 1,
+  slots: [
+    {
+      slotKey: "slot-company",
+      class: "isolated",
+      status: "verified",
+      os: "darwin",
+      workspace: "none",
+      retirement: "held",
+      limitingLayer: null,
+      action: "retry_verification",
+    },
+  ],
+};
+const companyVerified: RunIsolationProjection = {
+  version: 1,
+  slots: [{ ...companyHeld.slots[0]!, retirement: "verified", action: null }],
+};
 
-    vi.stubGlobal("fetch", read);
-    div = document.createElement("div");
-    document.body.append(div);
-    root = createRoot(div);
-    const anchor = liveRunId ?? "company-run";
-
-    act(() =>
-      root?.render(
-        withChildren(
-          AssignmentStreamProvider,
-          {
+function renderCompanyAssignment(
+  liveRunId: string | null,
+  retirementRunIds: string[],
+): HTMLDivElement {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("EventSource", Stream);
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true,
+    value: "visible",
+  });
+  div = document.createElement("div");
+  document.body.append(div);
+  root = createRoot(div);
+  act(() =>
+    root?.render(
+      withChildren(
+        AssignmentStreamProvider,
+        { assignmentId: "assignment", liveRunId, retirementRunIds },
+        [
+          createElement(AssignmentLiveRefresh, {
+            key: "refresh",
             assignmentId: "assignment",
-            liveRunId,
-            retirementRunIds: ["company-run"],
-          },
-          [
-            createElement(AssignmentLiveRefresh, {
-              key: "refresh",
-              assignmentId: "assignment",
-              revision: 2,
-              runId: liveRunId,
-            }),
+            revision: 2,
+            runId: liveRunId,
+          }),
+          ...retirementRunIds.map((runId) =>
             createElement(RunIsolationInspector, {
-              key: "company-run",
-              runId: "company-run",
-              initial: held,
+              key: runId,
+              runId,
+              initial: companyHeld,
               labels: messages.run.isolation,
               canRetryVerification: true,
             }),
-          ],
-        ),
+          ),
+        ],
       ),
-    );
+    ),
+  );
+
+  return div;
+}
+
+function snapshotResponse(
+  isolation: RunIsolationProjection,
+  canRetryVerification: boolean,
+): Response {
+  return Response.json({
+    isolation,
+    canRetryVerification,
+  } satisfies RunIsolationSnapshot);
+}
+
+function assignmentReady(anchorRunId: string): PeekFrame {
+  return {
+    type: "peek.ready",
+    anchorRunId,
+    selectedRunId: null,
+    selectionState: "none",
+  };
+}
+
+it.each([null, "company-active"])(
+  "follows late retirement of a terminal company Run on one assignment stream alongside %s",
+  async (liveRunId) => {
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(snapshotResponse(companyHeld, true))
+      .mockResolvedValueOnce(snapshotResponse(companyVerified, true));
+
+    vi.stubGlobal("fetch", read);
+    const container = renderCompanyAssignment(liveRunId, ["company-run"]);
+    const anchor = liveRunId ?? "company-run";
     const source = Stream.active!;
 
     expect(source.url).toContain(`/api/runs/${anchor}/peek/stream?`);
     expect(source.url).toContain("isolation=1");
     expect(source.url).toContain("isolationAssignment=assignment");
-    await act(async () =>
-      source.emit({
-        type: "peek.ready",
-        anchorRunId: anchor,
-        selectedRunId: null,
-        selectionState: "none",
-      }),
-    );
-    expect(div.textContent).toContain("Scope held pending proof");
+    await act(async () => source.emit(assignmentReady(anchor)));
+    expect(container.textContent).toContain("Scope held pending proof");
     expect(source.close).not.toHaveBeenCalled();
     await act(async () =>
       source.emit({
@@ -153,8 +178,8 @@ it.each([null, "company-active"])(
         kind: "isolation",
       }),
     );
-    expect(div.textContent).toContain("Scope retirement verified");
-    expect(div.textContent).not.toContain("Retry verification");
+    expect(container.textContent).toContain("Scope retirement verified");
+    expect(container.textContent).not.toContain("Retry verification");
     expect(read.mock.calls.map(([url]) => url)).toEqual([
       "/api/runs/company-run/isolation",
       "/api/runs/company-run/isolation",
@@ -163,6 +188,103 @@ it.each([null, "company-active"])(
     expect(source.close).toHaveBeenCalledTimes(liveRunId ? 0 : 1);
   },
 );
+
+it("reconciles the second terminal Run when retirement changes the assignment stream anchor", async () => {
+  const first = Promise.withResolvers<Response>();
+  const read = vi
+    .fn()
+    .mockReturnValueOnce(first.promise)
+    .mockResolvedValueOnce(snapshotResponse(companyHeld, true))
+    .mockResolvedValueOnce(snapshotResponse(companyVerified, true));
+
+  vi.stubGlobal("fetch", read);
+  const container = renderCompanyAssignment(null, ["run-a", "run-b"]);
+  const sourceA = Stream.active!;
+
+  expect(sourceA.url).toContain("/api/runs/run-a/peek/stream?");
+  await act(async () => sourceA.emit(assignmentReady("run-a")));
+  expect(read).toHaveBeenCalledTimes(2);
+  await act(async () => first.resolve(snapshotResponse(companyVerified, true)));
+  expect(sourceA.close).toHaveBeenCalledOnce();
+  expect(container.textContent).toContain("Scope held pending proof");
+
+  const sourceB = Stream.active!;
+
+  expect(sourceB.url).toContain("/api/runs/run-b/peek/stream?");
+  await act(async () => sourceB.emit(assignmentReady("run-b")));
+  expect(read.mock.calls.map(([url]) => url)).toEqual([
+    "/api/runs/run-a/isolation",
+    "/api/runs/run-b/isolation",
+    "/api/runs/run-b/isolation",
+  ]);
+  expect(container.textContent).not.toContain("Scope held pending proof");
+  expect(container.textContent).not.toContain("Retry verification");
+  expect(sourceB.close).toHaveBeenCalledOnce();
+  expect(Stream.opened).toBe(2);
+});
+
+it("reconnects an exhausted terminal-only assignment stream and closes after proof", async () => {
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce(snapshotResponse(companyHeld, true))
+    .mockResolvedValueOnce(snapshotResponse(companyVerified, true));
+
+  vi.stubGlobal("fetch", read);
+  const container = renderCompanyAssignment(null, ["company-run"]);
+  const ready = assignmentReady("company-run");
+
+  await act(async () => Stream.active!.emit(ready));
+  expect(container.textContent).toContain("Scope held pending proof");
+  for (const delay of [500, 1000, 2000]) {
+    act(() => Stream.active!.onerror?.());
+    act(() => vi.advanceTimersByTime(delay));
+  }
+  act(() => Stream.active!.onerror?.());
+  expect(Stream.opened).toBe(4);
+  expect(container.textContent).toContain("streamDisconnected");
+  const reconnect = [...container.querySelectorAll("button")].find(
+    (button) => button.textContent === "streamReconnect",
+  );
+
+  expect(reconnect).toBeDefined();
+  act(() => reconnect!.click());
+  expect(Stream.opened).toBe(5);
+  await act(async () => Stream.active!.emit(ready));
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(container.textContent).toContain("Scope retirement verified");
+  expect(Stream.active!.close).toHaveBeenCalledOnce();
+  expect(
+    container.querySelector('[data-testid="run-stream-liveness"]'),
+  ).toBeNull();
+});
+
+it("rechecks the recovery grant without losing readable proof after a denied action", async () => {
+  const read = vi
+    .fn()
+    .mockResolvedValueOnce(snapshotResponse(companyHeld, true))
+    .mockResolvedValueOnce(new Response(null, { status: 403 }))
+    .mockResolvedValueOnce(snapshotResponse(companyHeld, false));
+
+  vi.stubGlobal("fetch", read);
+  const container = renderCompanyAssignment(null, ["company-run"]);
+
+  await act(async () => Stream.active!.emit(assignmentReady("company-run")));
+  const retry = container.querySelector<HTMLButtonElement>("section button")!;
+
+  expect(retry.textContent).toBe("Retry verification");
+  await act(async () => retry.click());
+  expect(read.mock.calls.map(([url]) => url)).toEqual([
+    "/api/runs/company-run/isolation",
+    "/api/runs/company-run/isolation/retry-verification",
+    "/api/runs/company-run/isolation",
+  ]);
+  expect(container.textContent).toContain("Scope held pending proof");
+  expect(container.querySelector("section button")).toBeNull();
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(container.querySelector('[role="note"]')?.textContent).toBe(
+    messages.run.isolation.retryVerificationReadOnly,
+  );
+});
 
 it("refreshes mixed isolation history on the shared stream and clears evidence across denial and reconnect", async () => {
   vi.useFakeTimers();
@@ -262,11 +384,11 @@ it("refreshes mixed isolation history on the shared stream and clears evidence a
   );
   expect(requests).toHaveLength(2);
   await act(async () =>
-    requests[1].resolve(Response.json({ isolation: verified })),
+    requests[1].resolve(snapshotResponse(verified, true)),
   );
   expect(div.textContent).toContain("macOS");
   await act(async () =>
-    requests[0].resolve(Response.json({ isolation: initial })),
+    requests[0].resolve(snapshotResponse(initial, true)),
   );
   expect(div.textContent).toContain("macOS");
 
@@ -299,7 +421,7 @@ it("refreshes mixed isolation history on the shared stream and clears evidence a
   };
 
   await act(async () =>
-    requests[3].resolve(Response.json({ isolation: held })),
+    requests[3].resolve(snapshotResponse(held, true)),
   );
   expect(div.textContent).toContain("Protection unavailable");
   expect(div.textContent).toContain("Scope held pending proof");
@@ -327,7 +449,7 @@ it("refreshes mixed isolation history on the shared stream and clears evidence a
     }),
   );
   await act(async () =>
-    requests[4].resolve(Response.json({ isolation: retryable })),
+    requests[4].resolve(snapshotResponse(retryable, true)),
   );
   expect(div.textContent).toContain("macOS");
   expect(div.querySelector("button")?.textContent).toBe("Retry verification");
@@ -350,7 +472,19 @@ it("refreshes mixed isolation history on the shared stream and clears evidence a
   expect(div.textContent).toContain("Checking isolation evidence");
   expect(div.querySelector("button")).toBeNull();
   await act(async () =>
-    requests[5].resolve(new Response(null, { status: 404 })),
+    requests[5].resolve(snapshotResponse(retryable, false)),
+  );
+  expect(div.textContent).toContain("Scope held pending proof");
+  expect(div.querySelector("button")).toBeNull();
+  expect(div.querySelector('[role="note"]')?.textContent).toBe(
+    messages.run.isolation.retryVerificationReadOnly,
+  );
+
+  visibility("hidden");
+  visibility("visible");
+  act(() => Stream.active?.emit(ready));
+  await act(async () =>
+    requests[6].resolve(new Response(null, { status: 404 })),
   );
   expect(div.textContent).toContain("Isolation evidence unavailable");
   expect(div.textContent).not.toContain("macOS");
@@ -997,7 +1131,7 @@ it("UI-P2-1 prevents late GET or late POST responses from overwriting newer veri
 
   // Resolve stale gen 1 GET late: must be ignored!
   await act(async () =>
-    requests[0]!.deferred.resolve(Response.json({ isolation: held })),
+    requests[0]!.deferred.resolve(snapshotResponse(held, true)),
   );
   expect(div.textContent).toContain("Scope retirement verified");
   expect(div.textContent).not.toContain("Scope held pending proof");
@@ -1021,7 +1155,7 @@ it("UI-P2-1 prevents late GET or late POST responses from overwriting newer veri
 
   // Restore held state so we can test late POST vs newer 403 refusal.
   await act(async () =>
-    requests[2]!.deferred.resolve(Response.json({ isolation: held })),
+    requests[2]!.deferred.resolve(snapshotResponse(held, true)),
   );
   expect(div.textContent).toContain("Scope held pending proof");
 
@@ -1037,7 +1171,7 @@ it("UI-P2-1 prevents late GET or late POST responses from overwriting newer veri
   );
   await renderStream({ isolationTick: 2 });
   await act(async () =>
-    requests.at(-1)!.deferred.resolve(Response.json({ isolation: verified })),
+    requests.at(-1)!.deferred.resolve(snapshotResponse(verified, true)),
   );
   expect(div.textContent).toContain("Scope retirement verified");
   expect(div.textContent).not.toContain(
@@ -1045,7 +1179,7 @@ it("UI-P2-1 prevents late GET or late POST responses from overwriting newer veri
   );
   await renderStream({ isolationTick: 3 });
   await act(async () =>
-    requests.at(-1)!.deferred.resolve(Response.json({ isolation: held })),
+    requests.at(-1)!.deferred.resolve(snapshotResponse(held, true)),
   );
   expect(div.textContent).not.toContain(
     messages.run.isolation.retryVerificationPending,
@@ -1299,7 +1433,7 @@ it("R2-15 re-fetches on return from hidden visibility when an in-flight tick or 
   });
   expect(requests).toHaveLength(2);
   await act(async () =>
-    requests[1]!.deferred.resolve(Response.json({ isolation: verified })),
+    requests[1]!.deferred.resolve(snapshotResponse(verified, false)),
   );
   expect(div.textContent).toContain("Applied and verified");
   expect(div.textContent).toContain("macOS");
@@ -1338,7 +1472,7 @@ it("R2-15 re-fetches on return from hidden visibility when an in-flight tick or 
   });
   expect(requests).toHaveLength(4);
   await act(async () =>
-    requests[3]!.deferred.resolve(Response.json({ isolation: verified })),
+    requests[3]!.deferred.resolve(snapshotResponse(verified, false)),
   );
   expect(div.textContent).toContain("Applied and verified");
   expect(div.textContent).not.toContain("Checking isolation evidence");
@@ -1472,7 +1606,7 @@ it("R3-14 keeps manual retry-verification POST alive across fresh initial refs a
   const latestGet = requests.at(-1);
   expect(latestGet?.method).toBe("GET");
   await act(async () => {
-    latestGet!.deferred.resolve(Response.json({ isolation: retired }));
+    latestGet!.deferred.resolve(snapshotResponse(retired, true));
   });
   expect(div.textContent).toContain("Applied and verified");
   expect(div.querySelector("button")).toBeNull();
@@ -1591,7 +1725,7 @@ it("R4-13: newer server-rendered initial projection survives delayed GET and del
 
   // Delayed GET #0 resolves with stale `held` projection -> must be ignored.
   await act(async () => {
-    requests[0]!.deferred.resolve(Response.json({ isolation: held }));
+    requests[0]!.deferred.resolve(snapshotResponse(held, true));
   });
   expect(div.textContent).toContain("Scope retirement verified");
   expect(div.querySelector("button")).toBeNull();

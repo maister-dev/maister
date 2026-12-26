@@ -369,7 +369,7 @@ test("E2E-ISO-11 protected history isolated invocation", async ({
         const reloadedJson = await reloadedApi.json();
 
         if (status !== "held") {
-          expect(reloadedJson).toEqual({ isolation });
+          expect(reloadedJson).toEqual({ isolation, canRetryVerification: true });
         } else {
           expect(reloadedJson.isolation.slots[0]).toMatchObject({
             class: "isolated",

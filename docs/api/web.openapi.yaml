@@ -17590,7 +17590,7 @@ paths:
           schema: { type: string, format: uuid }
       responses:
         "200":
-          description: Current Run slot evidence
+          description: Current Run slot evidence and the viewer's recovery permission
           headers:
             Cache-Control:
               schema: { type: string, enum: ["private, no-store"] }
@@ -17599,9 +17599,12 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [isolation]
+                required: [isolation, canRetryVerification]
                 properties:
                   isolation: { $ref: "#/components/schemas/ExecutionIsolationRunProjection" }
+                  canRetryVerification:
+                    type: boolean
+                    description: Current recovery permission. Only a held slot with action retry_verification exposes the control. POST checks permission again.
         "400":
           description: Invalid Run identifier
           headers:
@@ -17664,7 +17667,9 @@ paths:
         unauthorized Runs as `404`. Triggers an immediate bounded verification
         lookup against the original held host and store without acquiring
         contended Run locks or deleting unverified scopes, and returns the
-        refreshed `{ isolation }` projection.
+        refreshed `{ isolation }` projection. If the authorization checks before
+        lookup or disclosure encounter lock contention, no projection is
+        returned and the client can retry.
       parameters:
         - name: runId
           in: path
@@ -17738,7 +17743,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/RunIsolationErrorBody" }
         "503":
-          description: Original execution host temporarily unavailable (`execution_host_unavailable`)
+          description: Original execution host temporarily unavailable (`execution_host_unavailable`) or authorization lock timeout (`isolation_verification_busy`)
           headers:
             Cache-Control:
               schema: { type: string, enum: ["private, no-store"] }
@@ -41959,8 +41964,8 @@ components:
         and the same-origin `403` guard). Documented `reason` tokens include
         `invalid_run_id`, `launch_interactive_origin_required`,
         `company_grant_required`, `project_less_run`, `run_unavailable`,
-        `isolation_verification_not_held`, `execution_host_unavailable`, and
-        `read_failed`.
+        `isolation_verification_not_held`, `execution_host_unavailable`,
+        `isolation_verification_busy`, and `read_failed`.
       properties:
         code:
           type: string

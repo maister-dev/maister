@@ -23,7 +23,7 @@ import {
 } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
-import { readRunIsolationProjectionForViewer } from "@/lib/execution-isolation/run-projection-access";
+import { readRunIsolationSnapshotForViewer } from "@/lib/execution-isolation/run-projection-access";
 import { compileManifest } from "@/lib/flows/graph/compile";
 import { buildFlowNodeTooltipsFromManifest } from "@/lib/flows/graph/node-tooltips";
 import { presentationLayout } from "@/lib/flows/graph/presentation-layout";
@@ -103,28 +103,6 @@ export type RunDetailFlowGraph = {
   statuses: RunNodeStatuses;
   nodeTooltips: Record<string, string>;
 };
-
-async function canRecoverScratchRun(
-  db: Db,
-  runId: string,
-  userId: string,
-): Promise<boolean> {
-  try {
-    await authorizeProjectScratchRun(db, runId, userId, "recoverRun", {
-      authMode: "session",
-    });
-
-    return true;
-  } catch (error) {
-    if (
-      isRunUnavailableError(error) ||
-      (isMaisterError(error) && error.code === "UNAUTHORIZED")
-    ) {
-      return false;
-    }
-    throw error;
-  }
-}
 
 export async function loadRunDetailLayoutData(
   user: SessionUser,
@@ -631,16 +609,12 @@ export async function loadRunDetailLayoutData(
     return { kind: "not_found" as const };
   }
 
-  const canRetryIsolationVerification =
-    detail.runKind === "scratch"
-      ? await canRecoverScratchRun(db, runId, user.id)
-      : projectRolesForActions(["recoverRun"]).includes(role);
-  let isolationEvidence: Awaited<
-    ReturnType<typeof readRunIsolationProjectionForViewer>
+  let isolationSnapshot: Awaited<
+    ReturnType<typeof readRunIsolationSnapshotForViewer>
   >;
 
   try {
-    isolationEvidence = await readRunIsolationProjectionForViewer(
+    isolationSnapshot = await readRunIsolationSnapshotForViewer(
       db,
       user.id,
       runId,
@@ -758,8 +732,8 @@ export async function loadRunDetailLayoutData(
     nextPending,
     restartTarget,
     attentionProjects,
-    canRetryIsolationVerification,
-    isolationEvidence,
+    canRetryIsolationVerification: isolationSnapshot.canRetryVerification,
+    isolationEvidence: isolationSnapshot.isolation,
     initialMemoryContext,
     viewerLifecycleActions,
   };

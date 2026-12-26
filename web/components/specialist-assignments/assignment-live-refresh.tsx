@@ -2,13 +2,16 @@
 
 import type { ReactElement } from "react";
 
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
 import { Button } from "@/components/ui/button";
 import { RunStreamLiveness } from "@/components/feedback/run-stream-liveness";
-import { useRunPageStream } from "@/components/runs/run-stream-provider";
+import {
+  SharedIsolationStreamContext,
+  useRunPageStream,
+} from "@/components/runs/run-stream-provider";
 import { useCoalescedRefresh } from "@/lib/runs/use-coalesced-refresh";
 
 const ASSIGNMENT_REFRESH_COALESCE_MS = 750;
@@ -25,6 +28,8 @@ export function AssignmentLiveRefresh({
   const t = useTranslations("specialistAssignments");
   const tRun = useTranslations("run");
   const router = useRouter();
+  const pendingRetirement = useContext(SharedIsolationStreamContext);
+  const subscribed = runId !== null || Boolean(pendingRetirement?.runIds.length);
   const { eventCount, liveness, reconnect } = useRunPageStream(
     runId ?? "",
     Boolean(runId),
@@ -86,7 +91,7 @@ export function AssignmentLiveRefresh({
 
   return (
     <div className="flex items-center gap-2">
-      {runId !== null && liveness !== "closed" ? (
+      {subscribed && liveness !== "closed" ? (
         <RunStreamLiveness
           labels={{
             disconnected: tRun("streamDisconnected"),

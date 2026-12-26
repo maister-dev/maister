@@ -81,7 +81,7 @@ block with package revision, definition digest and a readable authority summary
   cancelling stops it first. A run that only stops into Review keeps its diff for a
   human decision. A run the stop cannot end (a reviewer holds it) refuses the cancel
   with a localized error and restores keyboard focus;
-- runs with kind, start time and status. Project Runs link to the Run inspector. Projectless company Runs have an inline isolation card with an authorized snapshot and a recovery action for operators. The live Run and any terminal Runs awaiting retirement share [one assignment stream](../api/async/web-runs.asyncapi.yaml). A late hold or confirmed retirement updates the open card even after work ends. The stream closes once neither live work nor pending retirement remains.
+- runs with kind, start time and status. Project Runs link to the Run inspector. Projectless company Runs have an inline isolation card with an authorized snapshot and a recovery action for operators. The live Run and any terminal Runs awaiting retirement share [one assignment stream](../api/async/web-runs.asyncapi.yaml). A late hold or confirmed retirement updates the open card even after work ends. On a change of stream anchor, each remaining card refreshes its snapshot. The connection indicator and manual reconnect remain available until the last live Run finishes and all pending scopes retire.
 
 ### Stand operation controls
 

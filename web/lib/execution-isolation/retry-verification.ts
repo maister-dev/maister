@@ -8,6 +8,7 @@ import type { RunIsolationProjection } from "./run-projection-contract";
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { authorizeIsolationRetry } from "./retry-authority";
 import { readRunIsolationProjection } from "./run-projection";
 
 import {
@@ -35,6 +36,7 @@ import {
 import { wasProvenUnsent } from "@/lib/execution-host/outbound-command-continuity";
 import { EXECUTION_HOST_PERMANENTLY_LOST } from "@/lib/execution-host/types";
 import { settleWorkspaceWorkloadReceiptInTx } from "@/lib/execution-host/workspace-isolation-retirement";
+import { authorizePeekRun } from "@/lib/runs/peek-read-model";
 
 const log = pino({
   name: "execution-isolation:retry-verification",
@@ -85,6 +87,42 @@ async function withBoundedTimeout<T>(
 
 async function boundVerificationLocks(tx: Pick<Db, "execute">): Promise<void> {
   await tx.execute(sql`SET LOCAL lock_timeout = '500ms'`);
+}
+
+async function assertVerificationAuthority(
+  db: Db,
+  userId: string,
+  runId: string,
+): Promise<void> {
+  try {
+    await db.transaction(async (tx) => {
+      await boundVerificationLocks(tx);
+      const access = await authorizePeekRun(userId, runId, tx);
+
+      await authorizeIsolationRetry(tx, access);
+    });
+  } catch (error) {
+    if (pgErrorOf(error)?.code !== "55P03") throw error;
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "Verification authority is temporarily unavailable",
+      { details: { reason: "isolation_verification_busy" } },
+    );
+  }
+}
+
+/** Release all reader locks before contacting the host and recheck disclosure afterwards. */
+export async function retryRunIsolationVerificationForViewer(
+  db: Db,
+  userId: string,
+  runId: string,
+): Promise<RetryVerificationResult> {
+  await assertVerificationAuthority(db, userId, runId);
+  const result = await retryRunIsolationVerification(db, runId);
+
+  await assertVerificationAuthority(db, userId, runId);
+
+  return result;
 }
 
 async function scheduleHeldRetries(

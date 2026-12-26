@@ -1,25 +1,33 @@
 import "server-only";
 
-import type { RunIsolationProjection } from "./run-projection-contract";
+import type { RunIsolationSnapshot } from "./run-projection-contract";
 import type { Db } from "@/lib/execution-host/db";
 
+import { authorizeIsolationRetry } from "./retry-authority";
 import { readRunIsolationProjection } from "./run-projection";
 
+import { isMaisterError } from "@/lib/errors";
 import { authorizePeekRun } from "@/lib/runs/peek-read-model";
 
-export async function readRunIsolationProjectionForViewer(
+export async function readRunIsolationSnapshotForViewer(
   db: Db,
   userId: string,
   runId: string,
-): Promise<RunIsolationProjection> {
+): Promise<RunIsolationSnapshot> {
   return db.transaction(async (tx) => {
-    const txDb = tx as unknown as Db;
+    const access = await authorizePeekRun(userId, runId, tx);
+    const isolation = await readRunIsolationProjection(tx, runId);
+    let canRetryVerification = false;
 
-    await authorizePeekRun(userId, runId, txDb as never);
-    const isolation = await readRunIsolationProjection(txDb, runId);
+    try {
+      await authorizeIsolationRetry(tx, access);
+      canRetryVerification = true;
+    } catch (error) {
+      if (!isMaisterError(error) || error.code !== "UNAUTHORIZED") throw error;
+    }
+    // A denied recovery grant may also mean the viewer lost read access.
+    await authorizePeekRun(userId, runId, tx);
 
-    await authorizePeekRun(userId, runId, txDb as never);
-
-    return isolation;
+    return { isolation, canRetryVerification };
   });
 }

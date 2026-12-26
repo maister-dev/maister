@@ -91,7 +91,12 @@ export function useRunWorkbenchStream(
     setPrevChannel({ anchor, selected });
     setState((current) =>
       current.anchor !== anchor
-        ? initialWorkbenchState(anchor, selected)
+        ? {
+            ...initialWorkbenchState(anchor, selected),
+            // Linked inspectors outlive the assignment stream's anchor.
+            // Their next ready frame must advance the last consumed tick.
+            isolationTick: isolationAssignment ? current.isolationTick : 0,
+          }
         : {
             ...current,
             selection: selected,

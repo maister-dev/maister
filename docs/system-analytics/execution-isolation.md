@@ -166,7 +166,10 @@ script under the original workspace command owner in a private installation
 directory. The checkout remains reserved until positive retirement. Success
 requires an exit code of zero and sealed completion with no output objects.
 Only the original command can replay that outcome. A second command cannot
-reuse a previous or interrupted installation. Consumers of prepared Flow
+reuse a previous or interrupted installation. Verified release removes this
+workspace generation’s private setup trees and locks. Retained command
+receipts still own replay. Earlier flat directories without a generation
+witness retain their duplicate-install fence. Consumers of prepared Flow
 assets still require separate qualification.
 
 A [project setup](../../supervisor/src/protected-project-setup.ts) uses an
@@ -209,13 +212,19 @@ checks the container incarnation, lease, service port and deadline. Expiry
 closes a live stream and an unused listener even when container cleanup is late.
 
 For an interrupted operator Stop, Web [rechecks pending protected creates](../../web/lib/execution-host/stop-protected-create.ts)
-in a separate bounded batch. A peer without a temporary address keeps its
-hold and leaves the normal finalization batch available. Before the first
+in a separate bounded batch. Each worker scans back from the newest Stop
+by request time and command ID, then wraps after reaching the oldest.
+Flow and agent scans advance independently. A peer without a temporary
+address keeps its hold and leaves the normal finalization batch available. Before the first
 handshake, a Flow node or a resumed agent can have a rejected create and
 no incarnation for the new assignment. The [Stop evidence check](../../web/lib/execution-host/stopped-create-evidence.ts)
-requires a matching operator request, acknowledged rejection and durable
-retirement of every create in that assignment, with no applied binding,
-follow-up effect or live incarnation. Checkpointed handles from earlier
+requires a matching operator request and durable retirement of every
+create in that assignment, with no applied binding, follow-up effect or
+live incarnation. Web accepts either the original host's acknowledged
+rejection or a proven unsent command whose stored `no_start` matches the
+exact Web attempt, request and binding. A deferred inventory probe may
+consume an attempt without sending the create. An earlier ambiguous
+delivery still requires host evidence. Checkpointed handles from earlier
 epochs remain historical evidence. The ordinary finalization rules still
 apply outside operator Stop.
 
@@ -468,7 +477,10 @@ channels retain their own contracts.
 The [Run snapshot](../../web/app/api/runs/[runId]/isolation/route.ts)
 at `GET /api/runs/{runId}/isolation` uses the Run inspector's viewer checks
 before and after reading the projection and returns a private, non-cacheable
-response. Slot aliases are stable within a Run. A prior unretired assignment
+response. Alongside `isolation`, `canRetryVerification` reports the viewer's
+current recovery permission. The POST enforces this permission independently.
+If a retry is refused, the inspector rechecks read access before showing proof.
+Slot aliases are stable within a Run. A prior unretired assignment
 continues to show a hold even when the current assignment changes. Missing
 proof cannot turn a legacy slot into a verified one. When a held scope on
 `/runs/{runId}` surfaces `action: "retry_verification"` (Flow and agent Runs;
@@ -477,7 +489,11 @@ operator with recovery authority (`recoverRun` / `assignments:recover`) can
 request an immediate bounded verification lookup against the original held host
 and store via `POST /api/runs/{runId}/isolation/retry-verification`, receiving
 the refreshed `{ isolation }` projection without acquiring contended Run locks
-or deleting unverified scopes.
+or deleting unverified scopes. Before lookup and again before returning the
+result, Web checks read and recovery authority in separate transactions
+with a 500 ms lock timeout. It holds no reader lock during host I/O.
+A contended authority check returns 503 (`isolation_verification_busy`)
+without the projection. A lost action grant requires a fresh authorized GET.
 
 The inspector subscribes with `isolation=1` on the existing streams.
 The manager appends `execution.isolation_changed` for binding transitions

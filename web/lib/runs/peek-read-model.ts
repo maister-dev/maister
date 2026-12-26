@@ -2,6 +2,7 @@ import "server-only";
 
 import type { SessionUser } from "@/lib/authz";
 import type { RunKind, DelegationSnapshot } from "@/lib/db/schema";
+import type { Db } from "@/lib/execution-host/db";
 import type { ResultStatus, RunResultContract } from "@/lib/run-results/types";
 import type {
   RunPeekChildPage,
@@ -106,7 +107,7 @@ export function unavailablePeekRun(): MaisterError {
 export async function authorizePeekRun(
   userId: string,
   runId: string,
-  dbArg?: ReturnType<typeof getDb>,
+  dbArg?: Db,
 ): Promise<PeekRunAccess> {
   const db = dbArg ?? getDb();
   const user = await requireActiveUserById(userId, db);

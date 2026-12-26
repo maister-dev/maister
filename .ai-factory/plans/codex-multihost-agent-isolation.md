@@ -26,6 +26,8 @@
 | F11 | A 1.7 s monitor inspection failed initial peer registration at 1.5 s. Service registration now uses the owner lifetime. Later requests retain their per-peer budget. Cancellation and slow registration are tested separately. |
 | F12 | An oversized socket before bootstrap left an accepted receipt and a hold across restart. Exclusive allocation, no attempted bootstrap and successful cleanup now produce no_start. The regression checks actual hold records, replay, reopen and compaction. A legacy releaseWorkspace refusal alone cannot establish a hold on ownWorktree. |
 | F13 | A header-only edit previously reused a stale test binary. Hashing preprocessed translation units covers transitive headers. Three distinct compiler clients now observe the edit. The four focused Darwin suites passed 42 cases on Node 24. |
+| F8, F16 | Linked terminal Runs missed a read after anchor replacement and lost manual reconnect. The isolation tick now advances across anchor changes. The active subscription owns the liveness control through final retirement. |
+| F10, F17 | A company retry waited on a Run lock and could return 202 after recovery permission was revoked during lookup. The route checks both rights in bounded transactions on both sides of host I/O. Contention returns 503 without evidence. Authorized GET refreshes the capability and permits read-only status after losing Retry. All 34 focused UI checks and 25 projection, retry and stream checks passed. The in-flight revocation extension passed the seven projection and retry cases. |
 
 ### Review of the direct master rebase
 
