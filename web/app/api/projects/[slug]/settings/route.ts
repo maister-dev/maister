@@ -169,7 +169,8 @@ export async function PATCH(
     });
 
     submitted = body;
-    if (body.isolation !== undefined) assertIsolationMutationOrigin(req);
+    if (body.isolation !== undefined || body.autonomousCompletion !== undefined)
+      assertIsolationMutationOrigin(req);
     const isolationPatch =
       body.isolation === undefined
         ? undefined

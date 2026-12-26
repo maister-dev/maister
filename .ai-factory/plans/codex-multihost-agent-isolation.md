@@ -10,6 +10,12 @@
 
 **Current checkpoint** 27 of 44 tasks are checked. T23 remains open for protected replay after a lost 201. The traceability matrix verifies 8 of 24 requirements at their stated boundaries. Required isolation stays off by default. C1–C4 cover contracts, policy and selected offline scenarios. C5 proves the restricted Codex route and direct project MCP while combined Web-to-Darwin company MCP stays open (`T19`). C6 has a signed developer archive and three supervisors on one Mac. C7 has a Linux harness and unprivileged Linux checks. C8 covers direct offline Flow commands, selected setup commands and operational Runs (including real idle-wake successor resume in `T35`). External `project_token` protected replay (`T34`), installed identity, additional owners, recovery and rollout still have open cases. The owner authorized continued development while installed acceptance is open. No activation, hosted dispatch or release.
 
+### Follow-up review of `9e2216f56`
+
+| Review | Regression and current evidence |
+| --- | --- |
+| F1 | An authorized project completion edit without Origin returned 200. C01 now refuses missing or foreign Origin and bearer headers without advancing the revision. Valid edits and unrelated settings still work. Both settings suites passed (9 cases). |
+
 ### Review of the direct master rebase
 
 The baseline for the findings is `34105bde6`. Each row identifies a regression check or an explicit limit on what the evidence establishes. Keep the transport, installed service and hardware gates separate from these fixes.

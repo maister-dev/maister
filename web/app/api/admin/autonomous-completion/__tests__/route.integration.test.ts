@@ -84,6 +84,28 @@ it("C01 separates project from platform authority and fences settings revisions"
     "UPDATE project_members SET role='admin' WHERE project_id=$1 AND user_id=$2",
     [project.id, userId],
   );
+  for (const headers of [
+    {},
+    { origin: "https://other.example.test" },
+    { origin, authorization: "Bearer ci-token" },
+  ] as const) {
+    const rejected = await editProject(
+      new NextRequest(`${origin}/api/projects/${project.slug}/settings`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", ...headers },
+        body: JSON.stringify({ autonomousCompletion: optIn }),
+      }),
+      { params: Promise.resolve({ slug: project.slug }) },
+    );
+
+    expect(rejected.status).toBe(403);
+  }
+  const { rows } = await database.pool.query(
+    "SELECT autonomous_completion_revision FROM projects WHERE id=$1",
+    [project.id],
+  );
+
+  expect(rows[0].autonomous_completion_revision).toBe(0);
   expect(
     (await projectChange({ enabled: true, expectedRevision: 0 })).status,
   ).toBe(422);
