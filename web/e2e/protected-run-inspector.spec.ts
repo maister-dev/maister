@@ -318,13 +318,22 @@ test("E2E-ISO-11 protected history isolated invocation", async ({
         )
           streams.push(request.url());
       };
-      const readSnapshot = () =>
-        page.waitForResponse(
-          (res) =>
-            new URL(res.url()).pathname === `/api/runs/${runId}/isolation` &&
-            res.request().method() === "GET" &&
-            res.ok(),
+      // A later projector hint can supersede a GET after its headers arrive.
+      // Only a completed body can supply the browser's authorized snapshot.
+      const readSnapshot = async () => {
+        const request = await page.waitForEvent(
+          "requestfinished",
+          (req) =>
+            new URL(req.url()).pathname === `/api/runs/${runId}/isolation` &&
+            req.method() === "GET",
         );
+        const response = await request.response();
+
+        if (!response) throw new Error("Missing inspector snapshot response");
+        expect(response.status()).toBe(200);
+
+        return response.json();
+      };
       const initialSnapshot = status === "held" ? readSnapshot() : null;
 
       if (status === "held") page.on("request", trackStream);
@@ -410,7 +419,7 @@ test("E2E-ISO-11 protected history isolated invocation", async ({
           seedState.projectSlug,
           runId,
         ]);
-        expect(await (await settled).json()).toMatchObject({
+        expect(await settled).toMatchObject({
           isolation: { slots: [{ retirement: "verified", action: null }] },
         });
         await expect(
