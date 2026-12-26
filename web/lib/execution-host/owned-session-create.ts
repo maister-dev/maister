@@ -38,7 +38,11 @@ import {
   isUnknownOutcome,
 } from "./deliverer-policy";
 import { deliverCommand } from "./deliverer";
-import { admitsCommandEffect, readCommandAssignment } from "./command-authority";
+import {
+  admitsCommandEffect,
+  hasAddressedStop,
+  readCommandAssignment,
+} from "./command-authority";
 import { applyCreateAck, settleOwnedCreateReceipt } from "./create-ack";
 import { OwnedCreateResultSchema } from "./create-session-result";
 import { hostPressuredError, isHostPressureRefusal } from "./host-pressure";
@@ -83,7 +87,6 @@ import { foldProtectedCreateReceipt } from "./protected-create-receipt";
 import { assertAddressedWorkspaceSessionAuthority } from "./workspace-input-authority";
 import {
   assertCurrentSessionIsolation,
-  assertOfflineCreateOwner,
   assertSameProtectedCreate,
   buildOfflineSessionIntent,
   isolationCreateUnavailable,
@@ -350,6 +353,13 @@ async function createOwnedSessionFromIntent(
       );
     }
     await assertSlotVacant(db, slot, unavailable);
+    // The receipt proves only the previous scope ended. Never carry authority
+    // for a new turn across the original host's receipt lookup.
+    await db.transaction(async (tx) => {
+      await assertOwner(tx);
+      if (await hasAddressedStop(tx, authority.runId, authority.assignmentId))
+        isolationCreateUnavailable();
+    });
   };
   let original: ExecutionCommand | undefined;
 
@@ -573,10 +583,9 @@ async function createOwnedSessionFromIntent(
     }
     if (!original || replacement) {
       await assertAddressedWorkspaceSessionAuthority(db, authority.runId);
-      let recoveredSlotPredecessor: string | undefined;
       const offline = await readOfflineAdmission(db, client.assignment, {
         owner,
-        beforeOperationalResume: async (slotName) => {
+        recoverPredecessor: async (slotName) => {
           const elected = await latestOwnedCreate(db, authority);
 
           await recoverSlotPredecessor({
@@ -584,7 +593,6 @@ async function createOwnedSessionFromIntent(
             sessionName: slotName,
             electedCommandId: elected?.id,
           });
-          recoveredSlotPredecessor = slotName;
         },
       });
       const bindsProtectedCompanyFacade = Boolean(
@@ -604,23 +612,11 @@ async function createOwnedSessionFromIntent(
       );
       const bindsProtectedFacade =
         bindsProtectedCompanyFacade || bindsProtectedProjectFacade;
-      if (offline) {
-        assertOfflineCreateOwner(offline.source, owner);
-        if (
-          replacement ||
-          (input.options?.bindCredentials && !bindsProtectedFacade)
-        )
-          isolationCreateUnavailable();
-        if (recoveredSlotPredecessor !== offline.slot.slot) {
-          const elected = await latestOwnedCreate(db, authority);
-
-          await recoverSlotPredecessor({
-            runId: authority.runId,
-            sessionName: offline.slot.slot,
-            electedCommandId: elected?.id,
-          });
-        }
-      }
+      if (
+        offline &&
+        (replacement || (input.options?.bindCredentials && !bindsProtectedFacade))
+      )
+        isolationCreateUnavailable();
       const prepared = replacement ?? await input.preparePayload();
       if ("isolationIntent" in prepared || "isolationBinding" in prepared)
         isolationCreateUnavailable();

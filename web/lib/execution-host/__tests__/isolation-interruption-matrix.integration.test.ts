@@ -12,7 +12,6 @@ import { createServer } from "node:http";
 import { writeFile } from "node:fs/promises";
 
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
-import pino from "pino";
 import {
   afterAll,
   beforeAll,
@@ -80,7 +79,6 @@ import { canonicalProjectors } from "@/lib/execution-host/events/projection-runt
 import { startProjectionWorker } from "@/lib/execution-host/events/projection-worker";
 import { claimTerminalIsolationRetirements } from "@/lib/execution-host/isolation-retirement-claims";
 import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
-import { foldProtectedCreateReceipt } from "@/lib/execution-host/protected-create-receipt";
 import {
   primeResolverForTests,
   resetResolverForTests,
@@ -633,14 +631,19 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
     },
   );
 
-  it.each(["same", "next"] as const)(
-    "interrupts at checkpoint: 2nd worker waits for verified scope_empty retirement before launching successor on the %s assignment",
-    async (epoch) => {
+  it.each([
+    "same assignment",
+    "next assignment",
+    "stop during recovery",
+    "owner superseded during recovery",
+  ] as const)(
+    "interrupts at checkpoint: waits for scope_empty and rechecks successor authority (%s)",
+    async (scenario) => {
       const root = await ownedTempDirectory(
         resources,
         "iso-matrix-checkpoint-",
       );
-      const { host, bootId, storeId, assignment, owner, payload } =
+      const { fixture, host, bootId, storeId, assignment, owner, payload } =
         await seedOwnedCreate(database, root);
       const fake = createFakeExecutionHost({
         hostKey: host.hostKey,
@@ -652,6 +655,11 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
       const session2 = randomUUID();
       const execution2 = randomUUID();
       const streamId = randomUUID();
+      const turn2 = {
+        variant: "agent",
+        turnId: randomUUID(),
+        promptOrdinal: 1,
+      } as const;
       let createCalls = 0;
       let firstRetiredProofReady = false;
       const createSession = vi.fn<typeof fake.transport.createSession>(
@@ -684,6 +692,17 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
           firstCreateEnvelope &&
           commandId === firstCreateEnvelope.command.id
         ) {
+          if (firstRetiredProofReady && scenario === "stop during recovery")
+            await claimAddressedRunStop(db, assignment.runId, fixture.userId);
+          if (
+            firstRetiredProofReady &&
+            scenario === "owner superseded during recovery"
+          )
+            await db
+              .update(agentTurns)
+              .set({ state: "superseded", completedAt: new Date() })
+              .where(eq(agentTurns.id, turn2.turnId));
+
           return makeV2CreateReceipt({
             envelope: firstCreateEnvelope,
             hostKey: host.hostKey,
@@ -743,11 +762,6 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
         .select()
         .from(runSessions)
         .where(eq(runSessions.runId, assignment.runId));
-      const turn2 = {
-        variant: "agent",
-        turnId: randomUUID(),
-        promptOrdinal: 1,
-      } as const;
       const wake = () =>
         db.transaction((tx) =>
           mintAssignment(tx, {
@@ -758,26 +772,8 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
         );
       let successor = assignment;
 
-      if (epoch === "next") {
+      if (scenario !== "same assignment") {
         await releaseAssignmentForRun(db, assignment.runId, "checkpointed");
-        firstRetiredProofReady = true;
-        const [prior] = await db
-          .select()
-          .from(executionCommands)
-          .where(eq(executionCommands.id, firstCreateEnvelope!.command.id));
-
-        expect(
-          await foldProtectedCreateReceipt(
-            db,
-            prior,
-            worker1.host,
-            await getCommandReceipt(prior.id),
-            {
-              logger: pino({ enabled: false }),
-              now: new Date(),
-            },
-          ),
-        ).toBe("retired");
         successor = await wake();
       }
 
@@ -807,32 +803,47 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
         resumeSessionId: "acp-cp-1",
       }));
 
-      // While first binding is still not positively retired (`scope_empty`), worker 2 must refuse/defer
-      if (epoch === "same")
-        await expect(
-          worker2.createOwnedSession(turn2, prepare2),
-        ).rejects.toMatchObject({
-          details: {
-            reason: "session_create_pending",
-            commandId: firstCreateEnvelope!.command.id,
-          },
-        });
+      // A checkpoint alone does not prove that the old scope is empty.
+      await expect(
+        worker2.createOwnedSession(turn2, prepare2),
+      ).rejects.toMatchObject({
+        details: {
+          reason: "session_create_pending",
+          commandId: firstCreateEnvelope!.command.id,
+        },
+      });
       expect(prepare2).not.toHaveBeenCalled();
       expect(createSession).toHaveBeenCalledTimes(1);
 
-      // Once host exposes verified `scope_empty` receipt, worker 2 settles predecessor and launches successor
+      // A verified old receipt cannot authorize a successor after Stop or lost ownership.
       firstRetiredProofReady = true;
-      const second = await worker2.createOwnedSession(turn2, prepare2);
+      const second = worker2.createOwnedSession(turn2, prepare2);
+      const blocked =
+        scenario === "stop during recovery" ||
+        scenario === "owner superseded during recovery";
 
-      expect(second.sessionId).toBe(session2);
-      expect(prepare2).toHaveBeenCalledTimes(1);
-      expect(createSession).toHaveBeenCalledTimes(2);
+      if (blocked) {
+        await expect(second).rejects.toMatchObject({
+          details: {
+            reason: scenario === "stop during recovery"
+              ? "isolation_unavailable"
+              : "assignment_fenced",
+          },
+        });
+        expect(prepare2).not.toHaveBeenCalled();
+        expect(createSession).toHaveBeenCalledTimes(1);
+      } else {
+        expect((await second).sessionId).toBe(session2);
+        expect(prepare2).toHaveBeenCalledTimes(1);
+        expect(createSession).toHaveBeenCalledTimes(2);
+      }
+
       const bindings = await db
         .select()
         .from(executionIsolationBindings)
         .where(eq(executionIsolationBindings.runId, assignment.runId));
 
-      expect(bindings).toHaveLength(2);
+      expect(bindings).toHaveLength(blocked ? 1 : 2);
       expect(
         bindings.find(
           (row) => row.commandId === firstCreateEnvelope!.command.id,
@@ -842,9 +853,10 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
         state: "retired",
         retirementKind: "scope_empty",
       });
-      expect(
-        bindings.find((row) => row.executionId === execution2),
-      ).toMatchObject({ assignmentId: successor.id, state: "applied" });
+      if (!blocked)
+        expect(
+          bindings.find((row) => row.executionId === execution2),
+        ).toMatchObject({ assignmentId: successor.id, state: "applied" });
     },
   );
 

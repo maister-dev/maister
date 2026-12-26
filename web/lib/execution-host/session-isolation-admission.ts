@@ -15,7 +15,10 @@ import { canonicalCommandJson } from "../../../runtime/command-json";
 import { readQualifiedIsolationCapability } from "./capability-evidence";
 import { createIntentError, readCreateIntent } from "./create-intent-contract";
 import { readRetainedIsolationDemand } from "./operation-demand";
-import { buildOfflineSessionIntent } from "./session-isolation-intent";
+import {
+  assertOfflineCreateOwner,
+  buildOfflineSessionIntent,
+} from "./session-isolation-intent";
 import { readOperationalResume } from "./session-isolation-operational-resume";
 import {
   isolationCreateUnavailable,
@@ -75,7 +78,7 @@ export async function readOfflineAdmission(
     currentCommandId?: string;
     mode?: "create" | "follow_up";
     owner?: SessionCreateOwner;
-    beforeOperationalResume?: (slotName: string) => Promise<void>;
+    recoverPredecessor?: (slotName: string) => Promise<void>;
   }>,
 ): Promise<OfflineAdmission | null> {
   const demand = await readRetainedIsolationDemand(db, assignment.runId);
@@ -139,6 +142,11 @@ export async function readOfflineAdmission(
       : run.kind === "flow" && run.stepId
         ? ({ kind: "flow", stepId: run.stepId } as const)
         : isolationCreateUnavailable();
+
+  if (options?.owner) assertOfflineCreateOwner(source, options.owner);
+  // Both task and operational successors need the previous scope settled.
+  // Read package, host and workspace evidence after any retirement I/O.
+  await options?.recoverPredecessor?.(slot.slot);
   const owner = { kind: "run", id: assignment.runId } as const;
   let parsedFlowManifest:
     ReturnType<typeof classifyStoredFlowManifest> | undefined;
@@ -509,7 +517,6 @@ export async function readOfflineAdmission(
         isolationCreateUnavailable();
     }
     if (options?.mode !== "follow_up") {
-      await options?.beforeOperationalResume?.(slot.slot);
       operationalResume = await readOperationalResume(db, {
         runId: assignment.runId,
         assignment,

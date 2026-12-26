@@ -7,7 +7,6 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { eq } from "drizzle-orm";
-import pino from "pino";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { runnerCatalogEntry } from "@/lib/acp-runners/catalog";
@@ -103,7 +102,6 @@ import {
 import { attachFakeCanonicalEventSink, createFakeExecutionHost } from "@/test-support/fake-execution-host";
 import { makeIsolationApplied, makeV2CreateReceipt } from "@/test-support/isolation-create-receipt";
 import { setDefaultTransportForTests } from "@/lib/execution-host/default-transport";
-import { foldProtectedCreateReceipt } from "@/lib/execution-host/protected-create-receipt";
 import { admitNodePrompt } from "@/lib/flows/graph/node-prompt-owner";
 import { markResumed } from "@/lib/runs/state-transitions";
 import { parseScopedHumanAsk } from "@/lib/services/agent-question-contract";
@@ -1094,9 +1092,11 @@ it("IT-ISO-08 checkpoints an isolated Ask, authorizes the answer on a new epoch 
   const capabilities = await fake.transport.capabilities();
 
   if (!capabilities) throw new Error("Expected host capabilities");
+  const getCommandReceipt = vi.fn(fake.transport.getCommandReceipt);
   const transport = {
     ...fake.transport,
     createSession,
+    getCommandReceipt,
     capabilities: async () => ({
       ...capabilities,
       eventStream: true,
@@ -1199,10 +1199,6 @@ it("IT-ISO-08 checkpoints an isolated Ask, authorizes the answer on a new epoch 
 
     expect(idle.status).toBe("NeedsInputIdle");
     const [envelope] = createSession.mock.calls[0];
-    const [create] = await db
-      .select()
-      .from(executionCommands)
-      .where(eq(executionCommands.id, envelope.command.id));
     const receipt = makeV2CreateReceipt({
       envelope,
       hostKey,
@@ -1214,12 +1210,17 @@ it("IT-ISO-08 checkpoints an isolated Ask, authorizes the answer on a new epoch 
       retired: { reason: "scope_empty", observedAt: new Date().toISOString() },
     });
 
-    expect(
-      await foldProtectedCreateReceipt(db, create, seededHost, receipt, {
-        logger: pino({ enabled: false }),
-        now: new Date(),
-      }),
-    ).toBe("retired");
+    // The answer can arrive before the background worker folds retirement.
+    getCommandReceipt.mockImplementation(async (commandId) => {
+      if (commandId !== envelope.command.id)
+        return fake.transport.getCommandReceipt(commandId);
+      await db
+        .update(workspaces)
+        .set({ workspaceGeneration: 2 })
+        .where(eq(workspaces.runId, runId));
+
+      return receipt;
+    });
     const response = { answers: { ship: true } };
 
     await answerFlowNodeQuestion(
@@ -1262,13 +1263,20 @@ it("IT-ISO-08 checkpoints an isolated Ask, authorizes the answer on a new epoch 
       resumeSessionId: resume.resumeSessionId,
     };
 
-    await db
-      .update(workspaces)
-      .set({ workspaceGeneration: 2 })
-      .where(eq(workspaces.runId, runId));
+    expect(getCommandReceipt).not.toHaveBeenCalledWith(envelope.command.id);
+    const prepareResume = vi.fn(async () => resumeRequest);
+
     await expect(
-      next.createOwnedSession(nextOwner, async () => resumeRequest),
+      next.createOwnedSession(nextOwner, prepareResume),
     ).rejects.toMatchObject({ details: { reason: "isolation_unavailable" } });
+    expect(prepareResume).not.toHaveBeenCalled();
+    expect(getCommandReceipt).toHaveBeenCalledWith(envelope.command.id);
+    expect(
+      await db
+        .select()
+        .from(executionIsolationBindings)
+        .where(eq(executionIsolationBindings.commandId, envelope.command.id)),
+    ).toMatchObject([{ state: "retired", retirementKind: "scope_empty" }]);
     await db
       .update(workspaces)
       .set({ workspaceGeneration: 1 })
