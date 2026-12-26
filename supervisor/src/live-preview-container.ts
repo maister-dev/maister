@@ -4,12 +4,15 @@ import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { constants } from "node:fs";
 import { chmod, mkdtemp, open, rm, writeFile } from "node:fs/promises";
-import { request as httpRequest } from "node:http";
+import { request as httpRequest, type IncomingMessage } from "node:http";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Transform, Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 
 import { z } from "zod";
 
@@ -44,8 +47,8 @@ const closed = (leaseId: string, containerId: string): LivePreviewContainer => (
   leaseId, containerId, state: "stopped",
 });
 
-function serviceError(message: string): SupervisorError {
-  return new SupervisorError("PRECONDITION", message, { details: { reason: "runtime_storage_unavailable" } });
+function serviceError(message: string, cause?: unknown): SupervisorError {
+  return new SupervisorError("PRECONDITION", message, { cause, details: { reason: "runtime_storage_unavailable" } });
 }
 
 async function docker(args: readonly string[], signal?: AbortSignal) {
@@ -183,6 +186,65 @@ export async function openLivePreviewRelay(leaseId: string, containerId: string,
   }
 }
 
+function previewDecoder(encoding: string | undefined): Transform | undefined {
+  switch (encoding?.trim().toLowerCase()) {
+    case undefined:
+    case "identity": return undefined;
+    case "x-gzip":
+    case "gzip": return createGunzip();
+    case "deflate": return createInflate();
+    case "br": return createBrotliDecompress();
+    default: throw serviceError("Unsupported live preview response encoding");
+  }
+}
+
+// The Web relay carries decoded bytes and no Content-Encoding. Bound both
+// sides of the decoder, including responses that omit Content-Length.
+async function readPreviewBody(
+  response: IncomingMessage,
+  signal: AbortSignal,
+  limit: number,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const overBudget = () => serviceError("Live preview response exceeded its budget");
+  const chunks: Buffer[] = [];
+  let decoded = 0;
+  const sink = new Writable({
+    write(chunk: Buffer, _encoding, done) {
+      decoded += chunk.byteLength;
+      if (decoded > limit) return done(overBudget());
+      chunks.push(chunk);
+      done();
+    },
+  });
+
+  try {
+    const decoder = previewDecoder(response.headers["content-encoding"]);
+
+    if (decoder) {
+      let received = 0;
+      const wireLimit = new Transform({
+        transform(chunk: Buffer, _encoding, done) {
+          received += chunk.byteLength;
+          if (received > limit) return done(overBudget());
+          done(null, chunk);
+        },
+      });
+
+      await pipeline(response, wireLimit, decoder, sink, { signal });
+    } else {
+      await pipeline(response, sink, { signal });
+    }
+  } catch (error) {
+    response.destroy();
+    signal.throwIfAborted();
+    if (error instanceof SupervisorError) throw error;
+    throw serviceError(response.complete
+      ? "Live preview response could not be decoded"
+      : "Live preview response ended prematurely", error);
+  }
+  return new Uint8Array(Buffer.concat(chunks, decoded));
+}
+
 export function requestUnixHttp(input: {
   socketPath: string;
   path: string;
@@ -225,7 +287,7 @@ export function requestUnixHttp(input: {
           else if (Array.isArray(value) && value.length > 0) responseHeaders.set(name, value.join(", "));
         }
         const status = res.statusCode ?? 500;
-        if (input.headersOnly) {
+        if (input.headersOnly || input.method === "HEAD" || [204, 205, 304].includes(status)) {
           settled = true;
           res.on("error", () => {});
           res.destroy();
@@ -233,34 +295,11 @@ export function requestUnixHttp(input: {
           resolve({ status, headers: responseHeaders, body: new Uint8Array(0) });
           return;
         }
-        const chunks: Uint8Array[] = [];
-        let bytes = 0;
-        res.on("data", (chunk: Buffer) => {
-          bytes += chunk.byteLength;
-          if (input.maxResponseBytes !== undefined && bytes > input.maxResponseBytes) {
-            const err = serviceError("Live preview response exceeded its budget");
-            res.destroy(err);
-            req.destroy(err);
-            finishError(err);
-            return;
-          }
-          chunks.push(chunk);
-        });
-        res.on("error", finishError);
-        res.once("close", () => {
-          if (!settled && !res.complete) {
-            finishError(serviceError("Live preview response ended prematurely"));
-          }
-        });
-        res.on("end", () => {
+        void readPreviewBody(res, input.signal, input.maxResponseBytes ?? LIVE_PREVIEW_MAX_RESPONSE_BYTES).then((body) => {
           if (settled) return;
           settled = true;
-          resolve({
-            status,
-            headers: responseHeaders,
-            body: new Uint8Array(Buffer.concat(chunks, bytes)),
-          });
-        });
+          resolve({ status, headers: responseHeaders, body });
+        }, finishError);
       },
     );
     req.on("error", finishError);

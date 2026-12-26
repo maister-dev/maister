@@ -22,6 +22,7 @@
 | F9 | An older options response restored choices after pagination returned 403. Revocation now invalidates both pending reads. The four UI suites passed 45 cases. |
 | F6 | Missing setup output and a conflicting completion marker lost confirmed retirement. Both now reject without publishing, preserve the original native proof across restart and leave a foreign marker alone. All 28 setup and receipt cases passed. |
 | F15 | Successful and failed protected Flow installs previously retained trees after release. Verified disposition now removes private setup data and mutexes for that workspace generation. Four native and seven release cases passed. Older flat directories cannot prove generation ownership and remain fenced. |
+| F7 | The Unix relay returned gzip bytes without encoding and admitted an oversized decoded body. Streaming gzip, deflate and Brotli decoding now bounds wire and decoded bytes separately. Thirteen unit and seven integration cases passed. |
 
 ### Review of the direct master rebase
 

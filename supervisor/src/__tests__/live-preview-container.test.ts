@@ -14,6 +14,7 @@ import {
 import { createServer, type RequestListener, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -57,6 +58,66 @@ async function listenUnix(handler: RequestListener): Promise<string> {
 }
 
 describe("requestUnixHttp (F15 live preview readiness & buffering)", () => {
+  it("decodes static responses before forwarding bytes without Content-Encoding", async () => {
+    const html = Buffer.from("<html>готово</html>");
+    const bodies = new Map([
+      ["identity", html],
+      ["gzip", gzipSync(html)],
+      ["br", brotliCompressSync(html)],
+      ["deflate", deflateSync(html)],
+    ]);
+    const socketPath = await listenUnix((req, res) => {
+      const encoding = req.url!.slice(1);
+
+      res.writeHead(200, { "content-type": "text/html", "content-encoding": encoding });
+      res.end(bodies.get(encoding));
+    });
+
+    for (const encoding of bodies.keys()) {
+      const response = await requestUnixHttp({
+        socketPath, path: "/" + encoding, method: "GET",
+        maxResponseBytes: 128, signal: AbortSignal.timeout(2_000),
+      });
+
+      expect(response.headers.get("content-type")).toBe("text/html");
+      expect(response.headers.has("content-encoding")).toBe(false);
+      expect(Buffer.from(response.body)).toEqual(html);
+    }
+  });
+
+  it("rejects malformed gzip and limits expanded bytes without reading HEAD bodies", async () => {
+    const socketPath = await listenUnix((req, res) => {
+      res.writeHead(200, { "content-encoding": "gzip" });
+      res.end(req.url === "/broken" ? "not compressed" : gzipSync("x".repeat(8192)));
+    });
+    const request = (method: string, path: string) => requestUnixHttp({
+      socketPath, path, method, maxResponseBytes: 128, signal: AbortSignal.timeout(2_000),
+    });
+
+    await expect(request("GET", "/expanded")).rejects.toThrow(/exceeded its budget/);
+    await expect(request("GET", "/broken")).rejects.toMatchObject({ code: "PRECONDITION" });
+    await expect(request("HEAD", "/expanded")).resolves.toMatchObject({
+      status: 200, body: new Uint8Array(0),
+    });
+  });
+
+  it("closes the relay when a compressed response is cancelled mid-stream", async () => {
+    const controller = new AbortController();
+    let onClose!: () => void;
+    const closed = new Promise<void>((resolve) => { onClose = resolve; });
+    const socketPath = await listenUnix((_req, res) => {
+      res.once("close", onClose);
+      res.writeHead(200, { "content-encoding": "gzip" });
+      res.write(gzipSync("pending"), () => controller.abort());
+    });
+    const response = requestUnixHttp({
+      socketPath, path: "/", method: "GET", signal: controller.signal,
+    });
+
+    await expect(response).rejects.toMatchObject({ name: "AbortError" });
+    await closed;
+  });
+
   it("encodes Unicode readiness routes once and preserves encoded query delimiters", async () => {
     const requests: string[] = [];
     const socketPath = await listenUnix((req, res) => {
