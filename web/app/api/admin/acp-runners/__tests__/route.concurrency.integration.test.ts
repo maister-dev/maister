@@ -22,9 +22,10 @@ import {
 const schema = schemaModule as unknown as Record<string, any>;
 const { platformAcpRunners } = schema;
 
-// requireGlobalRole is mocked to the current fixture admin (avoids the
-// @/auth -> next-auth module graph); the DB itself is the real container.
-vi.mock("@/lib/authz", () => ({
+// Keep the first check successful after demotion so only the real
+// transaction-time authority check can reject a stale admin grant.
+vi.mock("@/lib/authz", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/authz")>()),
   requireGlobalRole: vi.fn(async () => ({
     id: "runner-admin",
     role: "admin",

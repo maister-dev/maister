@@ -81,15 +81,7 @@ const createdPaths: string[] = [];
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 vi.mock("@/lib/runtime-root", () => ({ runtimeRoot: () => runtimeRoot }));
-vi.mock("next-auth", () => ({ default: vi.fn(() => ({ auth: vi.fn(), handlers: {} })) }));
-vi.mock("@/lib/auth", () => ({ auth: vi.fn(async () => null) }));
-vi.mock("@/lib/authz", () => ({
-  requireProjectActionForUser: vi.fn(async () => {}),
-  requireProjectAction: vi.fn(async () => {}),
-  requireActiveSession: vi.fn(async () => ({ id: reviewerId })),
-  lockProjectWriteGrant: vi.fn(async () => true),
-  projectRolesForActions: () => ["member", "maintainer", "owner"],
-}));
+vi.mock("@/auth", () => ({ auth: async () => ({ user: { id: reviewerId } }) }));
 vi.mock("@/lib/flows/runner", () => ({ runFlow: vi.fn(async () => {}) }));
 
 let respondToHitl: typeof import("@/lib/services/hitl").respondToHitl;
