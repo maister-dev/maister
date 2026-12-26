@@ -56,6 +56,22 @@ function invalid(): never {
   );
 }
 
+function canCompleteSetup(
+  isolation: ReturnType<typeof qualifyProtectedProjectSetup>,
+): boolean {
+  try {
+    isolation.assertCompletionAuthority();
+
+    return true;
+  } catch (error) {
+    // The process is already retired. Expired authority disallows publishing
+    // its output, but does not invalidate its proof of retirement.
+    if (error instanceof SupervisorError && error.code === "PRECONDITION")
+      return false;
+    throw error;
+  }
+}
+
 function readFiles(bytes: Buffer, scriptDigest: string) {
   let parsed: unknown;
 
@@ -435,7 +451,8 @@ async function applySetup(
         }
         const completePath = join(generation, "complete");
 
-        isolation?.assertCompletionAuthority();
+        if (isolation && protectedResult && !canCompleteSetup(isolation))
+          return await rejectSetup(true, protectedResult.completion.retirement);
         await writeFile(completePath, fingerprint, {
           flag: "wx",
           mode: 0o400,
@@ -444,7 +461,11 @@ async function applySetup(
         let receipt: ProjectReceipt;
 
         try {
-          isolation?.assertCompletionAuthority();
+          if (isolation && protectedResult && !canCompleteSetup(isolation)) {
+            await unlink(completePath);
+
+            return await rejectSetup(true, protectedResult.completion.retirement);
+          }
           receipt = complete(protectedResult?.completion);
         } catch (error) {
           await unlink(completePath).catch(() => undefined);

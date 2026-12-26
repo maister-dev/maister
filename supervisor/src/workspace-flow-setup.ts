@@ -242,8 +242,9 @@ export type ProtectedFlowSetupIdentity = Readonly<{
 export function protectedFlowSetupRoot(
   stateDir: string,
   identity: ProtectedFlowSetupIdentity,
+  owner: WorkspaceAssignmentOwner,
 ): string {
-  return join(stateDir, "protected-flow-setup", workspaceEvidenceDigest(identity));
+  return join(stateDir, "protected-flow-setup", workspaceEvidenceDigest({ ...identity, owner }));
 }
 
 export async function runProtectedFlowSetup(
@@ -257,7 +258,7 @@ export async function runProtectedFlowSetup(
     revision: source.revision,
     assetDigest: await workspaceFlowAssetDigest(source.inputDirectory, source.manifestDigest),
   };
-  const root = protectedFlowSetupRoot(stateDir, identity);
+  const root = protectedFlowSetupRoot(stateDir, identity, source.owner);
   await privateDirectory(stateDir, "protected-flow-setup");
 
   return withSqliteFileLock(root, async () => {

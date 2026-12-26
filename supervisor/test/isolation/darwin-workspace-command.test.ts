@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  cp,
   mkdir,
   mkdtemp,
   readFile,
@@ -586,6 +587,50 @@ for (const fixture of [
             assert.equal(launches, 1);
 
             if (!failed) {
+              const next = { runId: randomUUID(), assignmentId: randomUUID() };
+              const nextHandle = "ws_" + "b".repeat(32);
+              const nextCommand = randomUUID();
+              const secondRoot = join(root, "second");
+              await mkdir(secondRoot, { mode: 0o700 });
+              const second = await createDarwinOfflineWorktree(secondRoot);
+              state.setFence(next.runId, next.assignmentId, 1);
+              state.insertWorkspace({
+                ...state.getWorkspace(handle)!,
+                id: nextHandle,
+                runId: next.runId,
+                path: second.checkout,
+                realPath: second.checkout,
+                repoPath: second.repo,
+                runDir: secondRoot,
+              });
+              await cp(inputDirectory, join(root, ".maister", "fixture", "runs", next.runId, "inputs", inputDigest), { recursive: true });
+              state.recordWorkspaceInput(nextHandle, 1, digest, "ownWorktree");
+              state.recordWorkspaceMaterialization(nextHandle, 1, inputDigest);
+
+              const nextAccepted = await send(`/v1/workspaces/${nextHandle}/commands`, {
+                ...request,
+                command: { ...request.command, id: nextCommand },
+                owner: { ...request.owner, ...next },
+                payload: {
+                  ...request.payload,
+                  isolationIntent: {
+                    ...intent,
+                    owner: { ...intent.owner, ...next, commandId: nextCommand },
+                    target: { ...intent.target, workspace: { id: nextHandle, generation: 1 } },
+                  },
+                },
+              });
+              assert.equal(nextAccepted.statusCode, 202, nextAccepted.body);
+              await waitFor(() => state.getReceipt(nextCommand)?.eventId !== null, 3000);
+              const nextReceipt = await send(`/v1/commands/${nextCommand}`);
+              assert.equal(nextReceipt.json().phase, "completed", nextReceipt.body);
+              assert.equal(nextReceipt.json().result.outputState, "sealed");
+              assert.equal(launches, 2);
+              const [secondName] = (await readdir(installs)).filter((name) =>
+                /^[a-f0-9]{64}$/u.test(name) && name !== revisions[0].name);
+              assert.ok(secondName);
+              assert.equal(await readFile(join(installs, secondName, WORKSPACE_FLOW_ASSET_DIRECTORY, "install-witness.txt"), "utf8"), "installed");
+
               await addressedHost.stop();
               host = undefined;
               const originalBoot = state.bootId;

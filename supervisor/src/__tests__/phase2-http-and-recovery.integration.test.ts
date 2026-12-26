@@ -1589,10 +1589,18 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
     expect(state.isolation.getCommand(wsCmdId)?.phase).toBe("pending");
   });
 
-  it("project-dependency-setup keeps complete marker and SQLite commit atomic on DB failure and cleans up on reject", async () => {
+  it.each([
+    "db_failure",
+    "expired_before_marker",
+    "expired_after_marker",
+  ] as const)("project-dependency-setup rolls back completion on %s", async (failure) => {
     const root = await makeTempDir("p2-setup-atomic-");
     const dbDir = join(root, "db");
-    const { state } = openTestState({ stateDir: dbDir });
+    let expiredAt: Date | undefined;
+    const { state, close } = openTestState({
+      stateDir: dbDir,
+      now: () => expiredAt ?? new Date(),
+    });
 
     const projectId = "proj-atomic";
     const revision = "1";
@@ -1709,27 +1717,49 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
 
     await stageProjectInput(state.stateDirReal!, projection, payloadBytes);
 
-    // Trigger DB abort right when completing the receipt to verify complete marker is unlinked
-    const db = new DatabaseSync(join(dbDir, HOST_STATE_FILE));
+    const completePath = join(
+      state.stateDirReal!,
+      "dependency-setups",
+      physicalKey,
+      materialKey,
+      "complete",
+    );
 
-    try {
-      db.exec(`CREATE TRIGGER abort_setup_complete
-      BEFORE UPDATE ON non_run_command_receipts
-      WHEN NEW.purpose = 'dependency_setup' AND NEW.phase = 'completed'
-      BEGIN SELECT RAISE(ABORT, 'injected complete abort'); END;`);
-    } finally {
-      db.close();
+    if (failure === "db_failure") {
+      const db = new DatabaseSync(join(dbDir, HOST_STATE_FILE));
+
+      try {
+        db.exec(`CREATE TRIGGER abort_setup_complete
+        BEFORE UPDATE ON non_run_command_receipts
+        WHEN NEW.purpose = 'dependency_setup' AND NEW.phase = 'completed'
+        BEGIN SELECT RAISE(ABORT, 'injected complete abort'); END;`);
+      } finally {
+        db.close();
+      }
     }
 
+    let markerObserved = false;
+    let launches = 0;
     const driver: ProtectedProjectSetupDriver = {
-      readCurrentCapability: () => capability,
+      readCurrentCapability: () => {
+        if (existsSync(completePath)) {
+          markerObserved = true;
+          if (failure === "expired_after_marker")
+            expiredAt = new Date(baseFields.deadline);
+        }
+
+        return capability;
+      },
       async run({ register, assertReleaseAuthority }) {
+        launches++;
         register({
           driver: "darwin_seatbelt",
           scopeKey: "999",
           monitorPid: 888,
         });
         assertReleaseAuthority();
+        if (failure === "expired_before_marker")
+          expiredAt = new Date(baseFields.deadline);
 
         return {
           scopeKey: "999",
@@ -1739,18 +1769,37 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
       },
     };
 
-    await expect(
-      applyProtectedProjectSetup(state, claim, intent, driver),
-    ).rejects.toThrow(/injected complete abort/);
+    const outcome = applyProtectedProjectSetup(state, claim, intent, driver);
 
-    const completePath = join(
-      state.stateDirReal!,
-      "project-setups",
-      physicalKey,
-      String(claim.installGeneration),
-      "complete",
-    );
+    if (failure === "db_failure") {
+      await expect(outcome).rejects.toThrow(/injected complete abort/);
+      expect(state.projectOperations.lookup(claim)?.phase).toBe("indeterminate");
+      expect(state.isolation.hasOperationHold(operationId)).toBe(true);
+    } else {
+      const receipt = await outcome;
 
+      expect(receipt).toMatchObject({
+        phase: "rejected",
+        error: { reason: "host_setup_unverified" },
+        isolationRetirement: {
+          reason: "scope_empty",
+          evidenceDigest: "e".repeat(64),
+        },
+      });
+      expect(state.isolation.hasOperationHold(operationId)).toBe(false);
+      expect(state.isolation.hasWorkspaceHold(physicalKey)).toBe(false);
+      await expect(
+        applyProtectedProjectSetup(state, claim, intent, driver),
+      ).resolves.toEqual(receipt);
+      close();
+      const reopened = openTestState({ stateDir: dbDir }).state;
+
+      await expect(
+        applyProtectedProjectSetup(reopened, claim, intent, driver),
+      ).resolves.toEqual(receipt);
+    }
+    expect(launches).toBe(1);
+    expect(markerObserved).toBe(failure !== "expired_before_marker");
     await expect(access(completePath)).rejects.toMatchObject({
       code: "ENOENT",
     });
