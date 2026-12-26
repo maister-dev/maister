@@ -492,9 +492,6 @@ export default defineConfig([
       "lib/execution-host/transports/local-direct.ts",
       "lib/execution-host/transports/wss-read-relay.ts",
       "lib/execution-host/transports/wss-read-relay/**",
-      "lib/execution-host/transports/wss-gateway/types.ts",
-      "lib/execution-host/transports/wss-gateway/ledger-dispatch.ts",
-      "lib/execution-host/transports/wss-gateway/object-transfer.ts",
       "lib/execution-host/client/types.ts",
       "lib/execution-host/client/host-admin.ts",
       "lib/execution-host/workspace-prep-predicates.ts",
@@ -525,9 +522,10 @@ export default defineConfig([
     },
   },
   {
-    // Launch and placement leaves can reach the scheduler through other domains.
-    // Even one such return path beyond the usual depth cap breaks isolation.
+    // Guard the whole gateway and launch paths even beyond the usual depth cap.
     files: [
+      "lib/execution-host/transports/wss-gateway.ts",
+      "lib/execution-host/transports/wss-gateway/**",
       "lib/execution-host/project-admission.ts",
       "lib/execution-host/project-placement.ts",
       "lib/tasks/launch-parent-admission.ts",

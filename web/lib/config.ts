@@ -28,11 +28,13 @@ import { compileWaitPayloadSchema } from "@/lib/waits/payload-schema";
 import {
   ARTIFACT_KINDS,
   OUTPUT_COORDINATOR_ENGINE_MIN,
+  POLICY_ENGINE_MIN,
   RAH_ENGINE_MIN,
   TERMINAL_TRANSITION_TARGET,
   allNodeMcpRefs,
   formSchemaSchema,
   maisterYamlV2Schema,
+  manifestSupportsPolicies,
   type CapabilityKind,
   type FlowYamlV1,
   type FormSchema,
@@ -574,10 +576,6 @@ const ARTIFACT_ENGINE_MIN = "1.2.0";
 // `output.result` must declare engine_min >= this value.
 const OUTPUT_ENGINE_MIN = "1.3.0";
 
-// M30 floor (ADR-080/081): manifests declaring `retry_policy`,
-// `session_policy` (node or rework) or a `defaults` block must declare
-// engine_min >= this value.
-const POLICY_ENGINE_MIN = "1.4.0";
 const CONTEXT_RETRY_ENGINE_MIN = "3.13.0";
 
 // M34 floor (ADR-089): manifests binding a node to a catalog agent
@@ -1428,7 +1426,7 @@ export function validateGraphManifest(
   // engine_min.
   if (
     declaresRetryOrSessionPolicy(manifest, nodes) &&
-    !semverGte(engineMin, POLICY_ENGINE_MIN)
+    !manifestSupportsPolicies(engineMin)
   ) {
     throw new MaisterError(
       "CONFIG",

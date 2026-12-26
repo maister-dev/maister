@@ -1459,6 +1459,12 @@ preserving the HTTP `503` (`EXECUTOR_UNAVAILABLE`) retryable response when the
 assigned placement host is offline. Loss of the delivery lease at either the
 capacity check or slot reservation records `delivery_unavailable` on the saved
 answer. Background attempts keep their queue position while the host is offline.
+
+For [external token calls](external-operations.md), the idle-resume transaction
+records one audit row for each 202, including a retry while another permission
+choice is outstanding. A pending answer consumes no slot. Completing the set of
+choices can resume the turn only once. An unavailable host gets no success audit.
+
 The host's
 two other 410 reasons — `session_ended` (the child crashed or exited) and
 `permission_not_pending` (a live session with no such deferred) — map to 409
@@ -1667,7 +1673,9 @@ remains unchanged.
 
 - **Preview** — side-effect-free `POST /api/runs/{runId}/hitl/{hitlRequestId}/review-feedback-preview`.
   URL ids locate rows; actor, project, Flow target, comments variable, workspace,
-  threads, and chat are server-derived.
+  threads, and chat are server-derived. The UI scopes the preview, errors and
+  fingerprints to the Run and request. Replacing the card discards its dialog.
+  Late responses cannot populate or refresh the next request's preview.
 - **Fresh claim** — a session response with opaque review-source and feedback
   fingerprints, valid only for `response.decision = rework`.
 - **Canonical retry** — stored response equality is structural (object-key

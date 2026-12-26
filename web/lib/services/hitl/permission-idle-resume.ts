@@ -226,10 +226,13 @@ export async function runAgentIdleResume(
     await takeSchedulerLock(tx);
     const result = await claimAgentIdleSlotInTx(tx, { runId, placementHost });
 
-    if (result.outcome === "unavailable")
+    if (result.outcome === "unavailable") {
       await markDeliveryFailure(tx, hitlRequestId, "delivery_unavailable");
-    else if (result.outcome === "claimed" || result.outcome === "queued")
+    } else {
+      // Every other outcome acknowledges this call, including a retry while
+      // the checkpoint is still waiting for another permission choice.
       await args.recordSuccessAudit?.(tx, 202);
+    }
 
     return result;
   });
@@ -246,7 +249,7 @@ export async function runAgentIdleResume(
         reason: claimed.outcome === "queued" ? "capacity" : "source-evidence",
         latencyMs: Date.now() - startedAt,
       },
-      "permission stored; agent resume awaits its normal claim",
+      "[FIX] permission acknowledged while agent resume awaits its normal claim",
     );
 
     return NextResponse.json(
@@ -270,8 +273,6 @@ export async function runAgentIdleResume(
       },
       "concurrent agent resume in progress — returning 202",
     );
-
-    await recordSuccessAuditInTransaction(args, 202);
 
     return NextResponse.json(
       {

@@ -2,7 +2,7 @@ import type { ToolSpec } from "./types";
 
 import askHumanInputSchema from "../../../runtime/ask-human-input.schema.json";
 
-export const HITL_TOOL_SPECS: Record<string, ToolSpec> = {
+export const HITL_UPLOAD_TOOL_SPECS: Record<string, ToolSpec> = {
   hitl_media_upload_reserve: {
     description:
       "Reserve a file for one HITL field. Requires exact global personal hitl:attachments:upload. Send the bytes with authenticated HTTP PUT to contentPath, then submit the sealed attachmentId through the native answer tool.",
@@ -83,6 +83,9 @@ export const HITL_TOOL_SPECS: Record<string, ToolSpec> = {
       additionalProperties: false,
     },
   },
+};
+
+export const HITL_TOOL_SPECS: Record<string, ToolSpec> = {
   hitl_list: {
     description:
       "List pending Human requests for a run. For an oversized retained Structured Ask, pass schemaRequestId and follow schemaCursor to read base64 JSON chunks.",

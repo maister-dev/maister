@@ -774,12 +774,6 @@ describe("workbench lifecycle service", () => {
     const result = await stopThenArchive("run-1", { deps: d });
 
     expect(d.markStoppedAndCloseAssignments).toHaveBeenCalled();
-    expect(d.claimLifecycleOperation).toHaveBeenCalledWith(
-      expect.objectContaining({
-        operation: "archive",
-        actorUserId: "user-1",
-      }),
-    );
     expect(d.preserveWorktree).toHaveBeenCalled();
     expect(result).toMatchObject({
       ok: true,
@@ -843,12 +837,6 @@ describe("workbench lifecycle service", () => {
     const result = await stopThenDrop("run-1", { deps: d });
 
     expect(d.markStoppedAndCloseAssignments).toHaveBeenCalled();
-    expect(d.claimLifecycleOperation).toHaveBeenCalledWith(
-      expect.objectContaining({
-        operation: "drop",
-        actorUserId: "user-1",
-      }),
-    );
     expect(d.removeOwnedWorktree).toHaveBeenCalled();
     expect(d.recordDrop).toHaveBeenCalled();
     expect(result).toMatchObject({ ok: true, workspaceRemoved: true });

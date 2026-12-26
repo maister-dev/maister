@@ -451,14 +451,9 @@ export function shouldShowOutputRepairControls(
   if (manifestSupportsOutputRepair(engineMin)) return true;
 
   const output = asRec(n.output);
-  const produces = Array.isArray(output.produces) ? output.produces : [];
 
-  return (
-    n.output !== undefined &&
-    (output.repair !== undefined ||
-      output.changes !== undefined ||
-      produces.length > 0)
-  );
+  // A legacy produces list alone does not declare an output repair policy.
+  return output.repair !== undefined || output.changes !== undefined;
 }
 
 export function setNodeGate(

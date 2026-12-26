@@ -12,7 +12,13 @@ import type { HitlErrorMessage } from "@/lib/ui-error-message";
 
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { useEffect, useRef, useState, useTransition } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useTransition,
+} from "react";
 
 import { buildHitlDecisionLabels } from "@/components/board/hitl/build-hitl-labels";
 import {
@@ -139,11 +145,16 @@ export function useHitlResponseController({
     setDiagnosticState({ requestKey, code });
   }
 
-  const activeRequestKey = useRef(requestKey);
+  const activeRequestKey = useRef<string | null>(requestKey);
   const storedActionRef = useRef<HTMLButtonElement | null>(null);
 
-  useEffect(() => {
+  // Invalidate pending callbacks in the same commit that removes their card.
+  useLayoutEffect(() => {
     activeRequestKey.current = requestKey;
+
+    return () => {
+      activeRequestKey.current = null;
+    };
   }, [requestKey]);
 
   useEffect(() => {
@@ -291,7 +302,7 @@ export function useHitlResponseController({
             payload.response as Record<string, unknown>;
           void _drop;
           reportError(data ?? {}, submissionId);
-          void previewReviewRework(baseResponse, { preserveError: true });
+          await previewReviewRework(baseResponse, { preserveError: true });
 
           return;
         }
@@ -355,7 +366,7 @@ export function useHitlResponseController({
         setError(t("deliveryUnconfirmed"));
       }
     } finally {
-      setBusyRequestKey((current) => (current === requestKey ? null : current));
+      if (activeRequestKey.current === requestKey) setBusyRequestKey(null);
     }
   }
 
@@ -383,6 +394,8 @@ export function useHitlResponseController({
           body: JSON.stringify({ response }),
         },
       );
+
+      if (activeRequestKey.current !== requestKey) return;
       const body = (await res.json().catch(() => null)) as
         | (ReviewFeedbackPreview & {
             code?: string;
@@ -390,6 +403,7 @@ export function useHitlResponseController({
           })
         | null;
 
+      if (activeRequestKey.current !== requestKey) return;
       if (!res.ok || body === null || !("feedback" in body)) {
         if (pendingReviewRework) {
           const msg = resolveHitlErrorMessage({
@@ -419,13 +433,14 @@ export function useHitlResponseController({
         sessionPolicy,
       });
     } catch {
+      if (activeRequestKey.current !== requestKey) return;
       if (pendingReviewRework) {
         setPreviewError(errorMessage("EXECUTOR_UNAVAILABLE"));
       } else {
         setError(errorMessage("EXECUTOR_UNAVAILABLE"));
       }
     } finally {
-      setBusyRequestKey((current) => (current === requestKey ? null : current));
+      if (activeRequestKey.current === requestKey) setBusyRequestKey(null);
     }
   }
 

@@ -70,12 +70,15 @@ export function RunHitlResponse(props: RunHitlResponseProps): ReactElement {
     structuredAskDeclaration(props.schema),
   );
 
-  if (!definition.success) return <LegacyRunHitlResponse {...props} />;
+  const requestKey = `${props.runId}:${props.hitlRequestId}`;
+
+  if (!definition.success)
+    return <LegacyRunHitlResponse key={requestKey} {...props} />;
   const stored = props.storedResponse;
 
   return (
     <RunStructuredAskCard
-      key={props.hitlRequestId}
+      key={requestKey}
       answer={
         props.answerState === "answer_stored"
           ? {

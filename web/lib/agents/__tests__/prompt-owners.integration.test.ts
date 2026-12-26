@@ -11,11 +11,15 @@ import path from "node:path";
 
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
-import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished } from "vitest";
+import { NextRequest } from "next/server";
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { objectDigest } from "../../../../runtime/object-integrity";
 
+import { POST as respondWithToken } from "@/app/api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond/route";
 import { RUN_SETTLED_EVENT_KINDS } from "@/lib/domain-events/taxonomy";
+import * as dbClient from "@/lib/db/client";
+import { issueToken } from "@/lib/tokens/issue";
 import { operationalSuccessFixture } from "@/test-support/operational-agent";
 import * as schema from "@/lib/db/schema";
 import {
@@ -2114,22 +2118,57 @@ describe("Agent owned prompts through the production launcher", () => {
     expect((await markCheckpointed(runId, { db })).ok).toBe(true);
     const [run] = await db.select().from(runs).where(eq(runs.id, runId));
 
-    for (const request of requests) {
-      expect(
-        (
-          await respondToHitl(
-            { runId, hitlRequestId: request.id, body: { optionId: "allow" } },
-            {
-              kind: "user",
-              userId: "agent-permission-user",
-              label: "Parallel checkpoint decision",
-              preauthorizedProjectId: run.projectId!,
-            },
-            { db },
-          )
-        ).status,
-      ).toBe(202);
+    const token = await issueToken(
+      { projectId: run.projectId, name: "Parallel permission", scopes: ["hitl:respond"] },
+      db,
+    );
+    const getDb = vi.spyOn(dbClient, "getDb").mockReturnValue(database.db);
+
+    onTestFinished(() => {
+      getDb.mockRestore();
+    });
+    const hitlRequestId = requests[0].id;
+
+    // The second choice is still missing. Both acceptance and retry must be audited.
+    for (const attempt of [1, 2]) {
+      const response = await respondWithToken(
+        new NextRequest(`http://localhost/api/v1/ext/runs/${runId}/hitl/${hitlRequestId}/respond`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token.secret}`, "content-type": "application/json" },
+          body: JSON.stringify({ optionId: "allow" }),
+        }),
+        { params: Promise.resolve({ runId, hitlRequestId }) },
+      );
+
+      expect(response.status).toBe(202);
+      expect(await response.json()).toMatchObject({ runStatus: "NeedsInputIdle" });
+      const audits = await db
+        .select()
+        .from(schema.tokenAuditLog)
+        .where(eq(schema.tokenAuditLog.token_id, token.tokenId));
+
+      expect(audits).toHaveLength(attempt);
+      for (const audit of audits) {
+        expect(audit).toMatchObject({
+          project_id: run.projectId,
+          scope_used: "hitl:respond",
+          status_code: 202,
+          result: "ok",
+        });
+      }
     }
+    const answer = await respondToHitl(
+      { runId, hitlRequestId: requests[1].id, body: { optionId: "allow" } },
+      {
+        kind: "user",
+        userId: "agent-permission-user",
+        label: "Parallel checkpoint decision",
+        preauthorizedProjectId: run.projectId!,
+      },
+      { db },
+    );
+
+    expect(answer.status).toBe(202);
     const continuation = startAgentContinuationWorker({ db });
 
     try {

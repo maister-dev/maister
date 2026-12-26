@@ -11,6 +11,7 @@ import { SelectField } from "@/components/ui/select-field";
 import { TextField, TextareaField } from "@/components/ui/text-field";
 import { StringListField } from "@/components/flows/node-form/string-list-field";
 import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
+import { manifestSupportsPolicies } from "@/lib/config.schema";
 import { compactSparseDefaults } from "@/lib/flows/editor/manifest-normalize";
 import { manifestSupportsOutputRepair } from "@/lib/flows/graph/output-repair";
 
@@ -76,6 +77,8 @@ export function FlowMetadataForm({
   const m: FlowMetadata = metadata ?? {};
   const links: LinkRow[] = m.links ?? [];
   const sources: SourceRow[] = m.sources ?? [];
+  const supportsRepair318 = manifestSupportsOutputRepair(engineMin);
+  const repairReadOnly = readOnly || !supportsRepair318;
 
   const patch = (next: Partial<FlowMetadata>): void =>
     onChange({ ...m, ...next });
@@ -238,7 +241,7 @@ export function FlowMetadataForm({
           data-testid="flow-defaults-form"
         >
           <SelectField
-            disabled={readOnly}
+            disabled={readOnly || !manifestSupportsPolicies(engineMin)}
             label={labels.defaultsSessionPolicy ?? "Default session policy"}
             options={[
               { value: "", label: labels.optionUnset ?? "—" },
@@ -260,11 +263,10 @@ export function FlowMetadataForm({
               )
             }
           />
-          {manifestSupportsOutputRepair(engineMin) ||
-          defaults?.output_repair !== undefined ? (
+          {supportsRepair318 || defaults?.output_repair !== undefined ? (
             <div className="grid gap-2">
               <SelectField
-                disabled={readOnly}
+                disabled={repairReadOnly}
                 label={
                   labels.defaultsOutputRepair ?? "Default output repair (3.18+)"
                 }
@@ -301,7 +303,7 @@ export function FlowMetadataForm({
               />
               {defaults?.output_repair?.enabled === true ? (
                 <TextField
-                  disabled={readOnly}
+                  disabled={repairReadOnly}
                   label={
                     labels.defaultsOutputRepairMaxTurns ??
                     "Default max repair turns (1–5)"

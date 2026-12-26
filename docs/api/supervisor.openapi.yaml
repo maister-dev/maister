@@ -2689,7 +2689,7 @@ paths:
   /workspaces/{id}/head:
     post:
       tags: [execution-host]
-      summary: Designed (ADR-216) — Observe an exact adopted workspace HEAD
+      summary: Implemented (ADR-216) — Observe an exact adopted workspace HEAD
       operationId: observeWaitWorkspaceHead
       description: |
         Apply the ADR-166 fence without advancing the host high-water from
@@ -2742,6 +2742,15 @@ paths:
                 headSha: "1111111111111111111111111111111111111111"
         "409":
           description: Fence, wait witness or workspace no longer applies.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SupervisorErrorBody" }
+        "503":
+          description: |
+            EXECUTOR_UNAVAILABLE when Git cannot read HEAD or runtime storage
+            is unavailable. If registration cannot persist the wait witness,
+            details.reason is runtime_storage_unavailable. A failed registration
+            does not establish a witness for subsequent reads.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SupervisorErrorBody" }

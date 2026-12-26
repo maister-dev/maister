@@ -23,12 +23,20 @@ import { TASK_LAUNCH_TOOL_SPECS } from "../task-launch-tools";
 import { allowedTools } from "../toolsets";
 
 import { EVALUATIONS_TOOL_SPECS } from "./evaluations-specs";
-import { HITL_TOOL_SPECS } from "./hitl-specs";
+import { HITL_TOOL_SPECS, HITL_UPLOAD_TOOL_SPECS } from "./hitl-specs";
 import { LIBRARIAN_TOOL_SPECS } from "./librarian-specs";
 import { MEMORY_TOOL_SPECS } from "./memory-specs";
-import { RUNS_TOOL_SPECS } from "./runs-specs";
-import { STAND_AND_OPS_TOOL_SPECS } from "./stand-and-ops-specs";
-import { TASKS_TOOL_SPECS } from "./tasks-specs";
+import {
+  RUN_MANAGEMENT_TOOL_SPECS,
+  RUN_ORCHESTRATION_TOOL_SPECS,
+  RUNS_TOOL_SPECS,
+} from "./runs-specs";
+import { OPERATION_TOOL_SPECS, STAND_TOOL_SPECS } from "./stand-and-ops-specs";
+import {
+  PROJECT_WORK_TOOL_SPECS,
+  TASK_UPDATE_TOOL_SPECS,
+  TASKS_TOOL_SPECS,
+} from "./tasks-specs";
 import { composeToolSpecs, librarianStatement } from "./types";
 
 export const installationPaging = z.strictObject({
@@ -67,6 +75,7 @@ export function isInstallationPageTool(
   return Object.hasOwn(installationPageInputs, name);
 }
 
+// Both transports publish tools/list in registration order, filtered by profile.
 export const TOOL_SPECS: Record<string, ToolSpec> = composeToolSpecs(
   spaceToolSpecs,
   initiativeToolSpecs,
@@ -76,15 +85,21 @@ export const TOOL_SPECS: Record<string, ToolSpec> = composeToolSpecs(
   agentToolSpecs,
   librarianVaultToolSpecs,
   spaceRepositoryToolSpecs,
+  OPERATION_TOOL_SPECS,
   TASK_LAUNCH_TOOL_SPECS,
   KNOWLEDGE_TOOL_SPECS,
-  STAND_AND_OPS_TOOL_SPECS,
+  STAND_TOOL_SPECS,
   TASKS_TOOL_SPECS,
   EVALUATIONS_TOOL_SPECS,
   MEMORY_TOOL_SPECS,
+  TASK_UPDATE_TOOL_SPECS,
   RUNS_TOOL_SPECS,
-  HITL_TOOL_SPECS,
+  HITL_UPLOAD_TOOL_SPECS,
+  RUN_ORCHESTRATION_TOOL_SPECS,
   LIBRARIAN_TOOL_SPECS,
+  RUN_MANAGEMENT_TOOL_SPECS,
+  HITL_TOOL_SPECS,
+  PROJECT_WORK_TOOL_SPECS,
 );
 
 // Precompiled JSON-Schema validators (hoisted out of dispatchTool hot path).

@@ -25,7 +25,7 @@ export const standOperationSelector: ToolSpec["inputSchema"] = {
   properties: { operationId: { type: "string", minLength: 1, maxLength: 128 } },
 };
 
-export const STAND_AND_OPS_TOOL_SPECS: Record<string, ToolSpec> = {
+export const OPERATION_TOOL_SPECS: Record<string, ToolSpec> = {
   operation_get: {
     description:
       "Recover an external operation using the original credential. Supply its operationId or the original kind, version, canonical destination and client key. An expired receipt cannot be executed again.",
@@ -51,6 +51,9 @@ export const STAND_AND_OPS_TOOL_SPECS: Record<string, ToolSpec> = {
       },
     },
   },
+};
+
+export const STAND_TOOL_SPECS: Record<string, ToolSpec> = {
   stand_operation_get: {
     description:
       "Read the current effect, independent verification, and receipt IDs for an operation appointed to this specialist.",

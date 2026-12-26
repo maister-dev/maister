@@ -237,9 +237,10 @@ logger at a meaningful decision or failure, with structured, safe fields.
   teardown. Verify the correct suite collected the test and its process exited cleanly.
   Preserve scoped versus full or hosted evidence and legitimate environment gaps.
   [Test infrastructure](../../../docs/system-analytics/test-infrastructure.md) · [Causal fault window](../../patches/2026-10-02-14.40.md)
-- Keep every `supervisor/src/host-state/*` SQLite mutator in one non-nested
-  `storage.write` envelope, keep strict `import-x/no-cycle` guards green without fake
-  dynamic `import()`, and run read-only `exec eslint --quiet .` during verification.
+- Apply the [supervisor storage guard](../../../docs/supervisor.md) for the
+  operation. Keep `import-x/no-cycle` guards green without fake dynamic
+  `import()`. Use read-only `exec eslint --quiet .` during verification and
+  include `../runtime` when checking the supervisor.
   When moving symbols out of facades, update source-sensitive inventories and leaf
   Vitest mock seams atomically.
   [Backend rules](../../rules/backend.md) · [Web test guide](../../../web/test-support/AGENTS.md)

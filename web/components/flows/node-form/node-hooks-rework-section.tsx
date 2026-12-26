@@ -5,11 +5,10 @@ import type {
   NodeRecord,
   NodeSideFormLabels,
 } from "@/components/flows/node-form/node-form-types";
+import type { CapabilityOption } from "@/lib/flows/editor/reference-sources";
 import type { ReactElement } from "react";
 
-import { ARTIFACT_KINDS } from "@/lib/config.schema";
-import type { CapabilityOption } from "@/lib/flows/editor/reference-sources";
-
+import { ARTIFACT_KINDS, manifestSupportsPolicies } from "@/lib/config.schema";
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
@@ -123,7 +122,7 @@ export function NodeHooksSubSection({
 export function NodeReworkSection({
   node,
   type,
-  isAiOutputType,
+  engineMin,
   supportsRepair318,
   labels,
   readOnly,
@@ -131,7 +130,7 @@ export function NodeReworkSection({
 }: {
   node: NodeDef;
   type: string;
-  isAiOutputType: boolean;
+  engineMin?: string;
   supportsRepair318: boolean;
   labels: NodeSideFormLabels;
   readOnly: boolean;
@@ -139,6 +138,7 @@ export function NodeReworkSection({
 }): ReactElement {
   const n = toNodeRecord(node);
   const rework = asRec(n.rework);
+  const policyReadOnly = readOnly || !manifestSupportsPolicies(engineMin);
 
   return (
     <section className="grid gap-2">
@@ -205,7 +205,7 @@ export function NodeReworkSection({
         }
       />
       <SelectField
-        disabled={readOnly}
+        disabled={policyReadOnly}
         label={labels.reworkSessionPolicy ?? "Rework session policy"}
         options={[
           { value: "", label: labels.optionUnset ?? "—" },
@@ -225,7 +225,7 @@ export function NodeReworkSection({
       {(type === "human" && supportsRepair318) ||
       rework.allow_session_override === true ? (
         <CheckboxField
-          disabled={readOnly}
+          disabled={readOnly || !supportsRepair318}
           isSelected={rework.allow_session_override === true}
           testId="node-rework-allow-session-override"
           onChange={(checked) =>
@@ -239,9 +239,9 @@ export function NodeReworkSection({
           {labels.reworkAllowSessionOverride ?? "Allow reviewer session override"}
         </CheckboxField>
       ) : null}
-      {isAiOutputType ? (
+      {type === "ai_coding" ? (
         <SelectField
-          disabled={readOnly}
+          disabled={policyReadOnly}
           label={labels.nodeSessionPolicy ?? "Node session policy"}
           options={[
             { value: "", label: labels.optionUnset ?? "—" },

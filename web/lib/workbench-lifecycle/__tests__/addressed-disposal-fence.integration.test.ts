@@ -26,6 +26,7 @@ import {
   mintAssignment,
   releaseAssignmentForRun,
 } from "@/lib/execution-host/assignments";
+import * as boundSessions from "@/lib/execution-host/client/bound-sessions";
 import { reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation";
 import * as workspaceRetainedOperation from "@/lib/execution-host/workspace-retained-operation";
 import * as runQueries from "@/lib/queries/run";
@@ -366,7 +367,7 @@ describe("addressed workbench removal pre-cascade lifecycle fence", () => {
     expect(child.status).toBe("Review");
   });
 
-  it("does not issue session.delete if the lease expires during child host inventory", async () => {
+  it("does not issue session.delete if the lease expires just before the child command transaction", async () => {
     const db = typedDb;
     const { userId, projectId, runId, workspaceId, hostId, fake, workspace } =
       await seedAddressedFlowWorkbench();
@@ -385,30 +386,43 @@ describe("addressed workbench removal pre-cascade lifecycle fence", () => {
       flowVersion: "agent",
       flowRevision: "manual",
     });
-    await db.transaction((tx) =>
+    const assignment = await db.transaction((tx) =>
       mintAssignment(tx, {
         runId: childId,
         hostId,
         reason: "launch",
       }),
     );
-    vi.spyOn(fake.transport, "listSessionsForRun").mockImplementationOnce(
-      async (id) => {
-        expect(id).toBe(childId);
-        await expireClaim(workspaceId);
+    const sessionId = randomUUID();
 
-        return [
-          {
-            runId: childId,
-            sessionId: randomUUID(),
-            projectSlug: "fixture",
-            stepId: "agent",
-            pid: 42,
-            monotonicId: 1,
-            status: "live",
-            startedAt: new Date().toISOString(),
+    fake.sessions.set(sessionId, {
+      runId: childId,
+      sessionId,
+      stepId: "agent",
+      acpSessionId: randomUUID(),
+      executionWorkspaceId: "ws-child",
+      assignmentId: assignment.id,
+      assignmentEpoch: assignment.epoch,
+      createdByCommandId: randomUUID(),
+      status: "live",
+    });
+    const bind = boundSessions.createBoundSessionMethods;
+
+    // An ownership check in a separate transaction before deleteSession
+    // would have succeeded. Only the command transaction can see this loss.
+    vi.spyOn(boundSessions, "createBoundSessionMethods").mockImplementation(
+      (context) => {
+        const methods = bind(context);
+
+        return {
+          ...methods,
+          async deleteSession(id, options) {
+            expect(id).toBe(sessionId);
+            await expireClaim(workspaceId);
+
+            return methods.deleteSession(id, options);
           },
-        ];
+        };
       },
     );
 
@@ -416,6 +430,7 @@ describe("addressed workbench removal pre-cascade lifecycle fence", () => {
       removeAddressedWorkbench(db, workspace, "drop", userId),
     ).rejects.toThrow("lifecycle operation lease lost");
     expect(fake.callsOf("deleteSession")).toHaveLength(0);
+    expect(fake.sessions.get(sessionId)?.status).toBe("live");
     expect(
       await db
         .select()

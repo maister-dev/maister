@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import type { Root } from "react-dom/client";
+import type { ReviewFeedbackPreview } from "@/components/board/hitl/use-hitl-response-controller";
 
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
@@ -52,7 +53,103 @@ function mount(element: React.ReactElement): {
   return { host, root };
 }
 
+function reviewRequest(hitlRequestId: string): React.ReactElement {
+  return createElement(RunHitlResponse, {
+    runId: "run-1",
+    hitlRequestId,
+    kind: "human",
+    answerState: "open",
+    storedResponse: null,
+    options: [],
+    canAct: true,
+    schema: {
+      review: true,
+      allowedDecisions: ["rework"],
+      transitions: { rework: "implement" },
+      reworkTargets: ["implement"],
+      workspacePolicies: ["keep"],
+    },
+  });
+}
+
+function reworkPreview(id: string): Response {
+  return Response.json({
+    reviewSource: {
+      scope: "review",
+      baseCommit: id,
+      fingerprint: `source-${id}`,
+    },
+    feedback: {
+      fingerprint: `feedback-${id}`,
+      target: { nodeId: "implement", commentsVar: "comments" },
+      openThreadIds: [],
+      resolvedThreadCount: 0,
+      gateChatMessageCount: 0,
+      payload: `comments for ${id}`,
+    },
+  } satisfies ReviewFeedbackPreview);
+}
+
 describe("RunHitlResponse edge cases", () => {
+  it.each(["success", "conflict"])(
+    "ignores late preview %s and submits only the replacement request's feedback",
+    async (outcome) => {
+      const first = Promise.withResolvers<Response>();
+      const fetcher = vi
+        .fn<typeof fetch>()
+        .mockReturnValueOnce(first.promise)
+        .mockResolvedValueOnce(reworkPreview("current"))
+        .mockResolvedValueOnce(Response.json({ ok: true }));
+
+      vi.stubGlobal("fetch", fetcher);
+      const { host, root } = mount(reviewRequest("old"));
+      const preview = (): void => {
+        const button = Array.from(host.querySelectorAll("button")).find(
+          (candidate) => candidate.textContent === "run.decisionRework",
+        );
+
+        if (!button) throw new Error("Missing rework action");
+        button.click();
+      };
+
+      await act(async () => preview());
+      act(() => root.render(reviewRequest("current")));
+      await act(async () => preview());
+      expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+        "/api/runs/run-1/hitl/old/review-feedback-preview",
+        "/api/runs/run-1/hitl/current/review-feedback-preview",
+      ]);
+      await act(async () => {
+        first.resolve(
+          outcome === "success"
+            ? reworkPreview("old")
+            : Response.json({ code: "CONFLICT" }, { status: 409 }),
+        );
+      });
+
+      expect(refresh).not.toHaveBeenCalled();
+      const dialog = document.querySelector(
+        "[data-testid=review-feedback-preview]",
+      );
+
+      expect(dialog?.textContent).toContain("comments for current");
+      const confirm = dialog?.querySelector<HTMLButtonElement>(
+        "[data-testid=review-feedback-preview-confirm]",
+      );
+
+      if (!confirm) throw new Error("Missing rework confirmation");
+      await act(async () => confirm.click());
+      expect(fetcher).toHaveBeenCalledTimes(3);
+      const [url, init] = fetcher.mock.calls[2];
+
+      expect(url).toBe("/api/runs/run-1/hitl/current/respond");
+      expect(JSON.parse(String(init?.body))).toMatchObject({
+        reviewSourceFingerprint: "source-current",
+        reviewFeedbackFingerprint: "feedback-current",
+      });
+    },
+  );
+
   it("discards a stale respond error when hitlRequestId changes mid-flight", async () => {
     const firstResponse = Promise.withResolvers<Response>();
     const fetcher = vi.fn(async () => firstResponse.promise);
@@ -94,6 +191,7 @@ describe("RunHitlResponse edge cases", () => {
     });
 
     expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(refresh).not.toHaveBeenCalled();
   });
 
   it("keeps budget_breach controls replaceable when claimStage is failed even with answer_stored", () => {

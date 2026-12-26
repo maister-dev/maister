@@ -310,7 +310,7 @@ export function NodeOutputSection({
             emit,
             labels,
             node,
-            readOnly,
+            readOnly: readOnly || !supportsRepair318,
             supportsRepair318,
           })
         : null}

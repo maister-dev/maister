@@ -38,10 +38,7 @@ import {
 } from "@/components/flows/node-form/node-patch-helpers";
 import { NodePresentationSection } from "@/components/flows/node-form/node-presentation-section";
 import { WaitFields } from "@/components/flows/node-form/wait-fields";
-import {
-  isAiOutputNodeType,
-  manifestSupportsOutputRepair,
-} from "@/lib/flows/graph/output-repair";
+import { manifestSupportsOutputRepair } from "@/lib/flows/graph/output-repair";
 
 export type {
   ConsensusFormLabels,
@@ -115,7 +112,6 @@ export function NodeSideForm({
   const type = str(n.type);
   const emit = createNodeEmitter(readOnly, onChange);
   const sourceSets = buildKnownSourceSets(participantSources);
-  const isAiOutputType = isAiOutputNodeType(type);
   const supportsRepair318 = manifestSupportsOutputRepair(engineMin);
 
   return (
@@ -176,7 +172,7 @@ export function NodeSideForm({
 
       {NodeReworkSection({
         emit,
-        isAiOutputType,
+        engineMin,
         labels,
         node,
         readOnly,

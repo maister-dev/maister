@@ -145,11 +145,10 @@ records the conditions behind the measurement.
 - Keep changes focused and follow the existing package style. Reserve comments
   for invariants or non-obvious decisions. Justify an unavoidable `any` with
   `// FIXME(any):`.
-- Respect the enforced ESLint boundaries: presentation modules stay free of
-  direct Drizzle/`getDb()` access (`web/eslint.config.mjs`), and acyclic
-  domains (`web/lib/queries/**`, `supervisor/src/`, `mcp/src/`, `runtime/`)
-  carry strict `import-x/no-cycle` guards. Never mask a cycle with a fake
-  dynamic `import()`. Use read-only `exec eslint --quiet .` during verification.
+- Respect the [presentation and import boundaries](docs/architecture.md)
+  in the ESLint configs. Never mask a cycle with a fake dynamic `import()`.
+  Use read-only `exec eslint --quiet .` during verification. Include the
+  shared runtime with `pnpm --filter @maister/supervisor exec eslint --quiet . ../runtime`.
 - Add user-visible web copy in English and Russian together. Use the shared
   UI controls, accessible interaction patterns and translation boundaries in
   the [web conventions](web/CLAUDE.md).

@@ -220,7 +220,7 @@ C4Component
 | `runtime-objects`    | `supervisor/src/runtime-objects.ts`                           | Host-private object registry.                           | Reserves, atomically seals, ranges, and tombstones bytes under the execution-host state root; public contracts expose only object IDs and verified metadata.                                                                                     | `host-state`, `runtime-event-publisher`.                                  |
 | `execution-fence`     | `supervisor/src/execution-fence.ts`                           | Fence enforcement. **Implemented — ADR-166.**          | `hostKey` / `runId` / epoch / `assignmentId` rules in order; persist the high-water BEFORE execution; evict lower-epoch live sessions (`session.exited {reason: fenced}`).                                                                        | `host-state`, `registry`, `pending-permissions`, `types`.                 |
 | `command-receipts`    | `supervisor/src/command-receipts.ts`                          | Idempotency receipts. **Implemented — ADR-166.**       | Replay `completed` / `rejected` receipts verbatim (`X-Maister-Command-Replayed`), join in-flight duplicates, `turn_lost` for accepted-without-in-flight (repaired at boot, before any reclamation); serves `GET /commands/:id` and the D6 `POST /commands/:id/retirement` handshake, which compacts a receipt to a tombstone rather than deleting it — receipts are never reclaimed by age.                                                              | `host-state`, `types`.                                                    |
-| `workspace-prepare-api` | `supervisor/src/workspace-prepare-api.ts` + `supervisor/src/workspace-prepare/*` | Addressed workspace preparation & operations. **Implemented.** | Thin Fastify registrar wiring `admission-and-receipts`, `routes-reads`, `routes-lifecycle`, and `routes-workloads-and-outputs` (26 routes) with shared leaf policies (`git-policy.ts`, `workspace-paths.ts`, `runtime-object-limits.ts`). | `host-state`, `workspace-registry`, `runtime-objects`, `types`. |
+| `workspace-prepare-api` | `supervisor/src/workspace-prepare-api.ts` + `supervisor/src/workspace-prepare/*` | Addressed workspace preparation & operations. **Implemented.** | Thin Fastify registrar wiring `admission-and-receipts`, `routes-reads`, `routes-lifecycle`, and `routes-workloads-and-outputs` with shared leaf policies (`git-policy.ts`, `workspace-paths.ts`, `runtime-object-limits.ts`). | `host-state`, `workspace-registry`, `runtime-objects`, `types`. |
 | `workspace-registry`  | `supervisor/src/workspace-registry.ts` + `workspace-roots.ts` | Opaque workspace handles. **Implemented — ADR-166.**   | `POST /workspaces/adopt` validation per kind against `MAISTER_WORKSPACE_ROOTS`; `(runId, realpath)` idempotency; `resolveForSession(handle)` — the ONE path-derivation function feeding spawn, confinement, cost, and the events log.             | `host-state`, `node:fs`, `types`.                                         |
 
 The `model-catalog` resolver (Implemented, ADR-076) is the supervisor's
@@ -360,13 +360,16 @@ review:
    imports from the schema barrel and its domain modules. The same rule
    applies to relative imports and aliases. Only 39 named App Router files
    may forward `getDb()`. New siblings inherit the restriction.
-8. **Acyclic module boundaries.** `runtime/`, `supervisor/src/`, `mcp/src/`,
-   `web/lib/queries/**`, the execution-host client and transport, receipt and policy leaves, and
-   acyclic domain modules carry strict `import-x/no-cycle` guards in
-   `web/eslint.config.mjs`, `supervisor/eslint.config.mjs`, and
-   `mcp/eslint.config.mjs`. Outer dynamic dispatch paths
-   (`allowUnsafeDynamicCyclicDependency: true`) still enforce zero static
-   import cycles.
+8. **Acyclic module boundaries.** ESLint checks `runtime/` and `supervisor/src/`
+   with the same uncapped `import-x/no-cycle` rule. Run
+   `pnpm --filter @maister/supervisor exec eslint --quiet . ../runtime` to
+   cover both. The Web rule checks the WSS gateway and selected launch paths
+   without a depth cap. MCP sources, Web queries and selected transport,
+   receipt and policy modules use a depth of eight. Outer dispatchers,
+   including the execution-host client facade and bound clients, prohibit
+   static cycles while allowing lazy dispatch. The exact scopes live in
+   [root](../eslint.config.mjs), [supervisor](../supervisor/eslint.config.mjs),
+   [MCP](../mcp/eslint.config.mjs) and [Web](../web/eslint.config.mjs) configs.
 
 ## Data flow — Launch to Review (Implemented)
 

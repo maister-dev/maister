@@ -245,6 +245,9 @@ export const TASKS_TOOL_SPECS: Record<string, ToolSpec> = {
       required: ["slug", "taskId"],
     },
   },
+};
+
+export const TASK_UPDATE_TOOL_SPECS: Record<string, ToolSpec> = {
   task_update: {
     description:
       "Update a task's title or prompt. Pass the revision from task_get as expectedRevision to guard against concurrent edits.",
@@ -280,6 +283,9 @@ export const TASKS_TOOL_SPECS: Record<string, ToolSpec> = {
       required: ["slug", "taskId"],
     },
   },
+};
+
+export const PROJECT_WORK_TOOL_SPECS: Record<string, ToolSpec> = {
   comment_list: {
     description:
       'List comments on a task (markdown bodies with mentions already expanded). Two expanded forms appear: `[KEY-N](/projects/<slug>/tasks/<n>)` is a real task link, while `[@<agentId>](/agents/<agentId>)` marks an AGENT MENTION — that href is a marker, not a route, so read it as "this comment mentioned <agentId>" and never follow it.',

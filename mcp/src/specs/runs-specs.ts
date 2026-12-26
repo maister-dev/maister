@@ -129,6 +129,9 @@ export const RUNS_TOOL_SPECS: Record<string, ToolSpec> = {
       additionalProperties: false,
     },
   },
+};
+
+export const RUN_ORCHESTRATION_TOOL_SPECS: Record<string, ToolSpec> = {
   run_activity: {
     description:
       "Get semantic assistant activity for one run, with mutation-horizon replay via sinceId. Requires a project-bound token with runs:read.",
@@ -486,6 +489,9 @@ export const RUNS_TOOL_SPECS: Record<string, ToolSpec> = {
       required: ["runId", "message", "operationKey"],
     },
   },
+};
+
+export const RUN_MANAGEMENT_TOOL_SPECS: Record<string, ToolSpec> = {
   run_message: {
     description:
       "Send a follow-up to a child agent. For native assignment work, the exact originating professional must specify childRunId, mode 'steer', and requestKey. The finite child needs an active turn on a steering-capable session. It never queues a successor on refusal. Reuse the same key and prompt to inspect an uncertain outcome. For a persistent child in the caller's tree, use exactly one of addressableKey or childRunId. The default 'queue' mode waits for its next turn, and 'steer' queues if the running turn cannot accept it. Input is saved before dispatch. Different input under the same key is refused. Flow children require their own continuation. Returns { childRunId, messageId, status, messageState, delivery }.",

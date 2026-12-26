@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import type { FlowMetadata } from "@/lib/config.schema";
+import type { ReactElement } from "react";
 import type { Root } from "react-dom/client";
 
 import { act, createElement } from "react";
@@ -11,6 +11,9 @@ import {
   FlowMetadataForm,
   type FlowMetadataFormLabels,
 } from "@/components/flows/node-form/flow-metadata-form";
+import { NodeSideForm } from "@/components/flows/node-form/node-side-form";
+import { nodeSchema } from "@/lib/config.schema";
+import { buildNodeSideFormLabels } from "@/lib/flows/node-side-form-labels";
 
 const LABELS: FlowMetadataFormLabels = {
   heading: "Flow properties",
@@ -44,11 +47,7 @@ const roots: Root[] = [];
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-function render(props: {
-  metadata: FlowMetadata | undefined;
-  readOnly?: boolean;
-  onChange: (next: FlowMetadata) => void;
-}): HTMLDivElement {
+function mount(element: ReactElement): HTMLDivElement {
   const container = document.createElement("div");
 
   document.body.appendChild(container);
@@ -56,10 +55,16 @@ function render(props: {
 
   roots.push(root);
   act(() => {
-    root.render(createElement(FlowMetadataForm, { labels: LABELS, ...props }));
+    root.render(element);
   });
 
   return container;
+}
+
+function render(
+  props: Omit<Parameters<typeof FlowMetadataForm>[0], "labels">,
+): HTMLDivElement {
+  return mount(createElement(FlowMetadataForm, { labels: LABELS, ...props }));
 }
 
 function click(element: Element): void {
@@ -92,6 +97,30 @@ afterEach(() => {
 });
 
 describe("FlowMetadataForm", () => {
+  it("retains unsupported repair defaults read-only alongside editable metadata", () => {
+    const container = render({
+      engineMin: "3.17.0",
+      metadata: {},
+      defaults: { output_repair: { enabled: true, max_turns: 4 } },
+      onChange: vi.fn(),
+      onDefaultsChange: vi.fn(),
+    });
+
+    expect(
+      container.querySelector(
+        '[data-testid="flow-defaults-output-repair-enabled"] button:disabled',
+      ),
+    ).not.toBeNull();
+    expect(
+      container.querySelector<HTMLInputElement>(
+        '[data-testid="flow-defaults-output-repair-max-turns"] input:disabled',
+      )?.value,
+    ).toBe("4");
+    expect(
+      container.querySelector('[data-testid="flow-meta-title"] input:enabled'),
+    ).not.toBeNull();
+  });
+
   it("renders existing metadata values", () => {
     const container = render({
       metadata: {
@@ -161,5 +190,175 @@ describe("FlowMetadataForm", () => {
     expect(
       container.querySelector('[data-testid="flow-meta-links-add"]'),
     ).toBeNull();
+  });
+});
+
+describe("Studio node engine compatibility", () => {
+  const labels = buildNodeSideFormLabels((key) => key);
+  const legacy = nodeSchema.parse({
+    id: "build",
+    type: "ai_coding",
+    action: { prompt: "Build" },
+    output: { produces: [{ id: "diff1", kind: "diff" }] },
+  });
+
+  it.each([
+    ["1.3.0", true],
+    ["1.4.0", false],
+  ] as const)(
+    "preserves session policies and respects their floor at %s",
+    (engineMin, locked) => {
+      render({
+        engineMin,
+        metadata: {},
+        defaults: { session_policy: "resume" },
+        onChange: vi.fn(),
+        onDefaultsChange: vi.fn(),
+      });
+      const node = nodeSchema.parse({
+        ...legacy,
+        session_policy: "resume",
+        rework: {
+          allowedTargets: ["build"],
+          workspacePolicies: ["keep"],
+          maxLoops: 1,
+          session_policy: "new_session",
+        },
+      });
+      const onChange = vi.fn();
+      const container = mount(
+        createElement(NodeSideForm, { engineMin, labels, node, onChange }),
+      );
+
+      for (const prefix of ["flow-defaults", "node", "node-rework"]) {
+        const button = document.querySelector<HTMLButtonElement>(
+          `[data-testid="${prefix}-session-policy"] button`,
+        );
+
+        expect(button?.disabled, prefix).toBe(locked);
+      }
+      const required = container.querySelector<HTMLInputElement>(
+        '[data-testid="node-output-required"] input',
+      );
+
+      act(() => required?.click());
+      expect(onChange).toHaveBeenCalledWith({
+        ...node,
+        output: { ...node.output, result: { required: true } },
+      });
+    },
+  );
+
+  it.each(["judge", "orchestrator"])(
+    "omits the unsupported node policy for %s",
+    (type) => {
+      const container = mount(
+        createElement(NodeSideForm, {
+          labels,
+          node: nodeSchema.parse({ ...legacy, type }),
+          engineMin: "3.18.0",
+          onChange: vi.fn(),
+        }),
+      );
+
+      expect(
+        container.querySelector('[data-testid="node-session-policy"]'),
+      ).toBeNull();
+    },
+  );
+
+  it("allows editing repair settings on a pathless output only from 3.18", () => {
+    const onChange = vi.fn();
+    const props = { labels, node: legacy, onChange };
+    const before = mount(
+      createElement(NodeSideForm, { ...props, engineMin: "3.17.0" }),
+    );
+
+    expect(
+      before.querySelector('[data-testid="node-output-repair-enabled"]'),
+    ).toBeNull();
+    expect(
+      before.querySelector('[data-testid="node-output-changes-required"]'),
+    ).toBeNull();
+
+    const supported = mount(
+      createElement(NodeSideForm, { ...props, engineMin: "3.18.0" }),
+    );
+    const changes = supported.querySelector<HTMLInputElement>(
+      '[data-testid="node-output-changes-required"] input',
+    );
+
+    act(() => changes?.click());
+    expect(onChange).toHaveBeenCalledWith({
+      ...legacy,
+      output: { ...legacy.output, changes: { required: true } },
+    });
+  });
+
+  it("keeps existing repair settings visible but locked below 3.18", () => {
+    const node = nodeSchema.parse({
+      ...legacy,
+      output: { repair: { enabled: true, max_turns: 3 } },
+    });
+    const onChange = vi.fn();
+    const container = mount(
+      createElement(NodeSideForm, {
+        labels,
+        node,
+        engineMin: "3.17.0",
+        onChange,
+      }),
+    );
+
+    expect(
+      container.querySelector(
+        '[data-testid="node-output-repair-enabled"] button:disabled',
+      ),
+    ).not.toBeNull();
+    expect(
+      container.querySelector<HTMLInputElement>(
+        '[data-testid="node-output-repair-max-turns"] input:read-only',
+      )?.value,
+    ).toBe("3");
+    const changes = container.querySelector<HTMLInputElement>(
+      '[data-testid="node-output-changes-required"] input',
+    );
+
+    expect(changes?.disabled).toBe(true);
+    act(() => changes?.click());
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("locks a retained reviewer session override without disabling other rework fields", () => {
+    const node = nodeSchema.parse({
+      id: "review",
+      type: "human",
+      settings: { decisions: ["approve", "reject"] },
+      rework: {
+        allowedTargets: ["build"],
+        workspacePolicies: ["keep"],
+        maxLoops: 1,
+        allow_session_override: true,
+      },
+    });
+    const container = mount(
+      createElement(NodeSideForm, {
+        labels,
+        node,
+        engineMin: "3.17.0",
+        onChange: vi.fn(),
+      }),
+    );
+
+    expect(
+      container.querySelector(
+        '[data-testid="node-rework-allow-session-override"] input:checked:disabled',
+      ),
+    ).not.toBeNull();
+    expect(
+      container.querySelector(
+        '[data-testid="node-rework-max-loops"] input:read-write',
+      ),
+    ).not.toBeNull();
   });
 });
