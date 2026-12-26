@@ -5485,7 +5485,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
     }
   }, 180_000);
 
-  it("IT-EDGE-ISO-23 enforces separate company and project grants, independent Triager and downstream Flow placement, isolation policy non-borrowing, stale ACK refusal, and revoked company grant refusal", async () => {
+  it("IT-EDGE-ISO-23 enforces separate company and project grants, independent company specialist and interactive project Flow placement, isolation policy non-borrowing, stale ACK refusal, and revoked company grant refusal", async () => {
     try {
       const webOrigin = "https://maister.example.test";
 
@@ -5668,7 +5668,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         expiresAt: new Date(Date.now() + 180_000),
       });
 
-      // 1a. Refuses project-only authority for company Triager placement.
+      // 1a. Refuses project-only authority for company specialist placement.
       expect(
         await isHostGrantedToCompany(db, companyId, pairB.hostId),
       ).toBe(false);
@@ -5747,7 +5747,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         requireAppliedCompanyBinding(db, pairA.hostId, companyId),
       ).resolves.toMatchObject({ companyId });
 
-      // Activate isolation admission in prepare -> active before reserving Triager Run so isolation capture runs.
+      // Activate isolation admission in prepare -> active before reserving specialist Run so isolation capture runs.
       await db.transaction(async (tx) => {
         await tx.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
         await tx
@@ -5760,18 +5760,18 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
           .where(eq(platformRuntimeSettings.id, "singleton"));
       });
 
-      // 2. Place Triager on Host A with company authority and verify emptyDirectory isolation snapshot.
+      // 2. Place specialist on Host A with company authority and verify emptyDirectory isolation snapshot.
       const hostsA = createExecutionHosts({
         db,
         transport: pairA.transport,
       });
-      const triagerAssign = await coPkg.createAssignment();
-      const triagerRun = await reserveCompanyAgentRun(
+      const specialistAssign = await coPkg.createAssignment();
+      const specialistRun = await reserveCompanyAgentRun(
         db as never,
         taskAdminId,
         {
           companyId,
-          assignmentId: triagerAssign.assignmentId,
+          assignmentId: specialistAssign.assignmentId,
           assignmentRevision: 1,
           inputRevision: 1,
           bindingId: coPkg.bindingId,
@@ -5780,27 +5780,27 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         },
         hostsA,
       );
-      const [triagerAssignRow] = await db
+      const [specialistAssignRow] = await db
         .select({ executionHostId: executionAssignments.executionHostId })
         .from(executionAssignments)
-        .where(eq(executionAssignments.runId, triagerRun.runId));
+        .where(eq(executionAssignments.runId, specialistRun.runId));
 
-      expect(triagerAssignRow?.executionHostId).toBe(pairA.hostId);
-      const [triagerRunRow] = await db
+      expect(specialistAssignRow?.executionHostId).toBe(pairA.hostId);
+      const [specialistRunRow] = await db
         .select({
           isolationCaptureVersion: runs.isolationCaptureVersion,
           isolationDecisions: runs.isolationDecisions,
         })
         .from(runs)
-        .where(eq(runs.id, triagerRun.runId));
+        .where(eq(runs.id, specialistRun.runId));
 
-      expect(triagerRunRow?.isolationCaptureVersion).toBe(1);
-      expect(triagerRunRow?.isolationDecisions?.slots[0]).toMatchObject({
+      expect(specialistRunRow?.isolationCaptureVersion).toBe(1);
+      expect(specialistRunRow?.isolationDecisions?.slots[0]).toMatchObject({
         required: false,
         policy: { workspace: "none", network: "none", hardLimits: [] },
       });
 
-      // 3. Downstream Flow cannot borrow Host A's company grant; it places independently onto Host B with project authority.
+      // 3. Project authority places an interactive Flow on Host B without borrowing Host A's company grant.
       mockedAuthState.actor = {
         id: taskAdminId,
         email: "edge-iso-23-admin@example.test",
@@ -5870,7 +5870,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       ).toBe(false);
 
       // 4. Under active required project isolation policy, downstream Flow on unisolated Host B refuses
-      //    without borrowing company Host A, while optional emptyDirectory company Triager still admits on Host A.
+      //    without borrowing company Host A, while optional emptyDirectory company specialist still admits on Host A.
       await db.transaction(async (tx) => {
         await tx.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
         await tx
@@ -5924,13 +5924,13 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         details: { reason: "launch_isolation_unavailable" },
       });
 
-      const triagerAssign2 = await coPkg.createAssignment();
-      const triagerRun2 = await reserveCompanyAgentRun(
+      const specialistAssign2 = await coPkg.createAssignment();
+      const specialistRun2 = await reserveCompanyAgentRun(
         db as never,
         taskAdminId,
         {
           companyId,
-          assignmentId: triagerAssign2.assignmentId,
+          assignmentId: specialistAssign2.assignmentId,
           assignmentRevision: 1,
           inputRevision: 1,
           bindingId: coPkg.bindingId,
@@ -5940,7 +5940,7 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         hostsA,
       );
 
-      expect(triagerRun2.runId).toBeTruthy();
+      expect(specialistRun2.runId).toBeTruthy();
     } finally {
       await pairs.disposeAsync();
     }

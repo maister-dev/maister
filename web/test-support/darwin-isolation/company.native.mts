@@ -1,17 +1,15 @@
-import type { Pool } from "pg";
 import type { Db } from "@/lib/execution-host/db";
-import type { RemoteOperationalHostPair } from "@/test-support/remote-operational";
 
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
-import { lstat, rm, writeFile } from "node:fs/promises";
+import { lstat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 
 import { enrollmentProofBytes, parseEnrollmentInvitation } from "../../../runtime/execution-host-enrollment";
 import { withNativeBoardHost } from "./board-host.mts";
-import { verifyNativeRetirement } from "./retirement.mts";
+import { verifyNativeRetirement, waitForNativeRunEvents } from "./retirement.mts";
 
 import { POST as archiveRunRoute } from "@/app/api/runs/[runId]/archive/route";
 import { GET as getRunIsolationRoute } from "@/app/api/runs/[runId]/isolation/route";
@@ -19,7 +17,6 @@ import { GET as getTaskLaunchOptionsRoute } from "@/app/api/task-launch-intents/
 import { POST as createTaskLaunchIntentRoute } from "@/app/api/task-launch-intents/route";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { reserveCompanyAgentRun } from "@/lib/agents/company-agent-launch";
-import { settlePendingOperationalFailureInTx } from "@/lib/agents/operational-remote-launch";
 import {
   companies,
   companyGrants,
@@ -66,7 +63,7 @@ import {
   bindingDigest as projectBindingDigest,
   projectSource,
 } from "@/lib/execution-host/project-bindings";
-import { disposeOperationalRun } from "@/lib/gc/operational-disposition";
+import { recoverWorkspacePreparation } from "@/lib/execution-host/workspace-prepare-delivery";
 import { evaluateSpaceReferenceAccess } from "@/lib/spaces/access";
 import {
   listSpaceRepositoryTree,
@@ -74,19 +71,19 @@ import {
 } from "@/lib/spaces/repository-sources";
 import { issueSpaceLibrarianTurnToken } from "@/lib/spaces/turn-authority";
 import { COMPANY_ACTIONS } from "@/lib/company/types";
-import { dispatchTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
 import {
   TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE,
   TASK_LAUNCH_V2_MEDIA_TYPE,
 } from "@/lib/tasks/launch-v2-receipt";
-import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
+import { insertExistingTask } from "@/test-support/existing-task";
 import { git } from "@/test-support/git-fixture";
-import { seedOfflineAgentProject } from "@/test-support/offline-agent-admission";
+import { installOfflineFlow } from "@/test-support/offline-flow";
 import {
   grantAndBindCompanyHost,
   seedCompanySpecialistPackage,
 } from "@/test-support/remote-company";
 import { startRemoteOperationalHostPair } from "@/test-support/remote-operational";
+import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
 
 const sessionState = vi.hoisted(() => ({
   db: null as Db | null,
@@ -106,34 +103,7 @@ vi.mock("@/lib/db/client", async (importOriginal) => {
   };
 });
 
-function poolConnectionFromDb(db: Db): { pool: Pool; databaseUrl: string } {
-  const pool = (
-    db as unknown as {
-      $client: Pool & {
-        options?: {
-          connectionString?: string;
-          host?: string;
-          port?: number;
-          user?: string;
-          password?: string;
-          database?: string;
-        };
-      };
-    }
-  ).$client;
-  const opts = pool.options ?? {};
-  if (opts.connectionString) {
-    return { pool, databaseUrl: opts.connectionString };
-  }
-  const user = encodeURIComponent(opts.user ?? "postgres");
-  const password = opts.password ? `:${encodeURIComponent(opts.password)}` : "";
-  const host = opts.host ?? "localhost";
-  const port = opts.port ?? 5432;
-  const database = opts.database ?? "postgres";
-  return { pool, databaseUrl: `postgres://${user}${password}@${host}:${port}/${database}` };
-}
-
-async function seedCompanyTriagerWorkspace(
+async function seedCompanySpecialistWorkspace(
   db: Db,
   userId: string,
 ): Promise<{
@@ -248,15 +218,29 @@ async function seedEnrolledOutboundHost(
 }
 
 it(
-  "T36 cross-owner Triager places on company authority, emits downstream Flow onto Darwin native host B with project authority, enforces Space repo_read permissions, and performs targeted disposal",
+  "T36 reserves an unprotected company specialist on A and independently runs a user-launched protected Flow on Darwin B, enforcing Space access and targeted disposal",
   async () => {
-    const pairs: RemoteOperationalHostPair[] = [];
-    const cleanupDirs: string[] = [];
     try {
       await withNativeBoardHost(
-        "darwin_company_t36_triager",
-        seedOfflineAgentProject,
-        async ({ db, root, project, host, executionHostId }) => {
+        "darwin_company_t36_specialist",
+        async (database, root) => {
+          const project = await seedTaskLaunchFixture(database, root);
+          const taskId = randomUUID();
+          await insertExistingTask(database.db, {
+            id: taskId,
+            projectId: project.projectId,
+            number: 1,
+            attemptNumber: 1,
+            title: "T36 project Flow",
+            prompt: "Edit the assigned file.",
+            qualificationMode: "required",
+          });
+          const flowRevisionId = await installOfflineFlow(database.db, root, project.flowId);
+          return { ...project, taskId, flowRevisionId, pool: database.pool, databaseUrl: database.databaseUrl };
+        },
+        async ({ db, root, project, host, executionHostId, runUntilReview }) => {
+          await using resources = new AsyncDisposableStack();
+          const { taskId, flowRevisionId, pool, databaseUrl } = project;
           sessionState.db = db;
           sessionState.userId = project.userId;
 
@@ -266,20 +250,18 @@ it(
           await git(project.repo, "add", "--", host.offlineEditPath);
           await git(project.repo, "commit", "-qm", "t36 offline fixture");
 
-          const { companyId } = await seedCompanyTriagerWorkspace(
+          const { companyId, runnerId } = await seedCompanySpecialistWorkspace(
             db,
             project.userId,
           );
           const coPkg = await seedCompanySpecialistPackage({
             db,
             companyId,
+            runnerId,
             actorId: project.userId,
           });
-          const runnerId = coPkg.runnerId;
-          cleanupDirs.push(coPkg.tmpDir);
 
           // Host A (enrolled WSS company host) vs Host B (`executionHostId`, Darwin native Seatbelt host with project grant ONLY)
-          const { pool, databaseUrl } = poolConnectionFromDb(db);
           const webOrigin = "https://maister.example.test";
           vi.stubEnv("AUTH_URL", webOrigin);
           vi.stubEnv("MAISTER_API_BASE_URL", webOrigin);
@@ -297,7 +279,7 @@ it(
               MAISTER_MCP_FACADE_ARGS: "--version",
             },
           });
-          pairs.push(pairA);
+          resources.defer(() => pairA.close());
 
           // 1a. Refuses project-only grant (enrolled outbound host has executionHostProjectGrants only, no company grant;
           //     Darwin native Seatbelt host B also has no company grant)
@@ -406,13 +388,13 @@ it(
             requireAppliedCompanyBinding(db, pairA.hostId, companyId),
           ).resolves.toMatchObject({ companyId });
           const hostsA = createExecutionHosts({ db, transport: pairA.transport });
-          const triagerAssign = await coPkg.createAssignment();
-          const triagerRun = await reserveCompanyAgentRun(
+          const specialistAssign = await coPkg.createAssignment();
+          const specialistRun = await reserveCompanyAgentRun(
             db,
             project.userId,
             {
               companyId,
-              assignmentId: triagerAssign.assignmentId,
+              assignmentId: specialistAssign.assignmentId,
               assignmentRevision: 1,
               inputRevision: 1,
               bindingId: coPkg.bindingId,
@@ -421,29 +403,29 @@ it(
             },
             hostsA,
           );
-          const [triagerAssignRow] = await db
+          const [specialistAssignRow] = await db
             .select({ executionHostId: executionAssignments.executionHostId })
             .from(executionAssignments)
-            .where(eq(executionAssignments.runId, triagerRun.runId));
-          expect(triagerAssignRow?.executionHostId).toBe(pairA.hostId);
-          const [triagerRunRow] = await db
+            .where(eq(executionAssignments.runId, specialistRun.runId));
+          expect(specialistAssignRow?.executionHostId).toBe(pairA.hostId);
+          const [specialistRunRow] = await db
             .select({
               isolationCaptureVersion: runs.isolationCaptureVersion,
               isolationDecisions: runs.isolationDecisions,
             })
             .from(runs)
-            .where(eq(runs.id, triagerRun.runId));
-          expect(triagerRunRow?.isolationCaptureVersion).toBe(1);
-          expect(triagerRunRow?.isolationDecisions?.slots[0]).toMatchObject({
+            .where(eq(runs.id, specialistRun.runId));
+          expect(specialistRunRow?.isolationCaptureVersion).toBe(1);
+          expect(specialistRunRow?.isolationDecisions?.slots[0]).toMatchObject({
             required: false,
             policy: { workspace: "none", network: "none", hardLimits: [] },
           });
 
-          // 2. Downstream Flow emitted onto Darwin native Host B with project authority (NO company grant on B)
+          // 2. A separate interactive launch uses only the project authority on Host B.
           const placement = { kind: "pinned", executionHostId } as const;
           const query = new URLSearchParams({
-            taskId: project.taskId,
-            ...project.selection,
+            taskId,
+            flowId: project.flowId,
             placement: placement.kind,
             executionHostId,
           });
@@ -470,8 +452,8 @@ it(
                 "Idempotency-Key": randomUUID(),
               },
               body: JSON.stringify({
-                taskId: project.taskId,
-                ...project.selection,
+                taskId,
+                flowId: project.flowId,
                 placement,
                 expectedTaskRevision: optionsSnap.taskRevision,
                 expectedSettingsToken: optionsSnap.settingsToken,
@@ -480,46 +462,60 @@ it(
           );
           expect(intentRes.status).toBe(202);
           const { requestId } = (await intentRes.json()) as { requestId: string };
-          await reconcilePendingTaskLaunchSources(db);
-          const dispatched = await dispatchTaskLaunchIntent(db, requestId);
-          expect(dispatched).toMatchObject({ state: "run_bound" });
 
+          // Losing the grant before the first effect must settle the reservation
+          // without delivering a workspace command or borrowing Host B's authority.
+          const [prepare] = await db.select().from(executionCommands).where(and(
+            eq(executionCommands.runId, specialistRun.runId),
+            eq(executionCommands.kind, "workspace.prepare"),
+          ));
+          expect(prepare).toMatchObject({ state: "queued", executionHostId: pairA.hostId });
+          await revokeCompanyHostGrant(db, {
+            hostId: pairA.hostId,
+            companyId,
+            actorId: project.userId,
+            expectedRevision: grantOnA!.revision,
+          });
+          await expect(
+            recoverWorkspacePreparation(db, prepare!, pairA.transport, new Date()),
+          ).rejects.toMatchObject({ details: { reason: "company_host_grant_required" } });
+          const [settled] = await db
+            .select({
+              status: runs.status,
+              state: executionCommands.state,
+              transport: executionCommands.transportState,
+              removedAt: workspaces.removedAt,
+            })
+            .from(runs)
+            .innerJoin(executionCommands, eq(executionCommands.runId, runs.id))
+            .innerJoin(workspaces, eq(workspaces.runId, runs.id))
+            .where(eq(executionCommands.id, prepare!.id));
+          expect(settled).toMatchObject({
+            status: "Failed", state: "failed", transport: "not_sent", removedAt: expect.any(Date),
+          });
+
+          const flowRunId = await runUntilReview(requestId);
           const [intentRow] = await db
             .select()
             .from(taskLaunchIntents)
             .where(eq(taskLaunchIntents.id, requestId));
-          const flowRunId = intentRow!.runId!;
-
-          // Drive native Host B until workspace exists and run reaches Review/Done
-          let flowCheckout = "";
-          await vi.waitUntil(
-            async () => {
-              const [ws] = await db
-                .select()
-                .from(workspaces)
-                .where(eq(workspaces.runId, flowRunId));
-              if (ws?.executionWorkspaceId) {
-                flowCheckout = host.checkoutPath(ws.executionWorkspaceId);
-              }
-              const [run] = await db
-                .select({ status: runs.status })
-                .from(runs)
-                .where(eq(runs.id, flowRunId));
-              if (
-                flowCheckout &&
-                (run?.status === "Done" || run?.status === "Review")
-              ) {
-                return true;
-              }
-              await dispatchTaskLaunchIntent(db, requestId);
-              return false;
-            },
-            { timeout: 30_000, interval: 150 },
-          );
+          expect(intentRow).toMatchObject({
+            taskId,
+            principalKind: "session_user",
+            basis: { kind: "manual", userId: project.userId },
+            settingsSnapshot: { kind: "flow", flowId: project.flowId, flowRevisionId },
+          });
+          const [workspace] = await db
+            .select()
+            .from(workspaces)
+            .where(eq(workspaces.runId, flowRunId));
+          expect(workspace?.executionHostId).toBe(executionHostId);
+          if (!workspace?.executionWorkspaceId) throw new Error("Missing project Flow checkout");
+          const flowCheckout = host.checkoutPath(workspace.executionWorkspaceId);
           expect(
             await isHostGrantedToCompany(db, companyId, executionHostId),
           ).toBe(false);
-          // 4a. Create sibling checkout on Host B before targeted disposal, then settle & dispose Triager run
+          // Archive must preserve the sibling checkout on Host B.
           const siblingCheckout = join(root, "sibling-checkout");
           await git(
             project.repo,
@@ -532,55 +528,7 @@ it(
           );
           expect((await lstat(siblingCheckout)).isDirectory()).toBe(true);
 
-          await db.transaction((tx) =>
-            settlePendingOperationalFailureInTx(tx, {
-              runId: triagerRun.runId,
-              status: "Failed",
-              reason: "t36_triager_cleanup",
-            }),
-          );
-          // Drain Triager events around disposal so pairA settles cleanly before Host B's retirement check
-          const stopTriagerPump = new AbortController();
-          const triagerPump = (async () => {
-            while (!stopTriagerPump.signal.aborted) {
-              await pairA.drainEvents(triagerRun.runId).catch(() => {});
-              await new Promise((r) => setTimeout(r, 40));
-            }
-          })();
-          let disposed: Awaited<ReturnType<typeof disposeOperationalRun>>;
-          try {
-            disposed = await disposeOperationalRun(triagerRun.runId, {
-              db,
-              hosts: hostsA,
-              transport: pairA.transport,
-            });
-          } finally {
-            stopTriagerPump.abort();
-            await triagerPump;
-          }
-          expect(["released", "skipped"]).toContain(disposed);
-          const [triagerRunAfter] = await db
-            .select({ status: runs.status })
-            .from(runs)
-            .where(eq(runs.id, triagerRun.runId));
-          expect(triagerRunAfter?.status).toBe("Failed");
-          await db
-            .update(executionCommands)
-            .set({
-              state: "failed",
-              completedAt: new Date(),
-              lastError: { reason: "t36_triager_disposed" },
-            })
-            .where(
-              and(
-                eq(executionCommands.runId, triagerRun.runId),
-                inArray(executionCommands.state, [
-                  "queued",
-                  "delivering",
-                  "accepted",
-                ]),
-              ),
-            );
+          expect((await lstat(flowCheckout)).isDirectory()).toBe(true);
           await verifyNativeRetirement(db, host, flowRunId);
 
           // Verify GET /api/runs/{flowRunId}/isolation reports verified Darwin Seatbelt isolation
@@ -761,7 +709,8 @@ it(
             ),
           ).toBe(false);
 
-          // 4b. Targeted disposal removes Flow checkout while leaving sibling checkout untouched
+          // 4. Targeted disposal removes Flow checkout while leaving sibling checkout untouched
+          await waitForNativeRunEvents(db, flowRunId, executionHostId, host.nextRuntimeEventPosition());
           const archRes = await archiveRunRoute(
             new Request(`http://localhost/api/runs/${flowRunId}/archive`, {
               method: "POST",
@@ -779,12 +728,6 @@ it(
       sessionState.db = null;
       sessionState.userId = "";
       setDefaultTransportForTests(null);
-      while (pairs.length > 0) {
-        await pairs.pop()!.close().catch(() => {});
-      }
-      for (const dir of cleanupDirs) {
-        await rm(dir, { recursive: true, force: true }).catch(() => {});
-      }
     }
   },
   180_000,

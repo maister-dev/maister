@@ -7,7 +7,7 @@ import { cp, mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import {
   afterAll,
   beforeAll,
@@ -2103,7 +2103,7 @@ Hold slot briefly.
       "main",
       `Implement B->C feature\n${t1FixtureLine}`,
     );
-    const launchedBC = await launchAgentRun({
+    const triagerLaunch = {
       agentId: "core:triager",
       projectId: project.id,
       taskId: taskBC.id,
@@ -2111,8 +2111,27 @@ Hold slot briefly.
       launchOverrideRunnerId: claudeRunnerId,
       placement: { kind: "pinned", executionHostId: hostB.hostId },
       trigger: { source: "manual" },
-      db,
-    });
+    } as const;
+    // A task-bound remote Triager cannot run with required isolation. Prove refusal
+    // before exercising automatic qualification under the supported policy.
+    const rollback = new Error("Discard required isolation policy");
+    await expect(db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL maister.isolation_writer='v1'`);
+      await tx.update(platformRuntimeSettings).set({ isolationAdmissionState: "active" })
+        .where(eq(platformRuntimeSettings.id, "singleton"));
+      await tx.update(projects).set({
+        isolationRevision: 1n,
+        isolationPolicy: { required: true, network: "none" },
+      }).where(eq(projects.id, project.id));
+      await expect(launchAgentRun({ ...triagerLaunch, db: tx })).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "launch_isolation_unavailable" },
+      });
+      expect(await tx.select({ id: runs.id }).from(runs).where(eq(runs.taskId, taskBC.id))).toEqual([]);
+      expect(await tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.projectId, project.id))).toEqual([]);
+      throw rollback;
+    })).rejects.toBe(rollback);
+    const launchedBC = await launchAgentRun({ ...triagerLaunch, db });
     const triagerRunId = "runId" in launchedBC ? launchedBC.runId : "";
     await driveRemotePreparation(db, hostB, triagerRunId, 25_000);
 
@@ -2188,9 +2207,14 @@ Hold slot briefly.
     });
     expect(promo2.promotedRunId).toBe(triagerRunId);
     const [p2Row] = await db
-      .select({ executionAssignmentId: runs.executionAssignmentId })
+      .select({
+        executionAssignmentId: runs.executionAssignmentId,
+        executionHostId: executionAssignments.executionHostId,
+      })
       .from(runs)
+      .innerJoin(executionAssignments, eq(runs.executionAssignmentId, executionAssignments.id))
       .where(eq(runs.id, triagerRunId));
+    expect(p2Row?.executionHostId).toBe(hostB.hostId);
 
     // Issue Triager's run token & submit candidate qualification (mirrors MCP triage_set -> ext API)
     const runToken = await issueAgentRunToken({
@@ -2224,6 +2248,9 @@ Hold slot briefly.
       preparedCandidate.apply(tx as unknown as Db),
     );
     expect(candidateReceipt.publicationState).toBe("candidate");
+    const launchRequests = () => db.select().from(taskLaunchRequests)
+      .where(eq(taskLaunchRequests.taskId, taskBC.id));
+    expect(await launchRequests()).toEqual([]);
 
     // Write confirmed operational_v1 result referencing candidate.id, then run resumed turn 2!
     await writeFile(
@@ -2262,20 +2289,59 @@ Hold slot briefly.
     expect(acceptedTask?.triageStatus).toBe("triaged");
     expect(acceptedTask?.launchMode).toBe("auto");
 
-    // Verify B22: enqueueQualifiedAutomaticTaskLaunch returned explicit v2 enqueue result (and idempotently re-returns it!)
+    const qualifications = await db.select().from(taskQualifications)
+      .where(eq(taskQualifications.taskId, taskBC.id));
+    expect(qualifications).toMatchObject([{
+      id: candidateReceipt.qualificationId,
+      authorKind: "agent_run",
+      authorRunId: triagerRunId,
+      originalRunId: triagerRunId,
+      authorTokenId: runToken.tokenId,
+      publicationState: "accepted",
+      evidenceSha: headSha,
+    }]);
+
+    // Finalization must enqueue the request itself, before any explicit replay.
+    const requests = await launchRequests();
+    expect(requests).toMatchObject([{
+      id: expect.any(String),
+      principalKind: "system",
+      principalId: "scheduler",
+      operation: "launch",
+      requestKey: `qualification:${candidateReceipt.qualificationId}:attempt:${acceptedTask!.attemptNumber}`,
+      policyKind: "pinned",
+      policyHostId: hostC.hostId,
+    }]);
     const autoEnqueued = await enqueueQualifiedAutomaticTaskLaunch(db, taskBC.id);
-    expect(autoEnqueued).not.toBeNull();
-    expect(autoEnqueued?.basis).toBe("automatic");
+    expect(autoEnqueued).toMatchObject({ basis: "automatic", intentId: requests[0]!.id });
+    expect(await launchRequests()).toHaveLength(1);
 
     // Reconcile pending source on Host C -> promotes to taskLaunchIntents -> dispatches Flow Run on Host C!
     await reconcilePendingTaskLaunchSources(db);
     await reconcileTaskLaunchIntents(db);
-    const [flowIntent] = await db
+    const flowIntents = await db
       .select()
       .from(taskLaunchIntents)
       .where(eq(taskLaunchIntents.taskId, taskBC.id));
-    expect(flowIntent).toBeTruthy();
-    expect(flowIntent?.runId).toBeTruthy();
+    expect(flowIntents).toMatchObject([{
+      id: requests[0]!.id,
+      runId: expect.any(String),
+      launchSource: "scheduler",
+      basis: { kind: "automatic", qualificationId: candidateReceipt.qualificationId, evidenceSha: headSha },
+      settingsSnapshot: { kind: "flow", flowId },
+    }]);
+    const [flowIntent] = flowIntents;
+    const flowRuns = await db.select().from(runs)
+      .where(and(eq(runs.taskId, taskBC.id), eq(runs.runKind, "flow")));
+    expect(flowRuns).toMatchObject([{
+      id: flowIntent!.runId,
+      taskLaunchIntentId: flowIntent!.id,
+      taskAdmissionSnapshot: {
+        basis: "automatic",
+        qualificationId: candidateReceipt.qualificationId,
+        intentId: flowIntent!.id,
+      },
+    }]);
     const [downstreamFlowAssign] = await db
       .select()
       .from(executionAssignments)
@@ -2708,7 +2774,7 @@ Hold slot briefly.
     expect(successorRuns[0]?.taskQualificationSnapshot?.sha).toBe(headSha3);
   }, 240_000);
 
-  it("T36 places Triager on company authority (refusing project-only grant, stale delivery ACK, and revoked grant), emits downstream Flow onto independent project Host B, enforces Space repo_read permissions, and performs targeted disposal", async () => {
+  it("T36 independently places a company specialist on A and a user-qualified project Flow on B, enforces grants and Space repo_read, and disposes only the targeted checkout", async () => {
     const db = database.db as unknown as Db;
     const origin = await ensureEnrollmentOrigin();
     const { barePath, workPath, headSha } = await createBareOriginWithMain("t36-triager-cross-owner");
@@ -2904,7 +2970,7 @@ Hold slot briefly.
         reason: "company_host_grant_required",
       });
 
-      // Re-grant Host A with exact CAS revision, acknowledge current binding, and place company Triager on Host A
+      // Re-grant Host A, acknowledge the current binding, and place the company specialist.
       const grantA2 = await upsertCompanyHostGrant(db, {
         hostId: pairA.hostId,
         companyId,
@@ -2958,7 +3024,7 @@ Hold slot briefly.
         expectedRevision: coPrefRow?.rev ?? 1,
       });
 
-      const triagerRun = await reserveCompanyAgentRun(
+      const specialistRun = await reserveCompanyAgentRun(
         db as never,
         adminId,
         {
@@ -2972,22 +3038,22 @@ Hold slot briefly.
         },
         hostsA,
       );
-      const [triagerRunRow] = await db
+      const [specialistRunRow] = await db
         .select()
         .from(runs)
-        .where(eq(runs.id, triagerRun.runId));
-      expect(triagerRunRow?.companyId).toBe(companyId);
-      expect(triagerRunRow?.projectId).toBeNull();
-      const [triagerWs] = await db
+        .where(eq(runs.id, specialistRun.runId));
+      expect(specialistRunRow?.companyId).toBe(companyId);
+      expect(specialistRunRow?.projectId).toBeNull();
+      const [specialistWs] = await db
         .select()
         .from(workspaces)
-        .where(eq(workspaces.runId, triagerRun.runId));
-      expect(triagerWs).toMatchObject({
+        .where(eq(workspaces.runId, specialistRun.runId));
+      expect(specialistWs).toMatchObject({
         ownershipKind: "host_owned",
         executionHostId: pairA.hostId,
       });
 
-      // 3. Downstream Flow + sibling run place independently onto Host B with project authority (NOT Host A)
+      // 3. A user qualifies a separate project task for automatic delivery on Host B.
       const { flowId } = await seedFlow(db, downstreamProj.id, runnerId);
       const downstreamCore = await installOperationalCorePackage(db, downstreamProj.id);
       await downstreamCore.attachAgent("core:triager");
@@ -3009,7 +3075,7 @@ Hold slot briefly.
           qualification: qualificationFixture(),
         },
       });
-      await db.transaction((tx) => downstreamPrep.apply(tx as unknown as Db));
+      const userQualification = await db.transaction((tx) => downstreamPrep.apply(tx as unknown as Db));
       const autoEnqueued = await enqueueQualifiedAutomaticTaskLaunch(db, downstreamTask.id);
       expect(autoEnqueued).not.toBeNull();
       await reconcilePendingTaskLaunchSources(db);
@@ -3018,10 +3084,14 @@ Hold slot briefly.
         .select()
         .from(taskLaunchIntents)
         .where(eq(taskLaunchIntents.taskId, downstreamTask.id));
-      expect(flowIntent?.runId).toBeTruthy();
+      expect(flowIntent).toMatchObject({
+        basis: { kind: "automatic", qualificationId: userQualification.qualificationId },
+        settingsSnapshot: { kind: "flow", flowId },
+        runId: expect.any(String),
+      });
       const flowLaunch = { runId: flowIntent!.runId! };
 
-      // Assert downstream Flow placed independently onto Host B (project authority, NOT Host A)
+      // The project grant determines placement independently of the company grant.
       const [flowWsBefore] = await db
         .select()
         .from(workspaces)
@@ -3258,7 +3328,7 @@ Hold slot briefly.
         .set({ status: "completed", finishedAt: new Date() })
         .where(eq(spaceDiscussionTurns.id, viewerReader.turnId));
 
-      // 5. Targeted disposal disposes target operational checkout cleanly while keeping sibling & Triager intact
+      // 5. Targeted disposal preserves the sibling checkout.
       await db.transaction((tx) =>
         settlePendingOperationalFailureInTx(tx as never, {
           runId: targetLaunch.runId,
