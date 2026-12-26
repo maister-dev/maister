@@ -267,7 +267,11 @@ async function preparePinnedAdapter(
     source("../fixtures/seatbelt-mcp-initialize.mjs"),
   );
   const { adapter, binary: installedCodex } = await pinnedCodex();
-  const node = installedNode;
+  // Homebrew Node resolves its libraries relative to the installation.
+  // Stage standalone Node with the other binaries so the control can keep
+  // denying all reads and executable mappings under /Users, including nvm.
+  const homebrew = installedNode.startsWith("/opt/homebrew/");
+  const node = homebrew ? installedNode : join(root, "node");
   const binary = join(root, "codex");
   const mcp = join(root, "mcp.mjs");
 
@@ -277,13 +281,24 @@ async function preparePinnedAdapter(
   await Promise.all(
     [sqliteHome, tmp].map((path) => mkdir(path, { mode: 0o700 })),
   );
+  if (!homebrew) {
+    await copyFile(installedNode, node, constants.COPYFILE_FICLONE);
+    // Verify the staged binary before the direct and confined SQLite probes.
+    const { stdout } = await execute(node, ["--version"], {
+      cwd,
+      env: {},
+      timeout: 8_000,
+    });
+
+    assert.equal(stdout.trim(), process.version);
+  }
   await Promise.all([
     copyFile(adapter, adapterFile, constants.COPYFILE_FICLONE),
     copyFile(installedCodex, binary, constants.COPYFILE_FICLONE),
     copyFile(installedMcp, mcp, constants.COPYFILE_FICLONE),
   ]);
   await writeFile(config, configText, { mode: 0o600, flag: "wx" });
-  const homebrewGrants = installedNode.startsWith("/opt/homebrew/")
+  const homebrewGrants = homebrew
     ? await collectHomebrewReadGrants()
     : { readOnlyRoots: [], readFiles: [] };
   const profile = await prepareSeatbeltProfile({
@@ -698,7 +713,17 @@ enabled = false
           mode: { kind: "developer" },
           timeoutMs: routedScopeTimeoutMs,
         });
-        let stopRequested = false;
+        // MCP disconnect and explicit Stop can overlap. They must share the
+        // same launchd observation before dispose removes the fixture job.
+        let retirement: ReturnType<typeof child.waitForRetirement> | undefined;
+        const retireChild = (): ReturnType<typeof child.waitForRetirement> => {
+          if (!retirement) {
+            child.stop();
+            retirement = child.waitForRetirement(137);
+          }
+
+          return retirement;
+        };
         let failure: unknown;
         const mcpOwner = new AbortController();
         let finishMcp: Promise<void> | undefined;
@@ -785,11 +810,7 @@ enabled = false
                 stdin: facade.stdin,
                 stdout: facade.stdout,
                 async retire() {
-                  child.stop();
-                  await Promise.all([
-                    child.waitForRetirement(137),
-                    stopFacade?.(),
-                  ]);
+                  await Promise.all([retireChild(), stopFacade?.()]);
                 },
               },
               ownerSignal: mcpOwner.signal,
@@ -889,9 +910,7 @@ enabled = false
           // A connected ACP session is long-lived. Exercise the same control-channel
           // Stop as the owned offline adapter instead of waiting for stdin EOF.
           step = "verified launchd Stop";
-          child.stop();
-          stopRequested = true;
-          const receipt = await child.waitForRetirement(137);
+          const receipt = await retireChild();
 
           assert.equal(receipt.retired, true);
           assert.ok(
@@ -905,11 +924,10 @@ enabled = false
           throw error;
         } finally {
           await listener.close();
-          if (!stopRequested) child.stop();
           mcpOwner.abort();
           try {
             await Promise.all([
-              child.dispose(),
+              retireChild().finally(() => child.dispose()),
               stopFacade?.(),
               finishMcp?.catch((error: unknown) => {
                 if (
