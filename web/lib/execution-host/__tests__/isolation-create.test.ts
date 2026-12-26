@@ -6,7 +6,7 @@ import type { IsolationIntent } from "../../../../runtime/execution-isolation";
 import type { OperationalHostBaselineV3 } from "@/lib/run-results/operational-types";
 
 import { readFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -22,7 +22,7 @@ import {
   executionIsolationBindings,
   flowRevisions,
   operationalIntegrityObservations,
-  platformRuntimeSettings,
+  projectPackageAttachments,
   runs,
   runSessionIncarnations,
   runSessions,
@@ -35,6 +35,8 @@ import {
   readOfflineAdmission,
   readOperationalResume,
 } from "../session-isolation";
+import * as flowAuthority from "@/lib/execution-isolation/flow-authority";
+import * as preflight from "@/lib/execution-isolation/preflight";
 import { testRunnerSnapshot } from "@/lib/__tests__/runner-fixtures";
 import {
   isolationCapabilityDigest,
@@ -43,35 +45,6 @@ import {
 import { isolationPolicyDigest } from "../../../../runtime/isolation-access-policy";
 import { redactPayload } from "../redact";
 import { asCommandId, asExecutionWorkspaceId } from "../types";
-
-const flowAuthorityMock = vi.hoisted(() => ({
-  rereadTaskFlowIsolationAuthority: vi.fn(),
-}));
-const preflightMock = vi.hoisted(() => ({
-  requireProtectedRunnerReadiness: vi.fn(),
-}));
-
-vi.mock("@/lib/execution-isolation/flow-authority", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("@/lib/execution-isolation/flow-authority")>();
-
-  return {
-    ...actual,
-    rereadTaskFlowIsolationAuthority:
-      flowAuthorityMock.rereadTaskFlowIsolationAuthority,
-  };
-});
-
-vi.mock("@/lib/execution-isolation/preflight", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("@/lib/execution-isolation/preflight")>();
-
-  return {
-    ...actual,
-    requireProtectedRunnerReadiness:
-      preflightMock.requireProtectedRunnerReadiness,
-  };
-});
 
 const dialect = new PgDialect();
 
@@ -264,21 +237,17 @@ describe("protected session.create private journal", () => {
 });
 
 describe("readOfflineAdmission and readOperationalResume", () => {
-  const tempDirs: string[] = [];
-
-  afterEach(async () => {
+  afterEach(() => {
     vi.unstubAllEnvs();
-    vi.resetAllMocks();
-    await Promise.all(
-      tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
-    );
+    vi.restoreAllMocks();
   });
 
-  it("resolves flowPlatformMcp when a trailing human review node follows the ai_coding author node", async () => {
+  it("admits the pinned MCP author and refuses its trailing human review node", async ({ onTestFinished }) => {
     const dir = await mkdtemp(join(tmpdir(), "ms-flow-human-"));
 
-    tempDirs.push(dir);
-    const agentPath = join(dir, "author.md");
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    await mkdir(join(dir, "maister-agents"));
+    const agentPath = join(dir, "maister-agents", "author.md");
 
     await writeFile(
       agentPath,
@@ -393,25 +362,7 @@ describe("readOfflineAdmission and readOperationalResume", () => {
       model: payload.runner!.model,
     };
 
-    flowAuthorityMock.rereadTaskFlowIsolationAuthority.mockImplementation(
-      async (_db: unknown, _owner: unknown, options?: { platformMcp?: unknown }) => ({
-        authority: {
-          kind: "project",
-          ownerId: projectId,
-          authorityDigest: frozen.authorityDigest,
-          grants: options?.platformMcp ? { mcpIds: ["maister"] } : {},
-        },
-        workload: {
-          demand: { workspace: "worktree", network: "none" },
-        },
-        runner,
-        probeCount: 0,
-        commands: [{ nodeId: "prep", workload: "cli" }],
-        authorId: "author_step",
-        workspace: null,
-      }),
-    );
-    preflightMock.requireProtectedRunnerReadiness.mockResolvedValue(undefined);
+    vi.spyOn(preflight, "requireProtectedRunnerReadiness").mockResolvedValue(undefined);
 
     let currentStepId = "author_step";
 
@@ -443,14 +394,22 @@ describe("readOfflineAdmission and readOperationalResume", () => {
                 },
               ];
             }
-            if (table === platformRuntimeSettings) {
-              return [{ isolationPolicy: { mcpIds: ["maister"] } }];
-            }
             if (table === flowRevisions) {
               return [{ manifest }];
             }
             if (table === agents) {
-              return [{ id: "pkg:author", sourcePath: agentPath }];
+              return [{ id: "pkg:author", linkRevision: 1 }];
+            }
+            if (table === projectPackageAttachments) {
+              return [{
+                packageInstallId: "install-1",
+                installedPath: dir,
+                packageStatus: "Installed",
+                trustStatus: "trusted",
+                versionLabel: "v1",
+                resolvedRevision: "a".repeat(40),
+                manifest: null,
+              }];
             }
             if (table === executionHosts) {
               return [
@@ -480,6 +439,7 @@ describe("readOfflineAdmission and readOperationalResume", () => {
                   id: workspaceHandle,
                   generation: 1,
                   materializationGeneration: 1,
+                  preparationAssignmentId: assignmentId,
                   rowId: "ws-row-1",
                   branch: "main",
                   baseCommit: "a".repeat(40),
@@ -510,15 +470,38 @@ describe("readOfflineAdmission and readOperationalResume", () => {
       placementReason: "launch",
     } as unknown as ExecutionAssignment;
 
+    const platformMcp = await flowAuthority.resolveFlowNodePlatformMcp(fakeDb, {
+      projectId,
+      manifest,
+      platformPolicy: { mcpIds: ["maister"] },
+    });
+
+    expect(platformMcp).toMatchObject({
+      enabled: true,
+      askVersion: "2",
+      agentId: "pkg:author",
+      packageInstallId: "install-1",
+    });
+    const reread = vi.spyOn(flowAuthority, "rereadTaskFlowIsolationAuthority").mockResolvedValue({
+      authority: {
+        kind: "project",
+        ownerId: projectId,
+        authorityDigest: frozen.authorityDigest,
+        grants: platformMcp?.enabled ? { mcpIds: ["maister"] } : {},
+      },
+      workload: { demand: { workspace: "worktree", network: "none" } },
+      runner,
+      probeCount: 0,
+      commands: [{ nodeId: "prep", workload: "cli" }],
+      authorId: "author_step",
+      workspace: null,
+    });
     const admission = await readOfflineAdmission(fakeDb, assignment);
 
-    expect(flowAuthorityMock.rereadTaskFlowIsolationAuthority).toHaveBeenCalledWith(
-      fakeDb,
-      { kind: "run", id: runId },
-      { platformMcp: { enabled: true, askVersion: "2", agentId: "pkg:author" } },
-    );
+    expect(reread).toHaveBeenCalledWith(fakeDb, { kind: "run", id: runId });
     expect(admission).toMatchObject({
       source: { kind: "flow", stepId: "author_step" },
+      slot: { policy: { mcpIds: ["maister"] } },
       webOrigin: "https://board.example",
       target: {
         hostKey: fence.hostKey,
@@ -527,15 +510,11 @@ describe("readOfflineAdmission and readOperationalResume", () => {
     });
 
     currentStepId = "human_review";
-    flowAuthorityMock.rereadTaskFlowIsolationAuthority.mockClear();
+    reread.mockClear();
     await expect(readOfflineAdmission(fakeDb, assignment)).rejects.toMatchObject({
       details: { reason: "isolation_unavailable" },
     });
-    expect(flowAuthorityMock.rereadTaskFlowIsolationAuthority).toHaveBeenCalledWith(
-      fakeDb,
-      { kind: "run", id: runId },
-      undefined,
-    );
+    expect(reread).toHaveBeenCalledWith(fakeDb, { kind: "run", id: runId });
   });
 
   type ObservationRow = {

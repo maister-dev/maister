@@ -3,6 +3,8 @@ import type { NextRequest } from "next/server";
 import { getTableName } from "drizzle-orm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { GET } from "../route";
+
 import { MaisterError } from "@/lib/errors";
 import { LEGACY_STEPS_REFUSAL_MESSAGE } from "@/lib/flows/manifest-shape";
 
@@ -18,7 +20,7 @@ const REVISION_NEEDS_CAP_ID = "44444444-4444-4444-8444-444444444443";
 
 const mocks = vi.hoisted(() => ({
   requireActiveSession: vi.fn(),
-  requireProjectAction: vi.fn(),
+  requireProjectActionForUser: vi.fn(),
   getLatestFlowRun: vi.fn(),
   getOpenRelationBlockers: vi.fn(),
   listBranches: vi.fn(),
@@ -88,7 +90,7 @@ const fakeDb = {
 vi.mock("@/lib/authz", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/authz")>()),
   requireActiveSession: mocks.requireActiveSession,
-  requireProjectAction: mocks.requireProjectAction,
+  requireProjectActionForUser: mocks.requireProjectActionForUser,
 }));
 vi.mock("@/lib/acp-runners/declared-flow-runner", () => ({
   declaredFlowRunnerUnavailable: () => false,
@@ -184,8 +186,6 @@ function request(query: Record<string, string> = {}): NextRequest {
 }
 
 async function invoke(query: Record<string, string> = {}): Promise<Response> {
-  const { GET } = await import("../route");
-
   return GET(request(query));
 }
 
@@ -291,7 +291,6 @@ function consensusManifest(): Row {
 
 describe("consensus runner preview", () => {
   beforeEach(() => {
-    vi.resetModules();
     vi.clearAllMocks();
     seedBase();
     state.flow_revisions[0].manifest = consensusManifest();
@@ -462,16 +461,18 @@ describe("consensus runner preview", () => {
   it.each(["owner", "admin"])(
     "allows the %s to configure bindings without widening launch authorization",
     async (role) => {
-      mocks.requireProjectAction.mockResolvedValue({ role });
+      mocks.requireProjectActionForUser.mockResolvedValue({ role });
 
       const body = await (await invoke()).json();
 
       expect(body.canConfigureRunnerBindings).toBe(true);
-      expect(mocks.requireProjectAction).toHaveBeenCalledWith(
+      expect(mocks.requireProjectActionForUser).toHaveBeenCalledWith(
+        "user-1",
         PROJECT_ID,
         "launchRun",
+        fakeQueries,
       );
-      expect(mocks.requireProjectAction).toHaveBeenCalledTimes(1);
+      expect(mocks.requireProjectActionForUser).toHaveBeenCalledTimes(1);
     },
   );
 
@@ -602,7 +603,7 @@ function seedBase(): void {
     id: "user-1",
     role: "member",
   });
-  mocks.requireProjectAction.mockResolvedValue({ role: "member" });
+  mocks.requireProjectActionForUser.mockResolvedValue({ role: "member" });
   mocks.getLatestFlowRun.mockResolvedValue(null);
   mocks.getOpenRelationBlockers.mockResolvedValue(new Map());
   mocks.listBranches.mockResolvedValue(["main", "release"]);
@@ -610,7 +611,6 @@ function seedBase(): void {
 
 describe("GET /api/runs/launch-options per-session resolution (M42)", () => {
   beforeEach(() => {
-    vi.resetModules();
     vi.clearAllMocks();
     seedBase();
   });
@@ -945,7 +945,6 @@ describe("GET /api/runs/launch-options per-session resolution (M42)", () => {
 
 describe("GET /api/runs/launch-options — launchability (ADR-089)", () => {
   beforeEach(() => {
-    vi.resetModules();
     vi.clearAllMocks();
     seedBase();
     // Provider with no secret fields for these launchability-focused cases.
@@ -1130,7 +1129,7 @@ describe("GET /api/runs/launch-options — launchability (ADR-089)", () => {
     });
 
     seedBase();
-    mocks.requireProjectAction.mockRejectedValueOnce(
+    mocks.requireProjectActionForUser.mockRejectedValueOnce(
       new MaisterError("UNAUTHORIZED", "forbidden"),
     );
     const unauthorizedRes = await invoke();
