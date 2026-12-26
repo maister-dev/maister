@@ -3,7 +3,7 @@ import type { CommandEventPayloadV2 } from "../../runtime/command-evidence";
 
 import { parseCommandEventPayloadV2 } from "../../runtime/command-evidence";
 
-import { receiptToResponse } from "./command-receipts";
+import { receiptToResponse } from "./command-receipt-response";
 import { deterministicRuntimeEventId } from "./runtime-events";
 import { SupervisorError } from "./types";
 

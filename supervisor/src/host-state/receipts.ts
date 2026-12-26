@@ -478,6 +478,45 @@ function markUnconfirmedCreateReceipts(ctx: HostStateContext): void {
   }
 }
 
+/** A reservation replay reads the original request and wallet, even after body compaction. */
+function isProducerReservationReplay(
+  db: DatabaseSync,
+  row: CommandReceiptRow,
+  outputBindingCount: number,
+): boolean {
+  const existing = db
+    .prepare(
+      `SELECT r.kind = ? AND r.run_id = ? AND r.assignment_id = ? AND r.epoch = ?
+              AND r.host_session_id IS ? AND r.host_key IS ?
+              AND r.request_schema IS ? AND r.request_version = ? AND r.request_digest = ?
+              AND w.run_id = r.run_id AND w.assignment_id = r.assignment_id
+              AND w.assignment_epoch = r.epoch AND w.output_binding_count = ? AS matches
+       FROM command_receipts r LEFT JOIN runtime_event_wallets w ON w.wallet_id = r.command_id
+       WHERE r.command_id = ?`,
+    )
+    .get(
+      row.kind,
+      row.runId,
+      row.assignmentId,
+      row.epoch,
+      row.hostSessionId,
+      row.hostKey ?? null,
+      row.requestSchema ?? null,
+      row.requestVersion ?? 1,
+      row.requestDigest,
+      outputBindingCount,
+      row.commandId,
+    );
+
+  if (row.kind !== "session.create" || row.phase !== "accepted" || (existing && existing.matches !== 1))
+    throw new HostRuntimeEventError(
+      "command_invariant_conflict",
+      "Producer reservation requires the original accepted create request and wallet",
+    );
+
+  return existing !== undefined;
+}
+
 function assertFirstAcceptance(
   db: DatabaseSync,
   isolation: IsolationStore,
@@ -1231,6 +1270,7 @@ export function createReceiptsStore(
       );
     },
     reserveProducerReceipt(row, outputBindingCount) {
+      if (isProducerReservationReplay(db, row, outputBindingCount)) return;
       putReceipt(row, { kind: "producer", outputBindingCount });
     },
     bindProducerSession(walletId, hostSessionId) {
