@@ -13,7 +13,7 @@ import type { CommandEnvelope, CommandFence } from "./types";
 import { canonicalCommandJson } from "../../../runtime/command-json";
 import { parseIsolationIntent } from "../../../runtime/execution-isolation";
 
-import { createIntentError } from "./create-intent";
+import { createIntentError } from "./create-intent-contract";
 import { isolationCreateUnavailable } from "./session-isolation-predecessor";
 
 import {

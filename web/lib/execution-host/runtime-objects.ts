@@ -16,6 +16,7 @@ import { randomUUID, createHash } from "node:crypto";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
 import {
+  MAX_LOGICAL_OBJECT_BYTES,
   MAX_OBJECT_RESPONSE_BYTES,
   objectDigest,
   objectEtag,
@@ -49,7 +50,7 @@ import {
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { applicationLifecycle } from "@/lib/server-lifecycle";
 
-export const MAX_RUNTIME_OBJECT_BYTES = 26_214_400;
+export const MAX_RUNTIME_OBJECT_BYTES = MAX_LOGICAL_OBJECT_BYTES;
 
 export { deterministicRuntimeObjectId } from "../../../runtime/runtime-object-identity";
 

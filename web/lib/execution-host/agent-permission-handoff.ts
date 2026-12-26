@@ -28,7 +28,7 @@ import {
   permissionCheckpointOrder,
   isRejectedPermissionInputReceipt,
 } from "./permission-handoff-evidence";
-import { matchesStoredFollowUpPayload } from "./follow-up-isolation";
+import { matchesStoredFollowUpPayload } from "./follow-up-payload";
 import { PromptOwnerInvariantError } from "./prompt-owners";
 import { TERMINAL_COMMAND_STATES } from "./types";
 

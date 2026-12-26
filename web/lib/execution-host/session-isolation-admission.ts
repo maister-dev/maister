@@ -12,7 +12,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { canonicalCommandJson } from "../../../runtime/command-json";
 
 import { readQualifiedIsolationCapability } from "./capability-evidence";
-import { createIntentError, readCreateIntent } from "./create-intent";
+import { createIntentError, readCreateIntent } from "./create-intent-contract";
 import { readRetainedIsolationDemand } from "./operation-demand";
 import { buildOfflineSessionIntent } from "./session-isolation-intent";
 import { readOperationalResume } from "./session-isolation-operational-resume";

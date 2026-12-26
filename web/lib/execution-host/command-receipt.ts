@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
 
-import { readCreateIntent } from "./create-intent";
+import { readCreateIntent } from "./create-intent-contract";
 export {
   legacyReceiptInFlight,
   normalizeCommandReceiptV2,
