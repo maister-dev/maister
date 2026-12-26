@@ -32,10 +32,7 @@ import {
 import { MaisterError } from "@/lib/errors";
 
 type FollowUpKind =
-  | "session.prompt"
-  | "session.input"
-  | "session.steer"
-  | "session.checkpoint";
+  "session.prompt" | "session.input" | "session.steer" | "session.checkpoint";
 type FollowUpTarget = Readonly<{
   runId: string;
   assignmentId: string;
@@ -102,10 +99,7 @@ async function readBinding(
         runSessions,
         eq(runSessions.id, runSessionIncarnations.runSessionId),
       )
-      .innerJoin(
-        runs,
-        eq(runs.id, runSessionIncarnations.runId),
-      )
+      .innerJoin(runs, eq(runs.id, runSessionIncarnations.runId))
       .innerJoin(
         executionAssignments,
         and(
@@ -403,7 +397,10 @@ export function followUpRequestDigest(
   );
 }
 
-export { matchesStoredFollowUpPayload, storedFollowUpPayload } from "./follow-up-payload";
+export {
+  matchesStoredFollowUpPayload,
+  storedFollowUpPayload,
+} from "./follow-up-payload";
 
 export function assertFollowUpRequestDigest(
   command: ExecutionCommand,
@@ -456,19 +453,28 @@ export async function assertFollowUpIsolation(
   if (supplied && !supplied.success) return refused();
   assertFollowUpRequestDigest(command, envelope);
   const checkpoint = command.kind === "session.checkpoint";
+  const target = {
+    runId: command.runId,
+    assignmentId: command.executionAssignmentId,
+    assignmentEpoch: command.assignmentEpoch,
+    hostId: command.executionHostId,
+    hostKey: envelope.fence.hostKey,
+    sessionId: command.targetSessionId,
+  };
+  // Retained checkpoints must still close a session after its package disappears.
+  const retained =
+    checkpoint && supplied
+      ? await readBinding(db, target, { checkpoint })
+      : null;
+  const live =
+    supplied && !retained?.teardownOrIdempotent
+      ? await readLiveTarget(db, command)
+      : null;
+
   // Read assignment, incarnation and expiry after any filesystem work.
-  const current = await readBinding(
-    db,
-    {
-      runId: command.runId,
-      assignmentId: command.executionAssignmentId,
-      assignmentEpoch: command.assignmentEpoch,
-      hostId: command.executionHostId,
-      hostKey: envelope.fence.hostKey,
-      sessionId: command.targetSessionId,
-    },
-    { checkpoint },
-  );
+  const current = retained?.teardownOrIdempotent
+    ? retained
+    : await readBinding(db, target, { checkpoint });
 
   if (current) {
     if (current.teardownOrIdempotent) {
@@ -480,8 +486,6 @@ export async function assertFollowUpIsolation(
         return refused();
       return;
     }
-    const live = supplied ? await readLiveTarget(db, command) : null;
-
     if (
       !supplied ||
       !live ||

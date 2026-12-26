@@ -575,7 +575,7 @@ async function createOwnedSessionFromIntent(
       await assertAddressedWorkspaceSessionAuthority(db, authority.runId);
       let recoveredSlotPredecessor: string | undefined;
       const offline = await readOfflineAdmission(db, client.assignment, {
-        ...(owner.variant === "agent" ? { ownerTurnId: owner.turnId } : {}),
+        owner,
         beforeOperationalResume: async (slotName) => {
           const elected = await latestOwnedCreate(db, authority);
 

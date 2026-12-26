@@ -131,6 +131,10 @@ export async function attachFakeCanonicalEventSink(
       const currentSequence = canonicalStreamState.nextSequence;
 
       canonicalStreamState.nextSequence += 1n;
+      if (event.type === "session.created" && "isolationApplied" in event) {
+        payloadSchema = "maister.session.created.v2";
+        payload = eventPayload;
+      }
       if (wireV2 && event.type === "session.command") {
         const request = storePromptRequest({
           envelope: envelope as CommandEnvelope<SendPromptInput>,

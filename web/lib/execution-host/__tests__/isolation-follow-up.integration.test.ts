@@ -1,5 +1,4 @@
 import type { Db } from "@/lib/execution-host/db";
-import type { IsolationApplied } from "../../../../runtime/execution-isolation";
 
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
@@ -30,7 +29,10 @@ import { mintAssignment } from "@/lib/execution-host/assignments";
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import { resetResolverForTests } from "@/lib/execution-host/resolver";
 import { asExecutionWorkspaceId } from "@/lib/execution-host/types";
+import { claimAddressedRunStop } from "@/lib/execution-host/workspace-stop";
+import * as authority from "@/lib/execution-isolation/agent-authority";
 import { createFakeExecutionHost } from "@/test-support/fake-execution-host";
+import { makeIsolationApplied } from "@/test-support/isolation-create-receipt";
 import { seedOwnedCreate } from "@/test-support/owned-offline-agent";
 import { startIsolationDatabaseCase } from "@/test-support/isolation-case";
 import {
@@ -49,96 +51,158 @@ beforeAll(async () => {
 
 afterAll(() => template?.stop());
 
-it("IT-EDGE-ISO-15 rechecks the retained authority and host before each protected follow-up", async () => {
+async function prepareProtectedPrompt() {
   const { database, resources } = await startIsolationDatabaseCase(template);
   const root = await ownedTempDirectory(resources, "isolation-follow-up-");
   const db: Db = database.db;
 
+  const { fixture, host, bootId, storeId, assignment, owner, payload } =
+    await seedOwnedCreate(database, root);
+  const fake = createFakeExecutionHost({
+    hostKey: host.hostKey,
+    bootId,
+    storeId,
+  });
+  const sessionId = randomUUID();
+  const executionId = randomUUID();
+  const createSession = vi.fn<typeof fake.transport.createSession>(
+    async (request) => {
+      return {
+        sessionId,
+        acpSessionId: "fixture-acp",
+        steeringSupported: true,
+        isolationApplied: makeIsolationApplied(request, sessionId, executionId),
+      };
+    },
+  );
+  const startPrompt = vi.fn<typeof fake.transport.startPrompt>(
+    async (_sessionId, request) => ({
+      commandId: request.command.id,
+      state: "accepted",
+    }),
+  );
+  const deliverInput = vi.fn<typeof fake.transport.deliverInput>(async () => ({
+    ok: true,
+    replayed: false,
+  }));
+  const steer = vi.fn<typeof fake.transport.steer>(
+    async (_sessionId, request) => ({
+      outcome: "injected",
+      parentCommandId: request.payload.parentCommandId,
+      latencyMs: 0,
+      replayed: false,
+    }),
+  );
+  const hosts = createExecutionHosts({
+    db,
+    transport: {
+      ...fake.transport,
+      startPrompt,
+      deliverInput,
+      steer,
+      createSession,
+    },
+  });
+
+  const client = await hosts.forAssignment(assignment);
+
+  await client.createOwnedSession(owner, async () => payload);
+  const [create] = createSession.mock.calls[0];
+  const expectedBinding = {
+    version: 1,
+    createCommandId: create.command.id,
+    executionId,
+    policyDigest: create.payload.isolationIntent!.policyDigest,
+  };
+  const admitOwner = (tx: Db) => admitInitialAgentPrompt(tx, client, sessionId);
+
+  // Policy edits affect future launches. This binding keeps its accepted policy.
+  await db
+    .update(projects)
+    .set({ isolationRevision: 2n, isolationPolicy: null })
+    .where(eq(projects.id, fixture.projectId));
+  const prompt = { stepId: "s1", prompt: "protected follow-up" };
+
+  return {
+    db,
+    fixture,
+    host,
+    bootId,
+    assignment,
+    client,
+    hosts,
+    sessionId,
+    expectedBinding,
+    startPrompt,
+    steer,
+    deliverInput,
+    admitOwner,
+    prompt,
+  };
+}
+
+it("IT-EDGE-ISO-15 refuses a prompt if Stop commits while recovering package authority", async () => {
+  const {
+    db,
+    fixture,
+    assignment,
+    client,
+    sessionId,
+    startPrompt,
+    admitOwner,
+    prompt,
+  } = await prepareProtectedPrompt();
+  const read = authority.rereadTaskAgentIsolationAuthority;
+  const barrier = vi
+    .spyOn(authority, "rereadTaskAgentIsolationAuthority")
+    .mockImplementationOnce(async (...args) => {
+      const current = await read(...args);
+
+      await claimAddressedRunStop(db, assignment.runId, fixture.userId);
+
+      return current;
+    });
+
   try {
-    const { fixture, host, bootId, storeId, assignment, owner, payload } =
-      await seedOwnedCreate(database, root);
-    const assignmentId = assignment.id;
-    const handle = assignment.executionWorkspaceId;
-    const fake = createFakeExecutionHost({
-      hostKey: host.hostKey,
-      bootId,
-      storeId,
+    await expect(
+      client.prompt(sessionId, prompt, { admitOwner }),
+    ).rejects.toMatchObject({
+      details: { reason: "isolation_unavailable", transport: "not_sent" },
     });
-    const sessionId = randomUUID();
-    const executionId = randomUUID();
-    const createSession = vi.fn<typeof fake.transport.createSession>(
-      async (request) => {
-        const intent = request.payload.isolationIntent;
+    const [stopped] = await db
+      .select()
+      .from(executionAssignments)
+      .where(eq(executionAssignments.id, assignment.id));
 
-        if (!intent) throw new Error("Expected a protected create");
-        const isolationApplied: IsolationApplied = {
-          version: 1,
-          owner: intent.owner,
-          target: intent.target,
-          policyDigest: intent.policyDigest,
-          authorityDigest: intent.authorityDigest,
-          hostSessionId: sessionId,
-          executionId,
-          driver: "darwin_seatbelt",
-          class: "isolated",
-          appliedAt: request.command.issuedAt,
-        };
+    expect(stopped.addressedStopRequestedAt).toBeInstanceOf(Date);
+    expect(startPrompt).not.toHaveBeenCalled();
+  } finally {
+    barrier.mockRestore();
+    resetResolverForTests();
+  }
+}, 180_000);
 
-        return {
-          sessionId,
-          acpSessionId: "fixture-acp",
-          steeringSupported: true,
-          isolationApplied,
-        };
-      },
-    );
-    const startPrompt = vi.fn<typeof fake.transport.startPrompt>(
-      async (_sessionId, request) => ({
-        commandId: request.command.id,
-        state: "accepted",
-      }),
-    );
-    const deliverInput = vi.fn<typeof fake.transport.deliverInput>(
-      async () => ({ ok: true, replayed: false }),
-    );
-    const steer = vi.fn<typeof fake.transport.steer>(
-      async (_sessionId, request) => ({
-        outcome: "injected",
-        parentCommandId: request.payload.parentCommandId,
-        latencyMs: 0,
-        replayed: false,
-      }),
-    );
-    const hosts = createExecutionHosts({
-      db,
-      transport: {
-        ...fake.transport,
-        startPrompt,
-        deliverInput,
-        steer,
-        createSession,
-      },
-    });
+it("IT-EDGE-ISO-15 rechecks the retained authority and host before each protected follow-up", async () => {
+  const {
+    db,
+    fixture,
+    host,
+    bootId,
+    assignment,
+    client,
+    hosts,
+    sessionId,
+    expectedBinding,
+    startPrompt,
+    steer,
+    deliverInput,
+    admitOwner,
+    prompt,
+  } = await prepareProtectedPrompt();
+  const assignmentId = assignment.id;
+  const handle = assignment.executionWorkspaceId;
 
-    const client = await hosts.forAssignment(assignment);
-
-    await client.createOwnedSession(owner, async () => payload);
-    const [create] = createSession.mock.calls[0];
-    const expectedBinding = {
-      version: 1,
-      createCommandId: create.command.id,
-      executionId,
-      policyDigest: create.payload.isolationIntent!.policyDigest,
-    };
-    const admitOwner = (tx: Db) =>
-      admitInitialAgentPrompt(tx, client, sessionId);
-
-    // Policy edits affect future launches. This binding keeps its accepted policy.
-    await db
-      .update(projects)
-      .set({ isolationRevision: 2n, isolationPolicy: null })
-      .where(eq(projects.id, fixture.projectId));
-    const prompt = { stepId: "s1", prompt: "protected follow-up" };
+  try {
     const promptHandle = await client.prompt(sessionId, prompt, { admitOwner });
     const promptSent = startPrompt.mock.calls[0][1];
 
@@ -283,7 +347,9 @@ it("IT-EDGE-ISO-15 rechecks the retained authority and host before each protecte
       .from(hitlRequests)
       .where(eq(hitlRequests.id, hitlId));
 
-    expect((ackedHitl?.response as Record<string, unknown>)?._audit).toMatchObject({
+    expect(
+      (ackedHitl?.response as Record<string, unknown>)?._audit,
+    ).toMatchObject({
       deliveryCommandId: prepared.commandId,
       requestId: permission.requestId,
     });
@@ -503,27 +569,11 @@ it("IT-EDGE-ISO-15 binds, validates, and retries session.checkpoint isolationBin
     const executionId = randomUUID();
     const createSession = vi.fn<typeof fake.transport.createSession>(
       async (request) => {
-        const intent = request.payload.isolationIntent;
-
-        if (!intent) throw new Error("Expected a protected create");
-        const isolationApplied: IsolationApplied = {
-          version: 1,
-          owner: intent.owner,
-          target: intent.target,
-          policyDigest: intent.policyDigest,
-          authorityDigest: intent.authorityDigest,
-          hostSessionId: sessionId,
-          executionId,
-          driver: "darwin_seatbelt",
-          class: "isolated",
-          appliedAt: request.command.issuedAt,
-        };
-
         return {
           sessionId,
           acpSessionId: "fixture-acp",
           steeringSupported: true,
-          isolationApplied,
+          isolationApplied: makeIsolationApplied(request, sessionId, executionId),
         };
       },
     );

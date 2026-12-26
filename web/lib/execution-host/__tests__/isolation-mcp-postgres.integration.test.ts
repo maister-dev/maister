@@ -7,6 +7,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { eq } from "drizzle-orm";
+import pino from "pino";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { runnerCatalogEntry } from "@/lib/acp-runners/catalog";
@@ -41,6 +42,7 @@ import {
   executionRuntimeObjects,
   flowRevisions,
   flows,
+  hitlRequests,
   mediaPublications,
   nodeAttempts,
   operationalIntegrityObservations,
@@ -52,10 +54,12 @@ import {
   projectTokens,
   projects,
   runs,
+  runSessions,
   taskLaunchIntents,
   taskLaunchRequests,
   tasks,
   workspaces,
+  workspaceInputCaptures,
 } from "@/lib/db/schema";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { isMaisterError } from "@/lib/errors";
@@ -96,7 +100,15 @@ import {
   primeResolverForTests,
   resetResolverForTests,
 } from "@/lib/execution-host/resolver";
-import { createFakeExecutionHost } from "@/test-support/fake-execution-host";
+import { attachFakeCanonicalEventSink, createFakeExecutionHost } from "@/test-support/fake-execution-host";
+import { makeIsolationApplied, makeV2CreateReceipt } from "@/test-support/isolation-create-receipt";
+import { setDefaultTransportForTests } from "@/lib/execution-host/default-transport";
+import { foldProtectedCreateReceipt } from "@/lib/execution-host/protected-create-receipt";
+import { admitNodePrompt } from "@/lib/flows/graph/node-prompt-owner";
+import { markResumed } from "@/lib/runs/state-transitions";
+import { parseScopedHumanAsk } from "@/lib/services/agent-question-contract";
+import { activateFlowNodeQuestionOnHostEvents, requestFlowNodeQuestion } from "@/lib/services/flow-node-question";
+import { answerFlowNodeQuestion, currentFlowNodeAnswer } from "@/lib/services/flow-node-answer";
 import {
   captureTaskLaunchFlowAssetsFromRevision,
   prepareTaskLaunchFlowAssets,
@@ -144,7 +156,7 @@ async function startMcpCase(prefix: string) {
   return { database, db, root };
 }
 
-it("IT-ISO-08 enforces flow-node Ask v2 scoped MCP across checkpoint and refuses project-run credential borrowing", async () => {
+async function seedProtectedAskFlow() {
   const { database, db, root } = await startMcpCase("ms-iso08-flow.");
 
   try {
@@ -153,6 +165,8 @@ it("IT-ISO-08 enforces flow-node Ask v2 scoped MCP across checkpoint and refuses
     const storeId = randomUUID();
     const bootId = randomUUID();
     const hostKey = "eh_" + "a".repeat(32);
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", hostKey);
+    vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
     const seededHost = await seedLocalHost(database.db, { hostKey, bootId });
     const [taskRow] = await db
       .select()
@@ -235,6 +249,16 @@ it("IT-ISO-08 enforces flow-node Ask v2 scoped MCP across checkpoint and refuses
       .update(executionHosts)
       .set({
         capabilities: {
+          workspaceProtocol: [1],
+          structuredAskMediaVersion: 2,
+          structuredAskFileRunners: [`codex:${runner.model}`],
+          dataPlane: {
+            version: "execution-host-data-plane.v1",
+            eventStream: true,
+            asyncPrompt: true,
+            runtimeObjects: true,
+            limits: { maxEventBytes: 1048576, maxObjectBytes: 26214400, maxReplayBatch: 500 },
+          },
           directProjectRunners: {
             checkedAt: observedAt,
             revisions: { [runner.id]: projectRunnerRevision(runnerRow) },
@@ -521,6 +545,7 @@ it("IT-ISO-08 enforces flow-node Ask v2 scoped MCP across checkpoint and refuses
         flowId: projectFlow.id,
         flowRevisionId: revision.id,
         currentStepId: "ask_human",
+        executionDataPlaneMode: "canonical_events_v1",
         status: "Pending",
         flowVersion: revision.resolvedRevision,
         isolationCaptureVersion: 1,
@@ -554,19 +579,37 @@ it("IT-ISO-08 enforces flow-node Ask v2 scoped MCP across checkpoint and refuses
         .update(runs)
         .set({ executionAssignmentId: assignmentId })
         .where(eq(runs.id, runId));
+      const workspaceId = randomUUID();
+
       await tx.insert(workspaces).values({
-        id: randomUUID(),
+        id: workspaceId,
         projectId: fixture.projectId,
         runId,
         branch: "main",
         baseCommit: "a".repeat(40),
         executionHostId: seededHost.id,
         preparationAssignmentId: assignmentId,
-        executionWorkspaceId: workspaceHandle,
         workspaceGeneration: 1,
-        workspaceMaterializationGeneration: 1,
         workspaceInputDigest: "a".repeat(64),
         ownershipKind: "host_owned",
+      });
+      await tx.insert(workspaceInputCaptures).values({
+        workspaceId, files: [], contentDigest: "a".repeat(64), originUserId: fixture.userId,
+      });
+      await tx.update(workspaces).set({ executionWorkspaceId: workspaceHandle })
+        .where(eq(workspaces.id, workspaceId));
+      await tx.insert(executionCommands).values({
+        id: randomUUID(), runId, executionAssignmentId: assignmentId,
+        executionHostId: seededHost.id, assignmentEpoch: 1,
+        kind: "workspace.materialize", targetSessionId: workspaceHandle,
+        state: "succeeded", maxAttempts: 3, completedAt: issuedAt,
+        payload: { generation: 1, manifestDigest: "a".repeat(64), objects: [] },
+        result: { generation: 1, inputGeneration: 1, manifestDigest: "a".repeat(64) },
+      });
+      await tx.update(workspaces).set({ workspaceMaterializationGeneration: 1 })
+        .where(eq(workspaces.id, workspaceId));
+      await tx.insert(runSessions).values({
+        id: randomUUID(), runId, sessionName: "default", runnerId: runner.id, runnerSnapshot: runner,
       });
       await tx
         .update(taskLaunchIntents)
@@ -604,12 +647,32 @@ it("IT-ISO-08 enforces flow-node Ask v2 scoped MCP across checkpoint and refuses
         id: attemptId,
         runId,
         nodeId: "ask_human",
+        executionAssignmentId: assignmentId,
         nodeType: "ai_coding",
         attempt: 1,
         status: "Running",
       });
     });
 
+    return {
+      db, fixture, storeId, bootId, hostKey, seededHost: updatedHost, qualifiedIsolation,
+      runner, executionPolicy, slot, runId, requestId, assignmentId, attemptId, commandId,
+      workspaceHandle, issuedAt, capabilityDigest, webOrigin, authority,
+    };
+  } catch (error) {
+    resetResolverForTests();
+    throw error;
+  }
+}
+
+it("IT-ISO-08 enforces flow-node Ask v2 scoped MCP and refuses project-run credential borrowing", async () => {
+  const {
+    db, fixture, storeId, bootId, hostKey, seededHost, runner,
+    executionPolicy, slot, runId, requestId, assignmentId, attemptId, commandId,
+    workspaceHandle, issuedAt, capabilityDigest, webOrigin, authority,
+  } = await seedProtectedAskFlow();
+
+  try {
     const agentRunId = randomUUID();
 
     await db.insert(runs).values({
@@ -953,6 +1016,315 @@ it("IT-ISO-08 enforces flow-node Ask v2 scoped MCP across checkpoint and refuses
       MAISTER_SCOPED_ASK_VERSION: "2",
     });
   } finally {
+    resetResolverForTests();
+  }
+}, 120_000);
+
+it("IT-ISO-08 checkpoints an isolated Ask, authorizes the answer on a new epoch and delivers it once", async () => {
+  const {
+    db,
+    fixture,
+    storeId,
+    bootId,
+    hostKey,
+    seededHost,
+    runner,
+    runId,
+    assignmentId,
+    attemptId,
+    workspaceHandle,
+    webOrigin,
+    qualifiedIsolation,
+  } = await seedProtectedAskFlow();
+  const fake = createFakeExecutionHost({ hostKey, bootId, storeId });
+  const pending = Promise.withResolvers<{
+    stopReason: "end_turn";
+    meta: null;
+  }>();
+  const executionId = randomUUID();
+
+  fake.setPromptBehavior(() => pending.promise);
+  primeResolverForTests(seededHost);
+  await attachFakeCanonicalEventSink(db, fake, seededHost.id);
+  const createSession = vi.fn<typeof fake.transport.createSession>(
+    async (request) => {
+      const sessionId = randomUUID();
+      const acpSessionId = request.payload.resumeSessionId ?? randomUUID();
+
+      fake.sessions.set(sessionId, {
+        sessionId,
+        acpSessionId,
+        runId,
+        nodeAttemptId: attemptId,
+        stepId: "ask_human",
+        status: "live",
+        executionWorkspaceId: workspaceHandle,
+        createdByCommandId: request.command.id,
+        assignmentId: request.fence.assignmentId,
+        assignmentEpoch: request.fence.assignmentEpoch,
+      });
+
+      const isolationApplied = makeIsolationApplied(
+        request,
+        sessionId,
+        request.fence.assignmentEpoch === 1 ? executionId : randomUUID(),
+      );
+      const event = {
+        type: "session.created" as const,
+        adapter: "codex",
+        createdByCommandId: request.command.id,
+        sessionId,
+        acpSessionId,
+        sessionName: "default",
+        steeringSupported: true,
+        monotonicId: fake.monotonic(),
+        isolationApplied,
+      };
+
+      await fake.publishCanonical(request, sessionId, event);
+
+      return {
+        sessionId,
+        acpSessionId,
+        steeringSupported: true,
+        isolationApplied,
+      };
+    },
+  );
+  const capabilities = await fake.transport.capabilities();
+
+  if (!capabilities) throw new Error("Expected host capabilities");
+  const transport = {
+    ...fake.transport,
+    createSession,
+    capabilities: async () => ({
+      ...capabilities,
+      eventStream: true,
+      asyncPrompt: true,
+      runtimeObjects: true,
+      workspaceProtocol: [1] as [1],
+      structuredAskMediaVersion: 2 as const,
+      structuredAskFileRunners: [`codex:${runner.model}`],
+      isolation: qualifiedIsolation.capability,
+    }),
+  };
+  setDefaultTransportForTests(transport);
+  const hosts = createExecutionHosts({ db, transport });
+  const issueToken = (assignmentId: string, promptOrdinal: number) =>
+    issueFlowQuestionNodeToken({
+      db,
+      projectId: fixture.projectId,
+      runId,
+      nodeAttemptId: attemptId,
+      assignmentId,
+      promptOrdinal,
+      agentId: fixture.agentId,
+    });
+  const request = (token: string): CreateSessionPayload => ({
+    executionWorkspaceId: workspaceHandle,
+    sessionName: "default",
+    stepId: "ask_human",
+    nodeAttemptId: attemptId,
+    agentKind: "code_delivery",
+    executor: runnerExecutorInput(runner),
+    runner: runnerSupervisorInput({ snapshot: runner }),
+    mcpServers: [
+      {
+        name: "maister",
+        platformOrigin: "maister_facade",
+        transport: "stdio",
+        env: {
+          MAISTER_API_BASE_URL: webOrigin,
+          MAISTER_PROJECT_TOKEN: token,
+          MAISTER_MCP_TOOLSET: "flow-node",
+          MAISTER_ASK_HUMAN_ORIGIN: "flow-node",
+          MAISTER_SCOPED_ASK_VERSION: "2",
+        },
+      },
+    ],
+  });
+
+  try {
+    const first = await hosts.forAssignment({ id: assignmentId });
+    const token = await issueToken(assignmentId, 0);
+    const owner = {
+      variant: "node",
+      nodeAttemptId: attemptId,
+      promptOrdinal: 0,
+    } as const;
+    const original = await first.createOwnedSession(owner, async () =>
+      request(token.secret),
+    );
+
+    await first.prompt(
+      original.hostSessionId,
+      { stepId: "ask_human", prompt: "Ask for approval" },
+      {
+        admitOwner: (tx) =>
+          admitNodePrompt(tx, first, original.hostSessionId, owner),
+      },
+    );
+    const question = await requestFlowNodeQuestion(
+      db,
+      token.tokenId,
+      parseScopedHumanAsk(
+        {
+          requestKey: "approval",
+          question: "Ship the change?",
+          schema: {
+            kind: "structured_ask",
+            version: 2,
+            sections: [
+              {
+                title: "Release",
+                questions: [
+                  {
+                    id: "ship",
+                    label: "Ship?",
+                    type: "boolean",
+                    required: true,
+                  },
+                ],
+              },
+            ],
+          },
+        },
+        "Invalid Ask fixture",
+      ),
+      AbortSignal.timeout(5_000),
+    );
+
+    await activateFlowNodeQuestionOnHostEvents(db, hosts, question.questionId);
+    const [idle] = await db.select().from(runs).where(eq(runs.id, runId));
+
+    expect(idle.status).toBe("NeedsInputIdle");
+    const [envelope] = createSession.mock.calls[0];
+    const [create] = await db
+      .select()
+      .from(executionCommands)
+      .where(eq(executionCommands.id, envelope.command.id));
+    const receipt = makeV2CreateReceipt({
+      envelope,
+      hostKey,
+      sessionId: original.sessionId,
+      acpSessionId: original.acpSessionId!,
+      executionId,
+      streamId: randomUUID(),
+      sequence: "0",
+      retired: { reason: "scope_empty", observedAt: new Date().toISOString() },
+    });
+
+    expect(
+      await foldProtectedCreateReceipt(db, create, seededHost, receipt, {
+        logger: pino({ enabled: false }),
+        now: new Date(),
+      }),
+    ).toBe("retired");
+    const response = { answers: { ship: true } };
+
+    await answerFlowNodeQuestion(
+      db,
+      runId,
+      question.questionId,
+      fixture.userId,
+      response,
+    );
+    const fresh = await markResumed(runId, {
+      db,
+      placement: { host: seededHost, transport },
+    });
+
+    if (!fresh.ok || !fresh.assignment)
+      throw new Error("Expected successor assignment");
+    const next = await hosts.forAssignment(fresh.assignment);
+    const answer = await db.transaction((tx) =>
+      currentFlowNodeAnswer(tx, runId, attemptId),
+    );
+    const resume = answer?.attempt.actionResume;
+
+    if (!answer || resume?.kind !== "node_question")
+      throw new Error("Expected accepted question");
+    expect(fresh.assignment.epoch).toBe(2);
+    expect(resume.resumeSessionId).toBe(original.acpSessionId);
+    // As in the graph driver, advance the visit before admitting the next ordinal.
+    await db.update(runs).set({ status: "Running" }).where(eq(runs.id, runId));
+    await db
+      .update(nodeAttempts)
+      .set({ status: "Running" })
+      .where(eq(nodeAttempts.id, attemptId));
+    const nextOwner = { ...owner, promptOrdinal: resume.promptOrdinal };
+    const nextToken = await issueToken(
+      fresh.assignment.id,
+      nextOwner.promptOrdinal,
+    );
+    const resumeRequest = {
+      ...request(nextToken.secret),
+      resumeSessionId: resume.resumeSessionId,
+    };
+
+    await db
+      .update(workspaces)
+      .set({ workspaceGeneration: 2 })
+      .where(eq(workspaces.runId, runId));
+    await expect(
+      next.createOwnedSession(nextOwner, async () => resumeRequest),
+    ).rejects.toMatchObject({ details: { reason: "isolation_unavailable" } });
+    await db
+      .update(workspaces)
+      .set({ workspaceGeneration: 1 })
+      .where(eq(workspaces.runId, runId));
+    await expect(
+      next.createOwnedSession(nextOwner, async () => ({
+        ...resumeRequest,
+        resumeSessionId: "foreign-handle",
+      })),
+    ).rejects.toMatchObject({ details: { reason: "isolation_unavailable" } });
+    expect(createSession).toHaveBeenCalledTimes(1);
+    const restored = await next.createOwnedSession(
+      nextOwner,
+      async () => resumeRequest,
+    );
+
+    expect(restored.acpSessionId).toBe(original.acpSessionId);
+    expect(restored.isolationApplied?.executionId).not.toBe(executionId);
+    fake.setPromptBehavior(async () => ({
+      stopReason: "end_turn",
+      meta: null,
+    }));
+    const delivered = await next.prompt(
+      restored.hostSessionId,
+      {
+        stepId: "ask_human",
+        prompt: JSON.stringify(answer.question.response),
+      },
+      {
+        admitOwner: (tx) =>
+          admitNodePrompt(tx, next, restored.hostSessionId, nextOwner),
+      },
+    );
+
+    await expect
+      .poll(
+        async () => {
+          const [row] = await db
+            .select()
+            .from(executionCommands)
+            .where(eq(executionCommands.id, delivered.commandId));
+          const [closed] = await db
+            .select()
+            .from(hitlRequests)
+            .where(eq(hitlRequests.id, question.questionId));
+
+          return { state: row.state, responded: closed.respondedAt };
+        },
+        { timeout: 5000 },
+      )
+      .toMatchObject({ state: "succeeded", responded: expect.any(Date) });
+    expect(fake.callsOf("startPrompt")).toHaveLength(2);
+  } finally {
+    pending.resolve({ stopReason: "end_turn", meta: null });
+    await fake.waitForCanonicalEvents();
+    setDefaultTransportForTests(null);
     resetResolverForTests();
   }
 }, 120_000);

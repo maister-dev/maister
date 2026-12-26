@@ -49,6 +49,7 @@ export type OfflineAdmission = Readonly<{
     acpSessionId: string;
   }>;
   requireResumeSessionId?: boolean;
+  taskResumeSessionId?: string;
 }>;
 
 export function assertOfflineCreateOwner(
@@ -75,6 +76,11 @@ export function buildOfflineSessionIntent(
   const requiresReadOnly =
     operational === "none" || operational === "repo_read";
 
+  if (
+    input.taskResumeSessionId &&
+    request.resumeSessionId !== input.taskResumeSessionId
+  )
+    isolationCreateUnavailable();
   if (
     operational &&
     (request.agentKind !== "operational" ||
@@ -177,7 +183,8 @@ export function buildOfflineSessionIntent(
   }
   const validSlotName =
     slot.slot === "default" ||
-    (input.source.kind === "flow" && BOUND_PACKAGE_SLOT_PATTERN.test(slot.slot));
+    (input.source.kind === "flow" &&
+      BOUND_PACKAGE_SLOT_PATTERN.test(slot.slot));
   if (
     !slot.required ||
     !validSlotName ||

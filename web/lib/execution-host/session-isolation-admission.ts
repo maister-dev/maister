@@ -2,6 +2,7 @@ import "server-only";
 
 import type { ExecutionAssignment, ExecutionCommand } from "@/lib/db/schema";
 import type { CreateSessionPayload } from "./contracts";
+import type { SessionCreateOwner } from "./create-owner-contract";
 import type { Db } from "./db";
 import type { OfflineAdmission } from "./session-isolation-intent";
 
@@ -16,7 +17,10 @@ import { createIntentError, readCreateIntent } from "./create-intent-contract";
 import { readRetainedIsolationDemand } from "./operation-demand";
 import { buildOfflineSessionIntent } from "./session-isolation-intent";
 import { readOperationalResume } from "./session-isolation-operational-resume";
-import { isolationCreateUnavailable } from "./session-isolation-predecessor";
+import {
+  isolationCreateUnavailable,
+  readTaskSessionSuccessor,
+} from "./session-isolation-predecessor";
 import { asAssignmentId } from "./types";
 
 import { runnerCatalogEntry } from "@/lib/acp-runners/catalog";
@@ -70,7 +74,7 @@ export async function readOfflineAdmission(
   options?: Readonly<{
     currentCommandId?: string;
     mode?: "create" | "follow_up";
-    ownerTurnId?: string;
+    owner?: SessionCreateOwner;
     beforeOperationalResume?: (slotName: string) => Promise<void>;
   }>,
 ): Promise<OfflineAdmission | null> {
@@ -249,7 +253,7 @@ export async function readOfflineAdmission(
       ) ||
       agentDefinitionSha256(effective.parsed) !==
         bindingRow.snapshot.definitionSha256 ||
-      effective.parsed.platformMcp !== (slot.policy.mcpIds.length > 0)
+      effective.parsed.platformMcp !== slot.policy.mcpIds.length > 0
     )
       isolationCreateUnavailable();
 
@@ -380,9 +384,10 @@ export async function readOfflineAdmission(
     workspace.id !== assignment.executionWorkspaceId
   )
     isolationCreateUnavailable();
+  let taskResumeSessionId: string | undefined;
+
   if (workspace.preparationAssignmentId !== assignment.id) {
-    if (!operational || assignment.placementReason !== "resume")
-      isolationCreateUnavailable();
+    if (assignment.placementReason !== "resume") isolationCreateUnavailable();
     const [prepAssignment] = workspace.preparationAssignmentId
       ? await db
           .select({
@@ -409,6 +414,18 @@ export async function readOfflineAdmission(
         prepAssignment.releasedReason !== "parked")
     )
       isolationCreateUnavailable();
+    if (!operational) {
+      taskResumeSessionId = await readTaskSessionSuccessor(db, assignment, {
+        sessionName: slot.slot,
+        hostKey: host.hostKey,
+        storeId: evidence.capability.storeId,
+        workspaceGeneration: workspace.generation,
+        policyDigest: slot.policyDigest,
+        owner: options?.owner,
+      });
+    }
+  } else if (assignment.placementReason === "resume") {
+    isolationCreateUnavailable();
   }
   let operationalResume: OfflineAdmission["operationalResume"] | undefined;
 
@@ -440,45 +457,48 @@ export async function readOfflineAdmission(
       baseline.owner.workspaceGeneration !== workspace.generation
     )
       isolationCreateUnavailable();
-    if (operational !== "none") {
-      const branch =
-        operational === "worktree" ? `maister-op/${assignment.runId}` : "HEAD";
-      const ownedBranchRef =
-        operational === "worktree" ? `refs/heads/${branch}` : null;
-      const [resource] = await db
-        .select({ pinnedCommit: operationalWorkspaceResources.pinnedCommit })
-        .from(operationalWorkspaceResources)
-        .where(
-          and(
-            eq(operationalWorkspaceResources.id, baseline.owner.resourceId),
-            eq(operationalWorkspaceResources.runId, assignment.runId),
-            eq(operationalWorkspaceResources.ownerKind, "project"),
-            eq(operationalWorkspaceResources.projectId, run.projectId!),
-            eq(operationalWorkspaceResources.role, "primary"),
-            eq(operationalWorkspaceResources.workspaceId, workspace.rowId),
-            eq(operationalWorkspaceResources.executionHostId, host.id),
-            eq(
-              operationalWorkspaceResources.hostStoreId,
-              evidence.capability.storeId,
-            ),
-            eq(
-              operationalWorkspaceResources.executionWorkspaceId,
-              workspace.id,
-            ),
-            eq(
-              operationalWorkspaceResources.workspaceGeneration,
-              workspace.generation,
-            ),
-            eq(operationalWorkspaceResources.resourceKind, resourceKind),
-            ownedBranchRef
-              ? eq(operationalWorkspaceResources.ownedBranchRef, ownedBranchRef)
-              : isNull(operationalWorkspaceResources.ownedBranchRef),
-            isNull(operationalWorkspaceResources.removedAt),
+    const branch =
+      operational === "worktree" ? `maister-op/${assignment.runId}` : "HEAD";
+    const ownedBranchRef =
+      operational === "worktree" ? `refs/heads/${branch}` : null;
+    const [resource] = await db
+      .select({ pinnedCommit: operationalWorkspaceResources.pinnedCommit })
+      .from(operationalWorkspaceResources)
+      .where(
+        and(
+          eq(operationalWorkspaceResources.id, baseline.owner.resourceId),
+          eq(operationalWorkspaceResources.runId, assignment.runId),
+          eq(operationalWorkspaceResources.ownerKind, expectedScopeKind),
+          eq(
+            isCompanyRun
+              ? operationalWorkspaceResources.companyId
+              : operationalWorkspaceResources.projectId,
+            baseline.owner.scopeId,
           ),
-        );
+          eq(operationalWorkspaceResources.role, "primary"),
+          eq(operationalWorkspaceResources.workspaceId, workspace.rowId),
+          eq(operationalWorkspaceResources.executionHostId, host.id),
+          eq(
+            operationalWorkspaceResources.hostStoreId,
+            evidence.capability.storeId,
+          ),
+          eq(operationalWorkspaceResources.executionWorkspaceId, workspace.id),
+          eq(
+            operationalWorkspaceResources.workspaceGeneration,
+            workspace.generation,
+          ),
+          eq(operationalWorkspaceResources.resourceKind, resourceKind),
+          ownedBranchRef
+            ? eq(operationalWorkspaceResources.ownedBranchRef, ownedBranchRef)
+            : isNull(operationalWorkspaceResources.ownedBranchRef),
+          isNull(operationalWorkspaceResources.removedAt),
+        ),
+      );
 
+    if (!resource) isolationCreateUnavailable();
+    if (operational !== "none") {
       if (
-        !resource?.pinnedCommit ||
+        !resource.pinnedCommit ||
         workspace.baseCommit !== resource.pinnedCommit ||
         baseline.branch !== branch ||
         baseline.head !== resource.pinnedCommit ||
@@ -493,7 +513,6 @@ export async function readOfflineAdmission(
       operationalResume = await readOperationalResume(db, {
         runId: assignment.runId,
         assignment,
-        operational,
         baseline,
         host: { id: host.id, hostKey: host.hostKey },
         storeId: evidence.capability.storeId,
@@ -503,7 +522,10 @@ export async function readOfflineAdmission(
           generation: workspace.generation,
         },
         currentCommandId: options?.currentCommandId,
-        ownerTurnId: options?.ownerTurnId,
+        ownerTurnId:
+          options?.owner?.variant === "agent"
+            ? options.owner.turnId
+            : undefined,
       });
       if (assignment.placementReason === "resume" && !operationalResume)
         isolationCreateUnavailable();
@@ -556,7 +578,8 @@ export async function readOfflineAdmission(
     runner: authority.runner,
     authorityDigest: authority.authority.authorityDigest,
     ...(operationalResume && { operationalResume }),
-    ...(assignment.placementReason === "resume"
+    ...(taskResumeSessionId && { taskResumeSessionId }),
+    ...(operational && assignment.placementReason === "resume"
       ? { requireResumeSessionId: true }
       : {}),
     ...(allowedEgress && { allowedEgress }),
@@ -589,6 +612,7 @@ export async function assertCurrentSessionIsolation(
 ): Promise<void> {
   const admission = await readOfflineAdmission(db, assignment, {
     currentCommandId: command.id,
+    owner: command.createIntent?.owner,
   });
   const protection = request.isolationIntent;
 

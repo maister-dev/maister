@@ -5,14 +5,14 @@ import type {
 import type { Db } from "@/lib/execution-host/db";
 import type { RuntimeEventConsumerTransport } from "@/lib/execution-host/events/consumer";
 import type { RuntimeEventWireEnvelope } from "@/lib/execution-host/runtime-events";
-import type { IsolationApplied } from "../../../../runtime/execution-isolation";
 import type { WorkspaceCommandReceipt } from "../../../../runtime/workspace-prepare";
 
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { writeFile } from "node:fs/promises";
 
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import pino from "pino";
 import {
   afterAll,
   beforeAll,
@@ -23,7 +23,6 @@ import {
   vi,
 } from "vitest";
 
-import { commandRequestDigest } from "../../../../supervisor/src/command-receipts";
 import {
   computeIntegrityReceiptDigest,
   type WorkspaceIntegrityResultBase,
@@ -65,9 +64,9 @@ import {
   workspaces,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { mintAssignment } from "@/lib/execution-host/assignments";
+import { mintAssignment, releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { createExecutionHosts } from "@/lib/execution-host/client";
-import { normalizeCommandReceiptV2 } from "@/lib/execution-host/command-receipt";
+import { makeIsolationApplied, makeV2CreateReceipt } from "@/test-support/isolation-create-receipt";
 import { readCreateIntent } from "@/lib/execution-host/create-intent";
 import { UNKNOWN_OUTCOME_DETAIL } from "@/lib/execution-host/contracts";
 import {
@@ -81,6 +80,7 @@ import { canonicalProjectors } from "@/lib/execution-host/events/projection-runt
 import { startProjectionWorker } from "@/lib/execution-host/events/projection-worker";
 import { claimTerminalIsolationRetirements } from "@/lib/execution-host/isolation-retirement-claims";
 import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
+import { foldProtectedCreateReceipt } from "@/lib/execution-host/protected-create-receipt";
 import {
   primeResolverForTests,
   resetResolverForTests,
@@ -99,7 +99,7 @@ import { rereadTaskAgentIsolationAuthority } from "@/lib/execution-isolation/age
 import { resolveAgentTaskLaunchSettings } from "@/lib/tasks/launch-agent-resolution";
 import { taskIsolationWitness } from "@/lib/tasks/launch-isolation-capture";
 import { taskLaunchPolicyNeutralPreview } from "@/lib/tasks/launch-resolution";
-import { createFakeExecutionHost } from "@/test-support/fake-execution-host";
+import { attachFakeCanonicalEventSink, createFakeExecutionHost } from "@/test-support/fake-execution-host";
 import { seedOwnedCreate } from "@/test-support/owned-offline-agent";
 import { insertExistingTask } from "@/test-support/existing-task";
 import { startIsolationDatabaseCase } from "@/test-support/isolation-case";
@@ -141,99 +141,6 @@ beforeEach(async () => {
   });
   resources.defer(stopRuntimeEventConsumers);
 });
-
-function makeIsolationApplied(
-  envelope: Parameters<ExecutionHostTransport["createSession"]>[0],
-  sessionId: string,
-  executionId = randomUUID(),
-): IsolationApplied {
-  const intent = envelope.payload.isolationIntent;
-
-  if (!intent) throw new Error("Expected protected isolationIntent");
-
-  return {
-    version: 1,
-    owner: intent.owner,
-    target: intent.target,
-    policyDigest: intent.policyDigest,
-    authorityDigest: intent.authorityDigest,
-    hostSessionId: sessionId,
-    executionId,
-    driver: "darwin_seatbelt",
-    class: "isolated",
-    appliedAt: envelope.command.issuedAt,
-  };
-}
-
-function makeV2CreateReceipt(input: {
-  envelope: Parameters<ExecutionHostTransport["createSession"]>[0];
-  hostKey: string;
-  sessionId: string;
-  acpSessionId: string;
-  executionId: `${string}-${string}-${string}-${string}-${string}`;
-  streamId: string;
-  sequence: string;
-  eventId?: string;
-  retired?: {
-    reason: "scope_empty" | "no_start";
-    observedAt: string;
-  };
-}): CommandReceipt {
-  const applied = makeIsolationApplied(
-    input.envelope,
-    input.sessionId,
-    input.executionId,
-  );
-  const result = {
-    sessionId: input.sessionId,
-    acpSessionId: input.acpSessionId,
-    steeringSupported: true,
-    isolationApplied: applied,
-  };
-  const intent = input.envelope.payload.isolationIntent!;
-  const requestSha256 = commandRequestDigest(input.envelope, null);
-
-  return normalizeCommandReceiptV2({
-    receiptVersion: 2,
-    commandId: input.envelope.command.id,
-    kind: "session.create",
-    hostKey: input.hostKey,
-    runId: input.envelope.fence.runId,
-    assignmentId: input.envelope.fence.assignmentId,
-    assignmentEpoch: input.envelope.fence.assignmentEpoch,
-    hostSessionId: null,
-    requestSchema: "maister.command.request.v2",
-    requestSha256,
-    phase: "completed",
-    httpStatus: 201,
-    receivedAt: input.envelope.command.issuedAt,
-    terminal: {
-      outcomeVersion: 2,
-      status: "succeeded",
-      eventId: input.eventId ?? randomUUID(),
-      streamId: input.streamId,
-      sequence: input.sequence,
-      result,
-      error: null,
-    },
-    ...(input.retired
-      ? {
-          isolationRetirement: {
-            version: 1,
-            owner: intent.owner,
-            target: intent.target,
-            policyDigest: intent.policyDigest,
-            reason: input.retired.reason,
-            executionId: input.executionId,
-            evidenceDigest: createHash("sha256")
-              .update(`${input.envelope.command.id}:${input.retired.reason}`)
-              .digest("hex"),
-            observedAt: input.retired.observedAt,
-          },
-        }
-      : {}),
-  });
-}
 
 describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () => {
   it("interrupts before durable acceptance leaving 0 reservations, 0 host effects, and 0 unretired bindings", async () => {
@@ -726,164 +633,220 @@ describe("T37 interruption matrix (PostgreSQL multi-worker / two-replica)", () =
     },
   );
 
-  it("interrupts at checkpoint: 2nd worker waits for verified scope_empty retirement before launching successor", async () => {
-    const root = await ownedTempDirectory(resources, "iso-matrix-checkpoint-");
-    const { host, bootId, storeId, assignment, owner, payload } =
-      await seedOwnedCreate(database, root);
-    const fake = createFakeExecutionHost({
-      hostKey: host.hostKey,
-      bootId,
-      storeId,
-    });
-    const session1 = randomUUID();
-    const execution1 = randomUUID();
-    const session2 = randomUUID();
-    const execution2 = randomUUID();
-    const streamId = randomUUID();
-    let createCalls = 0;
-    let firstRetiredProofReady = false;
-    const createSession = vi.fn<typeof fake.transport.createSession>(
-      async (envelope) => {
-        createCalls += 1;
-        const sid = createCalls === 1 ? session1 : session2;
-        const eid = createCalls === 1 ? execution1 : execution2;
+  it.each(["same", "next"] as const)(
+    "interrupts at checkpoint: 2nd worker waits for verified scope_empty retirement before launching successor on the %s assignment",
+    async (epoch) => {
+      const root = await ownedTempDirectory(
+        resources,
+        "iso-matrix-checkpoint-",
+      );
+      const { host, bootId, storeId, assignment, owner, payload } =
+        await seedOwnedCreate(database, root);
+      const fake = createFakeExecutionHost({
+        hostKey: host.hostKey,
+        bootId,
+        storeId,
+      });
+      const session1 = randomUUID();
+      const execution1 = randomUUID();
+      const session2 = randomUUID();
+      const execution2 = randomUUID();
+      const streamId = randomUUID();
+      let createCalls = 0;
+      let firstRetiredProofReady = false;
+      const createSession = vi.fn<typeof fake.transport.createSession>(
+        async (envelope) => {
+          createCalls += 1;
+          const sid = createCalls === 1 ? session1 : session2;
+          const eid = createCalls === 1 ? execution1 : execution2;
 
-        return {
-          sessionId: sid,
-          acpSessionId: `acp-cp-${createCalls}`,
-          steeringSupported: true,
-          isolationApplied: makeIsolationApplied(envelope, sid, eid),
-        };
-      },
-    );
+          return {
+            sessionId: sid,
+            acpSessionId:
+              envelope.payload.resumeSessionId ?? `acp-cp-${createCalls}`,
+            steeringSupported: true,
+            isolationApplied: makeIsolationApplied(envelope, sid, eid),
+          };
+        },
+      );
 
-    let firstCreateEnvelope:
-      Parameters<ExecutionHostTransport["createSession"]>[0] | null = null;
-    const wrappingCreate: ExecutionHostTransport["createSession"] = async (
-      envelope,
-    ) => {
-      if (!firstCreateEnvelope) firstCreateEnvelope = envelope;
+      let firstCreateEnvelope:
+        Parameters<ExecutionHostTransport["createSession"]>[0] | null = null;
+      const wrappingCreate: ExecutionHostTransport["createSession"] = async (
+        envelope,
+      ) => {
+        if (!firstCreateEnvelope) firstCreateEnvelope = envelope;
 
-      return createSession(envelope);
-    };
-    const getCommandReceipt = vi.fn(async (commandId: string) => {
-      if (firstCreateEnvelope && commandId === firstCreateEnvelope.command.id) {
-        return makeV2CreateReceipt({
-          envelope: firstCreateEnvelope,
-          hostKey: host.hostKey,
-          sessionId: session1,
-          acpSessionId: "acp-cp-1",
-          executionId: execution1,
-          streamId,
-          sequence: "0",
-          ...(firstRetiredProofReady
-            ? {
-                retired: {
-                  reason: "scope_empty",
-                  observedAt: new Date(
-                    Date.parse(firstCreateEnvelope.command.issuedAt) + 5_000,
-                  ).toISOString(),
-                },
-              }
-            : {}),
-        });
+        return createSession(envelope);
+      };
+      const getCommandReceipt = vi.fn(async (commandId: string) => {
+        if (
+          firstCreateEnvelope &&
+          commandId === firstCreateEnvelope.command.id
+        ) {
+          return makeV2CreateReceipt({
+            envelope: firstCreateEnvelope,
+            hostKey: host.hostKey,
+            sessionId: session1,
+            acpSessionId: "acp-cp-1",
+            executionId: execution1,
+            streamId,
+            sequence: "0",
+            ...(firstRetiredProofReady
+              ? {
+                  retired: {
+                    reason: "scope_empty",
+                    observedAt: new Date(
+                      Date.parse(firstCreateEnvelope.command.issuedAt) + 5_000,
+                    ).toISOString(),
+                  },
+                }
+              : {}),
+          });
+        }
+
+        return null;
+      });
+
+      const worker1 = await createExecutionHosts({
+        db,
+        transport: {
+          ...fake.transport,
+          createSession: wrappingCreate,
+          getCommandReceipt,
+        },
+      }).forAssignment(assignment);
+
+      await worker1.createOwnedSession(owner, async () => payload);
+      expect(createSession).toHaveBeenCalledTimes(1);
+
+      // Checkpoint incarnation 1, simulating interruption before physical retirement is verified
+      await attachFakeCanonicalEventSink(db, fake, host.id);
+      fake.sessions.set(session1, {
+        sessionId: session1,
+        acpSessionId: "acp-cp-1",
+        runId: assignment.runId,
+        assignmentEpoch: assignment.epoch,
+        assignmentId: assignment.id,
+        executionWorkspaceId: assignment.executionWorkspaceId!,
+        createdByCommandId: firstCreateEnvelope!.command.id,
+        stepId: "agent",
+        status: "live",
+      });
+      await worker1.checkpoint(session1);
+      await db
+        .update(agentTurns)
+        .set({ state: "superseded", completedAt: new Date() })
+        .where(eq(agentTurns.id, owner.turnId));
+
+      const [runSession] = await db
+        .select()
+        .from(runSessions)
+        .where(eq(runSessions.runId, assignment.runId));
+      const turn2 = {
+        variant: "agent",
+        turnId: randomUUID(),
+        promptOrdinal: 1,
+      } as const;
+      const wake = () =>
+        db.transaction((tx) =>
+          mintAssignment(tx, {
+            runId: assignment.runId,
+            hostId: host.id,
+            reason: "resume",
+          }),
+        );
+      let successor = assignment;
+
+      if (epoch === "next") {
+        await releaseAssignmentForRun(db, assignment.runId, "checkpointed");
+        firstRetiredProofReady = true;
+        const [prior] = await db
+          .select()
+          .from(executionCommands)
+          .where(eq(executionCommands.id, firstCreateEnvelope!.command.id));
+
+        expect(
+          await foldProtectedCreateReceipt(
+            db,
+            prior,
+            worker1.host,
+            await getCommandReceipt(prior.id),
+            {
+              logger: pino({ enabled: false }),
+              now: new Date(),
+            },
+          ),
+        ).toBe("retired");
+        successor = await wake();
       }
 
-      return null;
-    });
+      await db.insert(agentTurns).values({
+        id: turn2.turnId,
+        runId: assignment.runId,
+        runSessionId: runSession.id,
+        ordinal: 1,
+        variant: "rework",
+        logicalKey: "checkpoint-successor",
+        prompt: "Continue after checkpoint.",
+        state: "claimed",
+        executionAssignmentId: successor.id,
+        assignmentEpoch: successor.epoch,
+      });
 
-    const worker1 = await createExecutionHosts({
-      db,
-      transport: {
-        ...fake.transport,
-        createSession: wrappingCreate,
-        getCommandReceipt,
-      },
-    }).forAssignment(assignment);
+      const worker2 = await createExecutionHosts({
+        db,
+        transport: {
+          ...fake.transport,
+          createSession: wrappingCreate,
+          getCommandReceipt,
+        },
+      }).forAssignment(successor);
+      const prepare2 = vi.fn(async () => ({
+        ...payload,
+        resumeSessionId: "acp-cp-1",
+      }));
 
-    await worker1.createOwnedSession(owner, async () => payload);
-    expect(createSession).toHaveBeenCalledTimes(1);
+      // While first binding is still not positively retired (`scope_empty`), worker 2 must refuse/defer
+      if (epoch === "same")
+        await expect(
+          worker2.createOwnedSession(turn2, prepare2),
+        ).rejects.toMatchObject({
+          details: {
+            reason: "session_create_pending",
+            commandId: firstCreateEnvelope!.command.id,
+          },
+        });
+      expect(prepare2).not.toHaveBeenCalled();
+      expect(createSession).toHaveBeenCalledTimes(1);
 
-    // Checkpoint incarnation 1, simulating interruption before physical retirement is verified
-    await db
-      .update(runSessionIncarnations)
-      .set({ state: "checkpointed", endedAt: new Date() })
-      .where(eq(runSessionIncarnations.runId, assignment.runId));
-    await db
-      .update(agentTurns)
-      .set({ state: "superseded", completedAt: new Date() })
-      .where(eq(agentTurns.id, owner.turnId));
+      // Once host exposes verified `scope_empty` receipt, worker 2 settles predecessor and launches successor
+      firstRetiredProofReady = true;
+      const second = await worker2.createOwnedSession(turn2, prepare2);
 
-    const [runSession] = await db
-      .select()
-      .from(runSessions)
-      .where(eq(runSessions.runId, assignment.runId));
-    const turn2 = {
-      variant: "agent",
-      turnId: randomUUID(),
-      promptOrdinal: 1,
-    } as const;
+      expect(second.sessionId).toBe(session2);
+      expect(prepare2).toHaveBeenCalledTimes(1);
+      expect(createSession).toHaveBeenCalledTimes(2);
+      const bindings = await db
+        .select()
+        .from(executionIsolationBindings)
+        .where(eq(executionIsolationBindings.runId, assignment.runId));
 
-    await db.insert(agentTurns).values({
-      id: turn2.turnId,
-      runId: assignment.runId,
-      runSessionId: runSession.id,
-      ordinal: 1,
-      variant: "rework",
-      logicalKey: "checkpoint-successor",
-      prompt: "Continue after checkpoint.",
-      state: "claimed",
-      executionAssignmentId: assignment.id,
-      assignmentEpoch: assignment.epoch,
-    });
-
-    const worker2 = await createExecutionHosts({
-      db,
-      transport: {
-        ...fake.transport,
-        createSession: wrappingCreate,
-        getCommandReceipt,
-      },
-    }).forAssignment(assignment);
-    const prepare2 = vi.fn(async () => payload);
-
-    // While first binding is still not positively retired (`scope_empty`), worker 2 must refuse/defer
-    await expect(
-      worker2.createOwnedSession(turn2, prepare2),
-    ).rejects.toMatchObject({
-      details: {
-        reason: "session_create_pending",
-        commandId: firstCreateEnvelope!.command.id,
-      },
-    });
-    expect(prepare2).not.toHaveBeenCalled();
-    expect(createSession).toHaveBeenCalledTimes(1);
-
-    // Once host exposes verified `scope_empty` receipt, worker 2 settles predecessor and launches successor
-    firstRetiredProofReady = true;
-    const second = await worker2.createOwnedSession(turn2, prepare2);
-
-    expect(second.sessionId).toBe(session2);
-    expect(prepare2).toHaveBeenCalledTimes(1);
-    expect(createSession).toHaveBeenCalledTimes(2);
-    const bindings = await db
-      .select()
-      .from(executionIsolationBindings)
-      .where(eq(executionIsolationBindings.runId, assignment.runId))
-      .orderBy(asc(executionIsolationBindings.createGeneration));
-
-    expect(bindings).toMatchObject([
-      {
-        commandId: firstCreateEnvelope!.command.id,
+      expect(bindings).toHaveLength(2);
+      expect(
+        bindings.find(
+          (row) => row.commandId === firstCreateEnvelope!.command.id,
+        ),
+      ).toMatchObject({
+        assignmentId: assignment.id,
         state: "retired",
         retirementKind: "scope_empty",
-      },
-      {
-        state: "applied",
-        executionId: execution2,
-      },
-    ]);
-  });
+      });
+      expect(
+        bindings.find((row) => row.executionId === execution2),
+      ).toMatchObject({ assignmentId: successor.id, state: "applied" });
+    },
+  );
 
   describe("interrupts during cleanup (workspace.preserve / workspace.release) with single effect and no premature release", () => {
     async function seedCleanupFixture() {

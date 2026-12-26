@@ -1,13 +1,21 @@
 import "server-only";
 
-import type { ExecutionCommand } from "@/lib/db/schema";
+import type { ExecutionAssignment, ExecutionCommand } from "@/lib/db/schema";
+import type { SessionCreateOwner } from "./create-owner-contract";
 import type { Db } from "./db";
 
-import { and, eq, ne } from "drizzle-orm";
+import { and, desc, eq, ne } from "drizzle-orm";
 
 import { readRetainedIsolationDemand } from "./operation-demand";
 
-import { executionCommands, executionIsolationBindings } from "@/lib/db/schema";
+import {
+  executionAssignments,
+  executionCommands,
+  executionIsolationBindings,
+  nodeAttempts,
+  runSessionIncarnations,
+  runSessions,
+} from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { requiresIsolation } from "@/lib/execution-isolation/policy-helpers";
 
@@ -24,6 +32,129 @@ export type ProtectedSessionSlot = Readonly<{
   sessionName: string;
   electedCommandId?: string;
 }>;
+
+/** The immutable preparation owner may be older than the session we just
+ * checkpointed. Prove the last released epoch, without borrowing an earlier
+ * successful retirement if the most recent incarnation is still unsettled. */
+export async function readTaskSessionSuccessor(
+  db: Db,
+  assignment: ExecutionAssignment,
+  input: Readonly<{
+    sessionName: string;
+    hostKey: string;
+    storeId: string;
+    workspaceGeneration: number;
+    policyDigest: string;
+    owner?: SessionCreateOwner;
+  }>,
+): Promise<string | undefined> {
+  const [prior] = await db
+    .select({
+      incarnation: runSessionIncarnations,
+      binding: executionIsolationBindings,
+      assignment: executionAssignments,
+      sessionAssignmentId: runSessions.executionAssignmentId,
+      sessionAcpId: runSessions.acpSessionId,
+    })
+    .from(runSessionIncarnations)
+    .innerJoin(
+      runSessions,
+      eq(runSessions.id, runSessionIncarnations.runSessionId),
+    )
+    .innerJoin(
+      executionAssignments,
+      eq(executionAssignments.id, runSessionIncarnations.executionAssignmentId),
+    )
+    .leftJoin(
+      executionIsolationBindings,
+      eq(executionIsolationBindings.incarnationId, runSessionIncarnations.id),
+    )
+    .where(
+      and(
+        eq(runSessionIncarnations.runId, assignment.runId),
+        eq(runSessions.runId, assignment.runId),
+        eq(runSessions.sessionName, input.sessionName),
+        eq(runSessionIncarnations.assignmentEpoch, assignment.epoch - 1),
+      ),
+    )
+    .orderBy(
+      desc(runSessionIncarnations.createdAt),
+      desc(runSessionIncarnations.id),
+    )
+    .limit(1);
+
+  if (!prior) isolationCreateUnavailable();
+  const { incarnation, binding, assignment: released } = prior;
+  // A successful create ACK rebinds the logical session and marks the old
+  // checkpoint superseded. Later creates in that epoch use the ordinary slot guard.
+  const rebound = prior.sessionAssignmentId === assignment.id;
+
+  if (
+    released.runId !== assignment.runId ||
+    released.epoch !== incarnation.assignmentEpoch ||
+    released.executionHostId !== assignment.executionHostId ||
+    released.executionWorkspaceId !== assignment.executionWorkspaceId ||
+    released.state !== "released" ||
+    (released.releasedReason !== "checkpointed" &&
+      released.releasedReason !== "parked") ||
+    incarnation.executionHostId !== assignment.executionHostId ||
+    (!rebound &&
+      ((incarnation.state !== "checkpointed" &&
+        incarnation.state !== "exited") ||
+        prior.sessionAssignmentId !== released.id ||
+        prior.sessionAcpId !== incarnation.acpSessionId)) ||
+    !incarnation.acpSessionId ||
+    !binding ||
+    binding.ownerKind !== "acp_session" ||
+    binding.runId !== assignment.runId ||
+    binding.assignmentId !== released.id ||
+    binding.assignmentEpoch !== released.epoch ||
+    binding.sessionName !== input.sessionName ||
+    binding.executionHostId !== assignment.executionHostId ||
+    binding.hostKey !== input.hostKey ||
+    binding.hostStoreId !== input.storeId ||
+    binding.workspaceHandle !== assignment.executionWorkspaceId ||
+    binding.workspaceGeneration !== input.workspaceGeneration ||
+    binding.policyDigest !== input.policyDigest ||
+    binding.state !== "retired" ||
+    binding.retirementKind !== "scope_empty" ||
+    !binding.physicalRetiredAt ||
+    !binding.retirementDigest
+  )
+    isolationCreateUnavailable();
+  if (rebound) return undefined;
+
+  // The driver rebinds the accepted answer to the new owner before creating
+  // the session. The create transaction independently locks that exact visit.
+  if (input.owner?.variant === "node") {
+    const [attempt] = await db
+      .select({ resume: nodeAttempts.actionResume })
+      .from(nodeAttempts)
+      .where(
+        and(
+          eq(nodeAttempts.id, input.owner.nodeAttemptId),
+          eq(nodeAttempts.runId, assignment.runId),
+          eq(nodeAttempts.executionAssignmentId, assignment.id),
+          eq(nodeAttempts.actionPromptOrdinal, input.owner.promptOrdinal),
+        ),
+      );
+
+    if (!attempt) isolationCreateUnavailable();
+    const { resume } = attempt;
+
+    if (
+      resume?.kind === "node_question" &&
+      (resume.sourceAssignmentId !== released.id ||
+        resume.sourceIncarnationId !== incarnation.id ||
+        resume.assignmentId !== assignment.id ||
+        resume.resumeSessionId !== incarnation.acpSessionId ||
+        resume.promptOrdinal !== input.owner.promptOrdinal)
+    )
+      isolationCreateUnavailable();
+  }
+
+  return incarnation.acpSessionId;
+}
 
 type ProtectedSessionPredecessor = Readonly<{
   command: ExecutionCommand;

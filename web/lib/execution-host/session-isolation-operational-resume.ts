@@ -5,7 +5,7 @@ import type { OperationalHostBaselineV3 } from "@/lib/run-results/operational-ty
 import type { Db } from "./db";
 import type { OfflineAdmission } from "./session-isolation-intent";
 
-import { and, desc, eq, gt, gte, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, gte, inArray, ne, or, sql } from "drizzle-orm";
 
 import {
   agentTurns,
@@ -13,7 +13,6 @@ import {
   executionIsolationBindings,
   hitlRequests,
   operationalIntegrityObservations,
-  operationalWorkspaceResources,
   runSessionIncarnations,
   runSessions,
 } from "@/lib/db/schema";
@@ -29,7 +28,6 @@ export async function readOperationalResume(
   input: Readonly<{
     runId: string;
     assignment: ExecutionAssignment;
-    operational: "none" | "repo_read" | "worktree";
     baseline: OperationalHostBaselineV3;
     host: Readonly<{ id: string; hostKey: string }>;
     storeId: string;
@@ -45,7 +43,6 @@ export async function readOperationalResume(
   const {
     runId,
     assignment,
-    operational,
     baseline,
     host,
     storeId,
@@ -53,43 +50,6 @@ export async function readOperationalResume(
     currentCommandId,
     ownerTurnId,
   } = input;
-
-  if (operational === "none") {
-    const scopeKind = baseline.owner.scopeKind;
-    const [resource] = await db
-      .select({ id: operationalWorkspaceResources.id })
-      .from(operationalWorkspaceResources)
-      .where(
-        and(
-          eq(operationalWorkspaceResources.id, baseline.owner.resourceId),
-          eq(operationalWorkspaceResources.runId, runId),
-          eq(operationalWorkspaceResources.ownerKind, scopeKind),
-          scopeKind === "company"
-            ? eq(
-                operationalWorkspaceResources.companyId,
-                baseline.owner.scopeId,
-              )
-            : eq(
-                operationalWorkspaceResources.projectId,
-                baseline.owner.scopeId,
-              ),
-          eq(operationalWorkspaceResources.role, "primary"),
-          eq(operationalWorkspaceResources.workspaceId, workspace.rowId),
-          eq(operationalWorkspaceResources.executionHostId, host.id),
-          eq(operationalWorkspaceResources.hostStoreId, storeId),
-          eq(operationalWorkspaceResources.executionWorkspaceId, workspace.id),
-          eq(
-            operationalWorkspaceResources.workspaceGeneration,
-            workspace.generation,
-          ),
-          eq(operationalWorkspaceResources.resourceKind, "plain_directory"),
-          isNull(operationalWorkspaceResources.ownedBranchRef),
-          isNull(operationalWorkspaceResources.removedAt),
-        ),
-      );
-
-    if (!resource) return undefined;
-  }
 
   const [unretiredBindings, [runSession]] = await Promise.all([
     db
