@@ -1015,7 +1015,7 @@ it("UI-P2-1 prevents late GET or late POST responses from overwriting newer veri
   );
   expect(div.textContent).toContain("Isolation evidence unavailable");
   expect(div.textContent).not.toContain("Scope retirement verified");
-};);
+});
 
 it("UI-P3 renders one Run-wide Retry button for authorized operators and hides it for read-only viewers", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
