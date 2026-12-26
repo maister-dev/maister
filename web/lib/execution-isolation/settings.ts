@@ -2,7 +2,7 @@ import "server-only";
 
 import type { ExecutionDbTransaction } from "@/lib/execution-host/db";
 
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -11,6 +11,7 @@ import {
   type IsolationPolicyRestriction,
 } from "../../../runtime/isolation-access-policy";
 
+import { hasActiveGlobalRole } from "@/lib/authz";
 import {
   executionIsolationSettingEdits,
   platformAcpRunners,
@@ -188,19 +189,17 @@ async function lockAdministrator(
   actorId: string,
 ): Promise<void> {
   const [actor] = await tx
-    .select({ id: users.id })
+    .select({
+      role: users.role,
+      accountStatus: users.accountStatus,
+      mustChangePassword: users.mustChangePassword,
+      hasLocalPassword: isNotNull(users.passwordHash).mapWith(Boolean),
+    })
     .from(users)
-    .where(
-      and(
-        eq(users.id, actorId),
-        eq(users.role, "admin"),
-        eq(users.accountStatus, "active"),
-        eq(users.mustChangePassword, false),
-      ),
-    )
+    .where(eq(users.id, actorId))
     .for("share");
 
-  if (!actor)
+  if (!actor || !hasActiveGlobalRole(actor, "admin"))
     throw new MaisterError(
       "UNAUTHORIZED",
       "Current administrator authority is required",

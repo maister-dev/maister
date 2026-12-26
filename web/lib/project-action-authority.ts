@@ -5,7 +5,7 @@ import type { SqlTransaction } from "@/lib/db/sql-types";
 
 import { sql } from "drizzle-orm";
 
-import { projectRolesForActions } from "@/lib/authz";
+import { isPasswordChangeEnforced, projectRolesForActions } from "@/lib/authz";
 
 type Connection = SqlTransaction;
 
@@ -18,13 +18,20 @@ async function lockProjectGrant(
   availability: ReturnType<typeof sql>,
   rowLocks = sql`FOR SHARE OF u,p`,
 ): Promise<boolean> {
-  const allowed =
-    await db.execute(sql`SELECT u.role FROM users u JOIN projects p ON p.id=${projectId}
-    WHERE u.id=${userId} AND u.account_status='active' AND NOT u.must_change_password
+  const { rows: [actor] } =
+    await db.execute(sql`SELECT u.role, u.must_change_password,
+      u.password_hash IS NOT NULL AS has_local_password
+    FROM users u JOIN projects p ON p.id=${projectId}
+    WHERE u.id=${userId} AND u.account_status='active'
     AND ${availability} ${rowLocks}`);
 
-  if (!allowed.rows.length) return false;
-  if (allowed.rows[0].role === "admin") return true;
+  if (!actor || typeof actor.must_change_password !== "boolean" ||
+      typeof actor.has_local_password !== "boolean" ||
+      isPasswordChangeEnforced({
+        mustChangePassword: actor.must_change_password,
+        hasLocalPassword: actor.has_local_password,
+      })) return false;
+  if (actor.role === "admin") return true;
   const roles = projectRolesForActions(actions);
   const membership = await db.execute(sql`SELECT id FROM project_members
     WHERE project_id=${projectId} AND user_id=${userId} AND role IN ${roles} FOR SHARE`);

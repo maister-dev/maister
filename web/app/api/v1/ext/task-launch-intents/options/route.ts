@@ -10,7 +10,12 @@ import {
   externalTaskLaunchProject,
   readExternalTaskLaunchOptions,
 } from "@/lib/tasks/launch-external";
-import { acceptsTaskLaunchV2, taskLaunchV2Preview, taskLaunchV2Response } from "@/lib/tasks/launch-v2";
+import {
+  acceptsTaskLaunchV2,
+  taskIsolationForPrincipal,
+  taskLaunchV2Preview,
+  taskLaunchV2Response,
+} from "@/lib/tasks/launch-v2";
 import { assertTaskLaunchTokenAuthority } from "@/lib/tasks/launch-token";
 import { handleExt } from "@/lib/tokens/ext-handler";
 
@@ -43,17 +48,16 @@ export async function GET(request: Request): Promise<NextResponse> {
             await assertTaskLaunchTokenAuthority(tx, principal, context.projectId, [
               "launchRun",
             ]);
-            if (versioned)
-              return taskLaunchV2Response(
-                await taskLaunchV2Preview(tx, selection.taskId, selection),
-              );
-            const preview = await taskLaunchOptionsSnapshot(
-              tx,
-              context.projectId,
-              selection,
-            );
+            const preview = versioned
+              ? await taskLaunchV2Preview(tx, selection.taskId, selection)
+              : await taskLaunchOptionsSnapshot(tx, context.projectId, selection);
+            const options = {
+              ...preview,
+              isolation: taskIsolationForPrincipal(preview.isolation, "project_token"),
+            };
 
-            return NextResponse.json(preview, {
+            if (versioned) return taskLaunchV2Response(options);
+            return NextResponse.json(options, {
               headers: { "Cache-Control": "no-store", Vary: "Accept" },
             });
           });

@@ -13,6 +13,9 @@ import launchContract from "../../../../runtime/task-launch-v2.schema.json";
 import { POST } from "@/app/api/task-launch-intents/route";
 import { POST as CONCURRENT } from "@/app/api/task-launch-intents/concurrent/route";
 import { GET as TASK_OPTIONS } from "@/app/api/task-launch-intents/options/route";
+import { GET as TOKEN_OPTIONS } from "@/app/api/v1/ext/task-launch-intents/options/route";
+import { POST as TOKEN_LAUNCH } from "@/app/api/v1/ext/task-launch-intents/route";
+import { issueToken } from "@/lib/tokens/issue";
 import { GET as PREVIEW, POST as POST_PREVIEW } from "@/app/api/runs/launch-options/route";
 import { GET } from "@/app/api/task-launch-intents/[intentId]/route";
 import { POST as CANCEL } from "@/app/api/task-launch-intents/[intentId]/cancel/route";
@@ -2215,6 +2218,41 @@ it("IT-ISO-02 and IT-ISO-04 promote the original agent decisions once and refuse
   }
 });
 
+async function expectProtectedTokenRefusal(projectId: string, taskId: string, executionHostId: string) {
+  const { secret } = await issueToken({
+    projectId, name: "Protected Flow preview", scopes: ["runs:launch", "runs:read"],
+  }, database.db);
+  const endpoint = "http://localhost/api/v1/ext/task-launch-intents";
+  const query = new URLSearchParams({ taskId, placement: "pinned", executionHostId });
+  const headers = { Authorization: `Bearer ${secret}`, Accept: TASK_LAUNCH_V2_MEDIA_TYPE };
+  const options = await TOKEN_OPTIONS(new Request(`${endpoint}/options?${query}`, { headers }));
+
+  expect(options.status, await options.clone().text()).toBe(200);
+  const preview = await options.json();
+  const denied = await TOKEN_LAUNCH(new Request(endpoint, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": TASK_LAUNCH_V2_MEDIA_TYPE, "Idempotency-Key": randomUUID() },
+    body: JSON.stringify({
+      taskId, placement: preview.placement,
+      expectedSettingsToken: preview.settingsToken, expectedTaskRevision: preview.taskRevision,
+    }),
+  }));
+
+  expect(denied.status).toBe(409);
+  expect(await denied.json()).toMatchObject({ details: { reason: "launch_isolation_unavailable" } });
+  const refusedSlots = [{
+    class: "isolated", eligible: false, reason: "launch_isolation_unavailable", action: null,
+  }];
+  expect(preview.isolation.slots).toMatchObject(refusedSlots);
+  const legacy = await TOKEN_OPTIONS(new Request(`${endpoint}/options?taskId=${taskId}`, {
+    headers: { Authorization: headers.Authorization },
+  }));
+
+  expect(legacy.status).toBe(200);
+  expect((await legacy.json()).isolation.slots).toMatchObject(refusedSlots);
+  expect((await database.pool.query("SELECT id FROM task_launch_requests WHERE task_id=$1", [taskId])).rows).toEqual([]);
+}
+
 it("T16 freezes an offline Flow slot through board preview and source promotion", async () => {
   const { db, pool } = database;
   const repo = await initRepo(path.join(root, "offline-flow-project"));
@@ -2420,6 +2458,7 @@ it("T16 freezes an offline Flow slot through board preview and source promotion"
     );
     const preview = await options.json();
     expect(options.status, JSON.stringify(preview)).toBe(200);
+    const requestKey = randomUUID();
     const submit = () =>
       POST(
         new Request(base, {
@@ -2428,7 +2467,7 @@ it("T16 freezes an offline Flow slot through board preview and source promotion"
             Accept: TASK_LAUNCH_V2_MEDIA_TYPE,
             "Content-Type": TASK_LAUNCH_V2_MEDIA_TYPE,
             Origin: "http://localhost",
-            "Idempotency-Key": randomUUID(),
+            "Idempotency-Key": requestKey,
           },
           body: JSON.stringify({
             taskId,
@@ -2506,6 +2545,9 @@ it("T16 freezes an offline Flow slot through board preview and source promotion"
       .set({ isolationAdmissionState: "active" })
       .where(eq(platformRuntimeSettings.id, "singleton")));
 
+    const qualified = await previewRequest(flowId);
+    expect(qualified.preview.isolation.slots).toMatchObject([{ class: "isolated", eligible: true }]);
+    await expectProtectedTokenRefusal(projectId, qualified.taskId, fixtureHostId);
     const unsupported = await previewRequest(commandFlowId);
     expect(unsupported.preview).toMatchObject({
       isolation: { slots: [{ eligible: false }] },
@@ -2636,6 +2678,41 @@ it("T16 freezes an offline Flow slot through board preview and source promotion"
     } finally {
       sourceTransport.mockRestore();
     }
+
+    // A Flow name is a logical admission key even when the host cannot run a protected ACP process.
+    const named = await install(parseExecutableStoredFlowManifest(
+      {
+        ...manifest,
+        sessions: { _review: manifest.sessions!.default },
+        nodes: [{ ...manifest.nodes[0], session: "_review" }],
+      },
+      { code: "CONFIG", surface: "launch-service", manifestLabel: "named Flow fixture" },
+    ));
+    await db
+      .update(projects)
+      .set({ isolationRevision: sql`${projects.isolationRevision} + 1`, isolationPolicy: null })
+      .where(eq(projects.id, projectId));
+    await editIsolationForTest((tx) => tx.update(platformRuntimeSettings)
+      .set({ isolationAdmissionState: "drain" })
+      .where(eq(platformRuntimeSettings.id, "singleton")));
+    const namedSelection = await previewRequest(named.flowId);
+    expect(namedSelection.preview.isolation.slots).toMatchObject([
+      { slotKey: "_review", class: "legacy", eligible: true },
+    ]);
+    const namedId = await pendingRequestId(await namedSelection.submit());
+    expect(await pendingRequestId(await namedSelection.submit())).toBe(namedId);
+    await reconcilePendingTaskLaunchSources(db);
+    const namedLaunch = await read(namedId);
+    expect(namedLaunch, JSON.stringify(namedLaunch.terminal_witness)).toMatchObject({
+      state: "accepted",
+      witness: { slots: [{ slot: "_review" }] },
+      settings: {
+        sessions: [{
+          sessionName: "_review",
+          isolationDecision: { slot: "_review", required: false },
+        }],
+      },
+    });
   } finally {
     setDefaultTransportForTests(fixtureTransport);
     for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);

@@ -15,6 +15,7 @@ import {
 } from "vitest";
 
 import { MaisterError } from "@/lib/errors";
+import { resetAuthConfigCache } from "@/lib/auth/config";
 import { users } from "@/lib/db/schema";
 import {
   activePrincipal,
@@ -403,6 +404,45 @@ describe("IT-EDGE-ISO-14 isolation settings", () => {
       isolation_policy: results[0].ok ? proposals[0] : proposals[1],
       revision: 1,
     }]);
+  });
+
+  it("rechecks password rotation under lock when local login resumes after SSO-only mode", async () => {
+    const platform = await import("../route");
+    const project = await import("@/app/api/projects/[slug]/settings/route");
+    const { slug } = await seedProjectRow(database.db, { id: randomUUID() });
+    const params = { params: Promise.resolve({ slug }) };
+    const writeBoth = async (expectedRevision: number) => {
+      const isolation = { expectedRevision, value: { network: "none" } };
+      const platformResponse = await platform.PATCH(edit(isolation));
+      const projectResponse = await project.PATCH(edit({ isolation }), params);
+
+      return [platformResponse.status, projectResponse.status];
+    };
+
+    await database.pool.query(
+      "UPDATE users SET must_change_password=true, password_hash='local' WHERE id=$1",
+      [actor.id],
+    );
+    vi.stubEnv("MAISTER_AUTH_LOCAL_ENABLED", "false");
+    vi.stubEnv("MAISTER_OIDC_ISSUER", "https://idp.example.test/realms/maister");
+    vi.stubEnv("MAISTER_OIDC_CLIENT_ID", "client");
+    vi.stubEnv("MAISTER_OIDC_CLIENT_SECRET", "test-secret");
+    resetAuthConfigCache();
+    try {
+      expect(await writeBoth(0)).toEqual([200, 200]);
+      vi.stubEnv("MAISTER_AUTH_LOCAL_ENABLED", "true");
+      resetAuthConfigCache();
+      expect(await writeBoth(1)).toEqual([403, 403]);
+      await database.pool.query(
+        "UPDATE users SET password_hash=NULL WHERE id=$1",
+        [actor.id],
+      );
+      expect(await writeBoth(1)).toEqual([200, 200]);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.stubEnv("AUTH_URL", origin);
+      resetAuthConfigCache();
+    }
   });
 
   it("rechecks the editor inside the write and rolls back unrelated project fields on stale or revoked edits", async () => {

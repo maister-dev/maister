@@ -6,6 +6,7 @@ import type { TaskLaunchPlacementPolicy, TaskLaunchRequest, TaskLaunchV2Request 
 import type { TokenTaskLaunchPrincipal } from "./launch-token";
 import type { TaskLaunchServerSource, TaskLaunchServerSourceSnapshot } from "./launch-server-source";
 import type { TaskLaunchLifecycle, TaskLaunchV2Receipt } from "./launch-v2-receipt";
+import type { TaskIsolationPreview } from "./launch-isolation";
 
 import { randomUUID } from "node:crypto";
 
@@ -201,6 +202,22 @@ async function prepareTaskLaunchV2Preview(
     isolationSlots,
     isolationFlowRevisionId,
     isolationCapture,
+  };
+}
+
+/** A qualified host cannot grant a principal permission to launch protected work. */
+export function taskIsolationForPrincipal(
+  isolation: TaskIsolationPreview,
+  principalKind: LaunchActor["kind"],
+): TaskIsolationPreview {
+  if (principalKind === "session_user") return isolation;
+  return {
+    ...isolation,
+    slots: isolation.slots.map((slot) =>
+      slot.class === "isolated" && slot.eligible
+        ? { ...slot, eligible: false, reason: "launch_isolation_unavailable", action: null }
+        : slot,
+    ),
   };
 }
 
@@ -667,7 +684,7 @@ async function acceptVersionedTaskLaunch(
       flowRevisionId: prepared.isolationFlowRevisionId,
       agentId: request.agentId,
     });
-    const refusal = isolation.slots.find(({ eligible }) => !eligible);
+    const refusal = taskIsolationForPrincipal(isolation, actor.kind).slots.find(({ eligible }) => !eligible);
     if (refusal) throw launchRefusal(refusal.reason ?? "launch_isolation_unavailable", "PRECONDITION");
   };
   await assertIsolationEligibility(db);
