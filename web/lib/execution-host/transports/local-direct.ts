@@ -498,12 +498,15 @@ export function createLocalDirectTransport(
         throw error;
       }
 
-      if (envelope.payload.isolationIntent?.policy.mcpIds.length) {
-        return call(wire.createSessionEnveloped, envelope, {
-          ...opts, protectedWebOrigin: protectedFacadeOrigin(),
-        });
-      }
-      return call(wire.createSessionEnveloped, envelope, opts);
+      const { beforePost, ...wireOptions } = opts ?? {};
+
+      await beforePost?.();
+      return call(wire.createSessionEnveloped, envelope, {
+        ...wireOptions,
+        ...(envelope.payload.isolationIntent?.policy.mcpIds.length
+          ? { protectedWebOrigin: protectedFacadeOrigin() }
+          : {}),
+      });
     },
     startPrompt(sessionId, envelope, opts) {
       return call(wire.startPromptEnveloped, sessionId, envelope, opts);

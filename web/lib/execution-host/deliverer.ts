@@ -219,7 +219,15 @@ function summarize<T>(
   return null;
 }
 
-async function assertDeliveryAuthority(
+export function deliveryFenced(commandId: string): MaisterError {
+  return new MaisterError(
+    "CONFLICT",
+    "The delivery no longer has its assignment authority",
+    { details: { reason: "assignment_fenced", commandId, transport: "not_sent" } },
+  );
+}
+
+export async function assertDeliveryAuthority(
   db: Db,
   command: ExecutionCommand,
   envelope: CommandEnvelope<unknown>,
@@ -237,17 +245,20 @@ async function assertDeliveryAuthority(
       envelope.payload,
     ))
   )
-    throw new MaisterError(
-      "CONFLICT",
-      "The delivery no longer has its assignment authority",
-      {
-        details: {
-          reason: "assignment_fenced",
-          commandId: command.id,
-          transport: "not_sent",
-        },
-      },
-    );
+    throw deliveryFenced(command.id);
+}
+
+/** A delayed inventory response cannot authorize a superseded delivery attempt. */
+export async function assertDirectCreateDispatch(
+  db: Db,
+  envelope: CommandEnvelope<unknown>,
+  attempt: number,
+): Promise<void> {
+  const command = await getCommand(db, envelope.command.id);
+
+  if (!command || command.state !== "delivering" || command.attempts !== attempt)
+    throw deliveryFenced(envelope.command.id);
+  await assertDeliveryAuthority(db, command, envelope);
 }
 
 // Stop locks the assignment before its command rows. A retry must observe that

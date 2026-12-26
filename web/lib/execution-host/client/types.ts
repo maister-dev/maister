@@ -40,7 +40,7 @@ import type {
 } from "../contracts";
 import type { SessionBindingDisposition } from "../session-binding";
 import type { PromptOwnerRegistry } from "../prompt-owners";
-import type { PromptHandle } from "../deliverer";
+import type { DeliveryAttemptContext, PromptHandle } from "../deliverer";
 import type {
   CommandEnvelope,
   CommandKind,
@@ -322,6 +322,11 @@ export type ExecutionHostsDeps = {
   sleep?: (ms: number) => Promise<void>;
 };
 
+export type ImmediateSend<TPayload, TResult> = (
+  envelope: CommandEnvelope<TPayload>,
+  delivery: DeliveryAttemptContext,
+) => Promise<TResult>;
+
 export type ImmediateOptions<TResult> = {
   targetSessionId?: string;
   assertCommit?: (tx: Db) => Promise<void>;
@@ -353,13 +358,13 @@ export type BoundClientContext = {
   ): Promise<IssuedCommand<TPayload>>;
   deliver<TPayload, TResult>(
     issued: IssuedCommand<TPayload>,
-    send: (envelope: CommandEnvelope<TPayload>) => Promise<TResult>,
+    send: ImmediateSend<TPayload, TResult>,
     opts: ImmediateOptions<TResult>,
   ): Promise<TResult>;
   immediate<TPayload, TResult>(
     kind: Exclude<CommandKind, "session.prompt">,
     payload: TPayload,
-    send: (envelope: CommandEnvelope<TPayload>) => Promise<TResult>,
+    send: ImmediateSend<TPayload, TResult>,
     opts?: ImmediateOptions<TResult>,
   ): Promise<TResult>;
   deliverRetained<TPayload, TResult>(

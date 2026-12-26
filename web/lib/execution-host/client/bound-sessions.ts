@@ -34,6 +34,7 @@ import { createOwnedSession } from "../owned-session-create";
 import { requeueDelivering } from "../commands";
 import { COMMAND_POLICY } from "@/lib/execution-host/deliverer-policy";
 import {
+  assertDirectCreateDispatch,
   startAsyncPrompt,
   waitForPromptCompletion,
   waitForPromptOwnerApplication,
@@ -141,8 +142,11 @@ export function createBoundSessionMethods(
           .immediate<CreateSessionPayload, CreateSessionResult>(
             "session.create",
             { ...payload, sessionName, executionWorkspaceId },
-            (env) =>
-              transport.createSession(env, ctx.timeoutFor("session.create")),
+            (env, delivery) =>
+              transport.createSession(env, {
+                ...ctx.timeoutFor("session.create"),
+                beforePost: () => assertDirectCreateDispatch(db, env, delivery.attempt),
+              }),
             {
               onAck: (tx, result) =>
                 applyCreateAck(tx, {

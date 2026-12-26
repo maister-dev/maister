@@ -287,6 +287,10 @@ export type RuntimeObjectReadOptions = {
 // Per-call transport timeout, chosen by the caller from the per-kind policy
 // table (ADR-166 D5); `null` = no timeout (the long-lived prompt).
 export type CommandCallOptions = { timeoutMs?: number | null };
+export type CreateSessionCallOptions = CommandCallOptions & {
+  /** The bound client owns authorization after direct HTTP inventory. */
+  beforePost?: () => Promise<void>;
+};
 
 export interface ExecutionHostTransport {
   probeProjectEnvRefs?(request: EnvironmentProbe): Promise<ExecutionHostReadResult>;
@@ -553,7 +557,7 @@ export interface ExecutionHostTransport {
   ): Promise<WorkspacePublicationSnapshot>;
   createSession(
     envelope: CommandEnvelope<CreateSessionPayload>,
-    opts?: CommandCallOptions,
+    opts?: CreateSessionCallOptions,
   ): Promise<CreateSessionResult>;
   startPrompt(
     sessionId: string,

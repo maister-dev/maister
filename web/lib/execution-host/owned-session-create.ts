@@ -37,12 +37,13 @@ import {
   isFencedError,
   isUnknownOutcome,
 } from "./deliverer-policy";
-import { deliverCommand } from "./deliverer";
 import {
-  admitsCommandEffect,
-  hasAddressedStop,
-  readCommandAssignment,
-} from "./command-authority";
+  assertDeliveryAuthority,
+  assertDirectCreateDispatch,
+  deliverCommand,
+  deliveryFenced,
+} from "./deliverer";
+import { hasAddressedStop } from "./command-authority";
 import { applyCreateAck, settleOwnedCreateReceipt } from "./create-ack";
 import { OwnedCreateResultSchema } from "./create-session-result";
 import { hostPressuredError, isHostPressureRefusal } from "./host-pressure";
@@ -1161,27 +1162,8 @@ async function createOwnedSessionFromIntent(
           });
         }
         await assertAddressedWorkspaceSessionAuthority(db, authority.runId);
-        if (
-          envelope.payload.isolationIntent &&
-          !(await admitsCommandEffect(
-            db,
-            activeCommand,
-            await readCommandAssignment(db, activeCommand),
-            envelope.payload,
-          ))
-        ) {
-          throw new MaisterError(
-            "CONFLICT",
-            "The delivery no longer has its assignment authority",
-            {
-              details: {
-                reason: "assignment_fenced",
-                commandId: activeCommand.id,
-                transport: "not_sent",
-              },
-            },
-          );
-        }
+        if (envelope.payload.isolationIntent)
+          await assertDeliveryAuthority(db, activeCommand, envelope);
         await assertCurrentSessionIsolation(
           db,
           client.assignment,
@@ -1209,35 +1191,39 @@ async function createOwnedSessionFromIntent(
             unsent: delivery.unsentBeforeClaim,
           };
 
-          try {
-            await assertCurrentSessionIsolation(
-              db,
-              client.assignment,
-              delivery.command,
-              envelope.payload,
-            );
-          } catch (isolationError) {
-            await settlePreWireUnsent(isolationError, deliveringOwnership);
-            throw isolationError;
-          }
+          const verifyIsolation = async (): Promise<void> => {
+            try {
+              await assertCurrentSessionIsolation(
+                db,
+                client.assignment,
+                delivery.command,
+                envelope.payload,
+              );
+            } catch (isolationError) {
+              await settlePreWireUnsent(isolationError, deliveringOwnership);
+              throw isolationError;
+            }
+          };
+
+          await verifyIsolation();
           if (!envelope.payload.isolationIntent)
             await assertReadOnlySessionCreateEvidence(envelope.payload, () =>
               transport.diagnostics({ refresh: true }),
             );
 
-          try {
-            return await transport.createSession(envelope, {
-              timeoutMs: COMMAND_POLICY["session.create"].timeoutMs,
-            });
-          } catch (transportError) {
-            if (
-              isMaisterError(transportError) &&
-              transportError.details?.transport === "not_sent"
-            ) {
-              await settlePreWireUnsent(transportError, deliveringOwnership);
-            }
-            throw transportError;
-          }
+          return transport.createSession(envelope, {
+            timeoutMs: COMMAND_POLICY["session.create"].timeoutMs,
+            async beforePost() {
+              // Inventory and MCP preparation can outlive the original authority.
+              // Leave typed not_sent refusals to the deliverer's atomic onReject.
+              if (envelope.payload.isolationIntent) await verifyIsolation();
+              await db.transaction(async (tx) => {
+                if (!(await lockCreateOwner(tx, authority, "create")))
+                  throw deliveryFenced(delivery.command.id);
+                await assertDirectCreateDispatch(tx, envelope, delivery.attempt);
+              });
+            },
+          });
         },
         onAck: apply,
         ...(envelope.payload.isolationIntent

@@ -14,6 +14,7 @@ import type {
   BoundClientContext,
   ExecutionHostsDeps,
   ImmediateOptions,
+  ImmediateSend,
 } from "./types";
 import type { Logger } from "pino";
 
@@ -83,14 +84,14 @@ export function createBoundClientContext(args: {
 
   function deliver<TPayload, TResult>(
     issued: IssuedCommand<TPayload>,
-    send: (envelope: CommandEnvelope<TPayload>) => Promise<TResult>,
+    send: ImmediateSend<TPayload, TResult>,
     opts: ImmediateOptions<TResult>,
   ): Promise<TResult> {
     return deliverCommand<TResult>({
       db,
       command: issued.row,
       envelope: issued.envelope,
-      send: (env) => send(env as CommandEnvelope<TPayload>),
+      send: (env, delivery) => send(env as CommandEnvelope<TPayload>, delivery),
       onAck: opts.onAck,
       onReject: opts.onReject,
       retainForReceipt:
@@ -106,7 +107,7 @@ export function createBoundClientContext(args: {
   async function immediate<TPayload, TResult>(
     kind: Exclude<CommandKind, "session.prompt">,
     payload: TPayload,
-    send: (envelope: CommandEnvelope<TPayload>) => Promise<TResult>,
+    send: ImmediateSend<TPayload, TResult>,
     opts: ImmediateOptions<TResult> = {},
   ): Promise<TResult> {
     const issueForSession = (tx: Db) =>
