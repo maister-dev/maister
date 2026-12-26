@@ -1992,8 +1992,11 @@ retirement. It does not require an installed workload service.
 On Linux, run `pnpm --filter @maister/supervisor test:isolation:linux:peer`
 as a non-root developer with Node, a C compiler and a readable cgroup v2
 hierarchy. This checks an actual Unix peer in its current group and rejects
-an unrelated group, UID and destination. The service qualification still needs
-a separate, delegated execution leaf and the approved socket inside the workload.
+an unrelated group, UID and destination. The SQLite case checks that closing
+the listener and exiting the client leave ownership intact until an explicit
+fixture receipt arrives. The installed preflight below checks kernel retirement
+separately. The approved socket inside a sandboxed workload still needs
+service qualification.
 
 ## Installed workload isolation preflight on Ubuntu
 
@@ -2015,6 +2018,13 @@ sudo journalctl -u maister-supervisor-workload.service --since '-5 minutes' --no
 ```
 
 The probe checks the installed Node entry point, process identities, empty controller parent and separate service leaves. It enables only missing `cpu`, `memory` and `pids` controllers within the disposable delegation and its empty `workloads` intermediate group. It binds a gated Bubblewrap process to a new leaf below `workloads` with bounded limits. It verifies private namespaces, dropped capabilities, the narrow AppArmor profile, and the absence of Bubblewrap and both service-state roots inside the sandbox. A passing native receipt requires the probe leaf to be gone and the delegated controllers restored. The probe reuses an empty workload-owned `workloads` directory when provisioned for subsequent runtime tests. Otherwise it creates and removes the intermediate group for this probe. An unverified native failure retains the private fixture and its recorded scope witnesses for recovery. A retained child group prevents a new probe. The [workspace witness](../scripts/fixtures/ubuntu-isolation/workspace_probe.py) runs before the delegated controllers are restored. It uses two linked Git worktrees to check `none`, `repo_read` and `worktree`, nested read-only overlays and the Git pointer, sealed inputs, and one preallocated producer per scope. A positive parent-side loopback request establishes the listener before isolated calls are denied. Each worker requires exact native registration before release, including a refusal when the generation changes after registration. The scope witness reopens its cgroup owner on the same boot and retires a populated scope while independently verifying that its sibling stays live.
+
+After the sibling leader exits, the preflight reopens its recorded scope and
+checks that the detached descendant alone keeps the leaf populated. It
+refuses retirement until the descendant exits on a private Unix socket
+signal and the original leaf is verified empty and removed. Require
+`detachedPeerPopulation` equal to `[1, 0]` and a `detachedPeerRetirementDigest`
+bound to that scope and both observations in the installed receipt.
 
 Collect the receipt against the candidate build and installed guest. The fixture records hashes of the trusted staged qualification files. The same-boot cgroup check reopens retained evidence inside the installed service’s native control environment. Full service restart, upgraded installations, and production coding acceptance require separate native evidence.
 

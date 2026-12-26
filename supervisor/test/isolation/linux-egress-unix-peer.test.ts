@@ -380,7 +380,6 @@ async function setupLinuxPeerFixture(root: string) {
 
   return {
     helper,
-    cgroupDir,
     scope,
     verifiedBinary,
     uid,
@@ -458,23 +457,9 @@ function waitForChildLine(
   });
 }
 
-test(
-  "IT-ISO-07 Linux Unix egress closes an active forwarded stream on lease expiry while the peer child lives",
-  { skip: !linux, timeout: 15_000 },
-  async () => {
-    const root = await realpath(await mkdtemp("/tmp/mai-egress-expiry."));
-    const fixture = await setupLinuxPeerFixture(root);
-    const owner = new AbortController();
-    const input = leaseInput(fixture.port, owner.signal, { expiresInMs: 400 });
-    const listener = await openHostUnixEgressListener(
-      {
-        ...input,
-        provePeer: (socket) => fixture.proveWithKernelPeer(socket),
-      },
-      join(root, "expiry.sock"),
-    );
-
-    const peerScript = `
+function startPeer(socketPath: string, authority: string) {
+  const peerScript = `
+    process.stdin.once("data", () => {
       const net = require("node:net");
       const [sockPath, authority] = process.argv.slice(1);
       const client = net.createConnection({ path: sockPath });
@@ -495,14 +480,33 @@ test(
       });
       client.on("error", () => {});
       setInterval(() => {}, 1000);
-    `;
-    const child = spawn(
-      process.execPath,
-      ["-e", peerScript, listener.socketPath, fixture.approved],
-      { stdio: ["ignore", "pipe", "pipe"] },
+    });
+  `;
+
+  return spawn(process.execPath, ["-e", peerScript, socketPath, authority], {
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+}
+
+test(
+  "IT-ISO-07 Linux Unix egress closes an active forwarded stream on lease expiry while the peer child lives",
+  { skip: !linux, timeout: 15_000 },
+  async () => {
+    const root = await realpath(await mkdtemp("/tmp/mai-egress-expiry."));
+    const fixture = await setupLinuxPeerFixture(root);
+    const owner = new AbortController();
+    const input = leaseInput(fixture.port, owner.signal, { expiresInMs: 400 });
+    const listener = await openHostUnixEgressListener(
+      {
+        ...input,
+        provePeer: (socket) => fixture.proveWithKernelPeer(socket),
+      },
+      join(root, "expiry.sock"),
     );
+    const child = startPeer(listener.socketPath, fixture.approved);
 
     try {
+      child.stdin.end("1");
       await waitForChildLine(child, /stream-open\n/u);
       assert.equal(fixture.originStreams.size, 1);
       assert.equal(child.exitCode, null);
@@ -644,7 +648,7 @@ test(
 );
 
 test(
-  "IT-EDGE-ISO-13 non-empty cgroup or unretired scope prevents releasing the egress peer registration",
+  "SQLite keeps a registered Linux peer and workspace held after listener closure until explicit retirement",
   { skip: !linux, timeout: 15_000 },
   async () => {
     const root = await realpath(await mkdtemp("/tmp/mai-egress-unretired."));
@@ -685,22 +689,10 @@ test(
     const authorityDigest = digest("linux-authority");
     const requestDigest = digest("linux-request");
 
-    // Live peer child holds the cgroup populated.
-    const peerChild = spawn(
-      process.execPath,
-      ["-e", "process.stdout.write('alive\\n'); setInterval(() => {}, 1000);"],
-      { stdio: ["ignore", "pipe", "ignore"] },
-    );
+    const socketPath = join(root, "held.sock");
+    const peerChild = startPeer(socketPath, fixture.approved);
 
     try {
-      await waitForChildLine(peerChild, /alive\n/u);
-      const eventsText = await readFile(
-        join(fixture.cgroupDir, "cgroup.events"),
-        "ascii",
-      );
-
-      assert.match(eventsText, /\bpopulated 1\b/u);
-
       const now = new Date().toISOString();
       const workspaceId = `ws_${randomUUID().replaceAll("-", "")}`;
 
@@ -827,32 +819,18 @@ test(
           },
           provePeer: (socket) => fixture.proveWithKernelPeer(socket),
         },
-        join(root, "held.sock"),
+        socketPath,
       );
 
       try {
-        // Peer connection succeeds while the cgroup is populated and registration is held.
-        const client = await openUnixClient(listener.socketPath);
-        const closed = returnedBytes(client);
-
-        client.write(connect(fixture.approved) + "held-peer");
-        let transcript = "";
-
-        await new Promise<void>((resolve, reject) => {
-          client.once("close", () =>
-            reject(new Error("Held peer closed early")),
-          );
-          client.on("data", (d: Buffer) => {
-            transcript += d.toString("utf8");
-            if (transcript.endsWith("held-peer")) resolve();
-          });
-        });
-        assert.match(transcript, /held-peer$/u);
-
-        // Even after closing the egress listener, non-empty cgroup / unretired scope
-        // prevents releasing the egress peer registration or its workspace/process holds.
+        peerChild.stdin.end("1");
+        await waitForChildLine(peerChild, /stream-open\n/u);
+        assert.equal(fixture.originStreams.size, 1);
+        const closed = waitForChildLine(peerChild, /stream-closed\n/u);
         await listener.close();
         await closed;
+        assert.equal(peerChild.exitCode, null);
+        assert.equal(peerChild.signalCode, null);
 
         hostState.isolation.hold({
           executionId,
@@ -891,16 +869,18 @@ test(
           /registration cannot retire as no-start/u,
         );
 
-        // Once the peer child exits and positive scope_empty retirement is recorded, release succeeds.
         peerChild.kill("SIGKILL");
         await once(peerChild, "exit");
+        assert.equal(hostState.isolation.hasWorkspaceHold(physicalKey), true);
+        // This exercises only the SQLite proof contract. The installed Ubuntu
+        // preflight observes the separate execution leaf and its detached peer.
         hostState.isolation.retire({
           executionId,
           capabilityDigest,
           policyDigest,
           requestDigest,
           kind: "scope_empty",
-          retirementDigest: digest("scope-empty"),
+          retirementDigest: digest(`sqlite-fixture:${executionId}`),
           nativeScopeKey: executionId,
         });
         assert.equal(hostState.isolation.hasCommandHold(commandId), false);

@@ -253,9 +253,9 @@ def _check_scope(witness: ScopeWitness, fd: int) -> None:
 
 def _populated(fd: int) -> bool:
     rows = [line.split() for line in _read_at(fd, "cgroup.events").splitlines()]
-    population = [row[1] for row in rows if len(row) == 2 and row[0] == "populated"]
-    _require(population in (["0"], ["1"]), "Cannot establish Linux cgroup population")
-    return population == ["1"]
+    population = [row[1:] for row in rows if row and row[0] == "populated"]
+    _require(population in ([["0"]], [["1"]]), "Cannot establish Linux cgroup population")
+    return population == [["1"]]
 
 
 def _verify_limit_controls(fd: int, limits: ScopeLimits) -> None:
@@ -297,6 +297,14 @@ def verify_scope_limits(parent: WorkloadParent, witness: ScopeWitness) -> None:
     with _directory_at(parent.fd, witness.execution_id) as fd:
         _check_scope(witness, fd)
         _verify_limit_controls(fd, witness.limits)
+
+
+def scope_populated(parent: WorkloadParent, witness: ScopeWitness) -> bool:
+    """Observe the original leaf. An absent leaf is not an observation of zero."""
+    _check_witness(parent, witness)
+    with _directory_at(parent.fd, witness.execution_id) as fd:
+        _check_scope(witness, fd)
+        return _populated(fd)
 
 
 def enter_scope(parent: WorkloadParent, witness: ScopeWitness) -> None:

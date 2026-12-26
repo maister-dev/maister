@@ -164,6 +164,7 @@ class PortableScopeTests(unittest.TestCase):
                         limits=LIMITS,
                     )
                     # Populated cgroup with surviving descendant is unretired.
+                    self.assertTrue(scope_mod.scope_populated(parent, witness))
                     self.assertFalse(verify_retired(parent, witness))
                     with self.assertRaisesRegex(ScopeError, "Linux scope remains populated"):
                         retire_scope(parent, witness, timeout_ms=20)
@@ -171,9 +172,16 @@ class PortableScopeTests(unittest.TestCase):
                     self.assertEqual((leaf / "cgroup.kill").read_text(encoding="ascii"), "1")
                     self.assertFalse(verify_retired(parent, witness))
 
+                    for events in ("frozen 0\n", "populated 0\npopulated 1\n",
+                                   "populated 0\npopulated 1 invalid\n", "populated 2\n"):
+                        (leaf / "cgroup.events").write_text(events, encoding="ascii")
+                        with self.subTest(events=events), self.assertRaisesRegex(ScopeError, "population"):
+                            scope_mod.scope_populated(parent, witness)
+
                     # Even if cgroup.events reads populated 0 while directory still exists,
                     # verify_retired must report False until the cgroup is removed.
                     (leaf / "cgroup.events").write_text("populated 0\nfrozen 0\n", encoding="ascii")
+                    self.assertFalse(scope_mod.scope_populated(parent, witness))
                     self.assertFalse(verify_retired(parent, witness))
 
                     # Repopulation before rmdir is also refused.
@@ -187,6 +195,8 @@ class PortableScopeTests(unittest.TestCase):
                     (leaf / "cgroup.kill").unlink()
                     leaf.rmdir()
                     self.assertTrue(verify_retired(parent, witness))
+                    with self.assertRaises(FileNotFoundError):
+                        scope_mod.scope_populated(parent, witness)
 
                     replacement = workloads / execution_id
                     replacement.mkdir(mode=0o700)
@@ -197,6 +207,8 @@ class PortableScopeTests(unittest.TestCase):
                         replacement.mkdir(mode=0o700)
                         placeholder.rmdir()
                     if replacement.stat().st_ino != leaf_stat.st_ino:
+                        with self.assertRaisesRegex(ScopeError, "replacement inode"):
+                            scope_mod.scope_populated(parent, witness)
                         with self.assertRaisesRegex(ScopeError, "replacement inode"):
                             verify_retired(parent, witness)
                     replacement.rmdir()

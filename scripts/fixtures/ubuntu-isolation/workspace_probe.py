@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -356,15 +357,14 @@ def qualify_workspace(parent_path: Path, run_workload: Launcher) -> dict[str, bo
                 "sealedProducerReuse": True, "retiredWorkspaceScopes": witness_count}
 
 
-def qualify_scope_lifetime(parent_path: Path) -> dict[str, bool]:
-    import select
+def qualify_scope_lifetime(parent_path: Path) -> dict[str, object]:
     import signal
     import time
     from contextlib import ExitStack
 
     from maister_linux_scope import (ScopeLimits, bind_parent_death, create_scope,
                                     enter_scope, open_workload_parent, read_boot_id,
-                                    retire_scope, scope_witness_from_json, verify_retired,
+                                    retire_scope, scope_populated, scope_witness_from_json, verify_retired,
                                     verify_scope_limits)
 
     boot = read_boot_id()
@@ -386,7 +386,7 @@ def qualify_scope_lifetime(parent_path: Path) -> dict[str, bool]:
         with open_workload_parent(parent_path, boot) as parent:
             retire_scope(parent, witness, timeout_ms=3000)
 
-    def start_scope(stack: ExitStack, journal: Path) -> tuple[ScopeWitness, Path, int]:
+    def start_scope(stack: ExitStack, journal: Path) -> tuple[ScopeWitness, Path, int, int, socket.socket]:
         with open_workload_parent(parent_path, boot) as parent:
             witness = create_scope(parent, str(uuid4()), limits)
             pid: int | None = None
@@ -398,40 +398,36 @@ def qualify_scope_lifetime(parent_path: Path) -> dict[str, bool]:
 
             stack.callback(cleanup)
             evidence = persist_witness(journal, witness)
-            reader, writer = os.pipe()
-            try:
+            control, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            stack.enter_context(control)
+            control.settimeout(3)
+            with peer:
                 pid = os.fork()
                 if pid == 0:
                     try:
-                        os.close(reader)
+                        control.close()
                         bind_parent_death(supervisor)
                         enter_scope(parent, witness)
                         descendant = os.fork()
                         if descendant == 0:
-                            os.close(writer)
-                            while True:
-                                signal.pause()
-                        os.write(writer, b"1")
-                        os.close(writer)
+                            os.setsid()
+                            peer.sendall(str(os.getpid()).encode("ascii"))
+                            if peer.recv(1) == b"1":
+                                os._exit(0)
+                            os._exit(125)
+                        peer.close()
                         while True:
                             signal.pause()
                     finally:
                         os._exit(125)
-            except OSError:
-                os.close(reader)
-                raise
-            finally:
-                os.close(writer)
-            try:
-                ready, _, _ = select.select([reader], [], [], 3)
-                require(ready and os.read(reader, 1) == b"1", "scope did not start its descendant")
-            finally:
-                os.close(reader)
-            return witness, evidence, pid
+            descendant_pid = int(control.recv(32))
+            require(descendant_pid > 1 and os.getsid(descendant_pid) == descendant_pid,
+                    "scope did not start its detached descendant")
+            return witness, evidence, pid, descendant_pid, control
 
     with private_fixture("maister-linux-cgroup-") as journal, ExitStack() as cleanup:
-        first, persisted, _ = start_scope(cleanup, journal)
-        sibling, _, sibling_pid = start_scope(cleanup, journal)
+        first, persisted, _, _, _ = start_scope(cleanup, journal)
+        sibling, sibling_journal, sibling_pid, peer_pid, control = start_scope(cleanup, journal)
         recovered = scope_witness_from_json(json.loads(persisted.read_text(encoding="ascii")))
 
         require(recovered == first, "reopened scope evidence differs from original reservation")
@@ -444,8 +440,34 @@ def qualify_scope_lifetime(parent_path: Path) -> dict[str, bool]:
             retire_scope(parent, recovered, timeout_ms=3000)
             require(verify_retired(parent, recovered), "recovered scope did not retire")
             require(not verify_retired(parent, sibling), "scope stop retired the live sibling")
-            population = (parent_path / sibling.execution_id / "cgroup.events").read_text(encoding="ascii")
-            require("populated 1" in population.splitlines()
-                    and str(sibling_pid) in (parent_path / sibling.execution_id / "cgroup.procs").read_text().splitlines(),
+            members = parent_path / sibling.execution_id / "cgroup.procs"
+            require(scope_populated(parent, sibling)
+                    and {str(sibling_pid), str(peer_pid)} == set(members.read_text().splitlines()),
                     "sibling scope lost its registered live member")
-    return {"sameBootRecovery": True, "descendantStop": True, "siblingPreserved": True}
+
+        # IT-EDGE-ISO-13. The leader is our unreaped child. Its detached peer
+        # must keep the exact recovered leaf live after the leader disappears.
+        os.kill(sibling_pid, signal.SIGKILL)
+        deadline = time.monotonic() + 3
+        while str(sibling_pid) in members.read_text().splitlines():
+            require(time.monotonic() < deadline, "scope leader did not leave the cgroup")
+            time.sleep(0.01)
+        retained = scope_witness_from_json(json.loads(sibling_journal.read_bytes()))
+        require(retained == sibling, "detached peer scope identity changed")
+        with open_workload_parent(parent_path, boot) as parent:
+            before = scope_populated(parent, retained)
+            require(before and members.read_text().splitlines() == [str(peer_pid)]
+                    and not verify_retired(parent, retained), "live detached peer lost its scope hold")
+            control.sendall(b"1")
+            deadline = time.monotonic() + 3
+            while (after := scope_populated(parent, retained)):
+                require(time.monotonic() < deadline, "detached peer kept the scope populated")
+                time.sleep(0.01)
+            require(not members.read_text().strip() and not verify_retired(parent, retained),
+                    "an empty but retained leaf cannot prove retirement")
+            retire_scope(parent, retained, timeout_ms=3000)
+            require(verify_retired(parent, retained), "original peer leaf is still present")
+            evidence = json.dumps([asdict(retained), before, after], sort_keys=True).encode("ascii")
+    return {"sameBootRecovery": True, "descendantStop": True, "siblingPreserved": True,
+            "detachedPeerPopulation": [int(before), int(after)],
+            "detachedPeerRetirementDigest": sha256(evidence).hexdigest()}
