@@ -1,10 +1,10 @@
-import type { IsolationRetirement } from "./execution-isolation.ts";
+import type { IsolationRetirement, PendingCreateAddress } from "./execution-isolation.ts";
 
 import { ZodError } from "zod";
 
 import { canonicalCommandJson, CommandJsonError } from "./command-json.ts";
 import { COMMAND_KINDS, type CommandKind } from "./command-kinds.ts";
-import { parseIsolationApplied, parseIsolationRetirement } from "./execution-isolation.ts";
+import { parseIsolationApplied, parseIsolationRetirement, PendingCreateAddressSchema } from "./execution-isolation.ts";
 
 export type ImmutableObjectReference = Readonly<{
   objectId: string;
@@ -53,6 +53,8 @@ export type CommandReceiptV2 = Readonly<{
   receivedAt: string;
   terminal: CommandTerminalEvidenceV2 | null;
   isolationRetirement?: IsolationRetirement;
+  /** Live teardown address only. The create's immutable request target stays null. */
+  pendingCreate?: PendingCreateAddress;
 }>;
 
 /** The immutable manifest addresses original command-attributed events in the
@@ -346,6 +348,7 @@ export function parseCommandReceiptV2(value: unknown): CommandReceiptV2 {
   validateJson(value);
   const receipt = object(value, "receipt");
   const hasRetirement = Object.hasOwn(receipt, "isolationRetirement");
+  const hasPendingCreate = Object.hasOwn(receipt, "pendingCreate");
 
   exactKeys(
     receipt,
@@ -365,6 +368,7 @@ export function parseCommandReceiptV2(value: unknown): CommandReceiptV2 {
       "receivedAt",
       "terminal",
       ...(hasRetirement ? ["isolationRetirement"] : []),
+      ...(hasPendingCreate ? ["pendingCreate"] : []),
     ],
     "receipt_keys",
   );
@@ -416,6 +420,14 @@ export function parseCommandReceiptV2(value: unknown): CommandReceiptV2 {
   );
   validateTerminal(receipt);
   if (hasRetirement) validateCreateRetirement(receipt);
+  if (hasPendingCreate) {
+    requireValue(
+      receipt.kind === "session.create" && receipt.phase === "accepted" &&
+        receipt.hostSessionId === null && !hasRetirement &&
+        PendingCreateAddressSchema.safeParse(receipt.pendingCreate).success,
+      "pending_create_identity",
+    );
+  }
 
   return receipt as CommandReceiptV2;
 }

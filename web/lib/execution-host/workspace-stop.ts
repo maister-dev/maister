@@ -7,6 +7,7 @@ import type { Run } from "@/lib/db/schema";
 import { and, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { CommandEvidenceError } from "../../../runtime/command-evidence";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 
 import { addressedStopEffectKinds } from "./command-authority";
@@ -14,6 +15,7 @@ import { wasProvenUnsent } from "./outbound-command-continuity";
 import { markFailed } from "./commands";
 import { defaultTransport } from "./default-transport";
 import { foldUnsentSessionIsolationRetirement } from "./isolation-retirement";
+import { stopProtectedCreate, type CreateStopAuthority } from "./stop-protected-create";
 import { foldUnsentWorkspaceIsolationRetirement } from "./workspace-isolation-retirement";
 import { recoverWorkspacePreparation } from "./workspace-prepare-delivery";
 import { COMMAND_POLICY } from "@/lib/execution-host/deliverer-policy";
@@ -425,8 +427,9 @@ export async function claimAddressedRunStop(
 export async function settleAddressedWorkloadStops(
   db: Db,
   claim: Pick<AddressedStopClaim, "runId" | "assignmentId" | "commands">,
-  opts: Readonly<{ timeoutMs?: number }> = {},
-): Promise<void> {
+  opts: Readonly<{ timeoutMs?: number; createStop: CreateStopAuthority }>,
+): Promise<boolean> {
+  let stopped = false;
   for (const commandId of claim.commands)
     await dispatchQueuedWorkspaceCommand(db, { runId: claim.runId, commandId });
   const outstanding = await db.select().from(executionCommands)
@@ -452,6 +455,28 @@ export async function settleAddressedWorkloadStops(
       .select()
       .from(executionCommands)
       .where(eq(executionCommands.executionAssignmentId, claim.assignmentId));
+    let createHeld = false;
+    for (const command of commands) {
+      if (
+        command.kind !== "session.create" || command.state === "succeeded" ||
+        !command.createIntent?.isolationIntent || wasProvenUnsent(command) ||
+        command.retiredAt
+      ) continue;
+      try {
+        const result = await stopProtectedCreate(db, command, opts.createStop, log);
+
+        if (result === "stopped") stopped = true;
+        if (result === "waiting") createHeld = true;
+      } catch (error) {
+        if (!(error instanceof CommandEvidenceError) &&
+            (!isMaisterError(error) || error.code !== "EXECUTOR_UNAVAILABLE")) throw error;
+        const reason = error instanceof CommandEvidenceError ? error.reason : error.details?.reason;
+
+        log.warn({ runId: claim.runId, commandId: command.id, reason },
+          "addressed Stop awaits protected create retirement");
+        throw stopPending();
+      }
+    }
     const pendingExecution = hasPendingStopBlockingCommands(commands);
     const [inputLease] = await db.select({ id: workspaceInputPublicationLeases.workspaceId })
       .from(workspaceInputPublicationLeases)
@@ -477,12 +502,12 @@ export async function settleAddressedWorkloadStops(
     )
       throw stopPending();
     if (
-      !pendingExecution && !inputLease && !turnLease &&
+      !pendingExecution && !createHeld && !inputLease && !turnLease &&
       cancellations.length === claim.commands.length &&
       cancellations.every(cancellationProved)
     ) {
       log.info({ runId: claim.runId, assignmentId: claim.assignmentId }, "addressed workspaces quiescent");
-      return;
+      return stopped;
     }
     await runEventWakeBus.wait(claim.runId, 500, deadline);
   }

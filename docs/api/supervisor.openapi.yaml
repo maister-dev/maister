@@ -2947,7 +2947,10 @@ paths:
         identifies the original scope and does not change the stored terminal
         result, event, or request digest.
         A protected session.create retains its original request shape and
-        uses V2 receipt evidence. A successful terminal position belongs to
+        uses V2 receipt evidence. While the create is accepted, the current
+        supervisor may return pendingCreate for authorized Stop before ACP
+        registration. That ephemeral address is valid for teardown only.
+        A successful terminal position belongs to
         session.created. A rejected terminal position belongs to the original
         session.command rejection. Both require event acknowledgement before
         receipt retirement. After compaction a successful result contains
@@ -9045,6 +9048,19 @@ components:
           allOf: [{ $ref: '#/components/schemas/CommandTerminalEvidenceV2' }]
         isolationRetirement:
           $ref: '#/components/schemas/SessionIsolationRetirement'
+        pendingCreate:
+          type: object
+          additionalProperties: false
+          required: [hostSessionId, storeId, bootId]
+          properties:
+            hostSessionId: { type: string, format: uuid }
+            storeId: { type: string, pattern: '^[A-Za-z0-9_-]{1,128}$' }
+            bootId: { type: string, format: uuid }
+          description: |
+            Present only on accepted protected session.create while the
+            original assignment still owns a cancellable reservation.
+            The top-level hostSessionId and terminal remain null.
+            Omit when the reservation is absent or the receipt is terminal.
       description: |
         Host/fence/target are derived from the stored admission, never the querying
         caller. Accepted has null terminal; completed/rejected has exact terminal

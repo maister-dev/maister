@@ -249,7 +249,13 @@ it("IT-ISO-04 serializes concurrent protected creates and refuses changed input 
       fixture.userId,
     );
 
-    await settleAddressedWorkloadStops(db, stopClaim, { timeoutMs: 2_000 });
+    await settleAddressedWorkloadStops(db, stopClaim, {
+      timeoutMs: 2_000,
+      createStop: {
+        hosts: createExecutionHosts({ db, transport: fake.transport }),
+        async authorize() { throw new Error("An unsent create has no remote Stop"); },
+      },
+    });
     expect(await commands()).toMatchObject([
       {
         id: issued[0],
@@ -501,11 +507,59 @@ it("P1-03 uncertainty control: Attempt 2 SessionInventoryPending after Attempt 1
 
     expect(afterStop.state).toBe("queued");
     expect(bindingAfterStop.state).toBe("pending");
-    await expect(
-      settleAddressedWorkloadStops(db, stopClaim, { timeoutMs: 300 }),
-    ).rejects.toMatchObject({
-      details: { reason: "addressed_stop_pending" },
+    const { envelope } = readCreateIntent(row, host.hostKey);
+    const address = { hostSessionId: randomUUID(), storeId, bootId };
+    const accepted = {
+      receiptVersion: 2, commandId: row.id, kind: "session.create",
+      hostKey: host.hostKey, runId: row.runId, assignmentId: assignment.id,
+      assignmentEpoch: assignment.epoch, hostSessionId: null,
+      requestSchema: "maister.command.request.v2",
+      requestSha256: createReceiptRequestDigest(envelope),
+      phase: "accepted", httpStatus: 202, receivedAt: row.createdAt.toISOString(),
+      terminal: null, pendingCreate: address,
+    };
+    const deleteSession = vi.fn(fake.transport.deleteSession);
+    const authorize = vi.fn(async () => {});
+
+    for (const untrusted of [
+      null,
+      { ...accepted, commandId: randomUUID() },
+      { ...accepted, assignmentId: randomUUID() },
+      { ...accepted, requestSha256: "a".repeat(64) },
+      { ...accepted, pendingCreate: { ...address, storeId: randomUUID() } },
+      { ...accepted, pendingCreate: { ...address, bootId: randomUUID() } },
+      { ...accepted, pendingCreate: { ...address, hostSessionId: "malformed" } },
+    ]) {
+      const getCommandReceipt = vi.fn(async () =>
+        untrusted && normalizeCommandReceiptV2(untrusted),
+      );
+      const hosts = createExecutionHosts({
+        db, transport: { ...fake.transport, getCommandReceipt, deleteSession },
+      });
+
+      await expect(
+        settleAddressedWorkloadStops(db, stopClaim, {
+          timeoutMs: 100, createStop: { hosts, authorize },
+        }),
+      ).rejects.toMatchObject({ details: { reason: "addressed_stop_pending" } });
+      expect(getCommandReceipt).toHaveBeenCalledWith(row.id);
+    }
+    expect(authorize).not.toHaveBeenCalled();
+    const hosts = createExecutionHosts({
+      db,
+      transport: {
+        ...fake.transport,
+        async getCommandReceipt() { return normalizeCommandReceiptV2(accepted); },
+        deleteSession,
+      },
     });
+    const revoked = new MaisterError("UNAUTHORIZED", "Operator authority revoked");
+
+    await expect(settleAddressedWorkloadStops(db, stopClaim, {
+      timeoutMs: 300,
+      createStop: { hosts, async authorize() { throw revoked; } },
+    })).rejects.toBe(revoked);
+    expect(deleteSession).not.toHaveBeenCalled();
   } finally {
     resetResolverForTests();
   }

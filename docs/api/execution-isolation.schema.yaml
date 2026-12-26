@@ -267,6 +267,14 @@ x-effect-rules:
       or unknown outcome leaves the command under its original execution owner.
   retirement:
     description: |
+      For an accepted protected session.create the current authenticated
+      owner can advertise pendingCreate on its V2 command receipt. Web
+      verifies the create ID and request digest, Run, assignment and epoch,
+      host, store and boot before addressing DELETE to pendingCreate.hostSessionId.
+      Recheck user authority and the current Stop under the assignment lock.
+      Missing or mismatched addresses leave the original obligation pending.
+      Only the original create's positive retirement proof settles a rejected
+      protected launch. A Stop-induced refusal leaves Run settlement to Stop.
       A 204 DELETE remains empty. The authorized receipt read carries native
       retirement proof for the original protected execution independently of
       the original command's frozen response. Fetch the create command even

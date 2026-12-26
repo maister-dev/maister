@@ -100,7 +100,15 @@ export const bootNativeHost: typeof NativeEntry = async (
           if (!observation) return acp.start(input);
           const worker = await acp.start({
             ...input,
-            loopbackPort: observation.loopbackPort,
+            ...("beforeAuthorize" in observation
+              ? { owner: {
+                  ...input.owner,
+                  async assertCurrent() {
+                    await observation.beforeAuthorize();
+                    await input.owner.assertCurrent();
+                  },
+                } }
+              : { loopbackPort: observation.loopbackPort }),
           });
 
           try {

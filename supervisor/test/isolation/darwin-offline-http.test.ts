@@ -391,7 +391,15 @@ for (const scenario of [
 
           assert.equal(inventory.status, 503);
           assert.equal(held.details?.sessionId, obligation.hostSessionId);
-          const sessionUrl = `${host.url}/sessions/${obligation.hostSessionId}`;
+          const receipt = await readReceipt(host, commandId);
+
+          assert.equal(receipt.hostSessionId, null);
+          assert.deepEqual(receipt.pendingCreate, {
+            hostSessionId: obligation.hostSessionId,
+            storeId: state.storeId,
+            bootId: state.bootId,
+          });
+          const sessionUrl = `${host.url}/sessions/${receipt.pendingCreate.hostSessionId}`;
           const foreignStop = envelope("session.delete", {
             ...fence,
             assignmentId: randomUUID(),
@@ -457,6 +465,7 @@ for (const scenario of [
             true,
           );
           assert.equal(state.getReceipt(commandId)?.phase, "rejected");
+          assert.equal((await readReceipt(host, commandId)).pendingCreate, undefined);
           assert.equal(state.getReceipt(prompt.command.id), null);
           assert.equal(state.isolation.getCommand(commandId)?.phase, "retired");
           assert.equal(

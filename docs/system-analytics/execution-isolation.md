@@ -67,6 +67,7 @@ started no scope.
 | Interactive, scheduled, token or recovery entry | Web resolves caller, source, settings token, required companions and host eligibility under their existing owners. | Preview is advisory. On acceptance freeze the policy at the correct admission owner. Source-pending and admitted states keep the same request witness through promotion. | A new refusal reserves and charges nothing. An accepted request settles under its original owner. |
 | Admitted, preparing or resuming | Scheduler and current Web writer validate assignment, epoch, grant, source, host evidence and delivery lease immediately before effect. | Dispatch the owned command with its frozen intent. The host records command acceptance before any ambiguous effect. | Reconcile ambiguous delivery under the same command identity. An expired or superseded writer cannot act. |
 | Accepted command | Supervisor validates the intent, target, generation, actual roots, executable and native capability. | Durably register a private scope with the launch gate closed. Apply the native boundary before adapter, helper or user code. Persist the applied proof once. | Record a definitive refusal on positive no-start evidence. Otherwise keep the original obligation and reconcile. |
+| Protected create accepted, Stop before application | [Web Stop](../../web/lib/execution-host/stop-protected-create.ts) checks the original V2 receipt, reauthorizes the operator and locks the current assignment. | Send DELETE to the pending address on the original supervisor. Cancellation before gate authorization starts no ACP worker. Stop owns the Run outcome when the create is rejected. | An older peer may omit the address. Keep the hold until the original create proves retirement or a live session becomes available for normal teardown. A DELETE response alone cannot release the hold. |
 | Applied, awaiting usable binding | Web validates the receipt, HTTP acknowledgement or event against the command, current assignment and incarnation under the binding owner. | Bind once. Matching duplicates return the retained incarnation and proof. A non-ACP command keeps its own operation receipt. | Malformed or contradictory evidence cannot authorize prompt, steer or input. Schedule reconciliation and retain ownership pending positive retirement. |
 | Usable or applied, then Stop, expiry, revoked authority, cancellation or recovery | Host closes live routes and blocks new effects. The trusted control owner retains stop, receipt recovery and verification access. | Move toward retirement under the original scope. Persist the stop request and retain workspace, capacity, native owner and release fence during uncertainty. | Retry verification within the existing bounded recovery policy. After the deadline expose a physical hold. |
 | Retiring or held | Host proves an empty native scope and closed routes, or an authoritative change of OS boot under the original store, along with closed routes. Web checks the positive retirement witness against the held generation. | Persist retirement once. Release only the matching resource. Keep safe terminal evidence and settle host-first compaction without recreating an active binding. | A surviving descendant, missing witness or mismatched storage identity keeps the hold. Request verification against its original owner. |
@@ -473,7 +474,11 @@ and wakes the shared inspector after commit. Recovery that only holds a
 binding lock sends the inspector wake without acquiring a contended Run
 lock. Both paths invalidate the authorized snapshot. On reconnect read
 again, ignore older reads that finish late, and remove displayed evidence
-when access is refused. A terminal Run can still await native retirement.
+when access is refused. Returning to a hidden browser tab requires a new
+authorized read before showing proof or recovery controls. A terminal Run
+can still await native retirement. The [assignment card](../screens/specialist-assignments.md)
+follows outstanding scopes on one stream and clears pending feedback when
+an authorized update confirms retirement.
 
 ### Direct Darwin developer qualification
 

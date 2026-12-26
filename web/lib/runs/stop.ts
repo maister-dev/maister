@@ -78,23 +78,24 @@ async function retireAddressedRunExecution(
   db: Db,
   claim: AddressedStopClaim,
 ): Promise<boolean> {
-  const assertStopAuthorized = async () => {
+  const assertStopAuthorized = async (reader: Db = db) => {
     if (claim.projectId) {
       await assertTaskLaunchUserAuthority(
-        db,
+        reader,
         claim.projectId,
         claim.requestedBy,
         ["recoverRun"],
       );
     } else {
-      await authorizeCompanyStop(db, claim.requestedBy, claim.runId);
+      await authorizeCompanyStop(reader, claim.requestedBy, claim.runId);
     }
   };
   await assertStopAuthorized();
-  await settleAddressedWorkloadStops(db, claim);
   const hosts = createExecutionHosts({ db });
+  let sessionDeleted = await settleAddressedWorkloadStops(db, claim, {
+    createStop: { hosts, authorize: assertStopAuthorized },
+  });
   const client = await hosts.forAssignment({ id: claim.assignmentId });
-  let sessionDeleted = false;
 
   for (const session of await client.sessionsForRun()) {
     if (session.status !== "live") continue;

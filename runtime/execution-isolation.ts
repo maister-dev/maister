@@ -26,6 +26,12 @@ const identity = {
   storeId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u),
   bootId: z.uuid(),
 };
+export const PendingCreateAddressSchema = z.strictObject({
+  hostSessionId: z.uuid(),
+  storeId: identity.storeId,
+  bootId: identity.bootId,
+}).readonly();
+export type PendingCreateAddress = z.infer<typeof PendingCreateAddressSchema>;
 const profile = z.strictObject({
   workloadClass: z.enum(["acp_session", "workspace_command", "project_setup", "runner_probe", "mcp_probe"]),
   projectRunMcp: z.literal(true).optional(),

@@ -1,4 +1,5 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
+import type { CommandReceiptV2 } from "../../../runtime/command-evidence";
 import type {
   AdoptWorkspaceResponse,
   WorkspaceKind,
@@ -394,6 +395,49 @@ async function handleRetireCommand(
   });
 }
 
+/** Publish only a currently cancellable reservation on this store and boot. */
+function pendingCreateAddress(
+  ctx: HttpApiContext,
+  receipt: CommandReceiptV2,
+): CommandReceiptV2["pendingCreate"] {
+  if (receipt.kind !== "session.create" || receipt.phase !== "accepted")
+    return undefined;
+  const { hostState, pendingProtectedCreates } = ctx;
+  const scope = hostState.isolation.getCommand(receipt.commandId);
+  const current = hostState.getFence(receipt.runId);
+
+  if (
+    scope?.owner_kind !== "acp_session" ||
+    (scope.phase !== "pending" && scope.phase !== "registered") ||
+    scope.request_digest !== receipt.requestSha256 ||
+    scope.store_id !== hostState.storeId ||
+    scope.supervisor_boot_id !== hostState.bootId ||
+    current?.assignmentId !== receipt.assignmentId ||
+    current.epoch !== receipt.assignmentEpoch
+  )
+    return undefined;
+  for (const {
+    commandId,
+    fence,
+    hostSessionId,
+  } of pendingProtectedCreates.values()) {
+    if (
+      commandId === receipt.commandId &&
+      fence.runId === receipt.runId &&
+      fence.hostKey === receipt.hostKey &&
+      fence.assignmentId === receipt.assignmentId &&
+      fence.assignmentEpoch === receipt.assignmentEpoch
+    )
+      return {
+        hostSessionId,
+        storeId: hostState.storeId,
+        bootId: hostState.bootId,
+      };
+  }
+
+  return undefined;
+}
+
 async function handleGetCommand(
   ctx: HttpApiContext,
   req: FastifyRequest<CommandIdParams>,
@@ -426,15 +470,19 @@ async function handleGetCommand(
     return;
   }
 
+  const response = receiptToResponse(
+    receipt,
+    ctx.receipts.hasInflight(req.params.commandId),
+    readCommandIsolationRetirement(ctx.hostState, receipt),
+  );
+  const pendingCreate =
+    "receiptVersion" in response
+      ? pendingCreateAddress(ctx, response)
+      : undefined;
+
   reply
     .status(200)
-    .send(
-      receiptToResponse(
-        receipt,
-        ctx.receipts.hasInflight(req.params.commandId),
-        readCommandIsolationRetirement(ctx.hostState, receipt),
-      ),
-    );
+    .send(pendingCreate ? { ...response, pendingCreate } : response);
 }
 
 export function registerWorkspaceAndCommandRoutes(ctx: HttpApiContext): void {

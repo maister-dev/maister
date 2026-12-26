@@ -34,6 +34,9 @@ export type NativeHost = Readonly<{
 export type NativeHostObservation = Readonly<{
   loopbackPort: number;
   workerStarted: (pid: number) => Promise<void>;
+}> | Readonly<{
+  beforeAuthorize: () => Promise<void>;
+  workerStarted: (pid: number) => Promise<void>;
 }>;
 
 export type NativeProjectMcp = Readonly<{

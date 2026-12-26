@@ -852,6 +852,80 @@ it("T23 applies one protected Board edit on Darwin peer B with independent A and
   );
 }, 180_000);
 
+it("T24 Web Stop retires the registered protected create before the Darwin gate authorizes ACP", async () => {
+  const gate = Promise.withResolvers<void>();
+  let registered = false;
+  const workers: number[] = [];
+
+  await withNativeBoardHost(
+    "darwin_board_stop_before_gate",
+    seedOfflineAgentProject,
+    async ({ db, project, host, executionHostId }) => {
+      session.userId = project.userId;
+      const requestId = await requestBoardLaunch(project, executionHostId);
+
+      try {
+        await reconcilePendingTaskLaunchSources(db);
+        await vi.waitUntil(
+          async () => {
+            if (registered) return true;
+            const recovery = await recoverExecutionCommands({ db, graceMs: 0 });
+
+            expect(recovery.errors).toEqual([]);
+            await dispatchTaskLaunchIntent(db, requestId);
+            return registered;
+          },
+          { timeout: 20_000, interval: 150 },
+        );
+        const [binding] = await db.select().from(executionIsolationBindings);
+        const { runId, commandId } = binding;
+
+        if (!runId || !commandId) throw new Error("Missing protected create");
+        expect(host.processPhases(runId)).toEqual(["registered"]);
+        expect(binding).toMatchObject({ state: "pending", physicalRetiredAt: null });
+        const response = await stopRunRoute(
+          new Request(`http://localhost/api/runs/${runId}/stop`, { method: "POST" }),
+          { params: Promise.resolve({ runId }) },
+        );
+
+        expect({ status: response.status, body: await response.json() }).toMatchObject({
+          status: 200,
+          body: { ok: true, runId, runStatus: "Abandoned", supervisorStopped: true },
+        });
+        gate.resolve();
+        const commands = await db.select().from(executionCommands)
+          .where(eq(executionCommands.runId, runId));
+
+        expect(commands.filter(({ kind }) => kind === "session.create")).toMatchObject([
+          { id: commandId, state: "failed", transportState: "acknowledged" },
+        ]);
+        expect(commands.filter(({ kind }) => kind === "session.delete")).toMatchObject([
+          { state: "succeeded", targetSessionId: expect.any(String) },
+        ]);
+        expect(commands.some(({ kind }) => kind === "session.prompt")).toBe(false);
+        expect(await db.select().from(executionIsolationBindings)).toMatchObject([
+          { id: binding.id, state: "retired", appliedAt: null, physicalRetiredAt: expect.any(Date) },
+        ]);
+        expect(await db.select().from(executionAssignments)
+          .where(eq(executionAssignments.runId, runId))).toMatchObject([{ state: "released" }]);
+        expect(host.processPhases(runId)).toEqual(["released"]);
+        expect(workers).toEqual([]);
+      } finally {
+        gate.resolve();
+      }
+    },
+    {
+      observe: {
+        beforeAuthorize() {
+          registered = true;
+          return gate.promise;
+        },
+        async workerStarted(pid) { workers.push(pid); },
+      },
+    },
+  );
+}, 180_000);
+
 it("T24 cancels an active Board Run on Darwin peer B and holds its workspace until recovered scope_empty retirement", async () => {
   const workerLive = Promise.withResolvers<number>();
   const releaseWorker = Promise.withResolvers<void>();
@@ -935,13 +1009,35 @@ it("T24 cancels an active Board Run on Darwin peer B and holds its workspace unt
             .where(eq(executionIsolationBindings.runId, runId)),
         ).toMatchObject([{ state: "pending", physicalRetiredAt: null }]);
 
+        // A peer predating the pending-create address can still finish its
+        // admission. Web must retain Stop until it sees the real live session.
+        const fetchOriginal = globalThis.fetch;
+        let legacyReceipts = 0;
+        const legacyPeer = vi.spyOn(globalThis, "fetch")
+          .mockImplementation(async (input, init) => {
+            const response = await fetchOriginal(input, init);
+            const url = new URL(input instanceof Request ? input.url : input);
+
+            if (url.origin !== new URL(host.url).origin ||
+                !url.pathname.startsWith("/commands/") || !response.ok) return response;
+            const body: unknown = await response.clone().json();
+
+            if (!body || typeof body !== "object" || !("pendingCreate" in body)) return response;
+            const { pendingCreate: _omitted, ...legacy } = body;
+
+            legacyReceipts++;
+            return Response.json(legacy, { status: response.status });
+          });
         const firstStop = await stopRunRoute(
           new Request(`http://localhost/api/runs/${runId}/stop`, {
             method: "POST",
           }),
           { params: Promise.resolve({ runId }) },
-        );
+        ).finally(() => legacyPeer.mockRestore());
 
+        expect(legacyReceipts).toBeGreaterThan(0);
+        expect(await db.select().from(executionCommands)
+          .where(eq(executionCommands.kind, "session.delete"))).toEqual([]);
         expect(firstStop.status).toBe(503);
         expect(await firstStop.json()).toMatchObject({
           code: "EXECUTOR_UNAVAILABLE",
@@ -1060,7 +1156,6 @@ it("T24 cancels an active Board Run on Darwin peer B and holds its workspace unt
           .where(eq(executionCommands.id, appliedBinding.commandId!));
 
         if (!createCommand) throw new Error("Missing session.create command");
-        const fetchOriginal = globalThis.fetch;
         let withholdProof = true;
         const receiptSpy = vi
           .spyOn(globalThis, "fetch")
