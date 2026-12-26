@@ -199,6 +199,22 @@ export async function listen(
   return { server, socket: () => connection };
 }
 
+/** launchd can connect during bootstrap. Consume the pinned first peer in either order. */
+export async function acceptGateChannel(
+  channel: Channel,
+  signal: AbortSignal,
+): Promise<Socket> {
+  signal.throwIfAborted();
+  if (!channel.socket()) await once(channel.server, "connection", { signal });
+  signal.throwIfAborted();
+  const socket = channel.socket();
+
+  if (!socket || socket.destroyed)
+    throw new Error("The Darwin gate channel closed during bootstrap");
+
+  return socket;
+}
+
 export function capture(socket: Socket): () => string {
   const received: Buffer[] = [];
   let size = 0;

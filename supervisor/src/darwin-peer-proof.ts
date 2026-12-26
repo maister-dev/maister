@@ -46,8 +46,17 @@ function unavailable(): SupervisorError {
 export async function bindDarwinScopePeers(
   input: DarwinPeerBinding,
 ): Promise<DarwinScopePeers> {
+  return bindPeers(input, () =>
+    AbortSignal.any([input.signal, AbortSignal.timeout(proofBudgetMs)]),
+  );
+}
+
+async function bindPeers(
+  input: DarwinPeerBinding,
+  proofLifetime: () => AbortSignal,
+): Promise<DarwinScopePeers> {
   const { verifier, monitorPid, inspectMonitor, signal } = input;
-  const binding = AbortSignal.any([signal, AbortSignal.timeout(proofBudgetMs)]);
+  const binding = proofLifetime();
 
   binding.throwIfAborted();
   if (
@@ -60,8 +69,8 @@ export async function bindDarwinScopePeers(
   const binary = await verifyExecutableIdentity(verifier.path, verifier);
   const { stdout } = await execute(binary, ["monitor", String(monitorPid)], {
     env: {},
-    timeout: proofBudgetMs,
     signal: binding,
+    killSignal: "SIGKILL",
     maxBuffer: 64,
   });
   const identity = /^([1-9][0-9]{0,9}) ([1-9][0-9]{0,19})\n$/u.exec(stdout);
@@ -89,11 +98,7 @@ export async function bindDarwinScopePeers(
 
   function proofFor(prefix: readonly string[]): DarwinPeerProof {
     return async (socket, request) => {
-      const lifetime = AbortSignal.any([
-        signal,
-        request,
-        AbortSignal.timeout(proofBudgetMs),
-      ]);
+      const lifetime = AbortSignal.any([proofLifetime(), request]);
 
       if (
         lifetime.aborted ||
@@ -142,7 +147,9 @@ export async function bindDarwinPrivateGate(
   const sockets = [channels.control, channels.io, channels.errors];
 
   if (new Set(sockets).size !== sockets.length) throw unavailable();
-  const peers = await bindDarwinScopePeers(input);
+  // The private sockets belong to one pending launch.
+  // All proofs share the gate deadline, including the final recheck.
+  const peers = await bindPeers(input, () => signal);
 
   async function confirm(): Promise<void> {
     signal.throwIfAborted();

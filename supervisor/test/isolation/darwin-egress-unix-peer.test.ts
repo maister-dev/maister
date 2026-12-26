@@ -6,6 +6,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -173,7 +174,20 @@ test(
         signal: lifetime.signal,
         channels: { control, io, errors },
       };
-      const pinned = await bindDarwinPrivateGate(binding);
+      let firstInspection = true;
+      const pinned = await bindDarwinPrivateGate({
+        ...binding,
+        signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(8000)]),
+        async inspectMonitor() {
+          if (firstInspection) {
+            firstInspection = false;
+            // A slow launchd inspection consumes startup time, not an egress request.
+            await delay(1700);
+          }
+
+          return binding.monitorPid;
+        },
+      });
 
       assert.equal(pinned.coalitionId, coalition);
       await pinned.confirm();

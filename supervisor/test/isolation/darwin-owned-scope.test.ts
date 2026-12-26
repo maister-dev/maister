@@ -172,6 +172,49 @@ test(
       }
 
       await t.test(
+        "a cold launchd gate connects within its owned deadline before the first effect",
+        async () => {
+          const control = await fixture("cold");
+          const coldGate = join(root, "cold-gate");
+          const startup = join(root, "cold-start.c");
+
+          // Delay main in the actual signed-by-clang gate, before any socket connects.
+          await writeFile(startup, [
+            "#include <unistd.h>",
+            "__attribute__((constructor)) static void cold_start(void) { sleep(3); }",
+          ].join("\n"));
+          await compileDarwinBinary({
+            source: new URL("../../native/maister-seatbelt-exec.c", import.meta.url),
+            flags: ["-Wall", "-Wextra", "-Werror", startup],
+            output: coldGate,
+          });
+          const probe = await startOwnedDarwinIsolationProbe({
+            ...control.input,
+            timeoutMs: 10_000,
+            gatePath: coldGate,
+            gateIdentity: await captureDarwinExecutableIdentity(coldGate),
+            signal: AbortSignal.timeout(10_000),
+            owner: {
+              reservation: control.reservation,
+              target: control.target,
+              workspace: control.workspace,
+              async registerScope() {
+                await assert.rejects(stat(control.effect), { code: "ENOENT" });
+              },
+              async assertCurrent() {},
+            },
+          });
+
+          try {
+            assert.equal((await probe.waitForRetirement()).exitCode, 0);
+            assert.equal(await readFile(control.effect, "utf8"), "owned\n");
+          } finally {
+            await probe.dispose();
+          }
+        },
+      );
+
+      await t.test(
         "legacy gate permits the same effect without a registration barrier",
         async () => {
           const control = await fixture("legacy");

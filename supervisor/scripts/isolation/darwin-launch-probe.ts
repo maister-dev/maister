@@ -26,6 +26,7 @@ import {
 import { bindDarwinPrivateGate } from "../../src/darwin-peer-proof.ts";
 
 import {
+  acceptGateChannel,
   assertExpectedRetirementExit,
   capture,
   type Channel,
@@ -348,14 +349,11 @@ async function startProbe(
       workingDirectory,
       environment: owned ? {} : (input.env ?? {}),
     });
+    // An owned launch has one absolute deadline covering bootstrap, peer
+    // authentication and authorization. Cancellation must reach the listeners too.
+    const startup = deadline?.signal ?? AbortSignal.timeout(startBudgetMs);
     const [io, errors, controlSocket] = await Promise.all(
-      channels.map((channel) =>
-        waitUntil(
-          async () => channel.socket(),
-          startBudgetMs,
-          `Missing Darwin gate connection for ${label}`,
-        ),
-      ),
+      channels.map((channel) => acceptGateChannel(channel, startup)),
     );
 
     let privateGate:
