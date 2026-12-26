@@ -8,9 +8,11 @@
 import { randomUUID } from "node:crypto";
 
 import { eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
+import * as permissionResume from "@/lib/agents/permission-resume";
 import { startAgentSession } from "@/lib/agents/launch";
 import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -673,5 +675,107 @@ describe("the C3 FIFO key is kept across repeated deferrals (D-M4)", () => {
       lastDeliveryErrorCode: "EXECUTOR_UNAVAILABLE",
       lastDeliveryErrorReason: "delivery_unavailable",
     });
+  });
+
+  it("interactive respondToHitl locks runs before execution_hosts and does not deadlock with concurrent runtime event ingestion", async () => {
+    process.env.MAISTER_MAX_CONCURRENT_AGENTS = "5";
+    const projectId = await seedProject();
+    const { runId, hitlId } = await parkedWithPermission(
+      projectId,
+      new Date("2026-09-26T10:00:00.000Z"),
+    );
+    const { hostId } = await seedRetainedOutboundOwner(testDatabase.db, runId);
+    resetResolverForTests();
+
+    // Mirror ingestPreparedBatch's ADR-167 lock order on a peer connection right
+    // after Phase 1 commits and before runAgentIdleResume opens its claim tx:
+    // 1) lock runs(runId) FOR UPDATE, then
+    // 2) update execution_hosts(hostId) (FOR NO KEY UPDATE).
+    const peer = await pool.connect();
+    let peerPid = 0;
+    let committed = false;
+    let peerInTx = false;
+    let resolvePeerLocked!: () => void;
+    const peerLocked = new Promise<void>((resolve) => {
+      resolvePeerLocked = resolve;
+    });
+    const originalReconcile = permissionResume.reconcileAgentPermissionResume;
+
+    vi.spyOn(
+      permissionResume,
+      "reconcileAgentPermissionResume",
+    ).mockImplementationOnce(async (...args) => {
+      const result = await originalReconcile(...args);
+
+      await peer.query("BEGIN");
+      peerInTx = true;
+      await declareStageDHostRegistryWriter(drizzle(peer) as unknown as Db);
+      const { rows } = await peer.query<{ pid: number }>(
+        "SELECT pg_backend_pid() AS pid",
+      );
+
+      peerPid = rows[0]!.pid;
+      await peer.query("SELECT id FROM runs WHERE id = $1 FOR UPDATE", [runId]);
+      resolvePeerLocked();
+
+      return result;
+    });
+
+    const responsePromise = respondToHitl(
+      {
+        runId,
+        hitlRequestId: hitlId,
+        body: { optionId: "allow" },
+      },
+      {
+        kind: "user",
+        userId: "perm-operator",
+        label: "Operator",
+        preauthorizedProjectId: projectId,
+      },
+      { db, executionHosts: hosts },
+    );
+
+    void responsePromise.catch(() => {});
+
+    try {
+      await peerLocked;
+      // Wait until runAgentIdleResume's claim transaction blocks on peer's runs lock.
+      await expect
+        .poll(
+          async () => {
+            const { rows } = await pool.query<{ pid: number }>(
+              `SELECT pid FROM pg_stat_activity
+                WHERE datname = current_database()
+                  AND $1 = ANY(pg_blocking_pids(pid))`,
+              [peerPid],
+            );
+
+            return rows.length;
+          },
+          { timeout: 5_000, interval: 20 },
+        )
+        .toBeGreaterThan(0);
+
+      // Complete the peer's host-row update (identical to ingestPreparedBatch).
+      // If claimAgentIdleSlotInTx locked execution_hosts before runs, Postgres raises 40P01 here.
+      await peer.query(
+        "UPDATE execution_hosts SET updated_at = now() WHERE id = $1",
+        [hostId],
+      );
+      await peer.query("COMMIT");
+      committed = true;
+
+      const response = await responsePromise;
+
+      expect(response.status).toBe(202);
+      expect((await rowOf(runId)).status).toBe("Running");
+    } finally {
+      if (peerInTx && !committed) {
+        await peer.query("ROLLBACK").catch(() => {});
+      }
+      await responsePromise.catch(() => {});
+      peer.release();
+    }
   });
 });

@@ -648,6 +648,14 @@ export async function markResumedFromWait(
           (await childObligationCounts(tx, runId)).pending > 0
         )
           return { ok: false, reason: "pending-evidence" };
+      } else {
+        // ADR-167 lock order: lock `runs` before `readHostCapacityWaitReason`
+        // locks `execution_hosts`, matching `ingestPreparedBatch`.
+        await tx
+          .select({ id: runs.id })
+          .from(runs)
+          .where(eq(runs.id, runId))
+          .for("update");
       }
       const [budget]: { allowed: boolean }[] = (
         await tx.execute(

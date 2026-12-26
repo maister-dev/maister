@@ -65,6 +65,19 @@ export async function claimAgentIdleSlotInTx(
   },
 ): Promise<AgentIdleSlotClaimResult> {
   const { runId, placementHost } = opts;
+  // ADR-167 lock order: lock `runs` FOR UPDATE before `readHostCapacityWaitReason`
+  // locks `execution_hosts` FOR NO KEY UPDATE, matching `ingestPreparedBatch`
+  // (`runs` -> `execution_hosts`) so interactive idle resume cannot deadlock
+  // against concurrent runtime-event ingestion.
+  const [current] = await tx
+    .select({ status: runs.status })
+    .from(runs)
+    .where(eq(runs.id, runId))
+    .for("update");
+
+  if (current?.status !== "NeedsInputIdle") {
+    return { outcome: "noop" };
+  }
   const hostWait = await readHostCapacityWaitReason(tx, placementHost.id);
 
   if (
