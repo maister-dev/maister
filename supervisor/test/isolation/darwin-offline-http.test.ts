@@ -141,6 +141,8 @@ for (const scenario of [
   "explicit fresh fallback after rejected resume",
   "before native start",
   "after handshake",
+  "Stop before launchd bootstrap",
+  "Stop in an unknown driver",
   "Stop before cold gate connection",
   "Stop before gate authorization",
 ] as const)
@@ -153,6 +155,9 @@ for (const scenario of [
       const freshFallback =
         scenario === "explicit fresh fallback after rejected resume";
       const coldStop = scenario === "Stop before cold gate connection";
+      const preflightStop =
+        scenario === "Stop before launchd bootstrap" ||
+        scenario === "Stop in an unknown driver";
       const checkpointed =
         scenario === "checkpoint across supervisor boots" || freshFallback;
       const root = await realpath(await mkdtemp("/tmp/ms-http."));
@@ -226,6 +231,14 @@ for (const scenario of [
             },
             async start(input: Parameters<typeof fixture.start>[0]) {
               launches++;
+
+              if (preflightStop) {
+                if (!input.signal.aborted) await once(input.signal, "abort");
+                if (scenario === "Stop in an unknown driver")
+                  input.signal.throwIfAborted();
+
+                return fixture.start(input);
+              }
 
               if (coldGate)
                 return fixture.start({
@@ -388,8 +401,9 @@ for (const scenario of [
           assert.equal(launches, 0);
         }
         creating = postJson(host.url + "/sessions", create);
-        if (coldStop) {
+        if (coldStop || preflightStop) {
           await waitFor(() => {
+            if (preflightStop) return launches === 1;
             const scope = state.isolation.getCommand(commandId);
 
             return !!scope && existsSync(join(root, `owned.${scope.execution_id}`, "launch.err"));
@@ -404,11 +418,22 @@ for (const scenario of [
           );
           const cancelled = await creating;
 
-          assert.equal(stopped.status, 204, JSON.stringify(stopped.body));
           assert.notEqual(cancelled.status, 201);
           assert.equal(gateReachedAuthorization, false);
           assert.equal(state.isolation.getCommand(commandId)?.applied_digest, null);
           assert.deepEqual(state.sessionProcessesForRun(fence.runId), []);
+          if (scenario === "Stop in an unknown driver") {
+            assert.equal(stopped.status, 503, JSON.stringify(stopped.body));
+            assert.equal(cancelled.status, 503);
+            assert.equal(state.isolation.hasCommandHold(commandId), true);
+            const retained = await readReceipt(host, commandId);
+
+            assert.equal(retained.phase, "accepted");
+            assert.equal(retained.isolationRetirement, undefined);
+
+            return;
+          }
+          assert.equal(stopped.status, 204, JSON.stringify(stopped.body));
           assert.equal(state.isolation.hasCommandHold(commandId), false);
           assert.equal((await readReceipt(host, commandId)).pendingCreate, undefined);
           await verifyRetiredCreate(host, commandId, "no_start");

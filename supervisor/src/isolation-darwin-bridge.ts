@@ -11,6 +11,10 @@ import { canonicalCommandJson } from "../../runtime/command-json";
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 
 import { assertDarwinOwnedScopeOwner } from "./darwin-owned-scope";
+import {
+  isolationOwnerProof,
+  retireNoStartIsolationScope,
+} from "./protected-isolation-pipeline";
 
 type DurableDarwinOwnerInput = Readonly<{
   reservation: IsolationReservation;
@@ -54,13 +58,9 @@ export function createDurableDarwinScopeOwner(
     bootId: state.bootId,
   });
 
-  const proof = {
-    executionId: reservation.executionId,
-    capabilityDigest: reservation.capabilityDigest,
-    policyDigest: reservation.policyDigest,
-    requestDigest: reservation.requestDigest,
-  };
+  const proof = isolationOwnerProof(reservation);
   const originalReservation = canonicalCommandJson(reservation);
+  const originalAddress = canonicalCommandJson({ target, workspace });
 
   function readScope() {
     const scope = state.isolation.get(proof.executionId);
@@ -159,6 +159,36 @@ export function createDurableDarwinScopeOwner(
       );
   }
 
+  function recordPreflightNoStart(attempt: DarwinOwnedScopeOwner): void {
+    const stored = assertAcceptedOwner();
+    const companion = state.isolationMcpFacades.get(proof.executionId);
+    const attemptedAddress = { target: attempt.target, workspace: attempt.workspace };
+
+    if (
+      stored.phase !== "pending" ||
+      attempt.hostSessionId !== hostSessionId ||
+      canonicalCommandJson(attempt.reservation) !== originalReservation ||
+      canonicalCommandJson(attemptedAddress) !== originalAddress ||
+      state.sessionProcessesForRun(runId).some(
+        (row) => row.commandId === commandId,
+      ) ||
+      (companion &&
+        (companion.host_session_id !== hostSessionId ||
+          companion.authority_digest !== reservation.authorityDigest ||
+          companion.phase !== "retired" ||
+          companion.retirement_kind !== "no_start"))
+    )
+      refuse("Darwin preflight does not match an unstarted pending create");
+
+    retireNoStartIsolationScope(state, proof, {
+      protocol: "darwin-before-bootstrap.v1",
+      ...proof,
+      target,
+      hostSessionId,
+      companion: companion?.retirement_digest ?? null,
+    });
+  }
+
   function recordVerifiedRetirement(
     evidence: DarwinVerifiedScopeRetirement,
   ): void {
@@ -240,6 +270,7 @@ export function createDurableDarwinScopeOwner(
     assertReleaseAuthority,
     lifecycle: {
       requestRetirement: () => state.isolation.requestRetirement(proof),
+      recordPreflightNoStart,
       recordVerifiedRetirement,
       holdUncertainRetirement() {
         if (readScope().phase !== "retired")

@@ -89,6 +89,7 @@ export function createNativeDeveloperFacadeStarter(
         lifecycle: {
           requestRetirement() {},
           holdUncertainRetirement: input.hold,
+          recordPreflightNoStart: input.recordPreflightNoStart,
           recordVerifiedRetirement(evidence) {
             const { scope, terminal, authorizationSent } = evidence;
             const { witness } = scope.registration;

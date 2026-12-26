@@ -216,7 +216,6 @@ async function startProbe(
       executable,
       workingDirectory,
     );
-  owned?.signal.throwIfAborted();
 
   const label = `dev.maister.isolation.fixture.${owned?.owner.reservation.executionId ?? randomUUID()}`;
   const channelRoot = owned
@@ -316,6 +315,7 @@ async function startProbe(
   }
 
   try {
+    deadline?.signal.throwIfAborted();
     await writeFile(retirementPath, "", { flag: "wx", mode: 0o600 });
     for (const name of ["io", "err", "ctrl"])
       channels.push(await listen(join(channelRoot, name), true));
@@ -774,6 +774,15 @@ async function startProbe(
   } catch (cause) {
     try {
       await dispose();
+      // A cancelled session can release its pending owner only after exclusive
+      // channel allocation, successful service cleanup and no launchd attempt.
+      if (
+        !bootstrapAttempted &&
+        owned?.output === "session" &&
+        deadline?.signal.aborted &&
+        cause === deadline.signal.reason
+      )
+        owned.owner.lifecycle?.recordPreflightNoStart?.(owned.owner);
     } catch (cleanup) {
       throw new AggregateError(
         [cause, cleanup],

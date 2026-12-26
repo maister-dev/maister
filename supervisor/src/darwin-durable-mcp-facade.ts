@@ -32,7 +32,7 @@ export type NativeProtectedFacadeStart = (
         | { kind: "no_start"; retirementDigest: string }
       >,
     ) => void;
-    /** Only before handing control to the native launcher. */
+    /** Only when the trusted starter proves bootstrap was never attempted. */
     recordPreflightNoStart: () => void;
     hold: () => void;
     assertReleaseAuthority: () => void;

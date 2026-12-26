@@ -59,6 +59,8 @@ export type DarwinOwnedScopeService = Readonly<{
 
 export type DarwinOwnedScopeLifecycle = Readonly<{
   requestRetirement: () => void;
+  /** Only the native starter can prove it never attempted this owner's bootstrap. */
+  recordPreflightNoStart?: (owner: DarwinOwnedScopeOwner) => void;
   recordVerifiedRetirement: (retirement: DarwinVerifiedScopeRetirement) => void;
   holdUncertainRetirement: () => void;
 }>;

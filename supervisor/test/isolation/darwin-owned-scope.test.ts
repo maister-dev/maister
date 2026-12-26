@@ -41,6 +41,10 @@ import {
   type DarwinIsolationProbe,
   type DarwinOwnedSessionTransport,
 } from "../../scripts/isolation/darwin-launch";
+import {
+  protectedMcpFacadeReservation,
+  retireUnstartedProtectedMcpFacade,
+} from "../../src/darwin-durable-mcp-facade";
 import { openDarwinOwnedEgress } from "../../src/darwin-owned-egress";
 import { workspaceIsolationKey } from "../../src/isolation-store";
 import { openHostState } from "../../src/host-state";
@@ -648,6 +652,7 @@ test(
       for (const outcome of [
         "verified",
         "ambiguous",
+        "session-preflight",
         "session-natural",
         "session-stop",
         "session-dispose",
@@ -677,6 +682,14 @@ test(
                 physical: { ...physical, generation: 1 },
               };
               const stamp = new Date().toISOString();
+              const companion = outcome === "session-preflight"
+                ? protectedMcpFacadeReservation({
+                    parentExecutionId: reservation.executionId,
+                    authorityDigest: reservation.authorityDigest,
+                    hostSessionId,
+                    expiresAt: new Date(Date.now() + 10_000).toISOString(),
+                  })
+                : undefined;
 
               state.setFence(owner.runId, owner.assignmentId, owner.epoch);
               state.insertWorkspace({
@@ -711,6 +724,7 @@ test(
                 },
                 { kind: "producer", outputBindingCount: 0 },
                 reservation,
+                companion,
               );
               const durable = createDurableDarwinScopeOwner(state, {
                 reservation,
@@ -731,6 +745,59 @@ test(
                   );
                 },
               });
+
+              if (companion) {
+                const stopped = AbortSignal.abort();
+                const start = (
+                  candidate: DarwinOwnedScopeOwner,
+                  close: () => Promise<void>,
+                ) =>
+                  startOwnedDarwinSessionProbe({
+                    ...control.input,
+                    owner: candidate,
+                    signal: stopped,
+                    scopeServices: [
+                      {
+                        async bindScope() {
+                          assert.fail("No binding before bootstrap");
+                        },
+                        revoke() {},
+                        close,
+                      },
+                    ],
+                  });
+                const parent = () => state.isolation.get(reservation.executionId);
+                const child = () => state.isolationMcpFacades.get(reservation.executionId);
+                const close = async () => retireUnstartedProtectedMcpFacade(state, companion);
+                const assertPending = () => {
+                  assert.equal(parent()?.phase, "pending");
+                  assert.equal(parent()?.retirement_kind, null);
+                };
+
+                await assert.rejects(start(durable, async () => {}), AggregateError);
+                assertPending();
+                assert.equal(child()?.phase, "pending");
+
+                await assert.rejects(
+                  start({ ...durable, hostSessionId: randomUUID() }, close),
+                  AggregateError,
+                );
+                assertPending();
+                assert.equal(child()?.retirement_kind, "no_start");
+                await assert.rejects(
+                  start(durable, async () => {
+                    throw new Error("cleanup failed");
+                  }),
+                  /scope service cleanup failed/u,
+                );
+                assertPending();
+                await assert.rejects(start(durable, close), (error) => error === stopped.reason);
+                assert.equal(parent()?.retirement_kind, "no_start");
+                assert.deepEqual(state.sessionProcessesForRun(owner.runId), []);
+                await assert.rejects(stat(control.effect), { code: "ENOENT" });
+
+                return;
+              }
 
               if (outcome !== "verified" && outcome !== "ambiguous") {
                 const stream = await startOwnedDarwinSessionProbe({
