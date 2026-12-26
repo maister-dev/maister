@@ -13,7 +13,7 @@ import { z } from "zod";
 
 import { safeErrorCauseChain } from "../../../../../runtime/safe-error-cause";
 
-import { bindTaskLaunchPlacementToken, resolveTaskLaunchPlacement } from "@/lib/execution-host/project-preference";
+import { bindTaskLaunchPlacementToken, previewDirectLaunchChoices, resolveTaskLaunchPlacement } from "@/lib/execution-host/project-preference";
 
 import {
   declaredFlowRunnerUnavailable,
@@ -475,6 +475,9 @@ async function readLaunchOptions(
   const requiresPlacement = selection.placement !== undefined ||
     await requiresVersionedTaskLaunchPlacement(client, project, selection.executionHostId);
   const direct = requiresPlacement ? null : await resolveTaskLaunchPlacement(client, project, selection.executionHostId);
+  const executionHostOptions = requiresPlacement
+    ? await previewDirectLaunchChoices(client, project)
+    : direct?.hostOptions;
   // A local project without an addressed supervisor can still admit optional
   // work via V1. Its token must include the same capture as the V1 writer.
   const captureEnabled = platformRuntime !== undefined && platformRuntime.isolationAdmissionState !== "prepare";
@@ -858,6 +861,7 @@ async function readLaunchOptions(
   }) : undefined;
   const options = {
     ...launchPreview,
+    ...(executionHostOptions ? { executionHostOptions } : {}),
     ...(isolation ? { isolation } : {}),
     ...(enrolledChoicesCursor ? { enrolledChoicesCursor } : {}),
     enforcementRefusal,
@@ -1060,12 +1064,7 @@ async function finalizeLaunchOptions(
           placement,
         ),
       ...(localIsolation ? { isolation: localIsolation } : {}),
-      ...(placement
-        ? {
-            executionHostSelection: placement.selection,
-            executionHostOptions: placement.hostOptions,
-          }
-        : {}),
+      ...(placement ? { executionHostSelection: placement.selection } : {}),
       ...(versionedPreview ? {
         placementV2: versionedPreview.placement,
         isolation: versionedPreview.isolation,

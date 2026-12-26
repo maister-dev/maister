@@ -18,6 +18,8 @@
 | F3 | IT-ISO-04 previously stopped at the binding. Continuing to quiescence raised EXECUTOR_UNAVAILABLE for the exact unsent attempt. The expanded case now reaches Abandoned and releases the assignment. A missing, altered or foreign proof and an ambiguous prior send still block finalization. |
 | F4 | With 16 newer unresolved Stops the older address received zero DELETEs. The bounded recovery scan now advances by timestamp and command ID within each worker, reaches that owner once and wraps. Restart can repeat the first page. |
 | F2 | A Stop committed during session inventory previously reached POST. The direct clients now recheck attempt, authority and the owner after inventory. No POST is sent on the first refusal. A lost previous response retains reconciliation. The six integration files passed 57 cases. |
+| F5 | The selected pair disappeared from versioned options despite an accepted pinned intent. Both direct hosts remain visible in prepare, active and drain. The two-Supervisor control confirmed the second pin at admission. All 27 admission tests passed. |
+| F9 | An older options response restored choices after pagination returned 403. Revocation now invalidates both pending reads. The four UI suites passed 45 cases. |
 
 ### Review of the direct master rebase
 

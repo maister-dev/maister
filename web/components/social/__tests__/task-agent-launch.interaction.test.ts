@@ -888,11 +888,15 @@ it("R2-16 restricts legacy Flow-agent launches to direct hosts and paginates enr
   // 2. Direct agent launch paginates enrolled hosts via /api/task-launch-intents/hosts,
   // preserves page-2 choice across preview reload, and evicts hosts on 403 revocation.
   let hostPageStatus = 200;
+  const delayedPreview = Promise.withResolvers<void>();
   const agentFetcher = vi.fn(async (url: string, init?: RequestInit) => {
     if (url.startsWith("/api/task-launch-intents/options?")) {
       const parsed = new URL(url, "http://localhost");
       const hostId = parsed.searchParams.get("executionHostId");
-      const eligible = hostId === "enrolled-2";
+      const workspace = parsed.searchParams.get("workspace");
+      const eligible = hostId === "enrolled-2" || workspace === "none";
+
+      if (workspace === "none") await delayedPreview.promise;
 
       return Response.json({
         taskId: "task-1",
@@ -922,7 +926,7 @@ it("R2-16 restricts legacy Flow-agent launches to direct hosts and paginates enr
         target: {
           kind: "agent",
           agentId: "core:helper",
-          workspace: "worktree",
+          workspace,
           sessions: [
             { sessionName: "default", runnerId: "codex-sol", model: "offline" },
           ],
@@ -1092,14 +1096,29 @@ it("R2-16 restricts legacy Flow-agent launches to direct hosts and paginates enr
   await click("launch.executionHostMore");
   expect(container.textContent).toContain("Enrolled Page 2");
 
+  // An authorized preview can still be in flight when the next page revokes access.
+  await chooseSelectOption("launch.agent.workspace", "launch.agent.workspaceOptions.none");
+  const pending = agentFetcher.mock.calls.at(-1);
+
+  expect(pending?.[0]).toContain("workspace=none");
   hostPageStatus = 403;
   await click("launch.executionHostMore");
-  expect(container.textContent).not.toContain("Enrolled Page 1");
-  expect(container.textContent).not.toContain("Enrolled Page 2");
-  expect(container.textContent).toContain("launch.executionHostPageUnavailable");
-  const launchButton = [...container.querySelectorAll("button")].find(
+  const launchButton = () => [...container.querySelectorAll("button")].find(
     (button) => button.textContent?.trim() === "launch.createRun",
   );
+  const expectRevoked = (): void => {
+    expect(container.textContent).not.toContain("Enrolled Page 1");
+    expect(container.textContent).not.toContain("Enrolled Page 2");
+    expect(container.textContent).toContain("launch.executionHostPageUnavailable");
+    expect(launchButton()?.disabled).toBe(true);
+  };
 
-  expect(launchButton?.disabled).toBe(true);
+  expectRevoked();
+  await act(async () => delayedPreview.resolve());
+  expectRevoked();
+  expect(pending?.[1]?.signal?.aborted).toBe(true);
+  await click("launch.retryPreview");
+  expect(container.textContent).toContain("Enrolled Page 1");
+  expect(container.textContent).not.toContain("Enrolled Page 2");
+  expect(launchButton()?.disabled).toBe(false);
 });

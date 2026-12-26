@@ -21,7 +21,7 @@ import { GET } from "@/app/api/task-launch-intents/[intentId]/route";
 import { POST as CANCEL } from "@/app/api/task-launch-intents/[intentId]/cancel/route";
 import { POST as REPLACE } from "@/app/api/task-launch-intents/[intentId]/replace/route";
 import { executionHosts, flowRevisions, flows, platformAcpRunners, platformRuntimeSettings, projects, runs, taskLaunchIntents, tasks } from "@/lib/db/schema";
-import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
+import { declareStageDHostRegistryWriter, declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { ISOLATION_WRITER_CAPABILITY, ISOLATION_WRITER_SETTING } from "@/lib/db/writer-capability";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
@@ -1911,6 +1911,74 @@ it("keeps optional local board preview and submission in sync across activation 
   }
   expect(await database.db.select().from(taskLaunchIntents)
     .where(eq(taskLaunchIntents.taskId, blocked.taskId))).toEqual([]);
+});
+
+it("keeps both authorized direct Board choices through versioned placement and drops a revoked peer", async () => {
+  const { db } = database;
+  const [host] = await db.select().from(executionHosts).where(eq(executionHosts.id, fixtureHostId));
+  const capabilities = await healthyDirectCapabilities(host);
+  const peer = {
+    id: randomUUID(), hostKey: `eh_${randomUUID().replaceAll("-", "")}`, displayName: "Second supervisor",
+  };
+
+  await db.transaction(async (tx) => {
+    await declareStageDHostRegistryWriter(tx);
+    await tx.update(executionHosts).set({ capabilities }).where(eq(executionHosts.id, host.id));
+    await tx.insert(executionHosts).values({
+      ...peer, kind: "local_direct", transport: { kind: "local_direct", role: "secondary" },
+      capabilities, readiness: "ready", lastBootId: randomUUID(), lastSeenAt: new Date(),
+    });
+  });
+  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
+  vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:1");
+  const allowPeer = (projectIds: string[]) => vi.stubEnv("MAISTER_ADDITIONAL_EXECUTION_HOSTS", JSON.stringify([
+    { hostKey: peer.hostKey, displayName: peer.displayName, url: "http://127.0.0.1:2", projectIds },
+  ]));
+  allowPeer([fixture.projectId]);
+  const preview = async (taskId: string, selection = "") => {
+    const response = await PREVIEW(new NextRequest(`http://localhost/api/runs/launch-options?taskId=${taskId}${selection}`));
+
+    expect(response.status, await response.clone().text()).toBe(200);
+
+    return response.json();
+  };
+  const both = [host, peer].map(({ id, displayName }) => ({ id, displayName }));
+
+  for (const mode of ["prepare", "active", "drain"] as const) {
+    if (mode !== "prepare")
+      await editIsolationForTest((tx) => tx.update(platformRuntimeSettings)
+        .set({ isolationAdmissionState: mode }).where(eq(platformRuntimeSettings.id, "singleton")));
+    const input = await body();
+    const initial = await preview(input.taskId);
+    const selected = await preview(input.taskId, `&executionHostId=${peer.id}`);
+
+    for (const options of [initial, selected])
+      expect.soft(options.executionHostOptions, mode).toMatchObject({
+        defaultExecutionHostId: host.id, hosts: expect.arrayContaining(both),
+      });
+    if (mode === "prepare") {
+      expect(selected.executionHostSelection.effectiveExecutionHostId).toBe(peer.id);
+      continue;
+    }
+    expect(selected.placementV2).toEqual({ kind: "pinned", executionHostId: peer.id });
+    const submitted = await POST(new Request("http://localhost/api/task-launch-intents", {
+      method: "POST", headers: {
+        "Content-Type": TASK_LAUNCH_V2_MEDIA_TYPE, Accept: TASK_LAUNCH_V2_MEDIA_TYPE,
+        Origin: "http://localhost", "Idempotency-Key": randomUUID(),
+      },
+      body: JSON.stringify({ ...input, expectedSettingsToken: selected.settingsToken, placement: selected.placementV2 }),
+    }));
+
+    expect(submitted.status, await submitted.clone().text()).toBe(202);
+    expect(await submitted.json()).toMatchObject({ kind: "pendingSource", placement: selected.placementV2 });
+  }
+  const { taskId } = await body();
+  const automatic = await preview(taskId, "&placement=anyEligible");
+
+  expect(automatic.placementV2).toEqual({ kind: "anyEligible" });
+  expect.soft(automatic.executionHostOptions?.hosts).toEqual(expect.arrayContaining(both));
+  allowPeer([]);
+  expect((await preview(taskId)).executionHostOptions?.hosts).toEqual([both[0]]);
 });
 
 it("projects required isolation as unavailable during drain on the board and V2 previews", async () => {

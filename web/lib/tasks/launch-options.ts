@@ -36,10 +36,11 @@ import {
 } from "./launch-v2";
 
 import { tasks, projects } from "@/lib/db/schema";
-import { isMaisterError, MaisterError } from "@/lib/errors";
+import { MaisterError } from "@/lib/errors";
 import { loadProjectRunnerCatalog } from "@/lib/acp-runners/catalog";
 import {
   bindTaskLaunchPlacementToken,
+  previewDirectLaunchChoices,
   resolveTaskLaunchPlacement,
 } from "@/lib/execution-host/project-preference";
 
@@ -235,32 +236,13 @@ export async function taskLaunchOptionsSnapshot(
   const runners = await loadProjectRunnerCatalog(db, row.project, {
     executionHostId: selection.executionHostId,
   });
-  let directFallbackPlacement: Awaited<
-    ReturnType<typeof resolveTaskLaunchPlacement>
-  > | null = null;
-  if (!placement) {
-    try {
-      directFallbackPlacement = await resolveTaskLaunchPlacement(
-        db,
-        row.project,
-        undefined,
-      );
-    } catch (error) {
-      const reason = isMaisterError(error) ? error.details?.reason : undefined;
-      if (
-        reason !== "host_ineligible" &&
-        reason !== "launch_policy_requires_v2" &&
-        reason !== "launch_execution_host_unavailable"
-      )
-        throw error;
-    }
-  }
+  const executionHostOptions = useVersionedPlacement
+    ? await previewDirectLaunchChoices(db, row.project)
+    : placement?.hostOptions;
   const enrolled =
     agentPlacement && settings.kind === "agent" && viewer?.actorId
       ? await projectEnrolledLaunchChoices(db, row.project, viewer.actorId)
       : null;
-  const executionHostOptions =
-    placement?.hostOptions ?? directFallbackPlacement?.hostOptions;
   const previewSelection = {
     projectId,
     flowRevisionId: settings.flowRevisionId ?? undefined,

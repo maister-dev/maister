@@ -85,6 +85,7 @@ export function TaskAgentLaunchControl({
   const [loadingHosts, setLoadingHosts] = useState(false);
   const [hostPageError, setHostPageError] = useState(false);
   const hostPageRequestRef = useRef<AbortController | null>(null);
+  const previewRequestRef = useRef<AbortController | null>(null);
   const hostScope = JSON.stringify([open, taskId, agentId, target.kind]);
   const [previousHostScope, setPreviousHostScope] = useState(hostScope);
   const [reload, setReload] = useState(0);
@@ -283,6 +284,8 @@ export function TaskAgentLaunchControl({
 
   useLayoutEffect(() => {
     return () => {
+      previewRequestRef.current?.abort();
+      previewRequestRef.current = null;
       hostPageRequestRef.current?.abort();
       hostPageRequestRef.current = null;
     };
@@ -291,6 +294,8 @@ export function TaskAgentLaunchControl({
   useEffect(() => {
     if (!open || tracking || intent.attempt || intent.busy) return;
     const controller = new AbortController();
+
+    previewRequestRef.current = controller;
     const { deliveryPolicy, ...params } = selection;
     const query = new URLSearchParams(params);
 
@@ -433,7 +438,11 @@ export function TaskAgentLaunchControl({
         }
       });
 
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      if (previewRequestRef.current === controller)
+        previewRequestRef.current = null;
+    };
   }, [
     open,
     tracking,
@@ -516,10 +525,12 @@ export function TaskAgentLaunchControl({
           [401, 403, 404].includes(response.status) &&
           !controller.signal.aborted
         ) {
-          setExtraHosts(null);
-          setExecutionHostChoice("");
-          setHostChoiceTouched(false);
+          // A preview authorized before this refusal cannot restore host choices.
+          previewRequestRef.current?.abort();
+          resetHostChoices();
           setPreview(null);
+          setPreviewEnforcement(null);
+          setPreviewRefusal(null);
           setPreviewFailed(true);
         }
         throw new Error("Supervisor choices could not be refreshed");

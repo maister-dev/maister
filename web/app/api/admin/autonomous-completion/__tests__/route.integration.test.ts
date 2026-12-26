@@ -84,11 +84,13 @@ it("C01 separates project from platform authority and fences settings revisions"
     "UPDATE project_members SET role='admin' WHERE project_id=$1 AND user_id=$2",
     [project.id, userId],
   );
-  for (const headers of [
+  const refusedHeaders: Record<string, string>[] = [
     {},
     { origin: "https://other.example.test" },
     { origin, authorization: "Bearer ci-token" },
-  ] as const) {
+  ];
+
+  for (const headers of refusedHeaders) {
     const rejected = await editProject(
       new NextRequest(`${origin}/api/projects/${project.slug}/settings`, {
         method: "PATCH",
