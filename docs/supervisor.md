@@ -1491,6 +1491,11 @@ supervisor/
 │   ├── main.ts                    # Fastify boot, pino logger, graceful shutdown
 │   ├── http-api.ts                # Fastify route composition barrel + re-exported helpers
 │   ├── http-api/                  # domain route registrars, command runner, prompt engine, session-create, diagnostics-probe, context, types
+│   ├── workspace-prepare-api.ts   # Fastify addressed-workspace preparation registrar facade
+│   ├── workspace-prepare/         # admission-and-receipts, routes-reads, routes-lifecycle, routes-workloads-and-outputs
+│   ├── git-policy.ts              # pure Git ref/URL policy leaf shared by workspace-source & managed-remote
+│   ├── workspace-paths.ts         # pure confined workspace path leaf
+│   ├── runtime-object-limits.ts   # pure runtime-object byte/path limit leaf
 │   ├── spawn.ts                   # child_process.spawn dispatch; line-buffered stdout
 │   ├── heartbeat.ts               # exit/error → session.exited/crashed + orphan watcher
 │   ├── cost.ts                    # lenient JSON-parse → usage.recorded event

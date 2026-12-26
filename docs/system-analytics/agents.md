@@ -1013,7 +1013,8 @@ single-active-run guards.
   `interactive-turns.ts`, `persistent-park.ts`, `prompt-builder.ts`,
   `profile-mcp.ts`, `facade-mcp.ts`, `flow-agent-launch.ts`,
   `external-dispatch-guard.ts`, `workspace-ref.ts`, `workspace-paths.ts`,
-  `qualification-policy.ts`, `trigger-source.ts`; `flow-binding.ts`,
+  `qualification-policy.ts`, `trigger-source.ts`, `finalization.ts` +
+  `finalization/*`; `flow-binding.ts`,
   `project-links.ts`, `triggers.ts`, `company-event-dispatch.ts`,
   `company-event-schedules.ts`, `event-match.ts`, `dirty-watchdog.ts`,
   `tokens.ts`),

@@ -1618,12 +1618,16 @@ See [the governing contract](waits.md).
   [`hitl.md`](hitl.md), [`reconciliation-gc.md`](reconciliation-gc.md),
   [`scratch-runs.md`](scratch-runs.md), [`agents.md`](agents.md),
   [`workspaces.md`](workspaces.md).
-- Source (Implemented): `web/lib/execution-host/*`,
+- Source (Implemented): `web/lib/execution-host/*` (including `client/*` and
+  `transports/{wss-gateway/*,wss-read-relay/*}`),
   `web/lib/supervisor-client.ts`, `supervisor/src/host-state.ts` (facade) +
   `supervisor/src/host-state/*` (`bindings.ts`, `context.ts`,
   `fences-and-processes.ts`, `outbox.ts`, `pruner.ts`, `receipts.ts`,
   `runtime-files-and-objects.ts`, `schema.ts`, `types.ts`, `workspaces.ts`),
-  `supervisor/src/{execution-fence, command-receipts, workspace-registry, workspace-roots}.ts`,
+  `supervisor/src/{execution-fence, command-receipts, workspace-registry, workspace-roots, git-policy, workspace-paths, runtime-object-limits}.ts`,
   `supervisor/src/http-api.ts` (facade) + `supervisor/src/http-api/*`
   (`command-runner.ts`, `context.ts`, `diagnostics-probe.ts`, `prompt-engine.ts`,
-  `routes-*.ts`, `session-create.ts`, `types.ts`), `supervisor/src/types.ts`.
+  `routes-*.ts`, `session-create.ts`, `types.ts`),
+  `supervisor/src/workspace-prepare-api.ts` (facade) + `supervisor/src/workspace-prepare/*`
+  (`admission-and-receipts.ts`, `routes-reads.ts`, `routes-lifecycle.ts`,
+  `routes-workloads-and-outputs.ts`), `supervisor/src/types.ts`.

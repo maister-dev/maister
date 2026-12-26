@@ -477,13 +477,7 @@ export default defineConfig([
     // Check both static and dynamic imports up to eight edges. Some modules
     // still reach outer dispatchers on longer paths across domains.
     files: [
-      "lib/queries/platform-agents.ts",
-      "lib/queries/platform-mcp-servers.ts",
-      "lib/queries/platform-settings.ts",
-      "lib/queries/task-detail-page.ts",
-      "lib/queries/scratch-run-layout.ts",
-      "lib/queries/project-settings-panel.ts",
-      "lib/queries/run-detail/**",
+      "lib/queries/**",
       "lib/agents/project-agents-view.ts",
       "lib/brain/proposal-draft-view.ts",
       "lib/spaces/discussion-page-view.ts",

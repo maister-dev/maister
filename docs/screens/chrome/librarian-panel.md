@@ -7,7 +7,7 @@
 - **Status:** Implemented (ADR-191; runtime ADR-185, authority ADR-186,
   operations ADR-187, memory and reset ADR-190).
 - **Source:** `web/components/librarian/librarian-trigger.tsx`,
-  `web/components/librarian/librarian-panel.tsx`,
+  `web/components/librarian/librarian-panel.tsx` (`web/components/librarian/panel/*`),
   `web/components/librarian/librarian-provider.tsx` (open state, indicator, the
   librarian stream), `web/components/librarian/panel-mode.ts` (the D4 rule),
   `web/components/chrome/top-nav.tsx` (right group), `web/app/(app)/layout.tsx`.

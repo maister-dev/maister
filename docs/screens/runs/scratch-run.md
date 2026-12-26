@@ -19,8 +19,10 @@ uses the same lifecycle outcome vocabulary as flow workbenches.
 - **Status:** Implemented. Scratch run detail is on the shared run shell: the
   conversation center plus the shared inspector and Files/Diff workbench.
 - **Source:** persistent layout `web/app/(app)/scratch-runs/[runId]/layout.tsx`
+  (backed by `web/lib/queries/scratch-run-layout.ts`)
   with the `?file=` pane `web/app/(app)/scratch-runs/[runId]/page.tsx`;
-  conversation components `web/components/scratch/scratch-conversation.tsx`,
+  conversation components `web/components/scratch/scratch-conversation.tsx`
+  (`web/components/scratch/conversation/*`),
   `web/components/scratch/scratch-composer.tsx`,
   `web/components/scratch/scratch-permission-panel.tsx`, and
   `web/components/scratch/scratch-transcript.tsx`; shared chrome per

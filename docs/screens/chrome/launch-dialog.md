@@ -13,9 +13,9 @@ compatibility.
 - **Status:** Implemented (WI-4 restyle, WI-5 Cmd/Ctrl+K shortcut); `try_once`
   package-version option (ADR-132).
 - **Source:** `web/components/chrome/scratch-launch-popover.tsx`,
-  `web/components/scratch/scratch-launcher.tsx`,
+  `web/components/scratch/scratch-launcher.tsx` (`web/components/scratch/launcher/*`),
   `web/components/chrome/launch-hotkey-hint.tsx`,
-  `web/components/board/launch-popover.tsx`.
+  `web/components/board/launch-popover.tsx` (`web/components/board/launch-popover/*`).
 
 ## JTBD
 

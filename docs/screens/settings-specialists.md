@@ -2,7 +2,8 @@
 
 Route: `/settings/specialists` (query `binding`, `revision`, `kind`).
 Status: Implemented.
-Source: `web/app/(app)/settings/specialists/`,
+Source: `web/app/(app)/settings/specialists/` (backed by
+`web/lib/specialist-assignments/settings-view.ts`),
 `web/components/specialist-assignments/binding-review-form.tsx`,
 `web/components/specialist-assignments/stand-inspection-schedule-form.tsx`.
 

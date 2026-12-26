@@ -5,6 +5,7 @@ Read the [root operating rules](../CLAUDE.md) and the [Next.js instructions](AGE
 ## Server and client boundaries
 
 - Default to Server Components. Use `"use client"` at a boundary that needs state, effects, browser APIs, or client context. Keep secrets, database access, and Node-only modules on the server. Use strict TypeScript, the `@/` alias for cross-directory imports, and kebab-case filenames for React components. Prefer named exports.
+- Presentation modules under `app/(app)/` and `components/` must not import `drizzle-orm`, runtime `@/lib/db/schema` tables, or `getDb()` directly (`import type` from `@/lib/db/schema` is permitted); call typed `server-only` read models under `lib/queries/` or the owning domain service under `lib/` instead (enforced by the two-tier `@typescript-eslint/no-restricted-imports` rule in `web/eslint.config.mjs`).
 - Authorize and validate input in the server action or route handler, then call the owning domain service. Expose known domain failures through `MaisterError.code`. The web tier uses the [execution-host layer](lib/execution-host/) for supervisor operations. Its local transport is `lib/supervisor-client.ts`. ACP processes belong to the supervisor.
 - Reuse the Run page's stream provider for live inspectors and panels. Its hook shares an existing connection for the same Run. Render from the initial server snapshot and canonical updates. Connection loss affects the liveness indicator, independently of persisted Run status. [Run stream provider](components/runs/run-stream-provider.tsx)
 

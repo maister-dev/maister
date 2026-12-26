@@ -90,22 +90,9 @@ export function visibleFlowNodeQuestion() {
         AND NOT EXISTS (SELECT 1 FROM node_attempts later WHERE later.run_id=n.run_id AND later.node_id=n.node_id AND later.attempt>n.attempt))))`;
 }
 
-/** Structured Scratch questions follow their private conversation owner before any Inbox count. */
-export function visibleScratchQuestion(authorId?: string | null) {
-  return or(
-    isNull(hitlRequests.scratchQuestionSource),
-    authorId ? and(
-      isNotNull(hitlRequests.scratchQuestionReadyAt),
-      isNull(hitlRequests.supersededAt),
-      isNull(hitlRequests.respondedAt),
-      sql`exists (
-        select 1 from scratch_runs sq join runs sr on sr.id = sq.run_id
-        where sq.run_id = ${hitlRequests.runId} and sq.created_by_user_id = ${authorId}
-          and sq.dialog_status = 'NeedsInput' and sr.status = 'NeedsInput'
-      )`,
-    ) : sql`false`,
-  );
-}
+import { visibleScratchQuestion } from "./hitl-visibility";
+
+export { visibleScratchQuestion };
 
 function db(): NodePgDatabase<typeof schema> {
   return getDb();

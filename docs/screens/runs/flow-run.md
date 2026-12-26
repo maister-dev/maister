@@ -31,7 +31,8 @@ retry controls are absent on every tab.
   (session-required).
 - **Status:** Implemented, with ongoing refinement of the workbench and
   inspector hierarchy.
-- **Source:** current route `web/app/(app)/runs/[runId]/layout.tsx` and
+- **Source:** current route `web/app/(app)/runs/[runId]/layout.tsx` (backed by
+  `web/lib/queries/run-detail/*` and `web/components/runs/detail/*`) and
   `web/app/(app)/runs/[runId]/page.tsx`; target components should reuse
   `web/components/board/flow-graph-view-section.tsx`,
   `web/components/board/run-timeline.tsx`,

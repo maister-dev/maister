@@ -8,7 +8,7 @@ import type { NativeKnowledgeActor } from "@/lib/company/types";
 
 import { sql } from "drizzle-orm";
 
-import { resolveKnowledgePrincipal } from "./knowledge-access";
+import { resolveCurrentKnowledgeUser } from "./knowledge-principal";
 import { currentKnowledgeNodeAttemptPolicy } from "./knowledge-node-policy";
 
 import {
@@ -105,11 +105,7 @@ export async function resolveKnowledgeRunIdentity(
             rootOwner,
             nodeAttemptId,
           );
-    const initiator = await resolveKnowledgePrincipal(
-      tx,
-      { kind: "user", userId: owner.userId },
-      "knowledge:read",
-    );
+    const initiator = await resolveCurrentKnowledgeUser(tx, owner.userId);
 
     if (initiator.kind !== "user")
       throw new MaisterError(

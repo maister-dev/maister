@@ -3,7 +3,8 @@
 - **Type:** screen (admin).
 - **Route:** `/mcps` (global admin only).
 - **Status:** Implemented (WI-2); trust action + used-by column + test-connection Designed (ADR-129).
-- **Source:** `web/app/(app)/mcps/page.tsx`, reusing
+- **Source:** `web/app/(app)/mcps/page.tsx` (backed by
+  `web/lib/queries/platform-mcp-servers.ts`), reusing
   `components/settings/{mcp-servers-panel,mcp-server-modal}.tsx`.
 
 ## JTBD

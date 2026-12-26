@@ -63,6 +63,15 @@ vi.mock("@/lib/runs/state-transitions", () => ({
 // deferred (cap-full) branch is covered by the real-PG cap-gate integration test.
 const countLiveRunsSpy = vi.fn(async () => 0);
 
+vi.mock("@/lib/scheduler/lock", () => ({
+  takeSchedulerLock: async () => {},
+}));
+
+vi.mock("@/lib/scheduler/capacity", () => ({
+  countLiveRuns: () => countLiveRunsSpy(),
+  effectivePoolCap: async () => ({ cap: 6, fence: null, pressuredSince: null }),
+}));
+
 vi.mock("@/lib/scheduler", () => ({
   takeSchedulerLock: async () => {},
   countLiveRuns: () => countLiveRunsSpy(),
