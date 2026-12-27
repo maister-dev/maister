@@ -35,6 +35,14 @@
 | T30 retry fixture | T30 left the winning retry accepted. A sweep at the decoded Date reproduced zero claims due to PostgreSQL microseconds. Check zero claims one millisecond before eligibility and exactly one at the first representable eligible instant. All 15 remote Intake cases passed. |
 | F17 and browser fixtures | E2E-ISO-11 caught the missing permission field in its expected envelope. Assert the exact member response including `canRetryVerification`. The four focused Playwright cases passed. IT-OPL-02 also exposed a project cascade deadlocking with a consumer claim. Delete the four fixture consumers first in the same transaction. Both scenarios passed in the second full browser invocation. |
 
+### PR #84 qualification
+
+[CI on `89b29bc5b`](https://github.com/maister-dev/maister/actions/runs/52008583792) exposed a direct create race, a checkpoint delivery failure and several fixture and runner assumptions. These checks supplement the release checklist.
+
+- A missing receipt during a live direct create cannot authorize a concurrent claim. After the deadline recovery must reuse the command ID. For a checkpoint refused before dispatch, restoring the transport capability permits the first actual send. An interrupted send still requires its receipt. A second recovery sweep must ignore a stale 404 from an earlier attempt. All 28 command recovery cases passed with a real Supervisor.
+- Exercise Supervisor with and without Homebrew and distinguish legacy protected inputs from a verified isolation driver. External API fixtures read the v2 identity at the top level. Local checks passed all seven external isolation cases and 572 tests in the full external suite.
+- Intel isolation uses the same production server route selection across all six parts, including the Studio routes needed for Scratch. A confirmed Lima DHCP exit before readiness may resume the stopped job profile once within the existing budget. Local Darwin ARM64 covered all 57 production isolation cases with the Intel route selection and all 80 harness cases. Require hosted evidence for Intel and signed Stage D.
+
 ### Local verification of the follow-up fixes
 
 All 17 findings have regression evidence above. The runtime candidate is `989dad474`. The subsequent changes through `d4069b2bd` affect tests, the plan and repair notes. The task and release counts remain unchanged. A review fix does not by itself close an installed-host or performance gate.
