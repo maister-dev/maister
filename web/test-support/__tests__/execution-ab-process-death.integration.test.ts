@@ -4,6 +4,8 @@ import {
   afterAll,
   afterEach,
   beforeAll,
+  beforeEach,
+  describe,
   expect,
   it,
 } from "vitest";
@@ -671,9 +673,11 @@ it("D3: connection loss after projection claim rolls back effect and cursor; a s
   ).toHaveLength(1);
 }, 240_000);
 
-it("D1: supervisor death during NeedsInput preserves the 503 response intent and resumes through checkpoint idle", async () => {
+async function preparePendingPermission() {
   const journal = await mkdtempReal("s52-permission-journal-");
 
+  // Publish the stack before launch so the suite's afterEach also captures
+  // diagnostics and closes it if admission or permission setup fails.
   fixture = await suite.startFixture({
     fixture: "mock-acp-adapter-resumable.mjs",
     fixtureEnv: {
@@ -712,9 +716,34 @@ it("D1: supervisor death during NeedsInput preserves the 503 response intent and
     "hold-request",
   );
 
+  return { fixture, runId, initialPrompt, pending, checkpoint };
+}
+
+type PendingPermission = Awaited<ReturnType<typeof preparePendingPermission>>;
+
+describe("permission checkpoint recovery", () => {
+  let prepared: PendingPermission;
+
+  // Boot, launch and permission admission precede the supervisor fault.
+  beforeEach(async () => {
+    prepared = await preparePendingPermission();
+  }, 240_000);
+
+  it("D1: supervisor death during NeedsInput preserves the 503 response intent and resumes through checkpoint idle", async () => {
+    await resumeAfterSupervisorDeath(prepared);
+  }, 300_000);
+});
+
+async function resumeAfterSupervisorDeath({
+  fixture,
+  runId,
+  initialPrompt,
+  pending,
+  checkpoint,
+}: PendingPermission): Promise<void> {
   await fixture.supervisor.kill("SIGKILL");
   const respond = (): Promise<Response> =>
-    fixture!.api(`/api/runs/${runId}/hitl/${pending.id}/respond`, {
+    fixture.api(`/api/runs/${runId}/hitl/${pending.id}/respond`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ optionId: "allow" }),
@@ -747,7 +776,7 @@ it("D1: supervisor death during NeedsInput preserves the 503 response intent and
   checkpoint.release();
   await poll(
     async () =>
-      (await fixture!.web.logTail(4 * 1024 * 1024)).includes(
+      (await fixture.web.logTail(4 * 1024 * 1024)).includes(
         "sweeper pass1 supervisor 5xx",
       )
         ? true
@@ -769,7 +798,7 @@ it("D1: supervisor death during NeedsInput preserves the 503 response intent and
   void restartedSweep.catch(() => undefined);
   const idle = await poll(
     async () => {
-      const result = await fixture!.database.pool.query<{
+      const result = await fixture.database.pool.query<{
         status: string;
         checkpoint_at: Date | null;
       }>("SELECT status, checkpoint_at FROM runs WHERE id=$1", [runId]);
@@ -869,7 +898,7 @@ it("D1: supervisor death during NeedsInput preserves the 503 response intent and
   expect(resumed.status).toBe(202);
   const delivered = await poll(
     async () => {
-      const result = await fixture!.database.pool.query<{
+      const result = await fixture.database.pool.query<{
         response: { optionId: string; _audit: { deliveredViaResume: boolean } };
         responded_at: Date | null;
       }>("SELECT response, responded_at FROM hitl_requests WHERE id=$1", [
@@ -889,7 +918,7 @@ it("D1: supervisor death during NeedsInput preserves the 503 response intent and
   await poll(
     async () => {
       const row = (
-        await fixture!.database.pool.query<{ status: string }>(
+        await fixture.database.pool.query<{ status: string }>(
           "SELECT status FROM runs WHERE id=$1",
           [runId],
         )
@@ -925,4 +954,4 @@ it("D1: supervisor death during NeedsInput preserves the 503 response intent and
   expect(
     historicalInput.find((command) => command.id === missingInput)?.state,
   ).toBe("failed");
-}, 300_000);
+}
