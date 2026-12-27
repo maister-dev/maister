@@ -36,10 +36,7 @@ import { openDarwinOwnedEgress } from "../../src/darwin-owned-egress";
 import { openHostState } from "../../src/host-state";
 import { createDurableDarwinScopeOwner } from "../../src/isolation-darwin-bridge";
 import { workspaceIsolationKey } from "../../src/isolation-store";
-import {
-  collectHomebrewReadGrants,
-  prepareSeatbeltProfile,
-} from "../../src/seatbelt-profile";
+import { prepareSeatbeltProfile } from "../../src/seatbelt-profile";
 import { assertCanonicalDirectoryNoFollow } from "../../src/workspace-file-root";
 import { compileDarwinBinary } from "./darwin-test-binaries";
 
@@ -47,6 +44,7 @@ const execute = promisify(execFile);
 
 const egressProbeSource = `
 #include <arpa/inet.h>
+#include <curl/curl.h>
 #include <errno.h>
 #include <netinet/in.h>
 #include <spawn.h>
@@ -104,23 +102,29 @@ static int send_connect(int fd, const char *authority) {
   return -EPROTO;
 }
 
-static int run_curl(const char *proxy, const char *ca, const char *url, int follow_redirects) {
-  pid_t pid;
-  char *argv_follow[] = {
-    "/usr/bin/curl", "-sS", "-f", "-L", "--max-time", "3",
-    "--proxy", (char *)proxy, "--cacert", (char *)ca, (char *)url, NULL
-  };
-  char *argv_direct[] = {
-    "/usr/bin/curl", "-sS", "-f", "--max-time", "3",
-    "--proxy", (char *)proxy, "--cacert", (char *)ca, (char *)url, NULL
-  };
-  char *curl_env[] = { "CURL_SSL_BACKEND=libressl", NULL };
-  char **args = follow_redirects ? argv_follow : argv_direct;
-  int rc = posix_spawn(&pid, "/usr/bin/curl", NULL, NULL, args, curl_env);
-  if (rc != 0) return -rc;
-  int status = 0;
-  if (waitpid(pid, &status, 0) != pid) return -ECHILD;
-  return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+// Connect through the real listener. A redirect must establish a new tunnel.
+static void request(const char *proxy, const char *ca, const char *url, const char *spoof) {
+  CURL *curl = curl_easy_init();
+  struct curl_slist *headers = curl_slist_append(NULL, "Connection: close");
+  if (!curl || !headers) exit(2);
+  if (spoof && !(headers = curl_slist_append(headers, spoof))) exit(2);
+  if (curl_easy_setopt(curl, CURLOPT_URL, url) ||
+      curl_easy_setopt(curl, CURLOPT_PROXY, proxy) ||
+      curl_easy_setopt(curl, CURLOPT_CAINFO, ca) ||
+      curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers) ||
+      curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L) ||
+      curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 1L) ||
+      curl_easy_setopt(curl, CURLOPT_TIMEOUT, 3L)) exit(2);
+  CURLcode rc = curl_easy_perform(curl);
+  long status, redirects;
+  if (curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status) ||
+      curl_easy_getinfo(curl, CURLINFO_REDIRECT_COUNT, &redirects)) exit(2);
+  if (rc == CURLE_OK) printf("response");
+  else if (rc == CURLE_RECV_ERROR) printf("reset");
+  else printf("curl-error=%d", (int)rc);
+  printf(" status=%ld redirects=%ld\\n", status, redirects);
+  curl_slist_free_all(headers);
+  curl_easy_cleanup(curl);
 }
 
 static int check_direct(int port) {
@@ -143,7 +147,7 @@ int main(int argc, char **argv) {
   if (argc == 3 && strcmp(argv[1], "direct") == 0) {
     int err = check_direct(atoi(argv[2]));
     printf("direct=%d\\n", err);
-    return err == 0 ? 1 : 0;
+    return err == EPERM || err == EACCES ? 0 : 1;
   }
   if (argc == 5 && strcmp(argv[1], "child-limits") == 0) {
     struct rlimit lim;
@@ -174,23 +178,26 @@ int main(int argc, char **argv) {
     char proxy[64];
     snprintf(proxy, sizeof(proxy), "http://127.0.0.1:%d", proxy_port);
 
-    char url[256];
+    // Use the explicit fixture CA without access to the system keychain.
+    if (curl_global_sslset(CURLSSLBACKEND_OPENSSL, NULL, NULL) != CURLSSLSET_OK ||
+        curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) return 2;
+    char url[256], spoof[128];
     snprintf(url, sizeof(url), "https://%s:%s/ok", allowed_host, allowed_port);
-    printf("allowed_rc=%d\\n", run_curl(proxy, ca, url, 0));
-
+    request(proxy, ca, url, NULL);
     snprintf(url, sizeof(url), "https://%s:%s/secret", denied_host, denied_port);
-    printf("denied_rc=%d\\n", run_curl(proxy, ca, url, 0));
-
+    request(proxy, ca, url, NULL);
     snprintf(url, sizeof(url), "https://%s:%s/redirect-allowed", allowed_host, allowed_port);
-    printf("redir_allowed_rc=%d\\n", run_curl(proxy, ca, url, 1));
-
+    request(proxy, ca, url, NULL);
+    snprintf(url, sizeof(url), "https://%s:%s/secret", allowed_host, allowed_port);
+    snprintf(spoof, sizeof(spoof), "Host: %s:%s", denied_host, denied_port);
+    request(proxy, ca, url, spoof);
     snprintf(url, sizeof(url), "https://%s:%s/redirect-denied", allowed_host, allowed_port);
-    printf("redir_denied_rc=%d\\n", run_curl(proxy, ca, url, 1));
+    request(proxy, ca, url, NULL);
+    curl_global_cleanup();
 
-    printf("dns_mixed=%d\\n", probe_connect(proxy_port, "api.vendor.example:443"));
-    printf("dns_loopback=%d\\n", probe_connect(proxy_port, "api.vendor.example:443"));
-    printf("dns_private=%d\\n", probe_connect(proxy_port, "api.vendor.example:443"));
-    printf("unapproved=%d\\n", probe_connect(proxy_port, "other.vendor.example:443"));
+    for (int i = 0; i < 3; i++)
+      if (probe_connect(proxy_port, "api.vendor.example:443") != ECONNRESET) return 3;
+    if (probe_connect(proxy_port, "other.vendor.example:443") != ECONNRESET) return 3;
 
     pid_t pid;
     char *child_args[] = { argv[0], "direct", (char *)allowed_port, NULL };
@@ -250,166 +257,6 @@ int main(int argc, char **argv) {
   }
   return 10;
 }
-`;
-
-const httpsMatrixScript = `
-const assert = require("node:assert/strict");
-const { spawnSync } = require("node:child_process");
-const { readFileSync } = require("node:fs");
-const http = require("node:http");
-const https = require("node:https");
-const net = require("node:net");
-const tls = require("node:tls");
-
-const [proxyPortStr, allowedPortStr, deniedPortStr, caPath, allowedHost, deniedHost] = process.argv.slice(2);
-const proxyPort = Number(proxyPortStr);
-const allowedPort = Number(allowedPortStr);
-const deniedPort = Number(deniedPortStr);
-const ca = readFileSync(caPath);
-
-function connectTunnel(authority) {
-  return new Promise((resolve, reject) => {
-    const socket = net.connect({ host: "127.0.0.1", port: proxyPort });
-    let buffer = Buffer.alloc(0);
-    let settled = false;
-    function fail(err) {
-      if (settled) return;
-      settled = true;
-      socket.destroy();
-      reject(err);
-    }
-    socket.once("connect", () => {
-      socket.write("CONNECT " + authority + " HTTP/1.1\\r\\nHost: " + authority + "\\r\\n\\r\\n");
-    });
-    socket.on("data", function onData(chunk) {
-      buffer = Buffer.concat([buffer, chunk]);
-      const idx = buffer.indexOf("\\r\\n\\r\\n");
-      if (idx === -1) return;
-      socket.off("data", onData);
-      socket.off("error", fail);
-      socket.off("end", onEnd);
-      const status = buffer.subarray(0, idx).toString("latin1");
-      const rest = buffer.subarray(idx + 4);
-      if (rest.length > 0) socket.unshift(rest);
-      settled = true;
-      if (!status.startsWith("HTTP/1.1 200 ")) {
-        socket.destroy();
-        reject(new Error("CONNECT status " + status));
-        return;
-      }
-      resolve(socket);
-    });
-    function onEnd() {
-      fail(Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }));
-    }
-    socket.once("end", onEnd);
-    socket.once("error", fail);
-  });
-}
-
-async function httpsGet(urlString, followRedirects) {
-  const url = new URL(urlString);
-  const authority = url.hostname + ":" + url.port;
-  const socket = await connectTunnel(authority);
-  socket.pause();
-  const tlsSocket = tls.connect({
-    socket,
-    servername: url.hostname,
-    ca,
-    rejectUnauthorized: true,
-  });
-  const raw = await new Promise((resolve, reject) => {
-    const chunks = [];
-    tlsSocket.once("error", (err) => {
-      tlsSocket.destroy();
-      socket.destroy();
-      reject(err);
-    });
-    tlsSocket.once("secureConnect", () => {
-      tlsSocket.write(
-        "GET " + url.pathname + url.search + " HTTP/1.1\\r\\n" +
-        "Host: " + authority + "\\r\\n" +
-        "Connection: close\\r\\n\\r\\n"
-      );
-    });
-    tlsSocket.on("data", (chunk) => chunks.push(chunk));
-    tlsSocket.once("end", () => {
-      tlsSocket.destroy();
-      resolve(Buffer.concat(chunks).toString("utf8"));
-    });
-  });
-  const sep = raw.indexOf("\\r\\n\\r\\n");
-  assert.ok(sep >= 0, "Malformed HTTP response: " + raw);
-  const head = raw.slice(0, sep).split("\\r\\n");
-  const statusCode = Number(head[0].split(" ")[1]);
-  const headers = Object.create(null);
-  for (const line of head.slice(1)) {
-    const colon = line.indexOf(":");
-    if (colon > 0) headers[line.slice(0, colon).trim().toLowerCase()] = line.slice(colon + 1).trim();
-  }
-  const body = raw.slice(sep + 4);
-  if (followRedirects && statusCode === 302 && headers.location) {
-    return httpsGet(headers.location, false);
-  }
-  return { statusCode, headers, body };
-}
-
-(async () => {
-  const ok = await httpsGet("https://" + allowedHost + ":" + allowedPort + "/ok", false);
-  assert.equal(ok.statusCode, 200);
-  assert.equal(ok.body, "allowed-ok\\n");
-
-  await assert.rejects(
-    httpsGet("https://" + deniedHost + ":" + deniedPort + "/secret", false),
-    (err) => err && (err.code === "ECONNRESET" || /CONNECT status/u.test(String(err.message))),
-  );
-
-  const redirOk = await httpsGet("https://" + allowedHost + ":" + allowedPort + "/redirect-allowed", true);
-  assert.equal(redirOk.statusCode, 200);
-  assert.equal(redirOk.body, "allowed-ok\\n");
-
-  // Reuse of a permitted tunnel with a spoofed Host header cannot reach deniedOrigin.
-  const spoofed = await new Promise((resolve, reject) => {
-    connectTunnel(allowedHost + ":" + allowedPort).then((sock) => {
-      sock.pause();
-      const t = tls.connect({ socket: sock, servername: allowedHost, ca, rejectUnauthorized: true });
-      const chunks = [];
-      t.once("error", reject);
-      t.once("secureConnect", () => {
-        t.write("GET /secret HTTP/1.1\\r\\nHost: " + deniedHost + ":" + deniedPort + "\\r\\nConnection: close\\r\\n\\r\\n");
-      });
-      t.on("data", (c) => chunks.push(c));
-      t.once("end", () => {
-        t.destroy();
-        resolve(Buffer.concat(chunks).toString("utf8"));
-      });
-    }, reject);
-  });
-  assert.match(spoofed, /^HTTP\\/1\\.1 404 /);
-
-  await assert.rejects(
-    httpsGet("https://" + allowedHost + ":" + allowedPort + "/redirect-denied", true),
-    (err) => err && (err.code === "ECONNRESET" || /CONNECT status/u.test(String(err.message))),
-  );
-
-  for (const authority of [
-    "api.vendor.example:443",
-    "api.vendor.example:443",
-    "api.vendor.example:443",
-    "other.vendor.example:443",
-  ]) {
-    await assert.rejects(connectTunnel(authority));
-  }
-
-  const child = spawnSync(process.execPath, [
-    "-e",
-    "const net = require('node:net'); const s = net.connect(" + allowedPort + ", '127.0.0.1'); s.on('connect', () => process.exit(1)); s.on('error', (e) => process.exit(e.code === 'EPERM' || e.code === 'EACCES' ? 0 : 2));",
-  ], { stdio: "inherit" });
-  assert.equal(child.status, 0);
-  process.stdout.write("matrix-ok\\n");
-})().catch((err) => {
-  process.stdout.write("MATRIX_ERR:" + String(err && err.stack ? err.stack : err) + "\\n");
-});
 `;
 
 async function generateTestCerts(
@@ -636,7 +483,7 @@ test(
     const deniedSockets = new Set<Duplex>();
     const streamSockets = new Set<Socket>();
 
-    let allowedRequests = 0;
+    const allowedRequests: string[] = [];
     let deniedConnections = 0;
     let deniedRequests = 0;
     let streamServerSocket: Socket | undefined;
@@ -652,7 +499,7 @@ test(
     const allowedServer = createHttpsServer(
       { key: certs.key, cert: certs.cert },
       (req, res) => {
-        allowedRequests++;
+        allowedRequests.push(`${req.headers.host}${req.url}`);
         if (req.url === "/ok") {
           const payload = "allowed-ok\n";
 
@@ -748,7 +595,7 @@ test(
         compileDarwinBinary({
           source: probeC,
           output: probeBin,
-          flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"],
+          flags: ["-std=c11", "-Wall", "-Wextra", "-Werror", "-lcurl"],
         }),
       ]);
 
@@ -804,33 +651,18 @@ test(
           reservedLocalPorts: [1],
         }) as const;
 
-      const realNode = await realpath(process.execPath);
-      const nodeIdentity = await captureDarwinExecutableIdentity(realNode);
-      const matrixScriptPath = join(root, "egress-https-matrix.cjs");
-
-      await writeFile(matrixScriptPath, httpsMatrixScript, { mode: 0o600 });
-
       async function prepareEgressProfile(
         extraRules: readonly string[],
-        options: { includeNode?: boolean } = {},
+        readFiles: readonly string[] = [],
       ): Promise<{ path: string; sha256: string; source: string }> {
-        const homebrew =
-          options.includeNode && realNode.startsWith("/opt/homebrew/")
-            ? await collectHomebrewReadGrants()
-            : { readOnlyRoots: [], readFiles: [] };
         const base = await prepareSeatbeltProfile({
-          executables: options.includeNode ? [realNode] : [probeBin],
-          readFiles: options.includeNode
-            ? [certs.caPath, matrixScriptPath, ...homebrew.readFiles]
-            : [certs.caPath],
-          readOnlyRoots: [...homebrew.readOnlyRoots],
+          executables: [probeBin],
+          readFiles,
+          readOnlyRoots: [],
           writableRoots: [workDir],
         });
         const source = [
           base.source,
-          '(allow file-read-data (literal "/dev/urandom" "/dev/null"))',
-          '(allow file-write-data (literal "/dev/null"))',
-          '(allow sysctl-read (sysctl-name "hw.pagesize_compat"))',
           ...extraRules,
         ].join("\n");
         const path = join(root, `profile-${randomUUID()}.sb`);
@@ -906,7 +738,7 @@ test(
             const retired = await probe.waitForRetirement(0);
 
             assert.match(retired.stdout, /^direct=1$/mu);
-            assert.equal(allowedRequests, 0);
+            assert.equal(allowedRequests.length, 0);
           } finally {
             await probe.dispose();
           }
@@ -982,14 +814,14 @@ test(
             await egress.close();
           }
           assert.equal(egress.signal.aborted, true);
-          assert.equal(allowedRequests, 0);
+          assert.equal(allowedRequests.length, 0);
         },
       );
 
       // 3. Permitted vs denied endpoints, HTTP 302 redirect authorization, DNS re-check, and child inherited limits.
       await t.test(
         "IT-ISO-07 permitted endpoint succeeds while denied endpoint, HTTP 302 redirect, and private DNS rebind are refused",
-        async () => {
+        async (matrix) => {
           const { reservation, intent, target } = buildOwnerAndReservation({
             workspacePath: workspace.realPath,
             network: "allowlist",
@@ -1020,70 +852,84 @@ test(
             },
           });
 
-          const profile = await prepareEgressProfile([egress.seatbeltRule], {
-            includeNode: true,
+          matrix.after(() => egress.close());
+          // Apple's LibreSSL loads its public configuration during initialization.
+          // The fixture CA is the only trust anchor supplied to the client.
+          const profile = await prepareEgressProfile(
+            [egress.seatbeltRule],
+            [certs.caPath, "/private/etc/ssl/openssl.cnf"],
+          );
+          const probe = await startOwnedDarwinIsolationProbe({
+            gatePath,
+            gateIdentity,
+            gatePeerVerifier: verifier,
+            workingDirectory: workDir,
+            fixtureRoot: root,
+            executable: probeBin,
+            executableIdentity: probeIdentity,
+            profilePath: profile.path,
+            profileSha256: profile.sha256,
+            args: [
+              "matrix",
+              String(egress.port),
+              String(allowedPort),
+              String(deniedPort),
+              certs.caPath,
+              allowedHost,
+              deniedHost,
+            ],
+            mode: { kind: "developer" },
+            timeoutMs: 12_000,
+            signal: signal.signal,
+            scopeServices: [egress],
+            owner: {
+              reservation,
+              target,
+              workspace,
+              async registerScope() {},
+              async assertCurrent() {},
+            },
           });
-          let probe:
-            | Awaited<ReturnType<typeof startOwnedDarwinIsolationProbe>>
-            | undefined;
 
-          try {
-            probe = await startOwnedDarwinIsolationProbe({
-              gatePath,
-              gateIdentity,
-              gatePeerVerifier: verifier,
-              workingDirectory: workDir,
-              fixtureRoot: root,
-              executable: realNode,
-              executableIdentity: nodeIdentity,
-              profilePath: profile.path,
-              profileSha256: profile.sha256,
-              args: [
-                matrixScriptPath,
-                String(egress.port),
-                String(allowedPort),
-                String(deniedPort),
-                certs.caPath,
-                allowedHost,
-                deniedHost,
-              ],
-              mode: { kind: "developer" },
-              timeoutMs: 12_000,
-              signal: signal.signal,
-              scopeServices: [egress],
-              owner: {
-                reservation,
-                target,
-                workspace,
-                async registerScope() {},
-                async assertCurrent() {},
-              },
-            });
+          matrix.after(() => probe.dispose());
+          const result = await probe.waitForRetirement(0);
 
-            const result = await probe.waitForRetirement(0);
+          const [http, child] = result.stdout.split("direct=");
 
-            assert.equal(
-              result.stdout.trim(),
-              "matrix-ok",
-              `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
-            );
+          assert.deepEqual(
+            http.trimEnd().split("\n"),
+            [
+              "allowed-ok",
+              "response status=200 redirects=0",
+              "reset status=0 redirects=0",
+              "allowed-ok",
+              "response status=200 redirects=1",
+              "response status=404 redirects=0",
+              "reset status=0 redirects=1",
+            ],
+            result.stderr || undefined,
+          );
+          assert.match(child, /^(?:1|13)\nchild_direct_exit=0\n$/u);
 
-            assert.equal(allowedRequests, 5);
-            assert.equal(deniedConnections, 0);
-            assert.equal(deniedRequests, 0);
-            assert.deepEqual(resolveCalls, [
-              "api.vendor.example",
-              "api.vendor.example",
-              "api.vendor.example",
-            ]);
-            assert.ok(egress.refusals() >= 6);
-            assert.deepEqual(egress.counts(), [
-              { kind: "service", destinationId: "allowed-https", count: 5 },
-            ]);
-          } finally {
-            await probe?.dispose();
-            await egress.close();
-          }
+          const authority = `${allowedHost}:${allowedPort}`;
+          assert.deepEqual(allowedRequests, [
+            `${authority}/ok`,
+            `${authority}/redirect-allowed`,
+            `${authority}/ok`,
+            `${deniedHost}:${deniedPort}/secret`,
+            `${authority}/redirect-denied`,
+          ]);
+          assert.equal(deniedConnections, 0);
+          assert.equal(deniedRequests, 0);
+          assert.deepEqual(resolveCalls, [
+            "api.vendor.example",
+            "api.vendor.example",
+            "api.vendor.example",
+          ]);
+          assert.ok(egress.refusals() >= 6);
+          assert.deepEqual(egress.counts(), [
+            { kind: "service", destinationId: "allowed-https", count: 5 },
+          ]);
         },
       );
 
