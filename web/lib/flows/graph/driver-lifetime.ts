@@ -7,10 +7,15 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import pino from "pino";
 
-import { renewFlowDriverClaim, releaseFlowDriverClaim } from "./driver-claim";
+import {
+  releaseFlowDriverClaim,
+  renewFlowDriverClaim,
+  yieldInterruptedFlowDriver,
+} from "./driver-claim";
 
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { isMaisterError } from "@/lib/errors";
+import { isProjectionTransactionUnavailable } from "@/lib/execution-host/events/projection-transaction";
 
 const log = pino({
   name: "flow-driver",
@@ -65,12 +70,19 @@ export async function withFlowDriver<T>(
     { runId: claim.runId, assignmentId: claim.assignmentId },
     "flow-driver-acquired",
   );
+  let interrupted = false;
+
   try {
     return await work(traversalSignal);
+  } catch (error) {
+    interrupted = isProjectionTransactionUnavailable(error);
+    throw error;
   } finally {
     renewal.abort();
     await renew;
-    await releaseFlowDriverClaim(db, claim);
+    if (interrupted || isProjectionTransactionUnavailable(lifetime.signal.reason))
+      await yieldInterruptedFlowDriver(db, claim);
+    else await releaseFlowDriverClaim(db, claim);
     log.info(
       { runId: claim.runId, assignmentId: claim.assignmentId },
       "flow-driver-released",

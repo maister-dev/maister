@@ -5,7 +5,17 @@ import type { Run, ExecutionAssignment } from "@/lib/db/schema";
 
 import { randomUUID } from "node:crypto";
 
-import { and, eq, isNull, lte, or, sql } from "drizzle-orm";
+import {
+  and,
+  eq,
+  isNotNull,
+  isNull,
+  lte,
+  notExists,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 
 import { compileManifest } from "./compile";
 import { flowTraversalRequirements } from "./traversal-requirements";
@@ -15,6 +25,7 @@ import {
   executionAssignments,
   flowRevisions,
   flows,
+  nodeAttempts,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { projectionTransaction } from "@/lib/execution-host/events/projection-transaction";
@@ -59,6 +70,7 @@ async function lockFlowDriverRun(
   | "executionAssignmentId"
   | "flowId"
   | "flowRevisionId"
+  | "flowDriverToken"
 > | null> {
   const [run] = await tx
     .select({
@@ -274,12 +286,19 @@ async function acquireFlowDriverLease(
 
 export async function claimFlowDriver(
   db: Db,
-  input: { runId: string; assignmentId: string },
+  input: { runId: string; assignmentId: string; interruptedEntryToken?: string },
 ): Promise<FlowDriverClaim | null> {
   return projectionTransaction(db, async (tx) => {
     const run = await lockFlowDriverRun(tx, input.runId);
 
     if (!run || run.executionAssignmentId !== input.assignmentId) return null;
+    // Another slot can finish entry and release its lease between scan and lock.
+    if (
+      input.interruptedEntryToken !== undefined &&
+      (run.status !== "Running" ||
+        run.flowDriverToken !== input.interruptedEntryToken)
+    )
+      return null;
     const assignment = await currentPlacedAssignment(
       tx,
       input.runId,
@@ -297,7 +316,8 @@ export async function claimFlowDriver(
     );
 
     return {
-      ...input,
+      runId: input.runId,
+      assignmentId: input.assignmentId,
       scope: "assignment",
       assignmentEpoch: assignment.epoch,
       ...(specialistOwnerEpoch === null ? {} : { specialistOwnerEpoch }),
@@ -370,18 +390,68 @@ export async function renewFlowDriverClaim(
   });
 }
 
+/** A previous driver's token distinguishes interrupted entry from a committed
+ * launch whose original caller has yet to start traversal. */
+export function interruptedFlowEntry(tx: Db): SQL {
+  return and(
+    eq(executionAssignments.id, runs.executionAssignmentId),
+    eq(executionAssignments.runId, runs.id),
+    eq(executionAssignments.state, "active"),
+    eq(executionAssignments.placementReason, "launch"),
+    isNull(executionAssignments.addressedStopRequestedAt),
+    eq(runs.status, "Running"),
+    isNotNull(runs.projectId),
+    isNotNull(runs.flowDriverToken),
+    isNull(runs.currentStepId),
+    isNull(runs.resumeStartedAt),
+    notExists(
+      tx.select({ id: nodeAttempts.id })
+        .from(nodeAttempts)
+        .where(eq(nodeAttempts.runId, runs.id)),
+    ),
+  )!;
+}
+
+async function clearDriverToken(tx: Db, claim: FlowDriverClaim): Promise<void> {
+  // Cleanup also runs after a terminal transition or assignment release.
+  await tx
+    .update(runs)
+    .set({ flowDriverToken: null, flowDriverLeaseExpiresAt: null })
+    .where(and(eq(runs.id, claim.runId), eq(runs.flowDriverToken, claim.token)));
+}
+
 export async function releaseFlowDriverClaim(
   db: Db,
   claim: FlowDriverClaim,
 ): Promise<void> {
+  await projectionTransaction(db, (tx) => clearDriverToken(tx, claim));
+}
+
+/** Before the first attempt there is no cursor to wake the continuation worker.
+ * Expire this lease immediately, retaining proof that traversal already began. */
+export async function yieldInterruptedFlowDriver(
+  db: Db,
+  claim: FlowDriverClaim,
+): Promise<void> {
   await projectionTransaction(db, async (tx) => {
-    // Cleanup owns only its token and must also work after a terminal status or
-    // released assignment. It never clears a successor's live traversal.
-    await tx
-      .update(runs)
-      .set({ flowDriverToken: null, flowDriverLeaseExpiresAt: null })
-      .where(
-        and(eq(runs.id, claim.runId), eq(runs.flowDriverToken, claim.token)),
-      );
+    if (claim.scope === "assignment") {
+      const [expired] = await tx
+        .update(runs)
+        .set({ flowDriverLeaseExpiresAt: sql`clock_timestamp()` })
+        .from(executionAssignments)
+        .where(
+          and(
+            eq(runs.id, claim.runId),
+            eq(runs.flowDriverToken, claim.token),
+            eq(executionAssignments.id, claim.assignmentId),
+            eq(executionAssignments.epoch, claim.assignmentEpoch),
+            interruptedFlowEntry(tx),
+          ),
+        )
+        .returning({ id: runs.id });
+
+      if (expired) return;
+    }
+    await clearDriverToken(tx, claim);
   });
 }
