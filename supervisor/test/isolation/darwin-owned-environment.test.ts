@@ -885,7 +885,10 @@ int main(int argc, char **argv) {
     const int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
     if (fd < 0) return 15;
     if (write(fd, argv[2], strlen(argv[2])) != (ssize_t)strlen(argv[2])) return 16;
-    return close(fd) == 0 ? 0 : 17;
+    if (close(fd) != 0) return 17;
+    // Keep the writer registered until the parent commits session.created.
+    if (fputs("WRITTEN", stdout) == EOF || fflush(stdout) != 0) return 20;
+    return getchar() == 'Q' ? 0 : 22;
   }
   if (strcmp(argv[1], "read") == 0) {
     const int fd = open(path, O_RDONLY | O_NOFOLLOW);
@@ -963,8 +966,8 @@ int main(int argc, char **argv) {
       const runTurn = async (input: {
         commandId: string;
         resumeSessionId?: string;
-        args: [string, string];
-        onStarted?: (ctx: {
+        args: ["write" | "read", string];
+        onWritten?: (ctx: {
           executionId: string;
           hostSessionId: string;
           resv: { requestDigest: string };
@@ -1134,7 +1137,13 @@ int main(int argc, char **argv) {
         });
 
         probes.push(p);
-        input.onStarted?.({ executionId, hostSessionId, resv, intent });
+        if (input.args[0] === "write") {
+          await p.waitForOutput(/^WRITTEN$/u);
+          assert.equal(state.isolation.get(executionId)?.phase, "registered");
+          input.onWritten?.({ executionId, hostSessionId, resv, intent });
+          assert.equal(state.isolation.get(executionId)?.phase, "applied");
+          p.io.write("Q");
+        }
         const retired = await p.waitForRetirement();
 
         return { executionId, hostSessionId, resv, intent, launch, retired };
@@ -1144,7 +1153,7 @@ int main(int argc, char **argv) {
       const first = await runTurn({
         commandId: cmd1,
         args: ["write", "sentinel-survives"],
-        onStarted({ executionId, hostSessionId, resv, intent }) {
+        onWritten({ executionId, hostSessionId, resv, intent }) {
           const isolationApplied = {
             version: 1 as const,
             driver: "darwin_seatbelt" as const,
