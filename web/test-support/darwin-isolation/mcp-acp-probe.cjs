@@ -3,6 +3,11 @@ const { spawn } = require("node:child_process");
 const { writeFileSync } = require("node:fs");
 const { createConnection } = require("node:net");
 
+function mark(stage) {
+  process.stderr.write("native-mcp-stage=" + stage + "\n");
+}
+
+mark("boot");
 const [slug, port, forbiddenControl, offlineEdit] = process.argv.slice(1);
 let shim;
 let replies;
@@ -58,8 +63,10 @@ async function run() {
       const { id, method, params } = JSON.parse(line);
       let result;
       if (method === "initialize") {
+        mark("initialize");
         result = { protocolVersion: params.protocolVersion, agentCapabilities: {} };
       } else if (method === "session/new") {
+        mark("session_new");
         assert.equal(params.mcpServers.length, 1);
         const [descriptor] = params.mcpServers;
         assert.equal(descriptor.name, "maister");
@@ -68,6 +75,7 @@ async function run() {
         assert.equal(process.env.MAISTER_API_BASE_URL, undefined);
         await denied({ host: "127.0.0.1", port: Number(port) });
         await denied({ path: forbiddenControl });
+        mark("shim_start");
         shim = spawn(descriptor.command, descriptor.args, { stdio: ["pipe", "pipe", "inherit"] });
         replies = lines(shim.stdout);
         await mcp("initialize", {
@@ -76,11 +84,13 @@ async function run() {
           clientInfo: { name: "project-mcp-fixture", version: "1" },
         });
         send({ method: "notifications/initialized" });
+        mark("tools_list");
         const names = (await mcp("tools/list")).tools.map(({ name }) => name);
         assert.ok(names.includes("task_list"));
         assert.ok(!names.includes("project_create"));
         result = { sessionId: "project-mcp-fixture" };
       } else if (method === "session/prompt") {
+        mark("tools_call");
         const permitted = await mcp("tools/call", { name: "task_list", arguments: { slug } });
         assert.equal(permitted.isError, undefined, JSON.stringify(permitted));
         assert.match(permitted.content[0].text, /Offline edit/u);
@@ -88,6 +98,7 @@ async function run() {
         assert.equal(refused.isError, true);
         assert.equal(refused.content[0].text, "Tool project_create not found");
         writeFileSync("offline-edit.txt", offlineEdit);
+        mark("edited");
         result = { stopReason: "end_turn" };
       } else if (method === "session/cancel") {
         continue;
@@ -101,7 +112,7 @@ async function run() {
   }
 }
 
-void run().catch((error) => {
-  process.stderr.write(String(error) + "\n");
+void run().catch(() => {
+  process.stderr.write("native-mcp-probe-failed\n");
   process.exitCode = 1;
 });
