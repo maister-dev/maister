@@ -31,6 +31,7 @@ import { promisify } from "node:util";
 import { test, expect } from "@playwright/test";
 
 import { loadReview } from "./_seed/review-fixtures";
+import { expectActionAfterHydration } from "./helpers/action-hydration";
 
 const execFileAsync = promisify(execFile);
 
@@ -59,14 +60,13 @@ test("E2E-UIB-12 manual takeover loop: claim → board → commit → return →
   page,
 }) => {
   const fx = loadReview("m11b");
+  const openRun = () => page.goto(`/runs/${fx.runId}`, { waitUntil: "commit" });
 
   // (a) The seeded graph run is paused at the `aif` human_review node offering
   // the `takeover` decision. The run-detail page renders the Take over button.
-  await page.goto(`/runs/${fx.runId}`);
-
   const takeOver = page.getByRole("button", { name: "Take over", exact: true });
 
-  await expect(takeOver).toBeVisible();
+  await expectActionAfterHydration(takeOver, openRun);
 
   // (b) Claim via the UI → the run becomes HumanWorking. Intercept the claim
   // POST to confirm the server accepted it (200), then the page refreshes into
@@ -160,14 +160,7 @@ test("E2E-UIB-12 manual takeover loop: claim → board → commit → return →
   // (e) Return via the UI. Go back to the run-detail page (the board card is a
   // link, no inline Return), then click Return and confirm the server recorded
   // the return (200, runStatus Running, the commit captured).
-  await page.goto(`/runs/${fx.runId}`);
-
-  const returnFromDetail = page.getByRole("button", {
-    name: "Return",
-    exact: true,
-  });
-
-  await expect(returnFromDetail).toBeVisible();
+  await expectActionAfterHydration(returnBtn, openRun);
 
   const returnResponse = page.waitForResponse(
     (r) =>
@@ -175,7 +168,7 @@ test("E2E-UIB-12 manual takeover loop: claim → board → commit → return →
       r.request().method() === "POST",
   );
 
-  await returnFromDetail.click();
+  await returnBtn.click();
 
   const returned = await returnResponse;
 

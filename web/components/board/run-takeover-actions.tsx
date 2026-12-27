@@ -10,6 +10,7 @@ import { TextField } from "@/components/ui/text-field";
 import { Button } from "@/components/ui/button";
 import { CheckoutContext } from "@/components/runs/checkout-context";
 import { readApiError } from "@/lib/api-error";
+import { useIsClient } from "@/lib/use-is-client";
 
 export interface RunTakeoverActionsProps {
   runId: string;
@@ -38,6 +39,7 @@ export function RunTakeoverActions({
   const t = useTranslations("run");
   const tApiErrors = useTranslations("apiErrors");
   const router = useRouter();
+  const isClient = useIsClient();
   const [pending, startTransition] = useTransition();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -67,7 +69,7 @@ export function RunTakeoverActions({
     }
   }
 
-  const disabled = busy || pending || !canAct;
+  const disabled = !isClient || busy || pending || !canAct;
 
   if (mode === "claimable") {
     return (
