@@ -8,6 +8,7 @@ import type { MockInstance } from "vitest";
 
 import { mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { eq } from "drizzle-orm";
 import { expect, vi } from "vitest";
@@ -32,9 +33,8 @@ import { ensurePrimaryExecutionDataPlane } from "@/lib/execution-host/event-plan
 import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
 import { canonicalProjectors } from "@/lib/execution-host/events/projection-runtime";
 import { startProjectionWorker } from "@/lib/execution-host/events/projection-worker";
-import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
 import { resetRegistrarStateForTests } from "@/lib/execution-host/registrar";
-import { resetResolverForTests } from "@/lib/execution-host/resolver";
+import { hostForSelection, resetResolverForTests } from "@/lib/execution-host/resolver";
 import * as flowRunner from "@/lib/flows/runner";
 import { dispatchTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
 import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
@@ -66,6 +66,71 @@ type RegisterBoardHost = (
 
 const registerPrimaryBoardHost: RegisterBoardHost = (db) =>
   ensurePrimaryExecutionDataPlane({ db, refreshDirectRunners: false });
+
+/** Slow native runs can outlive a 60 s runner observation. Recheck the real
+ * host and the fixture's pinned runner without probing a developer's CLI. */
+async function startNativeRunnerObservation(
+  db: Db,
+  host: NativeHost,
+  executionHostId: string,
+  runnerId: string,
+  signal: AbortSignal,
+): Promise<() => Promise<void>> {
+  const [runner] = await db.select().from(platformAcpRunners)
+    .where(eq(platformAcpRunners.id, runnerId));
+  const revision = projectRunnerRevision(runner);
+  const revisions = { [runnerId]: revision };
+  type Evidence = Readonly<{ checkedAt: string; revisions: typeof revisions }>;
+
+  const publish = async (previous?: Evidence): Promise<Evidence> =>
+    db.transaction(async (tx) => {
+      const [live] = await tx.select().from(platformAcpRunners)
+        .where(eq(platformAcpRunners.id, runnerId)).for("share");
+
+      expect(projectRunnerRevision(live)).toBe(revision);
+      await declareExecutionHostRegistryWriter(tx);
+      const [current] = await tx.select().from(executionHosts)
+        .where(eq(executionHosts.id, executionHostId)).for("no key update");
+
+      expect(current.capabilities.isolation).toEqual(host.capability);
+      if (previous) expect(current.capabilities.directProjectRunners).toEqual(previous);
+      const next = { checkedAt: new Date().toISOString(), revisions };
+
+      await tx.update(executionHosts).set({
+        capabilities: { ...current.capabilities, directProjectRunners: next },
+      }).where(eq(executionHosts.id, executionHostId));
+      return next;
+    });
+  let evidence = await publish();
+
+  const observe = async (): Promise<void> => {
+    while (!signal.aborted) {
+      try {
+        await delay(20_000, undefined, { signal });
+      } catch (error) {
+        if (signal.aborted && error instanceof Error && error.name === "AbortError") break;
+        throw error;
+      }
+      const registered = await hostForSelection(db, executionHostId, {
+        refreshDirectRunners: false,
+      });
+
+      expect(registered.lastBootId).toBe(host.capability.bootId);
+      evidence = await publish(evidence);
+    }
+  };
+  // Collect background errors immediately and surface them when the case joins.
+  const result = Promise.allSettled([observe()]);
+
+  return async () => {
+    const [observation] = await result;
+    if (observation.status === "rejected") throw observation.reason;
+    const [observed] = await db.select().from(executionHosts)
+      .where(eq(executionHosts.id, executionHostId));
+
+    expect(observed.capabilities.directProjectRunners).toEqual(evidence);
+  };
+}
 
 /** Drain one dispatch at a time. A timeout must never leave a recovery
  * callback writing into a database that fixture teardown has already closed. */
@@ -103,9 +168,8 @@ export async function bindAndStartNativeRun(
 
         return run.status;
       }
-      const recovery = await recoverExecutionCommands({ db, graceMs: 0 });
-
-      expect(recovery.errors).toEqual([]);
+      // Admission already drives queued workspace commands. A startup sweep
+      // with zero grace would race the live projection of the same probe.
       await dispatchTaskLaunchIntent(db, requestId);
 
       return null;
@@ -205,6 +269,8 @@ export async function withNativeBoardHost<T extends NativeProject>(
   verify: (input: BoardContext<T>) => Promise<void>,
   options: Readonly<{
     register?: RegisterBoardHost;
+    /** These cases explicitly test unchanged or tampered registry evidence. */
+    runnerEvidence?: "fixed";
     observe?: NativeHostObservation;
     projectMcp?: Omit<NativeProjectMcp, "projectId">;
     repoRead?: true;
@@ -270,23 +336,16 @@ export async function withNativeBoardHost<T extends NativeProject>(
     const { id: executionHostId, capabilities } = registered.host;
 
     expect(capabilities?.isolation).toEqual(host.capability);
-    const [runner] = await db
-      .select()
-      .from(platformAcpRunners)
-      .where(eq(platformAcpRunners.id, runnerId));
+    const observer = new AbortController();
 
-    // This preverified revision is valid only for the native fixture's runner and boot.
-    const directProjectRunners = {
-      checkedAt: new Date().toISOString(),
-      revisions: { [runnerId]: projectRunnerRevision(runner) },
-    };
+    if (options.runnerEvidence === "fixed") observer.abort();
+    const joinObservation = await startNativeRunnerObservation(
+      db, supervisor, executionHostId, runnerId, observer.signal,
+    );
 
-    await db.transaction(async (tx) => {
-      await declareExecutionHostRegistryWriter(tx);
-      await tx
-        .update(executionHosts)
-        .set({ capabilities: { ...capabilities, directProjectRunners } })
-        .where(eq(executionHosts.id, executionHostId));
+    resources.defer(async () => {
+      observer.abort();
+      await joinObservation();
     });
     await db
       .update(platformRuntimeSettings)
@@ -311,14 +370,6 @@ export async function withNativeBoardHost<T extends NativeProject>(
       runUntilReview: (requestId) =>
         runUntilReview(db, requestId, project, executionHostId),
     });
-    const [observed] = await db
-      .select()
-      .from(executionHosts)
-      .where(eq(executionHosts.id, executionHostId));
-
-    expect(observed.capabilities?.directProjectRunners).toEqual(
-      directProjectRunners,
-    );
   } finally {
     drained.resolve();
     await resources.disposeAsync();

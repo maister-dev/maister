@@ -319,7 +319,7 @@ it("T35 performs positive same-host protected operational resume and completes c
         { admitOwner: (tx) => admitInitialAgentPrompt(tx, client, resumed.hostSessionId) },
       );
       const promptResult = await client.waitForPrompt(promptHandle, {
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(NATIVE_TRANSITION_MS),
       });
       expect(promptResult.stopReason).toBe("end_turn");
 
@@ -562,6 +562,7 @@ it("T35 refuses protected operational resume on drifted baseline, dirty pre_resu
       await rm(join(checkout, "rogue.txt"), { force: true });
       expect(host.launches()).toBe(1);
     },
+    { runnerEvidence: "fixed" },
   );
 }, NATIVE_CASE_MS);
 
@@ -704,7 +705,12 @@ for (const scenario of ["none", "repo_read", "worktree", "stop_on_resume"] as co
         expect(await ensurePrimaryExecutionDataPlane({
           db, refreshDirectRunners: false,
         })).toMatchObject({ status: "registered" });
-        await waitForAgentPrompt(db, client1, promptHandle1.commandId, AbortSignal.timeout(15_000));
+        await waitForAgentPrompt(
+          db,
+          client1,
+          promptHandle1.commandId,
+          AbortSignal.timeout(NATIVE_TRANSITION_MS),
+        );
         expect(await db.select().from(executionCommands)
           .where(eq(executionCommands.id, promptHandle1.commandId))).toMatchObject([{
           state: "failed",
@@ -911,10 +917,11 @@ for (const scenario of ["none", "repo_read", "worktree", "stop_on_resume"] as co
               ),
           },
         );
+        // Owner application includes session shutdown and terminal workspace verification.
         expect(
           (
             await client2.waitForPrompt(promptHandle2, {
-              signal: AbortSignal.timeout(15_000),
+              signal: AbortSignal.timeout(NATIVE_TRANSITION_MS),
               owners: agentPromptOwners,
             })
           ).stopReason,
@@ -1066,7 +1073,7 @@ it("R2-11 / T35 resumes a checkpointed HITL permission continuation via authoriz
       expect(
         (
           await client1.waitForPrompt(promptHandle1, {
-            signal: AbortSignal.timeout(15_000),
+            signal: AbortSignal.timeout(NATIVE_TRANSITION_MS),
           })
         ).stopReason,
       ).toBe("end_turn");
@@ -1261,7 +1268,7 @@ it("R2-11 / T35 resumes a checkpointed HITL permission continuation via authoriz
       expect(
         (
           await client2.waitForPrompt(promptHandle2, {
-            signal: AbortSignal.timeout(15_000),
+            signal: AbortSignal.timeout(NATIVE_TRANSITION_MS),
           })
         ).stopReason,
       ).toBe("end_turn");

@@ -232,6 +232,7 @@ it("IT-EDGE-ISO-17 refuses a required project setup on the protected Darwin boar
         code: "ENOENT",
       });
     },
+    { runnerEvidence: "fixed" },
   );
 }, 180_000);
 
