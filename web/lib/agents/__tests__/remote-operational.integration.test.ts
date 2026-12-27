@@ -7066,7 +7066,17 @@ describe("T20 — Slice S1 repository-free operational qualification (direct, WS
             executionAssignmentId: claim.assignmentId,
             operationalTerminal: null,
           });
+          const terminalChecks = () => db
+            .select({ verdict: operationalIntegrityObservations.verdict })
+            .from(operationalIntegrityObservations)
+            .where(and(
+              eq(operationalIntegrityObservations.runId, runId),
+              eq(operationalIntegrityObservations.verifyPhase, "terminal"),
+            ));
+
+          expect(await terminalChecks()).toEqual([]);
           await recoverAddressedAgentStop(db);
+          expect(await terminalChecks()).toEqual([{ verdict: "clean" }]);
           const [settled] = await db.select().from(runs).where(eq(runs.id, runId));
           const [assignment] = await db
             .select()

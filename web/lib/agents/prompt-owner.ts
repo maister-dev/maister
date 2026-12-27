@@ -59,6 +59,7 @@ import {
   settleMemoryInjection,
 } from "@/lib/agent-memory-vault/injection";
 import {
+  executionAssignments,
   executionCommands,
   runMessages,
   runs,
@@ -847,33 +848,34 @@ export const agentPromptOwner = definePromptOwnerAdapter(
         assignmentId: runs.executionAssignmentId,
         agentKind: runs.agentKind,
         projectId: runs.projectId,
+        stopRequestedAt: executionAssignments.addressedStopRequestedAt,
       })
       .from(runs)
+      .leftJoin(
+        executionAssignments,
+        eq(executionAssignments.id, runs.executionAssignmentId),
+      )
       .where(eq(runs.id, ref.runId));
+    // The Stop worker owns terminal workspace verification. Avoid issuing a
+    // competing command, then recheck ownership under the application lock.
     if (
-      current?.agentKind === "operational" &&
-      current.projectId &&
-      current.assignmentId !== ref.assignmentId
-    ) {
-      const historical = await db.transaction((tx) =>
-        lockAgentPermissionResult(tx, ref.runId, command.id),
-      );
-      if (!historical)
-        return {
-          apply: async (tx) => {
-            if (
-              await lockAgentBinding(
-                tx,
-                ref,
-                command.targetSessionId,
-                command.id,
-              )
-            )
-              throw new PromptOwnerDeferred("agent_finalization_pending");
-            return supersedeAgentMessage(tx, ref, command.id);
-          },
-        };
-    }
+      current?.stopRequestedAt ||
+      (current?.agentKind === "operational" &&
+        current.projectId &&
+        current.assignmentId !== ref.assignmentId &&
+        !(await db.transaction((tx) =>
+          lockAgentPermissionResult(tx, ref.runId, command.id),
+        )))
+    )
+      return {
+        apply: async (tx) => {
+          if (
+            await lockAgentBinding(tx, ref, command.targetSessionId, command.id)
+          )
+            throw new PromptOwnerDeferred("agent_finalization_pending");
+          return supersedeAgentMessage(tx, ref, command.id);
+        },
+      };
     const maxBytes = nodeOutputMaxBytes();
     let sentinel = emptySentinelOutput();
 
