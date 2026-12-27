@@ -841,8 +841,8 @@ jobs:
           MAISTER_TEST_WEB_ON_DEMAND_ROUTES: "1"
           # Server-only lanes exercise production handlers and the login probe.
           MAISTER_TEST_ISOLATION_SERVER_ROUTES: "1"
-          # Parts 2 and 4 keep PostgreSQL live across Web and Supervisor restarts.
-          MAISTER_TEST_PRODUCTION_DB_STORAGE: ${{ (matrix.part == 2 || matrix.part == 4) && 'tmpfs' || 'volume' }}
+          # Avoid Colima checkpoint stalls during restarts and the P4 lease renewal.
+          MAISTER_TEST_PRODUCTION_DB_STORAGE: ${{ (matrix.part == 2 || matrix.part == 4 || matrix.part == 6) && 'tmpfs' || 'volume' }}
         run: |
           set -o pipefail
           trap 'status=$?; printf "isolation_exit_code=%s\nisolation_end_seconds=%s\n" "$status" "$(( $(date +%s) - S52_JOB_STARTED_AT ))" >> "$MAISTER_TEST_EVIDENCE_DIR/timing.txt"' EXIT

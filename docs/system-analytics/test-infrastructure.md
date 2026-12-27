@@ -618,10 +618,11 @@ directory. The installed Company Brain package qualification selects an
 anonymous Docker data volume for its real recursive session transcripts and
 execution events. Container teardown removes that volume.
 The production fault fixture defaults to a Docker volume. Intel isolation
-parts 2 and 4 set `MAISTER_TEST_PRODUCTION_DB_STORAGE=tmpfs` to keep checkpoint
-writes off the Colima disk. The same 512 MiB cap applies locally with this
-setting. PostgreSQL stays live while Web or Supervisor dies. Each scenario
-still owns a separate clone. Record storage mode when comparing runs.
+parts 2, 4 and 6 set `MAISTER_TEST_PRODUCTION_DB_STORAGE=tmpfs` to keep
+checkpoint writes off the Colima disk during process recovery, Scratch
+dispatch and P4 Flow driver renewal. The same 512 MiB cap applies locally
+with this setting. PostgreSQL stays live while Web or Supervisor dies.
+Each scenario owns a separate clone. Record storage mode when comparing runs.
 The other fault suites in CI and volume capacity checks keep their volumes.
 Each container starts a fresh PostgreSQL 16/pgvector server, uses the existing
 allocation ownership and reaper lifecycle, and retains `fsync`,
