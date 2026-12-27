@@ -36,6 +36,7 @@ import {
 } from "@/lib/execution-host/command-authority";
 import { deliverCommand } from "@/lib/execution-host/deliverer";
 import { COMMAND_POLICY } from "@/lib/execution-host/deliverer-policy";
+import { recordOutboundPreflightRefusal } from "@/lib/execution-host/outbound-command-continuity";
 import { buildEnvelope, issueCommand } from "@/lib/execution-host/ledger";
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import {
@@ -863,6 +864,64 @@ describe("execution-command recovery (real supervisor)", () => {
       lastError: { reason: "ORPHANED" },
     });
   }, 60_000);
+
+  it("ignores a stale missing receipt after another recovery has dispatched the delete", async () => {
+    const runId = await seedFlowRun("stale-delete");
+    const assignment = await mint(runId);
+    const client = await hosts.forAssignment(assignment);
+    const { sessionId } = await client.createSession(CREATE_PAYLOAD);
+    const { row, envelope } = await issueCommand(db, {
+      assignment,
+      host: client.host,
+      kind: "session.delete",
+      targetSessionId: sessionId,
+      payload: {},
+      maxAttempts: COMMAND_POLICY["session.delete"].maxAttempts,
+      driverless: true,
+    });
+    const first = await claimDelivering(db, row.id, 0);
+
+    if (!first.row) throw new Error("Missing delete command");
+    await recordOutboundPreflightRefusal(
+      db,
+      first.row,
+      new MaisterError("EXECUTOR_UNAVAILABLE", "No delivery lease", {
+        details: { transport: "not_sent" },
+      }),
+    );
+    const base = defaultTransport();
+    const stale = await recoverExecutionCommands({
+      db,
+      graceMs: 0,
+      transport: {
+        ...base,
+        async getCommandReceipt(id) {
+          const receipt = await base.getCommandReceipt(id);
+
+          if (id === row.id) {
+            // A second sweep wins the claim and sends before the first 404 arrives.
+            await requeueDelivering(db, id);
+            await claimDelivering(db, id, 1);
+            await base.deleteSession(sessionId, envelope);
+          }
+
+          return receipt;
+        },
+      },
+    });
+
+    expect(stale.errors).toEqual([]);
+    expect(await getCommand(db, row.id)).toMatchObject({
+      state: "delivering",
+      attempts: 2,
+      transportState: "dispatching",
+    });
+    await recoverExecutionCommands({ db, graceMs: 0 });
+    expect(await getCommand(db, row.id)).toMatchObject({
+      state: "succeeded",
+      attempts: 2,
+    });
+  });
 
   it("V7b: recovery re-delivers a queued runtime-object deletion and folds catalogue state", async () => {
     const runId = await seedFlowRun("v7-runtime-object");

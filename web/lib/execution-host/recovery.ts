@@ -1244,6 +1244,11 @@ export async function recoverExecutionCommands(
           logger,
           now: at,
           transportState: "not_sent",
+          // A delayed 404 cannot prove non-delivery for a newer dispatch.
+          where: and(
+            eq(executionCommands.attempts, open.attempts),
+            eq(executionCommands.transportState, open.transportState),
+          ),
         });
 
         if (requeued.changed && requeued.row) await redeliver(requeued.row);
