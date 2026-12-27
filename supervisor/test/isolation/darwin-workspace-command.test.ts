@@ -15,6 +15,7 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
+import { release as osRelease } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -280,7 +281,12 @@ for (const fixture of [
         }
         state.recordWorkspaceInput(handle, 1, digest, "ownWorktree");
         state.recordWorkspaceMaterialization(handle, 1, inputDigest);
-        const capability = fixtureIsolationCapability(state);
+        assert.ok(process.arch === "arm64" || process.arch === "x64");
+        const capability = {
+          ...fixtureIsolationCapability(state),
+          osVersion: osRelease(),
+          arch: process.arch,
+        };
         const commandCapability = {
           ...capability,
           profiles: capability.profiles.map((profile) => ({
