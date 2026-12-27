@@ -83,6 +83,7 @@ import {
 import { applyCreateAck } from "@/lib/execution-host/create-ack";
 import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
 import { defaultTransport } from "@/lib/execution-host/default-transport";
+import { COMMAND_POLICY } from "@/lib/execution-host/deliverer-policy";
 import { UNKNOWN_OUTCOME_DETAIL } from "@/lib/execution-host/contracts";
 import { MaisterError } from "@/lib/errors";
 import { mintAssignment } from "@/lib/execution-host/assignments";
@@ -1964,6 +1965,11 @@ describe("Flow prompt owners through the production graph driver", () => {
       if (window === "before_admission") expect(original).toBeUndefined();
       else expect(original).toBeDefined();
       if (window === "before_effect") {
+        expect(original).toMatchObject({
+          state: "delivering",
+          transportState: "dispatching",
+          attempts: 1,
+        });
         const recovered = await recoverExecutionCommands({
           db: database.db as unknown as Db,
           graceMs: 0,
@@ -1978,10 +1984,22 @@ describe("Flow prompt owners through the production graph driver", () => {
         expect(retained).toMatchObject({
           id: original.id,
           state: original.state,
+          transportState: original.transportState,
+          deliveringSince: original.deliveringSince,
           attempts: original.attempts,
           createdAt: original.createdAt,
           createIntent: original.createIntent,
         });
+        // SIGKILL leaves a live delivery claim. Model expiry of that claim
+        // independently of the real Flow driver lease and continuation worker.
+        await database.db
+          .update(executionCommands)
+          .set({
+            deliveringSince: new Date(
+              Date.now() - COMMAND_POLICY["session.create"].timeoutMs,
+            ),
+          })
+          .where(eq(executionCommands.id, original.id));
       }
       const continuation = startFlowContinuationWorker({
         db: database.db as unknown as Db,
@@ -2012,6 +2030,7 @@ describe("Flow prompt owners through the production graph driver", () => {
 
         expect(creates).toHaveLength(1);
         expect(creates[0].state).toBe("succeeded");
+        if (window === "before_effect") expect(creates[0].attempts).toBe(2);
         if (original)
           expect(creates[0]).toMatchObject({
             id: original.id,
