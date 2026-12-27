@@ -5216,6 +5216,8 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
         mode: "direct",
         webOrigin,
         ownerSlots: 4,
+        // The assignment question must checkpoint a live prompt before media upload.
+        fixtureArgs: ["--controlled-prompt", "--supports-resume"],
         env: {
           MAISTER_API_BASE_URL: webOrigin,
           MAISTER_STRUCTURED_ASK_FILE_RUNNERS: "claude:claude-sonnet-4-5",
