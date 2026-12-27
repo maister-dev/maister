@@ -1024,10 +1024,9 @@ async function createOwnedSessionFromIntent(
     let activeCommand = current;
 
     if (current.state === "delivering") {
-      if (
-        (client.host.kind === "outbound" || envelope.payload.isolationIntent) &&
-        !wasProvenUnsent(current)
-      ) {
+      // A missing receipt can precede the original POST. Reclaiming a live
+      // attempt would fence its ACK even when both drivers own the same Run.
+      if (!wasProvenUnsent(current)) {
         const startedAt = current.deliveringSince ?? current.updatedAt;
 
         if (

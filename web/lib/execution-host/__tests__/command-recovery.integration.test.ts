@@ -35,9 +35,11 @@ import {
   requiresOrdinaryReceipt,
 } from "@/lib/execution-host/command-authority";
 import { deliverCommand } from "@/lib/execution-host/deliverer";
+import { COMMAND_POLICY } from "@/lib/execution-host/deliverer-policy";
 import { buildEnvelope, issueCommand } from "@/lib/execution-host/ledger";
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import {
+  claimDelivering,
   getCommand,
   insertCommand,
   requeueDelivering,
@@ -402,8 +404,8 @@ describe("execution-command recovery (real supervisor)", () => {
     }
   });
 
-  it("settles a queued owned create from its completed receipt before Stop", async () => {
-    const runId = await seedFlowGraphRun("lost-create-reply");
+  async function seedDirectCreate(name: string) {
+    const runId = await seedFlowGraphRun(name);
     const assignment = await mint(runId);
     const nodeAttemptId = randomUUID();
 
@@ -411,12 +413,46 @@ describe("execution-command recovery (real supervisor)", () => {
       id: nodeAttemptId, runId, nodeId: "s1", nodeType: "ai_coding", attempt: 1,
       status: "Running", executionAssignmentId: assignment.id, actionPromptOrdinal: 0,
     });
+    const owner = { variant: "node", nodeAttemptId, promptOrdinal: 0 } as const;
+    const prepare = async () => ({ ...CREATE_PAYLOAD, nodeAttemptId });
+
+    return { runId, assignment, owner, prepare };
+  }
+
+  it("reclaims a direct create without a receipt after its delivery budget using the same command", async () => {
+    const { runId, assignment, owner, prepare } = await seedDirectCreate("expired-create");
+    const client = await hosts.forAssignment(assignment);
+
+    await client.ensureWorkspace();
+    await expect(client.createOwnedSession(owner, prepare, {
+      onAdmitted: async () => { throw new Error("driver lost after admission"); },
+    })).rejects.toBeInstanceOf(SessionCreatePending);
+    const [admitted] = (await listCommandsForRun(db, runId)).filter((row) => row.kind === "session.create");
+
+    // Model the crashed process's last committed transition before the POST.
+    const claim = await claimDelivering(db, admitted.id, 0, {
+      now: new Date(Date.now() - COMMAND_POLICY["session.create"].timeoutMs),
+    });
+
+    expect(claim.changed).toBe(true);
+    const recovered = await client.createOwnedSession(owner, prepare);
+
+    expect(await getCommand(db, admitted.id)).toMatchObject({ state: "succeeded", attempts: 2 });
+    expect((await runSessionRow(runId))?.hostSessionId).toBe(recovered.sessionId);
+  });
+
+  it("keeps a live direct create through a concurrent redrive and settles its lost reply before Stop", async () => {
+    const { runId, assignment, owner, prepare } = await seedDirectCreate("lost-create-reply");
+    const other = await hosts.forAssignment(assignment);
     const base = defaultTransport();
+    let redrive: PromiseSettledResult<Awaited<ReturnType<typeof other.createOwnedSession>>> | undefined;
     const client = await createExecutionHosts({
       db,
       transport: {
         ...base,
         createSession: async (envelope, options) => {
+          // A continuation worker sees a live delivery but the host has no receipt yet.
+          [redrive] = await Promise.allSettled([other.createOwnedSession(owner, prepare)]);
           await base.createSession(envelope, options);
           throw new MaisterError("EXECUTOR_UNAVAILABLE", "lost create reply", {
             details: { transport: UNKNOWN_OUTCOME_DETAIL },
@@ -426,10 +462,16 @@ describe("execution-command recovery (real supervisor)", () => {
     }).forAssignment(assignment);
 
     await client.ensureWorkspace();
-    await expect(client.createOwnedSession(
-      { variant: "node", nodeAttemptId, promptOrdinal: 0 },
-      async () => ({ ...CREATE_PAYLOAD, nodeAttemptId }),
-    )).rejects.toBeInstanceOf(SessionCreatePending);
+    const [launch] = await Promise.allSettled([client.createOwnedSession(owner, prepare)]);
+
+    expect(redrive).toMatchObject({
+      status: "rejected",
+      reason: expect.any(SessionCreatePending),
+    });
+    expect(launch).toMatchObject({
+      status: "rejected",
+      reason: expect.any(SessionCreatePending),
+    });
     const [create] = (await listCommandsForRun(db, runId)).filter((row) => row.kind === "session.create");
 
     expect(create).toMatchObject({ state: "queued", attempts: 1 });
