@@ -2,12 +2,13 @@ import { randomUUID } from "node:crypto";
 import { lstat, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import pino from "pino";
 import { expect, it, vi } from "vitest";
 
 import { withNativeBoardHost } from "./board-host.mts";
-import { installNativeOperationalAgent } from "./operational-agent.mts";
+import { NATIVE_CASE_MS, NATIVE_TRANSITION_MS } from "./native-timing.mts";
+import { waitForNativeOperationalPreparation, installNativeOperationalAgent } from "./operational-agent.mts";
 
 import { runnerExecutorInput, runnerSupervisorInput } from "@/lib/acp-runners/spawn-intent";
 import { admitAgentGenerationTurn } from "@/lib/agents/generation-turn";
@@ -50,7 +51,6 @@ import { runRemoteOperationalVerify } from "@/lib/execution-host/operational-int
 import { foldProtectedCreateReceipt } from "@/lib/execution-host/protected-create-receipt";
 import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
 import { buildOfflineSessionIntent, readOfflineAdmission } from "@/lib/execution-host/session-isolation";
-import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-preparation";
 import { claimAgentIdleResumeInTransaction } from "@/lib/runs/state-transitions";
 import { stopRunForUser } from "@/lib/runs/stop";
 import { promoteNextPending } from "@/lib/scheduler";
@@ -73,13 +73,7 @@ it("T35 performs positive same-host protected operational resume and completes c
       if (!("runId" in launched)) throw new Error("Missing operational Run ID");
       const { runId } = launched;
 
-      await vi.waitFor(async () => {
-        await recoverExecutionCommands({ db, graceMs: 0 });
-        const [state] = await db.select({
-          ready: workspacePreparationReadySql(sql`${runs.id}`),
-        }).from(runs).where(eq(runs.id, runId));
-        expect(state?.ready).toBe(true);
-      }, { timeout: 15_000, interval: 150 });
+      await waitForNativeOperationalPreparation(db, runId);
 
       expect(await promoteNextPending({ db, pool: "agent", startAgentRun: async () => {} }))
         .toMatchObject({ promotedRunId: runId });
@@ -180,7 +174,7 @@ it("T35 performs positive same-host protected operational resume and completes c
           acpSessionId: original.acpSessionId,
           state: "checkpointed",
         });
-      }, { timeout: 10_000, interval: 100 });
+      }, { timeout: NATIVE_TRANSITION_MS, interval: 100 });
       if (!original.isolationApplied) throw new Error("Missing protected execution identity");
       expect(host.retirementKind(original.isolationApplied.executionId)).toBe("scope_empty");
       expect(host.processPhases(runId)).toEqual(["released"]);
@@ -341,7 +335,7 @@ it("T35 performs positive same-host protected operational resume and completes c
           acpSessionId: original.acpSessionId,
           state: "checkpointed",
         });
-      }, { timeout: 10_000, interval: 100 });
+      }, { timeout: NATIVE_TRANSITION_MS, interval: 100 });
       if (!resumed.isolationApplied) throw new Error("Missing resumed protected execution identity");
       expect(host.retirementKind(resumed.isolationApplied.executionId)).toBe("scope_empty");
       expect(host.processPhases(runId)).toEqual(["released", "released"]);
@@ -379,12 +373,12 @@ it("T35 performs positive same-host protected operational resume and completes c
       const afterDispose = await vi.waitUntil(async () => {
         const [run] = await db.select().from(runs).where(eq(runs.id, runId));
         return run?.operationalCleanup?.state === "released" ? run : false;
-      }, { timeout: 15_000, interval: 100 });
+      }, { timeout: NATIVE_TRANSITION_MS, interval: 100 });
       expect(afterDispose.operationalCleanup).toMatchObject({ state: "released", errorCode: null });
       await expect(lstat(checkout)).rejects.toMatchObject({ code: "ENOENT" });
     },
   );
-}, 120_000);
+}, NATIVE_CASE_MS);
 
 it("T35 refuses protected operational resume on drifted baseline, dirty pre_resume, held scope, or mismatched host, store, or assignment", async () => {
   await withNativeBoardHost(
@@ -402,13 +396,7 @@ it("T35 refuses protected operational resume on drifted baseline, dirty pre_resu
       if (!("runId" in launched)) throw new Error("Missing operational Run ID");
       const { runId } = launched;
 
-      await vi.waitFor(async () => {
-        await recoverExecutionCommands({ db, graceMs: 0 });
-        const [state] = await db.select({
-          ready: workspacePreparationReadySql(sql`${runs.id}`),
-        }).from(runs).where(eq(runs.id, runId));
-        expect(state?.ready).toBe(true);
-      }, { timeout: 15_000, interval: 150 });
+      await waitForNativeOperationalPreparation(db, runId);
 
       expect(await promoteNextPending({ db, pool: "agent", startAgentRun: async () => {} }))
         .toMatchObject({ promotedRunId: runId });
@@ -441,7 +429,7 @@ it("T35 refuses protected operational resume on drifted baseline, dirty pre_resu
         const [incarnation] = await db.select().from(runSessionIncarnations)
           .where(eq(runSessionIncarnations.hostSessionId, original.sessionId));
         expect(incarnation?.state).toBe("checkpointed");
-      }, { timeout: 10_000, interval: 100 });
+      }, { timeout: NATIVE_TRANSITION_MS, interval: 100 });
       const [savedHost] = await db.select().from(executionHosts)
         .where(eq(executionHosts.id, executionHostId));
       expect(await foldProtectedCreateReceipt(db, create, savedHost, null, {
@@ -575,7 +563,7 @@ it("T35 refuses protected operational resume on drifted baseline, dirty pre_resu
       expect(host.launches()).toBe(1);
     },
   );
-}, 120_000);
+}, NATIVE_CASE_MS);
 
 for (const scenario of ["none", "repo_read", "worktree", "stop_on_resume"] as const) {
   it(`T35 F11 resumes protected operational agent through real claimAgentIdleResumeInTransaction successor assignment (${scenario})`, async () => {
@@ -628,19 +616,7 @@ for (const scenario of ["none", "repo_read", "worktree", "stop_on_resume"] as co
         if (!("runId" in launched)) throw new Error("Missing operational Run ID");
         const { runId } = launched;
 
-        await vi.waitFor(
-          async () => {
-            await recoverExecutionCommands({ db, graceMs: 0 });
-            const [state] = await db
-              .select({
-                ready: workspacePreparationReadySql(sql`${runs.id}`),
-              })
-              .from(runs)
-              .where(eq(runs.id, runId));
-            expect(state?.ready).toBe(true);
-          },
-          { timeout: 15_000, interval: 150 },
-        );
+        await waitForNativeOperationalPreparation(db, runId);
 
         expect(
           await promoteNextPending({
@@ -722,7 +698,7 @@ for (const scenario of ["none", "repo_read", "worktree", "stop_on_resume"] as co
               admitAgentTurnPrompt(tx, client1, original.hostSessionId, turn1.id),
           },
         );
-        await expect.poll(() => host.processPhases(runId), { timeout: 15_000 })
+        await expect.poll(() => host.processPhases(runId), { timeout: NATIVE_TRANSITION_MS })
           .toEqual(["released"]);
         expect(await samplePressure()).toMatchObject({ transition: "entered" });
         expect(await ensurePrimaryExecutionDataPlane({
@@ -753,7 +729,7 @@ for (const scenario of ["none", "repo_read", "worktree", "stop_on_resume"] as co
               state: "checkpointed",
             });
           },
-          { timeout: 10_000, interval: 100 },
+          { timeout: NATIVE_TRANSITION_MS, interval: 100 },
         );
         expect(await recoverExecutionCommands({ db })).toMatchObject({
           folded: 1,
@@ -771,7 +747,7 @@ for (const scenario of ["none", "repo_read", "worktree", "stop_on_resume"] as co
           .where(eq(executionAssignments.id, assignment1.id))).toMatchObject([
           { state: "released", releasedReason: "parked" },
         ]);
-        await expect.poll(samplePressure, { timeout: 10_000 })
+        await expect.poll(samplePressure, { timeout: NATIVE_TRANSITION_MS })
           .toMatchObject({ transition: "cleared" });
 
         const [savedHost] = await db
@@ -900,7 +876,7 @@ for (const scenario of ["none", "repo_read", "worktree", "stop_on_resume"] as co
             await expect.poll(async () => {
               const [run] = await db.select().from(runs).where(eq(runs.id, runId));
               return run.operationalCleanup;
-            }, { timeout: 15_000 }).toMatchObject({ state: "released", errorCode: null });
+            }, { timeout: NATIVE_TRANSITION_MS }).toMatchObject({ state: "released", errorCode: null });
             await expect(lstat(checkout)).rejects.toMatchObject({ code: "ENOENT" });
           } finally {
             gate.resolve();
@@ -957,7 +933,7 @@ for (const scenario of ["none", "repo_read", "worktree", "stop_on_resume"] as co
               state: "exited",
             });
           },
-          { timeout: 10_000, interval: 100 },
+          { timeout: NATIVE_TRANSITION_MS, interval: 100 },
         );
         expect(host.processPhases(runId)).toEqual(["released", "released"]);
         expect(await recoverExecutionCommands({ db })).toMatchObject({
@@ -977,7 +953,7 @@ for (const scenario of ["none", "repo_read", "worktree", "stop_on_resume"] as co
             const [run] = await db.select().from(runs).where(eq(runs.id, runId));
             return run?.operationalCleanup?.state === "released" ? run : false;
           },
-          { timeout: 15_000, interval: 100 },
+          { timeout: NATIVE_TRANSITION_MS, interval: 100 },
         );
         expect(afterDispose.status).toBe("Done");
         expect(afterDispose.operationalCleanup).toMatchObject({
@@ -1001,7 +977,7 @@ for (const scenario of ["none", "repo_read", "worktree", "stop_on_resume"] as co
         }),
       },
     );
-  }, 120_000);
+  }, NATIVE_CASE_MS);
 }
 
 it("R2-11 / T35 resumes a checkpointed HITL permission continuation via authorizeAgentPermissionResume across successor epochs and retires cleanly", async () => {
@@ -1026,19 +1002,7 @@ it("R2-11 / T35 resumes a checkpointed HITL permission continuation via authoriz
       if (!("runId" in launched)) throw new Error("Missing operational Run ID");
       const { runId } = launched;
 
-      await vi.waitFor(
-        async () => {
-          await recoverExecutionCommands({ db, graceMs: 0 });
-          const [state] = await db
-            .select({
-              ready: workspacePreparationReadySql(sql`${runs.id}`),
-            })
-            .from(runs)
-            .where(eq(runs.id, runId));
-          expect(state?.ready).toBe(true);
-        },
-        { timeout: 15_000, interval: 150 },
-      );
+      await waitForNativeOperationalPreparation(db, runId);
 
       expect(
         await promoteNextPending({
@@ -1128,7 +1092,7 @@ it("R2-11 / T35 resumes a checkpointed HITL permission continuation via authoriz
           });
           incarnation1Id = incarnation.id;
         },
-        { timeout: 10_000, interval: 100 },
+        { timeout: NATIVE_TRANSITION_MS, interval: 100 },
       );
 
       expect(await recoverExecutionCommands({ db })).toMatchObject({
@@ -1319,7 +1283,7 @@ it("R2-11 / T35 resumes a checkpointed HITL permission continuation via authoriz
             state: "checkpointed",
           });
         },
-        { timeout: 10_000, interval: 100 },
+        { timeout: NATIVE_TRANSITION_MS, interval: 100 },
       );
       expect(host.processPhases(runId)).toEqual(["released", "released"]);
       expect(await recoverExecutionCommands({ db })).toMatchObject({
@@ -1368,7 +1332,7 @@ it("R2-11 / T35 resumes a checkpointed HITL permission continuation via authoriz
           const [run] = await db.select().from(runs).where(eq(runs.id, runId));
           return run?.operationalCleanup?.state === "released" ? run : false;
         },
-        { timeout: 15_000, interval: 100 },
+        { timeout: NATIVE_TRANSITION_MS, interval: 100 },
       );
       expect(afterDispose.operationalCleanup).toMatchObject({
         state: "released",
@@ -1377,4 +1341,4 @@ it("R2-11 / T35 resumes a checkpointed HITL permission continuation via authoriz
       await expect(lstat(checkout)).rejects.toMatchObject({ code: "ENOENT" });
     },
   );
-}, 120_000);
+}, NATIVE_CASE_MS);

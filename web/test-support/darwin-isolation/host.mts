@@ -21,6 +21,7 @@ import {
   offlineEdit,
   offlineEditPath,
 } from "../../../supervisor/test/fixtures/darwin-offline-acp";
+import { NATIVE_TRANSITION_MS } from "./native-timing.mts";
 import { prepareProjectMcpHost } from "./project-mcp-host.mts";
 
 function offlineCapability(
@@ -99,9 +100,13 @@ export const bootNativeHost: typeof NativeEntry = async (
           launches++;
 
           if (mcp) return mcp.start(input);
-          if (!observation) return acp.start(input);
+          // A verification worker may restart while this ACP session remains live.
+          // The gate also enforces the original isolation intent's earlier deadline.
+          const session = { ...input, sessionTimeoutMs: NATIVE_TRANSITION_MS };
+
+          if (!observation) return acp.start(session);
           const worker = await acp.start({
-            ...input,
+            ...session,
             ...("beforeAuthorize" in observation
               ? { owner: {
                   ...input.owner,

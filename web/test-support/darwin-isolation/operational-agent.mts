@@ -4,12 +4,40 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { eq, sql } from "drizzle-orm";
+import { expect } from "vitest";
+
+import { NATIVE_PREPARATION_MS } from "./native-timing.mts";
+
 import { registerPackageAgents } from "@/lib/agents/registry";
 import {
   agentProjectLinks,
   packageInstalls,
   projectPackageAttachments,
+  runs,
 } from "@/lib/db/schema";
+import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
+import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-preparation";
+import { poll } from "@/test-support/durable-workers-ledger";
+
+export async function waitForNativeOperationalPreparation(db: Db, runId: string): Promise<void> {
+  // Finish each recovery pass before testing the deadline or tearing down its host.
+  await poll(async () => {
+    const recovery = await recoverExecutionCommands({ db, graceMs: 0 });
+
+    expect(recovery, `Workspace preparation for ${runId}`).toMatchObject({
+      errors: [], impasse: 0, orphaned: 0, turnLost: 0,
+    });
+    const [state] = await db.select({
+      status: runs.status,
+      ready: workspacePreparationReadySql(sql`${runs.id}`),
+    }).from(runs).where(eq(runs.id, runId));
+
+    if (state?.status !== "Pending")
+      throw new Error(`Expected pending operational Run ${runId}, got ${state?.status ?? "missing"}`);
+    return state.ready === true ? true : null;
+  }, NATIVE_PREPARATION_MS, `operational workspace preparation for Run ${runId}`, 150);
+}
 
 export async function installNativeOperationalAgent(
   db: Db,

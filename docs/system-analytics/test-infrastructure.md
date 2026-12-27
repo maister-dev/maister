@@ -403,7 +403,10 @@ Use the production fault fixture's `restartWeb()` and `restartSupervisor()`
 when replacing its processes. Await each restart before using its handle.
 If teardown starts during readiness, `close()` joins the restart, stops the
 replacement and only then releases the database clone. The interrupted
-caller cannot continue with a handle owned by teardown.
+caller cannot continue with a handle owned by teardown. In D1 the setup
+hook launches through the real permission request and verifies the
+`NeedsInput` binding. The 300 s recovery budget starts at Supervisor death.
+The outer isolation job still charges setup, recovery and teardown.
 
 Remote Company, operational, Intake and Triager suites, Scratch lifecycle,
 event ingest, batch ingest, Portfolio and its Inbox clone a frozen template
@@ -411,6 +414,14 @@ for each case in a serial suite. Remote Company applies main and Brain
 migrations. Company agent context uses `startSeededMainAndBrainTemplate`
 to install the catalog before cloning. Keep mutable assignments, permissions
 and dialogue history local to each clone.
+
+The Darwin Web board and setup suites also use one frozen main schema per
+file and one writable clone per scenario. Declare each clone's writer before
+starting its native processes. Stop all consumers before dropping the clone.
+The standalone owned-session suite keeps its dedicated PostgreSQL container.
+The Intel job pulls the PostgreSQL and reaper images before starting either
+native suite. Preparation and observation run serially so a recovery callback
+cannot race the next test's cleanup. See the [native qualification rules](execution-isolation-traceability.md#acceptance-rules).
 
 For remote Intake and Triager, `startRemoteAgentCase` owns the temporary
 root, administrator, database and lifecycle reset. Defer each host pair on

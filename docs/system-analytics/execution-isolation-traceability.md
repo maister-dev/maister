@@ -101,8 +101,13 @@ SHA, artifact and observed process identity. Unavailable fixtures leave an
 open result. Windows and unqualified combinations have refusal coverage only.
 The required [`execution-darwin-isolation` job](../../.github/workflows/ci.yml)
 runs the Supervisor and Web `test:isolation:darwin` suites on Intel macOS
-with Node 24 and a Docker runtime for PostgreSQL. The
-[developer launchd check](../../supervisor/scripts/isolation/darwin-owned-recovery.ts)
+with Node 24 and a Docker runtime for PostgreSQL. Its 90-minute budget
+includes cold provisioning, image pulls and both serial suites. Web waits
+separately for workspace readiness and for the tested transition. For repair
+it starts independent workers before launch and holds dispatch until the
+fault is observed. The native session fixture remains bounded by the
+earlier of its test deadline and the authorized isolation intent.
+The [developer launchd check](../../supervisor/scripts/isolation/darwin-owned-recovery.ts)
 requires the original plist path and a single run. If `launchctl print` omits
 the entire resource coalition section, the [native verifier](../../supervisor/native/maister-darwin-service.h)
 must confirm the original coalition ID and job name through launchd, including

@@ -17,7 +17,8 @@ import { expect, it, vi } from "vitest";
 
 import { WORKSPACE_PUBLISH_OPERATION } from "../../../runtime/workspace-prepare";
 import { bootNativeHost } from "#darwin-host";
-import { withNativeBoardHost } from "./board-host.mts";
+import { bindAndStartNativeRun, withNativeBoardHost } from "./board-host.mts";
+import { NATIVE_CASE_MS, NATIVE_TRANSITION_MS } from "./native-timing.mts";
 import { verifyNativeRetirement, waitForNativeRunEvents } from "./retirement.mts";
 
 import { POST as archiveWorkbench } from "@/app/api/runs/[runId]/archive/route";
@@ -29,7 +30,7 @@ import { POST as launch } from "@/app/api/task-launch-intents/route";
 import {
   executionAssignments, executionCommands, executionHosts,
   executionIsolationBindings, flows, projects, runs, runSessionIncarnations,
-  taskLaunchIntents, taskLaunchRequests, tasks, workspaces,
+  taskLaunchRequests, tasks, workspaces,
 } from "@/lib/db/schema";
 import {
   ensureAdditionalExecutionDataPlane,
@@ -42,7 +43,6 @@ import { readAddressedWorkspaceReviewSnapshot } from "@/lib/execution-host/works
 import { claimAddressedRunStop } from "@/lib/execution-host/workspace-stop";
 import { recoverAddressedAgentStop, recoverAddressedFlowStop } from "@/lib/runs/stop";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
-import { dispatchTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
 import { acceptVersionedInteractiveTaskLaunch, taskLaunchV2Preview } from "@/lib/tasks/launch-v2";
 import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
 import {
@@ -50,6 +50,7 @@ import {
   TASK_LAUNCH_V2_MEDIA_TYPE,
   taskLaunchV2ReceiptSchema,
 } from "@/lib/tasks/launch-v2-receipt";
+import { poll } from "@/test-support/durable-workers-ledger";
 import { git } from "@/test-support/git-fixture";
 import { seedOfflineAgentProject } from "@/test-support/offline-agent-admission";
 import { installOfflineFlow } from "@/test-support/offline-flow";
@@ -383,7 +384,7 @@ it("T16 reviews an isolated board edit on the selected Darwin host and archives 
       expect(await readFile(host.outsideFile, "utf8")).toBe("parent only\n");
     },
   );
-}, 180_000);
+}, NATIVE_CASE_MS);
 
 async function verifyLocalPublicationCheckout(
   root: string,
@@ -537,7 +538,7 @@ it("T16 publishes reviewed protected source to one approved local branch", async
       });
     },
   );
-}, 180_000);
+}, NATIVE_CASE_MS);
 
 async function withThreeHostNativeBoard(
   databaseName: string,
@@ -883,21 +884,23 @@ it.each(["agent", "node", "recover_node"] as const)("T24 Web Stop retires the re
 
       try {
         await reconcilePendingTaskLaunchSources(db);
-        await vi.waitUntil(
-          async () => {
-            if (registered) return true;
-            const recovery = await recoverExecutionCommands({ db, graceMs: 0 });
+        const runId = await bindAndStartNativeRun(db, requestId);
 
-            expect(recovery.errors).toEqual([]);
-            await dispatchTaskLaunchIntent(db, requestId);
-            return registered;
-          },
-          { timeout: 20_000, interval: 150 },
+        await poll(
+          async () => (registered ? true : null),
+          NATIVE_TRANSITION_MS,
+          `before-authorize gate registration for Run ${runId}`,
+          150,
         );
-        const [binding] = await db.select().from(executionIsolationBindings);
-        const { runId, commandId } = binding;
+        const [binding] = await db
+          .select()
+          .from(executionIsolationBindings)
+          .where(eq(executionIsolationBindings.runId, runId));
 
-        if (!runId || !commandId) throw new Error("Missing protected create");
+        if (!binding?.commandId)
+          throw new Error(`Missing protected create for Run ${runId}`);
+        const { commandId } = binding;
+
         expect(host.processPhases(runId)).toEqual(["registered"]);
         expect(binding).toMatchObject({ state: "pending", physicalRetiredAt: null });
         if (scenario === "recover_node") {
@@ -953,10 +956,10 @@ it.each(["agent", "node", "recover_node"] as const)("T24 Web Stop retires the re
       },
     },
   );
-}, 180_000);
+}, NATIVE_CASE_MS);
 
 it("T24 cancels an active Board Run on Darwin peer B and holds its workspace until recovered scope_empty retirement", async () => {
-  const workerLive = Promise.withResolvers<number>();
+  let workerPid: number | undefined;
   const releaseWorker = Promise.withResolvers<void>();
 
   try {
@@ -976,39 +979,13 @@ it("T24 cancels an active Board Run on Darwin peer B and holds its workspace unt
 
         expect(await submit()).toBe(requestId);
         await reconcilePendingTaskLaunchSources(db);
-        const prepared = await dispatchTaskLaunchIntent(db, requestId);
-
-        expect(prepared).toMatchObject({
-          state: "run_bound",
-          runId: expect.any(String),
-        });
-        const [intent] = await db
-          .select()
-          .from(taskLaunchIntents)
-          .where(eq(taskLaunchIntents.id, requestId));
-
-        if (!intent.runId) throw new Error("Missing bound Run");
-        const runId = intent.runId;
-        let workerPid: number | undefined;
-        const waitWorker = workerLive.promise.then((pid) => {
-          workerPid = pid;
-        });
-
-        await vi.waitUntil(
-          async () => {
-            if (workerPid !== undefined) return true;
-            const recovery = await recoverExecutionCommands({ db, graceMs: 0 });
-
-            expect(recovery.errors).toEqual([]);
-            await dispatchTaskLaunchIntent(db, requestId);
-
-            return workerPid !== undefined;
-          },
-          { timeout: 20_000, interval: 150 },
+        const runId = await bindAndStartNativeRun(db, requestId);
+        const livePid = await poll(
+          async () => workerPid,
+          NATIVE_TRANSITION_MS,
+          `isolated worker PID for Run ${runId} on peer B`,
+          150,
         );
-        await waitWorker;
-        if (workerPid === undefined) throw new Error("Missing worker PID");
-        const livePid = workerPid;
 
         const [workspace] = await db
           .select()
@@ -1102,7 +1079,7 @@ it("T24 cancels an active Board Run on Darwin peer B and holds its workspace unt
 
         releaseWorker.resolve();
 
-        await vi.waitUntil(
+        const appliedBinding = await poll(
           async () => {
             const [binding] = await db
               .select()
@@ -1113,20 +1090,17 @@ it("T24 cancels an active Board Run on Darwin peer B and holds its workspace unt
               .from(runSessionIncarnations)
               .where(eq(runSessionIncarnations.runId, runId));
 
-            return Boolean(
-              binding?.state === "applied" &&
-                binding.executionId &&
-                (incarnation?.state === "active" ||
-                  incarnation?.state === "created"),
-            );
+            return binding?.state === "applied" &&
+              binding.executionId &&
+              (incarnation?.state === "active" ||
+                incarnation?.state === "created")
+              ? binding
+              : null;
           },
-          { timeout: 15_000, interval: 100 },
+          NATIVE_TRANSITION_MS,
+          `applied binding and live incarnation for Run ${runId}`,
+          100,
         );
-
-        const [appliedBinding] = await db
-          .select()
-          .from(executionIsolationBindings)
-          .where(eq(executionIsolationBindings.runId, runId));
 
         if (!appliedBinding?.executionId)
           throw new Error("Missing applied isolation binding");
@@ -1335,11 +1309,11 @@ it("T24 cancels an active Board Run on Darwin peer B and holds its workspace unt
         }
       },
       async (pid) => {
-        workerLive.resolve(pid);
+        workerPid = pid;
         await releaseWorker.promise;
       },
     );
   } finally {
     releaseWorker.resolve();
   }
-}, 180_000);
+}, NATIVE_CASE_MS);

@@ -14,7 +14,8 @@ import {
   WORKSPACE_GIT_CHECKPOINT_PREFIX,
   WORKSPACE_RESTORE_OPERATION,
 } from "../../../runtime/workspace-prepare";
-import { withNativeBoardHost } from "./board-host.mts";
+import { startVerifiedNativeRun, withNativeBoardHost } from "./board-host.mts";
+import { NATIVE_CASE_MS, NATIVE_TRANSITION_MS } from "./native-timing.mts";
 import { verifyNativeRetirement } from "./retirement.mts";
 
 import { POST as previewRoute } from "@/app/api/runs/[runId]/hitl/[hitlRequestId]/review-feedback-preview/route";
@@ -35,8 +36,6 @@ import {
   reviewComments,
   runs,
   runSessionIncarnations,
-  taskLaunchIntents,
-  taskLaunchRequests,
   tasks,
   workspaces,
 } from "@/lib/db/schema";
@@ -46,13 +45,12 @@ import * as workspacePreparation from "@/lib/execution-host/workspace-preparatio
 import { runAddressedGitOperation } from "@/lib/flows/addressed-workload";
 import { manifestDigest } from "@/lib/flows/digest";
 import * as supervisor from "@/lib/supervisor-client";
-import { dispatchTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
-import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
 import {
   TASK_LAUNCH_V2_MEDIA_TYPE,
   taskLaunchV2ReceiptSchema,
 } from "@/lib/tasks/launch-v2-receipt";
 import * as worktree from "@/lib/worktree";
+import { poll } from "@/test-support/durable-workers-ledger";
 import { git } from "@/test-support/git-fixture";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
 
@@ -227,88 +225,44 @@ async function launchUntilOpenReview(
   userId: string,
   executionHostId: string,
 ): Promise<{ runId: string; hitlRequestId: string }> {
-  const baseCommit = await git(repo, "rev-parse", "HEAD");
-
-  await reconcilePendingTaskLaunchSources(db);
-  const [request] = await db
-    .select()
-    .from(taskLaunchRequests)
-    .where(eq(taskLaunchRequests.id, requestId));
-
-  expect(request).toMatchObject({
-    state: "accepted",
-    principalId: userId,
-    isolationCaptureVersion: 1,
-    sourceWitness: { commit: baseCommit, hostId: executionHostId },
-  });
-  const prepared = await dispatchTaskLaunchIntent(db, requestId);
-
-  expect(prepared).toMatchObject({
-    state: "run_bound",
-    runId: expect.any(String),
-  });
-  const [intent] = await db
-    .select()
-    .from(taskLaunchIntents)
-    .where(eq(taskLaunchIntents.id, requestId));
-
-  if (!intent.runId) throw new Error("Missing bound Run");
-  const runId = intent.runId;
-
-  await vi.waitUntil(
-    async () => {
-      const [run] = await db
-        .select({ status: runs.status, step: runs.currentStepId })
-        .from(runs)
-        .where(eq(runs.id, runId));
-
-      if (run.status === "Pending") {
-        await dispatchTaskLaunchIntent(db, requestId);
-
-        return false;
-      }
-      if (run.status === "Failed" || run.status === "Crashed")
-        throw new Error(`Run terminated early with status=${run.status}`);
-
-      return run.status === "NeedsInput" && run.step === "review";
-    },
-    { timeout: 25_000, interval: 150 },
+  const runId = await startVerifiedNativeRun(
+    db,
+    requestId,
+    { repo, userId },
+    executionHostId,
   );
 
-  const [hitl] = await db
-    .select({ id: hitlRequests.id })
-    .from(hitlRequests)
-    .where(
-      and(
-        eq(hitlRequests.runId, runId),
-        eq(hitlRequests.stepId, "review"),
-        isNull(hitlRequests.respondedAt),
-      ),
-    );
-
-  if (!hitl) throw new Error("Missing open review HITL request");
-
-  return { runId, hitlRequestId: hitl.id };
+  return { runId, hitlRequestId: await waitForNextOpenReview(db, runId) };
 }
 
 async function waitForNextOpenReview(
   db: Db,
   runId: string,
-  previousHitlId: string,
+  previousHitlId?: string,
 ): Promise<string> {
-  let nextHitlId: string | undefined;
-
-  await vi.waitUntil(
+  return poll(
     async () => {
       const [run] = await db
-        .select({ status: runs.status, step: runs.currentStepId })
+        .select({
+          status: runs.status,
+          step: runs.currentStepId,
+          driver: runs.flowDriverToken,
+        })
         .from(runs)
         .where(eq(runs.id, runId));
 
-      if (run.status === "Failed" || run.status === "Crashed")
-        throw new Error(`Run failed during rework with status=${run.status}`);
-      if (run.status !== "NeedsInput" || run.step !== "review") return false;
-      const open = await db
+      if (!run || !["Running", "NeedsInput"].includes(run.status))
+        throw new Error(
+          `Run ${runId} cannot open review with status=${run?.status}`,
+        );
+      // The response must acquire the next traversal after the review driver parks.
+      if (
+        run.status !== "NeedsInput" ||
+        run.step !== "review" ||
+        run.driver !== null
+      )
+        return null;
+      const [next] = await db
         .select({ id: hitlRequests.id })
         .from(hitlRequests)
         .where(
@@ -316,21 +270,16 @@ async function waitForNextOpenReview(
             eq(hitlRequests.runId, runId),
             eq(hitlRequests.stepId, "review"),
             isNull(hitlRequests.respondedAt),
+            previousHitlId ? ne(hitlRequests.id, previousHitlId) : undefined,
           ),
         );
-      const next = open.find((row) => row.id !== previousHitlId);
 
-      if (!next) return false;
-      nextHitlId = next.id;
-
-      return true;
+      return next?.id;
     },
-    { timeout: 25_000, interval: 150 },
+    NATIVE_TRANSITION_MS,
+    `open review HITL request for Run ${runId} after ${previousHitlId ?? "launch"}`,
+    150,
   );
-
-  if (!nextHitlId) throw new Error("Missing second review HITL request");
-
-  return nextHitlId;
 }
 
 async function approveAndWaitForReview(
@@ -351,19 +300,23 @@ async function approveAndWaitForReview(
   );
 
   expect(res.status).toBe(200);
-  await vi.waitUntil(
+  await poll(
     async () => {
       const [run] = await db
-        .select({ status: runs.status })
+        .select({ status: runs.status, driver: runs.flowDriverToken })
         .from(runs)
         .where(eq(runs.id, runId));
 
-      if (run.status === "Failed" || run.status === "Crashed")
-        throw new Error(`Run failed after approve: ${run.status}`);
+      if (!run || !["Running", "NeedsInput", "Review"].includes(run.status))
+        throw new Error(
+          `Run ${runId} failed after approval with status=${run?.status}`,
+        );
 
-      return run.status === "Review";
+      return run.status === "Review" && run.driver === null ? run : null;
     },
-    { timeout: 20_000, interval: 100 },
+    NATIVE_TRANSITION_MS,
+    `Review after approval of ${hitlRequestId} for Run ${runId}`,
+    100,
   );
 }
 
@@ -639,7 +592,7 @@ it("T34 rejects stale confirmationFingerprint before inspecting workspace dirtin
       await verifyNativeRetirement(db, host, runId, [creates[0].id]);
     },
   );
-}, 180_000);
+}, NATIVE_CASE_MS);
 
 it("T34 applies rewind-to-node-checkpoint omitted sessionPolicy legacy resume below 3.18.0 and new_session from 3.18.0 with a real Darwin native supervisor", async () => {
   // Part A: Below engine_min 3.18.0 -> omitted sessionPolicy retains legacy resume.
@@ -855,7 +808,7 @@ it("T34 applies rewind-to-node-checkpoint omitted sessionPolicy legacy resume be
       await verifyNativeRetirement(db, host, runId, [creates[0].id]);
     },
   );
-}, 240_000);
+}, NATIVE_CASE_MS);
 
 it("T34 requires verified scope_empty retirement before fresh-attempt checkpoint restore, workspace revalidation, and new isolated session launch", async () => {
   await withNativeBoardHost(
@@ -1263,4 +1216,4 @@ it("T34 requires verified scope_empty retirement before fresh-attempt checkpoint
       }
     },
   );
-}, 180_000);
+}, NATIVE_CASE_MS);

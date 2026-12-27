@@ -13,6 +13,9 @@ import { eq } from "drizzle-orm";
 import { expect, vi } from "vitest";
 
 import { bootNativeHost } from "#darwin-host";
+import { registerNativeDatabaseTemplate } from "./native-database.mts";
+import { NATIVE_PREPARATION_MS, NATIVE_TRANSITION_MS } from "./native-timing.mts";
+import { poll } from "@/test-support/durable-workers-ledger";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { closeDb } from "@/lib/db/client";
 import {
@@ -36,10 +39,11 @@ import * as flowRunner from "@/lib/flows/runner";
 import { dispatchTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
 import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
 import { git } from "@/test-support/git-fixture";
-import {
-  declareCurrentTestDatabaseWriter,
-  startMainPostgresTestDb,
-} from "@/test-support/pg-container";
+import { startMainPostgresTestDbTemplate } from "@/test-support/pg-container";
+
+export const startBoardDatabase = registerNativeDatabaseTemplate(() =>
+  startMainPostgresTestDbTemplate({ databaseName: "darwin_board_template" }),
+);
 
 type NativeProject = Pick<
   TaskLaunchFixture,
@@ -63,10 +67,61 @@ type RegisterBoardHost = (
 const registerPrimaryBoardHost: RegisterBoardHost = (db) =>
   ensurePrimaryExecutionDataPlane({ db, refreshDirectRunners: false });
 
-async function runUntilReview(
+/** Drain one dispatch at a time. A timeout must never leave a recovery
+ * callback writing into a database that fixture teardown has already closed. */
+export async function bindAndStartNativeRun(
   db: Db,
   requestId: string,
-  project: NativeProject,
+): Promise<string> {
+  const prepared = await dispatchTaskLaunchIntent(db, requestId);
+
+  expect(prepared).toMatchObject({
+    state: "run_bound",
+    runId: expect.any(String),
+  });
+  const [intent] = await db
+    .select({ runId: taskLaunchIntents.runId })
+    .from(taskLaunchIntents)
+    .where(eq(taskLaunchIntents.id, requestId));
+
+  if (!intent?.runId)
+    throw new Error(`Missing bound Run for request ${requestId}`);
+  const runId = intent.runId;
+
+  expect(prepared.runId).toBe(runId);
+  await poll(
+    async () => {
+      const [run] = await db
+        .select({ status: runs.status })
+        .from(runs)
+        .where(eq(runs.id, runId));
+
+      if (!run)
+        throw new Error(`Missing native Run ${runId} for request ${requestId}`);
+      if (run.status !== "Pending") {
+        expect(["Running", "NeedsInput", "Review"]).toContain(run.status);
+
+        return run.status;
+      }
+      const recovery = await recoverExecutionCommands({ db, graceMs: 0 });
+
+      expect(recovery.errors).toEqual([]);
+      await dispatchTaskLaunchIntent(db, requestId);
+
+      return null;
+    },
+    NATIVE_PREPARATION_MS,
+    `dispatch of native Run ${runId}`,
+    200,
+  );
+
+  return runId;
+}
+
+export async function startVerifiedNativeRun(
+  db: Db,
+  requestId: string,
+  project: Pick<NativeProject, "repo" | "userId">,
   executionHostId: string,
 ): Promise<string> {
   const { repo, userId } = project;
@@ -85,41 +140,38 @@ async function runUntilReview(
     sourceWitness: { commit: baseCommit, hostId: executionHostId },
   });
 
-  const prepared = await dispatchTaskLaunchIntent(db, requestId);
+  return bindAndStartNativeRun(db, requestId);
+}
 
-  expect(prepared).toMatchObject({
-    state: "run_bound",
-    runId: expect.any(String),
-  });
-  const [intent] = await db
-    .select()
-    .from(taskLaunchIntents)
-    .where(eq(taskLaunchIntents.id, requestId));
+async function runUntilReview(
+  db: Db,
+  requestId: string,
+  project: NativeProject,
+  executionHostId: string,
+): Promise<string> {
+  const runId = await startVerifiedNativeRun(
+    db,
+    requestId,
+    project,
+    executionHostId,
+  );
 
-  if (!intent.runId) throw new Error("Missing bound Run");
-  const runId = intent.runId;
-
-  await vi.waitUntil(
+  await poll(
     async () => {
       const [run] = await db
         .select({ status: runs.status })
         .from(runs)
         .where(eq(runs.id, runId));
 
-      if (run.status === "Pending") {
-        const recovery = await recoverExecutionCommands({ db, graceMs: 0 });
-
-        expect(recovery.errors).toEqual([]);
-        await dispatchTaskLaunchIntent(db, requestId);
-
-        return false;
-      }
-      if (run.status === "Running") return false;
+      if (run.status === "Running") return null;
       expect(run.status).toBe("Review");
 
-      return true;
+      return run.status;
     },
-    { timeout: 20_000, interval: 200 },
+    // Verification can outlive the original driver and require a successor.
+    NATIVE_PREPARATION_MS + NATIVE_TRANSITION_MS,
+    `Review of native Run ${runId}`,
+    200,
   );
 
   return runId;
@@ -148,7 +200,7 @@ async function drainFlowDrivers(
 }
 
 export async function withNativeBoardHost<T extends NativeProject>(
-  databaseName: string,
+  scenario: string,
   seed: (database: StartedPostgresTestDb, root: string) => Promise<T>,
   verify: (input: BoardContext<T>) => Promise<void>,
   options: Readonly<{
@@ -160,17 +212,33 @@ export async function withNativeBoardHost<T extends NativeProject>(
   }> = {},
 ): Promise<void> {
   if (process.platform !== "darwin") throw new Error("Darwin only");
-  const database = await startMainPostgresTestDb({
-    databaseName,
-  });
+  const { database, resources } = await startBoardDatabase(scenario);
   const db: Db = database.db;
   const root = await realpath(await mkdtemp("/tmp/ms-board."));
   let host: NativeHost | undefined;
   let projection: ProjectionWorker | undefined;
   let flowDrivers: MockInstance<typeof flowRunner.runFlow> | undefined;
+  // On test timeout Vitest can start onTestFinished while verify still owns
+  // the database. The clone disposer must join the native consumers first.
+  const drained = Promise.withResolvers<void>();
 
+  resources.defer(async () => {
+    if (!(await readdir(root)).some((name) => name.startsWith("owned.")))
+      await rm(root, { recursive: true });
+  });
+  resources.defer(() => { vi.unstubAllEnvs(); });
+  resources.defer(() => closeDb());
+  resources.defer(() => resetResolverForTests());
+  resources.defer(() => resetRegistrarStateForTests());
+  resources.defer(async () => { await host?.stop(); });
+  resources.defer(async () => { await projection?.stop(); });
+  resources.defer(() => stopRuntimeEventConsumers());
+  resources.defer(() => { flowDrivers?.mockRestore(); });
+  resources.defer(async () => {
+    if (flowDrivers) await drainFlowDrivers(flowDrivers);
+  });
+  resources.defer(() => drained.promise);
   try {
-    await declareCurrentTestDatabaseWriter(database);
     vi.stubEnv("DB_URL", database.databaseUrl);
     const project = await seed(database, root);
     const { projectId, runnerId, repo } = project;
@@ -252,26 +320,7 @@ export async function withNativeBoardHost<T extends NativeProject>(
       directProjectRunners,
     );
   } finally {
-    try {
-      try {
-        if (flowDrivers) await drainFlowDrivers(flowDrivers);
-      } finally {
-        flowDrivers?.mockRestore();
-        try {
-          await stopRuntimeEventConsumers();
-          await projection?.stop();
-        } finally {
-          await host?.stop();
-        }
-      }
-    } finally {
-      resetRegistrarStateForTests();
-      resetResolverForTests();
-      await closeDb();
-      vi.unstubAllEnvs();
-      await database.stop();
-      if (!(await readdir(root)).some((name) => name.startsWith("owned.")))
-        await rm(root, { recursive: true });
-    }
+    drained.resolve();
+    await resources.disposeAsync();
   }
 }

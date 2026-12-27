@@ -28,6 +28,7 @@ import {
 import { PROJECT_RUNNER_CHECK_CAPABILITY } from "../../../runtime/execution-host-runner-check";
 import { projectTransferAuthorization, projectTransferPath } from "../../../runtime/project-transfer";
 import { runnerSmokeProfileDigest } from "../../../runtime/runner-smoke-profile";
+import { registerNativeDatabaseTemplate } from "./native-database.mts";
 
 import { parseAgentDefinition } from "@/lib/agents/definition";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
@@ -84,17 +85,20 @@ import { attachPackage, installPackageRevision } from "@/lib/packages/attach";
 import { serviceDependency } from "@/lib/project-dependencies/worker";
 import { registerApplicationLifecycle, resetApplicationLifecycleForTests } from "@/lib/server-lifecycle";
 import { enrollFixtureSupervisor } from "@/test-support/enrolled-supervisor";
-import { declareCurrentTestDatabaseWriter, startMainPostgresTestDb } from "@/test-support/pg-container";
+import { startMainPostgresTestDbTemplate } from "@/test-support/pg-container";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
 
+const startSetupDatabase = registerNativeDatabaseTemplate(() =>
+  startMainPostgresTestDbTemplate({ databaseName: "darwin_setup_template" }),
+);
+
 it("IT-ISO-10 completes post-trust setup on the selected native host after losing the write reply", async () => {
-  const database = await startMainPostgresTestDb({ databaseName: "darwin_native_setup" });
+  const { database, resources } = await startSetupDatabase("darwin_native_setup");
   const { db } = database;
   const root = await realpath(await mkdtemp("/tmp/ms-web-setup."));
   let host: Awaited<ReturnType<typeof bootNativeProjectSetup>> | undefined;
 
   try {
-    await declareCurrentTestDatabaseWriter(database);
     vi.stubEnv("AUTH_URL", "https://maister.example.test");
     vi.stubEnv("DB_URL", database.databaseUrl);
     vi.stubEnv("HOME", root);
@@ -283,20 +287,19 @@ it("IT-ISO-10 completes post-trust setup on the selected native host after losin
       resetApplicationLifecycleForTests();
       await closeDb();
       vi.unstubAllEnvs();
-      await database.stop();
+      await resources.disposeAsync();
       await rm(root, { recursive: true });
     }
   }
 }, 65_000);
 
 it("IT-ISO-10 refuses required-isolation mcp_probe, runner_smoke, company smoke, and installation readiness probes before any probe script executes", async () => {
-  const database = await startMainPostgresTestDb({ databaseName: "darwin_probe_refusal" });
+  const { database, resources } = await startSetupDatabase("darwin_probe_refusal");
   const { db } = database;
   const root = await realpath(await mkdtemp("/tmp/ms-web-probe-refusal."));
   let host: Awaited<ReturnType<typeof bootNativeProjectSetup>> | undefined;
 
   try {
-    await declareCurrentTestDatabaseWriter(database);
     vi.stubEnv("AUTH_URL", "https://maister.example.test");
     vi.stubEnv("DB_URL", database.databaseUrl);
     vi.stubEnv("HOME", root);
@@ -534,20 +537,19 @@ it("IT-ISO-10 refuses required-isolation mcp_probe, runner_smoke, company smoke,
       resetApplicationLifecycleForTests();
       await closeDb();
       vi.unstubAllEnvs();
-      await database.stop();
+      await resources.disposeAsync();
       await rm(root, { recursive: true });
     }
   }
 }, 65_000);
 
 it("IT-ISO-10 binds company smoke evidence to the active host company grant revision and invalidates on revocation", async () => {
-  const database = await startMainPostgresTestDb({ databaseName: "darwin_company_smoke_grant" });
+  const { database, resources } = await startSetupDatabase("darwin_company_smoke_grant");
   const { db } = database;
   const root = await realpath(await mkdtemp("/tmp/ms-web-co-smoke."));
   let host: Awaited<ReturnType<typeof bootNativeProjectSetup>> | undefined;
 
   try {
-    await declareCurrentTestDatabaseWriter(database);
     vi.stubEnv("AUTH_URL", "https://maister.example.test");
     vi.stubEnv("DB_URL", database.databaseUrl);
     vi.stubEnv("HOME", root);
@@ -702,7 +704,7 @@ it("IT-ISO-10 binds company smoke evidence to the active host company grant revi
       resetApplicationLifecycleForTests();
       await closeDb();
       vi.unstubAllEnvs();
-      await database.stop();
+      await resources.disposeAsync();
       await rm(root, { recursive: true });
     }
   }

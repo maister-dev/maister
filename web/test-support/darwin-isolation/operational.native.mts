@@ -2,11 +2,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { access, mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 
 import { withNativeBoardHost } from "./board-host.mts";
-import { installNativeOperationalAgent } from "./operational-agent.mts";
+import { NATIVE_CASE_MS, NATIVE_TRANSITION_MS } from "./native-timing.mts";
+import { waitForNativeOperationalPreparation, installNativeOperationalAgent } from "./operational-agent.mts";
 import { verifyNativeRetirement } from "./retirement.mts";
 
 import { runnerExecutorInput, runnerSupervisorInput } from "@/lib/acp-runners/spawn-intent";
@@ -31,8 +32,6 @@ import {
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import { runRemoteOperationalVerify } from "@/lib/execution-host/operational-integrity";
 import { readOfflineAdmission } from "@/lib/execution-host/session-isolation";
-import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
-import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-preparation";
 import { promoteNextPending } from "@/lib/scheduler";
 import { stopRunForUser } from "@/lib/runs/stop";
 import { git } from "@/test-support/git-fixture";
@@ -74,13 +73,7 @@ for (const [label, workspace, instruction, integrity] of [
         });
         if (!("runId" in launched)) throw new Error("Missing operational Run ID");
         const { runId } = launched;
-        await vi.waitFor(async () => {
-          await recoverExecutionCommands({ db, graceMs: 0 });
-          const [state] = await db.select({
-            ready: workspacePreparationReadySql(sql`${runs.id}`),
-          }).from(runs).where(eq(runs.id, runId));
-          expect(state?.ready).toBe(true);
-        }, { timeout: 15_000, interval: 150 });
+        await waitForNativeOperationalPreparation(db, runId);
         expect(await promoteNextPending({
           db, pool: "agent", startAgentRun: async () => {},
         })).toMatchObject({ promotedRunId: runId });
@@ -96,7 +89,7 @@ for (const [label, workspace, instruction, integrity] of [
           await vi.waitFor(async () => {
             const homes = await readdir(join(root, "homes"), { recursive: true });
             expect(homes.some((name) => name.endsWith("/operational-prompt.fixture"))).toBe(true);
-          }, { timeout: 15_000, interval: 100 });
+          }, { timeout: NATIVE_TRANSITION_MS, interval: 100 });
           expect(await stopRunForUser(project.userId, runId)).toMatchObject({
             ok: true, runStatus: "Abandoned", supervisorStopped: true,
           });
@@ -125,7 +118,7 @@ for (const [label, workspace, instruction, integrity] of [
             ...(!stopDuringPrompt && { operationalTerminal: { integrity } }),
             isolationDecisions: { slots: [expect.objectContaining({ required: true })] },
           });
-        }, { timeout: 15_000, interval: 100 });
+        }, { timeout: NATIVE_TRANSITION_MS, interval: 100 });
 
         const commands = await db.select().from(executionCommands).where(eq(executionCommands.runId, runId));
         expect(commands.map(({ kind }) => kind)).toEqual(expect.arrayContaining([
@@ -198,7 +191,7 @@ for (const [label, workspace, instruction, integrity] of [
       },
       workspace === "repo_read" ? { repoRead: true } : {},
     );
-  }, 90_000);
+  }, NATIVE_CASE_MS);
 }
 
 it("T35 refuses protected repo_read admission without explicit workspace_ref (operational_workspace_ref_required)", async () => {
@@ -276,7 +269,7 @@ verify-pinned-repository
     },
     { repoRead: true },
   );
-}, 90_000);
+}, NATIVE_CASE_MS);
 
 it("T35 enforces verifyPhase process obligations: pre_prompt accepts an idle kept session while strict phases refuse until retired", async () => {
   await withNativeBoardHost(
@@ -294,13 +287,7 @@ it("T35 enforces verifyPhase process obligations: pre_prompt accepts an idle kep
       if (!("runId" in launched)) throw new Error("Missing operational Run ID");
       const { runId } = launched;
 
-      await vi.waitFor(async () => {
-        await recoverExecutionCommands({ db, graceMs: 0 });
-        const [state] = await db.select({
-          ready: workspacePreparationReadySql(sql`${runs.id}`),
-        }).from(runs).where(eq(runs.id, runId));
-        expect(state?.ready).toBe(true);
-      }, { timeout: 15_000, interval: 150 });
+      await waitForNativeOperationalPreparation(db, runId);
 
       expect(await promoteNextPending({
         db, pool: "agent", startAgentRun: async () => {},
@@ -360,4 +347,4 @@ it("T35 enforces verifyPhase process obligations: pre_prompt accepts an idle kep
       }
     },
   );
-}, 90_000);
+}, NATIVE_CASE_MS);

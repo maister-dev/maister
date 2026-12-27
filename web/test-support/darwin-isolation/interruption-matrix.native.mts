@@ -84,15 +84,17 @@ import {
   seedOfflineAgentProject,
   seedOfflineAgentRun,
 } from "@/test-support/offline-agent-admission";
-import {
-  declareCurrentTestDatabaseWriter,
-  startMainPostgresTestDb,
-} from "@/test-support/pg-container";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
 
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 
-import { withNativeBoardHost } from "./board-host.mts";
+import { startBoardDatabase, withNativeBoardHost } from "./board-host.mts";
+import { NATIVE_CASE_MS, NATIVE_PREPARATION_MS, NATIVE_TRANSITION_MS } from "./native-timing.mts";
+import {
+  awaitReviewAndRecovery,
+  waitForRepairDriverRelease,
+  withReadyRepairWorkers,
+} from "./repair-worker-process.mts";
 import { verifyNativeRetirement, waitForNativeRunEvents } from "./retirement.mts";
 
 const execute = promisify(execFile);
@@ -378,7 +380,8 @@ try {
     mode = typeof command === "string" ? command : command.mode;
     const drizzleDb = drizzle(wrappedPool, { schema });
     if (mode === "normal") {
-      await recoverExecutionCommands({ db: drizzleDb, graceMs: 0 });
+      const recovery = await recoverExecutionCommands({ db: drizzleDb, graceMs: 0 });
+      if (recovery.errors.length) throw new AggregateError(recovery.errors, "Worker recovery failed");
     }
     const worker = startFlowContinuationWorker({ db: drizzleDb });
     await disconnected;
@@ -468,7 +471,65 @@ async function runWithRepairInterruption(
           return response;
         });
 
-      const recover = async (): Promise<string> => {
+      const spawnWorkers = () => [0, 1].map(() => {
+        const child = spawn(
+          process.execPath,
+          [
+            "--import",
+            webTsx,
+            "--conditions",
+            "react-server",
+            "--input-type=module",
+            "-e",
+            INTERCEPTING_WORKER_SOURCE,
+          ],
+          {
+            cwd: webRoot,
+            env: { ...process.env },
+            stdio: ["ignore", "inherit", "inherit", "ipc"],
+          },
+        );
+        let backendPid: number | undefined;
+        let interceptedCommandId: string | undefined;
+        let killed = false;
+        const exit = once(child, "exit");
+
+        child.on("message", (msg: MatrixWorkerMsg) => {
+          if (msg.kind === "ready") backendPid = msg.backendPid;
+          else if (msg.kind === "intercepted") {
+            interceptedCommandId = msg.commandId;
+          } else if (
+            msg.kind === "prompt_dispatched" &&
+            child.pid !== undefined
+          ) {
+            dispatches.push({
+              workerPid: child.pid,
+              commandId: msg.commandId,
+              promptOrdinal: msg.promptOrdinal,
+              httpStatus: msg.httpStatus,
+            });
+          }
+        });
+
+        return {
+          child,
+          exit,
+          backendPid: () => backendPid,
+          intercepted: () => interceptedCommandId,
+          killed: () => killed,
+          async killAbruptly() {
+            if (!interceptedCommandId || killed || !child.kill("SIGKILL"))
+              throw new Error("Expected a live intercepted repair worker");
+            killed = true;
+            const [code, signal] = await exit;
+            if (code !== null || signal !== "SIGKILL")
+              throw new Error("Interrupted worker did not exit from SIGKILL");
+          },
+        };
+      });
+
+      const recover = async (workers: ReturnType<typeof spawnWorkers>): Promise<string> => {
+        await vi.waitUntil(() => droppedCount === 2, { timeout: NATIVE_PREPARATION_MS });
         const original = await vi.waitUntil(
           async () => {
             const [row] = await db
@@ -492,137 +553,44 @@ async function runWithRepairInterruption(
               ? row
               : false;
           },
-          { timeout: 20_000, interval: 50 },
+          { timeout: NATIVE_TRANSITION_MS, interval: 50 },
         );
         const runId = original.run.id;
-        const workers = [0, 1].map(() => {
-          const child = spawn(
-            process.execPath,
-            [
-              "--import",
-              webTsx,
-              "--conditions",
-              "react-server",
-              "--input-type=module",
-              "-e",
-              INTERCEPTING_WORKER_SOURCE,
-            ],
-            {
-              cwd: webRoot,
-              env: { ...process.env },
-              stdio: ["ignore", "pipe", "pipe", "ipc"],
-            },
-          );
-          let backendPid: number | undefined;
-          let interceptedCommandId: string | undefined;
-          let killed = false;
-          const stderrChunks: string[] = [];
-          const exit = once(child, "exit");
 
-          child.stderr?.on("data", (chunk: Buffer | string) => {
-            stderrChunks.push(String(chunk));
-          });
+        workers[0].child.send({ mode: interceptMode });
 
-          child.on("message", (msg: MatrixWorkerMsg) => {
-            if (msg.kind === "ready") backendPid = msg.backendPid;
-            else if (msg.kind === "intercepted") {
-              interceptedCommandId = msg.commandId;
-            } else if (
-              msg.kind === "prompt_dispatched" &&
-              child.pid !== undefined
-            ) {
-              dispatches.push({
-                workerPid: child.pid,
-                commandId: msg.commandId,
-                promptOrdinal: msg.promptOrdinal,
-                httpStatus: msg.httpStatus,
-              });
-            }
-          });
-
-          return {
-            child,
-            exit,
-            backendPid: () => backendPid,
-            intercepted: () => interceptedCommandId,
-            killed: () => killed,
-            stderr: () => stderrChunks.join(""),
-            async killAbruptly() {
-              if (killed) return;
-              killed = true;
-              child.kill("SIGKILL");
-              await exit;
-            },
-          };
+        const intercepted = await vi.waitUntil(() => workers[0].intercepted(), {
+          timeout: NATIVE_TRANSITION_MS,
+          interval: 50,
         });
 
-        try {
-          await vi.waitUntil(() => workers.every((w) => w.backendPid()), {
-            timeout: 15_000,
-          });
-          workers[0].child.send({ mode: interceptMode });
+        await assertAtInterruption(db, runId, intercepted);
+        const [claim] = await db.select({ token: runs.flowDriverToken })
+          .from(runs).where(eq(runs.id, runId));
+        if (!claim?.token) throw new Error("No intercepted repair driver lease");
+        await workers[0].killAbruptly();
+        const aged = await db
+          .update(runs)
+          .set({ flowDriverLeaseExpiresAt: new Date(0) })
+          .where(and(eq(runs.id, runId), eq(runs.flowDriverToken, claim.token)))
+          .returning({ token: runs.flowDriverToken });
 
-          const intercepted = await vi.waitUntil(() => workers[0].intercepted(), {
-            timeout: 25_000,
-            interval: 50,
-          });
+        expect(aged).toEqual([claim]);
 
-          await assertAtInterruption(db, runId, intercepted);
-          await workers[0].killAbruptly();
-          await db
-            .update(runs)
-            .set({ flowDriverLeaseExpiresAt: new Date(0) })
-            .where(eq(runs.id, runId));
-
-          workers[1].child.send("normal");
-          await vi.waitUntil(
-            async () => {
-              const [row] = await db
-                .select({ status: runs.status })
-                .from(runs)
-                .where(eq(runs.id, runId));
-
-              return row?.status === "Review";
-            },
-            { timeout: 25_000, interval: 100 },
-          );
-        } finally {
-          await Promise.allSettled(
-            workers.map(async ({ child, exit, killed }) => {
-              if (child.connected) child.disconnect();
-              const timer = setTimeout(() => child.kill("SIGKILL"), 5_000);
-
-              try {
-                const [code, signal] = await exit;
-
-                if (!killed() && (code !== 0 || signal)) {
-                  const errText = workers.map((w) => w.stderr()).join("\n").trim();
-
-                  throw new Error(
-                    `Worker ${child.pid} exited with ${code ?? signal}${errText ? `: ${errText}` : ""}`,
-                  );
-                }
-              } finally {
-                clearTimeout(timer);
-              }
-            }),
-          );
-        }
+        workers[1].child.send("normal");
+        await waitForRepairDriverRelease(db, runId);
 
         return runId;
       };
 
       try {
-        const [reviewResult, recoverResult] = await Promise.allSettled([
-          runUntilReview(requestId),
-          recover(),
-        ]);
+        const workers = spawnWorkers();
+        const [runId, recoveredId] = await withReadyRepairWorkers(workers, () =>
+          awaitReviewAndRecovery(runUntilReview(requestId), recover(workers)),
+        );
 
-        if (recoverResult.status === "rejected") throw recoverResult.reason;
-        if (reviewResult.status === "rejected") throw reviewResult.reason;
-
-        const runId = reviewResult.value;
-
+        expect(droppedCount).toBe(2);
+        expect(recoveredId).toBe(runId);
         await assertAfterRecovery(db, host, runId, dispatches);
         await verifyNativeRetirement(db, host, runId);
       } finally {
@@ -687,7 +655,7 @@ it(
       },
     );
   },
-  180_000,
+  NATIVE_CASE_MS,
 );
 
 it(
@@ -713,7 +681,7 @@ it(
 
             return second && second.acceptedAt !== null ? second : false;
           },
-          { timeout: 10_000, interval: 50 },
+          { timeout: NATIVE_TRANSITION_MS, interval: 50 },
         );
       },
       async (db, host, runId, dispatches) => {
@@ -744,7 +712,7 @@ it(
       },
     );
   },
-  180_000,
+  NATIVE_CASE_MS,
 );
 
 const DETACHED_ACP_C_SOURCE = `
@@ -1121,10 +1089,8 @@ it(
   "IT-EDGE-ISO-13 holds Web binding and workspace until positive scope_empty retirement across detached descendant, worker/supervisor kill, and restart",
   async () => {
     assertMacHost();
-    const database = await startMainPostgresTestDb({
-      databaseName: "darwin_it_edge_iso_13",
-    });
-    const db = database.db as unknown as Db;
+    const { database, resources } = await startBoardDatabase("darwin_it_edge_iso_13");
+    const db: Db = database.db;
     const root = await realpath(await mkdtemp("/tmp/ms-iso13."));
     const managedRoot = join(root, ".maister", "managed-workspaces");
     const checkout = join(managedRoot, "runs", "iso13-checkout");
@@ -1139,7 +1105,6 @@ it(
     expect(typeof uid).toBe("number");
 
     try {
-      await declareCurrentTestDatabaseWriter(database);
       vi.stubEnv("DB_URL", database.databaseUrl);
       await writeFile(join(root, "detached-acp.c"), DETACHED_ACP_C_SOURCE, {
         flag: "wx",
@@ -1702,7 +1667,7 @@ it(
       resetResolverForTests();
       await closeDb();
       vi.unstubAllEnvs();
-      await database.stop();
+      await resources.disposeAsync();
       await rm(root, { recursive: true, force: true });
     }
   },

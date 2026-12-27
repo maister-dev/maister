@@ -3,13 +3,14 @@ import type { CommandReceiptV2 } from "../../../runtime/command-evidence";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { expect, it, vi } from "vitest";
 
 import { parseCommandReceiptV2 } from "../../../runtime/command-evidence";
 import { EXECUTION_HOST_KEY_HEADER } from "../../../runtime/execution-host-address";
 import { withNativeBoardHost } from "./board-host.mts";
-import { installNativeOperationalAgent } from "./operational-agent.mts";
+import { NATIVE_CASE_MS, NATIVE_TRANSITION_MS } from "./native-timing.mts";
+import { waitForNativeOperationalPreparation, installNativeOperationalAgent } from "./operational-agent.mts";
 
 import { launchAgentRun, startAgentSession } from "@/lib/agents/launch";
 import { runAgentRetryAdmissionSweep } from "@/lib/agents/retry";
@@ -31,7 +32,6 @@ import { CANONICAL_PROJECTION_CONSUMERS } from "@/lib/execution-host/events/proj
 import { projectCanonicalRuntimeObjects } from "@/lib/execution-host/events/runtime-object-projector";
 import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
 import { findRetryDisposalCommand } from "@/lib/execution-host/transports/retry-disposal-ledger";
-import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-preparation";
 import { disposeOperationalRun } from "@/lib/gc/operational-disposition";
 import { promoteNextPending } from "@/lib/scheduler";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
@@ -82,13 +82,7 @@ it("IT-EDGE-ISO-22 retains the original operational resource until the late nati
         if (!("runId" in launched)) throw new Error("Missing operational Run ID");
         const { runId } = launched;
 
-        await vi.waitFor(async () => {
-          await recoverExecutionCommands({ db, graceMs: 0 });
-          const [state] = await db.select({
-            ready: workspacePreparationReadySql(sql`${runs.id}`),
-          }).from(runs).where(eq(runs.id, runId));
-          expect(state?.ready).toBe(true);
-        }, { timeout: 15_000, interval: 150 });
+        await waitForNativeOperationalPreparation(db, runId);
 
         const [prepared] = await db.select().from(operationalWorkspaceResources)
           .where(eq(operationalWorkspaceResources.runId, runId));
@@ -105,7 +99,7 @@ it("IT-EDGE-ISO-22 retains the original operational resource until the late nati
         const before = await vi.waitUntil(async () => {
           const [run] = await db.select().from(runs).where(eq(runs.id, runId));
           return run?.operationalCleanup?.state === "retry" ? run : false;
-        }, { timeout: 10_000, interval: 100 });
+        }, { timeout: NATIVE_TRANSITION_MS, interval: 100 });
         expect(before).toMatchObject({
           status: "Done",
           operationalTerminal: { integrity: "clean", validation: "valid" },
@@ -209,7 +203,7 @@ it("IT-EDGE-ISO-22 retains the original operational resource until the late nati
       }
     },
   );
-}, 90_000);
+}, NATIVE_CASE_MS);
 
 it("T35 disposal failure cannot rewrite an accepted runResults result while operationalCleanup retries until positive release", async () => {
   await withNativeBoardHost(
@@ -253,13 +247,7 @@ it("T35 disposal failure cannot rewrite an accepted runResults result while oper
         if (!("runId" in launched)) throw new Error("Missing operational Run ID");
         const { runId } = launched;
 
-        await vi.waitFor(async () => {
-          await recoverExecutionCommands({ db, graceMs: 0 });
-          const [state] = await db.select({
-            ready: workspacePreparationReadySql(sql`${runs.id}`),
-          }).from(runs).where(eq(runs.id, runId));
-          expect(state?.ready).toBe(true);
-        }, { timeout: 15_000, interval: 150 });
+        await waitForNativeOperationalPreparation(db, runId);
 
         const [prepared] = await db.select().from(operationalWorkspaceResources)
           .where(eq(operationalWorkspaceResources.runId, runId));
@@ -274,7 +262,7 @@ it("T35 disposal failure cannot rewrite an accepted runResults result while oper
         const deferred = await vi.waitUntil(async () => {
           const [run] = await db.select().from(runs).where(eq(runs.id, runId));
           return run?.operationalCleanup?.state === "retry" ? run : false;
-        }, { timeout: 10_000, interval: 100 });
+        }, { timeout: NATIVE_TRANSITION_MS, interval: 100 });
 
         expect(releaseAttempts).toBeGreaterThanOrEqual(1);
         expect(deferred).toMatchObject({
@@ -317,7 +305,7 @@ it("T35 disposal failure cannot rewrite an accepted runResults result while oper
       }
     },
   );
-}, 90_000);
+}, NATIVE_CASE_MS);
 
 it("T35 reconciles late runtime object projection after release and lost retry disposal receipts", async () => {
   await withNativeBoardHost(
@@ -344,24 +332,20 @@ it("T35 reconciles late runtime object projection after release and lost retry d
 
       // Hold the canonical_runtime_object consumer behind a future retry deadline so
       // disposal completes and removes the workspace before runtime objects project.
+      const nextRetryAt = new Date(Date.now() + NATIVE_CASE_MS);
+
       await db.insert(executionEventConsumers).values({
         consumerName: CANONICAL_PROJECTION_CONSUMERS.runtimeObject,
         runId,
         maxAvailableSequence: -1n,
         state: "retrying",
-        nextRetryAt: new Date(Date.now() + 120_000),
+        nextRetryAt,
       }).onConflictDoUpdate({
         target: [executionEventConsumers.consumerName, executionEventConsumers.runId],
-        set: { state: "retrying", nextRetryAt: new Date(Date.now() + 120_000) },
+        set: { state: "retrying", nextRetryAt },
       });
 
-      await vi.waitFor(async () => {
-        await recoverExecutionCommands({ db, graceMs: 0 });
-        const [state] = await db.select({
-          ready: workspacePreparationReadySql(sql`${runs.id}`),
-        }).from(runs).where(eq(runs.id, runId));
-        expect(state?.ready).toBe(true);
-      }, { timeout: 15_000, interval: 150 });
+      await waitForNativeOperationalPreparation(db, runId);
 
       expect(await promoteNextPending({
         db, pool: "agent", startAgentRun: async () => {},
@@ -371,7 +355,7 @@ it("T35 reconciles late runtime object projection after release and lost retry d
       const released = await vi.waitUntil(async () => {
         const [run] = await db.select().from(runs).where(eq(runs.id, runId));
         return run?.operationalCleanup?.state === "released" ? run : false;
-      }, { timeout: 15_000, interval: 100 });
+      }, { timeout: NATIVE_TRANSITION_MS, interval: 100 });
       const evidenceIds = released.operationalCleanup?.evidenceIds ?? [];
       expect(evidenceIds.length).toBeGreaterThanOrEqual(1);
 
@@ -581,4 +565,4 @@ it("T35 reconciles late runtime object projection after release and lost retry d
       }
     },
   );
-}, 120_000);
+}, NATIVE_CASE_MS);

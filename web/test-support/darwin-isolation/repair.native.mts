@@ -24,7 +24,13 @@ import {
 } from "../../../runtime/workspace-output-verification";
 import { withNativeBoardHost } from "./board-host.mts";
 import { readCheckpointSuccessors, runWithCheckpoint } from "./checkpoint.mts";
-import { withRepairWorkerProcesses } from "./repair-worker-process.mts";
+import { NATIVE_CASE_MS, NATIVE_PREPARATION_MS, NATIVE_TRANSITION_MS } from "./native-timing.mts";
+import {
+  awaitReviewAndRecovery,
+  type RunRepairWorkers,
+  waitForRepairDriverRelease,
+  withRepairWorkerProcesses,
+} from "./repair-worker-process.mts";
 import { verifyNativeRetirement } from "./retirement.mts";
 
 import { GET as options } from "@/app/api/task-launch-intents/options/route";
@@ -514,7 +520,7 @@ it("T30 retires sealed Flow setup before author admission without exporting setu
     expect(setup.physicalRetiredAt.getTime()).toBeLessThanOrEqual(author.appliedAt.getTime());
     await expect(readFile(join(root, "repair", "private-install"))).rejects.toMatchObject({ code: "ENOENT" });
   });
-});
+}, NATIVE_CASE_MS);
 
 it("IT-ISO-09 T29 retires the probe, CLI, check and project gate before the Darwin Flow session", async () => {
   await withRepairAttempt({
@@ -591,7 +597,7 @@ it("IT-ISO-09 T29 retires the probe, CLI, check and project gate before the Darw
     }
     expect(host.launches()).toBe(1);
   });
-});
+}, NATIVE_CASE_MS);
 
 async function verifyPreAttemptGitCheckpoint(
   db: Db,
@@ -674,7 +680,10 @@ async function verifyPreAttemptGitCheckpoint(
 async function runWithLostVerificationReply(
   db: Db,
   host: NativeHost,
-  run: (observeReplay: (path: string, body: string, response: unknown) => void) => Promise<string>,
+  run: (
+    observeReplay: (path: string, body: string, response: unknown) => void,
+    waitForDrops: () => Promise<void>,
+  ) => Promise<string>,
   loss: Readonly<{
     promptOrdinal: number;
     status: "missing" | "sealed";
@@ -692,6 +701,7 @@ async function runWithLostVerificationReply(
   let pending: NonNullable<
     (typeof nodeAttempts.$inferSelect)["outputRepairSnapshot"]
   >["pendingVerification"];
+  let droppedCount = 0;
   const fault = vi
     .spyOn(globalThis, "fetch")
     .mockImplementation(async (input, init) => {
@@ -736,6 +746,7 @@ async function runWithLostVerificationReply(
         pending = attempt?.snapshot?.pendingVerification;
         await loss.beforeFirstDrop?.(handle);
       }
+      droppedCount++;
       throw new TypeError("fixture dropped the output-verification reply");
     });
 
@@ -750,10 +761,17 @@ async function runWithLostVerificationReply(
           request,
           response: WorkspaceOutputVerificationResponseSchema.parse(response),
         });
+    }, async () => {
+      await vi.waitUntil(() => droppedCount === loss.count, { timeout: NATIVE_PREPARATION_MS });
     }).then(
       (runId) => ({ runId }),
       (error: unknown) => ({ error }),
     );
+    if ("error" in completed)
+      throw new Error("Run did not recover its pending output verification", {
+        cause: completed.error,
+      });
+    expect(droppedCount).toBe(loss.count);
     const [dropped, ...replays] = observed;
 
     expect(dropped?.response).toMatchObject({
@@ -773,10 +791,6 @@ async function runWithLostVerificationReply(
       ),
     });
     expect(host.outputVerification(commandId)).toEqual(dropped.response);
-    if ("error" in completed)
-      throw new Error("Run did not recover its pending output verification", {
-        cause: completed.error,
-      });
     expect(observed).toHaveLength(loss.count + 1);
     for (const replayed of replays)
       expect(replayed).toEqual({
@@ -842,7 +856,7 @@ it("IT-EDGE-ISO-19 T16 recovers a lost sealed verification reply on the same pro
       }
     },
   );
-}, 180_000);
+}, NATIVE_CASE_MS);
 
 it("T16 resumes verification of an original missing file without retiring the protected session", async () => {
   await withRepairAttempt(deferEdit, async ({ db, host, projectId, root, run }) => {
@@ -851,6 +865,7 @@ it("T16 resumes verification of an original missing file without retiring the pr
     const replayWorkers: number[] = [];
     const resume = async (
       observeReplay: (path: string, body: string, response: unknown) => void,
+      startWorkers: RunRepairWorkers,
     ) => {
       const original = await vi.waitUntil(
         async () => {
@@ -875,7 +890,7 @@ it("T16 resumes verification of an original missing file without retiring the pr
             ? row
             : false;
         },
-        { timeout: 15_000, interval: 50 },
+        { timeout: NATIVE_TRANSITION_MS, interval: 50 },
       );
 
       expect(original.attempt.actionCompletion).toMatchObject({
@@ -889,7 +904,7 @@ it("T16 resumes verification of an original missing file without retiring the pr
       expect(host.processPhases(original.run.id)).toEqual(["registered"]);
       expect(sentPrompts.mock.calls.map(([target, envelope]) => [target, envelope.command.id]))
         .toEqual([[original.incarnation.hostSessionId, original.attempt.actionCompletion?.commandId]]);
-      await withRepairWorkerProcesses((traffic, workerPid) => {
+      await startWorkers((traffic, workerPid) => {
         if (traffic.kind === "verification") {
           const request = readWorkspaceOutputVerificationRequest(JSON.parse(traffic.body));
           const response = WorkspaceOutputVerificationResponseSchema.parse(traffic.response);
@@ -909,17 +924,7 @@ it("T16 resumes verification of an original missing file without retiring the pr
           });
         }
       }, async () => {
-        await vi.waitFor(
-          async () => {
-            const [resumed] = await db
-              .select({ status: runs.status })
-              .from(runs)
-              .where(eq(runs.id, original.run.id));
-
-            expect(resumed?.status).toBe("Review");
-          },
-          { timeout: 15_000, interval: 100 },
-        );
+        await waitForRepairDriverRelease(db, original.run.id);
       });
 
       return original;
@@ -930,22 +935,13 @@ it("T16 resumes verification of an original missing file without retiring the pr
       const runId = await runWithLostVerificationReply(
         db,
         host,
-        async (observeReplay) => {
-          const [reviewed, recovered] = await Promise.allSettled([
-            run(),
-            resume(observeReplay),
-          ]);
+        async (observeReplay, waitForDrops) => {
+          const [runId, recovered] = await withRepairWorkerProcesses((start) =>
+            awaitReviewAndRecovery(run(), waitForDrops().then(() => resume(observeReplay, start))),
+          );
 
-          if (reviewed.status === "rejected" && recovered.status === "rejected")
-            throw new AggregateError(
-              [reviewed.reason, recovered.reason],
-              "Run and verification recovery both failed",
-            );
-          if (reviewed.status === "rejected") throw reviewed.reason;
-          if (recovered.status === "rejected") throw recovered.reason;
-          original = recovered.value;
-
-          return reviewed.value;
+          original = recovered;
+          return runId;
         },
         { count: 2, promptOrdinal: 0, status: "missing" },
       );
@@ -991,7 +987,7 @@ it("T16 resumes verification of an original missing file without retiring the pr
       sentPrompts.mockRestore();
     }
   });
-}, 180_000);
+}, NATIVE_CASE_MS);
 
 it("T16 resumes a checkpointed protected Darwin Flow to repair its missing file", async () => {
   await withRepairAttempt(
@@ -1034,7 +1030,7 @@ it("T16 resumes a checkpointed protected Darwin Flow to repair its missing file"
       await verifyNativeRetirement(db, host, runId, [creates[0].id]);
     },
   );
-}, 180_000);
+}, NATIVE_CASE_MS);
 
 it("T16 repairs in a fresh protected Darwin session only after an explicit resume refusal", async () => {
   await withRepairAttempt(
@@ -1071,12 +1067,13 @@ it("T16 repairs in a fresh protected Darwin session only after an explicit resum
       ]);
     },
   );
-}, 180_000);
+}, NATIVE_CASE_MS);
 
 it("T37 recovers the repair after the verification worker is killed", async () => {
   await withRepairAttempt(deferEdit, async ({ db, host, projectId, root, run }) => {
     const recover = async (
       observeReplay: (path: string, body: string, response: unknown) => void,
+      startWorkers: RunRepairWorkers,
     ) => {
       const original = await vi.waitUntil(async () => {
         const [row] = await db
@@ -1088,7 +1085,7 @@ it("T37 recovers the repair after the verification worker is killed", async () =
           row.run.flowDriverToken === null &&
           row.attempt.outputRepairSnapshot?.pendingVerification?.promptOrdinal === 0
           ? row : false;
-      }, { timeout: 15_000, interval: 50 });
+      }, { timeout: NATIVE_TRANSITION_MS, interval: 50 });
       const pending = original.attempt.outputRepairSnapshot?.pendingVerification;
       if (!pending) throw new Error("Missing pending original verification");
       const verifications: {
@@ -1099,7 +1096,7 @@ it("T37 recovers the repair after the verification worker is killed", async () =
       }[] = [];
       const corrections: { pid: number; id: string }[] = [];
 
-      await withRepairWorkerProcesses((traffic, pid) => {
+      await startWorkers((traffic, pid) => {
         if (traffic.kind === "prompt") {
           corrections.push({ pid, id: JSON.parse(traffic.body).command.id });
           return;
@@ -1114,7 +1111,7 @@ it("T37 recovers the repair after the verification worker is killed", async () =
         });
         if (!traffic.paused) observeReplay(traffic.path, traffic.body, traffic.response);
       }, async (workers) => {
-        const captured = await vi.waitUntil(() => verifications[0], { timeout: 10_000 });
+        const captured = await vi.waitUntil(() => verifications[0], { timeout: NATIVE_TRANSITION_MS });
         expect(captured.paused).toBe(true);
         const receipt = WorkspaceOutputVerificationResponseSchema.parse(
           host.outputVerification(pending.commandId),
@@ -1135,11 +1132,7 @@ it("T37 recovers the repair after the verification worker is killed", async () =
           .returning({ token: runs.flowDriverToken });
         expect(aged).toEqual([{ token }]);
         workers.startSuccessor();
-        await vi.waitUntil(async () => {
-          const [row] = await db.select({ status: runs.status }).from(runs)
-            .where(eq(runs.id, original.run.id));
-          return row?.status === "Review";
-        }, { timeout: 10_000 });
+        await waitForRepairDriverRelease(db, original.run.id);
       }, { suspendVerification: pending.commandId });
 
       const [captured, replayed] = verifications;
@@ -1153,15 +1146,17 @@ it("T37 recovers the repair after the verification worker is killed", async () =
       expect(replayed.pid).not.toBe(captured.pid);
       return { original, replayed, corrections };
     };
-    const completed = Promise.withResolvers<Awaited<ReturnType<typeof recover>>>();
-    const runId = await runWithLostVerificationReply(db, host, async (observeReplay) => {
-      const [reviewed, recovered] = await Promise.allSettled([run(), recover(observeReplay)]);
-      if (recovered.status === "rejected") throw recovered.reason;
-      if (reviewed.status === "rejected") throw reviewed.reason;
-      completed.resolve(recovered.value);
-      return reviewed.value;
+    let recovery: Awaited<ReturnType<typeof recover>> | undefined;
+    const runId = await runWithLostVerificationReply(db, host, async (observeReplay, waitForDrops) => {
+      const [reviewed, recovered] = await withRepairWorkerProcesses((start) =>
+        awaitReviewAndRecovery(run(), waitForDrops().then(() => recover(observeReplay, start))),
+      );
+
+      recovery = recovered;
+      return reviewed;
     }, { count: 2, promptOrdinal: 0, status: "missing" });
-    const { original, replayed, corrections } = await completed.promise;
+    if (!recovery) throw new Error("Missing verification worker recovery");
+    const { original, replayed, corrections } = recovery;
     const corrected = await verifyCorrection(db, host, runId, projectId, root, {
       sessionMode: "live_reuse",
       promptOrdinal: 1,
@@ -1183,4 +1178,4 @@ it("T37 recovers the repair after the verification worker is killed", async () =
     expect(host.launches()).toBe(1);
     await verifyNativeRetirement(db, host, runId);
   });
-}, 180_000);
+}, NATIVE_CASE_MS);
