@@ -47,6 +47,7 @@ import {
 } from "@/lib/db/schema";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { readRuntimeObjectContent } from "@/lib/execution-host/runtime-objects";
+import { ADMISSIBLE_PROMPT_INCARNATION_STATES } from "@/lib/execution-host/session-binding";
 import {
   WorkspaceOutputVerificationResponseSchema,
   WorkspaceWorkloadResultSchema,
@@ -881,10 +882,13 @@ it("T16 resumes verification of an original missing file without retiring the pr
         commandId: expect.any(String),
         promptOrdinal: 0,
       });
-      expect(original.incarnation.state).toBe("active");
+      // The create ACK permits prompt reuse before session.created is projected.
+      expect(ADMISSIBLE_PROMPT_INCARNATION_STATES).toContain(original.incarnation.state);
+      expect(original.incarnation.endedAt).toBeNull();
       expect(original.incarnation.acpSessionId).toEqual(expect.any(String));
       expect(host.processPhases(original.run.id)).toEqual(["registered"]);
-      expect(sentPrompts.mock.calls).toHaveLength(1);
+      expect(sentPrompts.mock.calls.map(([target, envelope]) => [target, envelope.command.id]))
+        .toEqual([[original.incarnation.hostSessionId, original.attempt.actionCompletion?.commandId]]);
       await withRepairWorkerProcesses((traffic, workerPid) => {
         if (traffic.kind === "verification") {
           const request = readWorkspaceOutputVerificationRequest(JSON.parse(traffic.body));
