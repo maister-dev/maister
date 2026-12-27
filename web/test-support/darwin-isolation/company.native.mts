@@ -1,7 +1,7 @@
 import type { Db } from "@/lib/execution-host/db";
 
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
-import { lstat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { and, eq } from "drizzle-orm";
@@ -9,6 +9,7 @@ import { expect, it, vi } from "vitest";
 
 import { enrollmentProofBytes, parseEnrollmentInvitation } from "../../../runtime/execution-host-enrollment";
 import { withNativeBoardHost } from "./board-host.mts";
+import { NATIVE_TRANSITION_MS } from "./native-timing.mts";
 import { verifyNativeRetirement, waitForNativeRunEvents } from "./retirement.mts";
 
 import { POST as archiveRunRoute } from "@/app/api/runs/[runId]/archive/route";
@@ -22,7 +23,7 @@ import {
   companyGrants,
   executionAssignments,
   executionCommands,
-  executionHostCompanyGrants,
+  executionHostCompanyReadiness,
   executionHostInstances,
   executionHostProjectGrants,
   platformAcpRunners,
@@ -128,21 +129,11 @@ async function seedCompanySpecialistWorkspace(
       .onConflictDoNothing();
   }
 
-  const [runner] = await db
-    .select({ id: platformAcpRunners.id })
-    .from(platformAcpRunners)
-    .where(eq(platformAcpRunners.adapter, "claude"))
-    .limit(1);
-  if (runner) return { companyId, runnerId: runner.id };
-
   const runnerId = randomUUID();
-  await db
-    .insert(platformAcpRunners)
-    .values({
-      ...testPlatformRunnerRow(runnerId, "claude"),
-      model: "claude-sonnet-4-5",
-      enabled: true,
-    });
+  await db.insert(platformAcpRunners).values({
+    ...testPlatformRunnerRow(runnerId, "claude"),
+    model: "observed-model",
+  });
   return { companyId, runnerId };
 }
 
@@ -265,6 +256,12 @@ it(
           const webOrigin = "https://maister.example.test";
           vi.stubEnv("AUTH_URL", webOrigin);
           vi.stubEnv("MAISTER_API_BASE_URL", webOrigin);
+          const credentials = join(root, "company-credentials");
+          await mkdir(credentials, { mode: 0o700 });
+          await writeFile(join(credentials, "anthropic-api-key"), "fixture-claude-key\n", {
+            mode: 0o600,
+            flag: "wx",
+          });
           const pairA = await startRemoteOperationalHostPair({
             db,
             pool,
@@ -273,7 +270,11 @@ it(
             mode: "wss",
             webOrigin,
             ownerSlots: 4,
+            fixture: "mock-acp-compatibility.mjs",
+            fixtureAdapters: ["claude"],
+            fixtureArgs: ["--named-runner-access"],
             env: {
+              MAISTER_WORKLOAD_CREDENTIAL_ROOT: credentials,
               MAISTER_API_BASE_URL: webOrigin,
               MAISTER_MCP_FACADE_COMMAND: process.execPath,
               MAISTER_MCP_FACADE_ARGS: "--version",
@@ -345,15 +346,30 @@ it(
           });
 
           // 1c. Grant + ACK + readiness on Host A, then verify stale delivery ACK is refused
-          await grantAndBindCompanyHost(db, pairA, {
+          const { grantRevision } = await grantAndBindCompanyHost(db, pairA, {
             companyId,
             actorId: project.userId,
-            runnerIds: [runnerId],
+            // The WSS gateway must publish its own probe result for this runner.
+            runnerIds: [],
           });
-          const [grantOnA] = await db
-            .select()
-            .from(executionHostCompanyGrants)
-            .where(eq(executionHostCompanyGrants.hostId, pairA.hostId));
+          const readiness = await vi.waitUntil(async () => {
+            const [probe] = await db
+              .select({
+                ready: executionHostCompanyReadiness.ready,
+                reason: executionHostCompanyReadiness.reason,
+              })
+              .from(executionHostCompanyReadiness)
+              .where(
+                and(
+                  eq(executionHostCompanyReadiness.hostId, pairA.hostId),
+                  eq(executionHostCompanyReadiness.companyId, companyId),
+                  eq(executionHostCompanyReadiness.runnerId, runnerId),
+                  eq(executionHostCompanyReadiness.grantRevision, BigInt(grantRevision)),
+                ),
+              );
+            return probe;
+          }, { timeout: NATIVE_TRANSITION_MS, interval: 100 });
+          expect(readiness).toEqual({ ready: true, reason: null });
           const liveLease = await readActiveDeliveryLease(db, pairA.hostId);
           expect(liveLease).toBeTruthy();
           const staleDigest = createHash("sha256")
@@ -365,16 +381,13 @@ it(
               liveLease!,
               {
                 operation: "applyCompanyBinding",
-                arguments: [
-                  companyId,
-                  Number(grantOnA!.revision),
-                ],
+                arguments: [companyId, grantRevision],
               },
               {
                 status: 200,
                 body: {
                   applied: true,
-                  revision: Number(grantOnA!.revision),
+                  revision: grantRevision,
                   action: "install",
                   digest: staleDigest,
                 },
@@ -474,7 +487,7 @@ it(
             hostId: pairA.hostId,
             companyId,
             actorId: project.userId,
-            expectedRevision: grantOnA!.revision,
+            expectedRevision: BigInt(grantRevision),
           });
           await expect(
             recoverWorkspacePreparation(db, prepare!, pairA.transport, new Date()),
