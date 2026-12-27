@@ -1,3 +1,4 @@
+import type { CheckpointResult, CommandReceipt } from "../../contracts";
 import type { Db } from "../../db";
 
 import { mkdir, rm, writeFile } from "node:fs/promises";
@@ -66,6 +67,7 @@ import { asAssignmentId, asCommandId, asExecutionWorkspaceId } from "@/lib/execu
 import { declareCurrentTestDatabaseWriter } from "@/test-support/pg-container";
 import { createExecutionHosts } from "@/lib/execution-host/client";
 import { createReceiptRequestDigest, readTransportCommandReceipt } from "@/lib/execution-host/command-receipt";
+import { wasProvenUnsent } from "@/lib/execution-host/outbound-command-continuity";
 import { persistSessionIsolation } from "@/lib/execution-host/session-isolation";
 import { recoverExecutionCommands } from "@/lib/execution-host/recovery";
 import { claimAddressedRunStop } from "@/lib/execution-host/workspace-stop";
@@ -284,6 +286,118 @@ async function seedOutboundHostWithLease(
     },
   };
 }
+
+it("IT-HCH-05 sends a deferred question checkpoint when the HTTPS lease regains the operation", async () => {
+  const db = sharedDatabase.db;
+  const gateway = createExecutionHostWssGateway(db);
+
+  try {
+    const { hostId, sessionId, privateKey } = await seedOutboundHostWithLease(db, {
+      ownerGatewayId: randomUUID(),
+      mode: "httpsPoll",
+      effectiveOperations: ["getCommandReceipt"],
+    });
+    registerApplicationLifecycle({
+      quiesce: () => undefined,
+      drain: async () => undefined,
+      outboundExecutionHostTransport: (id) => createOutboundExecutionHostTransport(id, gateway),
+    });
+    const project = await seedProjectRow(db);
+    const runId = await seedRun(db, { projectId: project.id, runKind: "flow", status: "Running" });
+    const assignment = await db.transaction((tx) =>
+      mintAssignment(tx, { runId, hostId, reason: "launch" }),
+    );
+    const client = await createExecutionHosts({ db }).forAssignment(assignment);
+    const target = randomUUID();
+    const mainDb: Db = db;
+    const prepare = (id: string | null) => mainDb.transaction((tx) =>
+      client.prepareQuestionCheckpoint(tx, target, id),
+    );
+    const first = await prepare(null);
+
+    await expect(first.deliver()).rejects.toMatchObject({
+      details: { reason: "waiting_for_transport_capability", transport: "not_sent" },
+    });
+    await db.update(executionHostDelivery).set({
+      effectiveOperations: ["getCommandReceipt", "checkpointSession"],
+    }).where(eq(executionHostDelivery.hostId, hostId));
+
+    const poll = async (pending: Promise<void>, previousPollNonce?: string) => {
+      const receive = {
+        sessionId, generation: "1", pollNonce: randomUUID(),
+        ...(previousPollNonce ? { previousPollNonce } : {}),
+      };
+      const { frames: [frame] } = await Promise.race([
+        receiveHttpsFrames(
+          db,
+          deliveryAuthorization(receive, "receive", Date.now(), receive, privateKey),
+          receive,
+          AbortSignal.timeout(5_000),
+        ),
+        pending.then(() => {
+          throw new Error("Checkpoint completed before its relay frame");
+        }),
+      ]);
+
+      return { frame, pollNonce: receive.pollNonce };
+    };
+    const reply = async (
+      correlationId: string,
+      ...[operation, body]: ["checkpointSession", CheckpointResult] | ["getCommandReceipt", CommandReceipt]
+    ): Promise<void> => {
+      const send = {
+        sessionId,
+        generation: "1",
+        frames: [{
+          kind: "reply", sessionId, generation: "1", correlationId,
+          payload: { operation, result: { status: 200, body } },
+        }],
+      };
+
+      await acceptHttpsFrames(db, deliveryAuthorization(send, "send", Date.now(), send, privateKey), send);
+    };
+    const retry = await prepare(first.commandId);
+    const delivery = retry.deliver();
+    const { frame, pollNonce } = await poll(delivery);
+
+    expect(frame.payload).toMatchObject({
+      operation: "checkpointSession",
+      arguments: [target, { command: { id: first.commandId }, fence: { assignmentId: assignment.id } }],
+    });
+    // Recovery races the ACK. The earlier refusal is still in lastError, but
+    // this attempt has crossed the wire and must only request its receipt.
+    const [inFlight] = await db.select().from(executionCommands).where(eq(executionCommands.id, first.commandId));
+
+    expect(inFlight).toMatchObject({
+      state: "delivering", attempts: 2, transportState: "dispatching",
+      lastError: { details: { transport: "not_sent" } },
+    });
+    expect(wasProvenUnsent(inFlight)).toBe(false);
+    const recovered = await prepare(first.commandId);
+    const body = { sessionId: target, alreadyCheckpointed: false, monotonicId: 2 };
+
+    await reply(frame.correlationId, "checkpointSession", body);
+    await delivery;
+    const recovery = recovered.deliver();
+
+    const { frame: lookup } = await poll(recovery, pollNonce);
+
+    expect(lookup.payload).toEqual({ operation: "getCommandReceipt", arguments: [first.commandId] });
+    const timestamp = new Date().toISOString();
+
+    await reply(lookup.correlationId, "getCommandReceipt", {
+      commandId: first.commandId, runId, assignmentEpoch: assignment.epoch,
+      kind: "session.checkpoint", phase: "completed", httpStatus: 200,
+      receivedAt: timestamp, completedAt: timestamp, eventId: null, inflight: false, body,
+    });
+    await recovery;
+    expect(await db.select().from(executionCommands).where(eq(executionCommands.runId, runId))).toMatchObject([
+      { id: first.commandId, executionAssignmentId: assignment.id, state: "succeeded", attempts: 3 },
+    ]);
+  } finally {
+    await gateway.shutdown();
+  }
+}, 30_000);
 
 it("retires an input reservation fenced by Stop before the HTTPS relay sends it", async () => {
   const db = sharedDatabase.db;

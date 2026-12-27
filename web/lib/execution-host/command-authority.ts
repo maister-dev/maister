@@ -17,7 +17,7 @@ import { admitsBudgetExport, admitsBudgetPreservation } from "./budget-park-auth
 import { admitsRecovery } from "./workspace-recovery-authority";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { authorizedFlowPublication } from "@/lib/workbench-git/flow-publication-grant";
-import { wasProvenUnsent } from "./outbound-command-continuity";
+import { claimedAfterNonDelivery, wasProvenUnsent } from "./outbound-command-continuity";
 import {
   RetainedWorkspacePreserveSchema,
   RetainedWorkspacePublishSchema,
@@ -111,6 +111,7 @@ export function requiresOrdinaryReceipt(command: ExecutionCommand): boolean {
   return (
     commandReceiptFamily(command) === "ordinary" &&
     !wasProvenUnsent(command) &&
+    !claimedAfterNonDelivery(command) &&
     (command.attempts > 1 ||
       command.transportState === "unknown" ||
       command.transportState === "reconciliation_required")
