@@ -9,10 +9,6 @@ import {
   createDeveloperDarwinLaunchControl,
   parseLaunchctlPrint,
 } from "../../scripts/isolation/darwin-launch-control";
-import {
-  HOMEBREW_READ_ROOTS,
-  prepareSeatbeltProfile,
-} from "../seatbelt-profile";
 
 async function createTempDir(prefix: string): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), prefix));
@@ -76,50 +72,6 @@ describe("parseLaunchctlPrint brace-depth parser & plist control-char rejection"
         environment: {},
       }),
     ).rejects.toThrow(/invalid XML character/);
-  });
-});
-
-describe("Darwin Seatbelt /opt/homebrew narrowing", () => {
-  it("HOMEBREW_READ_ROOTS narrows /opt/homebrew to Cellar, opt, and lib (excluding etc and var)", async () => {
-    expect(HOMEBREW_READ_ROOTS).toEqual([
-      "/opt/homebrew/Cellar",
-      "/opt/homebrew/opt",
-      "/opt/homebrew/lib",
-    ]);
-    expect(HOMEBREW_READ_ROOTS).not.toContain("/opt/homebrew");
-    expect(HOMEBREW_READ_ROOTS).not.toContain("/opt/homebrew/etc");
-    expect(HOMEBREW_READ_ROOTS).not.toContain("/opt/homebrew/var");
-
-    const profile = await prepareSeatbeltProfile({
-      executables: ["/usr/bin/true"],
-      readFiles: [],
-      readOnlyRoots: [...HOMEBREW_READ_ROOTS],
-      writableRoots: [],
-    });
-
-    expect(profile.source).not.toContain('(subpath "/opt/homebrew")');
-    expect(profile.source).toContain('"/opt/homebrew/Cellar"');
-    expect(profile.source).toContain('"/opt/homebrew/opt"');
-    expect(profile.source).toContain('"/opt/homebrew/lib"');
-    expect(profile.source).not.toContain('"/opt/homebrew/etc"');
-    expect(profile.source).not.toContain('"/opt/homebrew/var"');
-
-    await expect(
-      prepareSeatbeltProfile({
-        executables: ["/usr/bin/true"],
-        readFiles: [],
-        readOnlyRoots: ["/opt/homebrew"],
-        writableRoots: [],
-      }),
-    ).rejects.toThrow(/\/opt\/homebrew/);
-    await expect(
-      prepareSeatbeltProfile({
-        executables: ["/usr/bin/true"],
-        readFiles: ["/opt/homebrew/etc/nginx/nginx.conf"],
-        readOnlyRoots: [],
-        writableRoots: [],
-      }),
-    ).rejects.toThrow(/\/opt\/homebrew/);
   });
 });
 

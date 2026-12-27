@@ -29,7 +29,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import Fastify, { type FastifyInstance } from "fastify";
 import pino from "pino";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import {
   EXECUTION_HOST_KEY_HEADER,
@@ -58,6 +58,7 @@ import {
 import { registerRoutes } from "../http-api";
 import { workspaceIsolationKey } from "../isolation-store";
 import { stageProjectInput } from "../managed-project-input";
+import * as offlineSession from "../offline-session-launch";
 import { applyProtectedProjectSetup } from "../project-dependency-setup";
 import { SessionRegistry } from "../registry";
 import { registerProjectRunnerCheck } from "../runner-smoke-engine";
@@ -954,6 +955,17 @@ describe("Phase 2 Milestone 2E supervisor HTTP & recovery integration", () => {
       h1,
     );
 
+    // Only the synchronous driver check sees the fixture's Darwin platform.
+    // Stop, fencing and recovery still read the actual host process identity.
+    const { assertOfflineReady } = offlineSession;
+    using readiness = vi.spyOn(offlineSession, "assertOfflineReady");
+
+    readiness.mockImplementation((...args) => {
+      using platform = vi.spyOn(process, "platform", "get");
+
+      platform.mockReturnValue("darwin");
+      assertOfflineReady(...args);
+    });
     const launchEntered1 = waitForEnteredLaunch();
     const createPromise1 = app.inject({
       method: "POST",

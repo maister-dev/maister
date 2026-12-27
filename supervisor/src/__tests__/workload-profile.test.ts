@@ -12,6 +12,7 @@ import {
 import { PROTECTED_WORKSPACE_INPUTS } from "../../../runtime/execution-host-control";
 
 import { pairedWorkloadProfile } from "../connector/channel";
+import { supportsProtectedWorkspaceInputs } from "../workspace-platform";
 import {
   currentIsolationCapability,
   describeHostProcessWorkload,
@@ -73,6 +74,8 @@ describe("workload-profile Linux driver availability", () => {
       acknowledgedThrough: null,
     };
     const release = linuxRelease();
+    // The legacy input sandbox can be present without a verified execution driver.
+    const protectedInputs = supportsProtectedWorkspaceInputs();
 
     expect(currentIsolationCapability(identity, release)).toBeUndefined();
     expect(
@@ -122,8 +125,12 @@ describe("workload-profile Linux driver availability", () => {
       expect(profile.operations).toContain("startPrompt");
       expect(profile.operations).toContain("deliverInput");
       expect(profile.operations).toContain("sendWorkspaceWorkload");
-      expect(profile.operations).not.toContain(PROTECTED_WORKSPACE_INPUTS);
-      expect(profile.operations).not.toContain(WORKSPACE_ANSWER_FILES);
+      expect(profile.operations.includes(PROTECTED_WORKSPACE_INPUTS)).toBe(
+        protectedInputs,
+      );
+      expect(profile.operations.includes(WORKSPACE_ANSWER_FILES)).toBe(
+        protectedInputs,
+      );
 
       const paired = pairedWorkloadProfile(profile, release);
 
