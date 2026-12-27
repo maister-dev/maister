@@ -1158,6 +1158,77 @@ it("IT-ROI-09 delivers workspace integrity commands identically across direct, W
   }
 }, 90_000);
 
+it("T35 serializes terminal verification behind Stop before taking the workspace lock", async () => {
+  const db = database.db;
+  const pair = await startRemoteOperationalHostPair({
+    db,
+    pool: database.pool,
+    databaseUrl: database.databaseUrl,
+    actorId: await seedActiveUser(db, { role: "admin" }),
+    mode: "direct",
+    env: { MAISTER_WORKSPACE_DIRECTORIES: JSON.stringify({ empty: tempRoot }) },
+  });
+
+  onTestFinished(() => pair.close());
+  const project = await seedProjectRow(db, { slug: "stop-verification" });
+  const ws = await prepareLiveOperationalWorkspace({
+    db,
+    sup: pair.supervisor,
+    hostId: pair.hostId,
+    hostKey: pair.hostKey,
+    projectId: project.id,
+  });
+  const limits = await loadFreshIntegrityLimitsSnapshot(db);
+  const commandId = randomUUID();
+
+  // Freeze the Stop transaction between assignment release and scheduling removal.
+  const { verification } = await db.transaction(async (tx) => {
+    await tx.select({ id: runs.id }).from(runs).where(eq(runs.id, ws.runId)).for("update");
+    await tx
+      .update(executionAssignments)
+      .set({ state: "released", endedAt: new Date(), releasedReason: "stopped" })
+      .where(eq(executionAssignments.id, ws.assignmentId));
+    const verification = Promise.allSettled([enqueueWorkspaceIntegrityVerify(db, {
+      commandId,
+      runId: ws.runId,
+      executionHostId: pair.hostId,
+      executionAssignmentId: ws.assignmentId,
+      assignmentEpoch: ws.epoch,
+      workspaceHandle: ws.workspaceHandle,
+      workspaceGeneration: 1,
+      verifyPhase: "terminal",
+      attempt: 1,
+      expectedBaselineGeneration: 1,
+      expectedBaselineDigest: "a".repeat(64),
+      limits,
+    })]);
+
+    await poll(async () => {
+      await tx.execute(sql`SELECT pg_stat_clear_snapshot()`);
+      const { rows } = await tx.execute<{ pid: number }>(sql`
+        SELECT pid FROM pg_stat_activity WHERE datname = current_database()
+          AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+      `);
+
+      return rows[0]?.pid;
+    }, 5_000, "terminal verification waiting for Stop", 25);
+    await tx
+      .update(workspaces)
+      .set({ scheduledRemovalAt: new Date() })
+      .where(eq(workspaces.runId, ws.runId));
+
+    return { verification };
+  });
+  const [outcome] = await verification;
+
+  if (outcome.status === "fulfilled") throw new Error("Terminal verification raced past Stop");
+  expect(pgErrorOf(outcome.reason)).toMatchObject({
+    code: "23514",
+    constraint: "workspace_integrity_owner_required",
+  });
+  expect(await getCommand(db, commandId)).toBeNull();
+}, 60_000);
+
 it("IT-EDGE-ROI-04 enforces retained cleanup verify authorization, rejects unclaimed released assignments, surfaces 409 CONFLICT on changed payload, and refuses unnegotiated peers", async () => {
   const supervisor = await startProfileSupervisor();
   const db = database.db as unknown as Db;

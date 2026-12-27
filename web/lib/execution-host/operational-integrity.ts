@@ -270,7 +270,7 @@ export async function enqueueWorkspaceIntegrityAdvance(
 }
 
 export async function enqueueWorkspaceIntegrityVerify(
-  tx: Pick<Db, "insert">,
+  db: Pick<Db, "transaction">,
   input: EnqueueWorkspaceIntegrityVerifyInput,
 ): Promise<{
   commandId: string;
@@ -310,18 +310,32 @@ export async function enqueueWorkspaceIntegrityVerify(
     limits: input.limits,
   };
 
-  await insertIntegrityCommand(tx, {
-    commandId,
-    runId: input.runId,
-    executionHostId: input.executionHostId,
-    executionAssignmentId: input.executionAssignmentId,
-    assignmentEpoch: input.assignmentEpoch,
-    targetSessionId: input.workspaceHandle,
-    kind: "workspace.integrity.verify",
-    payload,
-    stage: "verify",
-    verifyPhase: input.verifyPhase,
-    attempt: input.attempt,
+  await db.transaction(async (tx) => {
+    // Match finalization's Run → assignment → workspace lock order. The INSERT
+    // guard locks the workspace before PostgreSQL checks the command's FKs.
+    await tx
+      .select({ id: runs.id })
+      .from(runs)
+      .where(eq(runs.id, input.runId))
+      .for("share");
+    await tx
+      .select({ id: executionAssignments.id })
+      .from(executionAssignments)
+      .where(eq(executionAssignments.id, input.executionAssignmentId))
+      .for("share");
+    await insertIntegrityCommand(tx, {
+      commandId,
+      runId: input.runId,
+      executionHostId: input.executionHostId,
+      executionAssignmentId: input.executionAssignmentId,
+      assignmentEpoch: input.assignmentEpoch,
+      targetSessionId: input.workspaceHandle,
+      kind: "workspace.integrity.verify",
+      payload,
+      stage: "verify",
+      verifyPhase: input.verifyPhase,
+      attempt: input.attempt,
+    });
   });
 
   return { commandId, payload };
