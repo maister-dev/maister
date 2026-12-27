@@ -468,7 +468,14 @@ async function lockAgentBinding(
     assignmentId: ref.assignmentId,
   });
 
-  if (!assignment || assignment.epoch !== ref.assignmentEpoch) return null;
+  // Stop retains the active assignment until teardown is proven. The prompt
+  // settled by that teardown can no longer park or finalize the Run.
+  if (
+    !assignment ||
+    assignment.epoch !== ref.assignmentEpoch ||
+    assignment.addressedStopRequestedAt
+  )
+    return null;
   if (
     ref.variant === "initial" &&
     !["launch", "legacy_backfill"].includes(assignment.placementReason)

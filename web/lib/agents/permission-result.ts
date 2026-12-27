@@ -37,7 +37,12 @@ export async function lockAgentPermissionResult(
     assignmentId: run.executionAssignmentId,
   });
 
-  if (!assignment || assignment.placementReason !== "resume") return null;
+  if (
+    !assignment ||
+    assignment.placementReason !== "resume" ||
+    assignment.addressedStopRequestedAt
+  )
+    return null;
   const members = await tx
     .select()
     .from(hitlRequests)
