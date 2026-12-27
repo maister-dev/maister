@@ -8,8 +8,6 @@ import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { and, eq, isNull, sql } from "drizzle-orm";
@@ -17,6 +15,7 @@ import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
+import { bootExternalIsolationHost } from "@/test-support/external-isolation-host";
 import { issueUserAccessToken, issueToken } from "@/lib/tokens/issue";
 import * as schema from "@/lib/db/schema";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
@@ -3564,86 +3563,6 @@ it(
     // 6. Real host pre-checkout refusal under required isolation.
     const { mkdtemp: mkdtempFs, mkdir: mkdirFs, realpath: realpathFs } =
       await import("node:fs/promises");
-    const bootHostForPlatform = async (
-      hostRoot: string,
-      hostRunnerId: string,
-      hostRepo: string,
-    ): Promise<{
-      url: string;
-      capability: { hostKey: string; bootId: string; storeId: string };
-      launches: () => number;
-      stop: () => Promise<void>;
-    }> => {
-      if (process.platform === "darwin") {
-        const nativeHostModule = fileURLToPath(
-          new URL(
-            "../../../../../test-support/darwin-isolation/host.mts",
-            import.meta.url,
-          ),
-        );
-        const { bootNativeHost } = (await import(
-          /* @vite-ignore */ nativeHostModule
-        )) as {
-          bootNativeHost: (
-            root: string,
-            runnerId: string,
-          ) => Promise<{
-            url: string;
-            capability: { hostKey: string; bootId: string; storeId: string };
-            launches: () => number;
-            stop: () => Promise<void>;
-          }>;
-        };
-
-        return bootNativeHost(hostRoot, hostRunnerId);
-      }
-      const { startRealSupervisor } = await import(
-        "@/test-support/real-supervisor"
-      );
-      const stateDir = join(hostRoot, "db");
-      const sup = await startRealSupervisor({
-        runtimeRoot: join(hostRoot, "runtime"),
-        stateDir,
-        workspaceRoots: [join(hostRoot, "worktrees"), hostRepo],
-        fixtureAdapters: ["codex"],
-      });
-      const capResponse = await fetch(new URL("/capabilities", sup.url), {
-        headers: { "x-maister-capability-profile": "2" },
-      });
-
-      expect(capResponse.ok).toBe(true);
-      const capabilities = (await capResponse.json()) as {
-        identity: { hostKey: string; bootId: string; storeId: string };
-      };
-
-      expect(capabilities.identity).toMatchObject({
-        hostKey: expect.any(String),
-        bootId: expect.any(String),
-        storeId: expect.any(String),
-      });
-      const stateDbPath = join(stateDir, "state.sqlite");
-
-      return {
-        url: sup.url,
-        capability: capabilities.identity,
-        launches: () => {
-          const hostDb = new DatabaseSync(stateDbPath, { readOnly: true });
-
-          try {
-            const row = hostDb
-              .prepare(
-                "SELECT COUNT(*) AS count FROM command_receipts WHERE kind IN ('session.create', 'workspace.run') AND phase IN ('accepted', 'completed')",
-              )
-              .get() as { count: number };
-
-            return Number(row.count);
-          } finally {
-            hostDb.close();
-          }
-        },
-        stop: () => sup.stop(),
-      };
-    };
     const { ensurePrimaryExecutionDataPlane } = await import(
       "@/lib/execution-host/event-plane"
     );
@@ -3686,7 +3605,7 @@ it(
     vi.stubEnv("MAISTER_WORKTREES_ROOT", join(nativeRoot, "worktrees"));
     vi.stubEnv("MAISTER_RUNTIME_ROOT", join(nativeRoot, "runtime"));
 
-    const nativeHost = await bootHostForPlatform(
+    const nativeHost = await bootExternalIsolationHost(
       nativeRoot,
       nativeRunnerId,
       nativeRepo,
@@ -3701,7 +3620,7 @@ it(
       resetResolverForTests();
       vi.stubEnv(
         "MAISTER_SELECTED_EXECUTION_HOST_KEY",
-        nativeHost.capability.hostKey,
+        nativeHost.hostKey,
       );
       vi.stubEnv("MAISTER_SUPERVISOR_URL", nativeHost.url);
 

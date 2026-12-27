@@ -4,13 +4,12 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { fileURLToPath } from "node:url";
 
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
+import { bootExternalIsolationHost } from "@/test-support/external-isolation-host";
 import { renderAgentDefinition } from "@/lib/agents/definition";
 import { readBindingImpact } from "@/lib/agents/binding-review";
 import {
@@ -1890,87 +1889,6 @@ it.each(["revalidation", "selection"] as const)(
   },
 );
 
-async function bootHostForPlatform(
-  hostRoot: string,
-  hostRunnerId: string,
-  hostRepo: string,
-): Promise<{
-  url: string;
-  capability: { hostKey: string; bootId: string; storeId: string };
-  launches: () => number;
-  stop: () => Promise<void>;
-}> {
-  if (process.platform === "darwin") {
-    const nativeHostModule = fileURLToPath(
-      new URL(
-        "../../../../../test-support/darwin-isolation/host.mts",
-        import.meta.url,
-      ),
-    );
-    const { bootNativeHost } = (await import(
-      /* @vite-ignore */ nativeHostModule
-    )) as {
-      bootNativeHost: (
-        root: string,
-        runnerId: string,
-      ) => Promise<{
-        url: string;
-        capability: { hostKey: string; bootId: string; storeId: string };
-        launches: () => number;
-        stop: () => Promise<void>;
-      }>;
-    };
-
-    return bootNativeHost(hostRoot, hostRunnerId);
-  }
-  const { startRealSupervisor } = await import(
-    "@/test-support/real-supervisor"
-  );
-  const stateDir = join(hostRoot, "db");
-  const sup = await startRealSupervisor({
-    runtimeRoot: join(hostRoot, "runtime"),
-    stateDir,
-    workspaceRoots: [join(hostRoot, "worktrees"), hostRepo],
-    fixtureAdapters: ["codex"],
-  });
-  const capResponse = await fetch(new URL("/capabilities", sup.url), {
-    headers: { "x-maister-capability-profile": "2" },
-  });
-
-  expect(capResponse.ok).toBe(true);
-  const capabilities = (await capResponse.json()) as {
-    identity: { hostKey: string; bootId: string; storeId: string };
-  };
-
-  expect(capabilities.identity).toMatchObject({
-    hostKey: expect.any(String),
-    bootId: expect.any(String),
-    storeId: expect.any(String),
-  });
-  const stateDbPath = join(stateDir, "state.sqlite");
-
-  return {
-    url: sup.url,
-    capability: capabilities.identity,
-    launches: () => {
-      const hostDb = new DatabaseSync(stateDbPath, { readOnly: true });
-
-      try {
-        const row = hostDb
-          .prepare(
-            "SELECT COUNT(*) AS count FROM command_receipts WHERE kind IN ('session.create', 'workspace.run') AND phase IN ('accepted', 'completed')",
-          )
-          .get() as { count: number };
-
-        return Number(row.count);
-      } finally {
-        hostDb.close();
-      }
-    },
-    stop: () => sup.stop(),
-  };
-}
-
 it(
   "IT-EDGE-ISO-21 enforces protected standalone external launch ownership, lost-202 replay, reauthorization, cancellation, and external_workspace_review_required on a real host",
   async () => {
@@ -2151,7 +2069,7 @@ it(
     vi.stubEnv("MAISTER_WORKTREES_ROOT", join(nativeRoot, "worktrees"));
     vi.stubEnv("MAISTER_RUNTIME_ROOT", join(nativeRoot, "runtime"));
 
-    const host = await bootHostForPlatform(nativeRoot, runnerId, repo);
+    const host = await bootExternalIsolationHost(nativeRoot, runnerId, repo);
     const projection = startProjectionWorker({
       db,
       projectors: canonicalProjectors,
@@ -2165,7 +2083,7 @@ it(
       setDefaultTransportForTests(null);
       resetRegistrarStateForTests();
       resetResolverForTests();
-      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.capability.hostKey);
+      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
       vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1");
       vi.stubEnv("MAISTER_SUPERVISOR_URL", host.url);
 
@@ -2433,7 +2351,7 @@ it(
       expect((await sendLaunch(userLaunch.secret)).status).toBe(401);
       expect((await sendStop(userLaunch.secret)).status).toBe(401);
 
-      // Required isolation refuses external standalone agent launch pre-checkout on Darwin native host.
+      // Required isolation refuses external standalone agent launch before checkout on the real host.
       await db.transaction(async (tx) => {
         await tx.execute(sql`SET LOCAL maister.isolation_writer = 'v1'`);
         await tx
@@ -2654,7 +2572,7 @@ it(
     vi.stubEnv("MAISTER_WORKTREES_ROOT", join(nativeRoot, "worktrees"));
     vi.stubEnv("MAISTER_RUNTIME_ROOT", join(nativeRoot, "runtime"));
 
-    const host = await bootHostForPlatform(nativeRoot, runnerId, repo);
+    const host = await bootExternalIsolationHost(nativeRoot, runnerId, repo);
     const projection = startProjectionWorker({
       db,
       projectors: canonicalProjectors,
@@ -2668,7 +2586,7 @@ it(
       setDefaultTransportForTests(null);
       resetRegistrarStateForTests();
       resetResolverForTests();
-      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.capability.hostKey);
+      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
       vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1");
       vi.stubEnv("MAISTER_SUPERVISOR_URL", host.url);
 

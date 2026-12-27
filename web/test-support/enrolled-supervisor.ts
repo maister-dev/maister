@@ -13,7 +13,6 @@ import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 
 import { drizzle } from "drizzle-orm/node-postgres";
 
-import { CAPABILITY_PROFILE_HEADER } from "../../runtime/execution-host-address";
 import { canonicalCommandJson } from "../../runtime/command-json";
 import {
   enrollmentProofBytes,
@@ -22,12 +21,12 @@ import {
 } from "../../runtime/execution-host-enrollment";
 import { deliveryHandoverProofBytes } from "../../runtime/execution-host-http-proof";
 import { helloOfferDigest } from "../../runtime/execution-host-hello";
-import { parseExecutionHostCapabilities } from "../../runtime/structured-ask-capability";
 
 import { closeTestPool, createTestPool } from "./pg-container";
 import { probeFixtureRepository, startRealSupervisor } from "./real-supervisor";
 import { requireInvitationRedemption } from "./retained-outbound-host";
 import { git } from "./git-fixture";
+import { readFixtureSupervisorIdentity } from "./supervisor-identity";
 
 import * as schema from "@/lib/db/schema";
 import { declareWriterCapability } from "@/lib/db/writer-capability";
@@ -68,19 +67,9 @@ export async function enrollFixtureSupervisor<Host extends Pick<RealSupervisor, 
   host: Host,
   ownerId?: string,
 ) {
-  const response = await fetch(new URL("/capabilities", host.url), {
-    headers: { [CAPABILITY_PROFILE_HEADER]: "2" },
-    signal: AbortSignal.timeout(10_000),
-  });
+  const identity = await readFixtureSupervisorIdentity(host.url);
+  const { hostKey, storeId } = identity;
 
-  assert.equal(response.status, 200);
-  const parsed = parseExecutionHostCapabilities(await response.json());
-
-  assert(parsed.ok, "Invalid workload capabilities");
-  const { hostKey, storeId, bootId } = parsed.value;
-
-  assert(hostKey && storeId && bootId, "Incomplete workload identity");
-  const identity = { hostKey, storeId, bootId };
   const {
     body: { invitation, instanceOrigin },
   } = await issueInvitation(db, actorId, {

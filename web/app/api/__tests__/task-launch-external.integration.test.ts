@@ -1,12 +1,14 @@
+import type { NativeHost } from "@/test-support/darwin-isolation/host-contract.d.mts";
+
 import { randomUUID } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi, onTestFinished } from "vitest";
 
+import { bootExternalIsolationHost } from "@/test-support/external-isolation-host";
 import { POST } from "@/app/api/v1/ext/task-launch-intents/route";
 import { GET as OPTIONS } from "@/app/api/v1/ext/task-launch-intents/options/route";
 import { GET } from "@/app/api/v1/ext/task-launch-intents/[intentId]/route";
@@ -1037,74 +1039,6 @@ it("IT-EDGE-ISO-21 binds a v2 source-pending replay to its issuer and rechecks l
 it(
   "IT-EDGE-ISO-21 enforces protected external task launch ownership, lost-202 replay, reauthorization, and native retirement",
   async () => {
-    const bootHostForPlatform = async (
-      hostRoot: string,
-      runnerId: string,
-    ): Promise<{
-      url: string;
-      capability: { hostKey: string; bootId: string; storeId: string };
-      launches: () => number;
-      stop: () => Promise<void>;
-    }> => {
-      if (process.platform === "darwin") {
-        const nativeHostModule = fileURLToPath(
-          new URL(
-            "../../../test-support/darwin-isolation/host.mts",
-            import.meta.url,
-          ),
-        );
-        const { bootNativeHost } = (await import(
-          /* @vite-ignore */ nativeHostModule
-        )) as typeof import("@/test-support/darwin-isolation/host-contract.d.mts");
-
-        return bootNativeHost(hostRoot, runnerId);
-      }
-      const { startRealSupervisor } = await import(
-        "@/test-support/real-supervisor"
-      );
-      const sup = await startRealSupervisor({
-        runtimeRoot: path.join(hostRoot, "runtime"),
-        stateDir: path.join(hostRoot, "db"),
-        workspaceRoots: [path.join(hostRoot, "worktrees"), fixture.repo],
-        fixtureAdapters: ["codex"],
-      });
-      const stateDbPath = path.join(hostRoot, "db", "state.sqlite");
-      const capResponse = await fetch(new URL("/capabilities", sup.url), {
-        headers: { "x-maister-capability-profile": "2" },
-      });
-
-      expect(capResponse.ok).toBe(true);
-      const capabilities = (await capResponse.json()) as {
-        identity: { hostKey: string; bootId: string; storeId: string };
-      };
-
-      expect(capabilities.identity).toMatchObject({
-        hostKey: expect.any(String),
-        bootId: expect.any(String),
-        storeId: expect.any(String),
-      });
-
-      return {
-        url: sup.url,
-        capability: capabilities.identity,
-        launches: () => {
-          const hostDb = new DatabaseSync(stateDbPath, { readOnly: true });
-
-          try {
-            const row = hostDb
-              .prepare(
-                "SELECT COUNT(*) AS count FROM command_receipts WHERE kind IN ('session.create', 'workspace.run') AND phase IN ('accepted', 'completed')",
-              )
-              .get() as { count: number };
-
-            return Number(row.count);
-          } finally {
-            hostDb.close();
-          }
-        },
-        stop: () => sup.stop(),
-      };
-    };
     const { declareExecutionHostRegistryWriter } = await import(
       "@/lib/db/stage-d-writer-capability"
     );
@@ -1168,7 +1102,11 @@ it(
     vi.stubEnv("MAISTER_WORKTREES_ROOT", path.join(nativeRoot, "worktrees"));
     vi.stubEnv("MAISTER_RUNTIME_ROOT", path.join(nativeRoot, "runtime"));
 
-    const host = await bootHostForPlatform(nativeRoot, fixture.runnerId);
+    const host = await bootExternalIsolationHost(
+      nativeRoot,
+      fixture.runnerId,
+      fixture.repo,
+    );
     const projection = startProjectionWorker({
       db: database.db,
       projectors: canonicalProjectors,
@@ -1189,7 +1127,7 @@ it(
     try {
       resetRegistrarStateForTests();
       resetResolverForTests();
-      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.capability.hostKey);
+      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
       vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1");
       vi.stubEnv("MAISTER_SUPERVISOR_URL", host.url);
 
@@ -1685,7 +1623,7 @@ it(
         protectedSelection,
       );
 
-      if (process.platform === "darwin") {
+      if (host.native) {
         expect(
           protectedPreview.isolation.slots[0],
           JSON.stringify({
@@ -1754,12 +1692,12 @@ it(
         )) as {
           verifyNativeRetirement: (
             db: typeof database.db,
-            supervisor: typeof host,
+            supervisor: NativeHost,
             runId: string,
           ) => Promise<void>;
         };
 
-        await verifyNativeRetirement(database.db, host, protectedRunId);
+        await verifyNativeRetirement(database.db, host.native, protectedRunId);
         expect(host.launches()).toBeGreaterThanOrEqual(1);
 
         // Outside principal cannot read the protected interactive receipt (404 concealment),
