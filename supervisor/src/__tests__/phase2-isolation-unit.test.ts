@@ -73,6 +73,25 @@ describe("parseLaunchctlPrint brace-depth parser & plist control-char rejection"
       }),
     ).rejects.toThrow(/invalid XML character/);
   });
+
+  it("distinguishes an omitted resource coalition from incomplete or conflicting evidence", () => {
+    const target = "gui/501/com.maister.fixture.test";
+    const parse = (lines: string[]) => parseLaunchctlPrint(
+      [`${target} = {`, "\truns = 1", ...lines, "}", ""].join("\n"),
+      target,
+    );
+    const valid = ["\tresource coalition = {", "\t\tID = 1234", "\t}"];
+
+    expect(parse([]).coalitionId).toBeNull();
+    for (const fields of [
+      ["\tresource coalition = 1234"],
+      ["\tresource coalition = {", "\t}"],
+      ["\tresource coalition = {", "\t\tID = invalid", "\t}"],
+      ["\tresource coalition = {", "\t\tID = 1234", "\t\tID = 5678", "\t}"],
+      [...valid, ...valid],
+    ])
+      expect(() => parse(fields)).toThrow(/resource coalition/u);
+  });
 });
 
 describe("observeCommandTerminal (F14 signal vs exit 128+N distinction)", () => {

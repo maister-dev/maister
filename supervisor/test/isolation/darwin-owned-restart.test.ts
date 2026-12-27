@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { fork } from "node:child_process";
+import { execFile, fork } from "node:child_process";
 import { once } from "node:events";
 import {
   mkdir,
@@ -15,6 +15,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 import { z } from "zod";
 
@@ -332,6 +333,12 @@ for (const phase of ["accepted", "completed"] as const) {
         } else {
           assert.equal(companion, null);
         }
+        // The original launchd service must still own the coalition after exit.
+        await promisify(execFile)(observer, [
+          "service",
+          original.native_scope_key,
+          `dev.maister.isolation.fixture.${witness.executionId}`,
+        ]);
         await recoverOwnedDeveloperDarwinRetirement(recovery);
         const retired = state.isolation.get(witness.executionId);
 

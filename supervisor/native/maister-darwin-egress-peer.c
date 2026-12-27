@@ -9,6 +9,7 @@
 #include <sys/un.h>
 
 #include "maister-darwin-coalition.h"
+#include "maister-darwin-service.h"
 
 enum { ACCEPTED_FD = 3, FD_CAPACITY = 4096, PROCESS_CAPACITY = 256 };
 
@@ -191,6 +192,8 @@ static int print_monitor_identity(pid_t pid) {
 
 int main(int argc, char **argv) {
     if (getuid() == 0 || getuid() != geteuid()) return 125;
+    if (argc == 4 && strcmp(argv[1], "service") == 0)
+        return verify_service_coalition(argv[2], argv[3]);
     if (argc == 3 && strcmp(argv[1], "monitor") == 0) {
         const uint64_t pid = parse_positive(argv[2]);
         return pid > 1 && pid <= INT32_MAX ? print_monitor_identity((pid_t)pid) : 125;

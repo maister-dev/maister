@@ -245,6 +245,7 @@ async function startProbe(
         fixtureRoot,
         owned.owner.reservation.executionId,
         uid,
+        owned.gatePeerVerifier,
       )
     : undefined;
   let recoveryRecorded = false;

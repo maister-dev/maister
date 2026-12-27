@@ -53,6 +53,7 @@ export function parseLaunchctlPrint(
   let path: string | null = null;
   let runs: number | null = null;
   let coalitionId: string | null = null;
+  let hasCoalition = false;
 
   for (let index = 1; index < lines.length; index++) {
     const line = lines[index]!;
@@ -85,6 +86,11 @@ export function parseLaunchctlPrint(
       continue;
     }
 
+    if (depth === 1 && /^\s*resource coalition\b/u.test(line)) {
+      if (hasCoalition || line !== "\tresource coalition = {")
+        throw new Error("Invalid launchd resource coalition block");
+      hasCoalition = true;
+    }
     const openMatch = /^(\t+)([^=\t][^=]*) = \{$/u.exec(line);
 
     if (openMatch && openMatch[1]!.length === depth) {
@@ -115,15 +121,18 @@ export function parseLaunchctlPrint(
       continue;
     }
 
-    if (depth === 2 && currentBlock === "resource coalition") {
-      const field = /^\t\t([^=\t][^=]*) = (.*)$/u.exec(line);
+    if (depth === 2 && currentBlock === "resource coalition" && /^\s*ID\b/u.test(line)) {
+      const field = /^\t\tID = ([1-9][0-9]*)$/u.exec(line);
 
-      if (field && field[1] === "ID" && /^[1-9][0-9]*$/u.test(field[2]!))
-        coalitionId = field[2]!;
+      if (!field || coalitionId !== null)
+        throw new Error("Invalid launchd resource coalition ID");
+      coalitionId = field[1]!;
     }
   }
 
   if (depth !== 0) throw new Error("Truncated launchctl print output");
+  if (hasCoalition && coalitionId === null)
+    throw new Error("Missing launchd resource coalition ID");
 
   return { pid, exitCode, terminatingSignal, path, runs, coalitionId };
 }

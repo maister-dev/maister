@@ -15,6 +15,10 @@ import { z } from "zod";
 
 import { canonicalCommandJson } from "../../../runtime/command-json.ts";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare.ts";
+import {
+  type DarwinExecutableIdentity,
+  verifyExecutableIdentity,
+} from "../../src/darwin-executable-identity.ts";
 import { workspaceIsolationKey } from "../../src/isolation-store.ts";
 import { ProtectedSessionCreateResultSchema } from "../../src/runtime-events.ts";
 import { readHostProcessContext } from "../../src/session-process-context.ts";
@@ -46,6 +50,7 @@ type RecoveryAddress = Readonly<{
   record: string;
   label: string;
   uid: number;
+  observer: DarwinExecutableIdentity;
 }>;
 
 function refuse(): never {
@@ -58,8 +63,9 @@ export function darwinOwnedRecoveryAddress(
   root: string,
   executionId: string,
   uid: number,
+  observer: DarwinExecutableIdentity | undefined,
 ): RecoveryAddress {
-  if (!z.uuid().safeParse(executionId).success) return refuse();
+  if (!observer || !z.uuid().safeParse(executionId).success) return refuse();
 
   return {
     root,
@@ -67,6 +73,7 @@ export function darwinOwnedRecoveryAddress(
     record: join(root, `recovery.${executionId}.json`),
     label: `dev.maister.isolation.fixture.${executionId}`,
     uid,
+    observer,
   };
 }
 
@@ -83,16 +90,31 @@ export async function inspectOriginalDarwinDeveloperService(
 
   try {
     parsed = parseLaunchctlPrint(stdout, target);
-  } catch {
-    return refuse();
+  } catch (cause) {
+    throw new Error("Invalid Darwin recovery evidence from launchctl", { cause });
   }
 
-  if (
-    parsed.path !== join(address.channel, "fixture.plist") ||
-    parsed.coalitionId !== scopeKey ||
-    parsed.runs !== 1
-  )
-    return refuse();
+  if (parsed.path !== join(address.channel, "fixture.plist"))
+    throw new Error("Darwin recovery evidence has a different plist path");
+  if (parsed.runs !== 1)
+    throw new Error("Darwin recovery evidence requires one launchd run");
+  if (parsed.coalitionId === null) {
+    // Some launchctl versions omit the entire resource coalition section.
+    // Require launchd itself to confirm both the original ID and job name.
+    const { observer } = address;
+    const binary = await verifyExecutableIdentity(observer.path, observer);
+
+    try {
+      await execute(binary, ["service", scopeKey, address.label], {
+        timeout: 1000,
+        env: {},
+      });
+    } catch (cause) {
+      throw new Error("Unconfirmed Darwin recovery evidence for the native coalition", { cause });
+    }
+  } else if (parsed.coalitionId !== scopeKey) {
+    throw new Error("Darwin recovery evidence has a different coalition ID");
+  }
 
   return {
     pid: parsed.pid !== null ? pid.parse(parsed.pid) : null,

@@ -5,9 +5,13 @@
 #include <stdlib.h>
 #include <unistd.h>
 
+#include "../../native/maister-darwin-service.h"
+
 int main(int argc, char **argv) {
-    if (argc != 2 || argv[1][0] < '1' || argv[1][0] > '9' ||
-        getuid() == 0 || getuid() != geteuid()) return 125;
+    if (getuid() == 0 || getuid() != geteuid()) return 125;
+    if (argc == 4 && strcmp(argv[1], "service") == 0)
+        return verify_service_coalition(argv[2], argv[3]);
+    if (argc != 2 || argv[1][0] < '1' || argv[1][0] > '9') return 125;
     char *end;
     errno = 0;
     const uint64_t id = strtoull(argv[1], &end, 10);

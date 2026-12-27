@@ -314,6 +314,17 @@ test(
               scope.registration.witness.scopeKey,
               scope.registration.witness.scopeKey,
             ]);
+            const service = [
+              "service",
+              scope.registration.witness.scopeKey,
+              `dev.maister.isolation.fixture.${scope.registration.executionId}`,
+            ];
+
+            await execute(verifierPath, service);
+            await assert.rejects(
+              execute(verifierPath, [...service.slice(0, 2), "dev.maister.isolation.fixture.other"]),
+              { code: 1 },
+            );
             await assert.rejects(stat(control.effect), { code: "ENOENT" });
             await assert.rejects(stat(receipt), { code: "ENOENT" });
             assert.equal(bound, false);

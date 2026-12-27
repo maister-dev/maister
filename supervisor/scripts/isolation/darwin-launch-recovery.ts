@@ -126,7 +126,7 @@ export async function recoverOwnedDeveloperDarwinRetirement(
 
   if (companion) {
     await assertOriginalDeveloperDarwinOwnedRecovery(
-      darwinOwnedRecoveryAddress(root, input.executionId, uid),
+      darwinOwnedRecoveryAddress(root, input.executionId, uid, input.coalitionObserver),
       recovery.snapshot,
     );
     try {
@@ -137,6 +137,7 @@ export async function recoverOwnedDeveloperDarwinRetirement(
           root,
           facade.snapshot.executionId,
           uid,
+          input.coalitionObserver,
         );
 
         // A previous controller may have finished child cleanup before dying.
@@ -196,7 +197,7 @@ async function observeOwnedRetirement(
   coalitionObserver: DarwinExecutableIdentity,
 ): Promise<ObservedRetirement> {
   const { snapshot } = recovery;
-  const address = darwinOwnedRecoveryAddress(root, snapshot.executionId, uid);
+  const address = darwinOwnedRecoveryAddress(root, snapshot.executionId, uid, coalitionObserver);
 
   await checkDirectory(address.channel, uid);
   const scopeKey = snapshot.witness.scopeKey;

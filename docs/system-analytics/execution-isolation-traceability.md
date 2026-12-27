@@ -101,7 +101,15 @@ SHA, artifact and observed process identity. Unavailable fixtures leave an
 open result. Windows and unqualified combinations have refusal coverage only.
 The required [`execution-darwin-isolation` job](../../.github/workflows/ci.yml)
 runs the Supervisor and Web `test:isolation:darwin` suites on Intel macOS
-with Node 24 and a Docker runtime for PostgreSQL. C2 separately requires
+with Node 24 and a Docker runtime for PostgreSQL. The
+[developer launchd check](../../supervisor/scripts/isolation/darwin-owned-recovery.ts)
+requires the original plist path and a single run. If `launchctl print` omits
+the entire resource coalition section, the [native verifier](../../supervisor/native/maister-darwin-service.h)
+must confirm the original coalition ID and job name through launchd, including
+after the monitor exits. Malformed, conflicting or unverifiable evidence
+blocks authorization and retirement.
+
+C2 separately requires
 the installed system service under the workload identity. The two-machine
 release qualification also requires an independent physical host.
 
