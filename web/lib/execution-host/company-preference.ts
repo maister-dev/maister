@@ -9,6 +9,7 @@ import pino from "pino";
 import { authorizeCompanyUserAction } from "@/lib/company/authority";
 import { authorizeCompanyAdministrator } from "@/lib/company/grants";
 import { companies, executionHosts } from "@/lib/db/schema";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { MaisterError } from "@/lib/errors";
 import { isHostGrantedToCompany } from "./company-grants";
 
@@ -99,7 +100,6 @@ export async function updateCompanyHostPreferences(
   input: UpdateCompanyHostPreferencesInput,
 ): Promise<CompanyHostPreferencesDto> {
   const result = await db.transaction(async (tx) => {
-    const { takeSchedulerLock } = await import("@/lib/scheduler");
     await takeSchedulerLock(tx);
     await authorizeCompanyAdministrator(
       tx as unknown as SqlTransaction,

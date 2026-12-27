@@ -29,6 +29,7 @@ import {
 import { OperationalWorkspaceCapabilitySchema } from "../../../runtime/operational-workspace";
 import { parseCapabilityEvidenceEnvelope } from "../../../runtime/structured-ask-capability";
 import { getAdapterSupportById } from "@/lib/acp-runners/adapter-support";
+import { systemCloseActiveAssignmentsForRun } from "@/lib/assignments/service";
 import {
   executionCommands,
   executionHostEnrollments,
@@ -42,6 +43,7 @@ import { releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
 import { operationalTerminalDecision } from "./operational-completion";
 import { isAllowlistedOperationalReason } from "./operational-reason-presenter";
+import { revokeAgentRunTokensForRun } from "./tokens";
 
 export const operationalLaunchLog = pino({
   name: "agents.operational-launch",
@@ -622,13 +624,9 @@ export async function settlePendingOperationalFailureInTx(
     return { settled: false, cleanupArmed: false };
   }
 
-  const { revokeAgentRunTokensForRun } = await import("./tokens");
   await revokeAgentRunTokensForRun(run.id, tx);
   await releaseAssignmentForRun(tx, run.id, input.reason);
   if (input.closeAssignments !== false) {
-    const { systemCloseActiveAssignmentsForRun } = await import(
-      "@/lib/assignments/service"
-    );
     await systemCloseActiveAssignmentsForRun({
       db: tx,
       runId: run.id,

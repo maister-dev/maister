@@ -28,6 +28,11 @@ import {
   workspaces,
 } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import {
+  ensureLibrarianWorkspace,
+  LIBRARIAN_PROJECT_SLUG,
+} from "@/lib/librarian/workspace";
+import { ensureSpaceLibrarianWorkspace } from "@/lib/spaces/toolset";
 
 const defaultLog = pino({
   name: "execution-host",
@@ -298,8 +303,6 @@ export async function loadWorkspaceSpecInput(
       .limit(1);
 
     if (!conversation) throw missingWorkspace(runId, "librarian conversation");
-    const { ensureLibrarianWorkspace, LIBRARIAN_PROJECT_SLUG } =
-      await import("@/lib/librarian/workspace");
     const librarianWorkdir = await ensureLibrarianWorkspace(conversation.id);
 
     return {
@@ -338,10 +341,6 @@ export async function loadWorkspaceSpecInput(
       .limit(1);
 
     if (!turn) throw missingWorkspace(runId, "space discussion turn");
-    const { LIBRARIAN_PROJECT_SLUG } = await import("@/lib/librarian/workspace");
-    const { ensureSpaceLibrarianWorkspace } = await import(
-      "@/lib/spaces/toolset"
-    );
     const spaceWorkdir = await ensureSpaceLibrarianWorkspace(
       turn.discussionId,
       turn.id,

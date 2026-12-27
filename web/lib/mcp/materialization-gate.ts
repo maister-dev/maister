@@ -9,10 +9,17 @@ import {
   mcpTransportsForAdapter,
   type AdapterId,
 } from "@/lib/acp-runners/adapter-support";
+import { mapProfileToAgentArtifacts } from "@/lib/capabilities/agent-map";
+import { withBoundPlatformMcpRecords } from "@/lib/capabilities/bound-platform-mcps";
+import {
+  loadSelectableCapabilities,
+  resolveCapabilityProfile,
+} from "@/lib/capabilities/resolver";
 import { platformMcpServers } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import {
   assertOverlayAgainstSlots,
+  loadProjectMcpBindings,
   loadProjectMcpOverlays,
 } from "@/lib/mcp/binding-service";
 
@@ -331,18 +338,6 @@ export async function resolveAndAssertRequiredOperationalMcps(args: {
   if (refs.length === 0) {
     return { servers: [], bindingsByRef: new Map() };
   }
-
-  const [
-    { loadSelectableCapabilities, resolveCapabilityProfile },
-    { withBoundPlatformMcpRecords },
-    { mapProfileToAgentArtifacts },
-    { loadProjectMcpBindings },
-  ] = await Promise.all([
-    import("@/lib/capabilities/resolver"),
-    import("@/lib/capabilities/bound-platform-mcps"),
-    import("@/lib/capabilities/agent-map"),
-    import("@/lib/mcp/binding-service"),
-  ]);
 
   const [rawCatalog, mcpBindings, overlays] = await Promise.all([
     loadSelectableCapabilities(args.projectId, args.db as never),

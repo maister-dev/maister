@@ -26,7 +26,7 @@ import {
   spaceNotFound,
 } from "./access";
 import { canReadProposalRevision } from "./proposals";
-import { readConfirmedReleasePin } from "./release-review-proof";
+import { readConfirmedReleasePin } from "./release-review-pin";
 
 import {
   artifactInstances,

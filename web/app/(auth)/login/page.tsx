@@ -12,7 +12,7 @@ import {
   parseConnectComputerReturnPath,
   sanitizeRelativeRedirect,
 } from "@/lib/auth/safe-redirect";
-import { getPlatformStatus } from "@/lib/execution-host";
+import { getPlatformStatus } from "@/lib/execution-host/platform-status";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("auth");

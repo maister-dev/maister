@@ -26,7 +26,7 @@ import {
   planReviewDecisionFromSchema,
   planReviewParentFromSchema,
 } from "@/lib/flows/plan-review-view";
-import { PENDING_HITL_RUN_STATUS } from "@/lib/services/hitl";
+import { PENDING_HITL_RUN_STATUS } from "@/lib/services/hitl/types";
 import { gitPanelHref } from "@/lib/workbench-git/panel-link";
 
 type LoadedRunDetailOk = Extract<

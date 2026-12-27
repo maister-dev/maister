@@ -6,7 +6,7 @@ import { BoardRetry } from "./board-disclosure";
 
 import { requireProjectAction } from "@/lib/authz";
 import { isMaisterError } from "@/lib/errors";
-import { getPlatformStatus } from "@/lib/execution-host";
+import { getPlatformStatus } from "@/lib/execution-host/platform-status";
 import { getBoardData } from "@/lib/queries/board";
 import { NativeProjectBoard } from "@/components/board/native-project-board";
 

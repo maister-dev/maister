@@ -12,7 +12,7 @@ import {
   spaceNotFound,
 } from "./access";
 import { decodeSpaceCursor, encodeSpaceCursor } from "./http";
-import { readConfirmedReleasePin } from "./release-review-proof";
+import { readConfirmedReleasePin } from "./release-review-pin";
 import {
   readAuthorizedInitiativeAgreement,
   readCurrentReviewBasis,

@@ -15,6 +15,9 @@ import {
 import { getDb } from "@/lib/db/client";
 import { eventStreamStallSeconds } from "@/lib/instance-config";
 
+import { ensureLocalExecutionDataPlane } from "../event-plane";
+import { abortRuntimeEventConsumer } from "./consumer";
+
 export type StalledStream = {
   streamRowId: string;
   streamId: string;
@@ -301,9 +304,6 @@ export async function runEventStreamHealthSweep(
     logger?: Logger;
   } = {},
 ): Promise<StreamHealthSweepSummary> {
-  const { abortRuntimeEventConsumer } = await import("./consumer");
-  const { ensureLocalExecutionDataPlane } = await import("../event-plane");
-
   return runEventStreamHealthPass({
     db: getDb(),
     logger: input.logger,

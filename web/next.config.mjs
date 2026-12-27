@@ -40,6 +40,26 @@ const nextConfig = {
   // These server dependencies already run in Node. Bundling their module graphs
   // again for instrumentation and every route inflates dev compilation memory.
   serverExternalPackages: ["pg", "drizzle-orm", "undici", "yaml", "zod"],
+  // Production runs directly from the workspace (`next start` / `server.ts`),
+  // never `output: "standalone"`. Keep test harnesses, fixtures, and TypeScript
+  // source trees out of per-route NFT manifests so dynamic host-path helpers
+  // cannot bloat `.next/server` or build memory.
+  outputFileTracingExcludes: {
+    "*": [
+      "./e2e/**",
+      "./test-support/**",
+      "./test-fixtures/**",
+      "./**/__tests__/**",
+      "./**/*.test.*",
+      "./app/**/*.ts",
+      "./app/**/*.tsx",
+      "./components/**/*.ts",
+      "./components/**/*.tsx",
+      "./lib/**/*.ts",
+      "./lib/**/*.tsx",
+      "../mcp/**",
+    ],
+  },
   turbopack: {
     root: repoRoot,
     resolveAlias: {
@@ -91,6 +111,8 @@ export default function configForPhase(phase) {
           process.env.MAISTER_TEST_WEB_ON_DEMAND_ROUTES === "1" && {
             turbopackServerSideNestedAsyncChunking: true,
             turbopackMinify: { server: false },
+            turbopackScopeHoisting: false,
+            turbopackMangleExportNames: false,
           }),
         turbopackSourceMaps: false,
         turbopackInputSourceMaps: false,

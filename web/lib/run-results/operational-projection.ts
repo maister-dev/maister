@@ -30,7 +30,7 @@ import {
   workspaces,
 } from "@/lib/db/schema";
 import { isOperationalHostBaselineV3 } from "@/lib/agents/operational-baseline";
-import { continuationObservation } from "@/lib/agents/continuation-episode";
+import { continuationObservation } from "@/lib/agents/continuation-observation";
 import {
   currentCleanupIntegrityLimit,
   parseWorkspaceIntegrityLimit,

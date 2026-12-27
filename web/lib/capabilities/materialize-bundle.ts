@@ -255,9 +255,9 @@ export async function ensureWorktreeGitignore(
   materializedPaths: readonly string[] = [],
 ): Promise<void> {
   const root = path.resolve(worktreePath);
-  const gitignorePath = path.join(root, ".gitignore");
+  const gitignorePath = path.join(/* turbopackIgnore: true */ root, ".gitignore");
   const existing = (await pathExists(gitignorePath))
-    ? await readFile(gitignorePath, "utf8")
+    ? await readFile(/* turbopackIgnore: true */ gitignorePath, "utf8")
     : "";
   const present = new Set(existing.split("\n"));
   const requested = [

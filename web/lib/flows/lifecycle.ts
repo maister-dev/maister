@@ -680,9 +680,12 @@ async function scanRevisionAgents(
     // (M39 A4) Platform agents live at the package-root `maister-agents/`
     // (canonical) — not root `agents/` (capability subagents use
     // `capability/<id>/agents/`).
-    entries = await readdir(join(installedPath, "maister-agents"), {
-      withFileTypes: true,
-    });
+    entries = await readdir(
+      join(/* turbopackIgnore: true */ installedPath, "maister-agents"),
+      {
+        withFileTypes: true,
+      },
+    );
   } catch {
     return out; // no maister-agents/ dir
   }
@@ -693,7 +696,11 @@ async function scanRevisionAgents(
 
     try {
       const content = await readFile(
-        join(installedPath, "maister-agents", entry.name),
+        join(
+          /* turbopackIgnore: true */ installedPath,
+          "maister-agents",
+          entry.name,
+        ),
         "utf8",
       );
 

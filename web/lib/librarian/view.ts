@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, gt, inArray, or, sql } from "drizzle-orm";
 
 import { privateQuestionView, resolvedPrivateQuestionView } from "./questions";
-import { librarianTurnRef } from "./admission";
+import { librarianTurnRef } from "./turn-ref";
 import {
   readCurrentWork,
   readHistoryOwner,

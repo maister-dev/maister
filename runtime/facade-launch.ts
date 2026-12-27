@@ -34,7 +34,7 @@ export function resolveFacadeLaunch(installedEntry?: URL): {
     };
   }
 
-  const mcpDir = path.resolve(process.cwd(), "../mcp");
+  const mcpDir = path.resolve(/* turbopackIgnore: true */ process.cwd(), "../mcp");
   const distEntry = path.join(mcpDir, "dist", "main.js");
 
   if (existsSync(distEntry)) {
@@ -47,7 +47,7 @@ export function resolveFacadeLaunch(installedEntry?: URL): {
 
   for (const tsxBin of [
     path.join(mcpDir, "node_modules", ".bin", "tsx"),
-    path.resolve(process.cwd(), "..", "node_modules", ".bin", "tsx"),
+    path.resolve(/* turbopackIgnore: true */ process.cwd(), "..", "node_modules", ".bin", "tsx"),
   ]) {
     if (existsSync(tsxBin) && existsSync(srcEntry)) {
       return { command: tsxBin, args: [srcEntry, "--stdio"] };

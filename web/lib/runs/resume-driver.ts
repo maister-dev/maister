@@ -285,8 +285,6 @@ async function completeResumedNodeAndHandoff(
   queueMicrotask(() => {
     void (async () => {
       try {
-        const { runFlow } = await import("@/lib/flows/runner");
-
         await runFlow(runId, {
           db,
           completedResume: { targetStepId: resumedNodeId },
@@ -319,7 +317,6 @@ async function promoteAfterResumeTerminal(
 ): Promise<void> {
   try {
     const { promoteNextPending } = await import("@/lib/scheduler");
-    const { runFlow } = await import("@/lib/flows/runner");
 
     // RETURN the dispatch rather than `void`-ing it: the promoted turn is
     // fire-and-forget, so the try/catch below never sees it fail, and a

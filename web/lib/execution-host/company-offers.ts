@@ -14,6 +14,7 @@ import {
   users,
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { MaisterError } from "@/lib/errors";
 import { databaseNow } from "./enrollment/invitations";
 
@@ -99,7 +100,6 @@ async function withOwnedCompanyOffer(
 ): Promise<CompanyHostOfferDto> {
   const { hostId, companyId, actorId } = input;
   return db.transaction(async (tx) => {
-    const { takeSchedulerLock } = await import("@/lib/scheduler");
     await takeSchedulerLock(tx);
     const [actor] = await tx
       .select({ id: users.id, role: users.role })

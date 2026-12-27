@@ -28,6 +28,7 @@ import {
   runWaitDeliveries,
   runWaits,
 } from "@/lib/db/schema";
+import { createExecutionHosts } from "@/lib/execution-host/client";
 import {
   getNodeAttemptsForRun,
   latestAttemptByNode,
@@ -45,9 +46,7 @@ export async function observeCompletionCandidate(
   hosts?: Pick<ExecutionHosts, "forAssignment">,
 ): Promise<WorkspacePublicationSnapshot | null> {
   if (!run.executionAssignmentId || !workspace.targetBranch) return null;
-  const executionHosts =
-    hosts ??
-    (await import("@/lib/execution-host/client")).createExecutionHosts({ db });
+  const executionHosts = hosts ?? createExecutionHosts({ db });
   const client = await executionHosts.forAssignment({
     id: run.executionAssignmentId,
   });

@@ -7,7 +7,10 @@ import { readFile } from "node:fs/promises";
 import { and, eq } from "drizzle-orm";
 import pino from "pino";
 
-import { resolveInstalledAgentDefinition } from "./effective";
+import {
+  resolveEffectiveAgentDefinition,
+  resolveInstalledAgentDefinition,
+} from "./effective";
 import { resolveCompanyFlowPersona } from "./company-flow-persona";
 
 import { agentDefinitionSha256 } from "@/lib/agents/activity-snapshot";
@@ -142,8 +145,6 @@ export async function resolveFlowBoundAgent(args: {
       ? await resolveCompanyFlowPersona(_db, args.runId, args.agentId)
       : null;
 
-  const { resolveEffectiveAgentDefinition } =
-    await import("@/lib/agents/effective");
   const frozen = runRows[0]?.capabilitySet?.delivery as
     FlowDeliverySnapshot | undefined;
   const pin =

@@ -58,6 +58,7 @@ import { isMaisterErrorCode } from "@/lib/errors-core";
 import { nodeOutputMaxBytes } from "@/lib/instance-config";
 import { latestFlowQuestionAttempt } from "@/lib/execution-host/flow-question-source";
 import { checkpointInterruptionReason } from "@/lib/execution-host/checkpoint-interruption";
+import { currentFlowNodeAnswer } from "@/lib/services/flow-node-answer";
 
 export type NodePromptOwner = Readonly<{
   nodeAttemptId: string;
@@ -150,9 +151,6 @@ export async function admitNodePrompt(
   )
     throw new PromptOwnerInvariantError("node_admission_generation");
   if (resume?.kind === "node_question") {
-    const { currentFlowNodeAnswer } =
-      await import("@/lib/services/flow-node-answer");
-
     await currentFlowNodeAnswer(tx, runId, attempt.id);
   }
   await assertNodePermissionContinuation(tx, attempt, assignment);

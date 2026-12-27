@@ -42,6 +42,10 @@ import { settleUndispatchedAgentFailure } from "./create-failure";
 import { lockAgentEventClaim, withEventAllocation } from "./event-claims";
 import { launchAgentDrivenFlowRun } from "./flow-agent-launch";
 import {
+  createAgentFlowTaskLaunchSource,
+  createStandaloneAgentTaskLaunchSource,
+} from "./flow-launch-authority";
+import {
   loadAgentContext,
   resolveAgentContextExecutionPolicy,
   resolveRunnerForAgent,
@@ -98,6 +102,11 @@ import { readDraftSource } from "@/lib/execution-host/consensus-draft-workspace"
 import { executionDataPlaneModeForHost } from "@/lib/execution-host/data-plane-capabilities";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
+import {
+  acceptServerTaskLaunch,
+  serverTaskLaunchRequest,
+} from "@/lib/tasks/launch-intent";
+import { findServerTaskLaunch } from "@/lib/tasks/launch-server-source";
 import {
   effectiveTaskLaunchHostId,
   interactiveProjectPlacementPolicy,
@@ -181,14 +190,6 @@ export async function launchAgentRun(
           "Task-bound retry requires a fresh current task launch decision",
           { details: { reason: "retry_launch_upgrade_required" } },
         );
-      const {
-        createAgentFlowTaskLaunchSource,
-        createStandaloneAgentTaskLaunchSource,
-      } = await import("./flow-launch-authority");
-      const { serverTaskLaunchRequest, acceptServerTaskLaunch } =
-        await import("@/lib/tasks/launch-intent");
-      const { findServerTaskLaunch } =
-        await import("@/lib/tasks/launch-server-source");
       const sourceInput = { ...input, taskId: input.taskId };
       const source = context.effective.parsed.flow
         ? await createAgentFlowTaskLaunchSource(db, sourceInput)

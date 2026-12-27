@@ -1306,8 +1306,13 @@ compile production Web with `TURBO_TASKS_AVAILABLE_PARALLELISM=2` while the
 two-vCPU Colima guest is running. For this profile, fixture builds with
 `MAISTER_TEST_WEB_ON_DEMAND_ROUTES=1` use Turbopack nested async chunking
 on the server to reduce duplication across dynamically imported modules.
-These short-lived fixtures skip server minification. This trades a larger
-`.next/server` directory for a shorter cold build. Intel parts 2 and 3 set
+These short-lived fixtures skip server minification, scope hoisting, and
+export-name mangling (`turbopackScopeHoisting: false`,
+`turbopackMangleExportNames: false`). This trades a larger `.next/server`
+directory for a shorter, lower-memory cold build. Production builds also
+exclude test harnesses, TypeScript sources, and dynamic runtime host paths
+from per-route NFT manifests via `outputFileTracingExcludes` and
+`/* turbopackIgnore: true */`. Intel parts 2 and 3 set
 `MAISTER_TEST_ISOLATION_SERVER_ROUTES=1`. Their production Next build uses
 `--debug-build-paths` with the login probe and the Route Handler paths in
 `web/test-support/real-web.ts`. When a worker or fault case needs another

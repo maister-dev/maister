@@ -11,6 +11,7 @@ import { tokenHasScope } from "./scopes";
 
 import { externalOperations as ops } from "@/lib/db/schema";
 import { isTerminalRunStatus } from "@/lib/runs/run-status-sets";
+import { ownScratch } from "@/lib/scratch-runs/external-view";
 
 export type ExternalOperationRow = typeof ops.$inferSelect;
 
@@ -83,7 +84,6 @@ export async function reconcileScratchReceipt(
 
     if (!encoded) deps.hidden();
     const runId = decodeURIComponent(encoded);
-    const { ownScratch } = await import("@/lib/scratch-runs/external-view");
     const context = {
       actor,
       projectId: row.projectId,

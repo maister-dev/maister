@@ -44,7 +44,7 @@ import { acquireRepositoryMutationFence } from "@/lib/project-config-persistence
 import { withoutGitOwnership } from "@/lib/project-config-persistence/git-process";
 import { launchAcceptedTaskRun } from "@/lib/services/runs";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
-import { tryStartRun } from "@/lib/scheduler";
+import { promoteNextPending, tryStartRun } from "@/lib/scheduler";
 import { runFlow } from "@/lib/flows/runner";
 import { isMaisterError } from "@/lib/errors";
 import {
@@ -580,8 +580,6 @@ export async function dispatchTaskLaunchIntent(
   db: Db,
   intentId: string,
 ): Promise<TaskLaunchReceipt> {
-  const { promoteNextPending } = await import("@/lib/scheduler");
-
   const [intent] = await db
     .select({ settings: taskLaunchIntents.settingsSnapshot })
     .from(taskLaunchIntents)

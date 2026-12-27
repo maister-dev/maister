@@ -11,7 +11,7 @@ import { listMentionCandidateAgents } from "@/lib/agents/summonability";
 import { getProjectRole } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { projectMembers, users } from "@/lib/db/schema";
-import { getPlatformStatus } from "@/lib/execution-host";
+import { getPlatformStatus } from "@/lib/execution-host/platform-status";
 import { compileManifest } from "@/lib/flows/graph/compile";
 import { buildFlowNodeTooltipsFromManifest } from "@/lib/flows/graph/node-tooltips";
 import { presentationLayout } from "@/lib/flows/graph/presentation-layout";

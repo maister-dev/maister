@@ -16,8 +16,22 @@ import pino from "pino";
 
 import { assertSafeAgentMaterializationPath } from "@/lib/agents/materialization-manifest";
 import { resolveRetainedAgentMcpCatalog } from "@/lib/agents/project-instance-profile";
+import { mapProfileToAgentArtifacts } from "@/lib/capabilities/agent-map";
+import { withBoundPlatformMcpRecords } from "@/lib/capabilities/bound-platform-mcps";
+import {
+  loadSelectableCapabilities,
+  resolveCapabilityProfile,
+} from "@/lib/capabilities/resolver";
 import { capabilityImports } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import {
+  loadProjectMcpBindings,
+  loadProjectMcpOverlays,
+} from "@/lib/mcp/binding-service";
+import {
+  assertRequiredMcpServers,
+  gateAndOverlayMcpServers,
+} from "@/lib/mcp/materialization-gate";
 import { eligibleProjectImport } from "@/lib/project-dependencies/eligible-imports";
 
 const log = pino({
@@ -109,19 +123,6 @@ export async function resolveAgentProfileMcpServers(args: {
 
   if (declared.length === 0) return [];
 
-  const [
-    { loadSelectableCapabilities, resolveCapabilityProfile },
-    { withBoundPlatformMcpRecords },
-    { mapProfileToAgentArtifacts },
-    { loadProjectMcpBindings, loadProjectMcpOverlays },
-    { assertRequiredMcpServers, gateAndOverlayMcpServers },
-  ] = await Promise.all([
-    import("@/lib/capabilities/resolver"),
-    import("@/lib/capabilities/bound-platform-mcps"),
-    import("@/lib/capabilities/agent-map"),
-    import("@/lib/mcp/binding-service"),
-    import("@/lib/mcp/materialization-gate"),
-  ]);
   // ADR-130 (D5): an agent's declared capability_profile.mcps resolve through the
   // SAME binding-aware resolver as flows/scratch — one resolution path.
   const mcpBindings = await loadProjectMcpBindings(args.projectId, db);

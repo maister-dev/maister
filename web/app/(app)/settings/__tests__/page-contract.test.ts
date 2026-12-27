@@ -58,8 +58,8 @@ vi.mock("@/lib/instance-config", () => ({
 }));
 
 // ADR-166 T4.6 + ADR-224: the settings page reads fresh host diagnostics
-// through the execution-host barrel (`getFreshPlatformDiagnostics`).
-vi.mock("@/lib/execution-host", () => ({
+// through the execution-host platform-status seam (`getFreshPlatformDiagnostics`).
+vi.mock("@/lib/execution-host/platform-status", () => ({
   getFreshPlatformDiagnostics: checkSupervisorDiagnosticsMock,
 }));
 

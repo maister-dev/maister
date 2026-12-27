@@ -105,27 +105,4 @@ export async function promoteNextLibrarianTurn(
   return { promotedRunId: promoted.runId };
 }
 
-/** 1-based position of an admitted turn waiting for a pool slot. */
-export async function librarianPoolQueuePosition(
-  db: Db,
-  turnId: string,
-): Promise<number | null> {
-  const waiting = await db
-    .select({ turnId: librarianTurns.id })
-    .from(librarianTurns)
-    .innerJoin(
-      librarianConversations,
-      eq(librarianConversations.id, librarianTurns.conversationId),
-    )
-    .innerJoin(runs, eq(runs.id, librarianConversations.runId))
-    .where(
-      and(
-        eq(librarianTurns.status, "admitted"),
-        inArray(runs.status, ["Pending", "NeedsInputIdle"]),
-      ),
-    )
-    .orderBy(asc(librarianTurns.admittedAt), asc(librarianTurns.id));
-  const index = waiting.findIndex((row) => row.turnId === turnId);
-
-  return index < 0 ? null : index + 1;
-}
+export { librarianPoolQueuePosition } from "./turn-ref";

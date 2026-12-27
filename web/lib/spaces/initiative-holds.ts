@@ -4,7 +4,7 @@ import type { SpaceDb } from "./access";
 
 import { sql } from "drizzle-orm";
 
-import { releaseObservationLifetimeMs } from "./release-review-proof";
+import { releaseObservationLifetimeMs } from "./release-review-pin";
 
 export async function recordReviewReturn(
   tx: SpaceDb,

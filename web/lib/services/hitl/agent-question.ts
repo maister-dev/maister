@@ -16,6 +16,7 @@ import {
   answerAssignmentQuestion,
   answerAssignmentQuestionToken,
 } from "../assignment-question-response";
+import { answerFlowNodeQuestion } from "../flow-node-answer";
 import { acceptedAnswer } from "../hitl-answer-receipt";
 import { bindAnswerContinuation } from "../hitl-continuation";
 import { claimStructuredAskMedia } from "../hitl-media-claim";
@@ -625,7 +626,6 @@ export async function dispatchFlowOrSpecialistAgentQuestion(params: {
       bodyKeys,
       "Submit response with an optional additional note",
     );
-    const { answerFlowNodeQuestion } = await import("../flow-node-answer");
 
     try {
       const result = await answerFlowNodeQuestion(

@@ -9,7 +9,7 @@ import { and, asc, eq, inArray, isNotNull, lte, or, sql } from "drizzle-orm";
 import pino, { type Logger } from "pino";
 
 import { executionHosts as defaultExecutionHosts } from "./client";
-import { getAssignmentById } from "./assignments";
+import { getAssignmentById } from "./assignment-queries";
 import {
   abandonedScratchAttachment,
   evaluateRuntimeObjectHold,

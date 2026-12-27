@@ -25,6 +25,7 @@ import { getCommand } from "@/lib/execution-host/commands";
 import { requireLegacyWorkspacePaths } from "@/lib/execution-host/legacy-workspace";
 import { RetainedWorkspacePublishSchema } from "@/lib/execution-host/workspace-prepare-schema";
 import { commitsFromSnapshot } from "@/lib/runs/execution-policy";
+import { syncRunTarget } from "@/lib/runs/sync-target";
 import { defaultPublicationRemote } from "@/lib/workbench-git/publication";
 import {
   deliveryHistoryStats,
@@ -228,7 +229,6 @@ export async function delegateRebaseConflictToSync(args: {
 
     if (!pinned.priorTarget) throw conflictError;
 
-    const { syncRunTarget } = await import("@/lib/runs/sync-target");
     const result = await syncRunTarget({
       db,
       runId,
@@ -261,7 +261,6 @@ export async function delegateRebaseConflictToSync(args: {
   // SYNC lifecycle claim.
   await markPromotionFailed(db, claim.workspace.id, claim.attemptId);
 
-  const { syncRunTarget } = await import("@/lib/runs/sync-target");
   const sync = await syncRunTarget({
     runId,
     strategy: "rebase",

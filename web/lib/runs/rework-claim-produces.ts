@@ -510,7 +510,7 @@ export async function captureReworkProducedFiles(
           spec.path,
           spec.id,
         );
-        const content = await readFile(wtFile);
+        const content = await readFile(/* turbopackIgnore: true */ wtFile);
         const sha256 = createHash("sha256").update(content).digest("hex");
         const sizeBytes = content.byteLength;
 
@@ -537,7 +537,7 @@ export async function captureReworkProducedFiles(
       );
 
       if (runDirFile !== null) {
-        const content = await readFile(runDirFile);
+        const content = await readFile(/* turbopackIgnore: true */ runDirFile);
         const sha256 = createHash("sha256").update(content).digest("hex");
         const sizeBytes = content.byteLength;
 

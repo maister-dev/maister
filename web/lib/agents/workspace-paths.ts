@@ -4,12 +4,12 @@ import path from "node:path";
 import { worktreesRoot } from "@/lib/instance-config";
 
 export function agentWorkdirPath(projectSlug: string, runId: string): string {
-  return path.join(worktreesRoot(), projectSlug, runId);
+  return path.join(/* turbopackIgnore: true */ worktreesRoot(), projectSlug, runId);
 }
 
 /** Project-owned directory for shared checkouts and their allocation mutex. */
 export function sharedAgentWorktreesDirectory(projectSlug: string): string {
-  return path.join(worktreesRoot(), projectSlug, "agents");
+  return path.join(/* turbopackIgnore: true */ worktreesRoot(), projectSlug, "agents");
 }
 
 /** Shared writable checkout for the existing orchestrator tree root. */
@@ -17,7 +17,10 @@ export function sharedAgentWorktreePath(
   projectSlug: string,
   rootRunId: string,
 ): string {
-  return path.join(sharedAgentWorktreesDirectory(projectSlug), rootRunId);
+  return path.join(
+    /* turbopackIgnore: true */ sharedAgentWorktreesDirectory(projectSlug),
+    rootRunId,
+  );
 }
 
 /** Ephemeral read-only checkout pinned to the trigger-derived reference. */
@@ -25,7 +28,11 @@ export function agentReadOnlyWorkdirPath(
   projectSlug: string,
   runId: string,
 ): string {
-  return path.join(worktreesRoot(), projectSlug, `${runId}-ro`);
+  return path.join(
+    /* turbopackIgnore: true */ worktreesRoot(),
+    projectSlug,
+    `${runId}-ro`,
+  );
 }
 
 /** Mutable native adapter homes are outside the operational source checkout. */
@@ -33,7 +40,11 @@ export function operationalAgentRuntimePath(
   projectSlug: string,
   runId: string,
 ): string {
-  return path.join(worktreesRoot(), projectSlug, `${runId}-runtime`);
+  return path.join(
+    /* turbopackIgnore: true */ worktreesRoot(),
+    projectSlug,
+    `${runId}-runtime`,
+  );
 }
 
 /** Opaque company/run identities cannot escape or alias a project run directory. */
@@ -45,7 +56,7 @@ export function companyAgentWorkdirPath(
     .update(JSON.stringify([companyId, runId]))
     .digest("hex");
 
-  return path.join(worktreesRoot(), ".company", owner);
+  return path.join(/* turbopackIgnore: true */ worktreesRoot(), ".company", owner);
 }
 
 /** Mutable adapter state remains separate from the company's source witness. */

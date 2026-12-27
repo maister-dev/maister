@@ -76,7 +76,16 @@ import { sweepOperationalDispositions } from "@/lib/gc/operational-disposition";
 import { sweepTaskLaunchPreparationCleanup } from "@/lib/tasks/launch-preparation-cleanup";
 import { recoverInterruptedStandOperations } from "@/lib/stand-operations/recovery-sweep";
 import { sweepHostBrowserAuthorization } from "@/lib/execution-host/enrollment/browser-limits";
-import { stopRunForUser } from "@/lib/runs/stop";
+import { runLibrarianRetention } from "@/lib/librarian/retention";
+import { sweepNotificationDeliveryRetention } from "@/lib/notifications/delivery-retention";
+import { runFlowPrConflictSweep } from "@/lib/runs/flow-pr-conflict";
+import {
+  recoverAddressedAgentStop,
+  recoverAddressedFlowStop,
+  recoverAddressedScratchStop,
+  stopRunForUser,
+} from "@/lib/runs/stop";
+import { sweepExpiredScratchInputDrafts } from "@/lib/scratch-runs/external-input-sweep";
 import { reconcileAssignmentCancellations } from "@/lib/specialist-assignments/controls";
 import { runWaitDeadlineSweep } from "@/lib/scheduler/handlers/wait-deadline";
 import { reconcileProductArtifactPublications } from "@/lib/product-workspace/artifact-publication";
@@ -451,8 +460,6 @@ export async function runSystemSweep(
   }
 
   try {
-    const { sweepExpiredScratchInputDrafts } =
-      await import("@/lib/scratch-runs/external-input-sweep");
     const scratchDrafts = await sweepExpiredScratchInputDrafts(getDb());
 
     if (scratchDrafts.expired > 0 || scratchDrafts.pruned > 0) {
@@ -473,8 +480,6 @@ export async function runSystemSweep(
   }
 
   try {
-    const { sweepNotificationDeliveryRetention } =
-      await import("@/lib/notifications/delivery-retention");
     const notifications = await sweepNotificationDeliveryRetention(getDb());
 
     if (notifications.receiptsDeleted > 0 || notifications.reviewsDeleted > 0) {
@@ -620,9 +625,6 @@ export async function runSystemSweep(
   }
 
   try {
-    const { runFlowPrConflictSweep } =
-      await import("@/lib/runs/flow-pr-conflict");
-
     await runFlowPrConflictSweep({ db: getDb() });
   } catch (err) {
     const message = errorMessage(err);
@@ -662,8 +664,6 @@ export async function runSystemSweep(
   }
 
   try {
-    const { runLibrarianRetention } = await import("@/lib/librarian/retention");
-
     librarianRetention = await runLibrarianRetention();
   } catch (err) {
     const message = errorMessage(err);
@@ -730,11 +730,6 @@ export async function runSystemSweep(
   try {
     executionHost = await executionCommandReconcilePass();
     errors.push(...executionHost.commands.errors);
-    const {
-      recoverAddressedAgentStop,
-      recoverAddressedFlowStop,
-      recoverAddressedScratchStop,
-    } = await import("@/lib/runs/stop");
 
     try {
       await recoverAddressedFlowStop(getDb());

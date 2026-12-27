@@ -57,7 +57,7 @@ import {
 import {
   getPlatformDiagnostics,
   getPlatformStatus,
-} from "@/lib/execution-host";
+} from "@/lib/execution-host/platform-status";
 
 function initialsOf(name: string | null, email: string | null): string {
   const source = (name ?? email ?? "?").trim();

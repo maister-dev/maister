@@ -24,6 +24,7 @@ import {
   authorizeGatePermissionResult,
   authorizeGatePermissionContinuation,
 } from "@/lib/flows/graph/gate-permission-resume";
+import { endActiveTakeover } from "@/lib/flows/graph/ledger";
 import { RELEASED_LIFECYCLE_CLAIM } from "@/lib/runs/lifecycle-claim";
 import { CRASH_RECOVER_BUDGET_RESET } from "@/lib/runs/crash-recover";
 import { currentBudgetTermination } from "@/lib/runs/budget-termination";
@@ -1436,7 +1437,6 @@ export async function releaseHumanWorking(
   opts: StateTransitionOptions = {},
 ): Promise<StateTransitionResult> {
   const db = opts.db ?? getDb();
-  const { endActiveTakeover } = await import("@/lib/flows/graph/ledger");
 
   const released: boolean = await db.transaction(async (tx: Db) => {
     const rows = await tx

@@ -19,7 +19,14 @@ import { assertWorkspaceRemovalAllowed, loadLifecycleContext } from "./context";
 import { db } from "./db";
 import { cascadeOrchestratorIfNeeded } from "./orchestrator-cascade";
 
-import { createExecutionHosts } from "@/lib/execution-host";
+import {
+  requireActiveSession,
+  requireActiveUserById,
+  requireProjectAction,
+  requireProjectActionForUser,
+} from "@/lib/authz";
+import { cleanupRunMaterializations } from "@/lib/capabilities/cleanup";
+import { createExecutionHosts } from "@/lib/execution-host/client";
 import { preserveWorktree } from "@/lib/gc/preserve";
 import { worktreesRoot } from "@/lib/instance-config";
 import { promoteNextPending } from "@/lib/scheduler";
@@ -81,13 +88,9 @@ export function workbenchLifecycleDepsForUser(
       return stopScratchWorkbench(runId, { userId });
     },
     requireActiveSession: async () => {
-      const { requireActiveUserById } = await import("@/lib/authz");
-
       return { id: (await requireActiveUserById(userId)).id };
     },
     authorize: async (projectId, action) => {
-      const { requireProjectActionForUser } = await import("@/lib/authz");
-
       await requireProjectActionForUser(userId, projectId, action);
     },
     authorizeRun: async (runId, _projectId, action) => {
@@ -101,15 +104,12 @@ export function workbenchLifecycleDepsForUser(
 export function defaultWorkbenchLifecycleDeps(): WorkbenchLifecycleDeps {
   return {
     requireActiveSession: async () => {
-      const { requireActiveSession } = await import("@/lib/authz");
       const user = await requireActiveSession();
 
       return { id: user.id };
     },
     loadContext: loadLifecycleContext,
     authorize: async (projectId, action) => {
-      const { requireProjectAction } = await import("@/lib/authz");
-
       await requireProjectAction(projectId, action);
     },
     authorizeRun: async (runId, _projectId, action, viewerUserId) => {
@@ -145,9 +145,6 @@ export function defaultWorkbenchLifecycleDeps(): WorkbenchLifecycleDeps {
       });
     },
     cleanupAgentMaterializations: async ({ runId, worktreePath }) => {
-      const { cleanupRunMaterializations } =
-        await import("@/lib/capabilities/cleanup");
-
       await cleanupRunMaterializations({
         runId,
         worktreePath,

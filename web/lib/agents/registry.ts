@@ -74,9 +74,12 @@ async function listAgentFileStems(installedPath: string): Promise<string[]> {
     // `maister-agents/` — distinct from capability subagents
     // (`capability/<id>/agents/`). Scanned off `package_installs.installed_path`
     // (the package root), never a member flow revision's per-flow cache dir.
-    entries = await readdir(join(installedPath, "maister-agents"), {
-      withFileTypes: true,
-    });
+    entries = await readdir(
+      join(/* turbopackIgnore: true */ installedPath, "maister-agents"),
+      {
+        withFileTypes: true,
+      },
+    );
   } catch (err) {
     if (
       typeof err === "object" &&
@@ -219,7 +222,7 @@ export async function registerPackageAgents(
 
   for (const stem of stems) {
     const sourcePath = join(
-      install.installedPath,
+      /* turbopackIgnore: true */ install.installedPath,
       "maister-agents",
       `${stem}.md`,
     );

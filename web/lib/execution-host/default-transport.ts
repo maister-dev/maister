@@ -6,7 +6,7 @@ import type { Db } from "./db";
 import { createLocalDirectTransport } from "./transports/local-direct";
 import { configuredAdditionalExecutionEndpoints, configuredExecutionEndpointForHost } from "./selected-endpoint";
 import { getHostById } from "./hosts";
-import { getAssignmentById } from "./assignments";
+import { getAssignmentById } from "./assignment-queries";
 
 import { configuredEventStreamLagAgeMs } from "@/lib/instance-config";
 import { MaisterError } from "@/lib/errors";

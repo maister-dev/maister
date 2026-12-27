@@ -52,6 +52,7 @@ import {
   wasProvenUnsent,
 } from "./outbound-command-continuity";
 import { hostForAssignment } from "./resolver";
+import { runEventWakeBus } from "./events/run-wake";
 import { assertWorkspaceRunAuthority } from "./workspace-input-authority";
 import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
 import {
@@ -596,11 +597,7 @@ export async function recoverWorkspacePreparation(
           }
         });
         if (settledPending) {
-          const [{ runEventWakeBus }, { promoteNextPending }] =
-            await Promise.all([
-              import("./events/run-wake"),
-              import("@/lib/scheduler"),
-            ]);
+          const { promoteNextPending } = await import("@/lib/scheduler");
           runEventWakeBus.wake(command.runId);
           runEventWakeBus.wakeLaunchSource();
           try {

@@ -11,7 +11,7 @@ import FileTree from "@/components/workbench/file-tree";
 import RunDiff from "@/components/workbench/run-diff";
 import { RunResultsAndChecksView } from "@/components/workbench/run-results-and-checks";
 import { WorkbenchPanel } from "@/components/workbench/workbench-panel";
-import { PENDING_HITL_RUN_STATUS } from "@/lib/services/hitl";
+import { PENDING_HITL_RUN_STATUS } from "@/lib/services/hitl/types";
 import { gitPanelHref } from "@/lib/workbench-git/panel-link";
 
 type LoadedRunDetailOk = Extract<

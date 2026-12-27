@@ -163,7 +163,7 @@ function workspaceBundleCollector() {
     index: number,
   ): Promise<void> => {
     for (const tree of ["skills", "agents"] as const) {
-      const source = path.join(installedPath, tree);
+      const source = path.join(/* turbopackIgnore: true */ installedPath, tree);
       try {
         await lstat(source);
       } catch (error) {

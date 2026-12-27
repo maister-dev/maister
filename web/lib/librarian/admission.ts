@@ -26,10 +26,10 @@ import {
 import { claimLibrarianResumeInTransaction } from "./park";
 import {
   dispatchLibrarianTurn,
-  librarianPoolQueuePosition,
   type LibrarianTurnStarter,
 } from "./pool";
 import { availabilityRefusal, readLibrarianSettings } from "./settings";
+import { librarianTurnRef, type LibrarianTurnRef } from "./turn-ref";
 
 import { insertDialogueAttachments } from "@/lib/attachments/dialogue-attachments";
 import { snapshotRunner } from "@/lib/acp-runners/resolve";
@@ -57,11 +57,7 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-export type LibrarianTurnRef = {
-  id: string;
-  status: LibrarianTurnRow["status"];
-  queuePosition: number | null;
-};
+export type { LibrarianTurnRef };
 
 export type SubmitOwnerMessageResult = {
   deduped: boolean;
@@ -330,44 +326,6 @@ export async function admitNextTurnInTransaction(
   };
 }
 
-async function turnRefFor(
-  db: Db,
-  turn: Pick<LibrarianTurnRow, "id" | "status" | "conversationId"> | null,
-): Promise<LibrarianTurnRef | null> {
-  if (!turn) return null;
-  if (turn.status === "queued") {
-    const queued = await db
-      .select({ id: librarianTurns.id })
-      .from(librarianTurns)
-      .innerJoin(
-        librarianMessages,
-        eq(librarianMessages.id, librarianTurns.messageId),
-      )
-      .where(
-        and(
-          eq(librarianTurns.conversationId, turn.conversationId),
-          eq(librarianTurns.status, "queued"),
-        ),
-      )
-      .orderBy(asc(librarianMessages.seq));
-    const index = queued.findIndex((row) => row.id === turn.id);
-
-    return {
-      id: turn.id,
-      status: turn.status,
-      queuePosition: index < 0 ? null : index + 1,
-    };
-  }
-  if (turn.status === "admitted")
-    return {
-      id: turn.id,
-      status: turn.status,
-      queuePosition: await librarianPoolQueuePosition(db, turn.id),
-    };
-
-  return { id: turn.id, status: turn.status, queuePosition: null };
-}
-
 async function turnForMessage(
   db: Db,
   messageId: string,
@@ -531,7 +489,7 @@ export async function submitOwnerMessage(
   return {
     deduped: outcome.deduped,
     message: outcome.message,
-    turn: await turnRefFor(db, turn),
+    turn: await librarianTurnRef(db, turn),
   };
 }
 
@@ -585,4 +543,4 @@ export async function admitNextLibrarianTurn(
   return admitted;
 }
 
-export { turnRefFor as librarianTurnRef };
+export { librarianTurnRef };

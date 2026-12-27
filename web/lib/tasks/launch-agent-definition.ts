@@ -97,7 +97,7 @@ export async function pinnedTaskAgentDefinition(
   if (retryDigest(install.manifest) !== input.manifestDigest)
     throw launchRefusal("launch_agent_package_changed", "PRECONDITION");
   const sourcePath = path.join(
-    install.installedPath,
+    /* turbopackIgnore: true */ install.installedPath,
     "maister-agents",
     `${stem}.md`,
   );
@@ -198,7 +198,7 @@ export async function captureTaskAgentDefinition(input: Readonly<{
   const ownedDirectory = await assertManagedCapturePath(directory);
   const captureDirectory = await mkdtemp(path.join(ownedDirectory, "package-"));
   const capturedPath = await assertManagedCapturePath(
-    path.join(captureDirectory, "source"),
+    path.join(/* turbopackIgnore: true */ captureDirectory, "source"),
   );
   const assertCurrentPath = async (): Promise<void> => {
     await assertManagedCapturePath(capturedPath);
@@ -224,11 +224,15 @@ export async function captureTaskAgentDefinition(input: Readonly<{
     for (const capability of definition.manifest?.spec?.capabilities ?? []) {
       for (const kind of ["skills", "agents"])
         await assertCapturedProjectionSymlinks(capturedPath, links, [
-          path.join(capability.path, kind),
+          path.join(/* turbopackIgnore: true */ capability.path, kind),
         ]);
     }
     const { stem } = splitQualifiedAgentId(agentId);
-    const sourcePath = path.join(capturedPath, "maister-agents", `${stem}.md`);
+    const sourcePath = path.join(
+      /* turbopackIgnore: true */ capturedPath,
+      "maister-agents",
+      `${stem}.md`,
+    );
     const parsed = parseAgentDefinition(
       agentId,
       await readTaskAgentDefinitionSource(sourcePath),

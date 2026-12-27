@@ -113,7 +113,7 @@ vi.mock("@/lib/queries/readiness", () => ({
   getFlowRunVerification: getFlowRunVerificationMock,
   getRunReadiness: vi.fn(),
 }));
-vi.mock("@/lib/local-packages/versions", () => ({
+vi.mock("@/lib/local-packages/provenance", () => ({
   getRunPackageProvenance: getRunPackageProvenanceMock,
 }));
 vi.mock("@/lib/runs/peek-read-model", () => ({

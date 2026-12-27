@@ -25,6 +25,7 @@ import { and, eq, isNotNull } from "drizzle-orm";
 import { launchRefusal, taskLaunchSelectedConfiguration } from "@/lib/tasks/launch-refusal";
 import { loadTaskQualificationInput } from "./qualification";
 import { captureConcurrentTaskLaunchRelaunchSource } from "./launch-continuation";
+import { assertStoredTaskLaunchServerSource } from "./launch-server-source";
 
 import {
   resolveAgentContextExecutionPolicy,
@@ -467,9 +468,6 @@ export async function resolveServerAgentTaskLaunchSettings(
       source.agentWorkspace !== selection.workspace)
   )
     throw launchRefusal("launch_source_changed", "PRECONDITION");
-  const { assertStoredTaskLaunchServerSource } =
-    await import("./launch-server-source");
-
   await assertStoredTaskLaunchServerSource(db, source);
 
   const settings = await resolveAgentTaskLaunchSettingsForTrigger(

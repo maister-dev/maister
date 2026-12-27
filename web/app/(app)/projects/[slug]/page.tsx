@@ -90,7 +90,7 @@ import { automationListKindSchema } from "@/lib/scheduled-launches/automation-li
 import { listProjectAutomations } from "@/lib/scheduled-launches/queries";
 import { OPERATIONAL_SAFE_REASONS } from "@/lib/agents/operational-reason-presenter";
 import { listTaskDTOs } from "@/lib/services/tasks";
-import { getPlatformStatus } from "@/lib/execution-host";
+import { getPlatformStatus } from "@/lib/execution-host/platform-status";
 import { listTokenAudit, TOKEN_AUDIT_PAGE_SIZE } from "@/lib/tokens/audit-list";
 import { listTokens } from "@/lib/tokens/list";
 import { getProjectSpaceOriginContext } from "@/lib/spaces/overview";

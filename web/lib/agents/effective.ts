@@ -185,7 +185,7 @@ async function readInstalledAgentDefinition(
   }
 
   const sourcePath = join(
-    install.installedPath,
+    /* turbopackIgnore: true */ install.installedPath,
     "maister-agents",
     `${stem}.md`,
   );

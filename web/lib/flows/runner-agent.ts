@@ -33,7 +33,25 @@ import pino from "pino";
 
 import { acpContextFailureReason } from "../../../runtime/acp-context-failure";
 
+import {
+  attestAddressedFlowPersona,
+  readAddressedFlowPersona,
+} from "@/lib/agents/addressed-flow-persona";
 import { agentFacadeMcpServerForRun } from "@/lib/agents/facade-mcp";
+import { resolveFlowBoundAgent } from "@/lib/agents/flow-binding";
+import {
+  issueFlowQuestionNodeToken,
+  issueProjectVaultNodeToken,
+} from "@/lib/agents/tokens";
+import { admitFacadeServer } from "./enforcement-profile";
+import { currentFlowNodeAnswer } from "@/lib/services/flow-node-answer";
+import {
+  assertFlowQuestionMedia,
+  assertPackageAnswerMedia,
+  prepareFlowQuestionMedia,
+  preparePackageAnswerMedia,
+} from "@/lib/services/flow-question-media-delivery";
+import { readMediaQuestionVersion } from "@/lib/services/structured-ask-media";
 import { PERMISSION_RESUME_PROMPT } from "./graph/permission-resume";
 import {
   recordDispatchedPrompt,
@@ -1560,8 +1578,6 @@ async function resolveFlowRolePrompt(
   const agentId = ctx.agentBinding?.id ?? ctx.runPersonaAgentId;
 
   if (!ctx.worktreePath && agentId) {
-    const { attestAddressedFlowPersona, readAddressedFlowPersona } =
-      await import("@/lib/agents/addressed-flow-persona");
     const persona = await readAddressedFlowPersona(
       ctx.db,
       ctx.runId,
@@ -1589,7 +1605,6 @@ async function resolveFlowRolePrompt(
   // materialized into .claude/agents/ for Claude self-delegation
   // (mode=subagent; the inline prompt stays the driver).
   if (ctx.agentBinding) {
-    const { resolveFlowBoundAgent } = await import("@/lib/agents/flow-binding");
     const bound = await resolveFlowBoundAgent({
       agentId: ctx.agentBinding.id,
       runId: ctx.runId,
@@ -1609,7 +1624,6 @@ async function resolveFlowRolePrompt(
     // node keeps its own task prompt (order persona-then-task). The driving
     // agent is launched by its own trigger and need not declare the "flow"
     // trigger, so that check is skipped; launch validates mode=session.
-    const { resolveFlowBoundAgent } = await import("@/lib/agents/flow-binding");
     const bound = await resolveFlowBoundAgent({
       agentId: ctx.runPersonaAgentId,
       runId: ctx.runId,
@@ -1771,8 +1785,6 @@ async function dispatchAgentStep(
       ctx.promptOwner.promptOrdinal > 0 &&
       ctx.actionResumeKind !== "output_repair"
     ) {
-      const { currentFlowNodeAnswer } =
-        await import("@/lib/services/flow-node-answer");
       const received = await (ctx.db ?? getDb()).transaction((tx: Db) =>
         currentFlowNodeAnswer(tx, ctx.runId, ctx.nodeAttemptId!),
       );
@@ -2280,8 +2292,6 @@ async function runNewSession(
         (memoryProjectId || nodeQuestion) &&
         ctx.nodeAttemptId
       ) {
-        const { issueProjectVaultNodeToken, issueFlowQuestionNodeToken } =
-          await import("@/lib/agents/tokens");
         const credential = nodeQuestion
           ? await issueFlowQuestionNodeToken({
               ...nodeQuestion,
@@ -2312,22 +2322,18 @@ async function runNewSession(
             "Flow agent capabilities require the bundled MCP facade",
           );
         if (sessionCapabilities.enforcementProfile) {
-          const { admitFacadeServer } =
-            await import("@/lib/flows/enforcement-profile");
-
           sessionCapabilities.enforcementProfile = admitFacadeServer(
             sessionCapabilities.enforcementProfile,
             facade.name,
           );
         }
         const questionVersion = nodeQuestion
-          ? await (await import("@/lib/services/structured-ask-media"))
-              .readMediaQuestionVersion(
-                ctx.db ?? getDb(),
-                client.assignment.id,
-                recipientRunner,
-                { domain: "flow" },
-              )
+          ? await readMediaQuestionVersion(
+              ctx.db ?? getDb(),
+              client.assignment.id,
+              recipientRunner,
+              { domain: "flow" },
+            )
           : undefined;
         sessionCapabilities.mcpServers = [
           ...(sessionCapabilities.mcpServers ?? []),
@@ -2449,12 +2455,11 @@ async function runNewSession(
       const packageRecipient = !skipRepairMedia && ctx.formAnswerBindings?.length && ctx.nodeAttemptId
         ? { client, runId: ctx.runId, attemptId: ctx.nodeAttemptId, runner: recipientRunner, bindings: ctx.formAnswerBindings }
         : null;
-      const mediaDelivery = mediaRecipient || packageRecipient ? await import("@/lib/services/flow-question-media-delivery") : null;
-      const answerMedia = mediaRecipient && mediaDelivery
-        ? await mediaDelivery.prepareFlowQuestionMedia(ctx.db ?? getDb(), mediaRecipient, ctx.signal)
+      const answerMedia = mediaRecipient
+        ? await prepareFlowQuestionMedia(ctx.db ?? getDb(), mediaRecipient, ctx.signal)
         : [];
-      const packageMedia = packageRecipient && mediaDelivery
-        ? await mediaDelivery.preparePackageAnswerMedia(ctx.db ?? getDb(), packageRecipient, ctx.signal)
+      const packageMedia = packageRecipient
+        ? await preparePackageAnswerMedia(ctx.db ?? getDb(), packageRecipient, ctx.signal)
         : [];
       const specialistMedia = await prepareFlowSpecialistInputMedia(
         ctx.db ?? getDb(),
@@ -2491,8 +2496,8 @@ async function runNewSession(
                 throw new FlowDriverClaimLost(ctx.flowDriverClaim);
               await assertFlowDriverClaim(tx, ctx.flowDriverClaim);
             }
-            if (mediaRecipient && mediaDelivery) await mediaDelivery.assertFlowQuestionMedia(tx, mediaRecipient, answerMedia);
-            if (packageRecipient && mediaDelivery) await mediaDelivery.assertPackageAnswerMedia(tx, packageRecipient, packageMedia.map(({ objectId }) => objectId));
+            if (mediaRecipient) await assertFlowQuestionMedia(tx, mediaRecipient, answerMedia);
+            if (packageRecipient) await assertPackageAnswerMedia(tx, packageRecipient, packageMedia.map(({ objectId }) => objectId));
             if (specialistMedia.objectIds.length > 0) {
               await assertRuntimeObjectsReferenceable(tx, specialistMedia.objectIds);
             }

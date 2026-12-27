@@ -29,7 +29,7 @@ import {
 } from "../../../runtime/workspace-prepare";
 
 import { WorkspaceGitReviewFileSchema } from "./workspace-prepare-schema";
-import { getLatestAssignment } from "./assignments";
+import { getLatestAssignment } from "./assignment-queries";
 import { captureClaimWire, confirmRetainedCaptureOwner, requireRetainedCapture, reserveRetainedCapture } from "./workspace-retained-capture";
 import { createExecutionHosts } from "./client";
 import { readWorkspaceEvidence, type WorkspaceRepresentation } from "./workspace-evidence-content";

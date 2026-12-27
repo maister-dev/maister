@@ -14,7 +14,7 @@ import { WorkspaceIntegritySettingsCard } from "@/components/settings/workspace-
 import { PageHeader } from "@/components/ui/page-header";
 import { parseConfiguredAuthOrigin } from "@/lib/auth/safe-redirect";
 import { getSessionUser, hasActiveGlobalRole } from "@/lib/authz";
-import { getFreshPlatformDiagnostics } from "@/lib/execution-host";
+import { getFreshPlatformDiagnostics } from "@/lib/execution-host/platform-status";
 import {
   hostToolStatus,
   reposRoot,

@@ -324,7 +324,7 @@ describe("project board tab count", () => {
     });
     const board = await import("@/lib/queries/board");
     const hitl = await import("@/lib/queries/hitl");
-    const hosts = await import("@/lib/execution-host");
+    const hosts = await import("@/lib/execution-host/platform-status");
     const full = vi.spyOn(board, "readBoardWithTaskRelations");
     const count = vi.spyOn(board, "getBoardTaskCount");
     const inbox = vi.spyOn(hitl, "getHitlInbox");

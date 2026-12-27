@@ -98,6 +98,7 @@ import { sessionNameForPackageNode } from "@/lib/capabilities/package-delivery";
 import { artifactInstances, nodeAttempts, runs } from "@/lib/db/schema";
 import { clearFailedCoordinatorWake } from "@/lib/domain-events/coordinator-wake-intent";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { settleFlowNodeQuestionWait } from "@/lib/services/flow-node-question";
 import { isFencedError } from "@/lib/execution-host";
 import { isProjectionTransactionUnavailable } from "@/lib/execution-host/events/projection-transaction";
 import { requireFlowWorktree } from "@/lib/execution-host/legacy-workspace";
@@ -885,8 +886,6 @@ export async function prepareNodeAttempt(args: {
         "Parked node requires its current driver",
       );
     }
-    const { settleFlowNodeQuestionWait } =
-      await import("@/lib/services/flow-node-question");
     const assignmentId = env.driver.claim.assignmentId;
     const isCheckpointed = await db.transaction((tx: Db) =>
       settleFlowNodeQuestionWait(tx, runId, assignmentId),

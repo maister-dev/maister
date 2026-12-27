@@ -31,6 +31,7 @@ import {
 import { gcAgeDays } from "@/lib/instance-config";
 import { poolForRunKind } from "@/lib/scheduler/capacity";
 import { promoteNextPending } from "@/lib/scheduler";
+import { closeConditionWaitsForRun } from "@/lib/waits/close";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const { runs, workspaces } = schemaModule as unknown as Record<string, any>;
@@ -350,9 +351,6 @@ async function abandonRunSubtree(
           );
         for (const row of runRows) {
           if (row.runKind === "flow" && row.projectId) {
-            const { closeConditionWaitsForRun } =
-              await import("@/lib/waits/close");
-
             await closeConditionWaitsForRun(tx, row.id, "run_abandoned");
             await closeFlowNodeQuestions(tx, row.id, "parent run stopped");
           }

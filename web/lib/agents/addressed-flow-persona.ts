@@ -19,6 +19,7 @@ import {
   splitQualifiedAgentId,
 } from "./effective";
 
+import { recordNativeKnowledgeActor } from "@/lib/brain/knowledge-execution-actor";
 import {
   agents,
   agentProjectLinks,
@@ -294,8 +295,6 @@ export async function attestAddressedFlowPersona(
       "CONFLICT",
       "The project coordinator persona differs from its frozen original assignment",
     );
-  const { recordNativeKnowledgeActor } =
-    await import("@/lib/brain/knowledge-execution-actor");
   await recordNativeKnowledgeActor(db, {
     runId,
     nodeAttemptId,

@@ -7,7 +7,7 @@ import type { Db } from "@/lib/execution-host/db";
 import type { NativeInputInspection } from "@/lib/orchestrator/native-input-read";
 import type { RunNodeStatuses } from "@/lib/queries/run-node-status";
 import type { ReviewThreadCounts } from "@/lib/review-comments/run-diff-source";
-import type { DirtySummary } from "@/lib/runs/dirty-resolution";
+import type { DirtySummary } from "@/lib/runs/dirty-summary";
 import type { FlowResultDegradationCode } from "@/lib/runs/flow-result-dto";
 import type { ReviewPanelData } from "@/lib/queries/run-detail/review-panel-data";
 
@@ -28,7 +28,7 @@ import { buildFlowNodeTooltipsFromManifest } from "@/lib/flows/graph/node-toolti
 import { presentationLayout } from "@/lib/flows/graph/presentation-layout";
 import { isFlowReviewGate } from "@/lib/flows/review-gate";
 import { nextPendingTask } from "@/lib/inbox/next-pending-task";
-import { getRunPackageProvenance } from "@/lib/local-packages/versions";
+import { getRunPackageProvenance } from "@/lib/local-packages/provenance";
 import { loadNativeInputForUser } from "@/lib/orchestrator/native-input-read";
 import { listProductArtifactLinks } from "@/lib/product-workspace/artifact-read";
 import { getWorkspaceMode } from "@/lib/product-workspace/preferences";
@@ -64,7 +64,7 @@ import { loadOperationalOutcome } from "@/lib/run-results/operational-projection
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import { getRunChangeSummary } from "@/lib/runs/change-summary";
 import { deliveryPolicyFromLegacyPromotionMode } from "@/lib/runs/delivery-policy";
-import { computeDirtySummary } from "@/lib/runs/dirty-resolution";
+import { computeDirtySummary } from "@/lib/runs/dirty-summary";
 import { loadFailedNodeRestartTarget } from "@/lib/runs/failed-node-restart";
 import {
   buildFlowRunResultReadModel,
@@ -85,7 +85,7 @@ import {
   isRunUnavailableError,
 } from "@/lib/scratch-runs/visibility";
 import { readServerClockMs } from "@/lib/server-clock";
-import { PENDING_HITL_RUN_STATUS } from "@/lib/services/hitl";
+import { PENDING_HITL_RUN_STATUS } from "@/lib/services/hitl/types";
 import { readPersonalReviewAnswer } from "@/lib/services/personal-hitl-review";
 import { loadTaskLaunchIntegrityLimit } from "@/lib/tasks/launch-events";
 import { latestRunWaitId } from "@/lib/waits/session";

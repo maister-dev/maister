@@ -130,7 +130,11 @@ async function validateStandingDefinition(
 
   try {
     content = await readFile(
-      join(pin.installed_path, "maister-agents", `${role[2]}.md`),
+      join(
+        /* turbopackIgnore: true */ pin.installed_path,
+        "maister-agents",
+        `${role[2]}.md`,
+      ),
       "utf8",
     );
   } catch (error) {

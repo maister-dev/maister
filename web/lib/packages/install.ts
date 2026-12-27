@@ -128,7 +128,7 @@ export async function resolvePackageSource(
 
       return {
         pkgRoot: prepared,
-        sourceRoot: join(localRoot, opts.path ?? "."),
+        sourceRoot: join(/* turbopackIgnore: true */ localRoot, opts.path ?? "."),
         layoutDigest,
         resolvedRevision,
         versionLabel,
@@ -244,9 +244,9 @@ export async function installPackage(
     const flows: InstallResult[] = [];
 
     for (const flow of resolved.manifest.flows) {
-      const flowDir = join(resolved.pkgRoot, flow.path);
+      const flowDir = join(/* turbopackIgnore: true */ resolved.pkgRoot, flow.path);
       const flowManifest = await loadRetainedFlowManifest(
-        join(flowDir, "flow.yaml"),
+        join(/* turbopackIgnore: true */ flowDir, "flow.yaml"),
         {
           errorCode: "FLOW_INSTALL",
           surface: "package-member-install",
@@ -262,7 +262,9 @@ export async function installPackage(
 
       const result = await installFlowPlugin(
         {
-          source: pathToFileURL(join(resolved.sourceRoot, flow.path)).href,
+          source: pathToFileURL(
+            join(/* turbopackIgnore: true */ resolved.sourceRoot, flow.path),
+          ).href,
           version: resolved.versionLabel,
           projectId: args.projectId,
           projectSlug: args.projectSlug,
@@ -270,7 +272,7 @@ export async function installPackage(
           workspaceRoot: args.workspaceRoot,
           roleRefs: args.roleRefs,
           resolvedRevisionOverride: resolved.resolvedRevision,
-          sharedSchemaDir: join(resolved.pkgRoot, "schemas"),
+          sharedSchemaDir: join(/* turbopackIgnore: true */ resolved.pkgRoot, "schemas"),
           resultProfiles: resolved.manifest.result_profiles,
           db: args.db,
           signal: args.signal,
@@ -289,7 +291,9 @@ export async function installPackage(
 
     for (const cap of resolved.manifest.capabilities) {
       const installed = await installCapabilityRevision({
-        source: pathToFileURL(join(resolved.sourceRoot, cap.path)).href,
+        source: pathToFileURL(
+          join(/* turbopackIgnore: true */ resolved.sourceRoot, cap.path),
+        ).href,
         version: resolved.versionLabel,
         capabilityRefId: cap.id,
         projectId: args.projectId,

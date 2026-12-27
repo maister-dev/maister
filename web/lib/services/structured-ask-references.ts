@@ -63,7 +63,10 @@ import {
   readStoredStructuredAskResponse,
   versionedStructuredAskSchema,
 } from "@/lib/structured-ask";
-import { authorizeRunMediaReader } from "./workspace-media";
+import {
+  authorizeRunMediaReader,
+  readPublishedRunMedia,
+} from "./workspace-media";
 import { lockPersonalMediaGrant, PERSONAL_MEDIA_READ_SCOPE } from "./human-hitl-authority";
 
 type Reference = NonNullable<StructuredAsk["contextRefs"]>[number];
@@ -754,7 +757,6 @@ export async function projectSessionRunStructuredAsk(
 
     if (answer) {
       const raw = readStoredStructuredAskResponse(response);
-      const { readPublishedRunMedia } = await import("./workspace-media");
       for (const field of schema.sections.flatMap<VersionedStructuredAskQuestion>(
         ({ questions }) => questions,
       )) {

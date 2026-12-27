@@ -39,6 +39,7 @@ import { deliverRunIfAutoReady } from "@/lib/runs/auto-delivery";
 import { emitDelegatedReviewIfChild } from "@/lib/runs/delegated-review-emit";
 import { closeFlowNodeQuestions } from "@/lib/runs/flow-question-lifecycle";
 import { promoteNextPending } from "@/lib/scheduler";
+import { settleFlowNodeQuestionWait } from "@/lib/services/flow-node-question";
 
 function toResultStatus(value: string): ResultStatus | undefined {
   switch (value) {
@@ -418,8 +419,6 @@ export async function settleTerminalRun(args: {
     !isCompanyFlowRun(loaded) &&
     opts.driver?.claim.scope === "assignment"
   ) {
-    const { settleFlowNodeQuestionWait } =
-      await import("@/lib/services/flow-node-question");
     const held = await db.transaction((tx) =>
       settleFlowNodeQuestionWait(tx, runId, opts.driver!.claim.assignmentId!),
     );

@@ -6,8 +6,14 @@ import type {
 
 import { randomUUID } from "node:crypto";
 
-import { and, desc, eq, isNull, max, sql } from "drizzle-orm";
+import { and, eq, isNull, max, sql } from "drizzle-orm";
 import pino, { type Logger } from "pino";
+
+import {
+  getActiveAssignment,
+  getAssignmentById,
+  getLatestAssignment,
+} from "./assignment-queries";
 
 import {
   executionAssignments,
@@ -34,54 +40,11 @@ const retainedPlacementReasons = new Set<PlacementReason>([
 ]);
 
 export { isAdmissible, TEARDOWN_COMMAND_KINDS } from "./command-authority";
-
-export async function getActiveAssignment(
-  db: Pick<Db, "select">,
-  runId: string,
-): Promise<ExecutionAssignment | null> {
-  const rows = await db
-    .select()
-    .from(executionAssignments)
-    .where(
-      and(
-        eq(executionAssignments.runId, runId),
-        eq(executionAssignments.state, "active"),
-      ),
-    )
-    .limit(1);
-
-  return rows[0] ?? null;
-}
-
-// The run's newest assignment regardless of state — what a teardown command
-// binds to when the run's incarnation already ended (`released`), so a
-// checkpoint/delete never mints a fresh epoch just to address a dead session.
-export async function getLatestAssignment(
-  db: Pick<Db, "select">,
-  runId: string,
-): Promise<ExecutionAssignment | null> {
-  const rows = await db
-    .select()
-    .from(executionAssignments)
-    .where(eq(executionAssignments.runId, runId))
-    .orderBy(desc(executionAssignments.epoch))
-    .limit(1);
-
-  return rows[0] ?? null;
-}
-
-export async function getAssignmentById(
-  db: Db,
-  id: string,
-): Promise<ExecutionAssignment | null> {
-  const rows = await db
-    .select()
-    .from(executionAssignments)
-    .where(eq(executionAssignments.id, id))
-    .limit(1);
-
-  return rows[0] ?? null;
-}
+export {
+  getActiveAssignment,
+  getAssignmentById,
+  getLatestAssignment,
+};
 
 // Mint the next driver-ownership epoch for a run. MUST run inside the caller's
 // placement-claim transaction. The run row is the serialization point (a

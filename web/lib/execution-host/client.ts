@@ -14,7 +14,7 @@ import {
   getActiveAssignment,
   getAssignmentById,
   getLatestAssignment,
-} from "./assignments";
+} from "./assignment-queries";
 import { ensureAssignment } from "./placement";
 import { hostForAssignment } from "./resolver";
 import { defaultTransport, transportForExecutionHost } from "./default-transport";

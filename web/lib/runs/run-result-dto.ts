@@ -13,6 +13,7 @@ import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosu
 import { usesStructuredKnowledgeContext } from "@/lib/run-results/contract";
 import { projectNativeFindings } from "@/lib/run-results/findings-projection";
 import { loadOperationalOutcome } from "@/lib/run-results/operational-projection";
+import { resolvePublicResult } from "@/lib/run-results/ledger";
 import * as schemaModule from "@/lib/db/schema";
 import { deriveResultStatus } from "@/lib/run-results/status";
 
@@ -87,7 +88,6 @@ export async function loadRunPublicResult(
 
   if (governed) await assertRunKnowledgeDisclosure(db, recipient, runId);
 
-  const { resolvePublicResult } = await import("@/lib/run-results/ledger");
   const { newest, valid } = await resolvePublicResult(db, runId);
 
   if (!run.resultContract && !newest) return null;

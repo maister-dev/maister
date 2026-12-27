@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { continuationObservation } from "./continuation-observation";
 import { isLocalOperationalBaseline } from "./operational-baseline";
 import { assertHistoricalAgentAssignmentsQuiescent } from "./execution-quiescence";
 import { advanceAgentPreparation } from "./preparation-ownership";
@@ -42,9 +43,7 @@ type Identity = Pick<
   "runId" | "logicalKey" | "claimToken" | "assignmentId" | "assignmentEpoch"
 >;
 
-export const continuationObservation = sql<string>`md5(concat_ws(':',
-  ${episodes.runId}, ${episodes.logicalKey}, ${episodes.assignmentId},
-  ${episodes.assignmentEpoch}, extract(epoch from ${episodes.updatedAt})))`;
+export { continuationObservation };
 
 export async function rearmAgentContinuationSettlement(
   db: Db,

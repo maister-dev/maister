@@ -21,6 +21,7 @@ import {
 import { getDb } from "@/lib/db/client";
 import { executionAssignments, runs } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { createExecutionHosts } from "@/lib/execution-host/client";
 import { staleSessionBinding } from "@/lib/execution-host/session-binding";
 
 import {
@@ -120,9 +121,6 @@ export async function teardownOperationalAgentBeforeFinalize(
         (await hasAgentContinuationSettlement(db, runId))
       )
         return { kind: "skip" };
-      const { createExecutionHosts } =
-        await import("@/lib/execution-host/client");
-
       try {
         executionHosts ??= createExecutionHosts({ db });
         const stopped = await stopCurrentAgentExecution(

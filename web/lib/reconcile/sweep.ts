@@ -25,6 +25,7 @@ import {
 import { systemCloseActiveAssignmentsForRun } from "@/lib/assignments/service";
 import { cleanupRunMaterializations } from "@/lib/capabilities/cleanup";
 import { getDb } from "@/lib/db/client";
+import { recoverPersistedFlowNodeAnswers } from "@/lib/db/flow-node-answer-delivery";
 import { runs, scratchRuns } from "@/lib/db/schema";
 import { causeReason } from "@/lib/domain-events/taxonomy";
 import { isMaisterError, MaisterError } from "@/lib/errors";
@@ -43,7 +44,11 @@ import {
   resolvePoisonedPromptEvidence,
   resolvePromptEvidence,
 } from "@/lib/reconcile-evidence-db";
-import { crashRunningRun } from "@/lib/runs/state-transitions";
+import {
+  crashRunningRun,
+  crashWaitingOnChildren,
+  markAbandoned,
+} from "@/lib/runs/state-transitions";
 import { hasSyncDriver } from "@/lib/runs/sync-driver-registry";
 import { promoteNextPending } from "@/lib/scheduler";
 import { canRedriveConditionWait } from "@/lib/waits/lifecycle";
@@ -113,9 +118,6 @@ async function runPreSweepRecoveries(args: {
   }
 
   try {
-    const { recoverPersistedFlowNodeAnswers } =
-      await import("@/lib/db/flow-node-answer-delivery");
-
     await recoverPersistedFlowNodeAnswers(db);
   } catch (error) {
     log.warn({ err: error }, "Flow node answer receipt recovery unavailable");
@@ -575,8 +577,6 @@ async function settleReconcileCandidate(args: {
       ) {
         const { cascadeAbandonRunTreeAndStopSessions } =
           await import("@/lib/orchestrator/cascade");
-        const { crashWaitingOnChildren } =
-          await import("@/lib/runs/state-transitions");
 
         const ownSessions = scopedRecords.filter(
           (record) => record.status === "live",
@@ -943,7 +943,6 @@ async function settleReconcileCandidate(args: {
 
         finalized = result.finalized;
       } else {
-        const { markAbandoned } = await import("@/lib/runs/state-transitions");
         const result = await markAbandoned(cand.runId, {
           db,
           cause: { code: null, reason: "orphan", source: "reconcile" },

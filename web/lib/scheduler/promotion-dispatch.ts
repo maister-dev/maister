@@ -9,12 +9,15 @@ import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
+import { createExecutionHosts } from "@/lib/execution-host/client";
+import { promoteNextLibrarianTurn } from "@/lib/librarian/pool";
 import { upgradeMaintenanceEngaged } from "@/lib/maintenance/upgrade-fence";
 import {
   clearC2Claim,
   giveUpC2Task,
   isTerminalLaunchRefusal,
 } from "@/lib/scheduler/c2-eligibility";
+import { dispatchOwnedScratchCreate } from "@/lib/scratch-runs/owned-create-dispatch";
 
 import { taskLaunchPromotionOutcome } from "./promotion-candidates";
 import { claimNextPromotionInTx } from "./promotion-claim";
@@ -59,8 +62,6 @@ export async function promoteNextPending(
   const pool: SchedulerPool = opts.pool ?? "flow";
 
   if (pool === "librarian") {
-    const { promoteNextLibrarianTurn } = await import("@/lib/librarian/pool");
-
     return promoteNextLibrarianTurn({ db });
   }
 
@@ -97,11 +98,8 @@ export async function promoteNextPending(
   const resumeScratchFn =
     opts.resumeScratchRun ??
     (async (id: string, claim: ClaimedScratchIdleResume) => {
-      const [{ driveScratchIdleResume }, { createExecutionHosts }] =
-        await Promise.all([
-          import("@/lib/scratch-runs/idle-resume"),
-          import("@/lib/execution-host"),
-        ]);
+      const { driveScratchIdleResume } =
+        await import("@/lib/scratch-runs/idle-resume");
 
       await driveScratchIdleResume({
         db,
@@ -114,9 +112,7 @@ export async function promoteNextPending(
   const createScratchFn =
     opts.createScratchRun ??
     (async (id: string, leaseToken: string) => {
-      const m = await import("@/lib/scratch-runs/owned-create-dispatch");
-
-      await m.dispatchOwnedScratchCreate(id, { db, leaseToken });
+      await dispatchOwnedScratchCreate(id, { db, leaseToken });
     });
   const launchC2Fn = opts.launchRun;
 

@@ -59,7 +59,7 @@ export function assertOperationalAgentCompatibility(
 export async function readPackageAgentSources(
   root: string,
 ): Promise<Array<{ stem: string; path: string; content: string }>> {
-  const directory = join(root, "maister-agents");
+  const directory = join(/* turbopackIgnore: true */ root, "maister-agents");
   const entries = await readdir(directory, { withFileTypes: true }).catch(
     (error: unknown) => {
       if (
@@ -163,11 +163,17 @@ export async function assertPackageOperationalContracts(
     for (const skill of definition.capabilityProfile?.skills ?? []) {
       const matches = await Promise.all(
         manifest.capabilities.map(async (bundle) => {
-          const entry = join(root, bundle.path, "skills", skill, "SKILL.md");
+          const entry = join(
+            /* turbopackIgnore: true */ root,
+            bundle.path,
+            "skills",
+            skill,
+            "SKILL.md",
+          );
 
           try {
             const directory = await lstat(
-              join(root, bundle.path, "skills", skill),
+              join(/* turbopackIgnore: true */ root, bundle.path, "skills", skill),
             );
 
             return directory.isDirectory() && (await lstat(entry)).isFile();

@@ -286,7 +286,7 @@ async function materializeNativeAdapterCapabilities(
           ),
         );
         const plannedSkills = await plannedBundleEntries(
-          path.join(worktreePath, materialization.dir, "skills"),
+          path.join(/* turbopackIgnore: true */ worktreePath, materialization.dir, "skills"),
           args.installedPaths,
           ownedPaths,
           args.selectedSkills,
@@ -294,7 +294,7 @@ async function materializeNativeAdapterCapabilities(
         const plannedAgents =
           args.agent === "claude"
             ? await plannedBundleEntries(
-                path.join(worktreePath, materialization.dir, "agents"),
+                path.join(/* turbopackIgnore: true */ worktreePath, materialization.dir, "agents"),
                 args.installedPaths,
                 ownedPaths,
               )
@@ -303,14 +303,14 @@ async function materializeNativeAdapterCapabilities(
         await recordIntent([...plannedSkills, ...plannedAgents]);
 
         const copiedSkills = await copyBundleSkills(
-          path.join(worktreePath, materialization.dir, "skills"),
+          path.join(/* turbopackIgnore: true */ worktreePath, materialization.dir, "skills"),
           args.installedPaths,
           { ownedPaths, selectedSkills: args.selectedSkills },
         );
         const copiedAgents =
           args.agent === "claude"
             ? await copyBundleAgents(
-                path.join(worktreePath, materialization.dir, "agents"),
+                path.join(/* turbopackIgnore: true */ worktreePath, materialization.dir, "agents"),
                 args.installedPaths,
                 ownedPaths,
               )
@@ -466,7 +466,7 @@ async function copyBundleSkills(
   const copied: string[] = [];
 
   for (const installedPath of installedPaths) {
-    const src = path.join(installedPath, "skills");
+    const src = path.join(/* turbopackIgnore: true */ installedPath, "skills");
 
     for (const entry of await listDir(src)) {
       if (
@@ -537,7 +537,7 @@ async function copyBundleAgents(
   const copied: string[] = [];
 
   for (const installedPath of installedPaths) {
-    const src = path.join(installedPath, "agents");
+    const src = path.join(/* turbopackIgnore: true */ installedPath, "agents");
 
     for (const entry of await listDir(src)) {
       if (entry.startsWith(".")) continue;

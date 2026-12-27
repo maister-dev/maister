@@ -43,7 +43,10 @@ import {
 import { requireReworkClaimOwner } from "@/lib/runs/rework-claim";
 import { requireRunProjectId } from "@/lib/runs/run-kind-invariants";
 import { closeOpenScratchPermissions } from "@/lib/scratch-runs/open-permissions";
-import { queuedConditionResumeExists } from "@/lib/waits/close";
+import {
+  closeConditionWaitsForRun,
+  queuedConditionResumeExists,
+} from "@/lib/waits/close";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
 
 export async function markLifecycleClaimFailed(args: {
@@ -360,8 +363,6 @@ export async function recordProjectRunStopped(
 
   // ADR-166 D7: the stop ends the run's driver generation.
   if (rows[0].runKind === "flow" && rows[0].projectId) {
-    const { closeConditionWaitsForRun } = await import("@/lib/waits/close");
-
     await closeConditionWaitsForRun(tx, args.runId, "run_stopped");
     await closeFlowNodeQuestions(tx, args.runId, args.reason);
   }

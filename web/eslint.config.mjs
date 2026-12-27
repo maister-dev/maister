@@ -509,6 +509,12 @@ export default defineConfig([
       "lib/brain/knowledge-principal.ts",
       "lib/company/authority.ts",
       "lib/product-workspace/scratch-source-access.ts",
+      "lib/execution-host/assignment-queries.ts",
+      "lib/agents/continuation-observation.ts",
+      "lib/librarian/turn-ref.ts",
+      "lib/spaces/release-review-pin.ts",
+      "lib/runs/dirty-summary.ts",
+      "lib/local-packages/provenance.ts",
     ],
 
     rules: {

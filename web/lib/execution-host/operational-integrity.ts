@@ -44,6 +44,7 @@ import {
 } from "@/lib/context-mounts/addressed-capture";
 import { casTransition, getCommand, markFailed, markSucceeded } from "./commands";
 import type { ExecutionHostTransport } from "./contracts";
+import { defaultTransport } from "./default-transport";
 import { COMMAND_POLICY } from "@/lib/execution-host/deliverer-policy";
 import { ExecutionEventProjectionError } from "./events/projector";
 import { runEventWakeBus } from "./events/run-wake";
@@ -1023,11 +1024,8 @@ export async function runRemoteOperationalVerify(
     generation: obs.generation,
   });
 
-  const [{ defaultTransport }, { recoverWorkspacePreparation }] =
-    await Promise.all([
-      import("./default-transport"),
-      import("./workspace-prepare-delivery"),
-    ]);
+  const { recoverWorkspacePreparation } =
+    await import("./workspace-prepare-delivery");
 
   let commandId: string | undefined;
   let limitsMaxDurationSeconds = 120;

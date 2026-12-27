@@ -30,13 +30,16 @@ import {
   type ExecutionHosts,
 } from "@/lib/execution-host";
 import { resolveRunPlacementHost } from "@/lib/execution-host/resolver";
+import { compileManifest } from "@/lib/flows/graph/compile";
 import {
   getNodeAttemptsForRun,
   markDownstreamStale,
   markNodeReworked,
   OPERATOR_INTERRUPT_DECISION,
 } from "@/lib/flows/graph/ledger";
+import { applyWorkspacePolicy } from "@/lib/flows/graph/workspace-checkpoint";
 import { maxOperatorRestarts } from "@/lib/instance-config";
+import { loadRunManifest } from "@/lib/queries/run-manifest";
 import {
   OPERATOR_CORRECTION_MAX,
   WORKSPACE_POLICY_IDS,
@@ -463,13 +466,9 @@ async function resolveNodeInterruptRestartContext(params: {
           const target = targetNodeId as string;
 
           try {
-            const { loadRunManifest } =
-              await import("@/lib/queries/run-manifest");
             const loaded = await loadRunManifest(runId, db);
 
             if (!loaded?.manifest) return [target];
-            const { compileManifest } =
-              await import("@/lib/flows/graph/compile");
             const { downstreamOf } =
               await import("@/lib/flows/graph/runner-graph");
 
@@ -832,9 +831,6 @@ export async function handleNodeInterruptResponse(args: {
     ) {
       return;
     }
-
-    const { applyWorkspacePolicy } =
-      await import("@/lib/flows/graph/workspace-checkpoint");
 
     await applyWorkspacePolicy({
       policy: effectiveWorkspacePolicy,

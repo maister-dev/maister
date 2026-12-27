@@ -52,6 +52,7 @@ import {
 import { MaisterError } from "@/lib/errors";
 import { getAssignmentById } from "@/lib/execution-host/assignments";
 import { getCommand, insertCommand } from "@/lib/execution-host/commands";
+import { closingReferenceForRun } from "@/lib/tasks/external-source/service";
 import {
   readAddressedWorkspacePublicationTarget,
   readAddressedWorkspacePullRequest,
@@ -693,9 +694,7 @@ export async function reserveAddressedPromotion(
             title: prTitle({ ...base, attemptId }),
             body: prBody(
               { ...base, attemptId },
-              await import("@/lib/tasks/external-source/service").then((m) =>
-                m.closingReferenceForRun(tx, run, project ?? {}),
-              ),
+              await closingReferenceForRun(tx, run, project ?? {}),
             ),
             draft: false,
           }

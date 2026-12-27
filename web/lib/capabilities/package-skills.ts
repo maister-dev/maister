@@ -62,7 +62,7 @@ async function entryStat(
   file: string,
 ): Promise<Awaited<ReturnType<typeof lstat>> | null> {
   try {
-    return await lstat(file);
+    return await lstat(/* turbopackIgnore: true */ file);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
@@ -106,7 +106,7 @@ export async function materializeWorkspacePackageSkills(
   const skills = new Map<string, string>();
 
   for (const installedPath of args.installedPaths) {
-    const source = path.join(installedPath, "skills");
+    const source = path.join(/* turbopackIgnore: true */ installedPath, "skills");
 
     for (const slug of await skillEntries(source)) {
       if (args.selectedSkills && !args.selectedSkills.includes(slug)) continue;
@@ -150,7 +150,10 @@ export async function materializeCapturedWorkspacePackageSkills(
   const bundles: string[] = [];
 
   for (const source of args.installedPaths) {
-    if ((await skillEntries(path.join(source, "skills"))).length > 0)
+    if (
+      (await skillEntries(path.join(/* turbopackIgnore: true */ source, "skills")))
+        .length > 0
+    )
       bundles.push(source);
   }
   if (bundles.length === 0) return [];
@@ -161,7 +164,7 @@ export async function materializeCapturedWorkspacePackageSkills(
 
       await mkdir(destination);
       for (const tree of ["skills", "agents"] as const) {
-        const entry = path.join(source, tree);
+        const entry = path.join(/* turbopackIgnore: true */ source, tree);
         const metadata = await entryStat(entry);
 
         if (!metadata) continue;
@@ -325,7 +328,7 @@ export function stagePackageSkillInputs(args: {
             "PRECONDITION",
             `Pinned capability bundle ${id} is unavailable`,
           );
-        const source = path.join(bundle.installedPath, "skills");
+        const source = path.join(/* turbopackIgnore: true */ bundle.installedPath, "skills");
 
         if (!(await entryStat(source))) continue;
         const bundleRoot = await realpath(bundle.installedPath);

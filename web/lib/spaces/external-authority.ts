@@ -6,12 +6,18 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 
 import {
+  assertActiveSpaceActorInTx,
   lockProjectWriteGrantAllowArchived,
   requireSpaceRole,
   spaceNotFound,
 } from "./access";
+import {
+  readAuthorizedInitiativeAgreement,
+  readBasisEvidence,
+} from "./evidence";
+import { getSpaceProposal } from "./proposals";
 
-import { projectTokens } from "@/lib/db/schema";
+import { projectTokens, spaceReviewBases } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { tokenHasScope } from "@/lib/tokens/scopes";
@@ -117,10 +123,6 @@ export async function checkSpaceReceipt(
   ) {
     if (!proof.spaceId || !proof.initiativeId || !proof.basisId)
       throw spaceNotFound();
-    const { assertActiveSpaceActorInTx } = await import("./access");
-    const { readAuthorizedInitiativeAgreement, readBasisEvidence } =
-      await import("./evidence");
-    const { spaceReviewBases } = await import("@/lib/db/schema");
     const viewer = {
       ...(await assertActiveSpaceActorInTx(tx, userId)),
       knowledgeTokenId: actor.tokenId,
@@ -169,7 +171,6 @@ export async function checkSpaceReceipt(
     return;
   }
   if (proof.discussionId) {
-    const { assertActiveSpaceActorInTx } = await import("./access");
     const { authorizeDiscussionAccessInTx, listSpaceDiscussionMessages } =
       await import("./conversations");
     const user = {
@@ -187,7 +188,6 @@ export async function checkSpaceReceipt(
       throw spaceNotFound();
     if (kind === "externalInitiativeProposalEdit") {
       if (!proof.proposalId || !proof.proposalRevision) throw spaceNotFound();
-      const { getSpaceProposal } = await import("./proposals");
       const prior = await getSpaceProposal(
         tx,
         user,

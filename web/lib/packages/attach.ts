@@ -60,6 +60,8 @@ import { resolvePackageSource } from "@/lib/packages/install";
 import { redactUrl } from "@/lib/repo-source";
 import { assertAttachedQualificationAgentsPolicy } from "@/lib/agents/qualification-policy";
 import { readPackageAgentSources } from "@/lib/agents/package-contract";
+import { registerPackageAgents, resyncAgents } from "@/lib/agents/registry";
+import { registerPackageMethods } from "@/lib/evaluations/methods-registry";
 import { lockPackageRunBlockers } from "@/lib/packages/run-pins";
 import {
   assertPackageMemberOwnership,
@@ -233,8 +235,8 @@ async function collectInventory(
   const platformAgents = new Set<string>();
 
   for (const cap of manifest.capabilities) {
-    const skillsDir = join(pkgRoot, cap.path, "skills");
-    const agentsDir = join(pkgRoot, cap.path, "agents");
+    const skillsDir = join(/* turbopackIgnore: true */ pkgRoot, cap.path, "skills");
+    const agentsDir = join(/* turbopackIgnore: true */ pkgRoot, cap.path, "agents");
 
     const entries = await readdir(skillsDir, { withFileTypes: true }).catch(
       (error: NodeJS.ErrnoException) => {
@@ -264,9 +266,12 @@ async function collectInventory(
   // the capability subagents scanned above (which materialize into `.claude/`
   // at run and are NOT platform-agents).
   try {
-    for (const entry of await readdir(join(pkgRoot, "maister-agents"), {
-      withFileTypes: true,
-    })) {
+    for (const entry of await readdir(
+      join(/* turbopackIgnore: true */ pkgRoot, "maister-agents"),
+      {
+        withFileTypes: true,
+      },
+    )) {
       if (entry.isFile() && entry.name.endsWith(".md")) {
         platformAgents.add(entry.name.replace(/\.md$/, ""));
       }
@@ -302,8 +307,6 @@ async function projectInstalledMembers(
   // Best-effort: a broken agent file is reported in the summary, never fails
   // the surrounding install (a later resync re-projects the catalog anyway).
   try {
-    const { registerPackageAgents, resyncAgents } =
-      await import("@/lib/agents/registry");
     const agentSummary = await registerPackageAgents(id, db);
 
     if (agentSummary.invalid.length > 0) {
@@ -330,8 +333,6 @@ async function projectInstalledMembers(
   // disabled). Best-effort: an invalid method is projected report-only, never
   // fails the surrounding install.
   try {
-    const { registerPackageMethods } =
-      await import("@/lib/evaluations/methods-registry");
     const methodSummary = await registerPackageMethods(id, db);
 
     if (methodSummary.invalid.length > 0) {

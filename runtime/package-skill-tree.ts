@@ -82,8 +82,10 @@ async function digestTree(
   const digest = createHash("sha256");
   const ancestors = new Set<string>();
   async function visit(relativeName: string): Promise<void> {
-    const full = await resolveEntry(join(directory, relativeName));
-    const stat = await lstat(full);
+    const full = await resolveEntry(
+      join(/* turbopackIgnore: true */ directory, relativeName),
+    );
+    const stat = await lstat(/* turbopackIgnore: true */ full);
     if (stat.isDirectory()) {
       if (ancestors.has(full))
         throw new MaisterError(
